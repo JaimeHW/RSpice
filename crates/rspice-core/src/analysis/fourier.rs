@@ -771,6 +771,9 @@ pub(crate) struct FourierQuadrature<'a> {
     rule: QuadratureRule,
     /// The window's end; an impulse at it is counted, one after it is not.
     end: Value,
+    /// Each knot's correction in seconds, beside its trapezoid share, under
+    /// [`QuadratureRule::SmoothCubics`].
+    corrections: Vec<Value>,
 }
 
 /// How a [`FourierQuadrature`] weighs its samples.
@@ -783,6 +786,14 @@ enum QuadratureRule {
     /// Equal weights on a grid of equally spaced samples from the window
     /// start, its end excluded: a DFT.
     Uniform,
+    /// The trapezoidal rule with each step corrected to the integral of the
+    /// cubics through it and its neighbours on either side, each weighed by
+    /// how smoothly it runs: fourth order on a smooth periodic waveform over
+    /// an uneven grid, and a corner beside a step is read from the step's
+    /// smooth side wherever the grid leaves one. A cubic that would reach
+    /// past knots bunched to one side is left out, and a step with none
+    /// keeps the trapezoid.
+    SmoothCubics,
 }
 
 impl<'a> FourierQuadrature<'a> {
@@ -815,7 +826,137 @@ impl<'a> FourierQuadrature<'a> {
             scale: scale.min(1.0),
             rule: QuadratureRule::Trapezoid,
             end: time[time.len() - 1],
+            corrections: Vec::new(),
         })
+    }
+
+    /// The quadrature of samples that span one whole period of a periodic
+    /// waveform, the last a period after the first: on an uneven grid, each
+    /// step integrates the cubics through it and its neighbours, weighed by
+    /// how smoothly each runs; an even grid keeps the trapezoid, which a
+    /// periodic waveform already meets to rounding there.
+    pub(crate) fn periodic(
+        time: &'a [Value],
+        values: &'a [Value],
+        duration: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, FourierError> {
+        let mut quadrature = Self::new(time, values, duration, abort)?;
+        let last = time.len() - 1;
+        let span = time[last] - time[0];
+        // Rounding alone parts the steps of an even grid by a few ulps of
+        // the period, and leaves its span a few ulps from it.
+        let rounding = 16.0 * Value::EPSILON * duration;
+        let uneven = time
+            .windows(3)
+            .any(|knots| ((knots[2] - knots[1]) - (knots[1] - knots[0])).abs() > rounding);
+        let increasing = time.windows(2).all(|pair| pair[1] > pair[0]);
+        let finite = values.iter().all(|value| value.is_finite());
+        // Six knots of the periodic extension around a step must be distinct.
+        if last < 6 || (span - duration).abs() > rounding || !uneven || !increasing || !finite {
+            return Ok(quadrature);
+        }
+        let knots = last as isize;
+        // Knot `k` of the periodic extension is sample `k mod last`, a whole
+        // number of periods on; every harmonic of the period takes the same
+        // phase at both. The time between two knots is read off samples
+        // beside each, so that a step far below the period's rounding keeps
+        // its length across the seam.
+        let between = |from: isize, to: isize| -> Value {
+            let (i, j) = (
+                from.rem_euclid(knots) as usize,
+                to.rem_euclid(knots) as usize,
+            );
+            match to.div_euclid(knots) - from.div_euclid(knots) {
+                0 => time[j] - time[i],
+                1 => (time[j] - time[0]) + (time[last] - time[i]),
+                -1 => -((time[i] - time[0]) + (time[last] - time[j])),
+                wraps => (time[j] - time[i]) + wraps as Value * span,
+            }
+        };
+        let mut corrections = vec![0.0; time.len()];
+        for step in 0..last {
+            if step.is_multiple_of(256) && abort.is_aborted() {
+                return Err(FourierError::Aborted);
+            }
+            let step = step as isize;
+            // Knots `step - 2 ..= step + 3`, timed from the step's start.
+            let index: [usize; 6] =
+                std::array::from_fn(|m| (step - 2 + m as isize).rem_euclid(knots) as usize);
+            let at: [Value; 6] = std::array::from_fn(|m| between(step, step - 2 + m as isize));
+            let h = at[3];
+            // Each cubic through the step and two more of these knots, and
+            // its third divided difference: how far the samples stray from
+            // the quadratics the step's neighbours would read.
+            let third = |first: usize| -> Value {
+                let mut table: [Value; 4] = std::array::from_fn(|m| values[index[first + m]]);
+                for order in 1..4 {
+                    for m in 0..4 - order {
+                        table[m] =
+                            (table[m + 1] - table[m]) / (at[first + m + order] - at[first + m]);
+                    }
+                }
+                table[0].abs()
+            };
+            // Each cubic's correction to the trapezoid's weights on its
+            // knots: two Gauss points meet a cubic's integral over the step
+            // exactly. A cubic whose correction outweighs the step itself
+            // reads it by reaching past knots bunched on one side, and is
+            // left out.
+            let offset = h / (2.0 * Value::sqrt(3.0));
+            let gauss = [0.5 * h - offset, 0.5 * h + offset];
+            let cubics: [Option<(Value, [Value; 4])>; 3] = std::array::from_fn(|first| {
+                let weights: [Value; 4] = std::array::from_fn(|k| {
+                    let m = first + k;
+                    let basis = |point: Value| {
+                        (first..first + 4)
+                            .filter(|&other| other != m)
+                            .map(|other| (point - at[other]) / (at[m] - at[other]))
+                            .product::<Value>()
+                    };
+                    let trapezoid = if m == 2 || m == 3 { 0.5 * h } else { 0.0 };
+                    0.5 * h * (basis(gauss[0]) + basis(gauss[1])) - trapezoid
+                });
+                let size: Value = weights.iter().map(|weight| weight.abs()).sum();
+                (size <= h).then(|| (third(first), weights))
+            });
+            // The smoother a cubic, the more it counts; one across a corner
+            // that a smoother one avoids counts for almost nothing. Equally
+            // smooth cubics count alike. With none left, or none smooth
+            // enough to tell, the step keeps the trapezoid.
+            let smoothest = cubics
+                .iter()
+                .flatten()
+                .map(|&(rough, _)| rough)
+                .fold(Value::INFINITY, Value::min);
+            if !smoothest.is_finite() {
+                continue;
+            }
+            let share = |rough: Value| {
+                if rough == smoothest {
+                    1.0
+                } else {
+                    (smoothest / rough).powi(4)
+                }
+            };
+            let total: Value = cubics
+                .iter()
+                .flatten()
+                .map(|&(rough, _)| share(rough))
+                .sum();
+            for (first, cubic) in cubics.iter().enumerate() {
+                let Some((rough, weights)) = cubic else {
+                    continue;
+                };
+                let part = share(*rough) / total;
+                for (k, weight) in weights.iter().enumerate() {
+                    corrections[index[first + k]] += part * weight;
+                }
+            }
+        }
+        quadrature.corrections = corrections;
+        quadrature.rule = QuadratureRule::SmoothCubics;
+        Ok(quadrature)
     }
 
     fn with_rule(mut self, rule: QuadratureRule) -> Self {
@@ -1007,7 +1148,10 @@ impl<'a> FourierQuadrature<'a> {
             let before = index.saturating_sub(1);
             let after = (index + 1).min(self.time.len() - 1);
             let span = self.time[after] - self.time[before];
-            self.weighted_sample(0.5 * value, span)
+            match self.corrections.get(index) {
+                Some(&correction) => self.weighted_sample(value, 0.5 * span + correction),
+                None => self.weighted_sample(0.5 * value, span),
+            }
         }
     }
 
@@ -1893,6 +2037,167 @@ mod shared_grid_tests {
                 }
                 (alone, shared) => panic!("alone {alone:?}, shared {shared:?}"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod periodic_read_tests {
+    use super::*;
+    use num_complex::Complex64;
+    use std::f64::consts::TAU;
+
+    /// One period of a second laid out as an adaptive run lays it out: from
+    /// each of `corners` the step starts at `small` and grows by a third at a
+    /// time to `big`.
+    fn graded(small: Value, big: Value, corners: &[Value]) -> Vec<Value> {
+        let mut time = Vec::new();
+        let ends: Vec<Value> = corners.iter().copied().chain([1.0]).collect();
+        for pair in ends.windows(2) {
+            let (mut at, mut step) = (pair[0], small);
+            time.push(at);
+            while at + step < pair[1] - 1e-12 {
+                at += step;
+                time.push(at);
+                step = (step * 1.3).min(big);
+            }
+        }
+        time.push(1.0);
+        time
+    }
+
+    /// Each harmonic the periodic quadrature reads off `values`, as its
+    /// complex peak amplitude `a - jb`, and DC as it is.
+    fn read(time: &[Value], values: &[Value]) -> Vec<Complex64> {
+        let quadrature = FourierQuadrature::periodic(time, values, 1.0, &NoAbort).unwrap();
+        (0..=5)
+            .map(|harmonic| {
+                let (magnitude, phase) = quadrature
+                    .component(harmonic as Value, harmonic, &NoAbort)
+                    .unwrap();
+                Complex64::from_polar(magnitude, phase.to_radians())
+            })
+            .collect()
+    }
+
+    /// The worst miss of the read off `wave` on the grid from `small` to
+    /// `big` against the exact components `exact`.
+    fn worst_miss(
+        wave: &dyn Fn(Value) -> Value,
+        exact: &[Complex64],
+        (small, big): (Value, Value),
+        corners: &[Value],
+    ) -> Value {
+        let time = graded(small, big, corners);
+        let values: Vec<Value> = time.iter().map(|&t| wave(t)).collect();
+        read(&time, &values)
+            .iter()
+            .zip(exact)
+            .map(|(read, exact)| (read - exact).norm())
+            .fold(0.0, Value::max)
+    }
+
+    /// On a smooth waveform over an adaptive grid the read is fourth order:
+    /// halving every step takes at least sixteen times off its worst miss of
+    /// the exact spectrum, where the trapezoid's falls eightfold.
+    #[test]
+    fn periodic_read_of_a_smooth_wave_on_an_adaptive_grid_is_fourth_order() {
+        let wave = |t: Value| 2.5 + 0.5 * (TAU * t + 0.3).sin() + 1e-3 * (3.0 * TAU * t).cos();
+        let zero = Complex64::new(0.0, 0.0);
+        let exact = [
+            Complex64::new(2.5, 0.0),
+            Complex64::from_polar(0.5, 0.3 - TAU / 4.0),
+            zero,
+            Complex64::new(1e-3, 0.0),
+            zero,
+            zero,
+        ];
+        let coarse = worst_miss(&wave, &exact, (1e-4, 4e-3), &[0.0, 0.5]);
+        let fine = worst_miss(&wave, &exact, (5e-5, 2e-3), &[0.0, 0.5]);
+        assert!(fine < coarse / 16.0, "{coarse:e} then {fine:e}");
+    }
+
+    /// A pulse with ramps drives an RC: the output's slope turns at each
+    /// corner of the drive, where the grid starts over from its smallest
+    /// step. Each step beside a corner reads the corner's smooth side, so
+    /// the read stays fourth order against the exact spectrum.
+    #[test]
+    fn periodic_read_of_an_rc_driven_through_corners_is_fourth_order() {
+        let tau = 0.1;
+        let drive = [(0.0, 0.0), (0.01, 1.0), (0.5, 1.0), (0.51, 0.0), (1.0, 0.0)];
+        // Over a ramp from `(a, ua)` to `(b, ub)` the output follows the
+        // ramp less `slope * tau` and decays toward it.
+        let across = |output: Value, (a, ua): (Value, Value), (b, ub): (Value, Value)| {
+            let slope = (ub - ua) / (b - a);
+            (ub - slope * tau) + (output - (ua - slope * tau)) * (-(b - a) / tau).exp()
+        };
+        let mut one_period = 0.0;
+        for pair in drive.windows(2) {
+            one_period = across(one_period, pair[0], pair[1]);
+        }
+        let start = one_period / -(-1.0 / tau).exp_m1();
+        let wave = |t: Value| {
+            let mut output = start;
+            for pair in drive.windows(2) {
+                let ((a, ua), (b, ub)) = (pair[0], pair[1]);
+                if t <= a {
+                    break;
+                }
+                let end = b.min(t);
+                output = across(output, (a, ua), (end, ua + (ub - ua) * (end - a) / (b - a)));
+            }
+            output
+        };
+        // The drive's coefficients, piecewise linear in closed form, through
+        // the RC's 1 / (1 + j k w tau).
+        let exact: Vec<Complex64> = (0..=5)
+            .map(|harmonic| {
+                let omega = TAU * harmonic as Value;
+                let mut coefficient = Complex64::new(0.0, 0.0);
+                for pair in drive.windows(2) {
+                    let ((a, fa), (b, fb)) = (pair[0], pair[1]);
+                    if harmonic == 0 {
+                        coefficient += 0.5 * (fa + fb) * (b - a);
+                        continue;
+                    }
+                    let slope = (fb - fa) / (b - a);
+                    let (at_a, at_b) = (
+                        Complex64::from_polar(1.0, -omega * a),
+                        Complex64::from_polar(1.0, -omega * b),
+                    );
+                    coefficient += (at_a * fa - at_b * fb) / Complex64::new(0.0, omega)
+                        + (at_b - at_a) * slope / (omega * omega);
+                }
+                let peak = if harmonic == 0 { 1.0 } else { 2.0 };
+                peak * coefficient / Complex64::new(1.0, omega * tau)
+            })
+            .collect();
+        let corners = [0.0, 0.01, 0.5, 0.51];
+        let coarse = worst_miss(&wave, &exact, (1e-4, 4e-3), &corners);
+        let fine = worst_miss(&wave, &exact, (5e-5, 2e-3), &corners);
+        assert!(fine < coarse / 16.0, "{coarse:e} then {fine:e}");
+    }
+
+    /// An even grid keeps the trapezoid, which a periodic waveform meets to
+    /// rounding there: the read is the plain quadrature's to the bit.
+    #[test]
+    fn periodic_read_keeps_the_trapezoid_on_an_even_grid() {
+        let time: Vec<Value> = (0..=64).map(|index| index as Value / 64.0).collect();
+        let values: Vec<Value> = time
+            .iter()
+            .map(|&t| (0.3 + (TAU * t).sin() + 0.2 * (3.0 * TAU * t).cos()).max(0.0))
+            .collect();
+        let plain = FourierQuadrature::new(&time, &values, 1.0, &NoAbort).unwrap();
+        let periodic = FourierQuadrature::periodic(&time, &values, 1.0, &NoAbort).unwrap();
+        for harmonic in 0..=8 {
+            let plain = plain
+                .component(harmonic as Value, harmonic, &NoAbort)
+                .unwrap();
+            let periodic = periodic
+                .component(harmonic as Value, harmonic, &NoAbort)
+                .unwrap();
+            assert_eq!(plain.0.to_bits(), periodic.0.to_bits());
+            assert_eq!(plain.1.to_bits(), periodic.1.to_bits());
         }
     }
 }

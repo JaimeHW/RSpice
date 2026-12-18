@@ -648,7 +648,7 @@ impl PeriodicWaveform {
             };
         }
 
-        FourierQuadrature::new(time, &self.values, period, &NoAbort)
+        FourierQuadrature::periodic(time, &self.values, period, &NoAbort)
             .and_then(|quadrature| quadrature.component(0.0, 0, &NoAbort))
             .map_or(Value::NAN, |(dc, _)| dc)
     }
@@ -708,7 +708,8 @@ impl PeriodicWaveform {
         }
     }
 
-    /// Compute harmonic components by normalized trapezoidal quadrature.
+    /// Compute harmonic components by normalized trapezoidal quadrature,
+    /// read through smooth cubics on an uneven grid that spans the period.
     /// Invalid evidence, frequency, or allocation yields an empty spectrum.
     pub fn compute_harmonics(
         &self,
@@ -738,7 +739,8 @@ impl PeriodicWaveform {
                 frequency: fundamental_freq,
             });
         }
-        let quadrature = FourierQuadrature::new(time, &self.values, 1.0 / fundamental_freq, abort)?;
+        let quadrature =
+            FourierQuadrature::periodic(time, &self.values, 1.0 / fundamental_freq, abort)?;
         let count = max_harmonic
             .checked_add(1)
             .ok_or(FourierError::HarmonicCapacity {
