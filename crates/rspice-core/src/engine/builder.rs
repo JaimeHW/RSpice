@@ -2972,20 +2972,25 @@ fn xspice_meter_input_node<'a>(
     }
 }
 
-fn xspice_meter_node_incident(nodes: &[String], target: &str) -> bool {
-    nodes.iter().any(|node| node.eq_ignore_ascii_case(target))
-}
-
-fn xspice_meter_element_incident(element: &Element, target: &str) -> Result<bool, SimulationError> {
-    if xspice_meter_node_incident(&element.nodes, target) {
-        return Ok(true);
+/// The nodes a reactive element touches, lower-cased and each once: its
+/// terminals, and for an XSPICE reactive model the two its ports name.
+fn xspice_meter_incident_nodes(element: &Element) -> Result<Vec<String>, SimulationError> {
+    let mut terminals: Vec<String> = element
+        .nodes
+        .iter()
+        .map(|node| node.to_ascii_lowercase())
+        .collect();
+    if let ElementKind::Xspice { model, ports, .. } = &element.kind {
+        let (pos, neg) = xtradev_two_terminal_nodes(&element.name, model, "reactive", ports)?;
+        terminals.extend([pos.to_ascii_lowercase(), neg.to_ascii_lowercase()]);
     }
-
-    let ElementKind::Xspice { model, ports, .. } = &element.kind else {
-        return Ok(false);
-    };
-    let (pos, neg) = xtradev_two_terminal_nodes(&element.name, model, "reactive", ports)?;
-    Ok(pos.eq_ignore_ascii_case(target) || neg.eq_ignore_ascii_case(target))
+    let mut nodes: Vec<String> = Vec::with_capacity(terminals.len());
+    for node in terminals {
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    Ok(nodes)
 }
 
 fn xspice_meter_zero_dc_voltage_source(spec: &SourceSpec) -> bool {
@@ -2997,20 +3002,30 @@ fn xspice_meter_zero_dc_voltage_source(spec: &SourceSpec) -> bool {
     }
 }
 
-fn xspice_meter_zero_source_other_node<'a>(element: &'a Element, target: &str) -> Option<&'a str> {
-    let ElementKind::VoltageSource(spec) = &element.kind else {
-        return None;
-    };
-    if !xspice_meter_zero_dc_voltage_source(spec) || element.nodes.len() < 2 {
-        return None;
+/// Each node's zero-volt sources, by the node on their far side, in deck
+/// order.
+fn xspice_meter_zero_sources(elements: &[Element]) -> HashMap<String, Vec<String>> {
+    let mut joined: HashMap<String, Vec<String>> = HashMap::new();
+    for element in elements {
+        let ElementKind::VoltageSource(spec) = &element.kind else {
+            continue;
+        };
+        if !xspice_meter_zero_dc_voltage_source(spec) || element.nodes.len() < 2 {
+            continue;
+        }
+        let (first, second) = (&element.nodes[0], &element.nodes[1]);
+        joined
+            .entry(first.to_ascii_lowercase())
+            .or_default()
+            .push(second.to_ascii_lowercase());
+        if !first.eq_ignore_ascii_case(second) {
+            joined
+                .entry(second.to_ascii_lowercase())
+                .or_default()
+                .push(first.to_ascii_lowercase());
+        }
     }
-    if element.nodes[0].eq_ignore_ascii_case(target) {
-        Some(&element.nodes[1])
-    } else if element.nodes[1].eq_ignore_ascii_case(target) {
-        Some(&element.nodes[0])
-    } else {
-        None
-    }
+    joined
 }
 
 fn xspice_meter_resolved_capacitance(
@@ -3133,105 +3148,98 @@ fn xspice_meter_parallel_inductance(existing: f64, next: f64) -> f64 {
     1.0 / (1.0 / existing + 1.0 / next)
 }
 
-fn xspice_meter_equivalent_capacitance(
-    netlist: &ModelResolution<'_>,
-    flat_elements: &[Element],
-    input_node: &str,
+type XspiceMeterResolve =
+    fn(&ModelResolution<'_>, &Element, f64, SpiceDialect) -> Result<Option<f64>, SimulationError>;
+
+/// What cmeters and lmeters read from the deck, gathered once in deck order
+/// the first time a meter of each kind asks: the capacitors or inductors by
+/// the nodes they touch, and the zero-volt sources by the nodes they join. A
+/// meter reads the elements on its input node, then those on the far side of
+/// each zero-volt source there, in deck order.
+struct XspiceMeterReadings<'d, 'm> {
+    netlist: &'d ModelResolution<'m>,
+    elements: &'d [Element],
     temperature: f64,
     spice_dialect: SpiceDialect,
-) -> Result<f64, SimulationError> {
-    let mut capacitance = 0.0;
-
-    for element in flat_elements {
-        if let Some(value) =
-            xspice_meter_resolved_capacitance(netlist, element, temperature, spice_dialect)?
-            && xspice_meter_element_incident(element, input_node)?
-        {
-            capacitance += value;
-        }
-    }
-
-    for zero_source_node in flat_elements
-        .iter()
-        .filter_map(|element| xspice_meter_zero_source_other_node(element, input_node))
-    {
-        for element in flat_elements {
-            if let Some(value) =
-                xspice_meter_resolved_capacitance(netlist, element, temperature, spice_dialect)?
-                && xspice_meter_element_incident(element, zero_source_node)?
-            {
-                capacitance += value;
-            }
-        }
-    }
-
-    Ok(capacitance)
+    capacitance: Option<HashMap<String, Vec<f64>>>,
+    inductance: Option<HashMap<String, Vec<f64>>>,
+    zero_sources: Option<HashMap<String, Vec<String>>>,
 }
 
-fn xspice_meter_equivalent_inductance(
-    netlist: &ModelResolution<'_>,
-    flat_elements: &[Element],
-    input_node: &str,
-    temperature: f64,
-    spice_dialect: SpiceDialect,
-) -> Result<f64, SimulationError> {
-    let mut inductance = 1.0e12;
-
-    for element in flat_elements {
-        if let Some(value) =
-            xspice_meter_resolved_inductance(netlist, element, temperature, spice_dialect)?
-            && xspice_meter_element_incident(element, input_node)?
-        {
-            inductance = xspice_meter_parallel_inductance(inductance, value);
+impl<'d, 'm> XspiceMeterReadings<'d, 'm> {
+    fn new(
+        netlist: &'d ModelResolution<'m>,
+        elements: &'d [Element],
+        temperature: f64,
+        spice_dialect: SpiceDialect,
+    ) -> Self {
+        Self {
+            netlist,
+            elements,
+            temperature,
+            spice_dialect,
+            capacitance: None,
+            inductance: None,
+            zero_sources: None,
         }
     }
 
-    for zero_source_node in flat_elements
-        .iter()
-        .filter_map(|element| xspice_meter_zero_source_other_node(element, input_node))
-    {
-        for element in flat_elements {
+    /// Every element's value by the nodes it touches.
+    fn by_node(
+        &self,
+        resolve: XspiceMeterResolve,
+    ) -> Result<HashMap<String, Vec<f64>>, SimulationError> {
+        let mut by_node: HashMap<String, Vec<f64>> = HashMap::new();
+        for element in self.elements {
             if let Some(value) =
-                xspice_meter_resolved_inductance(netlist, element, temperature, spice_dialect)?
-                && xspice_meter_element_incident(element, zero_source_node)?
+                resolve(self.netlist, element, self.temperature, self.spice_dialect)?
             {
-                inductance = xspice_meter_parallel_inductance(inductance, value);
+                for node in xspice_meter_incident_nodes(element)? {
+                    by_node.entry(node).or_default().push(value);
+                }
             }
         }
+        Ok(by_node)
     }
 
-    Ok(inductance)
-}
-
-fn xspice_meter_measured_value(
-    netlist: &ModelResolution<'_>,
-    flat_elements: &[Element],
-    probe: XspiceMeterProbe<'_>,
-    temperature: f64,
-    spice_dialect: SpiceDialect,
-) -> Result<f64, SimulationError> {
-    let XspiceMeterProbe {
-        element_name,
-        model_name,
-        ports,
-        kind,
-    } = probe;
-    let input_node = xspice_meter_input_node(element_name, model_name, ports)?;
-    match kind {
-        XspiceMeterKind::Capacitance => xspice_meter_equivalent_capacitance(
-            netlist,
-            flat_elements,
-            input_node,
-            temperature,
-            spice_dialect,
-        ),
-        XspiceMeterKind::Inductance => xspice_meter_equivalent_inductance(
-            netlist,
-            flat_elements,
-            input_node,
-            temperature,
-            spice_dialect,
-        ),
+    /// The capacitance a cmeter or the inductance an lmeter measures.
+    fn measured_value(&mut self, probe: XspiceMeterProbe<'_>) -> Result<f64, SimulationError> {
+        let XspiceMeterProbe {
+            element_name,
+            model_name,
+            ports,
+            kind,
+        } = probe;
+        let input = xspice_meter_input_node(element_name, model_name, ports)?.to_ascii_lowercase();
+        match kind {
+            XspiceMeterKind::Capacitance if self.capacitance.is_none() => {
+                self.capacitance = Some(self.by_node(xspice_meter_resolved_capacitance)?);
+            }
+            XspiceMeterKind::Inductance if self.inductance.is_none() => {
+                self.inductance = Some(self.by_node(xspice_meter_resolved_inductance)?);
+            }
+            _ => {}
+        }
+        let elements = self.elements;
+        let zero_sources = self
+            .zero_sources
+            .get_or_insert_with(|| xspice_meter_zero_sources(elements));
+        let by_node = match kind {
+            XspiceMeterKind::Capacitance => self.capacitance.as_ref(),
+            XspiceMeterKind::Inductance => self.inductance.as_ref(),
+        }
+        .expect("the meter's elements were gathered above");
+        let on = |node: &str| by_node.get(node).map_or(&[][..], Vec::as_slice);
+        let far_sides = zero_sources.get(&input).map_or(&[][..], Vec::as_slice);
+        let values = on(&input)
+            .iter()
+            .chain(far_sides.iter().flat_map(|node| on(node)));
+        Ok(match kind {
+            XspiceMeterKind::Capacitance => values.fold(0.0, |sum, value| sum + value),
+            XspiceMeterKind::Inductance => values.fold(1.0e12, |inductance, value| {
+                xspice_meter_parallel_inductance(inductance, *value)
+            }),
+        })
     }
 }
 
@@ -7905,6 +7913,8 @@ impl Engine {
         circuit.diodes.devices.reserve(diode_count);
         let mut diode_model_setups: HashMap<*const crate::netlist::ModelDef, DiodeModelSetup> =
             HashMap::new();
+        // What cmeters and lmeters read, gathered once.
+        let mut meter_readings: Option<XspiceMeterReadings<'_, '_>> = None;
         for (element_index, element) in flat_elements.iter().enumerate() {
             if element_index.is_multiple_of(64) {
                 check_build_abort(abort)?;
@@ -11964,18 +11974,21 @@ impl Engine {
 
                     let mut numeric_params = resolved_model.numeric_params.clone();
                     if let Some(kind) = xspice_meter_kind(resolved_model.code_model.name()) {
-                        let measured = xspice_meter_measured_value(
-                            netlist,
-                            &flat_elements,
-                            XspiceMeterProbe {
+                        let measured = meter_readings
+                            .get_or_insert_with(|| {
+                                XspiceMeterReadings::new(
+                                    netlist,
+                                    &flat_elements,
+                                    self.config.temperature,
+                                    self.config.spice_dialect,
+                                )
+                            })
+                            .measured_value(XspiceMeterProbe {
                                 element_name: &element.name,
                                 model_name: model,
                                 ports,
                                 kind,
-                            },
-                            self.config.temperature,
-                            self.config.spice_dialect,
-                        )?;
+                            })?;
                         numeric_params.push((
                             crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM.to_string(),
                             measured,

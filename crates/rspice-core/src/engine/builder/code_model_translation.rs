@@ -64,12 +64,19 @@ pub(super) fn translate_code_models(
     let mut replacements: Vec<(usize, Vec<Element>)> = Vec::new();
     let mut translations = Translations::default();
     let mut authored_nodes: Option<HashSet<String>> = None;
+    // The meters read the deck as written, before any translation.
+    let mut meter_readings = XspiceMeterReadings::new(
+        netlist,
+        elements,
+        settings.temperature,
+        settings.spice_dialect,
+    );
     for (index, element) in elements.iter().enumerate() {
         let Some(model_type) = translatable_model_type(netlist, element) else {
             continue;
         };
         if let Some(translated) =
-            translate_instance(netlist, registry, element, model_type, settings, elements)?
+            translate_instance(netlist, registry, element, model_type, &mut meter_readings)?
         {
             let nodes = authored_nodes.get_or_insert_with(|| node_names(elements));
             reject_hidden_node_collisions(&translated.elements, nodes)?;
@@ -143,8 +150,7 @@ fn translate_instance(
     registry: &CodeModelRegistry,
     element: &Element,
     model_type: &'static str,
-    settings: TranslationSettings,
-    elements: &[Element],
+    meter_readings: &mut XspiceMeterReadings<'_, '_>,
 ) -> Result<Option<TranslatedInstance>, SimulationError> {
     let ElementKind::Xspice {
         model,
@@ -202,19 +208,12 @@ fn translate_instance(
         _ => None,
     };
     if let Some(kind) = meter {
-        // The meter reads the deck as written, before any translation.
-        let measured = xspice_meter_measured_value(
-            netlist,
-            elements,
-            XspiceMeterProbe {
-                element_name: &element.name,
-                model_name: model,
-                ports,
-                kind,
-            },
-            settings.temperature,
-            settings.spice_dialect,
-        )?;
+        let measured = meter_readings.measured_value(XspiceMeterProbe {
+            element_name: &element.name,
+            model_name: model,
+            ports,
+            kind,
+        })?;
         numeric_params.push((
             crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM.to_string(),
             measured,
