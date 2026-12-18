@@ -52,6 +52,9 @@ pub(super) struct Layout {
     pub(super) sdt: usize,
     /// Whether the derivative evaluator abandons every partial.
     pub(super) abandon: Abandon,
+    /// The context variables either kernel reads, one bit per slot below
+    /// [`variable::SDT`]; the caller writes only these.
+    pub(super) environment: u8,
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -160,6 +163,7 @@ pub(super) fn lower(
         branches: lanes(&program.branch_map),
         sdt: program.sdt_count,
         abandon: Abandon::Never,
+        environment: 0,
     };
     let mut pool = Pool::default();
     let mut knots = KnotPool::default();
@@ -172,6 +176,7 @@ pub(super) fn lower(
         lowering.builder.output(layout.value(), value);
         let mut sdt = std::mem::take(&mut lowering.sdt);
         sdt.sort_unstable();
+        layout.environment |= lowering.environment;
         (lowering.finish()?, sdt)
     };
 
@@ -205,6 +210,7 @@ pub(super) fn lower(
             }
             Err(Abandoned) => layout.abandon = Abandon::Always,
         }
+        layout.environment |= lowering.environment;
         lowering.finish()?
     };
 
@@ -321,6 +327,8 @@ struct Lowering<'a> {
     tables: &'a [&'a LookupTable],
     /// The `sdt` occurrences lowered so far.
     sdt: Vec<usize>,
+    /// The context variables read so far, as [`Layout::environment`].
+    environment: u8,
 }
 
 impl<'a> Lowering<'a> {
@@ -344,6 +352,7 @@ impl<'a> Lowering<'a> {
             layout,
             tables,
             sdt: Vec::new(),
+            environment: 0,
         }
     }
 
@@ -396,6 +405,9 @@ impl<'a> Lowering<'a> {
     }
 
     fn variable(&mut self, slot: usize) -> Node {
+        if slot < variable::SDT {
+            self.environment |= 1 << slot;
+        }
         self.builder.input(Input::Variable(slot))
     }
 

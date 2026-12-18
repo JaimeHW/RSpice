@@ -35,9 +35,34 @@ pub(super) struct InstalledKernel {
     pub(super) domain: LogarithmDomain,
 }
 
+/// The most variables a call keeps on its own stack: a value call with no
+/// `sdt` needs seven, and a linearization with up to seven inputs sixteen.
+const STACK_VARIABLES: usize = 16;
+
+/// The most variables a short call keeps on its stack: a linearization of up
+/// to seven inputs.
+const SHORT_VARIABLES: usize = 16;
+
 thread_local! {
-    /// The variables of the call in flight: the context, then the outputs.
+    /// The variables of a call too large for the stack: the context, then the
+    /// outputs. No kernel calls another, so a call never finds it borrowed.
     static VARIABLES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `f` over `count` variables, all zero.
+#[inline(always)]
+fn with_variables<R>(count: usize, f: impl FnOnce(&mut [f64]) -> R) -> R {
+    if count <= STACK_VARIABLES {
+        let mut stack = [0.0; STACK_VARIABLES];
+        f(&mut stack[..count])
+    } else {
+        VARIABLES.with(|cell| {
+            let mut buffer = cell.borrow_mut();
+            buffer.clear();
+            buffer.resize(count, 0.0);
+            f(&mut buffer)
+        })
+    }
 }
 
 /// What one call reads besides its literals.
@@ -48,7 +73,8 @@ struct Point<'a> {
     frequency: Value,
     temperature: Value,
     gmin: Value,
-    small_signal: Value,
+    /// The program, whose `smallsig()` constant the kernel reads.
+    program: &'a CompiledExpr,
     tables: &'a [LookupTable],
 }
 
@@ -81,20 +107,23 @@ impl InstalledKernel {
         read: impl FnOnce(&[f64], bool) -> R,
     ) -> Option<R> {
         let layout = self.layout();
-        VARIABLES.with(|cell| {
-            let mut buffer = cell.borrow_mut();
-            if buffer.len() < variables {
-                buffer.resize(variables, 0.0);
+        with_variables(variables, |buffer| {
+            // Only the context variables the kernels read.
+            let environment = layout.environment;
+            if environment != 0 {
+                buffer[variable::TIME] = point.time;
+                buffer[variable::FREQUENCY] = point.frequency;
+                buffer[variable::TEMPERATURE] = point.temperature;
+                buffer[variable::GMIN] = point.gmin;
+                if environment & (1 << variable::THERMAL_VOLTAGE) != 0 {
+                    buffer[variable::THERMAL_VOLTAGE] = crate::constants::thermal_voltage(
+                        crate::constants::celsius_to_kelvin(point.temperature),
+                    );
+                }
+                if environment & (1 << variable::SMALL_SIGNAL) != 0 {
+                    buffer[variable::SMALL_SIGNAL] = point.program.small_signal_value();
+                }
             }
-            let buffer = &mut buffer[..variables];
-            buffer[variable::TIME] = point.time;
-            buffer[variable::FREQUENCY] = point.frequency;
-            buffer[variable::TEMPERATURE] = point.temperature;
-            buffer[variable::GMIN] = point.gmin;
-            buffer[variable::THERMAL_VOLTAGE] = crate::constants::thermal_voltage(
-                crate::constants::celsius_to_kelvin(point.temperature),
-            );
-            buffer[variable::SMALL_SIGNAL] = point.small_signal;
             for index in 0..layout.sdt {
                 let state = sdt.get(index).copied().unwrap_or_default();
                 let base = variable::SDT + 3 * index;
@@ -134,22 +163,47 @@ impl InstalledKernel {
         })
     }
 
-    fn point<'a>(program: &'a CompiledExpr, context: &'a Context<'_>) -> Point<'a> {
-        Point {
-            nodes: context.voltages,
-            branches: context.currents,
-            time: context.time,
-            frequency: context.frequency,
-            temperature: context.temperature,
-            gmin: context.gmin,
-            small_signal: program.small_signal_value(),
-            tables: &program.lookup_tables,
-        }
+    /// Whether a call at `context` can take the short path: the kernels
+    /// read no context variable and integrate nothing, so the inputs are all
+    /// they read, and `context` is the one they compute for.
+    #[inline(always)]
+    fn short(&self, context: &Context<'_>) -> bool {
+        let layout = &self.shape.layout;
+        layout.sdt == 0
+            && layout.environment == 0
+            && context.expression_dialect == self.dialect
+            && context.logarithm_domain() == self.domain
     }
-}
 
-impl ExpressionKernel for InstalledKernel {
-    fn execute_raw(
+    /// Run entry `entry` at `context` over `variables`, which it only writes.
+    #[inline(always)]
+    fn run_short(
+        &self,
+        entry: usize,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        variables: &mut [f64],
+    ) -> Result<(), RunError> {
+        self.shape.kernels.run(
+            entry,
+            Arrays {
+                nodes: context.voltages,
+                branches: context.currents,
+                parameters: &self.pool,
+                variables,
+                tables: Tables {
+                    lookups: &program.lookup_tables,
+                    knots: &self.knots,
+                },
+            },
+        )
+    }
+
+    /// [`ExpressionKernel::execute_raw`] when the call writes context
+    /// variables or `sdt` state, or declines. Out of line, so the short path
+    /// pays for none of its registers.
+    #[inline(never)]
+    fn execute_raw_general(
         &self,
         program: &CompiledExpr,
         context: &Context<'_>,
@@ -167,6 +221,69 @@ impl ExpressionKernel for InstalledKernel {
             sdt,
             |outputs, _| outputs[layout.value()],
         )
+    }
+
+    /// [`ExpressionKernel::linearize`] off the short path.
+    #[inline(never)]
+    fn linearize_general(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &mut [SdtState],
+        node_partials: &mut [Value],
+        branch_partials: &mut [Value],
+    ) -> Option<Linearized> {
+        let layout = *self.layout();
+        if node_partials.len() != layout.nodes || branch_partials.len() != layout.branches {
+            record_kernel_decline(KernelDecline::Inputs);
+            return None;
+        }
+        if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
+            return None;
+        }
+        let point = Self::point(program, context);
+        self.run(
+            self.shape.value + 1,
+            layout.linearize_variables(),
+            &point,
+            sdt,
+            |outputs, wide| linearized(&layout, outputs, wide, node_partials, branch_partials),
+        )
+    }
+
+    fn point<'a>(program: &'a CompiledExpr, context: &'a Context<'_>) -> Point<'a> {
+        Point {
+            nodes: context.voltages,
+            branches: context.currents,
+            time: context.time,
+            frequency: context.frequency,
+            temperature: context.temperature,
+            gmin: context.gmin,
+            program,
+            tables: &program.lookup_tables,
+        }
+    }
+}
+
+impl ExpressionKernel for InstalledKernel {
+    fn execute_raw(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &mut [SdtState],
+    ) -> Option<Value> {
+        let shape = &*self.shape;
+        if self.short(context) {
+            let mut variables = [0.0; variable::SDT + 1];
+            return match self.run_short(shape.value, program, context, &mut variables) {
+                Err(RunError::Short) => {
+                    record_kernel_decline(KernelDecline::Inputs);
+                    None
+                }
+                _ => Some(variables[variable::SDT]),
+            };
+        }
+        self.execute_raw_general(program, context, sdt)
     }
 
     fn derivative(
@@ -201,7 +318,7 @@ impl ExpressionKernel for InstalledKernel {
             frequency: context.frequency,
             temperature: context.temperature,
             gmin: context.gmin,
-            small_signal: context.program.small_signal_value(),
+            program: context.program,
             tables: &context.program.lookup_tables,
         };
         self.run(
@@ -233,41 +350,61 @@ impl ExpressionKernel for InstalledKernel {
         node_partials: &mut [Value],
         branch_partials: &mut [Value],
     ) -> Option<Linearized> {
-        let layout = *self.layout();
-        if node_partials.len() != layout.nodes || branch_partials.len() != layout.branches {
-            record_kernel_decline(KernelDecline::Inputs);
-            return None;
+        let shape = &*self.shape;
+        let layout = &shape.layout;
+        let count = layout.linearize_variables();
+        if count <= SHORT_VARIABLES
+            && node_partials.len() == layout.nodes
+            && branch_partials.len() == layout.branches
+            && self.short(context)
+        {
+            let mut variables = [0.0; SHORT_VARIABLES];
+            let variables = &mut variables[..count];
+            return match self.run_short(shape.value + 1, program, context, variables) {
+                Err(RunError::Short) => {
+                    record_kernel_decline(KernelDecline::Inputs);
+                    None
+                }
+                status => Some(linearized(
+                    layout,
+                    variables,
+                    status.is_err(),
+                    node_partials,
+                    branch_partials,
+                )),
+            };
         }
-        if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
-            return None;
-        }
-        let point = Self::point(program, context);
-        self.run(
-            self.shape.value + 1,
-            layout.linearize_variables(),
-            &point,
-            sdt,
-            |outputs, wide| {
-                let value = outputs[layout.value()];
-                let abandoned = match layout.abandon {
-                    Abandon::Never => false,
-                    Abandon::Always => true,
-                    Abandon::AtRuntime => outputs[layout.abandon_flag()] != 0.0,
-                };
-                let partials = if abandoned {
-                    Partials::Abandoned
-                } else if wide {
-                    record_kernel_decline(KernelDecline::Wide);
-                    Partials::Wide
-                } else {
-                    let lanes = &outputs[layout.partials()..];
-                    node_partials.copy_from_slice(&lanes[..layout.nodes]);
-                    branch_partials
-                        .copy_from_slice(&lanes[layout.nodes..layout.nodes + layout.branches]);
-                    Partials::Computed
-                };
-                Linearized { value, partials }
-            },
-        )
+        self.linearize_general(program, context, sdt, node_partials, branch_partials)
     }
+}
+
+/// The linearization a call's `outputs` hold: its value, and its partials
+/// copied into `node_partials` and `branch_partials` unless abandoned, or
+/// unless a derivative went `wide`.
+#[inline(always)]
+fn linearized(
+    layout: &Layout,
+    outputs: &[f64],
+    wide: bool,
+    node_partials: &mut [Value],
+    branch_partials: &mut [Value],
+) -> Linearized {
+    let value = outputs[layout.value()];
+    let abandoned = match layout.abandon {
+        Abandon::Never => false,
+        Abandon::Always => true,
+        Abandon::AtRuntime => outputs[layout.abandon_flag()] != 0.0,
+    };
+    let partials = if abandoned {
+        Partials::Abandoned
+    } else if wide {
+        record_kernel_decline(KernelDecline::Wide);
+        Partials::Wide
+    } else {
+        let lanes = &outputs[layout.partials()..];
+        node_partials.copy_from_slice(&lanes[..layout.nodes]);
+        branch_partials.copy_from_slice(&lanes[layout.nodes..layout.nodes + layout.branches]);
+        Partials::Computed
+    };
+    Linearized { value, partials }
 }
