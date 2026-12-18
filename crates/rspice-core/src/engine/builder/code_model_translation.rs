@@ -20,6 +20,10 @@
 
 use super::*;
 use crate::circuit::TranslatedTransfer;
+use crate::netlist::rational_realization::{
+    RationalTransfer, RealizationError, RealizationPart, RealizationSink, TransferInput,
+    TransferQuantity, realize_rational_transfer,
+};
 use crate::netlist::{CodeModelTranslationRole, ElementProvenance, SourceMultiplicity, SourceSpec};
 use crate::xspice::{
     AnalogInputConnection, CodeModelRegistry, PortConnection, PortSpec, PortType, XspiceInstance,
@@ -827,24 +831,18 @@ fn translate_meter(
     Ok(())
 }
 
-/// `s_xfer`: the code model's controller-canonical realization, balanced so
-/// that every value it stamps sits near 1.
+/// `s_xfer`: the rational transfer every LAPLACE source is realized with
+/// ([`realize_rational_transfer`]), carrying the code model's gain, in_offset
+/// and int_ic.
 ///
 /// The code model realizes N(s/ω_d)/D(s/ω_d) (coefficients authored from the
 /// highest power down) on states x_k with x_k' = x_{k+1} below the top and
 /// x_{n-1}' = g'·u − Σ a_k x_k, u = in + in_offset, a_k = d_k ω_d^{n-k}/d_n,
-/// g' = gain·ω_d^n/d_n; `int_ic` holds those states. Its output is
-/// Σ c_k x_k + b_n g' u with b_k = n_k ω_d^{-k} and c_k = b_k − b_n a_k.
-///
-/// This realization keeps the states, scaled: z_k = λ·Ω^{-k}·x_k, with each
-/// integrator a 1/Ω capacitor. Ω and λ are powers of two, so the scaling
-/// itself rounds nothing: Ω is the geometric mean of the nonzero poles'
-/// magnitudes, and λ balances the input feed against the output taps. A
-/// factor s^m common to numerator and denominator is cancelled first: its m
-/// lowest states feed nothing and nothing reads them, so their `int_ic`
-/// cannot change any answer. A transfer that is identically zero drives zero.
-/// Only a value still outside the double range after balancing is refused,
-/// by name.
+/// g' = gain·ω_d^n/d_n; `int_ic` holds those states, from the top one down,
+/// through every operating point. The realization keeps those states, scaled
+/// by powers of two, so a held int_ic means what it means to the code model.
+/// A value still outside the double range after balancing is refused by the
+/// parameter it comes from.
 fn translate_s_xfer(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
@@ -852,338 +850,114 @@ fn translate_s_xfer(
 ) -> Result<(), SimulationError> {
     let input = ports.require(emitter.owner, "s_xfer", "in", ports.input("in"))?;
     let output = ports.require(emitter.owner, "s_xfer", "out", ports.output("out"))?;
-    // `init` has refused non-finite coefficients, a numerator longer than
-    // the denominator, a zero leading denominator coefficient and a zero or
-    // non-finite denormalized_freq, in the code model's words.
+    // `init` has refused non-finite coefficients, a zero leading denominator
+    // coefficient and a zero or non-finite denormalized_freq, in the code
+    // model's words.
     let numerator = instance.real_vector_param("num_coeff").unwrap_or(&[]);
     let denominator = instance.real_vector_param("den_coeff").unwrap_or(&[]);
-    let gain = instance.param("gain");
-    let in_offset = instance.param("in_offset");
+    let int_ic = instance.real_vector_param("int_ic").unwrap_or(&[]);
     let order = denominator.len() - 1;
+    // The code model lists coefficients highest power first, and int_ic from
+    // the top state down.
+    let num: Vec<f64> = numerator.iter().rev().copied().collect();
     let den: Vec<f64> = denominator.iter().rev().copied().collect();
-    let num: Vec<f64> = (0..=order)
-        .map(|power| {
-            numerator
-                .len()
-                .checked_sub(1 + power)
-                .map_or(0.0, |index| numerator[index])
-        })
+    let initial: Vec<f64> = (0..order)
+        .map(|power| int_ic.get(order - 1 - power).copied().unwrap_or(0.0))
         .collect();
+    // A current-probe input is a zero-volt branch whatever the transfer.
+    let control = emitter.control(&input);
+    // A numerator listing more coefficients than the denominator is improper,
+    // and the code model, as ngspice's does, then sets its output to zero.
+    if numerator.len() > denominator.len() {
+        emitter.drive_linear(&output, &[], 0.0);
+        return Ok(());
+    }
     let owner = emitter.owner.to_string();
-    let refuse = |what: &str| {
+    let realization = realize_rational_transfer(
+        &RationalTransfer {
+            numerator: &num,
+            denominator: &den,
+            gain: instance.param("gain"),
+            frequency: instance.param("denormalized_freq"),
+            input_offset: instance.param("in_offset"),
+            initial_states: Some(&initial),
+        },
+        &match &control {
+            Control::Voltage(pos, neg) => TransferInput::Voltage(pos.clone(), neg.clone()),
+            Control::Branch(branch) => TransferInput::Current(branch.clone()),
+        },
+        &mut TranslatedStates(emitter),
+    )
+    .map_err(|error| {
+        let what = match error {
+            RealizationError::OutOfRange(quantity) => match quantity {
+                TransferQuantity::Frequency => "denormalized_freq".to_string(),
+                TransferQuantity::InputGain => "gain".to_string(),
+                TransferQuantity::InputOffset => "in_offset".to_string(),
+                TransferQuantity::Quotient => "gain × num_coeff / den_coeff".to_string(),
+                TransferQuantity::Feedthrough => "gain × num_coeff[0] / den_coeff[0]".to_string(),
+                TransferQuantity::Numerator => "gain × num_coeff".to_string(),
+                TransferQuantity::NumeratorCoefficient(power) => {
+                    match numerator.len().checked_sub(1 + power) {
+                        Some(index) => format!("num_coeff[{index}]"),
+                        None => "num_coeff".to_string(),
+                    }
+                }
+                TransferQuantity::DenominatorCoefficient(power) => {
+                    format!("den_coeff[{}]", order - power)
+                }
+                TransferQuantity::InitialState(power) => format!("int_ic[{}]", order - 1 - power),
+            },
+            // `init` refused these first.
+            other => {
+                return SimulationError::Circuit(format!(
+                    "XSPICE instance '{owner}' (s_xfer): {other}"
+                ));
+            }
+        };
         SimulationError::Circuit(format!(
             "XSPICE instance '{owner}' (s_xfer) cannot be realized: {what} is outside the \
              double-precision range even after its transfer is balanced"
         ))
-    };
-    let normal = |value: Scaled, what: &str| value.normal().ok_or_else(|| refuse(what));
-    // A current-probe input is a zero-volt branch whatever the transfer.
-    let control = emitter.control(&input);
-    if gain == 0.0 || num.iter().all(|&coefficient| coefficient == 0.0) {
-        emitter.drive_linear(&output, &[], 0.0);
-        return Ok(());
-    }
-    let lowest = |coefficients: &[f64]| coefficients.iter().position(|&value| value != 0.0);
-    let common = lowest(&num)
-        .unwrap_or(order)
-        .min(lowest(&den).unwrap_or(order));
-    let leading = Scaled::new(den[order]);
-    let feedthrough = Scaled::new(gain).mul(Scaled::new(num[order])).div(leading);
-    let num_name = |power: usize| match numerator.len().checked_sub(1 + power) {
-        Some(index) => format!("num_coeff[{index}]"),
-        None => "num_coeff".to_string(),
-    };
-    if common == order {
-        // A constant quotient, after any common power of s.
-        let direct = normal(feedthrough, "gain × num_coeff / den_coeff")?;
-        let constant = normal(feedthrough.mul(Scaled::new(in_offset)), "in_offset")?;
-        emitter.drive_linear(&output, &[(control, direct)], constant);
-        return Ok(());
-    }
-    let frequency = Scaled::new(instance.param("denormalized_freq"));
-    // Ω: the geometric mean of the nonzero poles' magnitudes, |a_j|^(1/(n−j))
-    // for the lowest nonzero a_j; with every pole at the origin, |ω_d|.
-    let scale_log2 = match (common..order).find(|&power| den[power] != 0.0) {
-        Some(power) => {
-            frequency.log2_abs()
-                + (Scaled::new(den[power]).log2_abs() - leading.log2_abs()) / (order - power) as f64
-        }
-        None => frequency.log2_abs(),
-    };
-    // Held where both Ω and the 1/Ω capacitance are normal doubles; past
-    // that the poles' own values carry the rest of the scale.
-    let scale_exponent = (scale_log2.round() as i64).clamp(-1022, 1022);
-    let omega_scale = normal(Scaled::power_of_two(scale_exponent), "denormalized_freq")?;
-    let capacitance = normal(Scaled::power_of_two(-scale_exponent), "denormalized_freq")?;
-    let rho = frequency.mul(Scaled::power_of_two(-scale_exponent));
-    let power_of = |base: Scaled, exponent: usize| {
-        (0..exponent).fold(Scaled::new(1.0), |product, _| product.mul(base))
-    };
-    // ã_k = (d_k/d_n)·ρ^{n−k}, monic.
-    let feedback: Vec<Scaled> = (common..=order)
-        .map(|power| {
-            Scaled::new(den[power])
-                .div(leading)
-                .mul(power_of(rho, order - power))
-        })
-        .collect();
-    // c_k·Ω^k = ρ^{-k}·(n_k − n_n·d_k/d_n): the output weights before λ.
-    let mut weights = Vec::with_capacity(order - common);
-    for power in common..order {
-        let correction = Scaled::new(num[order])
-            .mul(Scaled::new(den[power]))
-            .div(leading);
-        let difference = Scaled::new(num[power]).add(correction.neg());
-        weights.push(difference.div(power_of(rho, power)));
-    }
-    let input_weight = Scaled::new(gain).div(leading).mul(power_of(rho, order));
-    let direct = normal(feedthrough, "gain × num_coeff[0] / den_coeff[0]")?;
-    // Every product γ·ĉ_k is a coefficient of the balanced transfer itself.
-    for weight in &weights {
-        normal(weight.mul(input_weight), "gain × num_coeff")?;
-    }
-    let tap_log2 = weights
+    })?;
+    let mut terms: Vec<(Control, f64)> = realization
+        .taps
         .iter()
-        .filter(|weight| !weight.is_zero())
-        .map(|weight| weight.log2_abs())
-        .fold(f64::NEG_INFINITY, f64::max);
-    // A numerator that is the feedthrough times the denominator reads no
-    // state; its states still run, as the code model's do.
-    let lambda_exponent = if tap_log2.is_finite() {
-        (0.5 * (tap_log2 - input_weight.log2_abs())).round() as i64
-    } else {
-        (-input_weight.log2_abs()).round() as i64
-    };
-    let lambda = Scaled::power_of_two(lambda_exponent);
-    let top_gain = normal(input_weight.mul(lambda), "gain")?;
-    let int_ic = instance.real_vector_param("int_ic").unwrap_or(&[]);
-    let states: Vec<String> = (common..order)
-        .map(|_| emitter.hidden_name("state"))
+        .map(|(state, tap)| (Control::Voltage(state.clone(), "0".to_string()), *tap))
         .collect();
-    for (state, power) in states.iter().zip(common..order) {
-        let ic = int_ic.get(order - 1 - power).copied().unwrap_or(0.0);
-        let held = normal(
-            lambda
-                .mul(Scaled::power_of_two(-scale_exponent * power as i64))
-                .mul(Scaled::new(ic)),
-            &format!("int_ic[{}]", order - 1 - power),
-        )?;
-        let name = emitter.hidden_name("integrator");
-        emitter.push(
-            name,
-            vec![state.clone(), "0".to_string()],
-            ElementKind::Capacitor {
-                value: capacitance,
-                value_expr: None,
-                initial_voltage: Some(held),
-                model: None,
-                instance_params: Vec::new(),
-                deferred_params: Vec::new(),
-            },
-            CodeModelTranslationRole::HeldState,
-        );
+    if realization.direct != 0.0 {
+        terms.push((control, realization.direct));
     }
-    // Each state's derivative is a current into its capacitor.
-    let feed = |emitter: &mut Emitter<'_>, state: &str, control: Control, gain: f64| {
-        let name = emitter.hidden_name("feed");
-        let kind = match control {
-            Control::Voltage(cp, cn) => ElementKind::Vccs {
-                transconductance: gain,
-                transconductance_expr: None,
-                multiplicity: SourceMultiplicity::default(),
-                control_nodes: (cp, cn),
-            },
-            Control::Branch(branch) => ElementKind::Cccs {
-                gain,
-                gain_expr: None,
-                control_element: branch,
-            },
-        };
-        emitter.push(
-            name,
-            vec!["0".to_string(), state.to_string()],
-            kind,
-            CodeModelTranslationRole::Helper,
-        );
-    };
-    for pair in states.windows(2) {
-        feed(
-            emitter,
-            &pair[0],
-            Control::Voltage(pair[1].clone(), "0".to_string()),
-            1.0,
-        );
-    }
-    let top = &states[states.len() - 1];
-    feed(emitter, top, control.clone(), top_gain);
-    let top_offset = normal(
-        input_weight.mul(lambda).mul(Scaled::new(in_offset)),
-        "in_offset",
-    )?;
-    if top_offset != 0.0 {
-        let name = emitter.hidden_name("feed");
-        emitter.push(
-            name,
-            vec!["0".to_string(), top.clone()],
-            ElementKind::CurrentSource(SourceSpec::Dc(top_offset)),
-            CodeModelTranslationRole::Helper,
-        );
-    }
-    let mut denominator = Vec::with_capacity(feedback.len());
-    for (index, coefficient) in feedback.iter().enumerate() {
-        let power = common + index;
-        let value = normal(*coefficient, &format!("den_coeff[{}]", order - power))?;
-        denominator.push(value);
-        if power < order && value != 0.0 {
-            feed(
-                emitter,
-                top,
-                Control::Voltage(states[index].clone(), "0".to_string()),
-                -value,
-            );
-        }
-    }
-    let mut terms = Vec::with_capacity(weights.len() + 1);
-    for (index, weight) in weights.iter().enumerate() {
-        let tap = normal(weight.div(lambda), &num_name(common + index))?;
-        if tap != 0.0 {
-            terms.push((
-                Control::Voltage(states[index].clone(), "0".to_string()),
-                tap,
-            ));
-        }
-    }
-    if direct != 0.0 {
-        terms.push((control, direct));
-    }
-    let constant = normal(feedthrough.mul(Scaled::new(in_offset)), "in_offset")?;
-    emitter.drive_linear(&output, &terms, constant);
-    emitter.transfer = Some(TranslatedTransfer {
+    emitter.drive_linear(&output, &terms, realization.constant);
+    emitter.transfer = realization.poles.map(|poles| TranslatedTransfer {
         owner,
-        denominator,
-        frequency_scale: omega_scale,
-        input_gain: top_gain,
+        denominator: poles.denominator,
+        frequency_scale: poles.frequency_scale,
+        input_gain: poles.input_gain,
     });
     Ok(())
 }
 
-/// A value as m·2^e, m in [0.5, 1), so the products a balanced transfer
-/// stamps are formed exactly as their factors allow, without an
-/// intermediate overflowing or underflowing before the product does.
-#[derive(Clone, Copy, Debug)]
-struct Scaled {
-    mantissa: f64,
-    exponent: i64,
-}
+/// An `s_xfer` realization's states, named and owned as the translation's:
+/// each state a held integrator, each term of a derivative a helper.
+struct TranslatedStates<'e, 'a>(&'e mut Emitter<'a>);
 
-impl Scaled {
-    /// `value`; a non-finite one is beyond every range.
-    fn new(value: f64) -> Self {
-        if !value.is_finite() {
-            return Self {
-                mantissa: 0.5,
-                exponent: 1 << 20,
-            };
-        }
-        if value == 0.0 {
-            return Self {
-                mantissa: 0.0,
-                exponent: 0,
-            };
-        }
-        // A subnormal is scaled into the normal range first, exactly.
-        let (value, shift) = if value.abs() < f64::MIN_POSITIVE {
-            (value * 2f64.powi(64), -64)
-        } else {
-            (value, 0)
+impl RealizationSink for TranslatedStates<'_, '_> {
+    fn state_node(&mut self, _index: usize) -> String {
+        self.0.hidden_name("state")
+    }
+
+    fn add(&mut self, part: RealizationPart<'_>, nodes: Vec<String>, kind: ElementKind) {
+        let (role, name) = match part {
+            RealizationPart::State { .. } => (
+                CodeModelTranslationRole::HeldState,
+                self.0.hidden_name("integrator"),
+            ),
+            RealizationPart::Derivative { .. } => {
+                (CodeModelTranslationRole::Helper, self.0.hidden_name("feed"))
+            }
         };
-        let bits = value.to_bits();
-        let biased = ((bits >> 52) & 0x7ff) as i64;
-        let mantissa = f64::from_bits((bits & !(0x7ff << 52)) | (1022 << 52));
-        Self {
-            mantissa,
-            exponent: biased - 1022 + shift,
-        }
-    }
-
-    fn power_of_two(exponent: i64) -> Self {
-        Self {
-            mantissa: 0.5,
-            exponent: exponent + 1,
-        }
-    }
-
-    fn renormalized(mantissa: f64, exponent: i64) -> Self {
-        let scaled = Self::new(mantissa);
-        Self {
-            mantissa: scaled.mantissa,
-            exponent: if mantissa == 0.0 {
-                0
-            } else {
-                scaled.exponent + exponent
-            },
-        }
-    }
-
-    fn mul(self, other: Self) -> Self {
-        Self::renormalized(
-            self.mantissa * other.mantissa,
-            self.exponent + other.exponent,
-        )
-    }
-
-    /// `self / other`, `other` nonzero.
-    fn div(self, other: Self) -> Self {
-        Self::renormalized(
-            self.mantissa / other.mantissa,
-            self.exponent - other.exponent,
-        )
-    }
-
-    /// `self + other`, rounded once.
-    fn add(self, other: Self) -> Self {
-        if self.is_zero() {
-            return other;
-        }
-        if other.is_zero() {
-            return self;
-        }
-        let top = self.exponent.max(other.exponent);
-        // A term more than 2^1000 below the other is below its rounding.
-        let aligned = |value: Self| match value.exponent - top {
-            shift if shift < -1000 => 0.0,
-            shift => value.mantissa * 2f64.powi(shift as i32),
-        };
-        Self::renormalized(aligned(self) + aligned(other), top)
-    }
-
-    fn neg(self) -> Self {
-        Self {
-            mantissa: -self.mantissa,
-            exponent: self.exponent,
-        }
-    }
-
-    fn is_zero(self) -> bool {
-        self.mantissa == 0.0
-    }
-
-    fn log2_abs(self) -> f64 {
-        self.mantissa.abs().log2() + self.exponent as f64
-    }
-
-    /// The value as a double, when it is zero or a normal finite double.
-    fn normal(self) -> Option<f64> {
-        if self.is_zero() {
-            return Some(0.0);
-        }
-        // |value| lies in [2^(e−1), 2^e): normal from e − 1 = −1022, finite to
-        // e = 1024. (2m)·2^(e−1) is exact, 2m in [1, 2).
-        let exponent = self.exponent - 1;
-        if !(-1022..=1023).contains(&exponent) {
-            return None;
-        }
-        Some(2.0 * self.mantissa * f64::from_bits(((exponent + 1023) as u64) << 52))
+        self.0.push(name, nodes, kind, role);
     }
 }
 

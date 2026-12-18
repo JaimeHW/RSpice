@@ -31,7 +31,11 @@
 
 use super::{DelayTime, Element, ElementKind, ParseError, SourceMultiplicity, delay_line};
 use crate::Value;
-use crate::netlist::{ElementProvenance, FrequencyResponse};
+use crate::netlist::rational_realization::{
+    RationalTransfer, RealizationPart, RealizationSink, TransferInput, expression_number,
+    realize_rational_transfer,
+};
+use crate::netlist::{ElementProvenance, FrequencyResponse, SynthesizedTransferForm};
 use num_complex::Complex64;
 
 //=============================================================================
@@ -830,16 +834,6 @@ pub(super) fn parse_laplace(
 // State-space synthesis
 //=============================================================================
 
-fn fmt_value(v: Value) -> String {
-    // `Display` for f64 is shortest-round-trip; wrap negatives so the
-    // generated expressions never produce `--` or `+-` sequences.
-    if v < 0.0 {
-        format!("({v})")
-    } else {
-        format!("{v}")
-    }
-}
-
 /// Synthesize the parse-time realization of a LAPLACE controlled source.
 ///
 /// Returns the replacement elements: `n` grounded capacitors (one per
@@ -969,7 +963,7 @@ fn pointwise_transfer(
         Element {
             name: name.to_string(),
             kind: behavioral(
-                format!("{}*V({input_node})", fmt_value(dc.re)),
+                format!("{}*V({input_node})", expression_number(dc.re)),
                 voltage_output,
             ),
             nodes: vec![node_pos.to_string(), node_neg.to_string()],
@@ -982,11 +976,15 @@ fn pointwise_transfer(
 ///
 /// This is the half of [`synthesize_laplace`] that follows parsing, split out
 /// because a filter designed from a specification rather than written down as
-/// a ratio of polynomials -- PSpice's CHEBYSHEV sources -- has to reach exactly
-/// the same realization. `form` names the authoring keyword in error messages
-/// and travels with the generated elements, so a failure points at the source
-/// the user actually wrote and nothing downstream has to guess where the
-/// realization came from.
+/// a ratio of polynomials -- PSpice's CHEBYSHEV sources -- and a fitted
+/// frequency table have to reach exactly the same realization. `form` names
+/// the authoring keyword in error messages and travels with the generated
+/// elements, so a failure points at the source the user actually wrote and
+/// nothing downstream has to guess where the realization came from.
+///
+/// The realization itself is [`realize_rational_transfer`]'s: state `k` is
+/// node `{name}.__X{k}` on capacitor `{name}.__CX{k}`, fed by `{name}.__DX{k}`,
+/// and the output is one behavioral source on the owner's terminals.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn synthesize_rational_transfer(
     name: &str,
@@ -996,246 +994,112 @@ pub(super) fn synthesize_rational_transfer(
     num: Vec<Value>,
     den: Vec<Value>,
     voltage_output: bool,
-    form: crate::netlist::SynthesizedTransferForm,
+    form: SynthesizedTransferForm,
     line_num: usize,
 ) -> Result<Vec<Element>, ParseError> {
     let fail = |message: String| ParseError::Syntax {
         line: line_num,
         message: format!("{} source '{name}': {message}", form.label()),
     };
-
-    let require_stable_filter = matches!(form, crate::netlist::SynthesizedTransferForm::Chebyshev);
-
-    if num.is_empty() || den.is_empty() {
-        return Err(fail(
-            "transfer function requires non-empty numerator and denominator polynomials"
-                .to_string(),
-        ));
-    }
-    if num
-        .iter()
-        .chain(&den)
-        .any(|coefficient| !coefficient.is_finite())
-    {
-        return Err(fail(
-            "transfer-function coefficients must all be finite".to_string(),
-        ));
-    }
-    if den.last() == Some(&0.0) {
-        return Err(fail(
-            "transfer function denominator must have a non-zero leading coefficient".to_string(),
-        ));
-    }
-
-    let n = den.len() - 1; // denominator degree
-    if num.len() - 1 > n {
-        return Err(fail(format!(
-            "improper transfer function (numerator degree {} exceeds denominator degree {})",
-            num.len() - 1,
-            n
-        )));
-    }
-
-    // Monic denominator.
-    let lead = *den.last().expect("non-empty denominator");
-    let a: Vec<Value> = den.iter().map(|c| c / lead).collect();
-    let normalized_num: Vec<Value> = num.iter().map(|c| c / lead).collect();
-    if require_stable_filter
-        && (den
-            .iter()
-            .zip(&a)
-            .any(|(before, after)| *before != 0.0 && *after == 0.0)
-            || num
-                .iter()
-                .zip(&normalized_num)
-                .any(|(before, after)| *before != 0.0 && *after == 0.0))
-    {
-        return Err(fail(
-            "filter normalization lost a required nonzero coefficient".to_string(),
-        ));
-    }
-    let num = normalized_num;
-    if a.iter()
-        .chain(&num)
-        .any(|coefficient| !coefficient.is_finite())
-    {
-        return Err(fail(
-            "transfer-function normalization produced non-finite coefficients".to_string(),
-        ));
-    }
-
-    // Direct feedthrough and strictly-proper remainder: N = d·D + R.
-    let d = if num.len() - 1 == n && n > 0 {
-        num[n]
-    } else if n == 0 {
-        num[0]
-    } else {
-        0.0
+    let mut states = GeneratedStates {
+        owner: name,
+        form,
+        elements: Vec::new(),
     };
-    let r: Vec<Value> = (0..n)
-        .map(|k| num.get(k).unwrap_or(&0.0) - d * a[k])
-        .collect();
-
-    let output_kind = |expression: String| -> ElementKind {
-        if voltage_output {
-            ElementKind::BehavioralVoltage {
-                expression,
-                tc1: 0.0,
-                tc2: 0.0,
-                multiplicity: SourceMultiplicity::default(),
-                jacobian: true,
-            }
-        } else {
-            ElementKind::BehavioralCurrent {
-                expression,
-                tc1: 0.0,
-                tc2: 0.0,
-                multiplicity: SourceMultiplicity::default(),
-                jacobian: true,
-            }
-        }
-    };
-
-    let mut elements = Vec::new();
-
-    // Pure gain: no states needed.
-    if n == 0 {
-        elements.push(Element {
-            name: name.to_string(),
-            kind: output_kind(format!("{}*({})", fmt_value(d), input_expr)),
-            nodes: vec![node_pos.to_string(), node_neg.to_string()],
-            provenance: crate::netlist::ElementProvenance::Authored,
-        });
-        return Ok(elements);
-    }
-
-    // Frequency scaling ω₀ keeps state magnitudes and conductances O(1):
-    // a₀^(1/n) is the geometric mean of the pole magnitudes; for poles at
-    // the origin fall back to the largest remaining coefficient scale.
-    let mut omega0 = if a[0].abs() > 0.0 {
-        a[0].abs().powf(1.0 / n as Value)
-    } else {
-        (0..n)
-            .filter(|k| a[*k].abs() > 0.0)
-            .map(|k| a[k].abs().powf(1.0 / (n - k) as Value))
-            .fold(0.0f64, f64::max)
-    };
-    if !(omega0.is_finite() && omega0 > 0.0) {
-        omega0 = 1.0;
-    }
-    omega0 = omega0.clamp(1e-6, 1e15);
-
-    let a_hat: Vec<Value> = (0..n).map(|k| a[k] / omega0.powi((n - k) as i32)).collect();
-    let b_hat: Vec<Value> = (0..n).map(|k| r[k] / omega0.powi((n - k) as i32)).collect();
-    if a_hat
-        .iter()
-        .chain(&b_hat)
-        .any(|coefficient| !coefficient.is_finite())
+    let realization = realize_rational_transfer(
+        &RationalTransfer {
+            numerator: &num,
+            denominator: &den,
+            gain: 1.0,
+            frequency: 1.0,
+            input_offset: 0.0,
+            initial_states: None,
+        },
+        &TransferInput::Expression(input_expr.to_string()),
+        &mut states,
+    )
+    .map_err(|error| fail(error.to_string()))?;
+    // A designed filter always has a nonzero constant term in its denominator
+    // and a nonzero numerator; one that lost either to underflow while it was
+    // designed is not the filter that was asked for.
+    if matches!(form, SynthesizedTransferForm::Chebyshev)
+        && (den.first() == Some(&0.0) || num.iter().all(|coefficient| *coefficient == 0.0))
     {
         return Err(fail(
-            "state-space scaling produced non-finite coefficients".to_string(),
+            "filter coefficients lost a required nonzero term to underflow".to_string(),
         ));
     }
-    let dc_determined = a_hat[0] != 0.0;
-    let scaling_lost_nonzero = a[..n]
-        .iter()
-        .zip(&a_hat)
-        .chain(r.iter().zip(&b_hat))
-        .any(|(before, after)| *before != 0.0 && *after == 0.0);
-    if require_stable_filter
-        && (!dc_determined || scaling_lost_nonzero || b_hat.iter().all(|value| *value == 0.0))
-    {
-        return Err(fail(
-            "filter coefficients lost a required nonzero term during state-space scaling"
-                .to_string(),
-        ));
-    }
-
-    let state_node = |i: usize| format!("{}.__X{}", name, i);
-    let cap_value = 1.0 / omega0;
-    for i in 1..=n {
-        let node = state_node(i);
-        elements.push(Element {
-            name: format!("{}.__CX{}", name, i),
-            kind: ElementKind::Capacitor {
-                value: cap_value,
-                value_expr: None,
-                initial_voltage: None,
-                model: None,
-                instance_params: Vec::new(),
-                deferred_params: Vec::new(),
-            },
-            nodes: vec![node.clone(), "0".to_string()],
-            provenance: crate::netlist::ElementProvenance::GeneratedDynamicInternalNode {
-                owner: name.to_string(),
-                form,
-                node,
-            },
-        });
-    }
-
-    // Chain integrators: dz_i/dτ = z_{i+1} (current injected into z_i).
-    for i in 1..n {
-        elements.push(Element {
-            name: format!("{}.__DX{}", name, i),
-            kind: ElementKind::BehavioralCurrent {
-                expression: format!("V({})", state_node(i + 1)),
-                tc1: 0.0,
-                tc2: 0.0,
-                multiplicity: SourceMultiplicity::default(),
-                jacobian: true,
-            },
-            nodes: vec!["0".to_string(), state_node(i)],
-            provenance: crate::netlist::ElementProvenance::GeneratedDynamicStateDerivative {
-                owner: name.to_string(),
-                form,
-                dc_determined,
-            },
-        });
-    }
-
-    // Last state: dz_n/dτ = −Σ a_hat[k] z_{k+1} + u.
-    let mut feedback_terms: Vec<String> = (0..n)
-        .filter(|k| a_hat[*k] != 0.0)
-        .map(|k| format!("-{}*V({})", fmt_value(a_hat[k]), state_node(k + 1)))
-        .collect();
-    feedback_terms.push(format!("({})", input_expr));
-    elements.push(Element {
-        name: format!("{}.__DX{}", name, n),
-        kind: ElementKind::BehavioralCurrent {
-            expression: feedback_terms.join(" + "),
+    let expression = realization.output_expression(input_expr);
+    let kind = if voltage_output {
+        ElementKind::BehavioralVoltage {
+            expression,
             tc1: 0.0,
             tc2: 0.0,
             multiplicity: SourceMultiplicity::default(),
             jacobian: true,
-        },
-        nodes: vec!["0".to_string(), state_node(n)],
-        provenance: crate::netlist::ElementProvenance::GeneratedDynamicStateDerivative {
-            owner: name.to_string(),
-            form,
-            dc_determined,
-        },
-    });
-
-    // Output: y = Σ b̂_k z_{k+1} + d·u.
-    let mut output_terms: Vec<String> = (0..n)
-        .filter(|k| b_hat[*k] != 0.0)
-        .map(|k| format!("{}*V({})", fmt_value(b_hat[k]), state_node(k + 1)))
-        .collect();
-    if d != 0.0 {
-        output_terms.push(format!("{}*({})", fmt_value(d), input_expr));
-    }
-    if output_terms.is_empty() {
-        output_terms.push("0".to_string());
-    }
+        }
+    } else {
+        ElementKind::BehavioralCurrent {
+            expression,
+            tc1: 0.0,
+            tc2: 0.0,
+            multiplicity: SourceMultiplicity::default(),
+            jacobian: true,
+        }
+    };
+    let mut elements = states.elements;
     elements.push(Element {
         name: name.to_string(),
-        kind: output_kind(output_terms.join(" + ")),
+        kind,
         nodes: vec![node_pos.to_string(), node_neg.to_string()],
-        provenance: crate::netlist::ElementProvenance::Authored,
+        provenance: ElementProvenance::Authored,
     });
-
     Ok(elements)
+}
+
+/// The elements a parse-time realization generates, named after their owner.
+struct GeneratedStates<'a> {
+    owner: &'a str,
+    form: SynthesizedTransferForm,
+    elements: Vec<Element>,
+}
+
+impl RealizationSink for GeneratedStates<'_> {
+    fn state_node(&mut self, index: usize) -> String {
+        format!("{}.__X{}", self.owner, index + 1)
+    }
+
+    fn add(&mut self, part: RealizationPart<'_>, nodes: Vec<String>, kind: ElementKind) {
+        let owner = self.owner.to_string();
+        let (name, provenance) = match part {
+            RealizationPart::State { index, node } => (
+                format!("{}.__CX{}", self.owner, index + 1),
+                ElementProvenance::GeneratedDynamicInternalNode {
+                    owner,
+                    form: self.form,
+                    node: node.to_string(),
+                },
+            ),
+            // An expression input gives each state one derivative.
+            RealizationPart::Derivative {
+                index,
+                dc_determined,
+            } => (
+                format!("{}.__DX{}", self.owner, index + 1),
+                ElementProvenance::GeneratedDynamicStateDerivative {
+                    owner,
+                    form: self.form,
+                    dc_determined,
+                },
+            ),
+        };
+        self.elements.push(Element {
+            name,
+            kind,
+            nodes,
+            provenance,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1363,8 +1227,10 @@ mod tests {
 
     #[test]
     fn first_order_synthesis_has_expected_structure() {
-        // H = 1/(1 + s/wc): one state, cap 1/wc, unit feedback, unit output.
-        let wc = 6283.185307179586;
+        // H = 1/(1 + s/wc): one state on a 1/Ω capacitor, Ω the power of two
+        // nearest wc, fed by one behavioral current, read by the output.
+        let wc: f64 = 6283.185307179586;
+        let omega = 2f64.powi(wc.log2().round() as i32);
         let elements = synthesize_laplace(
             &no_parameter,
             "e1",
@@ -1380,10 +1246,15 @@ mod tests {
         // cap + state derivative + output
         assert_eq!(elements.len(), 3);
         match &elements[0].kind {
-            ElementKind::Capacitor { value, .. } => {
-                assert!((value - 1.0 / wc).abs() < 1e-12 / wc);
-            }
+            ElementKind::Capacitor { value, .. } => assert_eq!(*value, 1.0 / omega),
             other => panic!("expected capacitor, got {other:?}"),
+        }
+        match &elements[1].kind {
+            ElementKind::BehavioralCurrent { expression, .. } => {
+                assert!(expression.contains("V(e1.__X1)"), "{expression}");
+                assert!(expression.contains("(v(in))"), "{expression}");
+            }
+            other => panic!("expected behavioral state derivative, got {other:?}"),
         }
         match &elements[2].kind {
             ElementKind::BehavioralVoltage { expression, .. } => {
