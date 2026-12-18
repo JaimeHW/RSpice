@@ -156,7 +156,7 @@ impl PropertyCatalog {
             PropertyDefinition::new(COUPLING_CORE)
                 .with_display_name("Core")
                 .with_description(
-                    "None couples the windings linearly by the coupling coefficient. A Jiles-Atherton core links them through a saturating core with hysteresis, and reads each winding's inductance as its number of turns.",
+                    "None couples the windings linearly by the coupling coefficient. A Jiles-Atherton core links them through a saturating core with hysteresis: Turns gives each winding's turns on the core, and the windings' own inductances are not used.",
                 )
                 .with_type(PropertyType::Enum)
                 .with_default(PropertyValue::enumeration(
@@ -179,6 +179,18 @@ impl PropertyCatalog {
                 .with_type(PropertyType::String)
                 .with_default(PropertyValue::string(""))
                 .with_order(13)
+                .with_category("Electrical")
+                .with_visibility(with_core.clone()),
+        );
+        sheet.add(
+            PropertyDefinition::new("core_turns")
+                .with_display_name("Turns")
+                .with_description(
+                    "Each winding's number of turns on the core, in the order Windings lists them (for example: 100 50)",
+                )
+                .with_type(PropertyType::String)
+                .with_default(PropertyValue::string("100 100"))
+                .with_order(14)
                 .with_category("Electrical")
                 .with_visibility(with_core.clone()),
         );
@@ -226,17 +238,17 @@ impl PropertyCatalog {
             (
                 "core_area",
                 "Core area",
-                "Mean magnetic cross-section of the core",
-                1e-5,
-                "m²",
+                "Effective cross-section of the core, Ae on a core's data sheet",
+                10.0,
+                "mm²",
                 30,
             ),
             (
                 "core_path",
                 "Path length",
-                "Mean magnetic path length around the core",
-                0.01,
-                "m",
+                "Effective magnetic path length around the core, le on a core's data sheet",
+                10.0,
+                "mm",
                 31,
             ),
             (
@@ -244,7 +256,7 @@ impl PropertyCatalog {
                 "Air gap",
                 "Length of the air gap in the magnetic path",
                 0.0,
-                "m",
+                "mm",
                 32,
             ),
         ];
