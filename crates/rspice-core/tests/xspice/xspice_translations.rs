@@ -671,3 +671,207 @@ fn capacitoric_and_inductoric_run_a_periodic_steady_state() {
         }
     }
 }
+
+/// A lossy `tline` (z = 50 Ω, l = 1 m, a = 3 dB) driven through 50 Ω into
+/// `load`. Its line is the one ngspice's AC implies, propagation `α + jω/c0`
+/// with `α = a·ln10/40` nepers over the metre: a distortionless line whose
+/// impedance is `z` at every frequency.
+fn lossy_tline_deck(source: &str, load: f64) -> String {
+    format!(
+        "\
+* lossy tline
+vin in 0 {source}
+rs in p1 50
+a1 p1 0 p2 0 p1 0 p2 0 tl
+rl p2 0 {load}
+.model tl tline (l=1 z=50 a=3)
+.end
+"
+    )
+}
+
+/// The lossy line's loss, `α·l`, and its time of flight, `l/c0`.
+const TLINE_LOSS: f64 = 3.0 * std::f64::consts::LN_10 / 40.0;
+const TLINE_DELAY: f64 = 1.0 / 299_792_458.0;
+
+/// The terminated lossy line's `(V(p1), V(p2))` per volt of source at
+/// `omega`: with `H = e^{-αl - jωl/c0}` and the load's reflection `Gamma =
+/// (RL - z)/(RL + z)`, the input impedance is `z(1 + Gamma·H²)/(1 -
+/// Gamma·H²)` and `V(p2) = V(p1)(1 + Gamma)H/(1 + Gamma·H²)`.
+fn lossy_tline_exact(load: f64, omega: f64) -> (Complex64, Complex64) {
+    let h = Complex64::new(-TLINE_LOSS, -omega * TLINE_DELAY).exp();
+    let gamma = (load - 50.0) / (load + 50.0);
+    let reflected = gamma * h * h;
+    let input = 50.0 * (1.0 + reflected) / (1.0 - reflected);
+    let v1 = input / (input + 50.0);
+    (v1, v1 * (1.0 + gamma) * h / (1.0 + reflected))
+}
+
+/// A solve of a handful of unknowns whose entries are within a few ulps of
+/// their exact values: a few dozen roundings.
+const TLINE_TOLERANCE: f64 = 64.0 * f64::EPSILON;
+
+/// The AC bound at `omega`: the line's phase `ωl/c0` is formed with a few
+/// roundings on each side, an error of a few `EPSILON` times the phase in
+/// `H`, on top of the solve's.
+fn tline_ac_tolerance(omega: f64) -> f64 {
+    TLINE_TOLERANCE * (1.0 + omega * TLINE_DELAY)
+}
+
+/// A lossy `tline` is ngspice's AC line at every frequency, and at DC the
+/// same line's limit, `V(p2) = V(p1)(1 + Gamma)e^{-αl}/(1 + Gamma·e^{-2αl})`.
+/// ngspice-46's own operating point ignores `a`: it gives the lossless
+/// line's 2/3 V at both ends into 100 Ω.
+#[test]
+fn a_lossy_tline_is_the_line_ngspices_ac_implies_at_dc_and_in_ac() {
+    let netlist = parse(&lossy_tline_deck("dc 1 ac 1", 100.0));
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&netlist).expect("operating point solves");
+    let (want1, want2) = lossy_tline_exact(100.0, 0.0);
+    for (port, want) in [("p1", want1), ("p2", want2)] {
+        let got = op.node_voltages[node(&op.node_names, port)];
+        assert!(
+            want.im == 0.0 && (got - want.re).abs() <= TLINE_TOLERANCE,
+            "OP V({port}) {got} against {want}"
+        );
+    }
+    let frequencies = [0.0, 1.0e6, 1.0e8, 1.0e9, 1.0e10];
+    for result in engine.run_ac(&netlist, &frequencies).expect("AC solves") {
+        let omega = 2.0 * std::f64::consts::PI * result.frequency;
+        let (want1, want2) = lossy_tline_exact(100.0, omega);
+        for (port, want) in [("p1", want1), ("p2", want2)] {
+            let got = result.voltages[node(&result.node_names, port)];
+            assert!(
+                (got - want).norm() <= tline_ac_tolerance(omega),
+                "AC V({port}) {got} against {want} at {} Hz",
+                result.frequency
+            );
+        }
+    }
+}
+
+/// Matched at both ends, the lossy line passes its input on one time of
+/// flight later, attenuated: `V(p1) = vin/2` and `V(p2)(t) =
+/// e^{-αl}·vin(t - l/c0)/2`. On a ramp the delayed history is read by
+/// quadratic interpolation, which is exact on a straight line, so away from
+/// the delayed corners (three steps either side) the far end is exact to
+/// rounding.
+#[test]
+fn a_matched_lossy_tline_delays_and_attenuates_its_input() {
+    let netlist = parse(&lossy_tline_deck("pwl(0 0 20n 1)", 50.0));
+    let step = 0.05e-9;
+    let result = Engine::default()
+        .run_tran(&netlist, 40.0e-9, step)
+        .expect("transient runs");
+    let vin = |time: f64| (time / 20.0e-9).clamp(0.0, 1.0);
+    let near = &result.voltages[node(&result.node_names, "p1")];
+    let far = &result.voltages[node(&result.node_names, "p2")];
+    for ((&time, &v1), &v2) in result.time.iter().zip(near).zip(far) {
+        assert!(
+            (v1 - vin(time) / 2.0).abs() <= TLINE_TOLERANCE,
+            "V(p1) {v1} at {time:e}"
+        );
+        let corners = [TLINE_DELAY, 20.0e-9 + TLINE_DELAY];
+        if corners
+            .iter()
+            .any(|corner| (time - corner).abs() <= 3.0 * step)
+        {
+            continue;
+        }
+        let want = (-TLINE_LOSS).exp() * vin(time - TLINE_DELAY) / 2.0;
+        assert!(
+            (v2 - want).abs() <= TLINE_TOLERANCE,
+            "V(p2) {v2} at {time:e} against {want}"
+        );
+    }
+}
+
+/// A matched lossy line under SIN(0 1 10meg) is periodic once its first
+/// wave arrives: `V(p2) = e^{-αl}·sin(ω(t - l/c0))/2`. Harmonic balance
+/// gives that fundamental to its tolerance. The shooting PSS gives the
+/// waveform to the accuracy that certifies its orbit, the engine's default
+/// voltage reltol (1e-3) of the peak plus its vntol (1e-6). A transient's
+/// last period gives it to the quadratic interpolation of its delayed
+/// history, `A(ωh)³/3` for steps `h`, and so the PSS is that last period to
+/// the sum of the two, plus the linear interpolation between transient
+/// samples, `A(ωh)²/8`.
+#[test]
+fn a_matched_lossy_tline_runs_a_periodic_steady_state() {
+    let netlist = parse(&lossy_tline_deck("sin(0 1 10meg) ac 1", 50.0));
+    let engine = Engine::default();
+    let frequency = 10.0e6;
+    let omega = 2.0 * std::f64::consts::PI * frequency;
+    let amplitude = (-TLINE_LOSS).exp() / 2.0;
+    let exact = |time: f64| amplitude * (omega * (time - TLINE_DELAY)).sin();
+
+    let config = HbConfig::new(frequency);
+    let hb = engine
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance runs: {error}"));
+    assert!(hb.converged);
+    let row = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|row| row.node_name.eq_ignore_ascii_case("p2"))
+        .expect("V(p2) solved");
+    // SIN's phasor is −j.
+    let want = lossy_tline_exact(50.0, omega).1 * Complex64::new(0.0, -1.0);
+    assert!(
+        row.coefficients[0].norm() <= config.tolerance + config.abstol
+            && (row.coefficients[1] - want).norm() <= config.tolerance + config.abstol,
+        "HB V(p2) DC {} and fundamental {} against {want}",
+        row.coefficients[0],
+        row.coefficients[1]
+    );
+
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(frequency).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs: {error}"))
+        .result;
+    let pss_wave = pss
+        .waveform(1 + node(&pss.node_names, "p2"))
+        .expect("V(p2)");
+    let pss_bound = 1e-3 * amplitude + 1e-6;
+    for (&time, &got) in pss.time.iter().zip(&pss_wave.values) {
+        assert!(
+            (got - exact(time)).abs() <= pss_bound,
+            "PSS V(p2) {got} at {time:e} against {}",
+            exact(time)
+        );
+    }
+
+    let period = 1.0 / frequency;
+    let step = period / 1000.0;
+    let tran = engine
+        .run_tran(&netlist, 5.0 * period, step)
+        .expect("transient runs");
+    let far = &tran.voltages[node(&tran.node_names, "p2")];
+    let tran_bound = amplitude * (omega * step).powi(3) / 3.0 + TLINE_TOLERANCE;
+    let last: Vec<(f64, f64)> = tran
+        .time
+        .iter()
+        .zip(far)
+        .filter(|(time, _)| **time >= 4.0 * period)
+        .map(|(&time, &value)| (time - 4.0 * period, value))
+        .collect();
+    for &(time, value) in &last {
+        assert!(
+            (value - exact(time)).abs() <= tran_bound,
+            "transient V(p2) {value} at {time:e} into its last period against {}",
+            exact(time)
+        );
+    }
+    let between = amplitude * (omega * step).powi(2) / 8.0;
+    for (&time, &got) in pss.time.iter().zip(&pss_wave.values) {
+        let after = last
+            .partition_point(|&(sample, _)| sample < time)
+            .clamp(1, last.len() - 1);
+        let ((t0, v0), (t1, v1)) = (last[after - 1], last[after]);
+        let tran_value = v0 + (v1 - v0) * (time - t0) / (t1 - t0);
+        assert!(
+            (got - tran_value).abs() <= pss_bound + tran_bound + between,
+            "PSS V(p2) {got} at {time:e} against the transient's last period {tran_value}"
+        );
+    }
+}

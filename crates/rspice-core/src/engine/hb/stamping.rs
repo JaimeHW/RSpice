@@ -721,6 +721,7 @@ impl Engine {
                 )));
             }
             if !line.is_memoryless_two_port()
+                && !line.is_distortionless()
                 && line.ltra_ac_total_rlc().is_none()
                 && (line.attenuation() != 1.0
                     || line.loss_time_constant() != 0.0

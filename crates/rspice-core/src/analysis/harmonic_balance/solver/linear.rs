@@ -151,12 +151,11 @@ impl ExactPeriodicNetwork {
                     || *impedance <= 0.0
                     || !delay.is_finite()
                     || *delay < 0.0
-                    || !attenuation.is_finite()
-                    || *attenuation != 1.0
+                    || !(*attenuation > 0.0 && *attenuation <= 1.0)
                     || branch1 == branch2
                 {
                     return Err(HbError::InvalidCircuit(format!(
-                        "periodic scalar transmission line '{name}' is malformed or is not exactly lossless"
+                        "periodic scalar transmission line '{name}' is malformed"
                     )));
                 }
                 let q = wave_coefficient(omega, *delay, difference) * *attenuation;

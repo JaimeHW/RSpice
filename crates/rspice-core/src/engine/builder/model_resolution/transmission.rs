@@ -199,40 +199,49 @@ pub(in crate::engine::builder) fn resolve_tline_model_params(
     let Some(model) = model else {
         return Ok(None);
     };
+    tline_model_params(model_name, &model.model_type, &model.params).map(Some)
+}
 
-    let step_limit = enabled_model_flag(&model.params, "STEPLIMIT");
-    let no_step_limit = enabled_model_flag(&model.params, "NOSTEPLIMIT");
+/// The line a model card of `model_type` (LTRA or TXL) with `params`
+/// describes, as `model_name`.
+pub(in crate::engine::builder) fn tline_model_params(
+    model_name: &str,
+    model_type: &str,
+    model_params: &[(String, f64)],
+) -> Result<TransmissionLineModelParams, SimulationError> {
+    let step_limit = enabled_model_flag(model_params, "STEPLIMIT");
+    let no_step_limit = enabled_model_flag(model_params, "NOSTEPLIMIT");
     let mut params = TransmissionLineModelParams {
-        kind: if model.model_type.eq_ignore_ascii_case("TXL") {
+        kind: if model_type.eq_ignore_ascii_case("TXL") {
             TransmissionLineModelKind::Txl
         } else {
             TransmissionLineModelKind::Ltra
         },
         ltra_class: None,
-        z0: model_param(&model.params, &["Z0", "ZO"]),
-        td: model_param(&model.params, &["TD", "TDELAY"]),
-        freq: model_param(&model.params, &["F", "FREQ"]),
-        nl: model_param(&model.params, &["NL"]),
-        r: model_param(&model.params, &["R", "R0"]),
-        l: model_param(&model.params, &["L", "L0"]),
-        g: model_param(&model.params, &["G", "G0"]),
-        c: model_param(&model.params, &["C", "C0"]),
-        len: model_param(&model.params, &["LEN", "LENGTH"]),
-        alpha: model_param(&model.params, &["ALPHA"]),
-        atten: model_param(&model.params, &["ATTEN", "ATTENDB", "LOSSDB"]),
-        rel: model_param(&model.params, &["REL", "RELTOL"]),
-        abs: model_param(&model.params, &["ABS", "ABSTOL"]),
-        compactrel: model_param(&model.params, &["COMPACTREL"]),
-        compactabs: model_param(&model.params, &["COMPACTABS"]),
-        ltra_interpolation: resolve_ltra_interpolation_mode(&model.params),
+        z0: model_param(model_params, &["Z0", "ZO"]),
+        td: model_param(model_params, &["TD", "TDELAY"]),
+        freq: model_param(model_params, &["F", "FREQ"]),
+        nl: model_param(model_params, &["NL"]),
+        r: model_param(model_params, &["R", "R0"]),
+        l: model_param(model_params, &["L", "L0"]),
+        g: model_param(model_params, &["G", "G0"]),
+        c: model_param(model_params, &["C", "C0"]),
+        len: model_param(model_params, &["LEN", "LENGTH"]),
+        alpha: model_param(model_params, &["ALPHA"]),
+        atten: model_param(model_params, &["ATTEN", "ATTENDB", "LOSSDB"]),
+        rel: model_param(model_params, &["REL", "RELTOL"]),
+        abs: model_param(model_params, &["ABS", "ABSTOL"]),
+        compactrel: model_param(model_params, &["COMPACTREL"]),
+        compactabs: model_param(model_params, &["COMPACTABS"]),
+        ltra_interpolation: resolve_ltra_interpolation_mode(model_params),
         ltra_step_limit: step_limit || !no_step_limit,
-        ltra_trunc_dont_cut: enabled_model_flag(&model.params, "TRUNCDONTCUT"),
+        ltra_trunc_dont_cut: enabled_model_flag(model_params, "TRUNCDONTCUT"),
     };
 
     if params.kind == TransmissionLineModelKind::Txl {
         params = finalize_txl_model_params(model_name, params)?;
     } else {
-        validate_ltra_primary_parameter_uniqueness(model_name, &model.params)?;
+        validate_ltra_primary_parameter_uniqueness(model_name, model_params)?;
         params = finalize_ltra_model_params(model_name, params)?;
     }
 
@@ -264,7 +273,7 @@ pub(in crate::engine::builder) fn resolve_tline_model_params(
         params.td = Some(len * (l * c).sqrt());
     }
 
-    Ok(Some(params))
+    Ok(params)
 }
 
 /// Validate the exact model-card subset implemented by the native scalar

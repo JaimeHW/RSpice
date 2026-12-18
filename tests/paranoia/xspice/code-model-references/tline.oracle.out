@@ -1,13 +1,11 @@
 # RSPICE-NGSPICE-ORACLE 2
 # ngspice: ngspice-46 : Circuit level simulation program
-# input-blake3: 7259061f0bebb5f3a6b862ba50f9a8cfb72f7f14de920c7d5b29e6914120673b
+# input-blake3: cf1a00cd96576d7a9c2d8969bd1de3a8634a35151605a614ab995b8a0369f2ae
 # analysis: .op
 Node Voltage
 ---- -------
 v(p1) 0.00000000000000000e0
 v(p2) 0.00000000000000000e0
-v(q1) 6.66666666666666741e-1
-v(q2) 6.66666666666666741e-1
 
 # end-analysis
 # analysis: .ac dec 10 1.00000000000000000e6 1.00000000000000000e9

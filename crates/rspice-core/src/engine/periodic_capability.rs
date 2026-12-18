@@ -832,7 +832,10 @@ fn tline_has_exact_periodic_descriptor(line: &crate::device::TransmissionLine) -
     if line.has_txl_runtime() {
         return false;
     }
-    if line.is_memoryless_two_port() || line.ltra_ac_total_rlc().is_some() {
+    if line.is_memoryless_two_port()
+        || line.is_distortionless()
+        || line.ltra_ac_total_rlc().is_some()
+    {
         return true;
     }
     line.attenuation() == 1.0

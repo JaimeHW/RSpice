@@ -14,10 +14,10 @@
 //! Ports and parameters are resolved, defaulted and validated by the code
 //! model's own declarations and `init`, exactly as the host does, so a deck
 //! the code model refuses is refused with the same words. An instance a
-//! translation cannot carry is refused with the reason. Only a lossy `tline`
-//! stays on the code-model host, until the native lossy line's operating
-//! point includes its conductance, and `capacitoric` and `inductoric` under
-//! `.option ramptime`, whose ramp no native element makes.
+//! translation cannot carry is refused with the reason. Only a `tline` whose
+//! attenuation is a gain, and `capacitoric` and `inductoric` under `.option
+//! ramptime`, whose ramp no native element makes, stay on the code-model
+//! host.
 
 use super::*;
 use crate::circuit::TranslatedTransfer;
@@ -44,6 +44,9 @@ pub(super) struct TranslationSettings {
 pub(super) struct Translations {
     /// The rational transfers the translated `s_xfer` instances realize.
     pub(super) transfers: Vec<TranslatedTransfer>,
+    /// The lossy lines translated `tline` instances become, by element name:
+    /// the model card each would otherwise need.
+    pub(super) lines: HashMap<String, TransmissionLineModelParams>,
     /// Whether a translated A-card names node 0, as written.
     pub(super) name_ground: bool,
     /// The translated A-cards whose ports connect node 0, as the code-model
@@ -90,6 +93,9 @@ pub(super) fn translate_code_models(
             reject_hidden_node_collisions(&translated.elements, nodes)?;
             replacements.push((index, translated.elements));
             translations.transfers.extend(translated.transfer);
+            if let Some(line) = translated.line {
+                translations.lines.insert(element.name.clone(), line);
+            }
             translations.name_ground |= super::ground_reference::names_ground(element);
             if translated.connects_ground {
                 translations.connecting_ground.push(element.name.clone());
@@ -116,6 +122,7 @@ pub(super) fn translate_code_models(
 struct TranslatedInstance {
     elements: Vec<Element>,
     transfer: Option<TranslatedTransfer>,
+    line: Option<TransmissionLineModelParams>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
 }
@@ -277,6 +284,7 @@ fn translate_instance(
     Ok(Some(TranslatedInstance {
         elements: emitter.elements,
         transfer: emitter.transfer,
+        line: emitter.line,
         connects_ground,
     }))
 }
@@ -573,6 +581,7 @@ struct Emitter<'a> {
     counters: HashMap<&'static str, usize>,
     /// The rational transfer an `s_xfer` realizes.
     transfer: Option<TranslatedTransfer>,
+    line: Option<TransmissionLineModelParams>,
 }
 
 impl<'a> Emitter<'a> {
@@ -583,6 +592,7 @@ impl<'a> Emitter<'a> {
             elements: Vec::new(),
             counters: HashMap::new(),
             transfer: None,
+            line: None,
         }
     }
 
@@ -1118,21 +1128,28 @@ fn translate_reactive(
 /// The speed the code models' lines propagate at, in m/s.
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
-/// `tline` without attenuation: the native lossless line, of impedance `z`
-/// and delay l/c0, between the two hybrid ports.
+/// `tline`: the native line of impedance `z` and delay l/c0 between the two
+/// hybrid ports, lossless without attenuation.
+///
+/// With attenuation `a` (dB per unit length), the line is the one ngspice's
+/// AC implies: propagation α + jω/c0 with α = a·ln10/40 nepers per unit
+/// length, and the real impedance `z`. That is a distortionless line,
+/// R = αz, G = α/z, L = z/c0 and C = 1/(z·c0) per unit length, and it runs
+/// as one in every analysis. ngspice's own operating point and transient
+/// ignore `a`: they are the lossless line's. A negative `a` is a gain no
+/// passive line has, and stays on the code model.
 ///
 /// ngspice's own transient couples the two ends instantly before one time of
 /// flight and reads its history at or after t − τ without interpolating; the
-/// native line does neither. A lossy line (`a` > 0) stays on the code model
-/// until the native lossy line's operating point includes its conductance.
-/// A line whose voltage-sense ports are not its own terminals is no line,
-/// and is refused.
+/// native line does neither. A line whose voltage-sense ports are not its
+/// own terminals is no line, and is refused.
 fn translate_tline(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
     instance: &XspiceInstance,
 ) -> Result<bool, SimulationError> {
-    if instance.param("a") != 0.0 {
+    let attenuation = instance.param("a");
+    if attenuation < 0.0 {
         return Ok(false);
     }
     let (p1, n1) = ports.require(emitter.owner, "tline", "in", ports.hybrid("in"))?;
@@ -1152,12 +1169,25 @@ fn translate_tline(
         }
     }
     let owner = emitter.owner.to_string();
+    let (impedance, length) = (instance.param("z"), instance.param("l"));
+    if attenuation > 0.0 {
+        let alpha = attenuation * std::f64::consts::LN_10 / 40.0;
+        let per_length = [
+            ("R", alpha * impedance),
+            ("L", impedance / SPEED_OF_LIGHT),
+            ("G", alpha / impedance),
+            ("C", 1.0 / (impedance * SPEED_OF_LIGHT)),
+            ("LENGTH", length),
+        ]
+        .map(|(name, value)| (name.to_string(), value));
+        emitter.line = Some(tline_model_params(&owner, "TXL", &per_length)?);
+    }
     emitter.push(
         owner,
         vec![p1, n1, p2, n2],
         ElementKind::TransmissionLine {
-            z0: Some(instance.param("z")),
-            td: Some(instance.param("l") / SPEED_OF_LIGHT),
+            z0: Some(impedance),
+            td: Some(length / SPEED_OF_LIGHT),
             freq: None,
             nl: None,
             model: None,

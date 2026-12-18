@@ -157,5 +157,5 @@ xspice/code-model-references/pswitch.cir	executes	log and linear laws swept; ngs
 xspice/code-model-references/pwlts.cir	executes	time table, point for point within the interpolation bound !rel=2e-6 !abs=3.2e-4
 xspice/code-model-references/sidiode.cir	executes	knees and limits swept; tanh-branch AC is ngspice's partial, recorded !rel=2e-6 !abs=2e-15
 xspice/code-model-references/spice2poly.cir	executes	three inputs at degree three !rel=2e-6 !abs=2e-9
-xspice/code-model-references/tline.cir	executes	lossless and lossy OP and AC; transient settled levels and source-end edges !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/tline.cir	executes	lossless OP, lossless and lossy AC; transient settled levels and source-end edges !measures !rel=2e-6 !abs=2e-9
 xspice/code-model-references/xfer.cir	executes	inline dB, inline real/imaginary and Touchstone tables !rel=2e-6 !abs=2e-9

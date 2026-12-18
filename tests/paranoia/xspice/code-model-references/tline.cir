@@ -12,6 +12,13 @@
 * from 1 ns, then drops to 0 at 3.4 ns), it reads the history at or after
 * t - tau without interpolating, and it ignores the attenuation a. The gates
 * therefore read only the settled levels and the source end's falling edge.
+*
+* ngspice-46's operating point also ignores a: it gives the lossy line the
+* lossless line's 2/3 V at both ends. RSpice's lossy tline is the line
+* ngspice's AC implies, a distortionless line of loss a*ln10/40 = 0.17269
+* nepers, whose DC is V(q1) = 0.617991 and V(q2) = 0.560930. The lossy
+* line's operating point is therefore recorded here, not compared; its AC
+* is compared.
 .options reltol=1e-6 vntol=1e-9
 vin in 0 dc 0 ac 1 pulse(0 1 1n 0.1n 0.1n 40n 100n)
 rs in p1 50
@@ -26,7 +33,7 @@ rl2 q2 0 100
 .op
 .ac dec 10 1meg 1g
 .tran 0.05n 80n 0 0.05n
-.print op v(p1) v(p2) v(q1) v(q2)
+.print op v(p1) v(p2)
 .print ac vr(p1) vi(p1) vr(p2) vi(p2) vr(q1) vi(q1) vr(q2) vi(q2)
 .print tran v(p1) v(p2)
 .end

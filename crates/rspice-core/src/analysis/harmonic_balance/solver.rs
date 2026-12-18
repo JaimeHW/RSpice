@@ -1007,6 +1007,10 @@ pub(crate) enum ExactPeriodicNetwork {
         branch: usize,
         capacitance: Value,
     },
+    /// A line of real impedance whose waves keep their shape: lossless, or
+    /// distortionless with the frequency-independent `attenuation` in
+    /// (0, 1]. `V1 - Z*I1 = attenuation*e^{-jw*delay}*(V2 + Z*I2)` and its
+    /// reverse.
     ScalarWave {
         name: String,
         node1_pos: usize,

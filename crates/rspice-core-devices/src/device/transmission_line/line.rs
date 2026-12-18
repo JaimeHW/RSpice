@@ -335,6 +335,9 @@ pub struct TransmissionLine {
     ltra_step_limit: bool,
     /// Disable the RLC impulse-response safe-step cut.
     ltra_trunc_dont_cut: bool,
+    /// Whether the line is distortionless (`R/L = G/C`): its waves keep their
+    /// shape, so its attenuated delay is the exact line in every analysis.
+    distortionless: bool,
     /// Optional ngspice TXL branch-current runtime for non-lossless TXL cards.
     txl: Option<txl::TxlRuntime>,
     /// A TXL card's per-unit-length line, whose exact two-port is the line's
@@ -880,6 +883,7 @@ impl TransmissionLine {
             ltra_compact_abstol: DISTRIBUTED_RLC_COMPACT_ABSTOL_DEFAULT,
             ltra_step_limit: true,
             ltra_trunc_dont_cut: false,
+            distortionless: false,
             txl: None,
             txl_line: None,
             txl_branch_ordinals: None,
@@ -1179,6 +1183,18 @@ impl TransmissionLine {
         } else {
             0.0
         };
+    }
+
+    /// Mark the line distortionless: its attenuation and delay are then the
+    /// exact line, not an approximation of one.
+    pub fn set_distortionless(&mut self) {
+        self.distortionless = true;
+    }
+
+    /// Whether the line's attenuated delay is the exact line.
+    #[inline]
+    pub fn is_distortionless(&self) -> bool {
+        self.distortionless
     }
 
     /// Get the configured lossy-line history smoothing time constant.

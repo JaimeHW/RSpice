@@ -7466,6 +7466,7 @@ impl Engine {
             },
         )?;
         circuit.translated_transfers = translations.transfers;
+        let translated_lines = translations.lines;
         circuit.translated_ground_referents = translations.connecting_ground;
         geometry_scale::scale_instance_geometry(
             &mut flat_elements,
@@ -11554,7 +11555,12 @@ impl Engine {
                         }
                     }
 
-                    let model_params = if let Some(name) = model.as_deref() {
+                    // A translated `tline` is a distortionless line: no TXL
+                    // runtime, nor TXL's near-lossless shortcut.
+                    let translated_line = translated_lines.get(&element.name).copied();
+                    let model_params = if translated_line.is_some() {
+                        translated_line
+                    } else if let Some(name) = model.as_deref() {
                         resolve_tline_model_params(netlist, name)?
                     } else {
                         None
@@ -11604,9 +11610,10 @@ impl Engine {
                         )));
                     }
 
-                    let txl_lossless_branch = model_params
-                        .map(|params| params.uses_txl_lossless_branch())
-                        .unwrap_or(false);
+                    let txl_lossless_branch = translated_line.is_none()
+                        && model_params
+                            .map(|params| params.uses_txl_lossless_branch())
+                            .unwrap_or(false);
                     let finite_rc_ltra = model_params
                         .map(|params| params.is_finite_rc())
                         .unwrap_or(false);
@@ -11624,7 +11631,11 @@ impl Engine {
                         }
                     });
                     let loss_time_constant = model_params.and_then(|p| {
-                        if txl_lossless_branch || finite_rc_ltra || finite_rg_ltra {
+                        if txl_lossless_branch
+                            || finite_rc_ltra
+                            || finite_rg_ltra
+                            || translated_line.is_some()
+                        {
                             None
                         } else {
                             tline_model_loss_time_constant(p)
@@ -11842,6 +11853,9 @@ impl Engine {
                         if let Some(tau) = loss_time_constant {
                             tline.set_loss_time_constant(tau);
                         }
+                        if translated_line.is_some() {
+                            tline.set_distortionless();
+                        }
                         if tline.supports_sided_history_events() {
                             tline.set_arrival_tolerances(
                                 self.voltage_reltol(),
@@ -11874,7 +11888,7 @@ impl Engine {
                                 p1n,
                                 p2p,
                                 p2n,
-                                true,
+                                translated_line.is_none(),
                             );
                         }
                     } else {
