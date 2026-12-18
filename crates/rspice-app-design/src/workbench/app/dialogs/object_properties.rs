@@ -40,6 +40,10 @@ pub struct ObjectPropertiesDialogState {
     pub(crate) view_path: String,
     pub dirty: bool,
     pub(crate) validation_error: Option<String>,
+    /// What "Add to the test" last said on a SPICE directive note, and the
+    /// text it left: the receipt, or why the plan would not take the card.
+    /// Typing drops it.
+    pub(crate) plan_outcome: Option<(Result<String, String>, String)>,
 }
 
 impl ObjectPropertiesDialogState {
@@ -62,6 +66,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -83,6 +88,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -106,6 +112,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -128,6 +135,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -152,6 +160,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -170,6 +179,7 @@ impl ObjectPropertiesDialogState {
             view_path,
             dirty: false,
             validation_error: None,
+            plan_outcome: None,
         };
     }
 
@@ -362,32 +372,59 @@ pub(in crate::workbench) fn render_object_properties_dialog(
     let can_commit = dialog.dirty && !model.schematic_edit_read_only() && validation.can_commit();
     let multiline_body = matches!(draft, ObjectPropertiesDraft::DesignNote(_));
     let title = object_properties::title(draft);
+    // A SPICE directive note holding an analysis offers to write it into the
+    // test, as placing the note does.
+    let note_text = match draft {
+        ObjectPropertiesDraft::DesignNote(note) => Some(note.text.clone()),
+        _ => None,
+    };
+    if dialog
+        .plan_outcome
+        .as_ref()
+        .is_some_and(|(_, text)| note_text.as_ref() != Some(text))
+    {
+        dialog.plan_outcome = None;
+    }
+    let to_plan = match draft {
+        ObjectPropertiesDraft::DesignNote(note) if !model.schematic_edit_read_only() => {
+            super::placement::design_note::card_for_the_plan(note.kind, &note.text)
+        }
+        _ => None,
+    };
+    // What the plan said answers the press that asked it, until the text
+    // changes again.
+    let status = match (&dialog.plan_outcome, form_refusal.as_deref()) {
+        (Some((Err(refusal), _)), _) => Err(refusal.as_str()),
+        (_, Some(message)) => Err(message),
+        (Some((Ok(receipt), _)), None) => Ok(Some(receipt.as_str())),
+        (None, None) => Ok(None),
+    };
 
     let mut edited = false;
-    let choice = CommandForm::new(&title, PRIMARY)
+    let mut form = CommandForm::new(&title, PRIMARY)
         .labels_above()
         .primary_enabled(can_commit)
         .primary_on_enter(!multiline_body)
-        .status(match form_refusal.as_deref() {
-            Some(message) => Err(message),
-            None => Ok(None),
-        })
-        .show(ctx, |rows| {
-            let draft = dialog
-                .draft
-                .as_mut()
-                .expect("an open object-properties form retains a typed draft");
-            let (focus, changed) = object_properties::show(
-                rows,
-                draft,
-                validation.bus_impact(),
-                &bus_choices,
-                invalid_field,
-                refusal.as_deref(),
-            );
-            edited = changed;
-            focus
-        });
+        .status(status);
+    if to_plan.is_some() {
+        form = form.secondary(super::placement::design_note::ADD_TO_PLAN);
+    }
+    let choice = form.show(ctx, |rows| {
+        let draft = dialog
+            .draft
+            .as_mut()
+            .expect("an open object-properties form retains a typed draft");
+        let (focus, changed) = object_properties::show(
+            rows,
+            draft,
+            validation.bus_impact(),
+            &bus_choices,
+            invalid_field,
+            refusal.as_deref(),
+        );
+        edited = changed;
+        focus
+    });
     if edited {
         dialog.mark_edited();
     }
@@ -437,10 +474,23 @@ pub(in crate::workbench) fn render_object_properties_dialog(
                 }
             }
         }
+        DialogChoice::Secondary => {
+            if let (Some(refused), Some(ObjectPropertiesDraft::DesignNote(note))) =
+                (to_plan, dialog.draft.as_mut())
+            {
+                let outcome = super::placement::design_note::move_card_to_the_plan(
+                    model,
+                    &mut note.text,
+                    &refused,
+                );
+                dialog.plan_outcome = Some((outcome, note.text.clone()));
+                dialog.mark_edited();
+            }
+        }
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             dialog.close();
         }
-        DialogChoice::None | DialogChoice::Secondary => {}
+        DialogChoice::None => {}
     }
 }
 

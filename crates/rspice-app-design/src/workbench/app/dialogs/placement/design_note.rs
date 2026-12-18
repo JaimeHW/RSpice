@@ -65,7 +65,9 @@ impl DesignNoteDialogState {
 const TITLE: &str = "Place text or design note";
 const DIRECTIVE_TITLE: &str = "Place SPICE directive";
 const PRIMARY: &str = "Place";
-const ADD_TO_PLAN: &str = "Add to the test";
+/// The secondary that writes a directive note's analysis into the test,
+/// where it is placed and where it is edited.
+pub(crate) const ADD_TO_PLAN: &str = "Add to the test";
 const DESCRIPTION: &str = "Write the note, then click to place it.";
 const DIRECTIVE_DESCRIPTION: &str = "Write the SPICE cards, then click to place the directive.";
 
@@ -86,7 +88,7 @@ pub(in crate::workbench) fn render_design_note_dialog(
         dialog.plan_outcome = None;
     }
     let validation = validate_draft(dialog, model);
-    let to_plan = card_for_the_plan(dialog);
+    let to_plan = card_for_the_plan(dialog.kind, &dialog.text);
     let status = design_note_status(&dialog.text, &validation, dialog.plan_outcome.as_ref());
     let (title, description) = if dialog.for_directive {
         (DIRECTIVE_TITLE, DIRECTIVE_DESCRIPTION)
@@ -136,17 +138,33 @@ pub(in crate::workbench) fn render_design_note_dialog(
     }
 }
 
-/// The analysis card a SPICE directive note's text holds that "Add to the
-/// plan" can write into the plan: the first line the note refuses, when the
-/// plan has a draft for it.
-fn card_for_the_plan(
-    dialog: &DesignNoteDialogState,
+/// The analysis card a note of `kind` holding `text` has that "Add to the
+/// plan" can write into the plan: the first line a SPICE directive note
+/// refuses, when the plan has a draft for it.
+pub(crate) fn card_for_the_plan(
+    kind: crate::state::DesignNoteKind,
+    text: &str,
 ) -> Option<rspice_design::schematic::spice_directive::RefusedDirectiveLine> {
-    (dialog.kind == crate::state::DesignNoteKind::SpiceDirective)
-        .then(|| rspice_design::schematic::spice_directive::refused_directive_lines(&dialog.text))?
+    (kind == crate::state::DesignNoteKind::SpiceDirective)
+        .then(|| rspice_design::schematic::spice_directive::refused_directive_lines(text))?
         .into_iter()
         .next()
         .filter(rspice_design::schematic::spice_directive::RefusedDirectiveLine::adds_to_plan)
+}
+
+/// Write `refused` into the active plan and take its line off `text`, so
+/// what is left is what the netlist takes. The receipt, or why the plan
+/// would not take the card.
+pub(crate) fn move_card_to_the_plan(
+    model: &mut Model,
+    text: &mut String,
+    refused: &rspice_design::schematic::spice_directive::RefusedDirectiveLine,
+) -> Result<String, String> {
+    let outcome = model.add_analysis_card_to_plan(&refused.card);
+    if outcome.is_ok() {
+        *text = rspice_design::schematic::spice_directive::without_line(text, refused.line);
+    }
+    outcome
 }
 
 /// Write `refused` into the active plan and take its line off the note, so
@@ -156,11 +174,7 @@ pub(crate) fn add_to_the_plan(
     model: &mut Model,
     refused: &rspice_design::schematic::spice_directive::RefusedDirectiveLine,
 ) {
-    let outcome = model.add_analysis_card_to_plan(&refused.card);
-    if outcome.is_ok() {
-        dialog.text =
-            rspice_design::schematic::spice_directive::without_line(&dialog.text, refused.line);
-    }
+    let outcome = move_card_to_the_plan(model, &mut dialog.text, refused);
     dialog.plan_outcome = Some((outcome, dialog.text.clone()));
 }
 
