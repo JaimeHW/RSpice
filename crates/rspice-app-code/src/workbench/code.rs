@@ -423,7 +423,7 @@ impl CommandSet for SourceCommand {
             // the design exports, and a schematic with no part has nothing
             // to export.
             Self::ExportNetlist if reads.wb.workspace != Workspace::Netlist => {
-                if model.schematic.document().components.is_empty() {
+                if model.plan_root_refusal().is_some() {
                     return CommandAvailability::refused(
                         messages.text(MessageId::NetlistExportNoCircuit),
                     );
@@ -956,6 +956,9 @@ impl SourceFeature {
     /// prepared away from the frame is taken, before the frame dispatches
     /// runs.
     pub fn poll(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        // A Generated netlist built away from the frame asks for the frame
+        // that publishes it.
+        cx.state.generated.wake_in(ctx);
         Self::reset_after_project_change(cx);
         // A deck read away from the frame opens on the first frame after the
         // read, whichever workspace is in front.

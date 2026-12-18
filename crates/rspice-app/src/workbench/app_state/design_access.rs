@@ -92,6 +92,17 @@ impl AppState {
     /// schematic selection is deliberately left alone: the netlist
     /// navigator's reveal reads it to bring the round trip back.
     pub(crate) fn show_selected_instance_in_netlist(&mut self) {
+        // Pressed while the deck is being built: the Netlist page opens on
+        // it now and shows the selection once it is built.
+        if self.code.generated.under_way() {
+            rspice_app_code::workbench::documents::netlist_document::show_generated_deck(
+                &mut self.model,
+                &mut self.code.netlist,
+                &mut self.workbench,
+            );
+            self.code.generated.reveal_selection = true;
+            return;
+        }
         if let Some(net) = self.model.selected_design_net() {
             self.show_net_in_netlist(&net);
             return;

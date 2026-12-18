@@ -133,12 +133,11 @@ fn stale(user: &User) -> Vec<u64> {
 
 /// The deck's instance line for `name`, or why the deck was refused.
 fn deck_line(user: &User, name: &str) -> Result<String, String> {
-    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(
         &user.app.state.model,
-        user.app.state.workbench.messages(),
     )
-    .map_err(|reasons| reasons.join(" | "))?
-    .source;
+    .map_err(|error| error.to_string())?
+    .netlist;
     deck.lines()
         .find(|line| {
             line.split_whitespace()

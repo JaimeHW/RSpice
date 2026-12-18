@@ -299,6 +299,62 @@ fn the_round_trip_through_the_generated_deck_selects_the_same_instance() {
     assert_eq!(state.model.selected_instance_generated_line().err(), None);
 }
 
+/// Show in Netlist pressed while the deck is being built away from the
+/// frame opens the Netlist page at once and puts the caret on the
+/// instance's card in the frame after the build answers.
+#[test]
+fn an_instance_shown_while_its_deck_is_built_is_shown_once_it_is() {
+    use crate::workbench::RSpiceApp;
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.workspace = Workspace::Design;
+    app.state.open_project_session();
+    app.state.code.generated.inline = false;
+    let resistor = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(20, 20));
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(resistor);
+    app.execute_command_key(SourceCommand::ShowInNetlist.key());
+    assert_eq!(app.state.workbench.workspace, Workspace::Netlist);
+    assert_eq!(
+        app.state.code.netlist.requested_line, None,
+        "the deck is not built yet"
+    );
+
+    app.state.code.generated.wait_for_generated_deck();
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    frame(&ctx, &mut app, DESKTOP);
+    // The page drawn in the frame of the reveal has taken the line it was
+    // asked to scroll to; the caret stays where it was put.
+    let card = app
+        .state
+        .model
+        .netlist_artifacts
+        .generated_source
+        .lines()
+        .nth(app.state.code.netlist.cursor_line)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(card.starts_with("R1 "), "the caret is on R1's card: {card}");
+    assert!(
+        !prompt(&app.state).contains("stale"),
+        "{}",
+        prompt(&app.state)
+    );
+}
+
 /// The jump answers from the netlist of the design as it stands, generated
 /// when the jump is taken. An instance placed after the deck was last
 /// generated is found at its own card, and the announcement does not call

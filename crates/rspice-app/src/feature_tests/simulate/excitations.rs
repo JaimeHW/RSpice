@@ -243,12 +243,9 @@ fn rc_with_chirp() -> (RSpiceApp, u64, StimulusId) {
 
 /// The deck File ▸ Export ▸ Netlist writes for the open test.
 fn exported_deck(app: &RSpiceApp) -> String {
-    rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
-        &app.state.model,
-        app.state.workbench.messages(),
-    )
-    .expect("the deck exports")
-    .source
+    rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(&app.state.model)
+        .expect("the deck exports")
+        .netlist
 }
 
 /// The drive's line, and the comment saying what drives it.

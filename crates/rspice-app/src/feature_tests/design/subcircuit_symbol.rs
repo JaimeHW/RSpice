@@ -145,11 +145,10 @@ fn place_wired(replay: &mut Replay) -> String {
     }
     state.sync_active_schematic_to_workspace();
     replay.frames(Vec::new());
-    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(
         &replay.app.state.model,
-        replay.app.state.workbench.messages(),
     )
-    .map(|generated| generated.source)
+    .map(|exported| exported.netlist)
     .expect("the drawing netlists");
     deck.lines()
         .find(|line| line.trim_start().starts_with("X1 "))
@@ -433,11 +432,10 @@ fn a_foundry_transistor_is_drawn_as_a_mosfet_and_its_line_carries_its_multiplici
             .and_then(|component| component.multiplicity),
         Some(InstanceMultiplicity::new(4.0).expect("a multiplicity"))
     );
-    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(
         &replay.app.state.model,
-        replay.app.state.workbench.messages(),
     )
-    .map(|generated| generated.source)
+    .map(|exported| exported.netlist)
     .expect("the drawing netlists");
     let line = deck
         .lines()

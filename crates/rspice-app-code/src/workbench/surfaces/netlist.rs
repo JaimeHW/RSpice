@@ -222,14 +222,17 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
     }
     generation::reconcile_documents(cx);
     // The tabs the last launch left open reopen once, over the generated
-    // netlist just built, whose includes are among them.
-    session::reopen(
-        cx.model,
-        &mut cx.state.netlist,
-        &mut cx.state.netlist_open_documents,
-        cx.runs,
-        cx.wb.messages(),
-    );
+    // netlist just built, whose includes are among them: once its build has
+    // answered.
+    if !cx.state.generated.under_way() {
+        session::reopen(
+            cx.model,
+            &mut cx.state.netlist,
+            &mut cx.state.netlist_open_documents,
+            cx.runs,
+            cx.wb.messages(),
+        );
+    }
     crate::workbench::documents::netlist_document::prepare(
         cx.model,
         &mut cx.state.netlist,
@@ -1707,13 +1710,15 @@ mod tests {
     fn generated_deck_does_not_inject_unreferenced_project_wide_veriloga() {
         let harness = harness();
         let source = "R1 1 0 1k\n.end\n".to_owned();
+        let messages = crate::workbench::MessageCatalog::new(
+            crate::workbench::UiTextLocale::EnglishUnitedStates,
+        );
 
         let dependencies = generation::generated_project_source_dependencies(
-            &harness.model,
+            &generation::bound_veriloga(&harness.model, messages).expect("bound sources"),
             &source,
-            crate::workbench::MessageCatalog::new(
-                crate::workbench::UiTextLocale::EnglishUnitedStates,
-            ),
+            &[],
+            messages,
         )
         .expect("unreferenced source does not create a dependency");
         assert!(dependencies.is_empty());
@@ -1723,13 +1728,15 @@ mod tests {
     fn generated_deck_retains_the_exact_transitive_cell_view_source_closure() {
         let (harness, source_key) = configured_veriloga_state();
         let source = format!("configured deck\n.veriloga \"{source_key}\" sealed_gain\n.end\n");
+        let messages = crate::workbench::MessageCatalog::new(
+            crate::workbench::UiTextLocale::EnglishUnitedStates,
+        );
 
         let dependencies = generation::generated_project_source_dependencies(
-            &harness.model,
+            &generation::bound_veriloga(&harness.model, messages).expect("bound sources"),
             &source,
-            crate::workbench::MessageCatalog::new(
-                crate::workbench::UiTextLocale::EnglishUnitedStates,
-            ),
+            &[],
+            messages,
         )
         .expect("retain exact project source closure");
 

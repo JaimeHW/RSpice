@@ -435,12 +435,11 @@ fn deleting_a_stimulus_with_a_symbol_in_front_rewrites_the_saved_drawing() {
         })
         .expect("V1 in the workspace's copy");
     assert_eq!(saved.follows, None, "the saved V1 holds its own values");
-    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(
         &replay.app.state.model,
-        replay.app.state.workbench.messages(),
     )
-    .map(|generated| generated.source)
-    .unwrap_or_else(|reasons| panic!("the deck is written: {}", reasons.join(" | ")));
+    .map(|exported| exported.netlist)
+    .unwrap_or_else(|error| panic!("the deck is written: {error}"));
     let card = deck
         .lines()
         .find(|line| {

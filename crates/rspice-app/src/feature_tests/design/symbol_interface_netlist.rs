@@ -23,12 +23,9 @@ use rspice_design_model::symbol_pin::SymbolPinSide;
 use std::collections::BTreeMap;
 
 fn netlist(app: &RSpiceApp) -> String {
-    rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
-        &app.state.model,
-        app.state.workbench.messages(),
-    )
-    .map(|generated| generated.source)
-    .unwrap_or_else(|reasons| panic!("the deck is written: {}", reasons.join(" | ")))
+    rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(&app.state.model)
+        .map(|exported| exported.netlist)
+        .unwrap_or_else(|error| panic!("the deck is written: {error}"))
 }
 
 /// The card of the instance named `instance` in `deck`, and each formal of
@@ -412,16 +409,17 @@ fn a_symbol_only_cell_is_placed_and_a_run_refuses_it_by_name() {
 
     let name = place_wired(&mut replay, &CellViewRef::new(&library, "amp", "symbol"));
     assert_eq!(name, "X1");
-    let reasons = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
-        &replay.app.state.model,
-        replay.app.state.workbench.messages(),
-    )
-    .err()
-    .expect("the run is refused");
+    let Err(error) =
+        rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(
+            &replay.app.state.model,
+        )
+    else {
+        panic!("the run is refused");
+    };
+    let reason = error.to_string();
     assert!(
-        reasons.iter().any(|reason| reason
-            .contains("X1 places amp, which has no schematic, Verilog-A or SPICE view yet")),
-        "{reasons:?}"
+        reason.contains("X1 places amp, which has no schematic, Verilog-A or SPICE view yet"),
+        "{reason}"
     );
 }
 

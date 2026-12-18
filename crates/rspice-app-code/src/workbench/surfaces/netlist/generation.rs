@@ -1,26 +1,37 @@
-//! Generated-primary reconciliation.
+//! The Generated netlist: the deck Run runs.
 //!
-//! Generation runs into a temporary string: a failed build retains the prior
-//! valid artifact and marks it stale rather than publishing partial bytes.
-//! The source map and the authenticated Verilog-A dependency closure come out
-//! of the same pass, which is what lets a generated line name the schematic
-//! object that produced it.
+//! The page shows the deck File ▸ Export ▸ Netlist writes, which is the
+//! test's run deck: built through the test's own design, with its analyses,
+//! options, model cards, Verilog-A and measurements. Taking the deck's
+//! request netlists the design and makes Run's checks, which a frame
+//! affords, so a refusal shows at once. Building it seals the model files,
+//! reads every include, and writes the source map and the Verilog-A closure,
+//! which a frame does not afford: a [`GeneratedDeckJob`] does that on the
+//! shared pool, and the frame publishes what it answers. A build that fails
+//! keeps the last deck and marks it stale rather than publishing partial
+//! bytes.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex, PoisonError};
+
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{
-    GeneratedArtifact, GeneratedProvenance, GeneratedSourceMapEntry, GenerationInput,
-    NetlistDocument, NetlistDocumentId,
+    CellViewRef, GeneratedArtifact, GeneratedProvenance, GeneratedSourceMapEntry, GenerationInput,
+    NetlistDocument, NetlistDocumentId, ProjectSourceBundle,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
-use crate::workbench::documents::netlist_document::{
-    NetlistDocumentState, NetlistRoot, NetlistTab,
-};
+use crate::workbench::documents::netlist_document::{NetlistRoot, NetlistTab};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::{MessageCatalog, MessageId};
+use rspice_app_runs::simulation::controller::prepared_run::DesignDeckRequest;
+use rspice_simulation::preparation::PreparationError;
 
 /// Rebuild the immutable generated primary whenever any authoritative project
 /// input changes. Generation happens into a temporary string; a failed build
@@ -127,28 +138,20 @@ pub fn show_generated_netlist(cx: &mut Cx<'_, SourceFeature>) {
 }
 
 pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
-    let input_digest =
-        match crate::workbench::lifecycle::project_lifecycle::generated_netlist_input_digest(
-            &crate::workbench::lifecycle::project_lifecycle::LifecycleView {
-                model: cx.model,
-                platform: cx.platform,
-                workspace: cx.wb.workspace,
-                presentation: cx.peers.results().saved_presentation(),
-            },
-        ) {
-            Ok(digest) => digest,
-            Err(error) => {
-                cx.model.netlist_artifacts.current_generation_input_digest = None;
-                cx.model.netlist_artifacts.generation_error = Some(error.to_string());
-                return;
-            }
-        };
+    let key = match generated_deck_key(cx) {
+        Ok(key) => key,
+        Err(error) => {
+            cx.model.netlist_artifacts.current_generation_input_digest = None;
+            cx.model.netlist_artifacts.generation_error = Some(error);
+            return;
+        }
+    };
     let authoritative_input_changed = cx
         .model
         .netlist_artifacts
         .current_generation_input_digest
-        .is_some_and(|previous| previous != input_digest);
-    cx.model.netlist_artifacts.current_generation_input_digest = Some(input_digest);
+        .is_some_and(|previous| previous != key);
+    cx.model.netlist_artifacts.current_generation_input_digest = Some(key);
     if authoritative_input_changed {
         rspice_app_runs::workbench::preflight::invalidate(
             &mut cx.runs.preflight,
@@ -159,159 +162,514 @@ pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
             let _ = document.invalidate_validation(document.content_digest());
         }
     }
-    if cx.model.netlist_artifacts.generated_input_digest == Some(input_digest)
+    // A build that finished for these inputs is published; one for inputs
+    // that have moved since is let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((built_for, answer)) = cx.state.generated.take_answer()
+        && built_for == key
+    {
+        land(cx, key, answer);
+    }
+    if cx.model.netlist_artifacts.generated_input_digest == Some(key)
         && !cx.model.netlist_artifacts.generated_source.is_empty()
     {
         return;
     }
-    if cx.model.schematic.document().components.is_empty() {
-        cx.model.netlist_artifacts.generation_error = Some(
-            cx.wb
+    // Run's own first check, of the design the test simulates rather than
+    // the drawing open in Design.
+    if let Some(refusal) = cx.model.plan_root_refusal() {
+        cx.state.generated.let_go();
+        cx.model.netlist_artifacts.generation_error = Some(match refusal {
+            crate::state::PlanRootRefusal::NoParts { .. } => cx
+                .wb
                 .messages()
                 .text(MessageId::NetlistGeneratedUnavailableDescription),
-        );
+            gone => gone.run_sentence(),
+        });
         return;
     }
     // This runs every frame the page is shown. Inputs that already failed
-    // fail the same way, and the page still states why.
-    if cx.state.netlist.failed_generation_input_digest == Some(input_digest) {
+    // fail the same way, and the page still states why; inputs a build is
+    // under way for wait for it.
+    if cx.state.netlist.failed_generation_input_digest == Some(key)
+        || cx.state.generated.building(key)
+    {
         return;
     }
-
-    let generated = crate::workbench::menu_bar::build_menu_netlist_in(cx.model, cx.wb.messages());
-    let failed = |model: &mut Model, netlist: &mut NetlistDocumentState, error: String| {
-        netlist.failed_generation_input_digest = Some(input_digest);
-        model.netlist_artifacts.generation_error = Some(error);
+    let build = match GeneratedDeckBuild::of(cx.model, key, cx.wb.messages()) {
+        Ok(build) => build,
+        Err(refusal) => {
+            cx.state.generated.let_go();
+            land(cx, key, Err(refusal));
+            return;
+        }
     };
-    match generated {
-        Ok(generated) => {
-            match publish_generated_document(
-                cx.model,
-                input_digest,
-                generated.source,
-                &generated.line_map,
-                cx.wb.messages(),
-            ) {
-                Ok(generated_document) => {
-                    if let (Some(previous), Some(current)) = (
-                        cx.model
-                            .netlist_artifacts
-                            .generated_document
-                            .as_ref()
-                            .and_then(crate::state::NetlistDocument::generated_artifact),
-                        generated_document.generated_artifact(),
-                    ) && previous.content_digest() != current.content_digest()
-                    {
-                        let predecessor = previous.clone();
-                        if cx
-                            .state
-                            .netlist
-                            .generated_history
-                            .last()
-                            .is_none_or(|artifact| {
-                                artifact.content_digest() != predecessor.content_digest()
-                            })
-                        {
-                            cx.state.netlist.generated_history.push(predecessor);
-                            const RETAINED_GENERATED_REVISIONS: usize = 16;
-                            let excess = cx
-                                .state
-                                .netlist
-                                .generated_history
-                                .len()
-                                .saturating_sub(RETAINED_GENERATED_REVISIONS);
-                            if excess > 0 {
-                                cx.state.netlist.generated_history.drain(..excess);
-                            }
-                        }
-                    }
-                    let Some(generated_artifact) = generated_document.generated_artifact() else {
-                        failed(
-                            cx.model,
-                            &mut cx.state.netlist,
-                            cx.wb.messages().text(MessageId::NetlistGenerationNotKept),
-                        );
-                        return;
-                    };
-                    cx.model.netlist_artifacts.generated_source =
-                        generated_artifact.source().to_owned();
-                    cx.model.netlist_artifacts.generated_document = Some(generated_document);
-                    cx.model.netlist_artifacts.generated_input_digest = Some(input_digest);
-                    cx.model.netlist_artifacts.generation_error = None;
-                    cx.state.netlist.failed_generation_input_digest = None;
-                    crate::workbench::menu_bar::record_netlist_warnings_in(
-                        cx.model,
-                        generated.warnings,
-                    );
-                }
-                Err(error) => failed(cx.model, &mut cx.state.netlist, error),
-            }
-        }
-        Err(reasons) => {
-            cx.model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                crate::workbench::menu_bar::netlist_failure_text(
-                    &cx.wb.messages().text(MessageId::NetlistGenerationHeading),
-                    &reasons,
-                ),
-            );
-            failed(cx.model, &mut cx.state.netlist, reasons.join("; "));
-        }
+    if cx.state.generated.inline {
+        let answer = build.answer();
+        land(cx, key, answer);
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        cx.state.generated.start(key, build);
     }
 }
 
-pub(super) fn publish_generated_document(
-    model: &Model,
-    input_digest: crate::product::ContentDigest,
-    source: String,
-    line_map: &[rspice_simulation::netlist_gen::WrittenLine],
-    messages: MessageCatalog,
-) -> Result<NetlistDocument, String> {
-    let provenance = GeneratedProvenance::try_new(
-        "rspice-netlist-generator/v1",
-        GenerationInput::new(model.workspace.content.project.revision(), input_digest),
+/// What the deck the page shows is built from: the project's generator
+/// inputs, and what binding the deck reads of the model files, the test's
+/// setup and options, and the libraries. Equal keys, equal decks.
+fn generated_deck_key(cx: &Cx<'_, SourceFeature>) -> Result<crate::product::ContentDigest, String> {
+    let project = crate::workbench::lifecycle::project_lifecycle::generated_netlist_input_digest(
+        &crate::workbench::lifecycle::project_lifecycle::LifecycleView {
+            model: cx.model,
+            platform: cx.platform,
+            workspace: cx.wb.workspace,
+            presentation: cx.peers.results().saved_presentation(),
+        },
     )
     .map_err(|error| error.to_string())?;
-    let source_map = generated_source_map(model, &source, line_map)?;
-    let dependencies = generated_project_source_dependencies(model, &source, messages)?;
-    let artifact =
-        GeneratedArtifact::try_from_utf8(provenance, source.into_bytes(), dependencies, source_map)
-            .map_err(|error| error.to_string())?;
+    let design =
+        rspice_app_runs::simulation::controller::prepared_run::design_inspection_input_digest(
+            cx.model,
+        );
+    Ok(rspice_vocabulary::canonical::content_digest(
+        "rspice.generated-netlist-deck/v1",
+        format!("{project}\0{design}").as_bytes(),
+    ))
+}
 
+/// Publish what a build for `key` answered: the deck, which the page then
+/// shows and the history keeps the last of, or why it could not be built,
+/// which the page states and the Console records once.
+fn land(
+    cx: &mut Cx<'_, SourceFeature>,
+    key: crate::product::ContentDigest,
+    answer: GeneratedDeckAnswer,
+) {
+    let failed = |cx: &mut Cx<'_, SourceFeature>, error: String| {
+        cx.model.record(
+            LogSeverity::Error,
+            LogSource::Studio,
+            crate::workbench::menu_bar::netlist_failure_text(
+                &cx.wb.messages().text(MessageId::NetlistGenerationHeading),
+                std::slice::from_ref(&error),
+            ),
+        );
+        cx.state.netlist.failed_generation_input_digest = Some(key);
+        cx.model.netlist_artifacts.generation_error = Some(error);
+        cx.state.generated.landed();
+    };
+    let built = match answer {
+        Ok(built) => built,
+        Err(refusal) => return failed(cx, refusal.to_string()),
+    };
+    let generated_document =
+        match publish_generated_document(cx.model, built.artifact, cx.wb.messages()) {
+            Ok(document) => document,
+            Err(error) => return failed(cx, error),
+        };
+    if let (Some(previous), Some(current)) = (
+        cx.model
+            .netlist_artifacts
+            .generated_document
+            .as_ref()
+            .and_then(crate::state::NetlistDocument::generated_artifact),
+        generated_document.generated_artifact(),
+    ) && previous.content_digest() != current.content_digest()
+    {
+        let predecessor = previous.clone();
+        if cx
+            .state
+            .netlist
+            .generated_history
+            .last()
+            .is_none_or(|artifact| artifact.content_digest() != predecessor.content_digest())
+        {
+            cx.state.netlist.generated_history.push(predecessor);
+            const RETAINED_GENERATED_REVISIONS: usize = 16;
+            let excess = cx
+                .state
+                .netlist
+                .generated_history
+                .len()
+                .saturating_sub(RETAINED_GENERATED_REVISIONS);
+            if excess > 0 {
+                cx.state.netlist.generated_history.drain(..excess);
+            }
+        }
+    }
+    let Some(generated_artifact) = generated_document.generated_artifact() else {
+        let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
+        return failed(cx, error);
+    };
+    cx.model.netlist_artifacts.generated_source = generated_artifact.source().to_owned();
+    cx.model.netlist_artifacts.generated_document = Some(generated_document);
+    cx.model.netlist_artifacts.generated_input_digest = Some(key);
+    cx.model.netlist_artifacts.generation_error = None;
+    cx.state.netlist.failed_generation_input_digest = None;
+    crate::workbench::menu_bar::record_netlist_warnings_in(cx.model, built.warnings);
+    cx.state.generated.landed();
+}
+
+/// The Generated netlist built from `artifact`: the document the page shows,
+/// the same document moved on to it once one is shown.
+pub(super) fn publish_generated_document(
+    model: &Model,
+    artifact: GeneratedArtifact,
+    messages: MessageCatalog,
+) -> Result<NetlistDocument, String> {
     let generated_document = if let Some(existing) = &model.netlist_artifacts.generated_document {
         let mut next = existing.clone();
         let expected_digest = existing
             .generated_artifact()
             .ok_or_else(|| messages.text(MessageId::NetlistGeneratedPreviousMissing))?
             .content_digest();
-        next.update_generated_artifact(expected_digest, artifact.clone())
+        next.update_generated_artifact(expected_digest, artifact)
             .map_err(|error| error.to_string())?;
         next
     } else {
-        NetlistDocument::from_generated(NetlistDocumentId::new(), artifact.clone())
+        NetlistDocument::from_generated(NetlistDocumentId::new(), artifact)
             .map_err(|error| error.to_string())?
     };
     Ok(generated_document)
 }
 
-pub(super) fn generated_project_source_dependencies(
-    model: &Model,
-    source: &str,
-    messages: MessageCatalog,
-) -> Result<Vec<crate::state::DependencyMetadata>, String> {
-    let include_directives = crate::state::parse_include_directives(source);
-    let mut dependencies = Vec::new();
+/// Why the Generated netlist could not be built: Run's own refusal, or a
+/// deck Run would take that the page could not keep.
+#[derive(Debug, Clone)]
+pub enum GeneratedRefusal {
+    /// Run refuses the test as it stands, in Run's words.
+    Run(PreparationError),
+    /// The deck was built but could not be kept as the Generated netlist.
+    Kept(String),
+}
 
-    let projection = model
-        .workspace
-        .configuration_execution_projection(
-            &model.library_manager,
-            &model.workspace.content.active_view,
-            &model.schematic,
+impl std::fmt::Display for GeneratedRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Run(error) => error.fmt(formatter),
+            Self::Kept(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+/// A build of the Generated netlist, kept: the deck as the page shows it,
+/// and what the generator raised while writing it.
+#[derive(Debug, Clone)]
+pub struct GeneratedDeck {
+    artifact: GeneratedArtifact,
+    warnings: Vec<String>,
+}
+
+/// What a build of the Generated netlist answers.
+pub type GeneratedDeckAnswer = Result<GeneratedDeck, GeneratedRefusal>;
+
+/// What building the Generated netlist reads, taken from the model on the
+/// frame: the deck's request, the design its lines are read back to, the
+/// Verilog-A its parts bind, and what the artifact records of its inputs.
+pub struct GeneratedDeckBuild {
+    request: DesignDeckRequest,
+    root: CellViewRef,
+    veriloga: Vec<BoundVerilogA>,
+    input: GenerationInput,
+    messages: MessageCatalog,
+}
+
+/// One project Verilog-A source a part of the design binds, with the bundle
+/// it is read from as the project holds it now.
+pub(super) struct BoundVerilogA {
+    instance: String,
+    source_key: String,
+    module: String,
+    bundle: ProjectSourceBundle,
+}
+
+impl GeneratedDeckBuild {
+    /// What building the Generated netlist of `model` for the inputs `key`
+    /// reads. Why it cannot be built, when Run refuses the design.
+    pub fn of(
+        model: &Model,
+        key: crate::product::ContentDigest,
+        messages: MessageCatalog,
+    ) -> Result<Self, GeneratedRefusal> {
+        Ok(Self {
+            request: DesignDeckRequest::of(model).map_err(GeneratedRefusal::Run)?,
+            root: model.plan_root_reference(),
+            veriloga: bound_veriloga(model, messages).map_err(GeneratedRefusal::Kept)?,
+            input: GenerationInput::new(model.workspace.content.project.revision(), key),
+            messages,
+        })
+    }
+
+    /// Build the deck, its source map and its Verilog-A closure: away from
+    /// the frame, on any thread.
+    pub fn answer(self) -> GeneratedDeckAnswer {
+        let deck = self.request.build().map_err(GeneratedRefusal::Run)?;
+        let kept = |error: String| GeneratedRefusal::Kept(error);
+        let provenance = GeneratedProvenance::try_new("rspice-netlist-generator/v1", self.input)
+            .map_err(|error| kept(error.to_string()))?;
+        let source_map =
+            generated_source_map(&self.root, &deck.netlist, &deck.line_map).map_err(kept)?;
+        let dependencies = generated_project_source_dependencies(
+            &self.veriloga,
+            &deck.netlist,
+            &deck.includes,
+            self.messages,
         )
+        .map_err(kept)?;
+        let artifact = GeneratedArtifact::try_from_utf8(
+            provenance,
+            deck.netlist.into_bytes(),
+            dependencies,
+            source_map,
+        )
+        .map_err(|error| kept(error.to_string()))?;
+        Ok(GeneratedDeck {
+            artifact,
+            warnings: deck.warnings,
+        })
+    }
+}
+
+/// The Generated netlist's build under way, and how builds are made.
+#[derive(Debug, Clone)]
+pub struct GeneratedBuilds {
+    /// The build under way, and the inputs it was taken for. Dropping it
+    /// lets its answer go.
+    #[cfg(not(target_arch = "wasm32"))]
+    job: Option<(crate::product::ContentDigest, Arc<GeneratedDeckJob>)>,
+    /// The context a finished build asks for its next frame in.
+    wake: Option<egui::Context>,
+    /// Whether a build runs in the frame that asks for it rather than on
+    /// the shared pool: in the browser, which has no task threads, and in
+    /// tests that read the deck in the frame they asked for it.
+    pub inline: bool,
+    /// Show in Netlist was pressed while the deck was being built: the
+    /// selection is shown once it is.
+    pub reveal_selection: bool,
+}
+
+impl Default for GeneratedBuilds {
+    fn default() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            job: None,
+            wake: None,
+            inline: cfg!(any(test, feature = "test-support", target_arch = "wasm32")),
+            reveal_selection: false,
+        }
+    }
+}
+
+impl GeneratedBuilds {
+    /// Have finished builds ask for their next frame in `ctx`.
+    pub(crate) fn wake_in(&mut self, ctx: &egui::Context) {
+        if self.wake.is_none() {
+            self.wake = Some(ctx.clone());
+        }
+    }
+
+    /// Whether a build for the inputs `key` is under way.
+    #[must_use]
+    pub fn building(&self, key: crate::product::ContentDigest) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.job
+                .as_ref()
+                .is_some_and(|(built_for, _)| *built_for == key)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = key;
+            false
+        }
+    }
+
+    /// Whether a build is under way, for any inputs.
+    #[must_use]
+    pub fn under_way(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.job.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Whether the selection Show in Netlist waited to show is due now: its
+    /// build has answered and the Netlist page is still the one shown. A
+    /// reveal the reader left the page before is dropped.
+    pub fn reveal_due(&mut self, netlist_shown: bool) -> bool {
+        if !self.reveal_selection || self.under_way() {
+            return false;
+        }
+        self.reveal_selection = false;
+        netlist_shown
+    }
+
+    /// A build has been published: a selection waiting on it asks for the
+    /// frame that shows it.
+    fn landed(&self) {
+        if self.reveal_selection
+            && let Some(ctx) = &self.wake
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Let the build under way go: its inputs have moved on.
+    fn let_go(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.job = None;
+        }
+    }
+
+    /// Start building for the inputs `key`, letting any build for others go.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(&mut self, key: crate::product::ContentDigest, build: GeneratedDeckBuild) {
+        let wake = self.wake.clone();
+        self.job = Some((
+            key,
+            Arc::new(GeneratedDeckJob::start(build, move || {
+                if let Some(ctx) = &wake {
+                    ctx.request_repaint();
+                }
+            })),
+        ));
+    }
+
+    /// The finished build's answer, with the inputs it was built for.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_answer(&mut self) -> Option<(crate::product::ContentDigest, GeneratedDeckAnswer)> {
+        let (key, job) = self.job.as_ref()?;
+        let answer = job.take()?;
+        let key = *key;
+        self.job = None;
+        Some((key, answer))
+    }
+
+    /// Block until the build under way has answered.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    pub fn wait_for_generated_deck(&self) {
+        if let Some((_, job)) = &self.job {
+            job.wait();
+        }
+    }
+}
+
+/// A build of the Generated netlist on the pool of task threads every run of
+/// the process shares, so the page keeps its frame while the model files and
+/// includes are read. Dropping the job lets its answer go.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct GeneratedDeckJob {
+    abort: Arc<AtomicBool>,
+    /// The answer once it is ready, and the signal that it is.
+    answer: Arc<(Mutex<Answered>, Condvar)>,
+}
+
+/// What a [`GeneratedDeckJob`] has answered.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Answered {
+    /// The answer, until it is taken.
+    answer: Option<GeneratedDeckAnswer>,
+    /// Whether the job has answered, taken or not.
+    done: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GeneratedDeckJob {
+    /// Start building what `build` reads. `wake` is called once, from the
+    /// working thread, when the answer is ready.
+    fn start(build: GeneratedDeckBuild, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let job = Self {
+            abort: Arc::new(AtomicBool::new(false)),
+            answer: Arc::new((Mutex::new(Answered::default()), Condvar::new())),
+        };
+        let abort = Arc::clone(&job.abort);
+        let answer = Arc::clone(&job.answer);
+        let work = move || {
+            if abort.load(Ordering::Relaxed) {
+                return;
+            }
+            let outcome = build.answer();
+            if abort.load(Ordering::Relaxed) {
+                return;
+            }
+            answered(&answer, outcome);
+            wake();
+        };
+        if let Err(error) = rspice_simulation::runner::spawn_on_shared_pool(work) {
+            answered(&job.answer, Err(GeneratedRefusal::Kept(error.to_string())));
+        }
+        job
+    }
+
+    /// The answer, once it is ready; `None` while the job works. The answer
+    /// is handed over once.
+    fn take(&self) -> Option<GeneratedDeckAnswer> {
+        self.answer
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .answer
+            .take()
+    }
+
+    /// Block until the job has answered.
+    #[cfg(any(test, feature = "test-support"))]
+    fn wait(&self) {
+        let (slot, ready) = &*self.answer;
+        let _answered = ready
+            .wait_while(
+                slot.lock().unwrap_or_else(PoisonError::into_inner),
+                |answered| !answered.done,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Hand `outcome` to the job whose answer `slot` holds.
+#[cfg(not(target_arch = "wasm32"))]
+fn answered(slot: &(Mutex<Answered>, Condvar), outcome: GeneratedDeckAnswer) {
+    let (answer, ready) = slot;
+    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Answered {
+        answer: Some(outcome),
+        done: true,
+    };
+    ready.notify_all();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for GeneratedDeckJob {
+    fn drop(&mut self) {
+        self.abort.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for GeneratedDeckJob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GeneratedDeckJob")
+            .field("aborted", &self.abort.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Every project Verilog-A source a part of the test's design binds, once
+/// each, checked against the bundle the project holds: what the deck's
+/// Verilog-A closure is read from away from the frame.
+pub(super) fn bound_veriloga(
+    model: &Model,
+    messages: MessageCatalog,
+) -> Result<Vec<BoundVerilogA>, String> {
+    let projection = model
+        .plan_execution_projection()
         .map_err(|error| error.to_string())?;
     let mut retained_keys = std::collections::HashSet::new();
+    let mut bound = Vec::new();
     for execution in projection.plan().distinct_bindings() {
         let Some(binding) = execution.project_veriloga() else {
             continue;
@@ -336,30 +694,62 @@ pub(super) fn generated_project_source_dependencies(
                 &[("file", &bundle.shown_path(bundle.root().logical_path()))],
             ));
         }
+        bound.push(BoundVerilogA {
+            instance: execution.instance_path().to_string(),
+            source_key: binding.source_key().to_owned(),
+            module: binding.selected_module().to_owned(),
+            bundle: bundle.clone(),
+        });
+    }
+    Ok(bound)
+}
+
+/// The Verilog-A closure of the deck `source`: each source in `veriloga`,
+/// at the directive that names it, with every file it reads. The directive
+/// names a source by its key, or by the file it was read from once the
+/// run's includes were named by the paths they resolved to (`includes`).
+pub(super) fn generated_project_source_dependencies(
+    veriloga: &[BoundVerilogA],
+    source: &str,
+    includes: &[rspice_core::netlist::ResolvedIncludeDependency],
+    messages: MessageCatalog,
+) -> Result<Vec<crate::state::DependencyMetadata>, String> {
+    let include_directives = crate::state::parse_include_directives(source);
+    let mut dependencies = Vec::new();
+    for bound in veriloga {
+        let names_source = |locator: &str| {
+            locator == bound.source_key
+                || includes.iter().any(|include| {
+                    include.requested_path() == bound.source_key
+                        && (include.resolved_path().to_string_lossy() == locator
+                            || include.resolution().resolved().to_string_lossy() == locator)
+                })
+        };
+        let bundle = &bound.bundle;
         let include_index = include_directives
             .iter()
-            .position(|directive| directive.locator() == binding.source_key())
+            .position(|directive| names_source(directive.locator()))
             .ok_or_else(|| {
                 messages.format(
                     MessageId::NetlistGenerationIncludeMissing,
-                    &[("instance", &execution.instance_path().to_string())],
+                    &[("instance", &bound.instance)],
                 )
             })?;
         let root_locator = crate::state::SourceLocator::try_new(
-            binding.source_key(),
+            bound.source_key.as_str(),
             bundle.root().logical_path(),
         )
         .map_err(|error| error.to_string())?;
         let closure =
             crate::workbench::documents::source_editing::project_bundle_closure_for_provenance(
                 bundle,
-                binding.selected_module(),
+                &bound.module,
             )
             .map_err(|failure| {
                 messages.format(
                     MessageId::NetlistGenerationSourceUnreadable,
                     &[
-                        ("instance", &execution.instance_path().to_string()),
+                        ("instance", &bound.instance),
                         ("error", &failure.to_string()),
                     ],
                 )
@@ -376,15 +766,18 @@ pub(super) fn generated_project_source_dependencies(
                 messages.format(
                     MessageId::NetlistGenerationMainFileUnread,
                     &[
-                        ("instance", &execution.instance_path().to_string()),
+                        ("instance", &bound.instance),
                         ("file", &bundle.shown_path(bundle.root().logical_path())),
                     ],
                 )
             })?;
+        let locator = include_directives
+            .get(include_index)
+            .map_or(bound.source_key.as_str(), |directive| directive.locator());
         dependencies.push(
             crate::state::DependencyMetadata::unresolved_direct_to(
                 include_index,
-                binding.source_key(),
+                locator,
                 root_locator.clone(),
             )
             .map_err(|error| error.to_string())?
@@ -427,14 +820,14 @@ pub(super) fn generated_project_source_dependencies(
                     )
                 })?;
             let parent_locator = compiler_dependency_locator(
-                binding.source_key(),
+                &bound.source_key,
                 bundle.root().logical_path(),
                 parent,
                 &root_locator,
                 messages,
             )?;
             let child_locator = compiler_dependency_locator(
-                binding.source_key(),
+                &bound.source_key,
                 bundle.root().logical_path(),
                 child,
                 &root_locator,
@@ -498,19 +891,18 @@ fn compiler_dependency_locator(
 /// The netlist's line map as the netlist document keeps it: each line's cell
 /// view, the component its card writes, the nets it connects and the SPICE
 /// directive note it was written from, as the generator recorded them while
-/// writing the line. A line no cell view writes belongs to the design's own
-/// netlist.
+/// writing the line. A line no cell view writes belongs to the netlist of
+/// `root`, the design the test simulates.
 ///
 /// A note is written as one block: a comment that opens it, the note's lines
 /// as they stand, and a comment that closes it, each recorded for the note.
 /// So the note's line a deck line is counts from the block's first line, and
 /// the two comments are none of its lines.
-fn generated_source_map(
-    model: &Model,
+pub(super) fn generated_source_map(
+    root: &CellViewRef,
     source: &str,
     line_map: &[rspice_simulation::netlist_gen::WrittenLine],
 ) -> Result<Vec<GeneratedSourceMapEntry>, String> {
-    let root = model.workspace.content.simulation_root_reference();
     let same_note = |index: usize, written: &rspice_simulation::netlist_gen::WrittenLine| {
         line_map
             .get(index)
@@ -533,7 +925,7 @@ fn generated_source_map(
             });
             let view = written
                 .and_then(|written| written.cell_view.as_ref())
-                .unwrap_or(&root);
+                .unwrap_or(root);
             let entry = GeneratedSourceMapEntry::try_new(
                 index + 1,
                 format!("{}/{}", view.library, view.cell),

@@ -1,8 +1,7 @@
 //! Netlist menu actions.
 //!
-//! Generates the design's deck for File ▸ Export ▸ Netlist and the Netlist
-//! workspace's generation and export, and records what the generator raised
-//! beside it.
+//! The Netlist workspace's export of the Generated netlist, and what the
+//! deck's builds record beside it.
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
@@ -149,121 +148,6 @@ fn publish_generated_source(
             false
         }
     }
-}
-
-/// A deck the generator wrote, and the warnings it raised beside it.
-pub struct GeneratedNetlist {
-    pub source: String,
-    pub warnings: Vec<String>,
-    /// What each line of `source` was written for, one entry per line.
-    pub line_map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
-}
-
-/// The shell's `build_menu_netlist`, over the model.
-pub fn build_menu_netlist_in(
-    model: &crate::workbench::app_state::Model,
-    messages: MessageCatalog,
-) -> Result<GeneratedNetlist, Vec<String>> {
-    let execution_projection = model
-        .workspace
-        .configuration_execution_projection(
-            &model.library_manager,
-            &model.workspace.content.active_view,
-            &model.schematic,
-        )
-        .map_err(|error| vec![error.to_string()])?;
-    let root_reference = execution_projection.root().clone();
-    let Some(root_schematic) = execution_projection.root_schematic() else {
-        return Err(vec![messages.format(
-            MessageId::NetlistGenerationNoSchematic,
-            &[("cell", &root_reference.display_path().to_string())],
-        )]);
-    };
-    let hierarchy = rspice_design::hierarchy::HierarchySource::from_execution_projection(
-        model.library_manager.catalog(),
-        &execution_projection,
-    );
-    let Some(plan_id) = model
-        .sim_setup
-        .analysis_plan
-        .as_ref()
-        .map(crate::simulation::plan::SimulationPlan::id)
-    else {
-        return Err(vec![messages.text(MessageId::NetlistGenerationNoPlan)]);
-    };
-    let Some(plan_payload) = model.workspace.content.plan_data(plan_id) else {
-        return Err(vec![
-            messages.text(MessageId::NetlistGenerationNoPlanSettings),
-        ]);
-    };
-    let model_definitions = rspice_simulation::netlist_gen::ModelDefinitions::for_test(
-        model.model_library_manager.catalog(),
-        &model.sim_setup.model_file_choices,
-        &model.sim_setup.run_set.sections_named(),
-    );
-    let generation = rspice_simulation::netlist_gen::generate_netlist_hierarchical_with_variables(
-        root_schematic,
-        &[],
-        &hierarchy,
-        &model.sim_setup.variables_of(&plan_payload.design_variables),
-        &root_reference,
-        &model
-            .source_data()
-            .for_test(&root_reference, &plan_payload.stimulus_choices)
-            .with_model_definitions(&model_definitions),
-    );
-
-    if !generation.errors.is_empty() {
-        // The generator renders each typed defect into `errors` as well, so
-        // the defects come first, in their own words, and an error that is
-        // only a defect's rendering is not stated a second time.
-        let mut reasons = generation
-            .defects
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        for error in generation.errors {
-            if !reasons.contains(&error) {
-                reasons.push(error);
-            }
-        }
-        return Err(reasons);
-    }
-    // The generator's own text stays for the line map.
-    let spice_netlist = model
-        .workspace
-        .content
-        .bind_generated_netlist_provenance(generation.netlist.clone());
-    let spice_netlist = crate::simulation::controller::SimulationController::append_plan_measurements_to_generated_netlist(model, &spice_netlist)
-        .map_err(|error| vec![error.to_string()])?;
-    let line_map = carry_line_map(&generation.netlist, generation.line_map, &spice_netlist);
-    Ok(GeneratedNetlist {
-        source: spice_netlist,
-        warnings: generation.warnings,
-        line_map,
-    })
-}
-
-/// The generator's line map carried onto the netlist it became.
-///
-/// The provenance comments and the plan's measurements are only ever inserted
-/// between the generator's lines, so each of those keeps what it was written
-/// for, and an inserted line is written for nothing.
-fn carry_line_map(
-    written: &str,
-    map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
-    netlist: &str,
-) -> Vec<rspice_simulation::netlist_gen::WrittenLine> {
-    let mut written = written.split('\n').zip(map).peekable();
-    netlist
-        .split('\n')
-        .map(|line| match written.peek() {
-            Some((text, _)) if *text == line => {
-                written.next().map(|(_, origin)| origin).unwrap_or_default()
-            }
-            _ => rspice_simulation::netlist_gen::WrittenLine::default(),
-        })
-        .collect()
 }
 
 /// One Console line for a deck the reader asked for that could not be written:

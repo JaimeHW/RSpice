@@ -165,7 +165,7 @@ pub fn action_export_netlist_with_io(
     // file runs in the CLI as the design runs here.
     let messages = wb.messages();
     let failed = messages.text(MessageId::NetlistExportFailedTitle);
-    if model.schematic.document().components.is_empty() {
+    if model.plan_root_refusal().is_some() {
         wb.prompt(messages.text(MessageId::NetlistExportNoCircuit));
         return;
     }

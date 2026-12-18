@@ -46,11 +46,9 @@ fn run_deck(app: &RSpiceApp) -> Result<String, String> {
 
 /// The deck File ▸ Export ▸ Netlist writes.
 fn exported_deck(app: &RSpiceApp) -> Result<String, Vec<String>> {
-    rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
-        &app.state.model,
-        app.state.workbench.messages(),
-    )
-    .map(|generated| generated.source)
+    rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(&app.state.model)
+        .map(|exported| exported.netlist)
+        .map_err(|error| vec![error.to_string()])
 }
 
 /// The drive's line, and the comment naming what it follows.

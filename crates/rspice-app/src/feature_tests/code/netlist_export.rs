@@ -373,7 +373,7 @@ fn a_netlist_exported_from_inside_a_block_is_named_after_its_design() {
 
 /// What Run refuses in the design `user` holds: Run pressed, and the check
 /// it makes before solving waited out.
-fn run_refusals(
+pub(super) fn run_refusals(
     user: &mut crate::workbench::app::veriloga_flow_tests::User,
 ) -> Vec<rspice_app_state::state::PreflightIssue> {
     use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;

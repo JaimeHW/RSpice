@@ -19,11 +19,26 @@ pub fn retain_generated(
 ) {
     let input_digest = crate::product::ContentDigest::from_bytes([0x41; 32]);
     let source = source.to_owned();
+    let provenance = crate::state::GeneratedProvenance::try_new(
+        "rspice-netlist-generator/v1",
+        crate::state::GenerationInput::new(
+            model.workspace.content.project.revision(),
+            input_digest,
+        ),
+    )
+    .expect("provenance");
+    let source_map = generation::generated_source_map(&model.plan_root_reference(), &source, &[])
+        .expect("source map");
+    let artifact = crate::state::GeneratedArtifact::try_from_utf8(
+        provenance,
+        source.clone().into_bytes(),
+        Vec::new(),
+        source_map,
+    )
+    .expect("artifact");
     let document = generation::publish_generated_document(
         model,
-        input_digest,
-        source.clone(),
-        &[],
+        artifact,
         crate::workbench::MessageCatalog::new(
             crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
         ),

@@ -66,6 +66,8 @@ pub struct SourceState {
     /// The checks of exported netlists against the models Run reads, made
     /// away from the frame, until the frame loop records what each found.
     pub export_checks: crate::workbench::menu_bar::netlist_actions::ExportModelChecks,
+    /// The Generated netlist's build under way, made away from the frame.
+    pub generated: crate::workbench::surfaces::netlist::generation::GeneratedBuilds,
 }
 
 impl SourceState {

@@ -351,6 +351,13 @@ impl RSpiceApp {
     /// last frame, in its context.
     pub(in crate::workbench) fn poll_code(&mut self, ctx: &Context) {
         SourceFeature::poll(&mut features::cx(self), ctx);
+        // Show in Netlist pressed while the deck was being built shows the
+        // selection once the build has answered.
+        let netlist_shown = self.state.workbench.workspace
+            == rspice_app_state::workbench::workspace::Workspace::Netlist;
+        if self.state.code.generated.reveal_due(netlist_shown) {
+            self.state.show_selected_instance_in_netlist();
+        }
     }
 
     /// Have the source feature start its workspace over for a project that

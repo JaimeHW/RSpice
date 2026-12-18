@@ -44,7 +44,6 @@ pub mod services {
 
 pub mod simulation {
     pub(crate) use rspice_app_runs::simulation::controller;
-    pub(crate) use rspice_app_state::simulation::plan;
 }
 
 pub mod workbench {
@@ -148,8 +147,8 @@ pub mod workbench {
         pub mod netlist_export;
 
         pub(crate) use netlist_export::{
-            action_export_generated_netlist_with_options, build_menu_netlist_in,
-            netlist_failure_text, record_netlist_warnings_in,
+            action_export_generated_netlist_with_options, netlist_failure_text,
+            record_netlist_warnings_in,
         };
     }
     pub mod slots {
