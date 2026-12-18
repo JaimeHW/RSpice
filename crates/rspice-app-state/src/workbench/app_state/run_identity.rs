@@ -31,6 +31,14 @@ impl Model {
             .plan_simulation_root(self.sim_setup.design_configuration)
     }
 
+    /// Why the design the active plan runs cannot be netlisted, as Run
+    /// checks before it prepares anything; `None` when its drawing has
+    /// parts.
+    pub fn plan_root_refusal(&self) -> Option<crate::state::workspace::PlanRootRefusal> {
+        self.workspace
+            .plan_root_refusal(self.sim_setup.design_configuration, &self.schematic)
+    }
+
     /// The executable projection of the design the active plan runs, under
     /// the configuration it names.
     pub fn plan_execution_projection(

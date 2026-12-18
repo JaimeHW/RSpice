@@ -11,8 +11,8 @@ mod materialize;
 mod open_documents;
 mod plan_configuration;
 pub use plan_configuration::{
-    PlanConfigurationSets, RecordedConfigurationStanding, recorded_configuration_standing,
-    recorded_configuration_words,
+    PlanConfigurationSets, PlanRootRefusal, RecordedConfigurationStanding,
+    recorded_configuration_standing, recorded_configuration_words,
 };
 mod reference_preparation;
 mod schematic_buffers;

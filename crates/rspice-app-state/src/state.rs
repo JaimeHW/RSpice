@@ -227,14 +227,14 @@ pub use workspace::{
     DeckTextBody, DesignVariable, DesignVariableDefect, DesignVariableQuantity,
     DesignVariableRange, HierarchyBindingRule, MissingMeasurementPolicy,
     MonteCarloSpecificationGate, NominalFailurePolicy, OpenCellView, OutputSelectionMode,
-    PROJECT_DESCRIPTOR_SCHEMA_VERSION, ProjectCloudPublicationBinding, ProjectDeck,
-    ProjectDescriptor, ProjectLibraryMutation, ProjectWorkspace, RegressionComparisonMethod,
-    RegressionComparisonWindow, RegressionSpecificationPolicy, RegressionTargetKind,
-    RegressionTargetSelector, RegressionToleranceRule, ResolvedHierarchyBinding, SavedOutput,
-    SavedOutputCompatibility, SavedOutputKind, SavedOutputOrigin, SimulationPlanPayload,
-    SimulationPlanPayloadRecord, SpecEntry, SpecPointScope, SpecificationDefinition,
-    SpecificationPolicy, SpecificationRole, StoredDeck, StoredDeckFile, TextEncoding,
-    default_view_search_order, new_stored_deck_name,
+    PROJECT_DESCRIPTOR_SCHEMA_VERSION, PlanRootRefusal, ProjectCloudPublicationBinding,
+    ProjectDeck, ProjectDescriptor, ProjectLibraryMutation, ProjectWorkspace,
+    RegressionComparisonMethod, RegressionComparisonWindow, RegressionSpecificationPolicy,
+    RegressionTargetKind, RegressionTargetSelector, RegressionToleranceRule,
+    ResolvedHierarchyBinding, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
+    SavedOutputOrigin, SimulationPlanPayload, SimulationPlanPayloadRecord, SpecEntry,
+    SpecPointScope, SpecificationDefinition, SpecificationPolicy, SpecificationRole, StoredDeck,
+    StoredDeckFile, TextEncoding, default_view_search_order, new_stored_deck_name,
 };
 
 #[cfg(any(test, feature = "test-support"))]

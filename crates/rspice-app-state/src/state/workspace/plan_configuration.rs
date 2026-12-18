@@ -17,6 +17,40 @@ use rspice_simulation_contract::design_configuration::DesignConfiguration;
 
 use super::*;
 
+/// Why the design a plan runs cannot be netlisted, known before anything is
+/// prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanRootRefusal {
+    /// The project no longer holds the design's drawing.
+    Gone { cell: String },
+    /// The design's drawing has no parts.
+    NoParts { cell: String },
+}
+
+impl PlanRootRefusal {
+    /// The cell the plan runs.
+    #[must_use]
+    pub fn cell(&self) -> &str {
+        match self {
+            Self::Gone { cell } | Self::NoParts { cell } => cell,
+        }
+    }
+
+    /// The sentence Run refuses the plan with.
+    #[must_use]
+    pub fn run_sentence(&self) -> String {
+        match self {
+            Self::Gone { cell } => format!(
+                "This test simulates '{cell}', which is no longer in the project; choose its \
+                 design again."
+            ),
+            Self::NoParts { cell } => {
+                format!("'{cell}' has no parts yet; place one before running.")
+            }
+        }
+    }
+}
+
 /// The configuration catalog a plan's runs elaborate under.
 #[derive(Debug)]
 pub enum PlanConfigurationSets<'a> {
@@ -78,6 +112,26 @@ impl ProjectWorkspace {
             |_| self.content.simulation_root_reference(),
             |catalog| self.content.simulation_root_under(&catalog),
         )
+    }
+
+    /// Why the design a plan naming `design` runs cannot be netlisted: the
+    /// project no longer holds it, or its drawing has no parts. `None` when
+    /// it has parts. Run, the Netlist page and Export ask this of the plan's
+    /// root, never of the drawing open in Design, which `active_schematic`
+    /// is.
+    pub fn plan_root_refusal(
+        &self,
+        design: DesignConfiguration,
+        active_schematic: &SchematicState,
+    ) -> Option<PlanRootRefusal> {
+        let root = self.plan_simulation_root(design);
+        match self.schematic_of_root(&root, &self.content.active_view, active_schematic) {
+            None => Some(PlanRootRefusal::Gone { cell: root.cell }),
+            Some(schematic) if schematic.document().components.is_empty() => {
+                Some(PlanRootRefusal::NoParts { cell: root.cell })
+            }
+            Some(_) => None,
+        }
     }
 
     /// The projection of the design a plan naming `design` runs, resolved

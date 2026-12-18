@@ -50,21 +50,8 @@ pub fn run_preflight_block_reason(
     if let Err(error) = workspace.plan_configuration_sets(sim_setup.design_configuration) {
         return Some(error.to_string());
     }
-    let configured_root = workspace.plan_simulation_root(sim_setup.design_configuration);
-    let Some(configured_schematic) =
-        workspace.schematic_of_root(&configured_root, &workspace.content.active_view, schematic)
-    else {
-        return Some(format!(
-            "This test simulates '{}', which is no longer in the project; choose its design \
-             again.",
-            configured_root.cell
-        ));
-    };
-    if configured_schematic.document().components.is_empty() {
-        return Some(format!(
-            "'{}' has no parts yet; place one before running.",
-            configured_root.cell
-        ));
+    if let Some(refusal) = workspace.plan_root_refusal(sim_setup.design_configuration, schematic) {
+        return Some(refusal.run_sentence());
     }
     if let Some(issue) = plan.validation_issues().first() {
         return Some(crate::workbench::preflight::plan_issue_line(plan, issue));
@@ -92,7 +79,8 @@ pub fn run_preflight_block_reason(
     // Hierarchy-wide configured-root checks are owned by the execution
     // preflight/controller pipeline, so an unrelated editor tab must not
     // block (or clear) the configured design's run eligibility.
-    let configured_root_is_active = configured_root
+    let configured_root_is_active = workspace
+        .plan_simulation_root(sim_setup.design_configuration)
         .key()
         .eq_ignore_ascii_case(&workspace.content.active_view.key());
     if configured_root_is_active && let Some(result) = blocking_drc {
