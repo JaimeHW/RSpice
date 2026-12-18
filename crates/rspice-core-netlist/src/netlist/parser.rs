@@ -387,6 +387,11 @@ pub struct NetlistParseOptions {
     /// holds HDL that may instantiate a model card or keeps a `.control`
     /// script reads every card.
     pub skip_unreferenced_models: bool,
+    /// Read the text as a file a deck includes, checked on its own: its first
+    /// line is a card, where a deck's first line is its title. Off by
+    /// default: a deck, and a deck's text with its includes read in, starts
+    /// with its title.
+    pub read_as_include: bool,
 }
 
 impl Default for NetlistParseOptions {
@@ -401,6 +406,7 @@ impl Default for NetlistParseOptions {
             parameter_redefinition_diagnostic_policy: ParameterRedefinitionDiagnosticPolicy::Silent,
             resource_limits: crate::resource::ResourceLimits::default(),
             skip_unreferenced_models: false,
+            read_as_include: false,
         }
     }
 }
@@ -863,6 +869,9 @@ fn parse_netlist_impl(
     abort: &dyn AbortSignal,
 ) -> Result<(Netlist, ParserTemperatures), TemperaturePassError> {
     ensure_parse_not_aborted(abort)?;
+    // An include has no title line: it is read from its first line, as a
+    // Spectre root is, under an empty title.
+    let implicit_title = implicit_title.or(options.read_as_include.then_some(""));
     crate::resource::ResourceLimitError::ensure(
         crate::resource::ResourceKind::NetlistBytes,
         input.len(),
@@ -3468,6 +3477,60 @@ mod source_mapping_tests {
                     .to_string();
             assert!(message.contains("line 4"), "{card}: {message}");
             assert!(!message.contains("line 6"), "{card}: {message}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod read_as_include_tests {
+    use super::*;
+
+    fn read_as_include(text: &str) -> Result<Netlist, ParseError> {
+        Netlist::parse_with_options(
+            text,
+            NetlistParseOptions {
+                read_as_include: true,
+                ..NetlistParseOptions::default()
+            },
+        )
+    }
+
+    /// An include read on its own starts with a card: a subcircuit, a model
+    /// card or a device on its first line is read, where a deck's first line
+    /// is its title.
+    #[test]
+    fn an_include_is_read_from_its_first_line() {
+        const SUBCIRCUIT: &str = ".subckt rc a b\nR1 a b 1k\nC1 b 0 1n\n.ends rc\n";
+        let subcircuit = read_as_include(SUBCIRCUIT).expect("the subcircuit reads");
+        assert_eq!(subcircuit.subcircuits.len(), 1);
+        assert!(subcircuit.subcircuits[0].name.eq_ignore_ascii_case("rc"));
+        assert!(
+            Netlist::parse(SUBCIRCUIT).is_err(),
+            "a deck takes the .subckt line for its title"
+        );
+
+        let models = read_as_include(".model dmod d\n.model dbig d is=1e-12\n").expect("models");
+        assert_eq!(models.models.len(), 2);
+        assert!(models.title.is_empty());
+
+        let device = read_as_include("R9 in 0 1k\n").expect("the device reads");
+        assert_eq!(device.elements.len(), 1);
+
+        let commented = read_as_include("* models\n.model dmod d\n").expect("a comment first");
+        assert_eq!(commented.models.len(), 1);
+    }
+
+    /// A card of an include fails on its line in the include, the first line
+    /// too.
+    #[test]
+    fn an_include_card_fails_on_its_own_line() {
+        for (text, line) in [("R9 in\nR8 in 0 1k\n", 1), ("R8 in 0 1k\nR9 in\n", 2)] {
+            match read_as_include(text) {
+                Err(ParseError::Syntax { line: failed, .. }) => {
+                    assert_eq!(failed, line, "{text:?}")
+                }
+                other => panic!("{text:?}: expected a syntax error, got {other:?}"),
+            }
         }
     }
 }
