@@ -699,12 +699,18 @@ fn verify_x64_function_artifact(artifact: &CompiledX64Function, entry_kind: &str
             .into(),
         });
     }
+    // Ordered by where each displacement sits, so a reference finds its
+    // relocation by bisection: a function with tens of thousands of literal
+    // loads would otherwise scan the whole list for every one of them.
+    let mut relocations = artifact.rip_relative_relocations.iter().collect::<Vec<_>>();
+    relocations.sort_by_key(|relocation| relocation.displacement_offset);
     for reference in &verified.rip_relative_references {
-        let relocation = artifact
-            .rip_relative_relocations
-            .iter()
-            .find(|relocation| relocation.displacement_offset == reference.displacement_offset)
-            .ok_or_else(|| JitError::Verifier {
+        let relocation = relocations
+            .binary_search_by_key(&reference.displacement_offset, |relocation| {
+                relocation.displacement_offset
+            })
+            .map(|position| relocations[position])
+            .map_err(|_| JitError::Verifier {
                 model: "native-x64".into(),
                 detail: format!(
                     "compiled {entry_kind} has undeclared RIP-relative displacement at byte {}",
@@ -776,9 +782,10 @@ pub(crate) fn publish_spice_kernels(
     let mut entry_starts = Vec::with_capacity(programs.len());
     let mut windows_unwind_functions = Vec::new();
     for program in programs {
+        // Verified as it is compiled.
         let artifact = codegen::compile_value_function_artifact_from_ssa(program)?;
         let offset = align_image_for_entry(&mut image, &mut entry_starts);
-        append_compiled_function_at_offset(
+        place_verified_function_at_offset(
             &mut image,
             offset,
             &mut windows_unwind_functions,
@@ -1420,6 +1427,18 @@ fn append_compiled_function_at_offset(
     windows_unwind_functions: &mut Vec<PendingWindowsX64UnwindFunction>,
     artifact: CompiledX64Function,
 ) -> JitResult<()> {
+    verify_x64_function_artifact(&artifact, "image entry")?;
+    place_verified_function_at_offset(image, offset, windows_unwind_functions, artifact)
+}
+
+/// [`append_compiled_function_at_offset`] for an artifact its compiler has
+/// just verified, which a second decode would only repeat.
+fn place_verified_function_at_offset(
+    image: &mut Vec<u8>,
+    offset: CodeOffset,
+    windows_unwind_functions: &mut Vec<PendingWindowsX64UnwindFunction>,
+    artifact: CompiledX64Function,
+) -> JitResult<()> {
     if offset.as_usize() != image.len() {
         return Err(JitError::InternalCompilerError {
             model: "native-x64".into(),
@@ -1431,7 +1450,6 @@ fn append_compiled_function_at_offset(
             .into(),
         });
     }
-    verify_x64_function_artifact(&artifact, "image entry")?;
     let code_end = offset
         .as_usize()
         .checked_add(artifact.code_len)
