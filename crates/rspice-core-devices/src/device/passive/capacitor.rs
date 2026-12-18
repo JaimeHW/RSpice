@@ -2,16 +2,17 @@
 
 use crate::config::ExpressionDialect;
 use crate::device::behavioral::{
-    BehavioralEnvironment, DerivativeTarget, compiled_expression_branch_partial,
-    compiled_expression_node_partial,
+    BehavioralEnvironment, DerivativeTarget, KernelPrograms, compiled_expression_branch_partial,
+    compiled_expression_node_partial, compiled_partial,
 };
 use crate::device::traits::{DynamicDevice, MatrixStamper};
 use crate::expr::{
-    CompiledExpr, Context, Expr, LogarithmDomain, Vm, compile, parse_expression_strict,
-    resolve_file_lookup_functions_with_limits,
+    CompiledExpr, Context, Expr, Linearized, LogarithmDomain, Vm, compile_shared,
+    parse_expression_strict, resolve_file_lookup_functions_with_limits,
 };
 use crate::{NodeId, Value};
 use std::path::Path;
+use std::sync::Arc;
 
 mod periodic;
 
@@ -51,13 +52,17 @@ pub struct SolutionDependentCapacitor {
     /// Compiled expression program.
     pub program: CompiledExpr,
     /// Parsed expression used by the shared analytic derivative evaluator.
-    ast: Expr,
+    ast: Arc<Expr>,
     integral_equations: Option<crate::device::behavioral::integrals::IntegralEquations>,
     vm: Vm,
     node_bindings: Vec<Option<usize>>,
     branch_bindings: Vec<Option<usize>>,
     node_values: Vec<Value>,
     branch_values: Vec<Value>,
+    /// The partials a compiled kernel writes, by the expression's own node
+    /// and branch index.
+    node_partials: Vec<Value>,
+    branch_partials: Vec<Value>,
     temperature: Value,
     frequency: Value,
     gmin: Value,
@@ -119,7 +124,9 @@ impl SolutionDependentCapacitor {
                     expression, error
                 )
             })?;
-        let program = compile(&ast);
+        // The program keeps its tree, so the circuit builder can compile it.
+        let ast = Arc::new(ast);
+        let program = compile_shared(&ast);
         let integral_equations =
             crate::device::behavioral::integrals::IntegralEquations::new(&ast, &program);
 
@@ -134,6 +141,8 @@ impl SolutionDependentCapacitor {
             branch_bindings: Vec::new(),
             node_values: Vec::new(),
             branch_values: Vec::new(),
+            node_partials: Vec::new(),
+            branch_partials: Vec::new(),
             temperature: crate::constants::kelvin_to_celsius(crate::constants::TEMP_REFERENCE),
             frequency: 0.0,
             gmin: crate::constants::GMIN,
@@ -180,7 +189,27 @@ impl SolutionDependentCapacitor {
 
         self.node_values.resize(self.node_bindings.len(), 0.0);
         self.branch_values.resize(self.branch_bindings.len(), 0.0);
+        self.node_partials.resize(self.node_bindings.len(), 0.0);
+        self.branch_partials.resize(self.branch_bindings.len(), 0.0);
         Ok(())
+    }
+
+    /// What the circuit builder compiles of this capacitor: its value
+    /// expression, and its integrals' equations.
+    #[doc(hidden)]
+    pub fn kernel_programs(&mut self) -> KernelPrograms<'_, CompiledExpr> {
+        KernelPrograms {
+            name: &self.name,
+            dialect: self.expression_dialect,
+            // The value comes from the VM without opting into IEEE.
+            domain: LogarithmDomain::Guarded,
+            program: &mut self.program,
+            equations: self
+                .integral_equations
+                .iter_mut()
+                .flat_map(|equations| equations.programs_mut())
+                .collect(),
+        }
     }
 
     #[inline]
@@ -211,6 +240,33 @@ impl SolutionDependentCapacitor {
             .with_gmin(self.gmin)
             .with_expression_dialect(self.expression_dialect);
         self.vm.execute(&self.program, &context)
+    }
+
+    /// [`Self::evaluate_with_cached_inputs`] and every input's partial from
+    /// the compiled kernel in one call, into `node_partials` and
+    /// `branch_partials`, when the expression reads the solution and a
+    /// kernel is installed; `None`, having evaluated nothing, otherwise.
+    fn linearize_compiled(&mut self, time: Value) -> Option<Linearized> {
+        if self.program.kernel().is_none()
+            || self
+                .node_bindings
+                .iter()
+                .chain(&self.branch_bindings)
+                .all(Option::is_none)
+        {
+            return None;
+        }
+        let context = Context::transient(&self.node_values, &self.branch_values, time)
+            .with_frequency(self.frequency)
+            .with_temperature(self.temperature)
+            .with_gmin(self.gmin)
+            .with_expression_dialect(self.expression_dialect);
+        self.vm.execute_linearized(
+            &self.program,
+            &context,
+            &mut self.node_partials,
+            &mut self.branch_partials,
+        )
     }
 
     #[inline]
@@ -280,7 +336,12 @@ impl SolutionDependentCapacitor {
         time: Value,
     ) -> SolutionDependentCapacitorLinearization {
         self.refresh_expression_inputs(solution);
-        let value = self.evaluate_with_cached_inputs(time);
+        let compiled = self.linearize_compiled(time);
+        let value = match compiled {
+            Some(linearized) => linearized.value,
+            None => self.evaluate_with_cached_inputs(time),
+        };
+        let compiled = compiled.map(|linearized| linearized.partials);
         let mut partials =
             Vec::with_capacity(self.node_bindings.len() + self.branch_bindings.len());
 
@@ -292,26 +353,30 @@ impl SolutionDependentCapacitor {
             let Some(global_index) = self.node_bindings[index] else {
                 continue;
             };
-            let derivative = compiled_expression_node_partial(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                BehavioralEnvironment {
-                    time,
-                    frequency: self.frequency,
-                    temperature: self.temperature,
-                    gmin: self.gmin,
-                    expression_dialect: self.expression_dialect,
-                    // A behavioral capacitance's value comes from the VM
-                    // without opting into IEEE, so its Jacobian keeps the same
-                    // guard; the two must be one policy, not two.
-                    logarithm_domain: LogarithmDomain::Guarded,
-                },
-                index,
-            )
-            .or_else(|| self.integral_partial(time, DerivativeTarget::Node(index)))
-            .unwrap_or_else(|| self.estimate_node_partial(index, value, time));
+            let derivative =
+                compiled_partial(compiled, self.node_partials[index], self.expression_dialect)
+                    .unwrap_or_else(|| {
+                        compiled_expression_node_partial(
+                            &self.ast,
+                            &self.program,
+                            &self.node_values,
+                            &self.branch_values,
+                            BehavioralEnvironment {
+                                time,
+                                frequency: self.frequency,
+                                temperature: self.temperature,
+                                gmin: self.gmin,
+                                expression_dialect: self.expression_dialect,
+                                // A behavioral capacitance's value comes from the VM
+                                // without opting into IEEE, so its Jacobian keeps the
+                                // same guard; the two must be one policy, not two.
+                                logarithm_domain: LogarithmDomain::Guarded,
+                            },
+                            index,
+                        )
+                    })
+                    .or_else(|| self.integral_partial(time, DerivativeTarget::Node(index)))
+                    .unwrap_or_else(|| self.estimate_node_partial(index, value, time));
             partials.push((global_index, derivative));
         }
 
@@ -319,24 +384,31 @@ impl SolutionDependentCapacitor {
             let Some(global_index) = self.branch_bindings[index] else {
                 continue;
             };
-            let derivative = compiled_expression_branch_partial(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                BehavioralEnvironment {
-                    time,
-                    frequency: self.frequency,
-                    temperature: self.temperature,
-                    gmin: self.gmin,
-                    expression_dialect: self.expression_dialect,
-                    // A behavioral capacitance's value comes from the VM
-                    // without opting into IEEE, so its Jacobian keeps the same
-                    // guard; the two must be one policy, not two.
-                    logarithm_domain: LogarithmDomain::Guarded,
-                },
-                index,
+            let derivative = compiled_partial(
+                compiled,
+                self.branch_partials[index],
+                self.expression_dialect,
             )
+            .unwrap_or_else(|| {
+                compiled_expression_branch_partial(
+                    &self.ast,
+                    &self.program,
+                    &self.node_values,
+                    &self.branch_values,
+                    BehavioralEnvironment {
+                        time,
+                        frequency: self.frequency,
+                        temperature: self.temperature,
+                        gmin: self.gmin,
+                        expression_dialect: self.expression_dialect,
+                        // A behavioral capacitance's value comes from the VM
+                        // without opting into IEEE, so its Jacobian keeps the
+                        // same guard; the two must be one policy, not two.
+                        logarithm_domain: LogarithmDomain::Guarded,
+                    },
+                    index,
+                )
+            })
             .or_else(|| self.integral_partial(time, DerivativeTarget::Branch(index)))
             .unwrap_or_else(|| self.estimate_branch_partial(index, value, time));
             partials.push((global_index, derivative));

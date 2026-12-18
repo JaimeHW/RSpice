@@ -10,8 +10,9 @@ use super::instance::{CompiledShape, InstalledKernel};
 use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower};
 use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
+use crate::circuit::CircuitData;
 use crate::config::ExpressionDialect;
-use crate::device::behavioral::{BehavioralSources, KernelPrograms};
+use crate::device::behavioral::KernelPrograms;
 use crate::engine::Engine;
 use crate::expr::{CompiledExpr, ExprKernelRef, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
@@ -161,20 +162,25 @@ const SITES_PER_WORKER: usize = 16;
 const SITES_TO_START_POOL: usize = 128;
 
 impl Engine {
-    /// Lower and compile every behavioural source of `sources` and the
-    /// equations of their integrals, and install each kernel on its
-    /// program. An expression the lowering has no kernel for is refused,
-    /// naming its owner.
+    /// Lower and compile every behavioural expression `circuit`'s solves
+    /// evaluate, and install each kernel on its program: the behavioural
+    /// sources, the capacitances that read the solution, and the equations
+    /// of their integrals. An expression the lowering has no kernel for is
+    /// refused, naming its owner.
     pub(in crate::engine) fn install_behavioral_kernels(
         &self,
-        sources: &mut BehavioralSources,
+        circuit: &mut CircuitData,
     ) -> Result<(), SimulationError> {
         let mut sites = Vec::new();
+        let sources = &mut circuit.behavioral_sources;
         for source in &mut sources.voltage_sources {
             Site::of("Behavioural source", source.kernel_programs(), &mut sites);
         }
         for source in &mut sources.current_sources {
             Site::of("Behavioural source", source.kernel_programs(), &mut sites);
+        }
+        for capacitor in circuit.capacitors.value_expressions.iter_mut().flatten() {
+            Site::of("Capacitor", capacitor.kernel_programs(), &mut sites);
         }
         self.install_kernels(sites)
     }
