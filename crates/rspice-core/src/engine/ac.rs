@@ -733,10 +733,10 @@ impl Engine {
         add(br2, br2, two_port.cosh_theta());
     }
 
-    /// A line's DC two-port `(A, B, C)` in small signal: `I1 + A*I2 - C*V2 =
-    /// 0` and `A*V1 - V2 - B*I1 = 0` on its branch rows, the operating
-    /// point's own slope. A TXL card's load at 0 Hz, and a zero-length line's
-    /// at every frequency.
+    /// A line's DC two-port `(A, B, C)` in small signal, its rows divided by
+    /// `A` as the operating point stamps them: `I1/A + I2 - (C/A)*V2 = 0` and
+    /// `V1 - V2/A - (B/A)*I1 = 0` on its branch rows. A TXL card's load at 0
+    /// Hz, and a zero-length line's at every frequency.
     fn stamp_txl_branch_ac(
         matrix: &mut ComplexMatrix,
         tline: &crate::device::TransmissionLine,
@@ -755,19 +755,19 @@ impl Engine {
         add(tline.node2_pos, br2, 1.0);
         add(tline.node2_neg, br2, -1.0);
 
-        add(br1, br1, 1.0);
-        add(br1, br2, dc.cosh_theta());
-        let shunt = dc.transfer_admittance();
+        add(br1, br1, dc.sech_theta());
+        add(br1, br2, 1.0);
+        let shunt = dc.scaled_transfer_admittance();
         if shunt != 0.0 {
             add(br1, tline.node2_pos, -shunt);
             add(br1, tline.node2_neg, shunt);
         }
 
-        add(br2, tline.node1_pos, dc.cosh_theta());
-        add(br2, tline.node1_neg, -dc.cosh_theta());
-        add(br2, tline.node2_pos, -1.0);
-        add(br2, tline.node2_neg, 1.0);
-        add(br2, br1, -dc.transfer_impedance());
+        add(br2, tline.node1_pos, 1.0);
+        add(br2, tline.node1_neg, -1.0);
+        add(br2, tline.node2_pos, -dc.sech_theta());
+        add(br2, tline.node2_neg, dc.sech_theta());
+        add(br2, br1, -dc.scaled_transfer_impedance());
     }
 
     #[inline]

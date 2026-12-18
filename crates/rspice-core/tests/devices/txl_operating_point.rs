@@ -57,9 +57,17 @@ const LONG_LOSSY: Line = Line {
     len: 2000.0,
 };
 
+/// The native line, long: `theta = len*sqrt(R*G)` is near 1100 at DC,
+/// where `cosh(theta)` overflows, and its far end is `e^{-theta}` below its
+/// near end, zero in f64.
+const LONG_CONDUCTIVE: Line = Line {
+    len: 1.0e4,
+    ..NATIVE
+};
+
 impl Line {
-    /// The closed-form `(V(q1), V(q2))` of the terminated line at `omega >
-    /// 0`, from the load's reflection `Gamma = (RL - Z0)/(RL + Z0)` and the
+    /// The closed-form `(V(q1), V(q2))` of the terminated line at `omega`
+    /// (at 0 Hz only with G > 0, where `Z0` is finite), from the load's reflection `Gamma = (RL - Z0)/(RL + Z0)` and the
     /// line's transfer `H = e^{-theta}`, `theta = len*sqrt((R + jwL)(G +
     /// jwC))`: the input impedance is `Z0*(1 + Gamma*H^2)/(1 - Gamma*H^2)`
     /// and `V(q2) = V(q1)*(1 + Gamma)*H/(1 + Gamma*H^2)`. Only `H` depends on
@@ -224,6 +232,22 @@ fn txl_transient_steps_stay_within_the_line_delay() {
     );
 }
 
+/// A line ngspice builds, whatever its length: the DC two-port's rows are
+/// stamped divided by `cosh(theta)`, so they stay finite where `cosh`
+/// overflows, and the operating point is the closed form's. The bound is
+/// normwise, against the near end: the far end is zero.
+#[test]
+fn a_long_conductive_txl_line_has_its_exact_operating_point() {
+    let (got1, got2) = operating_point(LONG_CONDUCTIVE);
+    let (want1, want2) = LONG_CONDUCTIVE.exact_ac(0.0);
+    for (port, got, want) in [("q1", got1, want1), ("q2", got2, want2)] {
+        assert!(
+            want.im == 0.0 && (got - want.re).abs() <= DC_TOLERANCE * want1.re,
+            "V({port}) {got} against the closed form {want:.15e}"
+        );
+    }
+}
+
 /// The AC solve has the operating point's six unknowns, with the line's
 /// wave rows `Y0*V1 - I1 = H*(Y0*V2 + I2)` in place of its DC two-port. At
 /// these frequencies the entries span 1e-6 (`Y0` of the long line at 1 Hz) to
@@ -242,13 +266,16 @@ fn txl_ac_is_the_exact_rlgc_line() {
     for (line, frequencies) in [
         (NATIVE, &[0.0, 1.0e3, 1.0e6, 1.0e8, 1.0e9, 1.0e10][..]),
         (LONG_LOSSY, &[0.0, 1.0, 1.0e3, 1.0e6, 1.0e9][..]),
+        (LONG_CONDUCTIVE, &[0.0, 1.0e6, 1.0e9][..]),
     ] {
         let netlist = Netlist::parse(&line.deck("dc 1 ac 1", "")).expect("TXL deck parses");
         let results = engine()
             .run_ac(&netlist, frequencies)
             .expect("TXL AC solves");
         for (&frequency, result) in frequencies.iter().zip(&results) {
-            let (want1, want2) = if frequency == 0.0 {
+            // Without G the line's `Z0` is infinite at 0 Hz: its DC closed
+            // form, where `A = 1`.
+            let (want1, want2) = if frequency == 0.0 && line.g == 0.0 {
                 let (v1, v2) = line.exact_dc();
                 (Complex64::new(v1, 0.0), Complex64::new(v2, 0.0))
             } else {

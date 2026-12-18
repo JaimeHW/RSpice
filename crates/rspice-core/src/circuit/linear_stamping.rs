@@ -361,10 +361,10 @@ impl CircuitData {
 
         Self::stamp_branch_kcl_direct(matrix, tl.node1_pos, tl.node1_neg, br1, 1.0);
         Self::stamp_branch_kcl_direct(matrix, tl.node2_pos, tl.node2_neg, br2, 1.0);
-        // Row ibr1: I1 + A*I2 - C*V2 = 0.
-        matrix.add(br1 - 1, br1 - 1, 1.0);
-        matrix.add(br1 - 1, br2 - 1, dc.cosh_theta());
-        if dc.transfer_admittance() != 0.0 {
+        // Row ibr1: I1/A + I2 - (C/A)*V2 = 0.
+        matrix.add(br1 - 1, br1 - 1, dc.sech_theta());
+        matrix.add(br1 - 1, br2 - 1, 1.0);
+        if dc.scaled_transfer_admittance() != 0.0 {
             Self::stamp_branch_voltage_row_direct(
                 matrix,
                 br1,
@@ -373,12 +373,12 @@ impl CircuitData {
                     n1: tl.node2_neg,
                     p2: 0,
                     n2: 0,
-                    c1: -dc.transfer_admittance(),
+                    c1: -dc.scaled_transfer_admittance(),
                     c2: 0.0,
                 },
             );
         }
-        // Row ibr2: A*V1 - V2 - B*I1 = 0.
+        // Row ibr2: V1 - V2/A - (B/A)*I1 = 0.
         Self::stamp_branch_voltage_row_direct(
             matrix,
             br2,
@@ -387,11 +387,11 @@ impl CircuitData {
                 n1: tl.node1_neg,
                 p2: tl.node2_pos,
                 n2: tl.node2_neg,
-                c1: dc.cosh_theta(),
-                c2: -1.0,
+                c1: 1.0,
+                c2: -dc.sech_theta(),
             },
         );
-        matrix.add(br2 - 1, br1 - 1, -dc.transfer_impedance());
+        matrix.add(br2 - 1, br1 - 1, -dc.scaled_transfer_impedance());
     }
 
     #[inline]
@@ -578,10 +578,10 @@ impl CircuitData {
 
         Self::stamp_branch_kcl_triplet(matrix, tl.node1_pos, tl.node1_neg, br1, 1.0);
         Self::stamp_branch_kcl_triplet(matrix, tl.node2_pos, tl.node2_neg, br2, 1.0);
-        // Row ibr1: I1 + A*I2 - C*V2 = 0.
-        matrix.push(br1 - 1, br1 - 1, 1.0);
-        matrix.push(br1 - 1, br2 - 1, dc.cosh_theta());
-        if dc.transfer_admittance() != 0.0 {
+        // Row ibr1: I1/A + I2 - (C/A)*V2 = 0.
+        matrix.push(br1 - 1, br1 - 1, dc.sech_theta());
+        matrix.push(br1 - 1, br2 - 1, 1.0);
+        if dc.scaled_transfer_admittance() != 0.0 {
             Self::stamp_branch_voltage_row_triplet(
                 matrix,
                 br1,
@@ -590,12 +590,12 @@ impl CircuitData {
                     n1: tl.node2_neg,
                     p2: 0,
                     n2: 0,
-                    c1: -dc.transfer_admittance(),
+                    c1: -dc.scaled_transfer_admittance(),
                     c2: 0.0,
                 },
             );
         }
-        // Row ibr2: A*V1 - V2 - B*I1 = 0.
+        // Row ibr2: V1 - V2/A - (B/A)*I1 = 0.
         Self::stamp_branch_voltage_row_triplet(
             matrix,
             br2,
@@ -604,11 +604,11 @@ impl CircuitData {
                 n1: tl.node1_neg,
                 p2: tl.node2_pos,
                 n2: tl.node2_neg,
-                c1: dc.cosh_theta(),
-                c2: -1.0,
+                c1: 1.0,
+                c2: -dc.sech_theta(),
             },
         );
-        matrix.push(br2 - 1, br1 - 1, -dc.transfer_impedance());
+        matrix.push(br2 - 1, br1 - 1, -dc.scaled_transfer_impedance());
     }
 
     #[inline]

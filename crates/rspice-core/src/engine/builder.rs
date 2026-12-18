@@ -11669,7 +11669,7 @@ impl Engine {
                             Some(g * len)
                         })
                         .unwrap_or(0.0);
-                    let dc_two_port = crate::device::LtraRgTwoPort::of_line_totals(
+                    let dc_two_port = crate::device::LineDcTwoPort::of_line_totals(
                         dc_series_resistance,
                         dc_shunt_conductance,
                     )

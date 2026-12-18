@@ -57,8 +57,8 @@ use distributed::{
 pub use line::TransmissionLine;
 #[doc(hidden)]
 pub use line::{
-    DistributedRlgc, LtraRgTwoPort, TransmissionLineCheckpoint, TransmissionLineHistoryEvent,
-    TransmissionLineTimeSide,
+    DistributedRlgc, LineDcTwoPort, LtraRgTwoPort, TransmissionLineCheckpoint,
+    TransmissionLineHistoryEvent, TransmissionLineTimeSide,
 };
 #[doc(hidden)]
 pub use response::TlineTransientResponse;

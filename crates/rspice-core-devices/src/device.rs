@@ -77,7 +77,7 @@ pub use transmission_line::TransmissionLine;
 #[doc(hidden)]
 pub use transmission_line::{
     DISTRIBUTED_RLC_COMPACT_ABSTOL_DEFAULT, DISTRIBUTED_RLC_COMPACT_RELTOL_DEFAULT,
-    DistributedRlgc, LtraRgTwoPort, TransmissionLineCheckpoint,
+    DistributedRlgc, LineDcTwoPort, LtraRgTwoPort, TransmissionLineCheckpoint,
 };
 #[doc(hidden)]
 pub use transmission_line::{
