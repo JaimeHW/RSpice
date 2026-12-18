@@ -673,28 +673,8 @@ fn monodromies(deck: &str, config: &PssConfig, central: Option<Value>) -> Monodr
     let differenced = orbit
         .finite_difference_jacobian(image, &z, &base, mesh)
         .expect("the differences run");
-    let central = central.map(|relative| {
-        let n = z.len();
-        let mut phi = vec![vec![0.0; n]; n];
-        for column in 0..n {
-            let step = relative * prepared.basis.unit(column).scale(z[column]);
-            let end = |sign: Value| {
-                let mut trial = z.clone();
-                trial[column] += sign * step;
-                let traversal = orbit.traverse(image, &trial, mesh).expect("one period");
-                assert_eq!(
-                    super::newton::signature(&traversal.events),
-                    super::newton::signature(&base.events)
-                );
-                traversal.z_end
-            };
-            let (after, before) = (end(1.0), end(-1.0));
-            for (row, values) in phi.iter_mut().enumerate() {
-                values[column] = (after[row] - before[row]) / (2.0 * step);
-            }
-        }
-        phi
-    });
+    let central =
+        central.map(|relative| central_monodromy(&orbit, image, (&z, mesh), &base, relative));
     Monodromies {
         exact,
         differenced,
@@ -3508,5 +3488,92 @@ fn analyses_on_an_event_orbit_read_alike_from_a_kept_boundary_and_a_fresh_one() 
     assert!(
         readings(&carried) == first,
         "a boundary formed afresh reads alike"
+    );
+}
+
+/// `Φ` by central differences of the map from `image` with `z` written over
+/// `mesh`: each column steps its coordinate by `relative` of its scale both
+/// ways, and both trials keep `base`'s events.
+fn central_monodromy(
+    orbit: &super::newton::Orbit<'_>,
+    image: &crate::engine::transient::state_capture::CapturedTransientState,
+    (z, mesh): (&[Value], &[Value]),
+    base: &super::newton::Traversal,
+    relative: Value,
+) -> Vec<Vec<Value>> {
+    let n = z.len();
+    let mut phi = vec![vec![0.0; n]; n];
+    for column in 0..n {
+        let step = relative * orbit.basis.unit(column).scale(z[column]);
+        let end = |sign: Value| {
+            let mut trial = z.to_vec();
+            trial[column] += sign * step;
+            let traversal = orbit.traverse(image, &trial, mesh).expect("one period");
+            assert_eq!(
+                super::newton::signature(&traversal.events),
+                super::newton::signature(&base.events)
+            );
+            traversal.z_end
+        };
+        let (after, before) = (end(1.0), end(-1.0));
+        for (row, values) in phi.iter_mut().enumerate() {
+            values[column] = (after[row] - before[row]) / (2.0 * step);
+        }
+    }
+    phi
+}
+
+/// The closed-loop buck with an OTA special function as its error amplifier
+/// in place of the transconductor: 0.1 mS into the compensation capacitor,
+/// its current bounded to 200 µA by `IOUT·tanh(G·v/IOUT)`, so its
+/// transconductance moves with the error over the period. The OTA keeps no
+/// state and its partials are its current's exact derivatives, so the period
+/// map's recurrence carries it, linearized at each point's own bias.
+///
+/// Central differences of relative step `h` err by their truncation `c·h²`
+/// and their rounding `ρ/h`. Between steps of 1e-3 and 2e-4 they change by
+/// 8.8e-7 of the largest entry, all truncation: `c` = 0.92. Between 5e-5
+/// and 1e-5 they change by 9.8e-8, all rounding: `ρ` = 8e-13. At 2e-4 they
+/// err by at most 3.7e-8 + 4e-9 = 4.1e-8, and the recurrence meets them to
+/// 4.3e-9. Linearized at the boundary's bias instead, as the OTA was before
+/// it was evaluated at each point, it missed them by 3.9e-6.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_an_ota_error_amplifier() {
+    let deck = CLOSED_LOOP_BUCK.replace(
+        "G1 0 comp ref fb 0.1m",
+        "A1 fb ref 0 0 0 0 comp 0 OTA G=0.1m IOUT=200u VHIGH=1e9 VLOW=-1e9",
+    );
+    assert!(
+        deck.contains(" OTA "),
+        "the OTA replaces the transconductor"
+    );
+    let config = PssConfig::new(100.0e3).with_tstab(300.0e-6);
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, mesh) = (&prepared.image, &prepared.mesh);
+    assert!(
+        orbit.admits_variational(image),
+        "a memoryless OTA stores nothing a segment's start leaves behind"
+    );
+    let z = prepared
+        .basis
+        .read(image)
+        .expect("the boundary's coordinates");
+    let base = orbit.traverse(image, &z, mesh).expect("one period");
+    let exact = orbit
+        .variational_jacobian(image, &z, mesh)
+        .expect("the recurrence runs")
+        .expect("the recurrence is exact here");
+    let central = central_monodromy(&orbit, image, (&z, mesh), &base, 2.0e-4);
+    let (miss, at) = worst_relative(&exact, &central);
+    eprintln!("OTA buck: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    assert!(
+        miss <= 4.1e-8,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
     );
 }

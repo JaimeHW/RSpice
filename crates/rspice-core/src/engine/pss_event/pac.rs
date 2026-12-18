@@ -776,6 +776,21 @@ impl<'a> Linearizer<'a> {
         let circuit = &mut self.circuit;
         circuit.restore_nonlinear_state(run.transient_trial_state_snapshot());
         Engine::prepare_small_signal_state(circuit, solution)?;
+        // A code model that probes on its live instance keeps no copy in the
+        // run's trial state, so the restore above leaves this copy as it was
+        // last evaluated: at the boundary, or at the point before this one.
+        // One whose partials are its outputs' exact derivatives is evaluated
+        // here at this point's solution, which its stamp then linearizes.
+        for instance in &mut circuit.xspice_instances {
+            if instance.is_differentiable_memoryless() {
+                instance
+                    .make_mut()
+                    .evaluate_memoryless_at(solution, time)
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!("{}: {error}", instance.name))
+                    })?;
+            }
+        }
         // A behavioural expression of `time` is read at this point of the
         // orbit, not at the t = 0 an AC analysis reads it at: a mixer's
         // gain is the one it has here.

@@ -1939,6 +1939,15 @@ impl XspiceInstance {
         })
     }
 
+    /// Whether a transient segment carries this instance as a function of
+    /// the node voltages alone, with partials that are its exact derivatives:
+    /// it is a memoryless instance the sampler reads
+    /// ([`Self::memoryless_sampling_refusal`] is `None`), and its model says
+    /// its partials are exact ([`super::CodeModel::partials_are_exact`]).
+    pub(crate) fn is_differentiable_memoryless(&self) -> bool {
+        self.model.partials_are_exact() && self.memoryless_sampling_refusal().is_none()
+    }
+
     /// Why periodic noise cannot fold this instance's port noise over an
     /// orbit, or `None`: the instance must be one the collocation sampler
     /// reads, and each port noise density white with a flicker corner.
@@ -2005,28 +2014,7 @@ impl XspiceInstance {
                 .copied()
                 .unwrap_or(0.0)
         };
-        for (port, connection) in self.ports.iter().zip(&self.connections) {
-            if port.direction == super::PortDirection::Out {
-                continue;
-            }
-            match connection {
-                PortConnection::Analog(node) => {
-                    self.context.set_input_analog(&port.name, voltage(*node));
-                }
-                PortConnection::Differential(pos, neg)
-                | PortConnection::VoltageOutput { pos, neg } => {
-                    self.context
-                        .set_input_analog(&port.name, voltage(*pos) - voltage(*neg));
-                }
-                _ => {}
-            }
-        }
-        self.evaluate(
-            time,
-            0.0,
-            AnalysisType::Transient,
-            EvaluationPhase::RollbackableProbe,
-        )?;
+        self.evaluate_memoryless_at(solution, time)?;
         if self.context.has_deferred_contributions()
             || self.context.has_static_deferred_contributions()
         {
@@ -2087,6 +2075,45 @@ impl XspiceInstance {
             });
         }
         Ok(currents)
+    }
+
+    /// Evaluate a memoryless instance at `solution`, the complete circuit
+    /// solution with node voltages first, reading each input as a node
+    /// voltage: its outputs and partials are then the ones the transient
+    /// stamp linearizes there.
+    pub(crate) fn evaluate_memoryless_at(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+    ) -> CmResult<()> {
+        let voltage = |node: usize| {
+            node.checked_sub(1)
+                .and_then(|index| solution.get(index))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        for (port, connection) in self.ports.iter().zip(&self.connections) {
+            if port.direction == super::PortDirection::Out {
+                continue;
+            }
+            match connection {
+                PortConnection::Analog(node) => {
+                    self.context.set_input_analog(&port.name, voltage(*node));
+                }
+                PortConnection::Differential(pos, neg)
+                | PortConnection::VoltageOutput { pos, neg } => {
+                    self.context
+                        .set_input_analog(&port.name, voltage(*pos) - voltage(*neg));
+                }
+                _ => {}
+            }
+        }
+        self.evaluate(
+            time,
+            0.0,
+            AnalysisType::Transient,
+            EvaluationPhase::RollbackableProbe,
+        )
     }
 
     /// Whether this instance needs global conservative Newton damping.

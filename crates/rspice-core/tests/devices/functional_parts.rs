@@ -381,7 +381,7 @@ fn op_amp_follower_filter_reaches_its_periodic_steady_state() {
 
 /// The inverting amplifier's periodic steady state, solved on `extra`
 /// beside it, checked against LTspice.
-fn check_inverting_amplifier_steady_state(extra: &str) -> Vec<f64> {
+fn check_inverting_amplifier_steady_state(extra: &str) -> rspice_core::engine::PssAnalysisResult {
     // Nothing reactive reaches the output: the shooting's consistency solve
     // at t = 0 finds it behind the feedback resistors, where a guess at zero
     // drives the output stage from one current limit to the other.
@@ -403,7 +403,7 @@ X1 mid n1 sup 0 out RSPICE_FN_OPAMP
             rspice_core::analysis::PssConfig::new(1e3).with_harmonics(5),
         )
         .unwrap_or_else(|error| panic!("PSS solves: {error}"));
-    let result = analysis.result;
+    let result = &analysis.result;
     let out = 1 + result
         .node_names
         .iter()
@@ -430,7 +430,7 @@ X1 mid n1 sup 0 out RSPICE_FN_OPAMP
             harmonic.magnitude
         );
     }
-    analysis.mesh
+    analysis
 }
 
 #[test]
@@ -443,10 +443,14 @@ fn op_amp_inverting_amplifier_reads_its_harmonics_off_an_event_orbit() {
     // An isolated switch that never moves takes event shooting, whose orbit
     // lies on the stabilization's own uneven steps: its spectrum is the
     // waveform's, not the grid's.
-    let mesh = check_inverting_amplifier_steady_state(
+    let analysis = check_inverting_amplifier_steady_state(
         "S9 x 0 xc 0 idle\nRX x 0 1k\nVXC xc 0 DC 0\n.model idle sw vt=0.5 ron=1 roff=1meg\n",
     );
-    assert!(!mesh.is_empty(), "event shooting solves the orbit");
+    assert!(!analysis.mesh.is_empty(), "event shooting solves the orbit");
+    // The op-amp's OTA stages keep no state and their partials are their
+    // currents' exact derivatives, so the orbit's monodromy is the period
+    // map's variational recurrence, confirmed against the map.
+    assert!(analysis.recurrence_confirmed);
 }
 
 #[test]

@@ -643,12 +643,16 @@ impl CircuitData {
     /// semiconductor's: a run's start evaluates each junction, diffusion and
     /// gate charge at the solution it starts from, as a fresh run does, so a
     /// segment from a shooting iterate integrates the iterate's charges and
-    /// none carried over from the image the iterate was written into. A
-    /// device whose state is a coordinate of its own or that the start leaves
-    /// as the image held it does not: a Verilog-A or code model's integrator
-    /// and event state, a core's magnetization, a memristor's internal state,
-    /// a thermal resistor's temperature, and the B3SOI FD/PD models,
-    /// which keep their charges and limiter state inside the device.
+    /// none carried over from the image the iterate was written into. A code
+    /// model that keeps no state and whose partials are the exact derivatives
+    /// of its outputs (an OTA's or a varistor's, which put their capacitance
+    /// on ordinary capacitors) stores nothing at all, and its stamp at each
+    /// point is the derivative of what the step integrates. A device whose
+    /// state is a coordinate of its own or that the start leaves as the image
+    /// held it does not: a Verilog-A or code model's integrator and event
+    /// state, a core's magnetization, a memristor's internal state, a thermal
+    /// resistor's temperature, and the B3SOI FD/PD models, which keep their
+    /// charges and limiter state inside the device.
     pub(crate) fn segment_takes_every_charge_from_its_start(&self) -> bool {
         let semiconductors = self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
@@ -656,7 +660,10 @@ impl CircuitData {
         let models = self.xyce_memristors.is_empty()
             && self.jiles_atherton_inductors.is_empty()
             && self.xyce_core_groups.is_empty()
-            && !self.has_xspice_devices();
+            && self
+                .xspice_instances
+                .iter()
+                .all(|instance| instance.is_differentiable_memoryless());
         #[cfg(feature = "veriloga-builtins-base")]
         let models = models && !self.has_generated_veriloga_devices();
         #[cfg(feature = "veriloga")]

@@ -66,14 +66,16 @@
 //! their couplings and the native semiconductors' junction, diffusion and
 //! gate charges are: a run's start evaluates each of them at the solution it
 //! starts from, so a segment from an iterate integrates the iterate's
-//! charges. A device whose state is a coordinate of its own or that the
-//! start leaves as the image held it (a Verilog-A module's integrator slots,
-//! retained variables and events; a code model; a core, a memristor, a
-//! thermal resistor; the B3SOI FD/PD models), a stamp that is not
-//! `G + jωC`, the Xyce dialect's one-step integration, or a step that arrives
-//! without its coefficients keeps the finite-difference columns, and a
-//! recurrence the orbit's seeded directions do not confirm gives way to
-//! them. A saltation is exact where the charges are linear, the
+//! charges. A memoryless code model whose partials are its outputs' exact
+//! derivatives (an OTA, a varistor) stores nothing, and is linearized at
+//! each point's own solution. A device whose state is a coordinate of its
+//! own or that the start leaves as the image held it (a Verilog-A module's
+//! integrator slots, retained variables and events; any other code model; a
+//! core, a memristor, a thermal resistor; the B3SOI FD/PD models), a stamp
+//! that is not `G + jωC`, the Xyce dialect's one-step integration, or a step
+//! that arrives without its coefficients keeps the finite-difference
+//! columns, and a recurrence the orbit's seeded directions do not confirm
+//! gives way to them. A saltation is exact where the charges are linear, the
 //! source-driven residual is the independent sources' and the companions are
 //! backward Euler's, the trapezoid's or Gear's; elsewhere it is the nearest
 //! the recurrence states, and the directions decide.

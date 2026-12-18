@@ -397,6 +397,10 @@ impl CodeModel for OtaModel {
         XspicePeriodicSupport::Memoryless
     }
 
+    fn partials_are_exact(&self) -> bool {
+        true
+    }
+
     fn init(&self, _ctx: &mut CmContext) -> CmResult<()> {
         Ok(())
     }

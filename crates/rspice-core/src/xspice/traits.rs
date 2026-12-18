@@ -882,6 +882,17 @@ pub trait CodeModel: Send + Sync {
         )
     }
 
+    /// Whether the partials this model gives ([`Self::output_input_partials`]
+    /// and the current outputs' self-conductances) are the exact derivatives
+    /// of the outputs [`Self::evaluate`] gives at the same inputs, rather than
+    /// a linearization that only steers Newton. Event shooting differentiates
+    /// its period map through them (its variational recurrence) for a
+    /// memoryless model that answers yes, and by finite differences of whole
+    /// periods for any other.
+    fn partials_are_exact(&self) -> bool {
+        false
+    }
+
     /// The thermal-noise conductances of a converter's finite-resistance
     /// outputs at its present state, as `(output element, conductance)`.
     ///
