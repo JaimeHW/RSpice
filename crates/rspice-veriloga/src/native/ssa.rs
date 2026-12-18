@@ -24,6 +24,7 @@ use crate::jit::expr::{
     CompareOp, IntegerBinaryOp, LogicalOp, NativeOp, NativeProgram, UnaryMathOp,
     native_op_stack_effect,
 };
+use crate::jit::spice::SpiceFunction;
 use crate::jit::value_cache::{native_op_hash, native_ops_are_codegen_identical};
 use crate::jit::{JitError, JitResult};
 use std::cmp::Reverse;
@@ -3739,6 +3740,7 @@ impl RegisterAllocation {
         let mut spill_slots = SpillSlots::new(&last_use_position);
         let mut instructions = Vec::with_capacity(instruction_count);
         let mut used_register_count = 0;
+        let mut required_register_count = 0;
         let mut move_plans: Vec<Vec<Vec<MoveStep>>> = Vec::with_capacity(program.blocks().len());
 
         for block in program.blocks() {
@@ -3834,11 +3836,17 @@ impl RegisterAllocation {
                     }
                 }
                 locations[instruction.result.0 as usize] = Some(result);
-                instructions.push(AllocatedInstruction {
+                let allocated = AllocatedInstruction {
                     operands,
                     result,
                     live_register_mask,
-                });
+                };
+                required_register_count =
+                    required_register_count.max(instruction_required_register_count(
+                        &allocated,
+                        scratch_register_count(instruction.op),
+                    ));
+                instructions.push(allocated);
             }
 
             let terminator_position = block.instruction_end * 2;
@@ -3929,12 +3937,7 @@ impl RegisterAllocation {
             })
             .collect::<JitResult<Vec<_>>>()?;
 
-        let required_register_count = instructions
-            .iter()
-            .map(required_register_count)
-            .max()
-            .unwrap_or(0)
-            .max(used_register_count);
+        let required_register_count = required_register_count.max(used_register_count);
         let result = locations[program.result().0 as usize].ok_or_else(|| JitError::Verifier {
             model: MODEL.into(),
             detail: "SSA allocator did not assign the validated return value".into(),
@@ -4010,7 +4013,22 @@ impl RegisterAllocation {
     }
 }
 
-fn required_register_count(instruction: &AllocatedInstruction) -> usize {
+/// The scratch registers `op`'s legalization may take above its operands:
+/// two for the extended-range arithmetic, which keeps its plain result and
+/// that result's magnitude apart from its operands, and one for the rest.
+fn scratch_register_count(op: NativeOp) -> usize {
+    match op {
+        NativeOp::SpiceCall(call) if matches!(call.function(), SpiceFunction::Scaled(_)) => 2,
+        _ => 1,
+    }
+}
+
+/// The registers `instruction` reaches: its live and allocated registers,
+/// one for each spilled operand or result it loads, and `scratch` more.
+fn instruction_required_register_count(
+    instruction: &AllocatedInstruction,
+    scratch: usize,
+) -> usize {
     let mut used = [false; LOGICAL_VALUE_REGISTER_COUNT];
     for (register, occupied) in used.iter_mut().enumerate() {
         *occupied = instruction.live_register_mask & (1_u32 << register) != 0;
@@ -4034,12 +4052,14 @@ fn required_register_count(instruction: &AllocatedInstruction) -> usize {
             used[register] = true;
         }
     }
-    // Legalization can request one scratch register immediately above the
-    // logical operands. Count the lowest free register even when a particular
-    // opcode does not use it: on Win64, merely touching XMM6-XMM15 requires
-    // matching prologue and unwind preservation.
-    if let Some(scratch) = used.iter().position(|occupied| !occupied) {
-        used[scratch] = true;
+    // Legalization can request scratch registers immediately above the
+    // logical operands: the lowest free ones. Count them even when a
+    // particular opcode does not use them: on Win64, merely touching
+    // XMM6-XMM15 requires matching prologue and unwind preservation.
+    for _ in 0..scratch {
+        if let Some(free) = take_free_register(&mut used) {
+            used[free] = true;
+        }
     }
     used.iter()
         .rposition(|occupied| *occupied)
@@ -4395,7 +4415,8 @@ mod tests {
         ALLOCATABLE_VALUE_REGISTERS, AllocatedInstruction, AssignmentProgram, BlockId,
         BuilderTerminator, Edge, Effects, Instruction, MoveStep, Program, ProgramBuilder,
         RegisterAllocation, RegisterBank, Terminator, ValueId, ValueLocation, ValueType,
-        plan_shared_outputs, required_register_count, sequence_parallel_move,
+        instruction_required_register_count, plan_shared_outputs, scratch_register_count,
+        sequence_parallel_move,
     };
     use crate::jit::expr::{NativeOp, NativeProgram, native_op_stack_effect};
     use std::collections::HashMap;
@@ -4973,10 +4994,34 @@ mod tests {
         };
 
         assert_eq!(
-            required_register_count(&instruction),
+            instruction_required_register_count(&instruction, 1),
             4,
             "register 1 is the future result, register 2 materializes the spill, and register 3 remains available for opcode legalization"
         );
+    }
+
+    #[test]
+    fn extended_range_arithmetic_counts_both_its_scratch_registers() {
+        use crate::jit::spice::{ScaledOp, SpiceCall};
+        // Its operands in registers 0 and 1 and the result over the first;
+        // registers 2-8 hold values live across it, so its two scratch
+        // registers are 9 and 10, and a Win64 prologue must preserve both.
+        let instruction = AllocatedInstruction {
+            operands: Box::new([ValueLocation::Register(0), ValueLocation::Register(1)]),
+            result: ValueLocation::Register(0),
+            live_register_mask: 0b1_1111_1100,
+        };
+        for op in ScaledOp::ALL {
+            let scaled = NativeOp::SpiceCall(SpiceCall::scaled(op));
+            assert_eq!(scratch_register_count(scaled), 2, "{op:?}");
+            assert_eq!(
+                instruction_required_register_count(&instruction, scratch_register_count(scaled)),
+                11,
+                "{op:?} writes registers 9 and 10 above its operands"
+            );
+        }
+        assert_eq!(scratch_register_count(NativeOp::Add), 1);
+        assert_eq!(instruction_required_register_count(&instruction, 1), 10);
     }
 
     // ---------------------------------------------------------------- blocks
