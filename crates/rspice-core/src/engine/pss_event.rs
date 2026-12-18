@@ -1520,31 +1520,42 @@ impl Orbit<'_> {
             fine.jacobian =
                 self.central_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
         }
-        let linearization_miss = match self.certify_linearization(
-            &start,
-            &fine.z,
-            &fine.traversal,
-            &fine_mesh,
-            &fine.jacobian,
-        ) {
-            Ok(miss) => miss,
-            // A recurrence the seeded directions do not confirm gives way to
-            // central differences, which must pass the same check. One they
-            // confirm is never replaced.
-            Err(refusal) if fine.exact => {
+        let mut settled = false;
+        let linearization_miss = loop {
+            let refusal = match self.certify_linearization(
+                &start,
+                &fine.z,
+                &fine.traversal,
+                &fine_mesh,
+                &fine.jacobian,
+            ) {
+                Ok(miss) => break miss,
+                Err(refusal) => refusal,
+            };
+            if fine.exact {
+                // A recurrence the seeded directions do not confirm gives way
+                // to central differences, which must pass the same check. One
+                // they confirm is never replaced.
                 log::debug!("event PSS: the recurrence gives way to differences: {refusal}");
                 fine.jacobian =
                     self.central_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
                 fine.exact = false;
-                self.certify_linearization(
-                    &start,
+            } else if !std::mem::replace(&mut settled, true) {
+                // Differences whose step carries a landing across a mesh
+                // point read the map on both sides of it. Their columns are
+                // taken again on shorter steps, until two lengths agree, and
+                // must pass the same check.
+                log::debug!("event PSS: the differences are taken on shorter steps: {refusal}");
+                fine.jacobian = self.settled_central_difference_jacobian(
+                    image,
                     &fine.z,
                     &fine.traversal,
                     &fine_mesh,
-                    &fine.jacobian,
-                )?
+                    self.response_tolerance(),
+                )?;
+            } else {
+                return Err(refusal);
             }
-            Err(refusal) => return Err(refusal),
         };
         let phi = fine.jacobian.clone();
         let (min_event_gap, _) = self.certify_margins(&fine.traversal)?;

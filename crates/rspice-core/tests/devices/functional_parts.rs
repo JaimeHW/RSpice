@@ -1006,6 +1006,9 @@ fn edges_in_period(time: &[f64], wave: &[f64], level: f64, from: f64, period: f6
     )
 }
 
+/// Event shooting carries the Schmitt trigger's state and its output edges
+/// through the period, and its orbit is where fifty periods of transient
+/// settle, to the transient's own error.
 #[test]
 fn schmitt_trigger_driven_by_a_sine_reaches_the_steady_state_of_a_long_transient() {
     let period = 1e-4;
@@ -1052,6 +1055,62 @@ fn schmitt_trigger_driven_by_a_sine_reaches_the_steady_state_of_a_long_transient
             "the output {edge} {orbit:.9e} s into the PSS period and {fine:.9e} s into the \
              transient's ({coarse:.9e} s at twice the step): {:e} s apart, more than {bound:e} s",
             (orbit - fine).abs()
+        );
+    }
+}
+
+/// An SR latch the clock sets every 10 us, which an RC behind it resets
+/// through a Schmitt trigger: the RC charges toward 1 V until the trigger
+/// trips at 0.55 V, and the trigger's edge, 20 ns later and half through its
+/// 5 ns rise, resets the latch, so the RC falls until the next clock.
+const LATCH_RC: &str = "* SR latch reset through an RC and a Schmitt trigger
+VCLK clk 0 PULSE(0 1 0 1n 1n 100n 10u)
+A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=1 VLOW=0
+R1 q c 10k
+C1 c 0 1n
+A2 c 0 0 0 0 0 rst 0 SCHMITT VT=0.5 VH=0.05 VHIGH=1 VLOW=0 TD=20n TRISE=5n
+.end
+";
+
+/// Event shooting certifies the latch's orbit, and its least and greatest
+/// RC voltages are the closed form's within the tolerance the orbit is
+/// certified to: the run's relative tolerance of the value and its voltage
+/// tolerance.
+#[test]
+fn a_latch_an_rc_resets_through_a_schmitt_trigger_meets_its_closed_form() {
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(LATCH_RC),
+            rspice_core::analysis::PssConfig::new(1e5).with_tstab(5e-5),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let result = &analysis.result;
+    let c = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("c"))
+        .expect("c solved");
+    let values = &result.waveforms[c].values;
+    let least = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let greatest = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // The latch sets halfway up the clock's 1 ns edge, and the RC, through
+    // the latch's 1 Ohm output, charges as tau = 10.001 us from V0 until it
+    // trips at 0.55 V; the latch resets d = 22.5 ns later, at the peak
+    // 1 - 0.45 e^(-d/tau), and the RC falls as tau to the next set, V0.
+    let (tau, period, set, delay): (f64, f64, f64, f64) = (10.001e-6, 1e-5, 0.5e-9, 22.5e-9);
+    let peak = 1.0 - 0.45 * (-delay / tau).exp();
+    let mut v0: f64 = 0.3;
+    for _ in 0..200 {
+        let reset = set + tau * ((1.0 - v0) / 0.45).ln() + delay;
+        v0 = peak * (-(period + set - reset) / tau).exp();
+    }
+    let (reltol, vntol): (f64, f64) = (1e-3, 1e-6);
+    for (what, orbit, expected) in [("least", least, v0), ("greatest", greatest, peak)] {
+        let bound = reltol * expected.abs() + vntol;
+        assert!(
+            (orbit - expected).abs() <= bound,
+            "the RC's {what} voltage is {orbit:.9} V on the orbit and {expected:.9} V in closed \
+             form, more than {bound:e} V apart"
         );
     }
 }

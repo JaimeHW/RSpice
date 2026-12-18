@@ -490,6 +490,70 @@ impl Orbit<'_> {
         Ok(phi)
     }
 
+    /// [`Orbit::central_difference_jacobian`] with each column's step
+    /// shortened along [`super::certify::DIRECTION_STEPS`] until two lengths
+    /// agree within `agreement`. A step that carries a landing across a mesh
+    /// point reads the map on both sides of it, where the period takes
+    /// different steps; the shorter steps stay on the start's side. A column
+    /// that never settles keeps its shortest step, for the check to judge.
+    pub(super) fn settled_central_difference_jacobian(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        base: &Traversal,
+        mesh: &[Value],
+        agreement: Value,
+    ) -> Result<Vec<Vec<Value>>, SimulationError> {
+        let n = z.len();
+        let mut phi = vec![vec![0.0; n]; n];
+        for column in 0..n {
+            let mut direction = vec![0.0; n];
+            direction[column] = self.basis.unit(column).scale(z[column]);
+            // A response below a millionth of the step is the traversals'
+            // Newton tolerance, as the check takes it.
+            let floor = 1.0e-6 * direction[column].abs();
+            let mut previous: Option<Vec<Value>> = None;
+            let mut settled = None;
+            for share in super::certify::DIRECTION_STEPS {
+                let Some((_, derivative)) = self.central_difference(
+                    image,
+                    z,
+                    &direction,
+                    mesh,
+                    &base.events,
+                    share * FD_STEP,
+                )?
+                else {
+                    continue;
+                };
+                if let Some(previous) = &previous {
+                    let scale = derivative
+                        .iter()
+                        .chain(previous)
+                        .fold(floor, |most, value| most.max(value.abs()));
+                    if derivative
+                        .iter()
+                        .zip(previous)
+                        .all(|(a, b)| (a - b).abs() <= agreement * scale)
+                    {
+                        settled = Some(derivative);
+                        break;
+                    }
+                }
+                previous = Some(derivative);
+            }
+            let Some(derivative) = settled.or(previous) else {
+                return Err(Refusal::grazing_under_perturbation(Some(
+                    self.basis.name(column),
+                )));
+            };
+            for (row, value) in phi.iter_mut().enumerate() {
+                value[column] = derivative[row] / direction[column];
+            }
+        }
+        Ok(phi)
+    }
+
     /// The map's derivative along `direction`, by central differences of
     /// relative step `epsilon` shortened tenfold, up to three times, until
     /// both trials keep the signature of `events`; with the step taken.
