@@ -4124,6 +4124,7 @@ MN1 OUT IN GND GND GND CMOSN w=4u  l=0.15u  AS=6p AD=6p PS=7u PD=7u ic=20000,100
                 step,
                 mode,
                 sweep2,
+                further_sweeps,
                 ..
             } = analysis
             else {
@@ -4137,13 +4138,13 @@ MN1 OUT IN GND GND GND CMOSN w=4u  l=0.15u  AS=6p AD=6p PS=7u PD=7u ic=20000,100
                 step: *step,
                 mode: mode.clone(),
             });
-            if let Some(sweep2) = sweep2 {
+            for sweep in sweep2.iter().chain(further_sweeps) {
                 dimensions.push(XyceDcSweepDimension {
-                    source: sweep2.source.clone(),
-                    start: sweep2.start,
-                    stop: sweep2.stop,
-                    step: sweep2.step,
-                    mode: sweep2.mode.clone(),
+                    source: sweep.source.clone(),
+                    start: sweep.start,
+                    stop: sweep.stop,
+                    step: sweep.step,
+                    mode: sweep.mode.clone(),
                 });
             }
         }

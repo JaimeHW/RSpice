@@ -49,6 +49,9 @@ pub(super) struct ParsedAnalysisCard {
     frequency_list: Option<Vec<Value>>,
     /// The card's `ACTIMES=`/`CHECKPOINT=` state, with its line.
     small_signal_state: Option<(usize, SmallSignalStateSource)>,
+    /// The card's line when the deck is read as Xyce, whose repeated
+    /// analysis cards of one kind make one analysis.
+    xyce_line: Option<usize>,
     diagnostics: Vec<ParseDiagnostic>,
 }
 
@@ -828,6 +831,8 @@ impl ParsedAnalysisCard {
             transient_words,
             frequency_list,
             small_signal_state,
+            xyce_line: (params.expression_dialect() == crate::config::ExpressionDialect::Xyce)
+                .then_some(line_num),
             diagnostics: collected_diagnostics,
         };
         card.validate_constraints(line_num, lin_exists, current_noise)?;
@@ -892,7 +897,11 @@ impl ParsedAnalysisCard {
             })
         });
         if let Some(analysis) = self.analysis {
-            sink.analyses.push(analysis);
+            let analysis = match self.xyce_line {
+                Some(_) => nest_xyce_dc_card(sink.analyses, analysis),
+                None => Some(analysis),
+            };
+            sink.analyses.extend(analysis);
         }
         sink.analyses.extend(self.further_analyses);
         if let Some(lin) = self.lin_analysis {
@@ -917,6 +926,64 @@ impl ParsedAnalysisCard {
         sink.options.steady_state.keep_startup |= self.transient_words.nodiscard;
         sink.diagnostics.extend(self.diagnostics);
         small_signal_state
+    }
+}
+
+/// Xyce makes one sweep of every `.DC` card in a deck: each card's sources
+/// sweep outside those of the cards before it, so the first card is
+/// innermost (N_ANP_DCSweep.C, DCSweepFactory: "Multiple DCSweep analysis
+/// options may be applied and each generates and additional dcsweep").
+/// A `.DC` card after the first is folded into it; any other card is
+/// handed back.
+fn nest_xyce_dc_card(
+    analyses: &mut [AnalysisCommand],
+    card: AnalysisCommand,
+) -> Option<AnalysisCommand> {
+    if !matches!(card, AnalysisCommand::Dc { .. }) {
+        return Some(card);
+    }
+    let Some(first) = analyses
+        .iter_mut()
+        .find(|analysis| matches!(analysis, AnalysisCommand::Dc { .. }))
+    else {
+        return Some(card);
+    };
+    match (first, card) {
+        (
+            AnalysisCommand::Dc {
+                sweep2,
+                further_sweeps,
+                restart,
+                ..
+            },
+            AnalysisCommand::Dc {
+                source,
+                start,
+                stop,
+                step,
+                mode,
+                sweep2: card_sweep2,
+                further_sweeps: card_further,
+                restart: card_restart,
+            },
+        ) => {
+            let mut added = std::iter::once(crate::netlist::DcSecondSweep {
+                source,
+                start,
+                stop,
+                step,
+                mode,
+            })
+            .chain(card_sweep2)
+            .chain(card_further);
+            if sweep2.is_none() {
+                *sweep2 = added.next();
+            }
+            further_sweeps.extend(added);
+            *restart |= card_restart;
+            None
+        }
+        (_, card) => Some(card),
     }
 }
 
@@ -999,6 +1066,42 @@ mod tests {
         assert!(dc_restart(".dc v1 0 1 0.1 restart=yes restart=no").is_err());
         assert!(dc_restart(".dc v1 0 1 0.1 restart=maybe").is_err());
         assert!(dc_restart(".dc v1 0 1 0.1 v2 0 2 1 v3 0 1 1 restart=yes").unwrap());
+    }
+
+    /// Xyce nests each `.DC` card outside the ones before it; every other
+    /// dialect keeps them as separate sweeps.
+    #[test]
+    fn xyce_nests_successive_dc_cards_with_the_first_innermost() {
+        let cards = [".dc v4 0 3 3", ".dc v3 0 3 3 v2 0 3 3", ".dc v1 0 1 1"];
+        let mut state = ParseState::new();
+        state
+            .params
+            .set_expression_dialect(crate::config::ExpressionDialect::Xyce);
+        for card in cards {
+            parse(&mut state, card).unwrap();
+        }
+        let [
+            AnalysisCommand::Dc {
+                source,
+                sweep2: Some(second),
+                further_sweeps,
+                ..
+            },
+        ] = state.analyses.as_slice()
+        else {
+            panic!("Xyce makes one sweep, got {:?}", state.analyses);
+        };
+        let outer = std::iter::once(second)
+            .chain(further_sweeps)
+            .map(|sweep| sweep.source.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!((source.as_str(), outer), ("V4", vec!["V3", "V2", "V1"]));
+
+        let mut state = ParseState::new();
+        for card in cards {
+            parse(&mut state, card).unwrap();
+        }
+        assert_eq!(state.analyses.len(), 3);
     }
 
     /// Xyce and LTspice nest any further sources on one card outside the
