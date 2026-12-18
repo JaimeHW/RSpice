@@ -609,6 +609,8 @@ fn stage_and_publish_with(
     mut publish: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
     let _guard = hold_deck_files();
+    // Each staged file and backup is held open, locked, until it is renamed
+    // over its destination or removed ([`staging::create`]).
     let mut staged = Vec::new();
     let mut published = Vec::new();
     let result = (|| -> Result<(), String> {
@@ -630,46 +632,49 @@ fn stage_and_publish_with(
             }
             let parent = path.parent().ok_or("The file has no folder.")?;
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let temp = path.with_file_name(format!(".{}.saving", file_name(path)));
-            let mut writer = std::fs::File::create_new(&temp)
-                .map_err(|e| format!("{} · {e}", temp.display()))?;
+            staging::clear_leftovers(path);
+            let (temp, mut writer) = staging::create(path, staging::Purpose::Saving)
+                .map_err(|(temp, e)| format!("{} · {e}", temp.display()))?;
+            let written = writer.write_all(bytes).and_then(|()| writer.sync_all());
             staged.push((
                 path,
                 temp,
+                Some(writer),
                 baseline,
                 identity,
                 <[u8; 32]>::from(sha2::Sha256::digest(bytes)),
             ));
-            writer
-                .write_all(bytes)
-                .and_then(|_| writer.sync_all())
-                .map_err(|e| format!("Cannot stage {} · {e}", path.display()))?;
+            written.map_err(|e| format!("Cannot stage {} · {e}", path.display()))?;
         }
-        for &(path, ref temp, baseline, identity, digest) in &staged {
+        for (path, temp, writer, baseline, identity, digest) in &mut staged {
+            let (path, baseline, identity, digest) = (*path, *baseline, *identity, *digest);
             cancel.check()?;
             if destination_identity(path)? != *identity || bytes_at(path)? != *baseline {
                 return Err(format!("{} changed during Save As.", path.display()));
             }
             let backup = if baseline.is_some() {
-                let backup = path.with_file_name(format!(".{}.before-save-as", file_name(path)));
-                let mut output = std::fs::File::create_new(&backup)
-                    .map_err(|e| format!("Cannot back up {} · {e}", path.display()))?;
+                let (backup, mut output) = staging::create(path, staging::Purpose::BeforeSaveAs)
+                    .map_err(|(_, e)| format!("Cannot back up {} · {e}", path.display()))?;
                 let saved = std::fs::File::open(path)
                     .and_then(|mut source| io::copy(&mut source, &mut output))
                     .and_then(|_| output.sync_all());
-                drop(output);
                 if let Err(error) = saved {
+                    drop(output);
                     let _ = std::fs::remove_file(&backup);
                     return Err(format!("Cannot back up {} · {error}", path.display()));
                 }
-                if bytes_at(&backup)? != *baseline || bytes_at(path)? != *baseline {
+                // Read through its own handle: where locks hold, no other
+                // handle reads a locked file.
+                let copied = staging::digest(&mut output).ok();
+                if copied != *baseline || bytes_at(path)? != *baseline {
+                    drop(output);
                     let _ = std::fs::remove_file(&backup);
                     return Err(format!(
                         "{} changed while creating a backup.",
                         path.display()
                     ));
                 }
-                Some(backup)
+                Some((backup, output))
             } else {
                 None
             };
@@ -679,8 +684,12 @@ fn stage_and_publish_with(
                 }
                 publish(temp, path).map_err(|e| e.to_string())
             });
+            // Renamed over its destination or about to be removed, the
+            // staged file is let go.
+            drop(writer.take());
             if let Err(error) = replace {
-                if let Some(backup) = backup {
+                if let Some((backup, output)) = backup {
+                    drop(output);
                     let _ = std::fs::remove_file(backup);
                 }
                 return Err(format!("{} · {error}", path.display()));
@@ -691,7 +700,8 @@ fn stage_and_publish_with(
         Ok(())
     })();
     if let Err(mut why) = result {
-        for (_, temp, _, _, _) in staged {
+        for (_, temp, writer, _, _, _) in staged {
+            drop(writer);
             let _ = std::fs::remove_file(temp);
         }
         for (path, backup, digest, identity) in published.into_iter().rev() {
@@ -704,7 +714,7 @@ fn stage_and_publish_with(
                     "\n{} changed during rollback. Review the file before retrying.",
                     path.display()
                 ));
-                if let Some(backup) = backup {
+                if let Some((backup, _)) = &backup {
                     why.push_str(&format!(
                         " Previous contents saved in {}.",
                         backup.display()
@@ -713,9 +723,13 @@ fn stage_and_publish_with(
                 continue;
             }
             let restore = match &backup {
-                Some(backup) => std::fs::rename(backup, path),
+                Some((backup, _)) => std::fs::rename(backup, path),
                 None => std::fs::remove_file(path),
             };
+            let backup = backup.map(|(backup, output)| {
+                drop(output);
+                backup
+            });
             if let Err(error) = restore {
                 why.push_str(&format!(
                     "\nReview {} · {error}. Backup {backup:?}",
@@ -726,7 +740,8 @@ fn stage_and_publish_with(
         return Err(why);
     }
     for (_, backup, _, _) in published {
-        if let Some(backup) = backup {
+        if let Some((backup, output)) = backup {
+            drop(output);
             let _ = std::fs::remove_file(backup);
         }
     }
@@ -792,7 +807,14 @@ mod tests {
             std::fs::rename(temp, dest)
         })
         .unwrap_err();
-        let backup = folder.join(".model.inc.before-save-as");
+        let backup = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(".model.inc.") && name.ends_with(".before-save-as")
+            })
+            .expect("the backup is kept");
         for path in [&dependency, &root, &backup] {
             assert!(error.contains(&path.display().to_string()), "{error}");
         }

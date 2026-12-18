@@ -24,6 +24,8 @@ pub(crate) mod writes;
 pub use jobs::hold_next_file_task;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod save_as;
+#[cfg(not(target_arch = "wasm32"))]
+mod staging;
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -519,12 +521,14 @@ fn nothing_newer(messages: MessageCatalog, file: &OpenFile) -> String {
     )
 }
 
-/// Read the file at `path`.
+/// Read the file at `path`. What a save that is gone left beside it is
+/// cleared away from the frame ([`staging::clear_leftovers_away`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, String> {
     if let Some(refused) = super::deck_memory::refusal_before_reading(path, messages) {
         return Err(refused);
     }
+    staging::clear_leftovers_away(path.to_owned(), reads_away());
     let bytes = std::fs::read(path)
         .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
     let mut file = OpenFile::from_bytes(path.to_path_buf(), &bytes, messages)?;
@@ -740,10 +744,39 @@ struct DiskLook {
     found: OnDisk,
 }
 
+/// Look at the open deck's files on disk ([`look_at_disk`]), and name once
+/// each backup an interrupted Save As left beside one of them, found when
+/// the file was opened or saved and kept as it may be the only copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_disk(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    looks: &mut DiskLooks,
+    messages: MessageCatalog,
+) -> Vec<String> {
+    let files = netlist
+        .open_deck
+        .iter()
+        .flat_map(|deck| std::iter::once(&deck.root).chain(&deck.includes))
+        .map(|file| file.path.as_path())
+        .collect::<Vec<_>>();
+    let mut notices = staging::kept_backups(&files)
+        .iter()
+        .map(|backup| {
+            messages.format(
+                MessageId::NetlistSaveAsBackupKept,
+                &[("path", &backup.display().to_string())],
+            )
+        })
+        .collect::<Vec<_>>();
+    notices.extend(look_at_disk(model, netlist, looks, messages));
+    notices
+}
+
 /// Stat and read on the same worker. A network stat can block just as
 /// long as a read. A batch uses one worker independent of the tab count.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn check_disk(
+fn look_at_disk(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     looks: &mut DiskLooks,
@@ -2188,13 +2221,21 @@ fn write_edited_file(
         .encode(&line_ending.write(&file.text))
         .map_err(|error| not_saved(messages, &name, &error))?;
     use std::io::Write as _;
-    let temporary = file.path.with_file_name(format!(".{name}.saving"));
-    // Never truncate or remove another writer's staging file.
-    let mut output = std::fs::File::create_new(&temporary)
-        .map_err(|error| not_saved(messages, &name, &error))?;
-    let writing = output.write_all(&bytes).and_then(|()| output.sync_all());
-    drop(output);
-    let result = writing
+    staging::clear_leftovers(&file.path);
+    let (temporary, mut output) =
+        staging::create(&file.path, staging::Purpose::Saving).map_err(|(temporary, error)| {
+            messages.format(
+                MessageId::NetlistSaveNotStaged,
+                &[
+                    ("name", &name),
+                    ("temporary", &temporary.display().to_string()),
+                    ("error", &error.to_string()),
+                ],
+            )
+        })?;
+    let result = output
+        .write_all(&bytes)
+        .and_then(|()| output.sync_all())
         .map_err(|error| not_saved(messages, &name, &error))
         .and_then(|()| validate_write(file, messages))
         .and_then(|()| {
@@ -2202,6 +2243,8 @@ fn write_edited_file(
             std::fs::rename(&temporary, &file.path)
                 .map_err(|error| not_saved(messages, &name, &error))
         });
+    // Its lock is held until it is renamed over the file, or removed.
+    drop(output);
     if let Err(why) = result {
         let _ = std::fs::remove_file(temporary);
         return Err(why);

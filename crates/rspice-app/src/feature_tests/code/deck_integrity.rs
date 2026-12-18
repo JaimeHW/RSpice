@@ -251,15 +251,14 @@ fn hidden_edited_tabs_still_guard_navigation_and_window_close() {
 fn a_partial_save_keeps_unsaved_tabs_open_and_reports_the_completed_write() {
     let (mut app, folder) = setup(LIB);
     let path = folder.0.join("A/main.cir");
-    let blocked = path.with_file_name(".main.cir.saving");
     edit(&mut app, &LIB.replace("1k", "2k"));
     include(&mut app, &folder, "A/models.inc", CHANGED);
-    fs::write(&blocked, "other data").unwrap();
+    let writable = read_only(&path);
     app.execute_command_key(ProjectCommand::CloseProject.key());
     app.answer_confirmation(ConfirmationResponse::Yes);
+    fs::set_permissions(&path, writable).unwrap();
     assert!(app.state.platform.project_lifecycle.is_open());
     assert!(root(&app).dirty && root(&app).text.contains("2k"));
-    assert_eq!(fs::read_to_string(&blocked).unwrap(), "other data");
     assert_eq!(fs::read_to_string(&path).unwrap(), LIB);
     assert_eq!(
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
@@ -619,21 +618,30 @@ fn save_as_fails_before_publishing_if_the_destination_changed_during_review() {
     assert!(app.state.external_work());
 }
 
+/// The root's publication alone is blocked by holding its file open
+/// without leave to replace it, which only Windows enforces.
+#[cfg(windows)]
 #[test]
 fn save_as_rolls_back_dependencies_if_the_root_cannot_publish() {
+    use std::os::windows::fs::OpenOptionsExt as _;
     let (mut app, folder) = setup(LIB);
     include(&mut app, &folder, "A/models.inc", CHANGED);
     let path = folder.write("B/main.cir", "existing root\n");
-    // Only root publication is blocked, after the dependency was replaced.
-    let blocker = folder.write("B/.main.cir.before-save-as", "unrelated backup");
     assert!(!app.state.save_deck_as_at(&path));
     assert!(!app.state.submit_deck_form());
     let review = app.state.code.save_as_review.as_mut().unwrap();
     assert!(review.will_replace());
     review.replace = true;
+    // Only root publication is blocked, after the dependency was replaced:
+    // FILE_SHARE_READ lets the root be read and backed up, never replaced.
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
     assert!(!app.state.finish_deck_review(true));
-    assert_eq!(fs::read_to_string(blocker).unwrap(), "unrelated backup");
-    assert_eq!(fs::read_to_string(path).unwrap(), "existing root\n");
+    drop(held);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "existing root\n");
     assert_eq!(
         fs::read_to_string(folder.0.join("B/models.inc")).unwrap(),
         OTHER
@@ -644,6 +652,90 @@ fn save_as_rolls_back_dependencies_if_the_root_cannot_publish() {
     );
     assert_eq!(root(&app).path, folder.0.join("A/main.cir"));
     assert!(app.state.external_work());
+}
+
+/// The name of a file another process staged beside `main.cir` for
+/// `purpose`, as a save names it.
+fn staged_by_another(count: u32, purpose: &str) -> String {
+    format!(
+        "A/.main.cir.{}-{count}.{purpose}",
+        std::process::id().wrapping_add(1)
+    )
+}
+
+/// Staging files a save that crashed left beside the deck hold no lock and
+/// do not block saving it: the deck is written and they are gone.
+#[test]
+fn a_staging_file_left_by_a_crash_does_not_block_saving() {
+    let (mut app, folder) = setup(SOURCE);
+    let path = folder.0.join("A/main.cir");
+    let leftovers = [
+        folder.write("A/.main.cir.saving", "left by a crash"),
+        folder.write(&staged_by_another(7, "saving"), "left by a crash"),
+    ];
+    edit(&mut app, EDIT);
+
+    app.execute_command_key(ProjectCommand::Save.key());
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), EDIT);
+    assert!(!root(&app).dirty);
+    for leftover in leftovers {
+        assert!(!leftover.exists(), "{}", leftover.display());
+    }
+}
+
+/// A staging file another writer holds, locked, is left alone; the save
+/// goes on under a name of its own.
+#[test]
+fn a_staging_file_another_writer_holds_is_left_alone() {
+    let (mut app, folder) = setup(SOURCE);
+    let path = folder.0.join("A/main.cir");
+    let held = folder.write(&staged_by_another(7, "saving"), "another writer's");
+    let writer = fs::File::open(&held).unwrap();
+    writer.lock().unwrap();
+    edit(&mut app, EDIT);
+
+    app.execute_command_key(ProjectCommand::Save.key());
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), EDIT);
+    assert!(!root(&app).dirty);
+    drop(writer);
+    assert_eq!(fs::read_to_string(&held).unwrap(), "another writer's");
+}
+
+/// A backup an interrupted Save As left beside the deck is removed when
+/// the deck still holds its bytes; one holding other bytes may be the only
+/// copy of the file, so it is kept and named once.
+#[test]
+fn a_backup_left_by_an_interrupted_save_as_is_kept_unless_the_file_holds_it() {
+    let (mut app, folder) = setup(SOURCE);
+    let path = folder.0.join("A/main.cir");
+    let same = folder.write(&staged_by_another(1, "before-save-as"), SOURCE);
+    let only = folder.write(&staged_by_another(2, "before-save-as"), "the only copy\n");
+    edit(&mut app, EDIT);
+
+    app.execute_command_key(ProjectCommand::Save.key());
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), EDIT);
+    assert!(!same.exists());
+    assert_eq!(fs::read_to_string(&only).unwrap(), "the only copy\n");
+    let state = &mut app.state;
+    let mut look = || {
+        deck_files::check_disk(
+            &mut state.model,
+            &mut state.code.netlist,
+            &mut state.code.disk_looks,
+            state.workbench.messages(),
+        )
+    };
+    assert_eq!(
+        look(),
+        vec![format!(
+            "A backup from an interrupted Save As was kept: {}.",
+            path.with_file_name(only.file_name().unwrap()).display()
+        )]
+    );
+    assert_eq!(look(), Vec::<String>::new(), "it is named once");
 }
 
 #[test]

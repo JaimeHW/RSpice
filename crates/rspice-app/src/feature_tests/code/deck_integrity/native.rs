@@ -14,6 +14,18 @@ fn until_ready(app: &mut RSpiceApp, ready: impl Fn(&RSpiceApp) -> bool) {
     }
 }
 
+/// Whether no file a save stages is left beside `path`.
+fn nothing_staged_beside(path: &std::path::Path) -> bool {
+    let prefix = format!(".{}.", path.file_name().unwrap().to_string_lossy());
+    fs::read_dir(path.parent().unwrap()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&prefix)
+    })
+}
+
 #[test]
 fn native_save_all_keeps_editing_and_close_cannot_discard_a_newer_revision() {
     let (mut app, folder) = setup(SOURCE);
@@ -74,7 +86,7 @@ fn native_save_rechecks_an_external_same_metadata_change_during_a_blocked_write(
     until_ready(&mut app, |app| app.state.code.file_save.is_none());
     assert!(root(&app).dirty && root(&app).disk_change.is_some());
     assert_eq!(fs::read_to_string(&path).unwrap(), external);
-    assert!(!path.with_file_name(".main.cir.saving").exists());
+    assert!(nothing_staged_beside(&path));
 }
 
 #[test]
@@ -131,7 +143,7 @@ fn native_run_cannot_publish_over_a_locked_deck() {
     drop(locked);
     assert!(root(&app).dirty && root(&app).pending_save.is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), SOURCE);
-    assert!(!path.with_file_name(".main.cir.saving").exists());
+    assert!(nothing_staged_beside(&path));
     assert!(!app.state.model.simulation.execution.trigger_simulation);
     assert_eq!(
         app.state

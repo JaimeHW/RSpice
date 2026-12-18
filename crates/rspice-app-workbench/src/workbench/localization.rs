@@ -933,11 +933,15 @@ define_messages! {
     NetlistSaveReadOnlyDestination => "The destination is read-only.",
     NetlistSaveChangedOnDisk => "{name} changed on disk since you opened it, so it was not saved: reload it, keep yours or compare the two.",
     // A deck file deleted on disk while it is open: its tab, the notice and
-    // the band over it. A file that cannot be read back before a save.
+    // the band over it. A file that cannot be read back before a save, a
+    // save whose temporary file cannot be made, and a backup an interrupted
+    // Save As left beside a file.
     NetlistTabDeleted => "{name} (deleted)",
     NetlistDeckDeletedOnDisk => "{name} was deleted from disk.",
     NetlistDeckDeletedBand => "{name} was deleted from disk. Save writes it again.",
     NetlistSaveUnreadable => "{name} was not saved, because it could not be read to check that nothing else changed it: {why}",
+    NetlistSaveNotStaged => "{name} was not saved, because the temporary file {temporary} could not be created: {error}",
+    NetlistSaveAsBackupKept => "A backup from an interrupted Save As was kept: {path}.",
     NetlistSaveAsFilesTwice => "{name} cannot be saved as files: two of its files would be written to {path} with different text.",
     NetlistSaveAsFilesTaken => "{path} already exists with other text: choose another folder for {name}.",
     NetlistFolderNotCreated => "The folder {path} could not be created: {error}",

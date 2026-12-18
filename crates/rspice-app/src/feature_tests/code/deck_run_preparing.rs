@@ -248,14 +248,14 @@ fn edited_file_session(folder: &Folder) -> (RSpiceApp, PathBuf) {
     (app, path)
 }
 
-/// Make saving `amp.cir` in `folder` fail: a folder stands where the save
-/// writes its temporary file. What a save that fails there says.
+/// Make saving `amp.cir` in `folder` fail: the file is read-only. What a
+/// save that fails there says.
 fn block_the_save(folder: &Folder) -> String {
-    let blocker = folder.0.join(".amp.cir.saving");
-    std::fs::create_dir(&blocker).expect("the blocker");
-    let error =
-        std::fs::File::create_new(&blocker).expect_err("a folder cannot hold the staging file");
-    format!("amp.cir was not saved: {error}")
+    let path = folder.0.join("amp.cir");
+    let mut read_only = std::fs::metadata(&path).expect("the deck").permissions();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).expect("read-only");
+    "amp.cir was not saved: The destination is read-only.".to_owned()
 }
 
 /// Run saves the deck's edits away from the press: the file is as it was
