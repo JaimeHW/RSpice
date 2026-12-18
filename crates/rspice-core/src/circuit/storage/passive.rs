@@ -957,6 +957,17 @@ pub struct Capacitors {
     ic_branch_csc_indices: Vec<[Option<CscIndex>; 5]>,
 }
 
+/// A solution-controlled capacitor at an instant of a periodic orbit: its
+/// terminals' solution rows, its capacitance and `dC/dx` there, and the
+/// voltage across it, from which the orbit's rates are read.
+#[derive(Clone, Debug)]
+pub(crate) struct CapacitanceAtInstant {
+    pub(crate) terminals: [Option<usize>; 2],
+    pub(crate) capacitance: Value,
+    pub(crate) partials: Vec<(usize, Value)>,
+    pub(crate) voltage: Value,
+}
+
 /// A solution-dependent capacitor as the netlist declares it: the constant
 /// term, the expression evaluated against the solution each iteration, and the
 /// initial condition.
@@ -1205,6 +1216,69 @@ impl Capacitors {
             *partial *= scale;
         }
         Some(linearization)
+    }
+
+    /// Evaluate every expression capacitor at an instant of a periodic orbit
+    /// whose operator differences charges as charges. Each keeps `±C` there
+    /// on its terminals, which is all of a prescribed `q = C(t)·v`. A
+    /// solution-controlled one integrates `i = C(x)·dv/dt`, Xyce's law, whose
+    /// response to the rest of the solution no charge of the state carries:
+    /// it is returned for the caller to add as conductance once it has the
+    /// orbit's rates.
+    pub(crate) fn prepare_small_signal_at_instant(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        frequency: Value,
+    ) -> Result<Vec<CapacitanceAtInstant>, String> {
+        let mut laws = Vec::new();
+        for index in 0..self.len() {
+            let Some(expression) = self.value_expression_mut(index) else {
+                continue;
+            };
+            expression.set_frequency(frequency);
+            let solution_dependent = expression.is_solution_dependent();
+            let linearization = self
+                .linearize_effective_capacitance(index, solution, time)
+                .ok_or_else(|| {
+                    format!(
+                        "solution-dependent capacitor '{}' has no evaluator",
+                        self.names[index]
+                    )
+                })?;
+            let capacitance = linearization.value;
+            if !capacitance.is_finite() || capacitance < 0.0 {
+                return Err(format!(
+                    "solution-dependent capacitor '{}' evaluated to invalid small-signal capacitance {capacitance} at t={time:.17e} s",
+                    self.names[index]
+                ));
+            }
+            self.effective_capacitances[index] = capacitance;
+            let stamp = self.stamps[index];
+            let terminals = [stamp.pp.row.checked_sub(1), stamp.nn.row.checked_sub(1)];
+            let partials = &mut self.small_signal_charge_partials[index];
+            partials.clear();
+            for (terminal, sign) in terminals.into_iter().zip([1.0, -1.0]) {
+                if let Some(column) = terminal {
+                    partials.push((column, sign * capacitance));
+                }
+            }
+            if solution_dependent {
+                let at = |terminal: Option<usize>| {
+                    terminal
+                        .and_then(|row| solution.get(row))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                laws.push(CapacitanceAtInstant {
+                    terminals,
+                    capacitance,
+                    voltage: at(terminals[0]) - at(terminals[1]),
+                    partials: linearization.partials,
+                });
+            }
+        }
+        Ok(laws)
     }
 
     /// Evaluate and cache every solution-dependent capacitance at a
@@ -1838,6 +1912,15 @@ impl Capacitors {
     /// circuit solution rather than treated as a fixed numeric value.
     pub fn has_solution_dependent_values(&self) -> bool {
         self.value_expressions.iter().any(Option::is_some)
+    }
+
+    /// Whether any capacitance reads the solution, so that its step
+    /// integrates `i = C(x)·dv/dt` rather than differencing a charge.
+    pub(crate) fn has_solution_controlled_values(&self) -> bool {
+        self.value_expressions
+            .iter()
+            .flatten()
+            .any(SolutionDependentCapacitor::is_solution_dependent)
     }
 
     /// Link all stamps to a StaticMatrix for O(1) access

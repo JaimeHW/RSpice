@@ -30,14 +30,14 @@ pub(crate) struct ElectronicLoadTerminals {
 }
 mod storage;
 pub(crate) use magnetic::XyceCoreCompanionMode;
+pub(crate) use storage::{
+    CapacitanceAtInstant, PrescribedWindingCurrents, PwlSnapshot, ResistorValues,
+    SolutionDependentCompanionStep, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive,
+    ThermalUpdateError, inline_pwl_points,
+};
 pub use storage::{
     Capacitors, CurrentSources, Diodes, InductorIcMode, Inductors, PreparedSourceSpec,
     ResistorBranches, ResistorFlickerNoise, Resistors, ThermalResistorState, VoltageSources,
-};
-pub(crate) use storage::{
-    PrescribedWindingCurrents, PwlSnapshot, ResistorValues, SolutionDependentCompanionStep,
-    SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive, ThermalUpdateError,
-    inline_pwl_points,
 };
 // The nonlinear device arrays are stamping machinery that no frontend names,
 // so they stay reachable inside the crate only. `Diodes` is re-exported above

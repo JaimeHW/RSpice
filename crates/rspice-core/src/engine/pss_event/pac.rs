@@ -111,6 +111,9 @@ pub(super) struct Operator {
     /// Every device noise source at this point, when the period collects
     /// them.
     pub(super) noise: Vec<PointNoise>,
+    /// Every solution-controlled capacitor at this point, whose law the
+    /// period adds once it has the orbit's rates.
+    capacitors: Vec<crate::circuit::CapacitanceAtInstant>,
 }
 
 /// One step of the linearized period.
@@ -732,6 +735,8 @@ pub(super) struct Linearizer<'a> {
     circuit: CircuitData,
     matrix: ComplexMatrix,
     stored: usize,
+    /// Each stored `(row, column)`'s index in `G` and `C`.
+    positions: std::collections::HashMap<(usize, usize), usize>,
     noise: Option<&'a NoiseCatalog>,
 }
 
@@ -747,6 +752,11 @@ impl<'a> Linearizer<'a> {
             circuit,
             matrix: ComplexMatrix::from_real_structure(structure),
             stored: structure.stored_positions().count(),
+            positions: structure
+                .stored_positions()
+                .enumerate()
+                .map(|(index, position)| (position, index))
+                .collect(),
             noise,
         }
     }
@@ -769,7 +779,7 @@ impl<'a> Linearizer<'a> {
         // A behavioural expression of `time` is read at this point of the
         // orbit, not at the t = 0 an AC analysis reads it at: a mixer's
         // gain is the one it has here.
-        circuit
+        let capacitors = circuit
             .prepare_behavioral_small_signal_at_instant(
                 solution,
                 time,
@@ -810,6 +820,81 @@ impl<'a> Linearizer<'a> {
             c,
             switches,
             noise,
+            capacitors,
+        })
+    }
+
+    /// Add every solution-controlled capacitor's `i = C(x)·dv/dt` to the
+    /// operators of one period. Its charge carries `±C` on its terminals,
+    /// differenced as a charge, `d(C·δv)/dt`; what the law adds to that is
+    /// the conductance `±(dC/dx)·dv/dt` on every input of `C` less `Ċ` on
+    /// `δv`. The rates are read through the samples either side of each
+    /// point, the period's end wrapping to its start.
+    pub(super) fn add_capacitor_laws(
+        &self,
+        operators: &mut [Operator],
+        period: Value,
+    ) -> Result<(), SimulationError> {
+        let n = operators.len();
+        let laws = operators.first().map_or(0, |first| first.capacitors.len());
+        if laws == 0 || n < 3 {
+            return Ok(());
+        }
+        let sample = |index: usize, law: usize, shift: Value| {
+            let point = &operators[index];
+            let capacitor = &point.capacitors[law];
+            (point.time + shift, capacitor.voltage, capacitor.capacitance)
+        };
+        let mut conductances: Vec<Vec<(usize, Value)>> = vec![Vec::new(); n];
+        for law in 0..laws {
+            for (k, added) in conductances.iter_mut().enumerate() {
+                let before = if k == 0 {
+                    sample(n - 2, law, -period)
+                } else {
+                    sample(k - 1, law, 0.0)
+                };
+                let after = if k == n - 1 {
+                    sample(1, law, period)
+                } else {
+                    sample(k + 1, law, 0.0)
+                };
+                let here = sample(k, law, 0.0);
+                let rate = |value: fn(&(Value, Value, Value)) -> Value| {
+                    let (h1, h2) = (here.0 - before.0, after.0 - here.0);
+                    -h2 / (h1 * (h1 + h2)) * value(&before)
+                        + (h2 - h1) / (h1 * h2) * value(&here)
+                        + h1 / (h2 * (h1 + h2)) * value(&after)
+                };
+                let slew = rate(|sample| sample.1);
+                let drift = rate(|sample| sample.2);
+                let capacitor = &operators[k].capacitors[law];
+                for (row, sign) in capacitor.terminals.into_iter().zip([1.0, -1.0]) {
+                    let Some(row) = row else { continue };
+                    for &(column, dcdx) in &capacitor.partials {
+                        added.push((self.position(row, column)?, sign * dcdx * slew));
+                    }
+                    for (column, polarity) in capacitor.terminals.into_iter().zip([1.0, -1.0]) {
+                        if let Some(column) = column {
+                            added.push((self.position(row, column)?, -sign * polarity * drift));
+                        }
+                    }
+                }
+            }
+        }
+        for (operator, added) in operators.iter_mut().zip(conductances) {
+            for (position, value) in added {
+                operator.g[position] += value;
+            }
+        }
+        Ok(())
+    }
+
+    fn position(&self, row: usize, column: usize) -> Result<usize, SimulationError> {
+        self.positions.get(&(row, column)).copied().ok_or_else(|| {
+            SimulationError::Circuit(format!(
+                "a solution-controlled capacitor's law reaches row {row}, column {column}, \
+                 which the circuit's matrix does not store"
+            ))
         })
     }
 }
@@ -901,6 +986,9 @@ impl Orbit<'_> {
                  boundary at {t0:.9e} s"
             )));
         }
+        linearizer
+            .into_inner()
+            .add_capacitor_laws(&mut operators, period)?;
         LinearPeriod::new(operators, structure, excitation.to_vec(), period, t0)
     }
 }

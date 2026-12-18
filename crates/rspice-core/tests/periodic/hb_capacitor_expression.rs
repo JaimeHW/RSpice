@@ -46,16 +46,24 @@ fn pac() -> PacConfig {
 // Direct Fourier equations for δi = C(t)*δv' + C_v*v'(t)*δv
 // + C_ctrl*v'(t)*δctrl. The derivative frequency belongs to the input column.
 fn response(input: i32) -> Vec<Complex64> {
-    let mut a = vec![vec![Complex64::ZERO; 6]; 5];
-    for k in -2_i32..=2 {
-        for m in -2..=2 {
+    sideband_response(input, 2)
+}
+
+// The same equations kept to sidebands ±`half`, read at -2..=2. Cut at ±2
+// they drop the input's own injection into sideband ±3, which couples back
+// into the window's last rows; a time-domain answer keeps every sideband.
+fn sideband_response(input: i32, half: i32) -> Vec<Complex64> {
+    let size = (2 * half + 1) as usize;
+    let mut a = vec![vec![Complex64::ZERO; size + 1]; size];
+    for k in -half..=half {
+        for m in -half..=half {
             let c = match k - m {
                 0 => Complex64::new(1.09e-7, 0.),
                 1 => Complex64::new(1e-9, -1e-9),
                 -1 => Complex64::new(1e-9, 1e-9),
                 _ => Complex64::ZERO,
             };
-            a[(k + 2) as usize][(m + 2) as usize] =
+            a[(k + half) as usize][(m + half) as usize] =
                 Complex64::new(if k == m { 1e-3 } else { 0. }, 0.)
                     + Complex64::new(0., TAU * (130. + m as f64 * 1e3)) * c
                     + if (k - m).abs() == 1 {
@@ -65,16 +73,16 @@ fn response(input: i32) -> Vec<Complex64> {
                     };
         }
         if (k - input).abs() == 1 {
-            a[(k + 2) as usize][5].re = -2e-8 * 0.1 * TAU * 1e3;
+            a[(k + half) as usize][size].re = -2e-8 * 0.1 * TAU * 1e3;
         }
     }
-    for pivot in 0..5 {
+    for pivot in 0..size {
         let divisor = a[pivot][pivot];
         for value in a[pivot].iter_mut().skip(pivot) {
             *value /= divisor;
         }
         let pivot_row = a[pivot].clone();
-        for (row, values) in a.iter_mut().enumerate().take(5) {
+        for (row, values) in a.iter_mut().enumerate().take(size) {
             if row == pivot {
                 continue;
             }
@@ -84,7 +92,10 @@ fn response(input: i32) -> Vec<Complex64> {
             }
         }
     }
-    a.iter().map(|row| row[5]).collect()
+    a[(half - 2) as usize..=(half + 2) as usize]
+        .iter()
+        .map(|row| row[size])
+        .collect()
 }
 
 #[test]
@@ -179,6 +190,60 @@ fn expression_capacitor_retained_shooting_response_matches_dynamic_law() {
             assert!(
                 (actual - expected).norm() < 3e-5,
                 "{row} {input}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+/// Event shooting's periodic AC of a capacitance that reads the solution:
+/// its step integrates `i = C(x)·dv/dt`, so the response holds
+/// `v'(t)·dC/dx` on every input of `C` beside `C(t)·δv'`. An idle switch
+/// beside the circuit puts it on event shooting; the capacitor's law is the
+/// transient's in either dialect, and no Xyce switch is one event shooting
+/// takes. The reference keeps sidebands to ±12. The bound is the trapezoid
+/// rule's second-order error over the mesh's longest step, at the highest
+/// sideband the response holds beyond the window and, for the orbit's rates
+/// read across neighbouring points, at the fundamental, with the orbit's
+/// own tolerance beside them.
+#[test]
+fn event_pac_carries_a_solution_controlled_capacitors_dynamic_law() {
+    let netlist = deck(
+        "S9 x 0 xc 0 idle\nRX x 0 1k\nVXC xc 0 DC 0\n.model idle sw vt=0.5 ron=1 roff=1meg",
+        "IC=.5",
+    );
+    let engine = Engine::default();
+    let config = PssConfig::new(1e3)
+        .with_points_per_period(256)
+        .with_tstab_periods(0);
+    let tolerance = config.tolerance;
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, config, &NoAbort)
+        .unwrap();
+    let mesh = &point.analysis().mesh;
+    assert!(!mesh.is_empty(), "event shooting solves the orbit");
+    let result = engine
+        .run_pac_from_pss_with_abort(&netlist, pac(), &point, &NoAbort)
+        .unwrap();
+    let longest = mesh
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, f64::max);
+    let expected: Vec<Vec<Complex64>> =
+        (-2..=2).map(|input| sideband_response(input, 12)).collect();
+    let scale = expected
+        .iter()
+        .flatten()
+        .map(|value| value.norm())
+        .fold(0.0, f64::max);
+    let highest = TAU * (130. + 3e3) * longest;
+    let fundamental = TAU * 1e3 * longest;
+    let bound = scale * (highest.powi(2) / 12.0 + fundamental.powi(2) / 6.0 + tolerance);
+    for (input, column) in (-2..=2).zip(&expected) {
+        for (row, &expected) in (-2..=2).zip(column) {
+            let actual = result.result.conversion_matrix.get(0, row, input).unwrap();
+            assert!(
+                (actual - expected).norm() < bound,
+                "output {row}, input {input}: {actual} vs {expected}, bound {bound:e}"
             );
         }
     }

@@ -323,9 +323,13 @@ impl Orbit<'_> {
         if image.circuit.has_mixed_signal_hosts() {
             return false;
         }
+        // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
+        // derivative no charge at either end carries; its law joins the
+        // operators of a forced period instead.
         self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
             && self.basis.dimension() == image.solution.len()
             && image.circuit.segment_takes_every_charge_from_its_start()
+            && !image.circuit.capacitors.has_solution_controlled_values()
     }
 
     /// `Φ` at `z` by the variational recurrence of one traversal over `mesh`,
