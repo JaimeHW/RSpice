@@ -11751,6 +11751,13 @@ impl Engine {
                                 }
                             }
                         }
+                        if let Some(params) = model_params
+                            && params.is_txl()
+                            && let (Some(r), Some(l), Some(g), Some(c), Some(len)) =
+                                (params.r, params.l, params.g, params.c, params.len)
+                        {
+                            tline.set_txl_line(DistributedRlgc { r, l, g, c, len });
+                        }
                         let native_txl = if allow_native_txl
                             && !txl_lossless_branch
                             && let Some(params) = model_params

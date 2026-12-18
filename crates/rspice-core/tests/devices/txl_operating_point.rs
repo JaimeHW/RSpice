@@ -1,4 +1,5 @@
-//! A TXL line's operating point is its exact RLGC DC two-port.
+//! A TXL line's operating point is its exact RLGC DC two-port, and its
+//! small-signal load the exact RLGC line at every frequency.
 //!
 //! At DC a uniform RLGC line is its RG line: with `theta = len*sqrt(R*G)`,
 //! `A = cosh(theta)`, `B = R*len*sinh(theta)/theta` and
@@ -10,6 +11,7 @@
 //! 0.689896 / 0.109566. Every deck here drives the line from 1 V through
 //! 50 Ω into a 100 Ω load.
 
+use num_complex::Complex64;
 use rspice_core::Netlist;
 use rspice_core::engine::{Engine, SimulationConfig};
 
@@ -45,12 +47,44 @@ const DISTORTIONLESS: Line = Line {
     len: 1.0,
 };
 
+/// A long, lossy line. At 0 Hz it is a 200 kΩ series resistor; at 1 GHz
+/// `Re(theta)` is near 1000, where `cosh(theta)` overflows.
+const LONG_LOSSY: Line = Line {
+    r: 100.0,
+    l: 500.0e-9,
+    g: 0.0,
+    c: 50.0e-12,
+    len: 2000.0,
+};
+
 impl Line {
+    /// The closed-form `(V(q1), V(q2))` of the terminated line at `omega >
+    /// 0`, from the load's reflection `Gamma = (RL - Z0)/(RL + Z0)` and the
+    /// line's transfer `H = e^{-theta}`, `theta = len*sqrt((R + jwL)(G +
+    /// jwC))`: the input impedance is `Z0*(1 + Gamma*H^2)/(1 - Gamma*H^2)`
+    /// and `V(q2) = V(q1)*(1 + Gamma)*H/(1 + Gamma*H^2)`. Only `H` depends on
+    /// the length, and it decays, so a line of any length stays finite.
+    fn exact_ac(self, omega: f64) -> (Complex64, Complex64) {
+        let series = Complex64::new(self.r, omega * self.l);
+        let shunt = Complex64::new(self.g, omega * self.c);
+        let z0 = (series / shunt).sqrt();
+        let h = (-(series * shunt).sqrt() * self.len).exp();
+        let gamma = (LOAD - z0) / (LOAD + z0);
+        let reflected = gamma * h * h;
+        let input = z0 * (1.0 + reflected) / (1.0 - reflected);
+        let v1 = input / (input + SOURCE);
+        (v1, v1 * (1.0 + gamma) * h / (1.0 + reflected))
+    }
+
     /// The closed-form `(V(q1), V(q2))` of the terminated line at DC.
     fn exact_dc(self) -> (f64, f64) {
         let theta = self.len * (self.r * self.g).sqrt();
         let a = theta.cosh();
-        let sinhc = theta.sinh() / theta;
+        let sinhc = if theta == 0.0 {
+            1.0
+        } else {
+            theta.sinh() / theta
+        };
         let b = self.r * self.len * sinhc;
         let c = self.g * self.len * sinhc;
         // The load sets I2 = -V2/RL, so V1 = (A + B/RL)*V2 and
@@ -190,24 +224,45 @@ fn txl_transient_steps_stay_within_the_line_delay() {
     );
 }
 
-/// TXL's small-signal load is its DC two-port at every frequency, as
-/// ngspice's AC runs TXLload under MODEDC, so its AC is the operating
-/// point's slope.
+/// The AC solve has the operating point's six unknowns, with the line's
+/// wave rows `Y0*V1 - I1 = H*(Y0*V2 + I2)` in place of its DC two-port. At
+/// these frequencies the entries span 1e-6 (`Y0` of the long line at 1 Hz) to
+/// 2e5 (its DC `R*len`), and every node voltage is bounded by the 1 V source,
+/// so the solve's normwise error stays under its condition number, below
+/// 1e5, times a few units of `f64::EPSILON`. `H = e^{-theta}` carries
+/// `|theta|*EPSILON` relative, under 1e-12 for `|theta|` below 1500.
+const AC_TOLERANCE: f64 = 1.0e-10;
+
+/// A TXL card's small-signal load is its exact RLGC line at every frequency,
+/// whichever runtime its transient uses, and its operating point's DC
+/// two-port at 0 Hz. ngspice's TXL AC is its DC load at every frequency (it
+/// runs TXLload under MODEDC).
 #[test]
-fn txl_ac_is_the_slope_of_its_operating_point() {
-    let netlist = Netlist::parse(&NATIVE.deck("dc 1 ac 1", "")).expect("TXL deck parses");
-    let (want1, want2) = NATIVE.exact_dc();
-    for result in engine()
-        .run_ac(&netlist, &[1.0, 1.0e9])
-        .expect("TXL AC solves")
-    {
-        let names = result.node_names.to_vec();
-        for (port, want) in [("q1", want1), ("q2", want2)] {
-            let got = result.voltages[node(&names, port)];
-            assert!(
-                (got.re - want).abs() <= DC_TOLERANCE * want.abs() && got.im == 0.0,
-                "AC V({port}) {got} against the RLGC DC {want:.15e}"
-            );
+fn txl_ac_is_the_exact_rlgc_line() {
+    for (line, frequencies) in [
+        (NATIVE, &[0.0, 1.0e3, 1.0e6, 1.0e8, 1.0e9, 1.0e10][..]),
+        (LONG_LOSSY, &[0.0, 1.0, 1.0e3, 1.0e6, 1.0e9][..]),
+    ] {
+        let netlist = Netlist::parse(&line.deck("dc 1 ac 1", "")).expect("TXL deck parses");
+        let results = engine()
+            .run_ac(&netlist, frequencies)
+            .expect("TXL AC solves");
+        for (&frequency, result) in frequencies.iter().zip(&results) {
+            let (want1, want2) = if frequency == 0.0 {
+                let (v1, v2) = line.exact_dc();
+                (Complex64::new(v1, 0.0), Complex64::new(v2, 0.0))
+            } else {
+                line.exact_ac(2.0 * std::f64::consts::PI * frequency)
+            };
+            let names = result.node_names.to_vec();
+            for (port, want) in [("q1", want1), ("q2", want2)] {
+                let got = result.voltages[node(&names, port)];
+                assert!(
+                    got.is_finite() && (got - want).norm() <= AC_TOLERANCE,
+                    "line len={} at {frequency} Hz: V({port}) {got} against {want:.15e}",
+                    line.len
+                );
+            }
         }
     }
 }

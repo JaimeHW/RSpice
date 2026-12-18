@@ -605,11 +605,8 @@ impl Engine {
     }
 
     #[inline]
-    /// Exact LTRA small-signal branch load (ngspice ltraacld.c):
-    /// `Y0(s)*V1 - I1 = e^{-lambda*l}*(Y0(s)*V2 + I2)` and symmetrically for
-    /// port 2, with `Y0 = sqrt((G+sC)/(R+sL))`, `lambda*l =
-    /// sqrt((G+sCtot)(R+sLtot))` in total quantities (G = 0 for the native
-    /// kernel). Stamped on the branch rows the native topology reserves.
+    /// Exact LTRA small-signal branch load (ngspice ltraacld.c), the RLGC
+    /// line of [`Self::stamp_rlgc_line_ac`] with G = 0 for the native kernel.
     fn stamp_ltra_branch_ac(
         matrix: &mut ComplexMatrix,
         tline: &crate::device::TransmissionLine,
@@ -620,11 +617,28 @@ impl Engine {
         let Some((ltot, ctot, rtot)) = tline.ltra_ac_total_rlc() else {
             return false;
         };
+        Self::stamp_rlgc_line_ac(matrix, tline, br1, br2, omega, (rtot, ltot, 0.0, ctot))
+    }
 
-        let s_c = Complex64::new(0.0, omega * ctot);
-        let z_series = Complex64::new(rtot, omega * ltot);
-        let y0 = (s_c / z_series).sqrt();
-        let lambda_l = (s_c * z_series).sqrt();
+    /// Exact small-signal load of a uniform RLGC line from its totals `(R,
+    /// L, G, C)`: `Y0(s)*V1 - I1 = e^{-lambda*l}*(Y0(s)*V2 + I2)` and
+    /// symmetrically for port 2, with `Y0 = sqrt((G+sC)/(R+sL))` and
+    /// `lambda*l = sqrt((G+sC)(R+sL))`. Stamped as the line's waves, it never
+    /// overflows: a long or lossy line's `e^{-lambda*l}` only underflows,
+    /// toward a matched termination at each end. At s = 0 a line without G
+    /// has no waves (`Y0 = 0`); its DC two-port is stamped there instead.
+    fn stamp_rlgc_line_ac(
+        matrix: &mut ComplexMatrix,
+        tline: &crate::device::TransmissionLine,
+        br1: NodeId,
+        br2: NodeId,
+        omega: Value,
+        (r, l, g, c): (Value, Value, Value, Value),
+    ) -> bool {
+        let shunt = Complex64::new(g, omega * c);
+        let series = Complex64::new(r, omega * l);
+        let y0 = (shunt / series).sqrt();
+        let lambda_l = (shunt * series).sqrt();
         let explambda = (-lambda_l).exp();
         if !complex_is_finite(y0) || !complex_is_finite(explambda) {
             return false;
@@ -719,13 +733,10 @@ impl Engine {
         add(br2, br2, two_port.cosh_theta());
     }
 
-    /// Native TXL small-signal load. ngspice registers the regular TXLload
-    /// as DEVacLoad, and the AC driver runs it under MODEDC, so the oracle
-    /// semantic is the line's DC two-port `(A, B, C)`: `I1 + A*I2 - C*V2 = 0`
-    /// and `A*V1 - V2 - B*I1 = 0` on the reserved branch rows. Without G that
-    /// is ngspice's resistive `I1 + I2 = 0`, `V1 - V2 - R*len*I1 = 0`; with G
-    /// it keeps the AC's DC limit equal to the operating point's slope, where
-    /// ngspice's own TXL OP and AC drop G.
+    /// A line's DC two-port `(A, B, C)` in small signal: `I1 + A*I2 - C*V2 =
+    /// 0` and `A*V1 - V2 - B*I1 = 0` on its branch rows, the operating
+    /// point's own slope. A TXL card's load at 0 Hz, and a zero-length line's
+    /// at every frequency.
     fn stamp_txl_branch_ac(
         matrix: &mut ComplexMatrix,
         tline: &crate::device::TransmissionLine,
@@ -2488,8 +2499,31 @@ impl Engine {
                 }
                 continue;
             }
-            if let Some((br1, br2)) = tline.txl_branch_matrix_indices() {
-                Self::stamp_txl_branch_ac(ac_matrix, tline, br1, br2);
+            // A TXL card is its exact RLGC line in small signal, whichever
+            // runtime its transient uses. ngspice's own TXL AC is its DC load
+            // at every frequency (TXLload under MODEDC).
+            let txl_rows = tline.txl_branch_matrix_indices();
+            let txl_line = tline.txl_line_totals();
+            if txl_rows.is_some() || txl_line.is_some() {
+                let (br1, br2) = txl_rows
+                    .or_else(|| tline.branch_matrix_indices())
+                    .ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            "Transmission line '{}' has no reserved AC port rows",
+                            tline.name
+                        ))
+                    })?;
+                match txl_line {
+                    Some(totals) if omega != 0.0 => {
+                        if !Self::stamp_rlgc_line_ac(ac_matrix, tline, br1, br2, omega, totals) {
+                            return Err(SimulationError::Circuit(format!(
+                                "TXL '{}' has invalid distributed parameters at {frequency_hz} Hz",
+                                tline.name
+                            )));
+                        }
+                    }
+                    _ => Self::stamp_txl_branch_ac(ac_matrix, tline, br1, br2),
+                }
                 continue;
             }
             let (br1, br2) = tline.branch_matrix_indices().ok_or_else(|| {

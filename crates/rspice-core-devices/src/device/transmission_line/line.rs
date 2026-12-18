@@ -56,7 +56,7 @@ pub struct LtraRgTwoPort {
 }
 
 /// The per-unit-length parameters of a distributed RLGC line plus its length.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
 pub struct DistributedRlgc {
     pub r: Value,
@@ -295,6 +295,9 @@ pub struct TransmissionLine {
     ltra_trunc_dont_cut: bool,
     /// Optional ngspice TXL branch-current runtime for non-lossless TXL cards.
     txl: Option<txl::TxlRuntime>,
+    /// A TXL card's per-unit-length line, whose exact two-port is the line's
+    /// small-signal load at every frequency.
+    txl_line: Option<DistributedRlgc>,
     /// TXL branch-current ordinals allocated by the circuit builder.
     txl_branch_ordinals: Option<(NodeId, NodeId)>,
     /// LTRA RLC branch-current ordinals allocated by the circuit builder.
@@ -840,6 +843,7 @@ impl TransmissionLine {
             ltra_step_limit: true,
             ltra_trunc_dont_cut: false,
             txl: None,
+            txl_line: None,
             txl_branch_ordinals: None,
             ltra_branch_ordinals: None,
             zero_length_pass_through: false,
@@ -1030,6 +1034,19 @@ impl TransmissionLine {
     #[inline]
     pub fn has_txl_runtime(&self) -> bool {
         self.txl.is_some()
+    }
+
+    /// Keep a TXL card's per-unit-length line for its small-signal load.
+    pub fn set_txl_line(&mut self, rlgc: DistributedRlgc) {
+        self.txl_line = Some(rlgc);
+    }
+
+    /// A TXL card's totals `(R*len, L*len, G*len, C*len)`, whatever runtime
+    /// its transient uses.
+    #[inline]
+    pub fn txl_line_totals(&self) -> Option<(Value, Value, Value, Value)> {
+        self.txl_line
+            .map(|DistributedRlgc { r, l, g, c, len }| (r * len, l * len, g * len, c * len))
     }
 
     /// The native TXL runtime's delay, `len*sqrt(L*C)`, if this line uses it.
