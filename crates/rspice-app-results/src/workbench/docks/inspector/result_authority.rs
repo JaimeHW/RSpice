@@ -256,9 +256,9 @@ fn materialize_action(ui: &mut Ui, row: Rect, name: &str) -> bool {
     clicked
 }
 
-/// A DC sweep's primary source, the sources nested around it, and the order
-/// it solved them in. A single sweep is the normal case and says so by
-/// naming nothing more.
+/// A DC sweep's sources, one row each in the order the `.dc` card names
+/// them, with the points each was swept over; the first also says which way
+/// it was swept. A single sweep's one source goes unnumbered.
 pub(super) fn result_dc_sweep(ui: &mut Ui, analysis: &crate::state::AnalysisResult) {
     use crate::state::{AnalysisResultPayload, AnalysisType, DcSweepFamily};
     if analysis.analysis_type != AnalysisType::DcSweep || !analysis.success {
@@ -268,27 +268,41 @@ pub(super) fn result_dc_sweep(ui: &mut Ui, analysis: &crate::state::AnalysisResu
         return;
     };
     section_header(ui, "DC sweep", None);
-    property_row(ui, "Primary source", &evidence.source);
-    property_row(ui, "Primary traversal", evidence.direction.label());
-    match &evidence.family {
-        DcSweepFamily::Single => {}
-        DcSweepFamily::Retraced => {
-            property_row(ui, "Sweep family", "Forward and reverse continuation");
+    let points = |count: usize| {
+        if count == 1 {
+            "1 point".to_owned()
+        } else {
+            format!("{count} points")
         }
+    };
+    // Every member of the sweep shares the first source's axis.
+    let first = std::iter::once(evidence.source.clone())
+        .chain(
+            analysis
+                .waveforms
+                .first()
+                .map(|waveform| points(waveform.x.len())),
+        )
+        .chain(std::iter::once(evidence.direction.label().to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    match &evidence.family {
         DcSweepFamily::Nested { axes } => {
+            property_row(ui, "Source 1", &first);
             for (index, axis) in axes.iter().enumerate() {
-                // The second source keeps the name the Simulate form gives
-                // it; any further ones are numbered as the .DC card orders
-                // them.
-                let (source, points) = if index == 0 {
-                    ("Secondary source".to_owned(), "Secondary points".to_owned())
-                } else {
-                    let name = format!("Source {}", index + 2);
-                    (name.clone(), format!("{name} points"))
-                };
-                property_row(ui, &source, &axis.source);
-                property_row(ui, &points, &axis.values.len().to_string());
+                property_row(
+                    ui,
+                    &format!("Source {}", index + 2),
+                    &format!("{} \u{b7} {}", axis.source, points(axis.values.len())),
+                );
             }
+        }
+        DcSweepFamily::Single => {
+            property_row(ui, "Source", &first);
+        }
+        DcSweepFamily::Retraced => {
+            property_row(ui, "Source", &first);
+            property_row(ui, "Sweep family", "Forward and reverse continuation");
         }
     }
 }
