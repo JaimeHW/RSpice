@@ -245,19 +245,25 @@ impl Engine {
                 continue;
             }
 
-            // Use the same differential series current as the OP stamp.
-            // Z0 converts that physical current into a traveling wave; it is
-            // not the line's DC resistance.
-            let i1 = match seed {
-                ReactiveHistorySeed::SolvedBias => tl.dc_series_conductance() * (v1 - v2),
+            // Use the same port currents as the OP stamp: the differential
+            // series current plus each port's shunt. Z0 converts those
+            // physical currents into traveling waves; it is not the line's
+            // DC resistance.
+            let (i1, i2) = match seed {
+                ReactiveHistorySeed::SolvedBias => {
+                    let series = tl.dc_series_conductance() * (v1 - v2);
+                    let shunt = tl.dc_port_shunt_conductance();
+                    (series + shunt * v1, -series + shunt * v2)
+                }
                 // UIC has no OP current to recover. Preserve its existing
                 // initial-wave construction from the selected nodal values.
                 ReactiveHistorySeed::UicStartup => {
                     let z_port = tl.impedance().max(1e-12);
-                    (1.0 / z_port) * (v1 - v2) * (z_port / tl.impedance())
+                    let i1 = (1.0 / z_port) * (v1 - v2) * (z_port / tl.impedance());
+                    (i1, -i1)
                 }
             };
-            tl.update_history(initial_time, v1, i1, v2, -i1);
+            tl.update_history(initial_time, v1, i1, v2, i2);
         }
         refs
     }

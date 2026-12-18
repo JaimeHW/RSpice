@@ -72,6 +72,10 @@ pub(in crate::device::transmission_line) struct TxlRuntime {
     h3_term: [Term; 6],
     dc1: Value,
     dc2: Value,
+    /// The operating point's port currents, which the line has carried for
+    /// all time before the transient starts.
+    dc_i1: Value,
+    dc_i2: Value,
     history: VecDeque<TxlHistorySample>,
     /// Previous accepted solver time before picosecond quantization. ngspice
     /// advances its convolution exponentials with the solver's fractional
@@ -125,6 +129,8 @@ impl TxlRuntime {
             h3_term: [Term::new(0.0, 0.0); 6],
             dc1: 0.0,
             dc2: 0.0,
+            dc_i1: 0.0,
+            dc_i2: 0.0,
             history: VecDeque::new(),
             last_real_time: 0.0,
         };
@@ -165,13 +171,31 @@ impl TxlRuntime {
         self.reset();
         self.dc1 = v1;
         self.dc2 = v2;
+        self.dc_i1 = i1;
+        self.dc_i2 = i2;
+        // Every convolution starts at its steady state under the operating
+        // point's voltages and currents, held for all time before it:
+        // `-value*c/x` for a real pole, and the same complex quotient for a
+        // complex pair, stored as its real and imaginary parts. ngspice
+        // starts the current convolutions at zero and takes each part of a
+        // pair as if it were a real pole, so its transient steps away from
+        // its own DC state at the first point.
         for term in &mut self.h1_term {
-            term.cnv_i = -self.dc1 * term.c / term.x;
-            term.cnv_o = -self.dc2 * term.c / term.x;
+            term.cnv_i = -v1 * term.c / term.x;
+            term.cnv_o = -v2 * term.c / term.x;
         }
-        for term in &mut self.h3_term {
-            term.cnv_i = -self.dc1 * term.c / term.x;
-            term.cnv_o = -self.dc2 * term.c / term.x;
+        let (h3_real, h2_real) = if self.if_img { (4, 1) } else { (6, 3) };
+        for term in &mut self.h3_term[..h3_real] {
+            term.cnv_i = -v1 * term.c / term.x;
+            term.cnv_o = -v2 * term.c / term.x;
+        }
+        for term in &mut self.h2_term[..h2_real] {
+            term.cnv_i = -i1 * term.c / term.x;
+            term.cnv_o = -i2 * term.c / term.x;
+        }
+        if self.if_img {
+            steady_pair(&mut self.h3_term[4..6], v1, v2);
+            steady_pair(&mut self.h2_term[1..3], i1, i2);
         }
         self.history.push_back(TxlHistorySample {
             time: quantize_txl_time(time),
@@ -623,19 +647,19 @@ impl TxlRuntime {
             return Some(PreviousVi {
                 v1_i: self.dc1,
                 v2_i: self.dc1,
-                i1_i: 0.0,
-                i2_i: 0.0,
+                i1_i: self.dc_i1,
+                i2_i: self.dc_i1,
                 v1_o: self.dc2,
                 v2_o: self.dc2,
-                i1_o: 0.0,
-                i2_o: 0.0,
+                i1_o: self.dc_i2,
+                i2_o: self.dc_i2,
                 ext: false,
                 ratio: 0.0,
             });
         }
 
         let (v1_i, v1_o, i1_i, i1_o) = if ta <= 0.0 {
-            (self.dc1, self.dc2, 0.0, 0.0)
+            (self.dc1, self.dc2, self.dc_i1, self.dc_i2)
         } else {
             let sample = self.interpolate(ta)?;
             (sample.v_i, sample.v_o, sample.i_i, sample.i_o)
@@ -684,8 +708,8 @@ impl TxlRuntime {
                 time,
                 v_i: self.dc1,
                 v_o: self.dc2,
-                i_i: 0.0,
-                i_o: 0.0,
+                i_i: self.dc_i1,
+                i_o: self.dc_i2,
             });
         }
         let first = self.history.front().copied()?;
@@ -774,6 +798,19 @@ impl TxlRuntime {
             }
         }
     }
+}
+
+/// Set a complex pole pair's convolutions, stored as `[real, imaginary]`
+/// parts, to their steady state `-value*c/x` under constant inputs.
+fn steady_pair(pair: &mut [Term], value_i: Value, value_o: Value) {
+    let (cr, ci, xr, xi) = (pair[0].c, pair[1].c, pair[0].x, pair[1].x);
+    let modulus = xr * xr + xi * xi;
+    let quotient_re = (cr * xr + ci * xi) / modulus;
+    let quotient_im = (ci * xr - cr * xi) / modulus;
+    pair[0].cnv_i = -value_i * quotient_re;
+    pair[1].cnv_i = -value_i * quotient_im;
+    pair[0].cnv_o = -value_o * quotient_re;
+    pair[1].cnv_o = -value_o * quotient_im;
 }
 
 fn eval2(a: Value, b: Value, c: Value, x: Value) -> Value {

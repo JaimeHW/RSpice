@@ -59,6 +59,11 @@ impl Line {
         ((a + b / LOAD) * v2, v2)
     }
 
+    /// Time of flight, `len*sqrt(L*C)`.
+    fn delay(self) -> f64 {
+        self.len * (self.l * self.c).sqrt()
+    }
+
     fn deck(self, source: &str, analysis: &str) -> String {
         let Line { r, l, g, c, len } = self;
         format!(
@@ -115,6 +120,48 @@ fn txl_operating_point_includes_the_line_conductance() {
             );
         }
     }
+}
+
+/// The largest relative distance of V(q1) and V(q2) from the exact DC over a
+/// transient of twenty delays from the line's operating point, at the step
+/// `step`.
+fn transient_drift(line: Line, step: f64) -> f64 {
+    let (want1, want2) = line.exact_dc();
+    let netlist = Netlist::parse(&line.deck("dc 1", "")).expect("TXL deck parses");
+    let result = engine()
+        .run_tran(&netlist, 20.0 * line.delay(), step)
+        .expect("TXL transient solves");
+    let names = result.node_names.to_vec();
+    let (q1, q2) = (node(&names, "q1"), node(&names, "q2"));
+    (0..result.time.len())
+        .flat_map(|index| {
+            [
+                (result.voltages[q1][index] - want1).abs() / want1,
+                (result.voltages[q2][index] - want2).abs() / want2,
+            ]
+        })
+        .fold(0.0, f64::max)
+}
+
+/// A transient started from the operating point of a line in steady state
+/// stays there. The distortionless line runs as an exact lossy delay line,
+/// so it stays to rounding: a few units of `f64::EPSILON` per step over its
+/// 400 steps, under 1e-12. TXL's own runtime convolves by the trapezoidal
+/// rule, whose steady state sits off the exact one at second order in the
+/// step, so halving the step quarters its drift; a jump away from the
+/// operating point, as ngspice's TXL makes at its first step (0.8568 to
+/// 0.6957 on the native line), would not shrink with the step at all.
+#[test]
+fn txl_transient_starts_from_its_operating_point_without_a_jump() {
+    let exact = transient_drift(DISTORTIONLESS, 0.05 * DISTORTIONLESS.delay());
+    assert!(exact <= 1.0e-12, "distortionless drift {exact:e}");
+    let coarse = transient_drift(NATIVE, 0.01 * NATIVE.delay());
+    let fine = transient_drift(NATIVE, 0.005 * NATIVE.delay());
+    // Second order: a quarter, less the next order's share.
+    assert!(
+        fine <= coarse / 3.0,
+        "native drift {coarse:e} at the step, {fine:e} at half of it"
+    );
 }
 
 /// TXL's small-signal load is its DC two-port at every frequency, as
