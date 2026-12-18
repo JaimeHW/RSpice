@@ -398,7 +398,8 @@ fn cases(trees: Vec<Expr>) -> Vec<Case> {
             domain: *domain,
         })
         .collect();
-    install(sites).expect("every parsed expression compiles");
+    // Across workers, so the shapes split among several images.
+    install(sites, usize::MAX, 4).expect("every parsed expression compiles");
     for (case, (program, _, _)) in cases.iter_mut().zip(programs) {
         assert!(program.kernel().is_some());
         case.compiled = program;
@@ -620,7 +621,7 @@ fn malformed_bytecode_matches_the_vm() {
             domain: LogarithmDomain::Ieee,
         })
         .collect();
-    install(sites).expect("malformed bytecode compiles");
+    install(sites, usize::MAX, 1).expect("malformed bytecode compiles");
     let nodes = [0.25, -1.5, 3.0];
     let branches = [1e-3, -2.0];
     for ((program, dialect), plain) in compiled.iter().zip(&plain) {
@@ -725,12 +726,16 @@ fn random_instruction(rng: &mut Rng) -> Instruction {
 #[test]
 fn an_expression_without_a_kernel_is_refused_by_name() {
     let mut without_source = Arc::new(compile(&Expr::Const(1.0)));
-    let refused = install(vec![Site {
-        name: "b_no_tree",
-        program: &mut without_source,
-        dialect: ExpressionDialect::Ngspice,
-        domain: LogarithmDomain::Ieee,
-    }])
+    let refused = install(
+        vec![Site {
+            name: "b_no_tree",
+            program: &mut without_source,
+            dialect: ExpressionDialect::Ngspice,
+            domain: LogarithmDomain::Ieee,
+        }],
+        usize::MAX,
+        1,
+    )
     .expect_err("a program without its source tree has nothing to lower");
     assert_eq!(refused.0, "b_no_tree");
 
@@ -738,12 +743,16 @@ fn an_expression_without_a_kernel_is_refused_by_name() {
     let mut program = compile_shared(&source);
     program.instructions = vec![Instruction::PushTime, Instruction::Sdt(0)];
     let mut program = Arc::new(program);
-    let refused = install(vec![Site {
-        name: "b_sdt",
-        program: &mut program,
-        dialect: ExpressionDialect::Ngspice,
-        domain: LogarithmDomain::Ieee,
-    }])
+    let refused = install(
+        vec![Site {
+            name: "b_sdt",
+            program: &mut program,
+            dialect: ExpressionDialect::Ngspice,
+            domain: LogarithmDomain::Ieee,
+        }],
+        usize::MAX,
+        1,
+    )
     .expect_err("an sdt occurrence without integral state has no compiled form");
     assert_eq!(refused.0, "b_sdt");
 }

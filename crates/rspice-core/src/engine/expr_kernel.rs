@@ -10,7 +10,6 @@ mod install;
 mod instance;
 mod lower;
 
-pub(crate) use install::install_behavioral_kernels;
 #[doc(hidden)]
 pub use install::set_behavioral_kernels;
 

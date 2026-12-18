@@ -2,19 +2,23 @@
 //!
 //! Every source's expression is lowered; the shapes no earlier build compiled
 //! are compiled together into one executable image, and each source gets its
-//! shape bound to its own literals. Shapes are cached process-wide for as
-//! long as some circuit holds them, so a `.step` point, a Monte Carlo trial
-//! or a rerun of the same deck compiles nothing.
+//! shape bound to its own literals. Compiled shapes stay in a process-wide
+//! cache within the shared cache budget, so a `.step` point, a Monte Carlo
+//! trial or a rerun of the same deck compiles nothing.
 
 use super::instance::{CompiledShape, InstalledKernel};
 use super::lower::{Layout, Lowered, Unsupported, lower};
+use crate::SimulationError;
+use crate::analysis::error::UnsupportedCapabilityError;
 use crate::config::ExpressionDialect;
 use crate::device::BehavioralSources;
-use crate::expr::{CompiledExpr, Expr, LogarithmDomain};
+use crate::engine::Engine;
+use crate::expr::{CompiledExpr, LogarithmDomain};
+use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
 use rspice_veriloga::spice_kernel::{Kernel, NativeKernels};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// A shape: both kernels' operations and the layout they share.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -34,7 +38,8 @@ impl ShapeKey {
     }
 }
 
-static SHAPES: LazyLock<Mutex<FxHashMap<ShapeKey, Weak<CompiledShape>>>> =
+/// Every compiled shape the shared cache budget keeps, oldest first out.
+static SHAPES: LazyLock<Mutex<BoundedCache<ShapeKey, Arc<CompiledShape>>>> =
     LazyLock::new(Default::default);
 
 thread_local! {
@@ -58,61 +63,123 @@ pub(super) struct Site<'a> {
     pub(super) domain: LogarithmDomain,
 }
 
-/// Lower and compile every behavioural source of `sources`, and install each
-/// kernel on its program. An expression the lowering has no kernel for is
-/// refused, naming its source.
-pub(crate) fn install_behavioral_kernels(
-    sources: &mut BehavioralSources,
-) -> Result<(), (String, Unsupported)> {
-    if !ENABLED.with(Cell::get) {
-        return Ok(());
-    }
-    let sites = sources
-        .voltage_sources
-        .iter_mut()
-        .map(|source| {
-            let dialect = source.expression_dialect();
-            // A behavioural source evaluates with IEEE logarithms.
-            Site {
-                name: &source.name,
-                program: &mut source.program,
-                dialect,
-                domain: LogarithmDomain::Ieee,
+/// Sites a worker must have to repay its share of starting the engine's
+/// pool: lowering and compiling one site's two kernels takes about 90 µs, and
+/// starting a pool about a millisecond per thread.
+#[cfg(feature = "parallel")]
+const SITES_PER_WORKER: usize = 16;
+
+impl Engine {
+    /// Lower and compile every behavioural source of `sources`, and install
+    /// each kernel on its program, keeping compiled shapes within the shared
+    /// cache budget, across the engine's workers when there are enough
+    /// sources to share. An expression the lowering has no kernel for is
+    /// refused, naming its source.
+    pub(in crate::engine) fn install_behavioral_kernels(
+        &self,
+        sources: &mut BehavioralSources,
+    ) -> Result<(), SimulationError> {
+        if !ENABLED.with(Cell::get) {
+            return Ok(());
+        }
+        let sites = sources
+            .voltage_sources
+            .iter_mut()
+            .map(|source| {
+                let dialect = source.expression_dialect();
+                // A behavioural source evaluates with IEEE logarithms.
+                Site {
+                    name: &source.name,
+                    program: &mut source.program,
+                    dialect,
+                    domain: LogarithmDomain::Ieee,
+                }
+            })
+            .chain(sources.current_sources.iter_mut().map(|source| {
+                let dialect = source.expression_dialect();
+                // A behavioural source evaluates with IEEE logarithms.
+                Site {
+                    name: &source.name,
+                    program: &mut source.program,
+                    dialect,
+                    domain: LogarithmDomain::Ieee,
+                }
+            }))
+            .collect::<Vec<_>>();
+        let cache_bytes = self.config.resource_limits.max_shared_cache_bytes;
+        #[cfg(feature = "parallel")]
+        let installed = {
+            let workers = self.parallel_worker_count(sites.len() / SITES_PER_WORKER);
+            if workers > 1 {
+                self.install_parallel(move || install(sites, cache_bytes, workers))?
+            } else {
+                install(sites, cache_bytes, 1)
             }
+        };
+        #[cfg(not(feature = "parallel"))]
+        let installed = install(sites, cache_bytes, 1);
+        installed.map_err(|(source, unsupported)| {
+            SimulationError::from(
+                UnsupportedCapabilityError::new(
+                    "behavioral.compiled_expression",
+                    format!(
+                        "Behavioural source {source} has an expression RSpice cannot compile: {}.",
+                        unsupported.0
+                    ),
+                )
+                .for_instance(source),
+            )
         })
-        .chain(sources.current_sources.iter_mut().map(|source| {
-            let dialect = source.expression_dialect();
-            // A behavioural source evaluates with IEEE logarithms.
-            Site {
-                name: &source.name,
-                program: &mut source.program,
-                dialect,
-                domain: LogarithmDomain::Ieee,
-            }
-        }))
-        .collect::<Vec<_>>();
-    install(sites)
+    }
 }
 
-/// Lower and compile every site's expression, and install each kernel.
-pub(super) fn install(mut sites: Vec<Site<'_>>) -> Result<(), (String, Unsupported)> {
+/// `f` over every item, in order, across `workers` workers of the pool the
+/// caller runs in when there is more than one.
+fn map_items<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    f: impl Fn(&T) -> R + Send + Sync,
+) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    if workers > 1 {
+        use rayon::prelude::*;
+        return items.par_iter().map(f).collect();
+    }
+    let _ = workers;
+    items.iter().map(f).collect()
+}
+
+/// Lower and compile every site's expression, and install each kernel,
+/// keeping compiled shapes within `cache_bytes`; with `workers` above one,
+/// across that many workers of the pool the caller runs in.
+pub(super) fn install(
+    mut sites: Vec<Site<'_>>,
+    cache_bytes: usize,
+    workers: usize,
+) -> Result<(), (String, Unsupported)> {
     // Lower every site that has a source tree and no kernel yet.
-    let mut lowered = Vec::with_capacity(sites.len());
-    for (index, site) in sites.iter().enumerate() {
+    let lowered = map_items(&sites, workers, |site| {
         if site.program.kernel().is_some() {
-            continue;
+            return None;
         }
         let Some(source) = site.program.source() else {
-            return Err((
-                site.name.to_owned(),
-                Unsupported("an expression compiled without its source tree".into()),
-            ));
+            return Some(Err(Unsupported(
+                "an expression compiled without its source tree".into(),
+            )));
         };
-        let source: Arc<Expr> = Arc::clone(source);
-        let shape = lower(site.program, &source, site.dialect, site.domain)
-            .map_err(|unsupported| (site.name.to_owned(), unsupported))?;
-        lowered.push((index, shape));
-    }
+        Some(lower(site.program, source, site.dialect, site.domain))
+    });
+    let lowered = lowered
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, lowered)| {
+            lowered.map(|lowered| {
+                lowered
+                    .map(|shape| (index, shape))
+                    .map_err(|unsupported| (sites[index].name.to_owned(), unsupported))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if lowered.is_empty() {
         return Ok(());
     }
@@ -126,48 +193,58 @@ pub(super) fn install(mut sites: Vec<Site<'_>>) -> Result<(), (String, Unsupport
         let cache = SHAPES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        keys.iter()
-            .map(|key| cache.get(key).and_then(Weak::upgrade))
-            .collect()
+        keys.iter().map(|key| cache.get_cloned(key)).collect()
     };
-    let mut pending: FxHashMap<&ShapeKey, usize> = FxHashMap::default();
-    let mut batch: Vec<&Kernel> = Vec::new();
-    let mut first_of = Vec::new();
+    // The first site of each shape to compile, in site order.
+    let mut seen: FxHashMap<&ShapeKey, ()> = FxHashMap::default();
+    let mut pending = Vec::new();
     for (position, key) in keys.iter().enumerate() {
-        if shapes[position].is_some() || pending.contains_key(key) {
-            continue;
+        if shapes[position].is_none() && seen.insert(key, ()).is_none() {
+            pending.push(position);
         }
-        pending.insert(key, batch.len());
-        let shape = &lowered[position].1;
-        batch.push(&shape.value);
-        batch.push(&shape.linearize);
-        first_of.push(position);
     }
-    if !batch.is_empty() {
-        let kernels = Arc::new(NativeKernels::compile(&batch).map_err(|error| {
-            (
-                sites[lowered[first_of[0]].0].name.to_owned(),
-                Unsupported(format!("the expression kernels did not compile: {error}")),
-            )
-        })?);
+    if !pending.is_empty() {
+        // One image per worker, each holding a run of the shapes.
+        let groups = pending
+            .chunks(pending.len().div_ceil(workers.max(1)))
+            .collect::<Vec<_>>();
+        let images = map_items(&groups, workers, |group| {
+            let batch = group
+                .iter()
+                .flat_map(|&position| [&lowered[position].1.value, &lowered[position].1.linearize])
+                .collect::<Vec<&Kernel>>();
+            NativeKernels::compile(&batch)
+                .map(Arc::new)
+                .map_err(|error| {
+                    (
+                        sites[lowered[group[0]].0].name.to_owned(),
+                        Unsupported(format!("the expression kernels did not compile: {error}")),
+                    )
+                })
+        });
         let mut cache = SHAPES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.retain(|_, shape| shape.strong_count() > 0);
         let mut compiled = FxHashMap::default();
-        for (key, entry) in &pending {
-            let position = keys
-                .iter()
-                .position(|candidate| candidate == *key)
-                .expect("a pending shape is one of the keys");
-            let shape = Arc::new(CompiledShape {
-                kernels: Arc::clone(&kernels),
-                value: *entry,
-                layout: lowered[position].1.layout,
-                sdt: lowered[position].1.sdt.clone().into_boxed_slice(),
-            });
-            cache.insert((*key).clone(), Arc::downgrade(&shape));
-            compiled.insert(*key, shape);
+        for (group, kernels) in groups.into_iter().zip(images) {
+            let kernels = kernels?;
+            // Each shape's share of its image, as the cache weighs it.
+            let image_share = kernels.code_bytes() / group.len();
+            for (index, &position) in group.iter().enumerate() {
+                let key = &keys[position];
+                let shape = Arc::new(CompiledShape {
+                    kernels: Arc::clone(&kernels),
+                    value: 2 * index,
+                    layout: lowered[position].1.layout,
+                    sdt: lowered[position].1.sdt.clone().into_boxed_slice(),
+                });
+                let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
+                    8 * (key.value.len() + key.linearize.len()),
+                    image_share + std::mem::size_of::<CompiledShape>() + 8 * shape.sdt.len(),
+                );
+                let shape = cache.insert_or_get(key.clone(), shape, bytes, cache_bytes);
+                compiled.insert(key, shape);
+            }
         }
         for (position, key) in keys.iter().enumerate() {
             if shapes[position].is_none() {
