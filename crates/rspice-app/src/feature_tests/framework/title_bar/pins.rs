@@ -423,6 +423,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Junction | place-junction | J | on",
             "  No-connect | place-no-connect | X | on",
             "  Text or note… | place-text | Shift+T | on",
+            "  SPICE directive… | place-spice-directive | Shift+S | on",
             "  Shape >",
             "    Rectangle | place-rectangle |  | on",
             "    Line | place-line |  | on",
