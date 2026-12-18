@@ -221,6 +221,17 @@ const fn xyce_lte_recovery_order(candidate_order: u8, configured_min_order: u8) 
     }
 }
 
+/// 1 where the step accepted at `t` ends where the longest step cut a
+/// locked step short, a fixed interval after its start; 0 elsewhere.
+fn cut_short(cut_end: Option<Value>, t: Value) -> Value {
+    let roundoff = 64.0 * Value::EPSILON * t.abs();
+    if cut_end.is_some_and(|end| (end - t).abs() <= roundoff) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 #[inline]
 fn xyce_iteration_retry_timestep(rejected_dt: Value, hard_min_dt: Value, max_dt: Value) -> Value {
     (rejected_dt * 0.125).clamp(hard_min_dt, max_dt)
@@ -9085,6 +9096,9 @@ impl Engine {
                         },
                     ),
                 });
+            // A locked step the longest step cut short of its target ends a
+            // fixed interval after its start, and moves with it.
+            let mut locked_cut_end = None;
             let (mut dt, mut at_breakpoint) = match locked_grid.as_ref() {
                 Some(grid) => {
                     let Some(&target) = grid.get(locked_cursor) else {
@@ -9147,7 +9161,11 @@ impl Engine {
                         && hinted_max_step.is_finite()
                         && hinted_max_step > 0.0
                     {
-                        step_target = step_target.min(t + hinted_max_step);
+                        let reach = t + hinted_max_step;
+                        if reach < step_target {
+                            locked_cut_end = Some(reach);
+                        }
+                        step_target = step_target.min(reach);
                     }
                     locked_step_lands_on_grid = if has_exact_transient_history {
                         step_target == target
@@ -13541,7 +13559,9 @@ impl Engine {
                                 Some(state_capture::AcceptedStep {
                                     step: t - accepted_from,
                                     coefficients: coeff,
-                                    follows: switch_crossings.follows(accepted_from, t),
+                                    follows: switch_crossings
+                                        .follows(accepted_from, t)
+                                        .max(cut_short(locked_cut_end, t)),
                                     dated_by: switch_crossings.dated_by(accepted_from),
                                     dated_logic: switch_crossings.dated_logic(accepted_from),
                                     restart: step_restarts,
@@ -14399,7 +14419,9 @@ impl Engine {
                         Some(state_capture::AcceptedStep {
                             step: t - accepted_from,
                             coefficients: coeff,
-                            follows: switch_crossings.follows(accepted_from, t),
+                            follows: switch_crossings
+                                .follows(accepted_from, t)
+                                .max(cut_short(locked_cut_end, t)),
                             dated_by: switch_crossings.dated_by(accepted_from),
                             dated_logic: switch_crossings.dated_logic(accepted_from),
                             restart: step_restarts,

@@ -50,8 +50,9 @@
 //! with `g′` and `v₂′` the coefficients' rates in `r`, on the step after the
 //! last one that moves as well. The first step has `a = 1`. The order-one
 //! step that ends a fixed interval after `τ` has `b = 1`, so its length
-//! stays, and the next one starts with `a = 1` too; an end at the mesh's
-//! target stays, `b = 0`, and the steps after it do not move.
+//! stays, and the next one starts with `a = 1` too, as does one the longest
+//! step cuts short of its target; an end at the mesh's target stays,
+//! `b = 0`, and the steps after it do not move.
 //!
 //! Those charge derivatives are the companions' own,
 //! `Q̇_k = (g·ΔQ_k + v₂·ΔQ_{k−1})/h − i₁·Q̇_{k−1}`, with the charge steps
@@ -830,9 +831,6 @@ impl Orbit<'_> {
         let mut landings: Vec<usize> = Vec::new();
         let mut sources: Vec<(usize, usize)> = Vec::new();
         let mut instants = 0;
-        // The latest landing's instant, which an end that follows one moves
-        // with.
-        let mut latest: Option<usize> = None;
         for index in 0..points.len() - 1 {
             let (earlier, later) = points.split_at_mut(index + 1);
             let (before, after) = (&earlier[index], &mut later[0]);
@@ -958,15 +956,16 @@ impl Orbit<'_> {
                     }));
                     moves_with[index] = Some((instants, 1.0));
                     landings.push(index);
-                    latest = Some(instants);
                     instants += 1;
                 }
             }
-            // The order-one step that leaves a landing ends a fixed interval
-            // after it, and a code model's breakpoint lies a fixed interval
-            // after the instant it dated its change from.
+            // The order-one step that leaves a landing, and a step the longest
+            // step cut short, end a fixed interval after their start; a code
+            // model's breakpoint lies a fixed interval after the instant it
+            // dated its change from.
             if step.follows != 0.0 {
-                moves_with[index + 1] = latest.map(|instant| (instant, step.follows));
+                moves_with[index + 1] =
+                    moves_with[index].map(|(instant, share)| (instant, share * step.follows));
             } else {
                 let mut moving = None;
                 for (model, &instance) in carried.iter().enumerate() {

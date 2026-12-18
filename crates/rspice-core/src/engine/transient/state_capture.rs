@@ -48,9 +48,10 @@ pub(in crate::engine) struct CapturedTransientState {
 pub(in crate::engine) struct AcceptedStep {
     pub(in crate::engine) step: Value,
     pub(in crate::engine) coefficients: crate::numerics::integration::CompanionCoefficients,
-    /// How far the step's end moves with the landing before it. A locked
-    /// step's end is a mesh point and stays; the order-one step that leaves a
-    /// landing ends a fixed interval after it and moves with it fully.
+    /// How far the step's end moves with its start. A locked step's end is
+    /// a mesh point and stays; the order-one step that leaves a landing, and
+    /// a step the longest step cut short of its mesh point, end a fixed
+    /// interval after their start and move with it fully.
     pub(in crate::engine) follows: Value,
     /// The switch whose crossing dated the step's start, voltage switches
     /// first in circuit order, when the step leaves a landing.

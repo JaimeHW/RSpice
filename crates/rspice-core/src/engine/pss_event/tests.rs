@@ -3695,6 +3695,41 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_a_jumping_fli
     );
 }
 
+/// A buck under peak current control: a clock sets an SR flip-flop that
+/// drives the switch, and a comparator on the sensed inductor current resets
+/// it. The flip-flop's output ramps over 10 ns. The step that leaves the
+/// comparator's landing restarts short of the next mesh point, and the
+/// longest step cuts the one after it short too: it ends a fixed interval
+/// after its start and moves with that landing.
+///
+/// Between steps of 1e-6 and 3e-7 the central differences change by 6.8e-7
+/// of the largest entry, at most `c` = 7.5e5. Between 3e-7 and 1e-7 they
+/// change by 4.4e-7, all rounding: `ρ` = 6.6e-14. At 3e-7 they err by at
+/// most 6.8e-8 + 2.2e-7 = 2.9e-7, and the recurrence meets them to 1.0e-7.
+/// With the cut step's end held where it was, it missed them by 5.5e-7.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_current_mode_buck_whose_flip_flop_ramps() {
+    let (miss, at) = recurrence_miss(
+        "current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
+         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
+         D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
+         RL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0 TRISE=10n\n.end\n",
+        100.0e3,
+        200.0e-6,
+        3.0e-7,
+    );
+    eprintln!(
+        "ramped current-mode buck: |exact - central| = {miss:e} of the largest entry at {at:?}"
+    );
+    assert!(
+        miss <= 2.9e-7,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}
+
 /// Forming an event orbit again is its PSS's own work. A point carried
 /// through transport keeps no orbit, and the first analysis on it forms the
 /// orbit afresh under the limits the PSS ran under, not its own. Under a
