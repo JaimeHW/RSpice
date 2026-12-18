@@ -438,7 +438,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Potentiometer",
         "xspice_potentiometer.svg",
         ["pot", "trimmer", "variable resistor", "rheostat", "wiper"],
-        Some(ComponentCategory::Passives),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.pspice_d_stim",

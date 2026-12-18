@@ -21,6 +21,8 @@ use super::{
 use crate::symbol_generation::{GENERATED_WIDTH, GeneratedPin, GeneratedSymbol};
 
 mod discrete;
+mod logic;
+mod oscillator;
 
 /// One pin of a functional part, in subcircuit port order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,15 @@ pub struct FunctionalBlock {
     pub pins: &'static [(SymbolPinSide, i32, i32)],
 }
 
+/// Artwork a placement draws instead of the part's own while one of its
+/// selector parameters holds a given setting: the parameter, then each such
+/// setting's label and the artwork it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunctionalArtwork {
+    pub parameter: &'static str,
+    pub settings: &'static [(&'static str, &'static str)],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionalPartDescriptor {
     pub stable_id: &'static str,
@@ -113,6 +124,8 @@ pub struct FunctionalPartDescriptor {
     /// How many of the leading input pins a placement may draw, when that
     /// varies; the pins list them all.
     pub inputs: Option<FunctionalInputs>,
+    /// The artwork some settings of a selector draw instead of the part's.
+    pub artwork: Option<FunctionalArtwork>,
 }
 
 const fn pin(name: &'static str, direction: PortDirection) -> FunctionalPin {
@@ -528,6 +541,31 @@ const LOGIC_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_TIMING[3],
 ];
 
+/// The output stage of the Inverter and the Buffer.
+const OUTPUT_STAGE: FunctionalParameter = selector(
+    "OUTPUT",
+    "Output stage",
+    "Push-pull",
+    "Push-pull drives the output both high and low. An open drain only pulls it low and lets it go instead of driving it high, for a pull-up resistor or a wired-AND bus; an open source only pulls it high.",
+    &[
+        choice("Push-pull", "0"),
+        choice("Open drain", "1"),
+        choice("Open source", "2"),
+    ],
+);
+
+/// The Inverter's and the Buffer's sheet: the logic sheet and the output
+/// stage.
+const ONE_INPUT_PARAMETERS: &[FunctionalParameter] = &[
+    LOGIC_LEVELS[0],
+    LOGIC_LEVELS[1],
+    LOGIC_TIMING[0],
+    LOGIC_TIMING[1],
+    LOGIC_TIMING[2],
+    LOGIC_TIMING[3],
+    OUTPUT_STAGE,
+];
+
 /// A Schmitt trigger: its two thresholds, then the logic levels and timing.
 const SCHMITT_PARAMETERS: &[FunctionalParameter] = &[
     number(
@@ -792,6 +830,7 @@ const fn logic_part(
         parameters,
         preset: None,
         inputs: None,
+        artwork: None,
     }
 }
 
@@ -836,6 +875,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         parameters: OP_AMP_PARAMETERS,
         preset: None,
         inputs: None,
+        artwork: None,
     },
     FunctionalPartDescriptor {
         stable_id: "rspice.functional.comparator",
@@ -857,6 +897,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         parameters: COMPARATOR_PARAMETERS,
         preset: None,
         inputs: None,
+        artwork: None,
     },
     FunctionalPartDescriptor {
         stable_id: "rspice.functional.ota",
@@ -878,6 +919,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         parameters: OTA_PARAMETERS,
         preset: None,
         inputs: None,
+        artwork: None,
     },
     gate_part(
         "rspice.functional.and",
@@ -914,24 +956,61 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         "functional_xor.svg",
         &["xor", "exclusive or", "logic gate", "74hc86"],
     ),
-    logic_part(
-        "rspice.functional.inverter",
-        "Inverter",
-        "RSPICE_FN_INV",
-        ONE_INPUT_PINS,
-        "functional_inverter.svg",
-        &["inverter", "not", "not gate", "logic gate", "74hc04"],
-        LOGIC_PARAMETERS,
-    ),
-    logic_part(
-        "rspice.functional.buffer",
-        "Buffer",
-        "RSPICE_FN_BUF",
-        ONE_INPUT_PINS,
-        "functional_buffer.svg",
-        &["buffer", "logic buffer", "driver", "logic gate"],
-        LOGIC_PARAMETERS,
-    ),
+    logic::XNOR,
+    FunctionalPartDescriptor {
+        artwork: Some(FunctionalArtwork {
+            parameter: "OUTPUT",
+            settings: &[
+                ("Open drain", "functional_inverter_open_drain.svg"),
+                ("Open source", "functional_inverter_open_source.svg"),
+            ],
+        }),
+        ..logic_part(
+            "rspice.functional.inverter",
+            "Inverter",
+            "RSPICE_FN_INV",
+            ONE_INPUT_PINS,
+            "functional_inverter.svg",
+            &[
+                "inverter",
+                "not",
+                "not gate",
+                "logic gate",
+                "74hc04",
+                "open drain",
+                "open collector",
+                "74hc05",
+            ],
+            ONE_INPUT_PARAMETERS,
+        )
+    },
+    FunctionalPartDescriptor {
+        artwork: Some(FunctionalArtwork {
+            parameter: "OUTPUT",
+            settings: &[
+                ("Open drain", "functional_buffer_open_drain.svg"),
+                ("Open source", "functional_buffer_open_source.svg"),
+            ],
+        }),
+        ..logic_part(
+            "rspice.functional.buffer",
+            "Buffer",
+            "RSPICE_FN_BUF",
+            ONE_INPUT_PINS,
+            "functional_buffer.svg",
+            &[
+                "buffer",
+                "logic buffer",
+                "driver",
+                "logic gate",
+                "open drain",
+                "open collector",
+                "74lvc1g07",
+            ],
+            ONE_INPUT_PARAMETERS,
+        )
+    },
+    logic::TRISTATE,
     logic_part(
         "rspice.functional.schmitt_inverter",
         "Schmitt Inverter",
@@ -956,6 +1035,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         &["schmitt", "schmitt trigger", "buffer", "hysteresis"],
         SCHMITT_PARAMETERS,
     ),
+    logic::D_FLIP_FLOP,
+    logic::SR_LATCH,
     FunctionalPartDescriptor {
         preset: Some(TIMER_PRESET),
         ..logic_part(
@@ -1017,6 +1098,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         &["sample and hold", "track and hold", "s/h", "sampler"],
         SAMPLE_HOLD_PARAMETERS,
     ),
+    oscillator::VCO,
+    discrete::POTENTIOMETER,
     discrete::CRYSTAL,
     discrete::VARISTOR,
     discrete::FUSE,
@@ -1466,7 +1549,17 @@ pub fn validate_builtin_functional_binding(
             .zip(&expected.parameter_order)
             .all(|(placed, current)| placed.eq_ignore_ascii_case(current));
     let same_part = match (&binding.builtin_functional, &expected.builtin_functional) {
-        (Some(placed), Some(current)) => placed.same_part(current),
+        (Some(placed), Some(current)) => {
+            placed.same_part(current)
+                || descriptor.artwork.is_some_and(|artwork| {
+                    artwork
+                        .settings
+                        .iter()
+                        .any(|(_, asset)| *asset == placed.symbol_asset)
+                        && placed.stable_id == current.stable_id
+                        && placed.subcircuit == current.subcircuit
+                })
+        }
         _ => false,
     };
     if !same_part
@@ -1709,10 +1802,28 @@ fn input_count(
         })
 }
 
-/// Redraw a variable-input placement with as many inputs as its Inputs
-/// setting asks for (the part's fewest when it names none). Wires stay where
-/// they are: the gate functions are symmetric in their inputs, so a wire that
-/// lands on another input pin still means the same circuit.
+/// The artwork a placement of `descriptor` whose parameters are `params`
+/// draws, when a setting it holds draws its own; None for the part's.
+fn setting_artwork(descriptor: &FunctionalPartDescriptor, params: &str) -> Option<&'static str> {
+    let artwork = descriptor.artwork?;
+    let value = crate::parameters::parse_params_string(params)
+        .get(&artwork.parameter.to_ascii_lowercase())?
+        .trim()
+        .trim_matches(['"', '\''])
+        .to_owned();
+    artwork
+        .settings
+        .iter()
+        .find(|(setting, _)| setting.eq_ignore_ascii_case(&value))
+        .map(|(_, asset)| *asset)
+}
+
+/// Redraw a placement as its settings ask: a variable-input placement with
+/// as many inputs as its Inputs setting asks for (the part's fewest when it
+/// names none), and a placement whose setting draws its own artwork with
+/// that artwork. Wires stay where they are: the gate functions are symmetric
+/// in their inputs, so a wire that lands on another input pin still means the
+/// same circuit.
 pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String> {
     let Some(binding) = component
         .library_cell
@@ -1722,6 +1833,19 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
         return Ok(());
     };
     let descriptor = validate_builtin_functional_binding(binding)?;
+    if descriptor.artwork.is_some() {
+        let asset = setting_artwork(descriptor, &component.params)
+            .unwrap_or(descriptor.symbol_asset)
+            .to_owned();
+        if let Some(contract) = component
+            .library_cell
+            .as_mut()
+            .and_then(|binding| binding.builtin_functional.as_mut())
+        {
+            contract.symbol_asset = asset;
+        }
+        return Ok(());
+    }
     let Some(range) = descriptor.inputs else {
         return Ok(());
     };

@@ -18,6 +18,66 @@ const TWO_TERMINAL_BLOCK: FunctionalBlock = FunctionalBlock {
 
 const TWO_TERMINAL_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("B", InOut)];
 
+const POTENTIOMETER_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("W", InOut), pin("B", InOut)];
+
+/// The ends on the block's centre line, the wiper on its upper edge.
+const POTENTIOMETER_BLOCK: FunctionalBlock = FunctionalBlock {
+    height: 20,
+    pins: &[
+        (SymbolPinSide::Left, -30, 0),
+        (SymbolPinSide::Top, 0, -10),
+        (SymbolPinSide::Right, 30, 0),
+    ],
+};
+
+/// A 10 kΩ linear potentiometer at mid travel.
+const POTENTIOMETER_PARAMETERS: &[FunctionalParameter] = &[
+    number(
+        "R",
+        "Resistance",
+        "Ω",
+        "10k",
+        "Resistance between the two ends, A and B.",
+    ),
+    number(
+        "POS",
+        "Wiper position",
+        "",
+        "0.5",
+        "Where the wiper sits along the travel: 0 at A, 1 at B.",
+    ),
+    selector(
+        "TAPER",
+        "Taper",
+        "Linear",
+        "How the resistance from A to the wiper grows along the travel: evenly, or as an audio taper's, a tenth of the resistance at mid travel.",
+        &[choice("Linear", "0"), choice("Logarithmic", "1")],
+    ),
+];
+
+pub(super) const POTENTIOMETER: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    stable_id: "rspice.functional.potentiometer",
+    display_name: "Potentiometer",
+    subcircuit: "RSPICE_FN_POT",
+    pins: POTENTIOMETER_PINS,
+    symbol_asset: "functional_potentiometer.svg",
+    block: Some(POTENTIOMETER_BLOCK),
+    keywords: &[
+        "pot",
+        "potentiometer",
+        "trimmer",
+        "variable resistor",
+        "rheostat",
+        "wiper",
+        "volume control",
+    ],
+    category: ComponentCategory::Passives,
+    parameters: POTENTIOMETER_PARAMETERS,
+    preset: None,
+    inputs: None,
+    artwork: None,
+};
+
 /// A 10 MHz AT-cut fundamental crystal.
 const CRYSTAL_PARAMETERS: &[FunctionalParameter] = &[
     number(
@@ -124,6 +184,7 @@ pub(super) const CRYSTAL: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: CRYSTAL_PARAMETERS,
     preset: Some(CRYSTAL_PRESET),
     inputs: None,
+    artwork: None,
 };
 
 /// A 275 VAC, 14 mm metal-oxide disc.
@@ -171,6 +232,7 @@ pub(super) const VARISTOR: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: VARISTOR_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 /// A 1 A fast-acting fuse.
@@ -231,6 +293,7 @@ pub(super) const FUSE: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: FUSE_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 const RELAY_PINS: &[FunctionalPin] = &[
@@ -376,6 +439,7 @@ pub(super) const RELAY: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: RELAY_PARAMETERS,
     preset: Some(RELAY_PRESET),
     inputs: None,
+    artwork: None,
 };
 
 const OPTO_PINS: &[FunctionalPin] = &[pin("A", In), pin("K", In), pin("C", Out), pin("E", Out)];
@@ -459,6 +523,7 @@ pub(super) const OPTOCOUPLER: FunctionalPartDescriptor = FunctionalPartDescripto
     parameters: OPTO_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 const DIAC_PINS: &[FunctionalPin] = &[pin("A1", InOut), pin("A2", InOut)];
@@ -514,6 +579,7 @@ pub(super) const DIAC: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: DIAC_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 const SCR_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("G", In), pin("K", InOut)];
@@ -614,6 +680,7 @@ pub(super) const SCR: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: SCR_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 const TRIAC_PINS: &[FunctionalPin] = &[pin("MT2", InOut), pin("G", In), pin("MT1", InOut)];
@@ -711,6 +778,7 @@ pub(super) const TRIAC: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: TRIAC_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };
 
 const IGBT_PINS: &[FunctionalPin] = &[pin("C", InOut), pin("G", In), pin("E", InOut)];
@@ -803,4 +871,5 @@ pub(super) const IGBT: FunctionalPartDescriptor = FunctionalPartDescriptor {
     parameters: IGBT_PARAMETERS,
     preset: None,
     inputs: None,
+    artwork: None,
 };

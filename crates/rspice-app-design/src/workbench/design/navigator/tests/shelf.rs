@@ -101,6 +101,7 @@ fn every_built_in_part_is_filed_once_and_no_two_rows_share_a_label() {
         "s_h",
         "aswitch",
         "pswitch",
+        "potentiometer",
     ] {
         let descriptor = engine_only_xspice_devices()
             .iter()
