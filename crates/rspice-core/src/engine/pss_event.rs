@@ -5,16 +5,18 @@
 //! image of the circuit is taken at a quiet boundary `t0` in the last
 //! stabilization period; the shooting coordinates `z` are written into it;
 //! the transient engine runs over a locked mesh for one period, cutting the
-//! step where an ideal switch crosses its threshold and refining a
-//! Verilog-A event as a run does; and the image at `t0 + T` is read back.
-//! Hysteretic switches and runtime Verilog-A modules with events, retained
-//! variables or integrators take part through the state their own image
-//! carries, with no second state-map implementation for any of them.
+//! step where an ideal switch crosses its threshold or a logic input its
+//! level, and refining a Verilog-A event as a run does; and the image at
+//! `t0 + T` is read back. Hysteretic switches, runtime Verilog-A modules
+//! with events, retained variables or integrators, and the logic special
+//! functions (gates, Schmitt triggers, flip-flops, counters) take part
+//! through the state their own image carries, with no second state-map
+//! implementation for any of them.
 //!
 //! Native shooting keeps every circuit it admits. A circuit it refuses only
-//! for a switch's hysteresis state or a runtime Verilog-A module's state
-//! comes here; a running HDL host, XSPICE models and every other family keep
-//! native shooting's refusal.
+//! for a switch's hysteresis state, a runtime Verilog-A module's state or a
+//! logic special function's state comes here; a running HDL host, the other
+//! code models and every other family keep native shooting's refusal.
 //!
 //! - [`basis`]: `z`, the continuous coordinates, and `σ`, the discrete state
 //!   held fixed by the inner iteration.
@@ -497,6 +499,9 @@ enum EventCause {
     /// A runtime Verilog-A instance whose state native shooting does not
     /// carry.
     VerilogA(String),
+    /// A code model whose state event shooting carries: a logic gate,
+    /// Schmitt trigger, flip-flop or counter.
+    Logic(String),
 }
 
 impl EventCause {
@@ -521,15 +526,24 @@ impl EventCause {
         if let Some(host) = circuit.mixed_signal_hosts.first() {
             return Some(Self::Mixed(host.instance_name().to_owned()));
         }
-        switch.map(Self::Switch).or_else(|| {
-            crate::engine::analysis_capability::native_shooting_refused_veriloga(circuit)
-                .map(Self::VerilogA)
-        })
+        switch
+            .map(Self::Switch)
+            .or_else(|| {
+                crate::engine::analysis_capability::native_shooting_refused_veriloga(circuit)
+                    .map(Self::VerilogA)
+            })
+            .or_else(|| {
+                circuit
+                    .xspice_instances
+                    .iter()
+                    .find(|instance| instance.event_state().is_some())
+                    .map(|instance| Self::Logic(instance.name.to_string()))
+            })
     }
 
     fn instance(&self) -> &str {
         match self {
-            Self::Switch(name) | Self::VerilogA(name) => name,
+            Self::Switch(name) | Self::VerilogA(name) | Self::Logic(name) => name,
             #[cfg(feature = "veriloga")]
             Self::Mixed(name) => name,
         }
@@ -546,6 +560,9 @@ impl EventCause {
             ),
             Some(Self::VerilogA(name)) => {
                 format!("Verilog-A instance '{name}' keeps a state of its own between time points")
+            }
+            Some(Self::Logic(name)) => {
+                format!("logic device '{name}' switches its output inside the period")
             }
             None => "the circuit changes state inside the period".to_owned(),
         }
@@ -568,6 +585,7 @@ pub(in crate::engine) fn native_carrier_refusal(
         Some(EventCause::Mixed(_)) => "a steady state without a running HDL scheduler",
         Some(EventCause::Switch(_)) => "a steady state in which no switch changes state",
         Some(EventCause::VerilogA(_)) => "a steady state in which no device keeps such a state",
+        Some(EventCause::Logic(_)) => "a steady state in which no logic output switches",
         None => "a steady state in which nothing changes state",
     };
     const RUNS: &str = " PAC, PXF from one input, PNOISE, STB and PSTB do run around it.";
@@ -606,8 +624,9 @@ pub(in crate::engine) fn native_carrier_refusal(
 }
 
 /// Whether native shooting refuses this circuit only for state event
-/// shooting carries: a hysteretic switch, or a runtime Verilog-A module's
-/// events, retained variables or integrators.
+/// shooting carries: a hysteretic switch, a runtime Verilog-A module's
+/// events, retained variables or integrators, or a logic code model's
+/// levels and output ramps.
 pub(in crate::engine) fn takes_event_shooting(circuit: &CircuitData) -> bool {
     #[cfg(feature = "veriloga")]
     if circuit.has_mixed_signal_hosts() {
@@ -616,6 +635,10 @@ pub(in crate::engine) fn takes_event_shooting(circuit: &CircuitData) -> bool {
     !circuit.vswitches.is_empty()
         || !circuit.iswitches.is_empty()
         || crate::engine::analysis_capability::native_shooting_refuses_runtime_veriloga(circuit)
+        || circuit
+            .xspice_instances
+            .iter()
+            .any(|instance| instance.event_state().is_some())
 }
 
 /// The event-shooting preflight for a circuit [`takes_event_shooting`]
@@ -639,13 +662,13 @@ pub(in crate::engine) fn admission_refusal(
         return Some(refusal.into());
     }
     use crate::engine::periodic_capability::{
-        PeriodicDeviceFamily as F, event_shooting_delay_gaps, pss_state_gaps,
+        PeriodicDeviceFamily as F, event_shooting_delay_gaps, event_shooting_state_gaps,
     };
     // A delay line's travelling waves are state too, which only native
     // shooting carries from one period to the next: without them event
     // shooting would neither close the orbit on them nor judge its
     // stability.
-    if let Some(gap) = pss_state_gaps(circuit)
+    if let Some(gap) = event_shooting_state_gaps(circuit)
         .into_iter()
         .find(|gap| {
             !matches!(

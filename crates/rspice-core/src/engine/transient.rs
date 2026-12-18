@@ -7310,8 +7310,13 @@ impl Engine {
         // ideal switch crosses its threshold, so the period map moves the
         // switch's change with the state.
         let segment_from_image = locked_grid.is_some() && image.is_some();
-        let splits_switch_thresholds =
-            segment_from_image && (!circuit.vswitches.is_empty() || !circuit.iswitches.is_empty());
+        let splits_switch_thresholds = segment_from_image
+            && (!circuit.vswitches.is_empty()
+                || !circuit.iswitches.is_empty()
+                || circuit
+                    .xspice_instances
+                    .iter()
+                    .any(|instance| instance.event_state().is_some()));
         let tstop = match locked_grid.as_ref().and_then(|grid| grid.last()) {
             Some(&last) => last.min(tstop),
             None => tstop,
@@ -11656,6 +11661,24 @@ impl Engine {
                         {
                             timestep.force_step(scheduled_dt);
                         }
+                        restore_rejected_transient_nonlinear_state!();
+                        total_postloop_nanos += postloop_phase_start.elapsed().as_nanos();
+                        continue;
+                    }
+                    // A step that fails across a threshold the search splits
+                    // at is the search's to cut, as a candidate it read
+                    // would be; a cut is not a retry.
+                    if splits_switch_thresholds
+                        && switch_crossings.fail(
+                            &circuit,
+                            (t, &solution),
+                            (step_time, &new_solution),
+                            timestep.hard_min_dt().max(1.0e-9 * dt),
+                        )
+                    {
+                        retry_count = retry_count.saturating_sub(1);
+                        trap_order =
+                            Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
                         restore_rejected_transient_nonlinear_state!();
                         total_postloop_nanos += postloop_phase_start.elapsed().as_nanos();
                         continue;

@@ -45,6 +45,15 @@
 //! roundoff into the derivative history the next step integrated, so the
 //! period map moved by 5e-8 V between iterates 1e-5 V apart and its
 //! linearization could not be certified.
+//!
+//! A logic code model that event shooting carries (a gate, Schmitt trigger,
+//! flip-flop or counter) decides at each step from where its inputs stand
+//! against their thresholds, and dates the change by interpolating the input
+//! across the step it found it in. Its inputs are controls of the search
+//! too, after the switches: each input level whose crossing would change
+//! the model's decision ([`crate::xspice::CodeModel::event_thresholds`]).
+//! The step is landed short of the crossing, the model sees it at the start
+//! of the next step, and its output edge follows from there.
 
 use crate::Value;
 use crate::circuit::CircuitData;
@@ -100,15 +109,106 @@ pub(super) fn crossing(
     }
 }
 
-/// The earliest such fraction over every switch.
-fn earliest_crossing(
-    circuit: &CircuitData,
-    from: impl Fn(usize) -> Value,
-    to: impl Fn(usize) -> Value,
-) -> Option<Value> {
-    (0..switch_count(circuit))
-        .filter_map(|index| crossing(circuit, index, from(index), to(index)))
-        .reduce(Value::min)
+/// A logic input level whose crossing changes a code model's decision:
+/// the nodes whose difference is the input, the level and the way it must
+/// cross.
+struct LogicControl {
+    nodes: (usize, usize),
+    level: Value,
+    rising: Option<bool>,
+}
+
+/// Every control of a locked step's search: the ideal switches, in
+/// [`switch_control`] order, then the logic inputs, read from the accepted
+/// state the step leaves.
+struct Controls<'c> {
+    circuit: &'c CircuitData,
+    switches: usize,
+    logic: Vec<LogicControl>,
+}
+
+impl<'c> Controls<'c> {
+    fn of(circuit: &'c CircuitData) -> Self {
+        let logic = circuit
+            .xspice_instances
+            .iter()
+            .flat_map(|instance| instance.event_controls())
+            .map(|(nodes, level, rising)| LogicControl {
+                nodes,
+                level,
+                rising,
+            })
+            .collect();
+        Self {
+            circuit,
+            switches: switch_count(circuit),
+            logic,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.switches + self.logic.len()
+    }
+
+    /// The `index`th control in `solution`; see [`switch_control`].
+    fn value(&self, solution: &[Value], index: usize, candidate: bool) -> Value {
+        match index.checked_sub(self.switches) {
+            None => switch_control(self.circuit, solution, index, candidate),
+            Some(index) => {
+                let voltage = |node: usize| match node.checked_sub(1) {
+                    None => 0.0,
+                    Some(row) => solution.get(row).copied().unwrap_or(Value::NAN),
+                };
+                let (pos, neg) = self.logic[index].nodes;
+                voltage(pos) - voltage(neg)
+            }
+        }
+    }
+
+    /// The fraction of the chord from `from` to `to` at which the `index`th
+    /// control crosses the level that changes its device; see [`crossing`].
+    fn crossing(&self, index: usize, from: Value, to: Value) -> Option<Value> {
+        let Some(logic) = index.checked_sub(self.switches) else {
+            return crossing(self.circuit, index, from, to);
+        };
+        let LogicControl { level, rising, .. } = self.logic[logic];
+        let up = from < level && to >= level;
+        let down = from >= level && to < level;
+        let crosses = match rising {
+            Some(true) => up,
+            Some(false) => down,
+            None => up || down,
+        };
+        (crosses && from != to).then(|| ((level - from) / (to - from)).clamp(0.0, 1.0))
+    }
+
+    /// The `index`th control in `solution`, or NaN, which crosses nothing,
+    /// for one that changed at the landing the step leaves (`crossed`): its
+    /// crossing is the step's start.
+    fn read(
+        &self,
+        crossed: Option<&[bool]>,
+        solution: &[Value],
+        index: usize,
+        candidate: bool,
+    ) -> Value {
+        if crossed.is_some_and(|crossed| crossed.get(index).copied().unwrap_or(false)) {
+            Value::NAN
+        } else {
+            self.value(solution, index, candidate)
+        }
+    }
+
+    /// The earliest such fraction over every control.
+    fn earliest(
+        &self,
+        from: impl Fn(usize) -> Value,
+        to: impl Fn(usize) -> Value,
+    ) -> Option<Value> {
+        (0..self.count())
+            .filter_map(|index| self.crossing(index, from(index), to(index)))
+            .reduce(Value::min)
+    }
 }
 
 /// One end of the bracket: its time and the switches' controls there.
@@ -144,9 +244,11 @@ struct Landing {
     /// the step from it. The search leaves them out of that step: their
     /// crossing is its start.
     crossed: Vec<bool>,
-    /// The switch whose crossing the landing is, which the others that
+    /// The control whose crossing the landing is, which the others that
     /// change there follow.
     dated_by: Option<usize>,
+    /// How many of the controls are switches.
+    switches: usize,
     /// The interval the order-one step that leaves it takes, when that step
     /// is cut short of its target.
     restart: Option<Value>,
@@ -225,7 +327,7 @@ impl SwitchCrossings {
         self.landing
             .as_ref()
             .filter(|landing| landing.time == from)
-            .and_then(|landing| landing.dated_by)
+            .and_then(|landing| landing.dated_by.filter(|&index| index < landing.switches))
     }
 
     /// Hold `order`, the integration order at the landing at `t`, for the
@@ -286,6 +388,80 @@ impl SwitchCrossings {
         if follows { 1.0 } else { 0.0 }
     }
 
+    /// Which controls changed at the landing at `t`, which the step from it
+    /// leaves out.
+    fn crossed_at(&self, t: Value) -> Option<Vec<bool>> {
+        self.landing
+            .as_ref()
+            .filter(|landing| landing.time == t)
+            .map(|landing| landing.crossed.clone())
+    }
+
+    /// Take the step from the accepted point (`t`, `accepted`) to
+    /// `step_time`, whose Newton failed with `iterate` its latest, for one
+    /// past a crossing, when the iterate carries a control across its
+    /// threshold or a search from `t` is under way, and halve it toward the
+    /// side short of the crossing. Whether the next attempt is the search's.
+    ///
+    /// A logic output with no delay that feeds back to its own input inside
+    /// the step changes its decision from one iterate to the next: a 555's
+    /// threshold comparator trips, its latch starts the discharge, and the
+    /// discharge pulls the threshold back under the trip point, so Newton
+    /// cycles through the same six iterates. A free run cuts its step until
+    /// the change and its consequences fall in separate steps; a locked one
+    /// keeps its steps, and the search that would cut them reads only a
+    /// candidate that converged. Halving reaches one that does, short of the
+    /// crossing or just past it, and the search lands there as it would
+    /// have.
+    pub(super) fn fail(
+        &mut self,
+        circuit: &CircuitData,
+        (t, accepted): (Value, &[Value]),
+        (step_time, iterate): (Value, &[Value]),
+        resolution: Value,
+    ) -> bool {
+        let controls_of = Controls::of(circuit);
+        let landed = self.crossed_at(t);
+        let read = |solution: &[Value], index: usize, at_candidate: bool| {
+            controls_of.read(landed.as_deref(), solution, index, at_candidate)
+        };
+        let current = self.search.take().filter(|search| search.from == t);
+        let crosses = controls_of
+            .earliest(
+                |index| read(accepted, index, false),
+                |index| read(iterate, index, true),
+            )
+            .is_some();
+        if current.is_none() && !crosses {
+            return false;
+        }
+        let before = current.as_ref().and_then(|search| search.before.as_ref());
+        let lower = before.map_or(t, |end| end.time);
+        let (resolution, ends) = current.as_ref().map_or(
+            (resolution.max(16.0 * Value::EPSILON * step_time.abs()), 0),
+            |search| (search.resolution, search.ends),
+        );
+        if ends >= SEARCH_ENDS || step_time - lower < 2.0 * resolution {
+            return false;
+        }
+        let after = End {
+            time: step_time,
+            controls: (0..controls_of.count())
+                .map(|index| read(iterate, index, true))
+                .collect(),
+        };
+        self.search = Some(Search {
+            from: t,
+            target: estimate((lower, step_time), None, None, resolution),
+            before: current.and_then(|search| search.before),
+            after,
+            kept_after: true,
+            resolution,
+            ends: ends + 1,
+        });
+        true
+    }
+
     /// Advance the search with the candidate `candidate` of the step from
     /// the accepted point (`t`, `accepted`) to `step_time`.
     ///
@@ -309,28 +485,20 @@ impl SwitchCrossings {
         (step_time, candidate): (Value, &[Value]),
         resolution: Value,
     ) -> SwitchCrossingStep {
-        let landed = self
-            .landing
-            .as_ref()
-            .filter(|landing| landing.time == t)
-            .map(|landing| landing.crossed.clone());
-        let left_out = |index: usize| landed.as_ref().is_some_and(|crossed| crossed[index]);
+        let controls_of = Controls::of(circuit);
+        let landed = self.crossed_at(t);
         let read = |solution: &[Value], index: usize, at_candidate: bool| {
-            if left_out(index) {
-                Value::NAN
-            } else {
-                switch_control(circuit, solution, index, at_candidate)
-            }
+            controls_of.read(landed.as_deref(), solution, index, at_candidate)
         };
         let current = self.search.take().filter(|search| search.from == t);
         let before = current.as_ref().and_then(|search| search.before.as_ref());
         let lower = before.map_or(t, |end| end.time);
         let start = |index: usize| read(accepted, index, false);
         let to = |index: usize| read(candidate, index, true);
-        let controls = || -> Vec<Value> { (0..switch_count(circuit)).map(to).collect() };
-        if let Some(from_start) = earliest_crossing(circuit, start, to) {
+        let controls = || -> Vec<Value> { (0..controls_of.count()).map(to).collect() };
+        if let Some(from_start) = controls_of.earliest(start, to) {
             let fraction = before.map_or(Some(from_start), |end| {
-                earliest_crossing(circuit, |index| end.controls[index], to)
+                controls_of.earliest(|index| end.controls[index], to)
             });
             let (resolution, ends, repeated) = current.as_ref().map_or(
                 (
@@ -387,9 +555,11 @@ impl SwitchCrossings {
         };
         let upper = current.after.time;
         if upper - step_time < 2.0 * current.resolution {
-            let crossed: Vec<bool> = (0..switch_count(circuit))
+            let crossed: Vec<bool> = (0..controls_of.count())
                 .map(|index| {
-                    crossing(circuit, index, start(index), current.after.controls[index]).is_some()
+                    controls_of
+                        .crossing(index, start(index), current.after.controls[index])
+                        .is_some()
                 })
                 .collect();
             // Several switches change at one instant when they read one
@@ -397,12 +567,12 @@ impl SwitchCrossings {
             // instant is the one's whose own path was about to reach its
             // threshold: what another switch's change carries across is still
             // far from it.
-            let dated_by = (0..switch_count(circuit))
+            let dated_by = (0..controls_of.count())
                 .filter(|&index| crossed[index])
                 .map(|index| {
                     let (from, now) = (start(index), before.controls[index]);
                     let past = current.after.controls[index];
-                    let left = crossing(circuit, index, now, past).unwrap_or(0.0) * (past - now);
+                    let left = controls_of.crossing(index, now, past).unwrap_or(0.0) * (past - now);
                     let wait = left / (now - from) * (step_time - t);
                     (if wait >= 0.0 { wait } else { Value::INFINITY }, index)
                 })
@@ -420,14 +590,14 @@ impl SwitchCrossings {
                 start: t,
                 crossed,
                 dated_by,
+                switches: controls_of.switches,
                 restart: None,
                 order,
                 damped: None,
             });
             return SwitchCrossingStep::Accept;
         }
-        let fraction = earliest_crossing(
-            circuit,
+        let fraction = controls_of.earliest(
             |index| before.controls[index],
             |index| current.after.controls[index],
         );
@@ -457,6 +627,16 @@ mod tests {
         end: Value,
         controls: impl Fn(Value) -> [Value; 2],
     ) -> (Value, Vec<bool>, Option<usize>) {
+        land_failing(end, controls, |_| true)
+    }
+
+    /// [`land_two`], with Newton failing on every candidate ending where
+    /// `converges` says not, its latest iterate the controls there.
+    fn land_failing(
+        end: Value,
+        controls: impl Fn(Value) -> [Value; 2],
+        converges: impl Fn(Value) -> bool,
+    ) -> (Value, Vec<bool>, Option<usize>) {
         let netlist = crate::Netlist::parse(
             "switches\nvc c 0 1\nvd d 0 1\nvb b 0 1\ns1 b x c 0 swm on\ns2 b x d 0 swm on\n\
              rx x 0 1k\n.model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
@@ -478,6 +658,14 @@ mod tests {
         let mut time = end;
         for _ in 0..2 * SEARCH_ENDS {
             let candidate = solution(time);
+            if !converges(time) {
+                assert!(
+                    search.fail(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9),
+                    "the search gives up the step failing to {time}"
+                );
+                time = search.target(0.0).expect("a shorter attempt");
+                continue;
+            }
             match search.advance(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9) {
                 SwitchCrossingStep::Accept => {
                     let crossed = search
@@ -527,6 +715,48 @@ mod tests {
         });
         assert!(time <= 0.5 && 0.5 - time <= 2.0e-9, "{time}");
         assert_eq!((crossed, dated_by), (vec![true, true], Some(1)));
+    }
+
+    /// Newton fails on every step that reaches more than 0.01 past the
+    /// crossing, as a 555's comparator trips, starts the discharge and is
+    /// pulled back under its trip point within one step. The failed steps
+    /// are halved until one converges, and the step still lands just short
+    /// of the crossing.
+    #[test]
+    fn a_step_that_fails_past_the_threshold_still_lands_just_short_of_it() {
+        let control = |time: Value| 0.3 - 0.1 * time * (1.0 + time);
+        let crossing = 0.5 * (3.0_f64.sqrt() - 1.0);
+        let (time, crossed, _) = land_failing(
+            1.0,
+            |time| [control(time), 1.0],
+            |time| time <= crossing + 0.01,
+        );
+        assert!(time <= crossing && crossing - time <= 2.0e-9, "{time}");
+        assert_eq!(crossed.first(), Some(&true));
+    }
+
+    /// A step that fails with no control past its threshold, and no search
+    /// under way, is not the search's: its own retries recover it or fail
+    /// the run.
+    #[test]
+    fn a_step_that_fails_short_of_every_threshold_is_not_the_searchs() {
+        let netlist = crate::Netlist::parse(
+            "switch\nvc c 0 1\nvb b 0 1\ns1 b x c 0 swm on\nrx x 0 1k\n\
+             .model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
+        )
+        .expect("the deck parses");
+        let circuit = Engine::new(SimulationConfig::default())
+            .build_circuit(&netlist)
+            .expect("the circuit builds");
+        let node = circuit.get_node_by_name("c").expect("a node") - 1;
+        let at = |control: Value| {
+            let mut solution = vec![0.0; circuit.matrix_size()];
+            solution[node] = control;
+            solution
+        };
+        let mut search = SwitchCrossings::default();
+        assert!(!search.fail(&circuit, (0.0, &at(0.3)), (1.0, &at(0.28)), 1.0e-9));
+        assert_eq!(search.target(0.0), None);
     }
 
     /// The control rests on the threshold over an interval wider than the

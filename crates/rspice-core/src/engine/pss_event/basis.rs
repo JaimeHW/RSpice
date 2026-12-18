@@ -6,11 +6,14 @@
 //! voltage and branch current, from which a segment takes the native
 //! reactive histories exactly as a run takes them from its starting point),
 //! followed by each runtime Verilog-A instance's integrator states (`ddt`
-//! charges, `idt` outputs) and its real-valued retained variables. `σ`, the
-//! combinatorial state the iteration holds fixed, is everything else the
-//! image carries; it is compared through a [`DiscreteFingerprint`]: switch
-//! states, the integer-valued retained and event-written Verilog-A variables
-//! and the sides of their `cross` detectors.
+//! charges, `idt` outputs) and its real-valued retained variables, and by
+//! the real state each code model event shooting carries keeps (a logic
+//! output's slewing source). `σ`, the combinatorial state the iteration
+//! holds fixed, is everything else the image carries; it is compared through
+//! a [`DiscreteFingerprint`]: switch states, the integer-valued retained and
+//! event-written Verilog-A variables, the code models' discrete words (a
+//! logic output's level, a flip-flop's state) and the sides of the `cross`
+//! detectors.
 //!
 //! A retained Verilog-A variable whose accepted value is an exact integer is
 //! discrete: a level an event block set (an output state, a count, a flag).
@@ -51,9 +54,12 @@ pub(super) struct Probe {
     signals: Vec<u64>,
     /// Every runtime Verilog-A instance's retained variables, in device order.
     retained: Vec<Value>,
+    /// Every carried code model's discrete words, in instance order.
+    words: Vec<u64>,
     /// Every `cross` detector's expression value and side, in device order.
     pub(super) crossings: Vec<(Value, i8)>,
-    /// A Verilog-A instance with a `transition` or `slew` ramp in flight.
+    /// A Verilog-A instance with a `transition` or `slew` ramp in flight, or
+    /// a code model with an output change pending or a ramp in flight.
     pub(super) ramping: Option<String>,
 }
 
@@ -66,10 +72,20 @@ impl Probe {
             switches: Vec::new(),
             signals: Vec::new(),
             retained: Vec::new(),
+            words: Vec::new(),
             crossings: Vec::new(),
             ramping: None,
         }
     }
+}
+
+/// One carried code model's place in `z`.
+#[derive(Clone, Debug)]
+struct CodeModelCoordinates {
+    /// Index among the circuit's code model instances.
+    instance: usize,
+    /// Accepted-state slots in `z`.
+    slots: Vec<usize>,
 }
 
 /// One runtime Verilog-A instance's place in `z`.
@@ -90,6 +106,9 @@ pub(super) struct ShootingBasis {
     unknowns: usize,
     #[cfg(feature = "veriloga")]
     models: Vec<ModelCoordinates>,
+    /// The carried code models, which close `z` and follow the discrete
+    /// retained variables in the fingerprint.
+    code_models: Vec<CodeModelCoordinates>,
     names: Vec<String>,
     units: Vec<CoordinateUnit>,
     /// How many switches lead the discrete fingerprint.
@@ -97,6 +116,8 @@ pub(super) struct ShootingBasis {
     signals: usize,
     /// Indices into [`Probe::retained`] of the discrete retained variables.
     discrete_retained: Vec<usize>,
+    /// How many code model words follow them.
+    words: usize,
     discrete_names: Vec<String>,
 }
 
@@ -132,10 +153,21 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
         switches,
         signals: Vec::new(),
         retained: Vec::new(),
+        words: Vec::new(),
         crossings: Vec::new(),
         ramping: None,
     };
     probe_models(time, circuit, &mut probe)?;
+    for instance in &circuit.xspice_instances {
+        if let Some(state) = instance.event_state() {
+            probe
+                .words
+                .extend(state.words.iter().map(|&(_, word)| word));
+            if state.busy && probe.ramping.is_none() {
+                probe.ramping = Some(instance.name.to_string());
+            }
+        }
+    }
     Ok(probe)
 }
 
@@ -277,15 +309,54 @@ impl ShootingBasis {
             unknowns,
             #[cfg(feature = "veriloga")]
             models: Vec::new(),
+            code_models: Vec::new(),
             names,
             units,
             switches: circuit.vswitches.len() + circuit.iswitches.len(),
             signals: 0,
             discrete_retained: Vec::new(),
+            words: 0,
             discrete_names,
         };
         basis.lay_out_models(circuit)?;
+        basis.lay_out_code_models(circuit);
         Ok(basis)
+    }
+
+    /// The carried code models' real coordinates, which close `z`, and their
+    /// words, which follow the discrete retained variables.
+    fn lay_out_code_models(&mut self, circuit: &CircuitData) {
+        let mut names = Vec::new();
+        for (index, instance) in circuit.xspice_instances.iter().enumerate() {
+            let Some(state) = instance.event_state() else {
+                continue;
+            };
+            names.extend(
+                state
+                    .words
+                    .iter()
+                    .map(|(word, _)| format!("{}: {word}", instance.name)),
+            );
+            let mut slots = Vec::with_capacity(state.reals.len());
+            for (real, slot) in state.reals {
+                slots.push(slot);
+                self.names
+                    .push(format!("{EVENT_BASIS_PREFIX}{}: {real}", instance.name));
+                self.units.push(CoordinateUnit::Volt);
+            }
+            self.code_models.push(CodeModelCoordinates {
+                instance: index,
+                slots,
+            });
+        }
+        let at = self.switches + self.signals + self.discrete_retained.len();
+        self.words = names.len();
+        self.discrete_names.splice(at..at, names);
+    }
+
+    /// How many coordinates the carried code models hold.
+    fn code_model_reals(&self) -> usize {
+        self.code_models.iter().map(|model| model.slots.len()).sum()
     }
 
     #[cfg(feature = "veriloga")]
@@ -376,16 +447,19 @@ impl ShootingBasis {
         self.discrete_names.get(index).map_or("?", String::as_str)
     }
 
-    /// Whether a discrete quantity changes with the analog state: a switch or
-    /// a crossing detector. A retained variable an event block writes follows
-    /// the event that wrote it.
+    /// Whether a discrete quantity changes with the analog state: a switch, a
+    /// code model's word or a crossing detector. A retained variable an event
+    /// block writes follows the event that wrote it. A code model's words
+    /// change where its inputs cross a threshold, a delay after that, or
+    /// where its output's ramp ends, every one of which moves with the state.
     pub(super) fn is_state_dependent(&self, quantity: usize) -> bool {
-        quantity < self.switches || quantity >= self.crossing_offset()
+        let offset = self.crossing_offset();
+        quantity < self.switches || quantity >= offset - self.words
     }
 
     /// Where the crossing detectors start in the fingerprint.
     pub(super) fn crossing_offset(&self) -> usize {
-        self.switches + self.signals + self.discrete_retained.len()
+        self.switches + self.signals + self.discrete_retained.len() + self.words
     }
 
     /// The discrete state a probe read.
@@ -401,6 +475,7 @@ impl ShootingBasis {
                 .unwrap_or(Value::NAN)
                 .to_bits()
         }));
+        values.extend_from_slice(&probe.words);
         values.extend(
             probe
                 .crossings
@@ -425,6 +500,21 @@ impl ShootingBasis {
         let mut z = Vec::with_capacity(self.dimension());
         z.extend_from_slice(&image.solution);
         self.read_models(&image.circuit, &mut z)?;
+        for model in &self.code_models {
+            let instance = image
+                .circuit
+                .xspice_instances
+                .get(model.instance)
+                .ok_or_else(|| {
+                    SimulationError::Circuit("a code model left the orbit".to_string())
+                })?;
+            z.extend(
+                model
+                    .slots
+                    .iter()
+                    .map(|&slot| instance.accepted_state(slot)),
+            );
+        }
         if z.len() != self.dimension() {
             return Err(SimulationError::Circuit(
                 "a shooting image's model state changed shape over the period".to_string(),
@@ -483,7 +573,22 @@ impl ShootingBasis {
         }
         let mut written = image.clone();
         written.solution.copy_from_slice(&z[..self.unknowns]);
-        self.write_models(&mut written.circuit, &z[self.unknowns..])?;
+        let reals = self.dimension() - self.code_model_reals();
+        self.write_models(&mut written.circuit, &z[self.unknowns..reals])?;
+        let mut cursor = reals;
+        for model in &self.code_models {
+            let instance = written
+                .circuit
+                .xspice_instances
+                .get_mut(model.instance)
+                .ok_or_else(|| SimulationError::Circuit("a code model left the orbit".to_string()))?
+                .make_mut();
+            for &slot in &model.slots {
+                instance.set_accepted_state(slot, z[cursor]);
+                cursor += 1;
+            }
+            instance.restart_event_inputs(&written.solution);
+        }
         Ok(written)
     }
 

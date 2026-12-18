@@ -349,7 +349,8 @@ impl Orbit<'_> {
         )?;
         let z_end = self.basis.read(&end)?;
         let probes = probes.into_inner();
-        let events = boundary::events(self.basis, &probes);
+        let mut events = boundary::events(self.basis, &probes);
+        boundary::order_simultaneous(&mut events, self.guard);
         let crossings = probes
             .iter()
             .map(|probe| {

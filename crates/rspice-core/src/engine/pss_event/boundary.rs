@@ -81,6 +81,23 @@ pub(super) fn events(basis: &ShootingBasis, probes: &[Probe]) -> Vec<ObservedEve
     events
 }
 
+/// Order by quantity the events that follow one another within
+/// `resolution`. Such changes are one instant at the orbit's resolution: a
+/// logic output that switches a switch changes it at the instant the logic
+/// changed, and whether a traversal saw the two at one accepted point or at
+/// two a picosecond apart is where its steps fell, which the mesh moves.
+pub(super) fn order_simultaneous(events: &mut [ObservedEvent], resolution: Value) {
+    let mut start = 0;
+    while start < events.len() {
+        let mut end = start + 1;
+        while end < events.len() && events[end].time - events[end - 1].time <= resolution {
+            end += 1;
+        }
+        events[start..end].sort_by_key(|event| event.quantity);
+        start = end;
+    }
+}
+
 /// The boundary instant chosen among the candidates.
 #[derive(Clone, Debug)]
 pub(super) struct BoundaryChoice {

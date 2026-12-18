@@ -2077,15 +2077,56 @@ impl XspiceInstance {
         Ok(currents)
     }
 
-    /// Evaluate a memoryless instance at `solution`, the complete circuit
-    /// solution with node voltages first, reading each input as a node
-    /// voltage: its outputs and partials are then the ones the transient
-    /// stamp linearizes there.
-    pub(crate) fn evaluate_memoryless_at(
-        &mut self,
-        solution: &[Value],
-        time: Value,
-    ) -> CmResult<()> {
+    /// The state event shooting carries for this instance, read from its
+    /// accepted state ([`super::CodeModel::event_state`]).
+    pub(crate) fn event_state(&self) -> Option<super::XspiceEventState> {
+        self.model.event_state(&self.context)
+    }
+
+    /// The accepted state's slot `slot`.
+    pub(crate) fn accepted_state(&self, slot: usize) -> Value {
+        self.context.state_prev(slot)
+    }
+
+    /// Set the accepted state's slot `slot`, and the candidate's with it.
+    pub(crate) fn set_accepted_state(&mut self, slot: usize, value: Value) {
+        self.context.set_initial_state(slot, value);
+    }
+
+    /// Read this instance's inputs from `solution`, the solution a period
+    /// starts from, into its record of them
+    /// ([`super::CodeModel::restart_event_inputs`]).
+    pub(crate) fn restart_event_inputs(&mut self, solution: &[Value]) {
+        self.set_inputs_from(solution);
+        self.model.restart_event_inputs(&mut self.context);
+    }
+
+    /// The input thresholds whose crossing would change what this instance
+    /// decides ([`super::CodeModel::event_thresholds`]), each as the nodes
+    /// whose difference is the input, its level and the way it must cross.
+    pub(crate) fn event_controls(&self) -> Vec<((usize, usize), Value, Option<bool>)> {
+        self.model
+            .event_thresholds(&self.context)
+            .into_iter()
+            .filter_map(|threshold| {
+                let index = self
+                    .ports
+                    .iter()
+                    .position(|port| port.name.eq_ignore_ascii_case(threshold.port))?;
+                let nodes = match &self.connections[index] {
+                    PortConnection::Analog(node) => (*node, 0),
+                    PortConnection::Differential(pos, neg)
+                    | PortConnection::VoltageOutput { pos, neg } => (*pos, *neg),
+                    _ => return None,
+                };
+                Some((nodes, threshold.level, threshold.rising))
+            })
+            .collect()
+    }
+
+    /// Set every input to its value in `solution`, the complete circuit
+    /// solution with node voltages first.
+    fn set_inputs_from(&mut self, solution: &[Value]) {
         let voltage = |node: usize| {
             node.checked_sub(1)
                 .and_then(|index| solution.get(index))
@@ -2108,6 +2149,18 @@ impl XspiceInstance {
                 _ => {}
             }
         }
+    }
+
+    /// Evaluate a memoryless instance at `solution`, the complete circuit
+    /// solution with node voltages first, reading each input as a node
+    /// voltage: its outputs and partials are then the ones the transient
+    /// stamp linearizes there.
+    pub(crate) fn evaluate_memoryless_at(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+    ) -> CmResult<()> {
+        self.set_inputs_from(solution);
         self.evaluate(
             time,
             0.0,

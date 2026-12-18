@@ -967,6 +967,95 @@ X2 r yi RSPICE_FN_SCHMITT_INV TD=1n TRISE=1n TFALL=1n VT=2 HYST=1
     );
 }
 
+/// A Schmitt inverter driven through 10 kOhm by a 2 V, 10 kHz sine about
+/// 2.5 V, its output filtered by 10 kOhm and 1 nF and fed back to its input
+/// through 100 kOhm: where it trips depends on where it tripped before.
+const SCHMITT_SINE: &str = "* sine-driven Schmitt trigger with feedback
+VS src 0 SIN(2.5 2 10k)
+RS src in 10k
+RF f in 100k
+CIN in 0 100p
+X1 in y RSPICE_FN_SCHMITT_INV
+R1 y f 10k
+C1 f 0 1n
+.end
+";
+
+/// When `wave` falls and when it rises through `level` in the period from
+/// `from`, after `from`, interpolated.
+fn edges_in_period(time: &[f64], wave: &[f64], level: f64, from: f64, period: f64) -> (f64, f64) {
+    let (mut falls, mut rises) = (None, None);
+    for index in 1..time.len() {
+        let (before, after) = (wave[index - 1] - level, wave[index] - level);
+        if (before < 0.0) == (after < 0.0) {
+            continue;
+        }
+        let at = time[index - 1] + before / (before - after) * (time[index] - time[index - 1]);
+        if (from..from + period).contains(&at) {
+            let edge = if after < before {
+                &mut falls
+            } else {
+                &mut rises
+            };
+            edge.get_or_insert(at - from);
+        }
+    }
+    (
+        falls.expect("the output falls once a period"),
+        rises.expect("the output rises once a period"),
+    )
+}
+
+#[test]
+fn schmitt_trigger_driven_by_a_sine_reaches_the_steady_state_of_a_long_transient() {
+    let period = 1e-4;
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(SCHMITT_SINE),
+            rspice_core::analysis::PssConfig::new(1e4).with_tstab(5.0 * period),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let result = &analysis.result;
+    let y = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("y"))
+        .expect("y solved");
+    let orbit = edges_in_period(
+        &result.time,
+        &result.waveforms[y].values,
+        2.5,
+        result.time[0],
+        period,
+    );
+    // Fifty periods of transient: the edges of its last period and of the
+    // one before it.
+    let settled = |step: f64| {
+        let tran = transient(SCHMITT_SINE, 50.0 * period, step);
+        let y = waveform(&tran, "y");
+        let edges = |from: f64| edges_in_period(&tran.time, y, 2.5, from, period);
+        (edges(49.0 * period), edges(48.0 * period))
+    };
+    let ((coarse, _), (fine, earlier)) = (settled(5e-7), settled(2.5e-7));
+    // The transient's error at the finer step is at most the change halving
+    // made, as it falls at least as fast as the step: halving again to
+    // 1.25e-7 and 6.25e-8 shrank that change 3.1 and then 4.4 times, the
+    // trapezoid's second order. What the last period still moved by is its
+    // distance from the settled orbit.
+    for (edge, orbit, coarse, fine, earlier) in [
+        ("falls", orbit.0, coarse.0, fine.0, earlier.0),
+        ("rises", orbit.1, coarse.1, fine.1, earlier.1),
+    ] {
+        let bound = (coarse - fine).abs() + (fine - earlier).abs();
+        assert!(
+            (orbit - fine).abs() <= bound,
+            "the output {edge} {orbit:.9e} s into the PSS period and {fine:.9e} s into the \
+             transient's ({coarse:.9e} s at twice the step): {:e} s apart, more than {bound:e} s",
+            (orbit - fine).abs()
+        );
+    }
+}
+
 /// The times `wave` rises through `level`, interpolated.
 fn rising_crossings(time: &[f64], wave: &[f64], level: f64) -> Vec<f64> {
     wave.windows(2)

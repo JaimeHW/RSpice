@@ -18,8 +18,8 @@ use crate::expr::{
 use crate::netlist::SpecialFunction;
 use crate::xspice::{
     CmContext, CmResult, CodeModel, EvaluationPhase, ParamSpec, PortNoiseCurrent, PortSpec,
-    PortType, XspiceCheckpointSupport, XspiceInstance, XspicePeriodicSupport,
-    XspiceSmallSignalDescriptor,
+    PortType, XspiceCheckpointSupport, XspiceEventState, XspiceInputThreshold, XspiceInstance,
+    XspicePeriodicSupport, XspiceSmallSignalDescriptor,
 };
 use std::sync::Arc;
 
@@ -616,7 +616,30 @@ impl LogicModel {
             .filter(|(_, used)| *used)
             .map(|(ports, _)| ports)
     }
+
+    /// Whether the source at `x`, moving toward the `high` level, is still on
+    /// its linear ramp. The ramp's end is a breakpoint, and the source landed
+    /// there sits within roundoff of it: that much of a ramp is over.
+    fn ramping(&self, x: Value, high: bool) -> bool {
+        let stage = &self.stage;
+        let longest = stage.trise.max(stage.tfall);
+        stage
+            .ramp_duration(x, high)
+            .is_some_and(|ramp| ramp > RAMP_RESOLUTION * longest)
+    }
+
+    /// The inputs this device reads, by index among terminals 1 to 5.
+    fn used_inputs(&self) -> [bool; 5] {
+        match &self.decision {
+            Decision::Gate { used, .. } | Decision::Sequential { used, .. } => *used,
+            Decision::Schmitt(_) => [true, false, false, false, false],
+        }
+    }
 }
+
+/// The share of an output's rise or fall time below which a ramp left at a
+/// breakpoint is roundoff, not a ramp in flight.
+const RAMP_RESOLUTION: Value = 1.0e-9;
 
 impl CodeModel for LogicModel {
     fn name(&self) -> &str {
@@ -655,20 +678,115 @@ impl CodeModel for LogicModel {
     }
 
     fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        // Event shooting carries the state ([`Self::event_state`]); harmonic
+        // balance and the shooting of smooth circuits do not.
         XspicePeriodicSupport::Unsupported(match self.decision {
             Decision::Gate { .. } => {
-                "a gate's output edge starts its delay after the accepted step its input \
-                 crossed at and moves at its rise and fall times, which no period map carries"
+                "a gate's output edge starts its delay where its input crossed and moves at its \
+                 rise and fall times, which only a shooting PSS follows"
             }
             Decision::Schmitt(_) => {
                 "a Schmitt trigger holds its state between its trip points and times its output \
-                 edge from the accepted step it tripped at, which no period map carries"
+                 edge from where it tripped, which only a shooting PSS follows"
             }
             Decision::Sequential { .. } => {
-                "a flip-flop or counter stores the state its clock edges set at accepted steps, \
-                 which no period map carries"
+                "a flip-flop or counter stores the state its clock edges set, which only a \
+                 shooting PSS follows"
             }
         })
+    }
+
+    fn event_state(&self, ctx: &CmContext) -> Option<XspiceEventState> {
+        // The words are exact small integers: an output word is 0 to 3, a
+        // count below the counter's cycles.
+        let desired = ctx.state_prev(slot::DESIRED);
+        let level = ctx.state_prev(slot::LEVEL);
+        let mut words = vec![("desired output", desired as u64), ("output", level as u64)];
+        if matches!(self.decision, Decision::Sequential { .. }) {
+            words.push(("state", ctx.state_prev(slot::STATE) as u64));
+        }
+        let mut reals = Vec::new();
+        let mut busy = desired != level;
+        let slews = self.stage.trise > 0.0 || self.stage.tfall > 0.0;
+        let (high, high_b) = bits(level);
+        for (_, _, true_output) in self.output_ports() {
+            let (name, ramp, source, high) = if true_output {
+                ("Q", "Q ramping", slot::Q, high)
+            } else {
+                ("_Q", "_Q ramping", slot::QB, high_b)
+            };
+            let ramping = self.ramping(ctx.state_prev(source), high);
+            busy |= ramping;
+            words.push((ramp, u64::from(ramping)));
+            if slews {
+                reals.push((name, source));
+            }
+        }
+        Some(XspiceEventState { words, reals, busy })
+    }
+
+    fn restart_event_inputs(&self, ctx: &mut CmContext) {
+        for (index, port) in INPUT_PORTS.iter().enumerate() {
+            if self.used_inputs()[index] {
+                ctx.set_initial_state(slot::INPUTS + index, ctx.input(port));
+            }
+        }
+    }
+
+    fn event_thresholds(&self, ctx: &CmContext) -> Vec<XspiceInputThreshold> {
+        let desired = ctx.state_prev(slot::DESIRED);
+        let accepted = |index: usize| ctx.state_prev(slot::INPUTS + index);
+        // Each used input whose crossing alone would change the decision, with
+        // the way it crosses from the accepted side.
+        let mut thresholds = Vec::new();
+        let mut push = |index: usize, level: Value| {
+            thresholds.push(XspiceInputThreshold {
+                port: INPUT_PORTS[index],
+                level,
+                rising: Some(accepted(index) < level),
+            });
+        };
+        match &self.decision {
+            Decision::Schmitt(schmitt) => {
+                let high = bits(desired).0;
+                thresholds.push(XspiceInputThreshold {
+                    port: INPUT_PORTS[0],
+                    level: schmitt.trip(high),
+                    rising: Some(!high),
+                });
+            }
+            Decision::Gate { gate, used } => {
+                let levels = |flipped: Option<usize>| {
+                    (0..5).filter(|&index| used[index]).map(move |index| {
+                        (accepted(index) >= gate.reference) != (flipped == Some(index))
+                    })
+                };
+                let now = gate.function.evaluate(levels(None));
+                for index in (0..5).filter(|&index| used[index]) {
+                    if gate.function.evaluate(levels(Some(index))) != now {
+                        push(index, gate.reference);
+                    }
+                }
+            }
+            Decision::Sequential { device, used } => {
+                let state = ctx.state_prev(slot::STATE) as u32;
+                let levels = |flipped: Option<usize>| {
+                    let mut levels = [None; 5];
+                    for index in (0..5).filter(|&index| used[index]) {
+                        levels[index] =
+                            Some((accepted(index) >= device.reference) != (flipped == Some(index)));
+                    }
+                    levels
+                };
+                let before = levels(None);
+                for index in (0..5).filter(|&index| used[index]) {
+                    if device.next(state, before, levels(Some(index))) != state {
+                        push(index, device.reference);
+                    }
+                }
+            }
+        }
+        thresholds
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {

@@ -1428,6 +1428,16 @@ fn every_branch_has_a_periodic_owner(circuit: &CircuitData) -> bool {
 
 /// Gaps in the PSS period-map state contract.
 pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    state_gaps(circuit, false)
+}
+
+/// [`pss_state_gaps`] for event shooting, which carries the state of every
+/// code model that declares it ([`crate::xspice::CodeModel::event_state`]).
+pub(in crate::engine) fn event_shooting_state_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    state_gaps(circuit, true)
+}
+
+fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> {
     use PeriodicCapability::PssStateMap as Cap;
     use PeriodicDeviceFamily as F;
     let mut gaps = Vec::new();
@@ -1513,7 +1523,9 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
                     }
                 }
                 F::XspiceInstance => gaps.extend(xspice_gaps(circuit, |instance| {
-                    if super::analysis_capability::mixed_instant_dac(circuit, instance) {
+                    if super::analysis_capability::mixed_instant_dac(circuit, instance)
+                        || (event_carried && instance.event_state().is_some())
+                    {
                         return None;
                     }
                     instance.periodic_refusal()

@@ -686,6 +686,39 @@ impl XspiceCheckpointSupport {
     }
 }
 
+/// The accepted state of a code model that event shooting carries from one
+/// period to the next, read at an accepted point.
+///
+/// The words are the model's discrete state: levels, counts and flags, held
+/// fixed by the shooting's inner iteration and compared at the period's end.
+/// The reals are the accepted-state slots the period map carries as
+/// coordinates. Every other slot is either rewritten from the solution at the
+/// period's start ([`CodeModel::restart_event_inputs`]) or unread until an
+/// event rewrites it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct XspiceEventState {
+    /// Each discrete word, named, and its value.
+    pub words: Vec<(&'static str, u64)>,
+    /// Each real coordinate, named, and its accepted-state slot.
+    pub reals: Vec<(&'static str, usize)>,
+    /// Whether an output change is pending or an output ramp is in flight
+    /// here, so no period boundary may lie here.
+    pub busy: bool,
+}
+
+/// An input level whose crossing changes what a code model decides from its
+/// accepted state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct XspiceInputThreshold {
+    /// The input port.
+    pub port: &'static str,
+    /// The level the input crosses.
+    pub level: Value,
+    /// Whether the input changes the model rising through the level, falling
+    /// through it, or either way (`None`).
+    pub rising: Option<bool>,
+}
+
 /// Whether a code model can take part in the periodic steady-state analyses:
 /// shooting, harmonic balance and the small-signal and noise analyses on
 /// their orbits.
@@ -891,6 +924,31 @@ pub trait CodeModel: Send + Sync {
     /// periods for any other.
     fn partials_are_exact(&self) -> bool {
         false
+    }
+
+    /// The state event shooting carries for a model whose
+    /// [`Self::periodic_support`] is unsupported, read from the accepted state
+    /// in `ctx`; `None` where event shooting carries none of it, and the model
+    /// is refused there as everywhere else.
+    fn event_state(&self, _ctx: &super::CmContext) -> Option<XspiceEventState> {
+        None
+    }
+
+    /// Bring the accepted state's record of the inputs into line with the
+    /// inputs `ctx` now holds, which are the node voltages of a period's
+    /// starting solution: a model that compares each input with its value at
+    /// the last accepted point compares it with the solution the period
+    /// starts from.
+    fn restart_event_inputs(&self, _ctx: &mut super::CmContext) {}
+
+    /// The input levels whose crossing would change what a model
+    /// [`Self::event_state`] carries decides from the accepted state in
+    /// `ctx`. An event-shooting traversal cuts its step where an input
+    /// crosses one, as it does where an ideal switch's control crosses its
+    /// threshold, so the change is dated where it happens and the period map
+    /// moves it with the state.
+    fn event_thresholds(&self, _ctx: &super::CmContext) -> Vec<XspiceInputThreshold> {
+        Vec::new()
     }
 
     /// The thermal-noise conductances of a converter's finite-resistance
