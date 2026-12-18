@@ -134,24 +134,13 @@ fn deck_tolerance(note: &str) -> Result<Option<(f64, f64)>, String> {
 /// Read a row's `!measures=` trace list. A deck is gated on measures whole
 /// or trace by trace, never both, and an empty trace name is an error.
 fn measured_traces(note: &str, measures: bool) -> Result<Vec<String>, String> {
-    let mut lists = note
-        .split_whitespace()
-        .filter_map(|token| token.strip_prefix(MEASURED_TRACES_MARKER));
-    let Some(list) = lists.next() else {
+    let Some(traces) = crate::suites::manifest_note::trace_list(note, MEASURED_TRACES_MARKER)?
+    else {
         return Ok(Vec::new());
     };
-    if lists.next().is_some() {
-        return Err(format!("{MEASURED_TRACES_MARKER} appears twice"));
-    }
     if measures {
         return Err(format!(
             "{MEASURES_MARKER} and {MEASURED_TRACES_MARKER} cannot be given together"
-        ));
-    }
-    let traces: Vec<String> = list.split(',').map(str::to_owned).collect();
-    if traces.iter().any(String::is_empty) {
-        return Err(format!(
-            "{MEASURED_TRACES_MARKER}{list} names an empty trace"
         ));
     }
     Ok(traces)

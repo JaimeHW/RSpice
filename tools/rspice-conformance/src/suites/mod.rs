@@ -41,6 +41,8 @@ pub mod deadline;
 pub mod execution;
 #[cfg(feature = "circuit-suites")]
 pub mod gf180mcu;
+#[cfg(feature = "circuit-suites")]
+mod manifest_note;
 /// The mixed-signal reference corpus: designs mixing SPICE, XSPICE and
 /// Verilog-AMS, run through the application's headless execution path and
 /// classified against oracles per design × variant × analysis × route.

@@ -5511,6 +5511,23 @@ impl XyceTestRunner {
             })
             .collect::<Vec<_>>();
         let comp_tolerances = self.comp_tolerances(source, &comp_columns)?;
+        // The deck's known divergences: columns skipped during the walk, each
+        // of which must still differ from its gold file somewhere.
+        let diverging_probes = known_divergence_probes();
+        let mut exempt_columns = vec![false; data_columns.len()];
+        for probe in &diverging_probes {
+            let normalized = Self::normalize_probe(probe);
+            let Some(column) = data_columns
+                .iter()
+                .position(|column| Self::normalize_probe(column) == normalized)
+            else {
+                return Err(format!(
+                    "{KNOWN_DIVERGENCES_FILE} names {probe}, which the deck does not print"
+                ));
+            };
+            exempt_columns[column] = true;
+        }
+        let mut diverged_columns = vec![false; data_columns.len()];
         let output_initial_interval = netlist
             .options
             .output_interval_schedule
@@ -5689,6 +5706,10 @@ impl XyceTestRunner {
                     {
                         continue;
                     }
+                    if exempt_columns[column_index] {
+                        diverged_columns[column_index] = true;
+                        continue;
+                    }
                     mismatches.push(XyceValueMismatch {
                         row: row_index,
                         probe: probe.clone(),
@@ -5703,6 +5724,17 @@ impl XyceTestRunner {
             }
         }
 
+        if !diverging_probes.is_empty() {
+            record_known_divergence_applied();
+            if let Some(column) = (0..data_columns.len())
+                .find(|&column| exempt_columns[column] && !diverged_columns[column])
+            {
+                return Err(format!(
+                    "{} matches its gold file again; delete its row in {KNOWN_DIVERGENCES_FILE}",
+                    data_columns[column]
+                ));
+            }
+        }
         Ok(mismatches)
     }
 

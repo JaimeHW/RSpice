@@ -89,9 +89,32 @@ impl XyceTestRunner {
     /// the one place that can bracket a run and report which transient
     /// comparison geometry it ended up using.
     pub(super) fn run_discovered_test(&self, deck: &XyceDeck) -> XyceTestResult {
+        let diverging_probes = match &self.known_divergences {
+            Ok(rows) => rows
+                .get(&Self::normalize_manifest_key(&deck.relative_path))
+                .cloned(),
+            Err(error) => {
+                return self.failure_result(
+                    deck,
+                    Instant::now(),
+                    "known_divergence_manifest_error",
+                    error.clone(),
+                    Vec::new(),
+                );
+            }
+        };
+        begin_known_divergence(diverging_probes);
         reset_observed_transient_grid_alignment();
         let mut result = self.run_discovered_test_observed(deck);
         result.transient_grid_alignment = observed_transient_grid_alignment();
+        if finish_known_divergence() == Some(false) && result.passed {
+            result.passed = false;
+            result.error = Some(format!(
+                "{KNOWN_DIVERGENCES_FILE} names this deck, but its {} run never compares a \
+                 transient point by point against the gold file, so the row is never applied",
+                result.contract
+            ));
+        }
         result
     }
 

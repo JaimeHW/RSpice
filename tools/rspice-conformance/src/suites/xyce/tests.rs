@@ -27589,3 +27589,150 @@ fn test_xyce_perturbation_moves_values_and_leaves_axes() {
         );
     }
 }
+
+/// A two-resistor divider printed over a transient, with a gold file whose
+/// `V(2)` column holds `gold_v2` and whose `V(1)` column holds `gold_v1`.
+fn write_known_divergence_divider(root: &Path, gold_v1: f64, gold_v2: f64) -> PathBuf {
+    let deck = write_upstream_exclusion_deck(
+        root,
+        "Netlists/DIVIDER/divider.cir",
+        "known-divergence fixture\nV1 1 0 1\nR1 1 2 1\nR2 2 0 1\n.TRAN 0.5 1\n\
+         .PRINT TRAN V(1) V(2)\n.END\n",
+    );
+    let output = root.join("OutputData/DIVIDER");
+    fs::create_dir_all(&output).expect("create divider reference directory");
+    let mut gold = String::from("Index TIME V(1) V(2)\n");
+    for (index, time) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+        gold.push_str(&format!("{index} {time:.8e} {gold_v1:.8e} {gold_v2:.8e}\n"));
+    }
+    gold.push_str("End of Xyce(TM) Simulation\n");
+    fs::write(output.join("divider.cir.prn"), gold).expect("write divider reference");
+    deck
+}
+
+fn run_with_known_divergences(root: &Path, deck: &Path, rows: &str) -> XyceTestResult {
+    fs::write(
+        root.join(KNOWN_DIVERGENCES_FILE),
+        format!("# fixture\n{rows}"),
+    )
+    .expect("write known-divergence list");
+    XyceTestRunner::new(root, XyceRunnerConfig::default()).run_test(deck)
+}
+
+#[test]
+fn a_known_divergence_skips_only_its_probe_and_fails_once_stale() {
+    let root = tempfile::tempdir().expect("create known-divergence fixture");
+    let row = "Netlists/DIVIDER/divider.cir\tgold is wrong here !diverges=V(2)\n";
+
+    // The exempt column differs from its gold file; the other still matches.
+    let deck = write_known_divergence_divider(root.path(), 1.0, 0.9);
+    let without_row = run_with_known_divergences(root.path(), &deck, "");
+    assert!(
+        !without_row.passed,
+        "the wrong gold must fail: {without_row:?}"
+    );
+    assert_eq!(without_row.contract, "static_prn_tran");
+    let exempt = run_with_known_divergences(root.path(), &deck, row);
+    assert!(exempt.passed, "the row must exempt V(2): {exempt:?}");
+
+    // Every other column is still compared with its gold file.
+    write_known_divergence_divider(root.path(), 0.8, 0.9);
+    let other_wrong = run_with_known_divergences(root.path(), &deck, row);
+    assert!(
+        !other_wrong.passed,
+        "V(1) must still be compared: {other_wrong:?}"
+    );
+    assert!(
+        other_wrong
+            .mismatches
+            .iter()
+            .all(|mismatch| mismatch.probe.eq_ignore_ascii_case("V(1)")),
+        "{other_wrong:?}"
+    );
+
+    // A row whose probe matches its gold file again fails.
+    write_known_divergence_divider(root.path(), 1.0, 0.5);
+    let stale = run_with_known_divergences(root.path(), &deck, row);
+    assert!(!stale.passed, "a stale row must fail: {stale:?}");
+    assert!(
+        stale
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("matches its gold file again")),
+        "{stale:?}"
+    );
+
+    // A row naming a probe the deck does not print fails.
+    let unknown_probe = run_with_known_divergences(
+        root.path(),
+        &deck,
+        "Netlists/DIVIDER/divider.cir\tno such probe !diverges=V(3)\n",
+    );
+    assert!(!unknown_probe.passed, "{unknown_probe:?}");
+    assert!(
+        unknown_probe
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("does not print")),
+        "{unknown_probe:?}"
+    );
+
+    // A row naming a deck missing from the corpus fails every deck.
+    let unknown_deck = run_with_known_divergences(
+        root.path(),
+        &deck,
+        "Netlists/DIVIDER/missing.cir\tno such deck !diverges=V(2)\n",
+    );
+    assert!(!unknown_deck.passed, "{unknown_deck:?}");
+    assert_eq!(unknown_deck.contract, "known_divergence_manifest_error");
+}
+
+#[test]
+fn a_known_divergence_on_a_deck_without_a_pointwise_transient_fails() {
+    let root = tempfile::tempdir().expect("create known-divergence fixture");
+    let deck = write_upstream_exclusion_deck(
+        root.path(),
+        "Netlists/DC/simple.cir",
+        "known-divergence fixture\nV1 1 0 1\nR1 1 0 1\n.DC V1 1 1 1\n.PRINT DC V(1)\n.END\n",
+    );
+    let output = root.path().join("OutputData/DC");
+    fs::create_dir_all(&output).expect("create DC reference directory");
+    fs::write(
+        output.join("simple.cir.prn"),
+        "Index V(1)\n0 1.00000000e+00\nEnd of Xyce(TM) Simulation\n",
+    )
+    .expect("write DC reference");
+    let result = run_with_known_divergences(
+        root.path(),
+        &deck,
+        "Netlists/DC/simple.cir\tnever applied !diverges=V(1)\n",
+    );
+    assert!(!result.passed, "an unapplied row must fail: {result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("never compares")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn known_divergence_rows_need_a_probe_a_reason_and_one_row_per_deck() {
+    let exists = |_: &str| true;
+    let parse = |content: &str| XyceTestRunner::parse_known_divergences(content, exists);
+    let rows = parse("# header\nNetlists/A/a.cir\tgold is wrong !diverges=v(1),v(2)\n")
+        .expect("a well-formed row parses");
+    assert_eq!(rows["netlists/a/a.cir"], ["v(1)", "v(2)"]);
+    assert!(parse("Netlists/A/a.cir\tno marker\n").is_err());
+    assert!(parse("Netlists/A/a.cir\t!diverges=v(1)\n").is_err());
+    assert!(parse("Netlists/A/a.cir !diverges=v(1)\n").is_err());
+    assert!(
+        parse("Netlists/A/a.cir\tone !diverges=v(1)\nNetlists/A/a.cir\ttwo !diverges=v(2)\n")
+            .is_err()
+    );
+    assert!(
+        XyceTestRunner::parse_known_divergences("Netlists/A/a.cir\tr !diverges=v(1)\n", |_| false)
+            .is_err()
+    );
+}

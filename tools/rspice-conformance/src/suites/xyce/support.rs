@@ -29,11 +29,13 @@ impl XyceTestRunner {
             .unwrap_or_else(|_| root.as_ref().to_path_buf());
         let upstream_wrapper_decks = Self::load_upstream_wrapper_decks(&root);
         let upstream_exclusions = Self::load_upstream_exclusions(&root);
+        let known_divergences = Self::load_known_divergences(&root);
         Self {
             root,
             config,
             upstream_wrapper_decks,
             upstream_exclusions,
+            known_divergences,
         }
     }
 

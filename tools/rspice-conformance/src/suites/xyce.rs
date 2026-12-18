@@ -3068,6 +3068,9 @@ pub struct XyceTestRunner {
     config: XyceRunnerConfig,
     upstream_wrapper_decks: BTreeSet<String>,
     upstream_exclusions: Result<BTreeMap<String, XyceUpstreamExclusion>, String>,
+    /// Each deck's probes that knowingly diverge from its gold file, keyed
+    /// by manifest key; see `known_divergences`.
+    known_divergences: Result<BTreeMap<String, Vec<String>>, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8059,6 +8062,7 @@ mod execution;
 mod expected_failures;
 mod family_oracles;
 mod family_snapshots;
+mod known_divergences;
 mod netlist_support;
 mod output;
 mod reference;
@@ -8066,6 +8070,10 @@ mod support;
 
 use contracts_bug667_ic::Bug667IcRole;
 use contracts_tia_passive_analytic::XyceTiaPassiveAnalyticKind;
+use known_divergences::{
+    KNOWN_DIVERGENCES_FILE, begin_known_divergence, finish_known_divergence,
+    known_divergence_probes, record_known_divergence_applied,
+};
 
 #[cfg(test)]
 mod tests;

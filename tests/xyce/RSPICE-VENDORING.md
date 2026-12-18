@@ -11,8 +11,8 @@ multi-corpus validation work.
 - Vendored into RSpice on: 2026-06-26
 - Scope: runtime test materials only. RSpice keeps `Netlists/`, `OutputData/`,
   upstream `README.md`, `COPYING`, this note,
-  `RSPICE-HARNESS-MANIFEST.tsv`, `RSPICE-UPSTREAM-EXCLUSIONS.tsv`, and
-  `grid-alignment-manifest.tsv`.
+  `RSPICE-HARNESS-MANIFEST.tsv`, `RSPICE-UPSTREAM-EXCLUSIONS.tsv`,
+  `grid-alignment-manifest.tsv`, and `known-divergences.tsv`.
 - Trimmed upstream harness material: `TestScripts/`, `.cir.sh` shell wrappers,
   Perl/Python helper scripts, tag/exclude selection files, and upstream
   per-directory `Manifest.txt` runner lists. RSpice discovers retained `.cir`
@@ -59,6 +59,11 @@ derived from the two time axes rather than declared anywhere, so an engine
 change to the accepted-step sequence could otherwise weaken the strictest
 comparison in this corpus without failing anything. The file's own header
 carries the re-baselining procedure.
+
+`known-divergences.tsv` is also an RSpice artifact. It names the printed
+probes whose gold values RSpice knowingly does not reproduce, each with the
+reason the gold file is not the answer. The transient comparison skips only
+those probes, and a row that goes stale fails the suite.
 
 `RSPICE-UPSTREAM-EXCLUSIONS.tsv` is the complete, versioned provenance
 manifest for all 1,143 retained decks named by the upstream exclusion files.
