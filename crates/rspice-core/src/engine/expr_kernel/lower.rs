@@ -65,6 +65,8 @@ pub(super) struct Entries(u8);
 impl Entries {
     /// A source's value, and its value with every partial.
     pub(super) const SOURCE: Self = Self(1 << Entry::Value as u8 | 1 << Entry::Linearize as u8);
+    /// A value alone.
+    pub(super) const VALUE: Self = Self(1 << Entry::Value as u8);
     /// A derivative along a direction alone.
     pub(super) const DIRECTION: Self = Self(1 << Entry::Direction as u8);
 

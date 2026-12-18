@@ -12158,6 +12158,7 @@ impl Engine {
         // references or freezing any topology, matrix layout or stamp tokens.
         circuit.condition_resistors(self.config.resource_limits.max_matrix_unknowns, abort)?;
         machine::build_all(
+            self,
             &mut circuit,
             &machines,
             &netlist.params,

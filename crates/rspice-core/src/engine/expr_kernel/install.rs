@@ -188,6 +188,31 @@ impl Engine {
         self.install_kernels(sites)
     }
 
+    /// Lower and compile `programs`, the expressions `owner` `name`
+    /// evaluates for their values alone, in `dialect` and `domain`, and
+    /// install each kernel on its program.
+    pub(in crate::engine) fn install_value_kernels<'a>(
+        &self,
+        owner: &'static str,
+        name: &'a str,
+        programs: impl IntoIterator<Item = &'a mut CompiledExpr>,
+        dialect: ExpressionDialect,
+        domain: LogarithmDomain,
+    ) -> Result<(), SimulationError> {
+        let sites = programs
+            .into_iter()
+            .map(|program| Site {
+                owner,
+                name,
+                program: program.into(),
+                dialect,
+                domain,
+                entries: Entries::VALUE,
+            })
+            .collect();
+        self.install_kernels(sites)
+    }
+
     /// Lower and compile every site's expression, and install each kernel,
     /// keeping compiled shapes within the shared cache budget, across the
     /// engine's workers when there are enough sites to share.

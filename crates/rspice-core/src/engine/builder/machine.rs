@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::config::ExpressionDialect;
-use crate::expr::{CompiledExpr, Context, Vm, compile, parse_expression_strict};
+use crate::expr::{CompiledExpr, Context, Vm, compile_shared, parse_expression_strict};
 use crate::netlist::StateMachine;
 use crate::xspice::{
     CmContext, CmResult, CodeModel, EvaluationPhase, ParamSpec, PortSpec, PortType,
@@ -481,8 +481,9 @@ fn bind_states(
 }
 
 /// Build the state machines into `circuit`, once every other element is
-/// in place.
+/// in place, with their expressions compiled for `engine`.
 pub(super) fn build_all(
+    engine: &crate::engine::Engine,
     circuit: &mut CircuitData,
     machines: &[(&Element, &StateMachine)],
     params: &crate::netlist::ParamContext,
@@ -495,13 +496,14 @@ pub(super) fn build_all(
         }
     }
     for (element, machine) in machines {
-        build(circuit, element, machine, params, temperature)?;
+        build(engine, circuit, element, machine, params, temperature)?;
     }
     Ok(())
 }
 
 /// Build one state machine into `circuit`.
 fn build(
+    engine: &crate::engine::Engine,
     circuit: &mut CircuitData,
     element: &Element,
     machine: &StateMachine,
@@ -514,7 +516,8 @@ fn build(
             .map_err(|error| fail(format!("{what} '{text}': {error}")))?;
         let parsed = parse_expression_strict(&prepared)
             .map_err(|error| fail(format!("{what} '{text}': {error}")))?;
-        Ok(compile(&parsed))
+        // The program keeps its tree, so it can be compiled.
+        Ok(compile_shared(&Arc::new(parsed)))
     };
     let constant = |what: &str, text: &str| -> Result<Value, SimulationError> {
         let code = compile_text(what, text)?;
@@ -611,6 +614,21 @@ fn build(
     for output in &machine.outputs {
         outputs.push(program("output", output)?);
     }
+    // The rules and outputs evaluate at every accepted point, for their
+    // values alone, without opting into IEEE logarithms.
+    #[cfg(feature = "veriloga-native")]
+    engine.install_value_kernels(
+        "State machine",
+        &element.name,
+        rules
+            .iter_mut()
+            .map(|rule| &mut rule.condition.code)
+            .chain(outputs.iter_mut().map(|output| &mut output.code)),
+        params.expression_dialect(),
+        crate::expr::LogarithmDomain::Guarded,
+    )?;
+    #[cfg(not(feature = "veriloga-native"))]
+    let _ = engine;
 
     if element.nodes.len() != 2 * outputs.len() {
         return Err(fail(format!(
