@@ -33,7 +33,7 @@ python3 tools/ci/test_ci_configuration.py  # requires PyYAML
 | --- | --- |
 | Quality | Formatting, independent workspace Clippy and format-feature tests, tooling, browser worker and packaging tests, model provenance and licensing |
 | Core, Linux | Explicit library and integration tests for the four engine crates, routine digital and mixed-signal conformance and execution corpora |
-| Verilog-A & mixed signal, Linux | Every `veriloga`-gated core integration suite through the bytecode interpreter, the desktop lane runs the same suites through the x64 JIT |
+| Verilog-A & mixed signal, Linux | Every `veriloga`-gated core integration suite through the bytecode interpreter, the desktop lane runs the same suites through the x64 JIT, and a sibling lane runs the behavioural suites through compiled expression kernels |
 | UI, Linux | Default UI library and integration tests, generated-catalog UI contracts |
 | Remaining workspace, Linux | Every other member's default tests, including output, design, cloud, engine adapter, publishers and viewers, new members are selected automatically |
 | Generated models | Portable feature shards, full catalog validation, XSPICE registry, resource and numerical checks, representative performance qualification |

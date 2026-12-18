@@ -518,6 +518,34 @@ jobs:
           --min-speedup 3.00
           --min-full-stamp-speedup 2.00
 
+  # A native build compiles every behavioural source's expression, so the
+  # suites that exercise B, E and G expressions run here through those
+  # kernels; the default lane runs them through the bytecode VM.
+  test-linux-behavioral-kernels:
+    name: Test behavioural expressions through compiled kernels (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux-behavioral-kernels
+      - name: Test the behavioural suites through compiled kernels (Linux x64)
+        run: >-
+          cargo test --locked -p rspice-core --features veriloga-native --no-fail-fast
+          --test sources
+          --test devices
+          --test analyses
+          --test small_signal
+          --test periodic
+          --test transient
+          --test xspice
+          --test wasm_engine_numerics
+
   test-windows:
     name: Build & unit test (Windows)
     runs-on: windows-latest
@@ -732,6 +760,13 @@ jobs:
       - name: Test core transient suite through the native JIT
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         run: cargo test --locked -p rspice-core --features veriloga-native --test veriloga_transient -- --test-threads=1
+      # Every SPICE expression operation, compiled for this architecture,
+      # against the bytecode VM and the derivative evaluator bit for bit.
+      - name: Test compiled behavioural expressions through the native JIT
+        if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_core=engine::expr_kernel:: --
+          cargo test --locked -p rspice-core --features veriloga-native --lib -- engine::expr_kernel:: --test-threads=1
       - name: Qualify full shipped device census through the AArch64 JIT
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         shell: bash
@@ -1280,6 +1315,7 @@ jobs:
       - test-ui
       - generated-veriloga
       - test-linux-native
+      - test-linux-behavioral-kernels
       - test-windows
       - test-macos-x64-native
       - test-aarch64-native
