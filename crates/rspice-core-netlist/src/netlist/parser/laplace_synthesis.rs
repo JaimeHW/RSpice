@@ -82,63 +82,152 @@ fn poly_mul(a: &Poly, b: &Poly) -> Poly {
     poly_trim(out)
 }
 
-/// Strip floating-point dust left by cancellation (e.g. `(1+s) - 1`):
-/// coefficients below 1e-12 of the largest magnitude become exact zeros.
-fn poly_clean(p: Poly) -> Poly {
-    let scale = p.iter().fold(0.0f64, |m, c| m.max(c.abs()));
-    if scale == 0.0 {
-        return vec![0.0];
+/// The unit roundoff of a double: half its machine epsilon.
+const UNIT_ROUNDOFF: Value = f64::EPSILON / 2.0;
+
+/// A polynomial as computed, and for each coefficient a bound on how far it
+/// may lie from the one exact arithmetic gives the written numbers.
+///
+/// Each number in an expression stands for the decimal it was written as, to
+/// within half an ulp, and every sum and product adds its own rounding. A
+/// coefficient no larger than its bound may be zero in exact arithmetic, as
+/// the residue `(s+0.1)*(s+0.2) - (s^2+0.3*s+0.02)` leaves is, and it is
+/// cleared. Any other coefficient is certainly not zero, however small it is
+/// beside the rest, as the s^3 coefficient of a filter written in seconds is.
+#[derive(Debug, Clone)]
+struct Bounded {
+    value: Poly,
+    error: Poly,
+}
+
+impl Bounded {
+    /// An exact polynomial.
+    fn exact(value: Poly) -> Self {
+        let error = vec![0.0; value.len()];
+        Self { value, error }
     }
-    poly_trim(
-        p.into_iter()
-            .map(|c| if c.abs() < 1e-12 * scale { 0.0 } else { c })
-            .collect(),
-    )
+
+    /// A number as written: within half an ulp of its decimal.
+    fn written(value: Value) -> Self {
+        Self {
+            value: vec![value],
+            error: vec![UNIT_ROUNDOFF * value.abs()],
+        }
+    }
+
+    /// The sum. Rounding moves coefficient k by at most u·(|a_k| + |b_k|).
+    fn add(&self, other: &Self) -> Self {
+        let value = poly_add(&self.value, &other.value);
+        let at = |p: &Poly, k: usize| p.get(k).copied().unwrap_or(0.0);
+        let error = (0..value.len())
+            .map(|k| {
+                at(&self.error, k)
+                    + at(&other.error, k)
+                    + UNIT_ROUNDOFF * (at(&self.value, k).abs() + at(&other.value, k).abs())
+            })
+            .collect();
+        Self { value, error }
+    }
+
+    fn neg(&self) -> Self {
+        Self {
+            value: poly_neg(&self.value),
+            error: self.error.clone(),
+        }
+    }
+
+    /// The product. Coefficient k sums the m products a_i·b_j with
+    /// i + j = k, so rounding moves it by at most γ_m·Σ|a_i·b_j|, with
+    /// γ_m = m·u/(1 − m·u) (Higham, Accuracy and Stability of Numerical
+    /// Algorithms, (3.5)); the factors' own errors add
+    /// Σ(|a_i|·e_j + e_i·|b_j| + e_i·e_j).
+    fn mul(&self, other: &Self) -> Self {
+        let value = poly_mul(&self.value, &other.value);
+        let length = self.value.len() + other.value.len() - 1;
+        let mut magnitude = vec![0.0; length];
+        let mut inherited = vec![0.0; length];
+        let mut terms = vec![0.0; length];
+        for (i, (a, ea)) in self.value.iter().zip(&self.error).enumerate() {
+            for (j, (b, eb)) in other.value.iter().zip(&other.error).enumerate() {
+                magnitude[i + j] += (a * b).abs();
+                inherited[i + j] += a.abs() * eb + ea * b.abs() + ea * eb;
+                terms[i + j] += 1.0;
+            }
+        }
+        let error = (0..value.len())
+            .map(|k| {
+                let rounding = terms[k] * UNIT_ROUNDOFF;
+                inherited[k] + rounding / (1.0 - rounding) * magnitude[k]
+            })
+            .collect();
+        Self { value, error }
+    }
+
+    /// The polynomial with every coefficient that may be zero cleared.
+    fn cleared(self) -> Poly {
+        poly_trim(
+            self.value
+                .iter()
+                .zip(&self.error)
+                .map(|(value, error)| if value.abs() <= *error { 0.0 } else { *value })
+                .collect(),
+        )
+    }
 }
 
 /// Rational function `num/den` in `s` times the delay `e^(-s·delay)`.
 #[derive(Debug, Clone)]
 struct Rational {
-    num: Poly,
-    den: Poly,
+    num: Bounded,
+    den: Bounded,
     delay: Value,
 }
 
 impl Rational {
+    /// An exact constant.
     fn constant(v: Value) -> Self {
         Self {
-            num: vec![v],
-            den: vec![1.0],
+            num: Bounded::exact(vec![v]),
+            den: Bounded::exact(vec![1.0]),
+            delay: 0.0,
+        }
+    }
+
+    /// A number as written.
+    fn written(v: Value) -> Self {
+        Self {
+            num: Bounded::written(v),
+            den: Bounded::exact(vec![1.0]),
             delay: 0.0,
         }
     }
 
     fn s() -> Self {
         Self {
-            num: vec![0.0, 1.0],
-            den: vec![1.0],
+            num: Bounded::exact(vec![0.0, 1.0]),
+            den: Bounded::exact(vec![1.0]),
             delay: 0.0,
         }
     }
 
     /// The value of a rational that does not depend on `s`.
     fn constant_value(&self) -> Option<Value> {
-        let num = poly_trim(self.num.clone());
-        let den = poly_trim(self.den.clone());
+        let num = poly_trim(self.num.value.clone());
+        let den = poly_trim(self.den.value.clone());
         (num.len() == 1 && den.len() == 1 && self.delay == 0.0).then(|| num[0] / den[0])
     }
 
     /// Whether the rational is `c - s·T`, the argument a delay factor takes.
     fn is_affine(&self) -> bool {
-        let num = poly_trim(self.num.clone());
-        let den = poly_trim(self.den.clone());
+        let num = poly_trim(self.num.value.clone());
+        let den = poly_trim(self.den.value.clone());
         den.len() == 1 && num.len() <= 2 && self.delay == 0.0
     }
 
     /// `exp(argument)`, which is realizable only for an argument `c - s·T`.
     fn exp(argument: &Self) -> Result<Self, String> {
-        let num = poly_trim(argument.num.clone());
-        let den = poly_trim(argument.den.clone());
+        let num = poly_trim(argument.num.value.clone());
+        let den = poly_trim(argument.den.value.clone());
         let affine = den.len() == 1 && num.len() <= 2 && argument.delay == 0.0;
         let delay = -num.get(1).copied().unwrap_or(0.0) / den[0];
         if !(affine && delay.is_finite() && delay >= 0.0) {
@@ -148,18 +237,27 @@ impl Rational {
                     .to_string(),
             );
         }
+        // exp(c + δ) − exp(c) = exp(c)·(exp(δ) − 1) for the error δ of
+        // c = n0/d0, and exp itself rounds within an ulp.
+        let x = num[0] / den[0];
+        let value = x.exp();
+        let x_error = (argument.num.error[0] + x.abs() * argument.den.error[0]) / den[0].abs()
+            + UNIT_ROUNDOFF * x.abs();
         Ok(Self {
-            num: vec![(num[0] / den[0]).exp()],
-            den: vec![1.0],
+            num: Bounded {
+                value: vec![value],
+                error: vec![value.abs() * (x_error.exp_m1() + 2.0 * UNIT_ROUNDOFF)],
+            },
+            den: Bounded::exact(vec![1.0]),
             delay,
         })
     }
 
     /// The common delay of two summed terms; a zero term takes the other's.
     fn sum_delay(&self, other: &Self) -> Result<Value, String> {
-        if poly_is_zero(&self.num) {
+        if poly_is_zero(&self.num.value) {
             Ok(other.delay)
-        } else if poly_is_zero(&other.num) || self.delay == other.delay {
+        } else if poly_is_zero(&other.num.value) || self.delay == other.delay {
             Ok(self.delay)
         } else {
             Err(
@@ -172,18 +270,15 @@ impl Rational {
 
     fn add(&self, other: &Self) -> Result<Self, String> {
         Ok(Self {
-            num: poly_add(
-                &poly_mul(&self.num, &other.den),
-                &poly_mul(&other.num, &self.den),
-            ),
-            den: poly_mul(&self.den, &other.den),
+            num: self.num.mul(&other.den).add(&other.num.mul(&self.den)),
+            den: self.den.mul(&other.den),
             delay: self.sum_delay(other)?,
         })
     }
 
     fn sub(&self, other: &Self) -> Result<Self, String> {
         self.add(&Self {
-            num: poly_neg(&other.num),
+            num: other.num.neg(),
             den: other.den.clone(),
             delay: other.delay,
         })
@@ -191,19 +286,19 @@ impl Rational {
 
     fn mul(&self, other: &Self) -> Self {
         Self {
-            num: poly_mul(&self.num, &other.num),
-            den: poly_mul(&self.den, &other.den),
+            num: self.num.mul(&other.num),
+            den: self.den.mul(&other.den),
             delay: self.delay + other.delay,
         }
     }
 
     fn div(&self, other: &Self) -> Result<Self, String> {
-        if poly_is_zero(&other.num) {
+        if poly_is_zero(&other.num.value) {
             return Err("division by zero inside LAPLACE expression".to_string());
         }
         Ok(Self {
-            num: poly_mul(&self.num, &other.den),
-            den: poly_mul(&self.den, &other.num),
+            num: self.num.mul(&other.den),
+            den: self.den.mul(&other.num),
             delay: self.delay - other.delay,
         })
     }
@@ -506,7 +601,7 @@ impl Term {
     fn rational(&self) -> Result<Rational, Unrealizable> {
         use Unrealizable::Error;
         match self {
-            Self::Number(value) => Ok(Rational::constant(*value)),
+            Self::Number(value) => Ok(Rational::written(*value)),
             Self::S => Ok(Rational::s()),
             Self::Negate(term) => Rational::constant(0.0)
                 .sub(&term.rational()?)
@@ -802,8 +897,8 @@ pub(super) fn parse_laplace(
     if !(rational.delay.is_finite() && rational.delay >= 0.0) {
         return Err("LAPLACE expression divides by exp(-s*T), a time advance".to_string());
     }
-    let mut num = poly_clean(rational.num);
-    let mut den = poly_clean(rational.den);
+    let mut num = rational.num.cleared();
+    let mut den = rational.den.cleared();
     if poly_is_zero(&den) {
         return Err("LAPLACE transfer function has a zero denominator".to_string());
     }
@@ -1262,5 +1357,72 @@ mod tests {
             }
             other => panic!("expected behavioral output, got {other:?}"),
         }
+    }
+
+    /// `num/den` normalized by the constant term of `den`, against the closed
+    /// form. Each normalized coefficient of these filters is a quotient of
+    /// two products, each of at most five rounded factors and with no
+    /// cancellation, so it lies within γ_11 of exact; the closed form, from
+    /// the same doubles, takes at most three roundings. They differ by less
+    /// than 16 unit roundoffs.
+    fn assert_normalized(got: (&[Value], &[Value]), closed: (&[Value], &[Value])) {
+        assert_eq!(got.0.len(), closed.0.len(), "numerator {:?}", got.0);
+        assert_eq!(got.1.len(), closed.1.len(), "denominator {:?}", got.1);
+        let bound = 16.0 * UNIT_ROUNDOFF;
+        let scale = got.1[0];
+        for (part, got, closed) in [
+            ("numerator", got.0, closed.0),
+            ("denominator", got.1, closed.1),
+        ] {
+            for (power, (got, closed)) in got.iter().zip(closed).enumerate() {
+                let normalized = got / scale;
+                assert!(
+                    ((normalized - closed) / closed).abs() <= bound,
+                    "{part} s^{power}: {normalized:e} against {closed:e}"
+                );
+            }
+        }
+    }
+
+    /// The states a LAPLACE source is realized with.
+    fn realized_states(text: &str) -> usize {
+        synthesize_laplace(&no_parameter, "e1", "out", "0", "v(in)", text, true, 1)
+            .unwrap()
+            .iter()
+            .filter(|element| matches!(element.kind, ElementKind::Capacitor { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_second_order_filter_written_in_seconds_keeps_its_s_squared_term() {
+        // At 1 MHz the s^2 coefficient is 2.5e-14 of the constant term.
+        let text = "1/(1+1.414*s/6.283e6+(s/6.283e6)*(s/6.283e6))";
+        let w: Value = 6.283e6;
+        let (num, den, _) = parse_rational_in_s(&no_parameter, text).unwrap();
+        assert_normalized((&num, &den), (&[1.0], &[1.0, 1.414 / w, 1.0 / (w * w)]));
+        assert_eq!(realized_states(text), 2);
+    }
+
+    #[test]
+    fn a_third_order_filter_written_in_seconds_keeps_its_s_cubed_term() {
+        // A 10 kHz Butterworth: the s^3 coefficient is 4.0e-15 of the constant
+        // term.
+        let text = "1/(1+2*s/6.2832e4+2*(s/6.2832e4)^2+(s/6.2832e4)^3)";
+        let w: Value = 6.2832e4;
+        let (num, den, _) = parse_rational_in_s(&no_parameter, text).unwrap();
+        assert_normalized(
+            (&num, &den),
+            (&[1.0], &[1.0, 2.0 / w, 2.0 / (w * w), 1.0 / (w * w * w)]),
+        );
+        assert_eq!(realized_states(text), 3);
+    }
+
+    #[test]
+    fn a_residue_within_rounding_of_zero_is_cleared() {
+        // (s+0.1)(s+0.2) − (s^2+0.3s+0.02) is zero for the decimals written;
+        // the doubles leave a residue of about 5.6e-17 in the s coefficient.
+        let (num, den, _) =
+            parse_rational_in_s(&no_parameter, "1/(1+(s+0.1)*(s+0.2)-(s^2+0.3*s+0.02))").unwrap();
+        assert_eq!((num.len(), den.len()), (1, 1), "{num:?} / {den:?}");
     }
 }
