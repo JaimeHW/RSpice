@@ -237,7 +237,6 @@ pub fn show(
         .take()
         .or_else(|| show_go_to_line(ui, editor_id, || buffer.line_count(), workbench.messages()));
 
-    let mut completion_changed = false;
     let changed;
     let cursor_line;
     let cursor_column;
@@ -406,9 +405,11 @@ pub fn show(
         netlist.signature_help.open = false;
     }
 
-    // Completion is an edit and therefore exists only for project-owned source.
+    // Completion is an edit and therefore exists only for project-owned
+    // source. The editor makes it, as a step of its own history, and the
+    // frame it lands in commits it as it commits typing.
     if let Some(reading) = &caret_reading
-        && let Some((start, end, text, caret)) = completion::show(
+        && let Some((range, text)) = completion::show(
             ui,
             netlist,
             anchor,
@@ -418,9 +419,7 @@ pub fn show(
             workbench.messages(),
         )
     {
-        completion_changed = true;
-        buffer.replace_range(start..end, &text);
-        completion::place_caret(ui, editor_id, caret);
+        completion::accept(ui, editor_id, range, text);
     }
     show_signature_help(ui, netlist, editor_id, anchor, workbench.messages());
 
@@ -428,7 +427,7 @@ pub fn show(
     // runs once the page has drawn, before anything else the frame raised.
     // Even if a future UI path reports a change for read-only content, it
     // cannot implicitly create `workspace.netlist_source`.
-    if changed || completion_changed {
+    if changed {
         workbench.outbox.push(NetlistEditorRequest::Commit {
             front: netlist.front.clone(),
             cursor_line,

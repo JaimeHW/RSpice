@@ -243,3 +243,43 @@ fn undo_past_the_editor_history_steps_the_decks_own_edit() {
     replay.frame(Vec::new());
     assert_eq!(shown(&replay), replaced, "the next frame draws it");
 }
+
+/// A completion is one step of the editor's history: Undo takes back the
+/// name it put in place, and the next Undo the typing before it.
+#[test]
+fn a_completion_is_one_undo_and_the_typing_before_it_is_the_next() {
+    let mut replay = Replay::new();
+    author_deck(&mut replay);
+    pause(&mut replay);
+    let before = committed(&replay);
+    for text in [".", "t", "r"] {
+        typed(&mut replay, text);
+    }
+    assert!(
+        replay.app.state.code.netlist.completion_open,
+        "the list is open on what is typed"
+    );
+    replay.frame(key(Key::Tab, Modifiers::NONE));
+    replay.frame(Vec::new());
+    let completed = committed(&replay);
+    assert!(
+        completed.starts_with(&format!("{before}.tr")) && completed.len() > before.len() + 3,
+        "Tab puts the row in place: {completed:?}"
+    );
+
+    undo(&mut replay);
+    assert_eq!(
+        committed(&replay),
+        format!("{before}.tr"),
+        "Undo takes the completion back"
+    );
+    undo(&mut replay);
+    assert_eq!(
+        committed(&replay),
+        before,
+        "the next Undo takes the typing back"
+    );
+    redo(&mut replay);
+    redo(&mut replay);
+    assert_eq!(committed(&replay), completed, "Redo puts both back");
+}

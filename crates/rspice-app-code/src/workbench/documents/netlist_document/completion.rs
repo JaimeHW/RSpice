@@ -321,9 +321,9 @@ pub fn consume_keys(ui: &Ui, state: &NetlistDocumentState, menu_open: bool) -> (
 }
 
 /// Drive the popover for this frame: trigger detection, rendering, and
-/// acceptance. The caret's line reads as `reading` says. Returns the byte
-/// splice to apply, if a completion landed:
-/// `(start, end, replacement, caret_char_index)`.
+/// acceptance. The caret's line reads as `reading` says. Returns, when a row
+/// is accepted, the characters of the text it replaces, the typed start of
+/// the name up to the caret, and what replaces them.
 pub fn show(
     ui: &mut Ui,
     state: &mut NetlistDocumentState,
@@ -332,7 +332,7 @@ pub fn show(
     reading: &CaretReading,
     keys: (i32, bool, bool),
     messages: MessageCatalog,
-) -> Option<(usize, usize, String, usize)> {
+) -> Option<(std::ops::Range<usize>, String)> {
     let (move_delta, accept, dismiss) = keys;
 
     if dismiss || state.shown_language_off() {
@@ -425,32 +425,26 @@ pub fn show(
     let take = if accept { Some(selected) } else { clicked };
 
     if let Some(chosen) = take.and_then(|index| candidates.row(index)) {
-        // A token is ASCII, a byte to a character.
-        let placed_caret = anchor.caret_char_index - token.len() + chosen.insert.chars().count();
         state.completion_open = false;
-        return Some((
-            from + token_start,
-            caret,
-            chosen.insert.clone(),
-            placed_caret,
-        ));
+        // A token is ASCII, a byte to a character.
+        let caret = anchor.caret_char_index;
+        return Some((caret - token.len()..caret, chosen.insert.clone()));
     }
 
     state.completion_open = true;
     None
 }
 
-/// After a completion splice, park the caret right after the insertion.
-///
-/// The splice reaches the editor as a source change, so the caret has to
-/// arrive the same way — as a request the editor applies once it has
-/// synchronized against the new bytes.
-pub fn place_caret(ui: &Ui, editor_id: egui::Id, char_index: usize) {
+/// Have the editor `editor_id` put `text` in place of the characters `range`
+/// as an edit of its own, one step of its history, the caret after it, and
+/// keep the keyboard. The edit lands on the next frame, which this asks for.
+pub fn accept(ui: &Ui, editor_id: egui::Id, range: std::ops::Range<usize>, text: String) {
     let ctx = ui.ctx();
-    crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
-        ctx, editor_id, char_index,
+    crate::workbench::text_editor::text_editor_commands::queue_text_replacement(
+        ctx, editor_id, range, text,
     );
     ctx.memory_mut(|memory| memory.request_focus(editor_id));
+    ctx.request_repaint();
 }
 
 /// The part of `buffer` the popover reads for the caret at byte `caret`, and
