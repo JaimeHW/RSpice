@@ -5013,3 +5013,35 @@ r4 onor 0 1k
         assert_eq!(ac, Complex64::new(slope, 0.0), "V({node})");
     }
 }
+
+/// inductoric's AC admittance is an inductor's, 1/(jωL): through 1 kΩ from a
+/// unit drive, V(n) = jωL/(R + jωL), 0.003932 + j0.06258 at 1 kHz for 10 mH,
+/// as LTspice 26.1.1 gives for the native inductor. ngspice-46 stamps jωL, a
+/// capacitor's admittance, and gives 2.533e-10 − j1.5916e-5. At DC the
+/// inductor is a short its conductance port cannot hold, which AC refuses by
+/// name.
+#[test]
+fn inductoric_ac_admittance_is_an_inductors() {
+    let deck = "\
+* inductoric AC
+vin in 0 dc 0 ac 1
+rs in n 1k
+a1 n 0 ind1
+.model ind1 inductoric (l=10m ic=1m)
+.end
+";
+    let reactance = Complex64::new(0.0, 2.0 * std::f64::consts::PI * 1e3 * 10e-3);
+    let want = reactance / (reactance + 1e3);
+    let got = ac_voltage_at(deck, "n", 1e3);
+    // A two-node complex solve: a few dozen roundings, none cancelling.
+    assert!(
+        (got - want).norm() <= 64.0 * f64::EPSILON * want.norm(),
+        "V(n) {got} against {want}"
+    );
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let error = Engine::default()
+        .run_ac(&netlist, &[0.0])
+        .expect_err("an inductor at DC is a short no conductance port holds")
+        .to_string();
+    assert!(error.contains("A1"), "{error}");
+}

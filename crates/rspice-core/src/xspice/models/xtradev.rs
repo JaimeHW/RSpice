@@ -2618,15 +2618,19 @@ impl CodeModel for InductorIc {
             return Vec::new();
         };
         let omega = 2.0 * std::f64::consts::PI * frequency;
-        if !omega.is_finite() || omega == 0.0 {
+        if !omega.is_finite() {
             return Vec::new();
         }
-        let partial = omega * inductance;
-        if partial.is_finite() {
-            vec![("ind".to_string(), Complex64::new(0.0, partial))]
-        } else {
-            Vec::new()
+        // An inductor's admittance, 1/(jωL). ngspice-46 stamps jωL, a
+        // capacitor's form; LTspice's AC of the native inductor decides. At
+        // DC the inductor is a short no conductance port holds: the
+        // admittance is infinite, and AC refuses it by name. Where ωL
+        // overflows, the inductor is open.
+        let reactance = omega * inductance;
+        if reactance.is_infinite() {
+            return Vec::new();
         }
+        vec![("ind".to_string(), Complex64::new(0.0, -1.0 / reactance))]
     }
 }
 
