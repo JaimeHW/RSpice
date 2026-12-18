@@ -567,7 +567,7 @@ macro_rules! spice_ops {
         /// [`SpiceOp::ALL`] is generated with the enum, so a new operation is
         /// listed the moment it exists, and [`SpiceOp::eval`] matches without
         /// a wildcard, so it cannot exist without a value.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum SpiceOp {
             $($(#[$doc])* $name,)*
         }
@@ -902,5 +902,98 @@ mod tests {
             SpiceOp::pwr(Xyce).eval(&[x, 1.5]).to_bits(),
             real_function_pwr(x, 1.5, Xyce).to_bits()
         );
+    }
+}
+
+/// The argument grid every differential check of these functions visits.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod grid {
+    use super::{
+        EXPR_ZERO_TOLERANCE, LOGARITHM_MIN_ARGUMENT, XYCE_ATANH_EPSILON,
+        XYCE_TANH_SATURATION_THRESHOLD,
+    };
+    use crate::Value;
+
+    /// Whether two results are the same: equal bits, or both NaN whatever
+    /// their payloads.
+    #[inline]
+    pub fn same_bits(a: Value, b: Value) -> bool {
+        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+    }
+
+    /// Signed zeros, subnormals, the ends of the normal range, the
+    /// functions' own thresholds and the values a step away from each, the
+    /// infinities and NaN.
+    pub fn edges() -> Vec<Value> {
+        let magnitudes = [
+            0.0,
+            Value::from_bits(1),
+            Value::MIN_POSITIVE,
+            1.0e-300,
+            LOGARITHM_MIN_ARGUMENT,
+            1.0e-14,
+            EXPR_ZERO_TOLERANCE.next_down(),
+            EXPR_ZERO_TOLERANCE,
+            EXPR_ZERO_TOLERANCE.next_up(),
+            1.0 / 3.0,
+            0.5,
+            1.0 - XYCE_ATANH_EPSILON,
+            1.0f64.next_down(),
+            1.0,
+            1.0f64.next_up(),
+            std::f64::consts::FRAC_PI_2,
+            2.0,
+            3.0,
+            XYCE_TANH_SATURATION_THRESHOLD.next_down(),
+            XYCE_TANH_SATURATION_THRESHOLD,
+            XYCE_TANH_SATURATION_THRESHOLD.next_up(),
+            709.78,
+            1.0e300,
+            Value::MAX,
+            Value::INFINITY,
+        ];
+        let mut values: Vec<Value> = magnitudes
+            .iter()
+            .flat_map(|&magnitude| [magnitude, -magnitude])
+            .collect();
+        values.push(Value::NAN);
+        values
+    }
+
+    /// A seeded stream of arguments: half log-uniform in magnitude across the
+    /// normal range, half uniform in [-4, 4], with random signs.
+    pub struct Points(u64);
+
+    impl Points {
+        /// The stream for `seed`.
+        pub fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn bits(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn unit(&mut self) -> Value {
+            (self.bits() >> 11) as Value / (1u64 << 53) as Value
+        }
+    }
+
+    impl Iterator for Points {
+        type Item = Value;
+
+        fn next(&mut self) -> Option<Value> {
+            let sign = if self.bits() & 1 == 0 { 1.0 } else { -1.0 };
+            let magnitude = if self.bits() & 2 == 0 {
+                10f64.powf(self.unit() * 616.0 - 308.0)
+            } else {
+                4.0 * self.unit()
+            };
+            Some(sign * magnitude)
+        }
     }
 }

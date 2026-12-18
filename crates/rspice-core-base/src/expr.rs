@@ -11,6 +11,8 @@ mod ast;
 #[doc(hidden)]
 pub mod behavioral_derivative;
 mod compiler;
+#[cfg(test)]
+mod differential_tests;
 mod file_table;
 mod kernel;
 mod parser;

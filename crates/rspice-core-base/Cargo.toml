@@ -111,5 +111,9 @@ rspice-veriloga-runtime = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# The shared argument grid of the expression differential checks.
+rspice-veriloga-runtime = { workspace = true, features = ["serde", "test-support"] }
+
 [lints]
 workspace = true
