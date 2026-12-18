@@ -201,7 +201,11 @@ class WorkbenchBrowser:
             arguments.extend(["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
         if self.software_webgpu:
             # Select Dawn's software adapter without changing the compositor.
-            arguments.extend(["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"])
+            # On a GPU-less runner Chrome 159 starts its GPU process on
+            # SwiftShader only when SwiftShader is allowed; without it WebGPU
+            # has no context provider and offers no adapter at all.
+            arguments.extend(["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
+                              "--enable-unsafe-swiftshader"])
         response = self.command("POST", "/session", {"capabilities": {"alwaysMatch": {
             "browserName": "chrome", "goog:loggingPrefs": {"browser": "ALL"},
             "goog:chromeOptions": {"binary": self.browser, "args": arguments,
@@ -252,7 +256,13 @@ class WorkbenchBrowser:
             } : null), error => done({error: String(error)}));
         """})
         if not adapter or "error" in adapter:
-            raise AssertionError(f"No usable WebGPU adapter: {adapter}")
+            try:
+                gpu = self.cdp("SystemInfo.getInfo", {})["gpu"]
+                status = {"featureStatus": gpu.get("featureStatus"),
+                          "devices": gpu.get("devices")}
+            except (RuntimeError, KeyError) as error:
+                status = f"unavailable: {error!r}"
+            raise AssertionError(f"No usable WebGPU adapter: {adapter}; Chrome GPU status: {status}")
         if self.software_webgpu and adapter["architecture"] != "swiftshader":
             raise AssertionError(f"SwiftShader was requested but not selected: {adapter}")
         return adapter
