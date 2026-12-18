@@ -149,6 +149,8 @@ pub(super) fn tones_editor(
                 }
                 trailing.push(commit_tones(&next));
             }
+            // The stimulus table offers no Paste press.
+            ToneTableEvent::Paste(_) => {}
         }
     }
     if let Some((severity, text)) = problem(stage) {

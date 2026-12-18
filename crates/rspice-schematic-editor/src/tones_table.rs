@@ -2,6 +2,10 @@
 //! amplitude, frequency and phase in three cells, a press over the table that
 //! adds a tone and one on each row that removes it.
 //!
+//! An E or G source's frequency table is the same table with its own
+//! columns, each head carrying the unit its caller gives, and a press that
+//! pastes three columns from the clipboard.
+//!
 //! The stimulus editor and Component Properties both edit added tones in this
 //! table, and both read and write the field through
 //! [`rspice_design::properties::tones_table`] and
@@ -32,6 +36,8 @@ const CELL_GAP: f32 = 6.0;
 /// The Add press, and the room the title row keeps for it.
 const ADD_SIZE: egui::Vec2 = egui::vec2(72.0, 22.0);
 const ADD_ROOM: f32 = 86.0;
+/// The room the title row keeps for a Paste press besides Add.
+const PASTE_ROOM: f32 = 80.0;
 
 /// The words a table is drawn and announced with, in its caller's language.
 pub trait ToneTableWords {
@@ -49,6 +55,11 @@ pub trait ToneTableWords {
     fn row(&self, tone: usize, values: [&str; 3]) -> String;
     /// The press that removes tone `tone`, counted from 1.
     fn remove(&self, tone: usize) -> String;
+    /// The press that pastes rows from the clipboard, where the caller
+    /// offers one.
+    fn paste(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The text a cell shows when it is not being typed into, where that is not
@@ -74,13 +85,16 @@ pub enum ToneTableEvent {
     Add,
     /// The press that removes the tone at this row, counted from 0.
     Remove(usize),
+    /// The clipboard's text, which the Paste press asked for.
+    Paste(String),
 }
 
 /// One table of added tones.
 pub struct ToneTable<'a> {
     id_salt: &'a str,
     rows: &'a [[String; 3]],
-    amplitude_unit: &'a str,
+    /// Each column's unit, in its head and in what a row says.
+    units: [&'a str; 3],
     read_only: bool,
     words: &'a dyn ToneTableWords,
 }
@@ -98,10 +112,19 @@ impl<'a> ToneTable<'a> {
         Self {
             id_salt,
             rows,
-            amplitude_unit,
+            units: [amplitude_unit, "Hz", "deg"],
             read_only: false,
             words,
         }
+    }
+
+    /// Head the columns with these units instead: a frequency table's
+    /// hertz and the units its response is stated in. A column with no unit
+    /// is headed by its name alone.
+    #[must_use]
+    pub fn units(mut self, units: [&'a str; 3]) -> Self {
+        self.units = units;
+        self
     }
 
     /// Draw every value as the fact it is, with no press and no field.
@@ -137,6 +160,7 @@ impl<'a> ToneTable<'a> {
         let mut events = Vec::new();
         ui.add_space(TABLE_GAP);
         self.title_row(ui, &mut events);
+        self.take_paste(ui, &mut events);
         if self.rows.is_empty() {
             return events;
         }
@@ -161,18 +185,55 @@ impl<'a> ToneTable<'a> {
 
     /// Each column's head, with its unit.
     fn heads(&self) -> [String; 3] {
-        let units = [self.amplitude_unit, "Hz", "deg"];
-        std::array::from_fn(|column| format!("{} ({})", self.words.column(column), units[column]))
+        std::array::from_fn(|column| match self.units[column] {
+            "" => self.words.column(column),
+            unit => format!("{} ({unit})", self.words.column(column)),
+        })
+    }
+
+    /// The frame the Paste press asked for the clipboard in.
+    fn paste_asked_id(&self) -> egui::Id {
+        egui::Id::new((self.id_salt, "paste asked"))
+    }
+
+    /// The clipboard's text, on the frames just after the Paste press asked
+    /// for it.
+    fn take_paste(&self, ui: &mut Ui, events: &mut Vec<ToneTableEvent>) {
+        let id = self.paste_asked_id();
+        let Some(asked) = ui.data(|data| data.get_temp::<u64>(id)) else {
+            return;
+        };
+        if ui.ctx().cumulative_frame_nr() > asked + 2 {
+            ui.data_mut(|data| data.remove::<u64>(id));
+            return;
+        }
+        let pasted = ui.input_mut(|input| {
+            let text = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            if text.is_some() {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            }
+            text
+        });
+        if let Some(text) = pasted {
+            ui.data_mut(|data| data.remove::<u64>(id));
+            events.push(ToneTableEvent::Paste(text));
+        }
     }
 
     /// The title, and the Add press at the row's end.
     fn title_row(&self, ui: &mut Ui, events: &mut Vec<ToneTableEvent>) {
         let width = ui.available_width();
         let (row, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
+        let paste = self.words.paste().filter(|_| !self.read_only);
         let room = if self.read_only {
             0.0
         } else {
-            ADD_ROOM.min(row.width())
+            (ADD_ROOM + if paste.is_some() { PASTE_ROOM } else { 0.0 }).min(row.width())
         };
         let lead = Rect::from_min_max(row.min, egui::pos2(row.right() - room, row.bottom()));
         let clip = ui.clip_rect();
@@ -213,6 +274,21 @@ impl<'a> ToneTable<'a> {
         .clicked()
         {
             events.push(ToneTableEvent::Add);
+        }
+        if let Some(label) = paste {
+            tail_ui.add_space(CELL_GAP);
+            if rspice_ui_kit::widgets::Button::new(&label)
+                .ghost()
+                .compact()
+                .show(&mut tail_ui)
+                .clicked()
+            {
+                let frame = tail_ui.ctx().cumulative_frame_nr();
+                tail_ui.data_mut(|data| data.insert_temp(self.paste_asked_id(), frame));
+                tail_ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
         }
     }
 
@@ -268,9 +344,8 @@ impl<'a> ToneTable<'a> {
             egui::Sense::hover(),
         );
         let tone = &self.rows[index];
-        let units = [self.amplitude_unit, "Hz", "deg"];
         let values: [String; 3] = std::array::from_fn(|column| {
-            format!("{} {}", tone[column], units[column])
+            format!("{} {}", tone[column], self.units[column])
                 .trim()
                 .to_owned()
         });

@@ -263,6 +263,10 @@ pub fn property_form(
         .filter(|definition| definition.name != "name")
         .filter(|definition| !(kind.is_pwl_source() && definition.name == "pwl_data"))
         .filter(|definition| !(is_multi_tone(kind) && definition.name == "tones"))
+        .filter(|definition| {
+            !(is_transfer_source(kind)
+                && definition.name == rspice_design::schematic::transfer::TABLE_FIELD)
+        })
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
         .filter(|definition| {
             property_is_visible(definition, &definition.visibility_condition, sheet, values)
@@ -492,6 +496,15 @@ fn parameters_contents(
             let tones_in_a_group = groups
                 .iter()
                 .any(|group| tones_group.as_deref() == Some(group.category.as_str()));
+            // An E or G source's frequency table stands under its group too,
+            // while its Mode is the frequency table.
+            let table_group = is_transfer_source(component_type)
+                .then(|| sheet.get(rspice_design::schematic::transfer::TABLE_FIELD))
+                .flatten()
+                .filter(|table| {
+                    property_is_visible(table, &table.visibility_condition, sheet, &draft.values)
+                })
+                .map(|table| table.category.clone());
             for group in &groups {
                 ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
                 let open = group.category.is_empty()
@@ -523,6 +536,10 @@ fn parameters_contents(
                         advisories,
                         pane.driven_by.is_some(),
                     );
+                }
+                if table_group.as_deref() == Some(group.category.as_str()) {
+                    ui.add_space(ROW_GAP);
+                    frequency_table(ui, draft, component_type, pane.driven_by.is_some());
                 }
             }
 
@@ -1416,6 +1433,201 @@ fn is_multi_tone(kind: rspice_design::schematic::component_type::ComponentType) 
         kind,
         ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone
     )
+}
+
+/// Whether `kind` is an E or G source, whose frequency table the form edits
+/// in its table rather than as one field.
+fn is_transfer_source(kind: rspice_design::schematic::component_type::ComponentType) -> bool {
+    use rspice_design::schematic::component_type::ComponentType;
+    matches!(kind, ComponentType::Vcvs | ComponentType::Vccs)
+}
+
+/// A frequency table's words, its columns named for the units its entries
+/// are stated in.
+struct FrequencyWords {
+    columns: [(&'static str, &'static str); 3],
+}
+
+impl crate::tones_table::ToneTableWords for FrequencyWords {
+    fn title(&self, entries: usize) -> String {
+        format!("Frequency table \u{b7} {entries}")
+    }
+
+    fn add(&self) -> String {
+        "Add".to_owned()
+    }
+
+    fn column(&self, column: usize) -> String {
+        self.columns[column.min(2)].0.to_owned()
+    }
+
+    fn cell(&self, head: &str, entry: usize) -> String {
+        format!("{head} of entry {entry}")
+    }
+
+    fn row(&self, entry: usize, [frequency, first, second]: [&str; 3]) -> String {
+        format!("Entry {entry}: {frequency}, {first}, {second}")
+    }
+
+    fn remove(&self, entry: usize) -> String {
+        format!("Remove entry {entry}")
+    }
+
+    fn paste(&self) -> Option<String> {
+        Some("Paste".to_owned())
+    }
+}
+
+/// An E or G source's frequency table, in the table the added tones of a
+/// multi-tone sine are edited in: one entry a row, its frequency and the two
+/// parts of its response, each column headed with the unit the Table units
+/// setting states it in. A cell left writes the table back in order of
+/// frequency; a cell whose text is no value keeps the text, with the reason
+/// under the table, and holds Apply back until it is put right. Paste
+/// replaces the table with three columns from the clipboard.
+fn frequency_table(
+    ui: &mut Ui,
+    draft: &mut ComponentPropertyDraft,
+    kind: rspice_design::schematic::component_type::ComponentType,
+    read_only: bool,
+) {
+    use crate::tones_table::{INSET, TABLE_GAP, ToneTable, ToneTableEvent};
+    use rspice_design::properties::field_text_problem;
+    use rspice_design::schematic::component_type::ComponentType;
+    use rspice_design::schematic::transfer::{
+        DEFAULT_TABLE, TABLE_FIELD, TABLE_UNITS, TABLE_UNITS_FIELD, new_table_row,
+        pasted_table_rows, table_columns, table_problem, table_rows, table_text,
+    };
+
+    let text_of = |value: Option<&PropertyValue>| match value {
+        Some(PropertyValue::String(text) | PropertyValue::Expression(text)) => Some(text.clone()),
+        Some(PropertyValue::Enum { selected, .. }) => Some(selected.clone()),
+        _ => None,
+    };
+    let text = text_of(draft.get_value(TABLE_FIELD)).unwrap_or_else(|| DEFAULT_TABLE.to_owned());
+    let units =
+        text_of(draft.get_value(TABLE_UNITS_FIELD)).unwrap_or_else(|| TABLE_UNITS[0].to_owned());
+    let gain_unit = if kind == ComponentType::Vccs { "S" } else { "" };
+    let columns = table_columns(&units, gain_unit);
+    let rows = table_rows(&text);
+    let cell = |slot: usize| format!("{TABLE_FIELD}.{slot}");
+    let definition = |slot: usize| {
+        let (name, unit) = columns[slot % 3];
+        PropertyDefinition::new(cell(slot))
+            .with_display_name(format!("{name} of entry {}", slot / 3 + 1))
+            .with_type(PropertyType::Number)
+            .with_unit(unit)
+    };
+    let problem = table_problem(&rows);
+    let kept = |slot: usize| {
+        let name = cell(slot);
+        draft
+            .validation_errors
+            .contains_key(&name)
+            .then(|| draft.numeric_text_draft(&name).map(str::to_owned))
+            .flatten()
+    };
+    let refused = |slot: usize, _: &str| {
+        draft.validation_errors.contains_key(&cell(slot))
+            || problem
+                .as_ref()
+                .is_some_and(|(entry, _)| slot.is_multiple_of(3) && slot / 3 == *entry)
+    };
+    let words = FrequencyWords { columns };
+    let events = ToneTable::new("component_properties.frequency_table", &rows, "", &words)
+        .units(columns.map(|(_, unit)| unit))
+        .read_only(read_only)
+        .show(ui, &kept, &refused, &mut |_| {});
+
+    let paste_refusal = ui.make_persistent_id("component_properties.frequency_table.paste");
+    let mut next = rows.clone();
+    let mut changed = false;
+    // Cells first, then the presses that move rows, so a cell left by the
+    // same press is written into the entry it was typed into.
+    for event in &events {
+        if let ToneTableEvent::Left {
+            slot,
+            text,
+            escaped: false,
+        } = event
+        {
+            let problem = field_text_problem(&definition(*slot), text);
+            draft.update_numeric_text_draft(&cell(*slot), text.clone(), problem.clone());
+            if problem.is_none()
+                && let Some(row) = next.get_mut(slot / 3)
+            {
+                row[slot % 3] = text.trim().to_owned();
+                changed = true;
+            }
+        }
+    }
+    for event in events {
+        match event {
+            ToneTableEvent::Add => {
+                next.push(new_table_row(&next, &units));
+                changed = true;
+            }
+            ToneTableEvent::Remove(index) if index < next.len() => {
+                next.remove(index);
+                changed = true;
+            }
+            ToneTableEvent::Paste(text) => match pasted_table_rows(&text) {
+                Ok(pasted) => {
+                    next = pasted;
+                    changed = true;
+                    ui.data_mut(|data| data.remove::<String>(paste_refusal));
+                }
+                Err(reason) => ui.data_mut(|data| {
+                    data.insert_temp(paste_refusal, format!("Nothing was pasted: {reason}."));
+                }),
+            },
+            _ => {}
+        }
+    }
+    if changed {
+        // The rows move to their frequency's place, so a cell's kept text
+        // no longer belongs to its slot.
+        for slot in 0..(rows.len().max(next.len()) + 1) * 3 {
+            if draft.validation_errors.contains_key(&cell(slot)) {
+                draft.update_numeric_text_draft(&cell(slot), String::new(), None);
+            }
+        }
+        draft.set_value(TABLE_FIELD, PropertyValue::String(table_text(&next)));
+    }
+
+    // The table's problems under it: a cell's text that is no value, what
+    // the engine refuses in the entries, and a paste that was refused.
+    let cells = (0..rows.len().max(next.len()) * 3)
+        .filter_map(|slot| draft.validation_errors.get(&cell(slot)).cloned());
+    let refusals = cells.clone().count() + usize::from(problem.is_some());
+    let hint = cells
+        .chain(problem.map(|(_, message)| message))
+        .chain(ui.data(|data| data.get_temp::<String>(paste_refusal)))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    if !hint.is_empty() {
+        let width = ui.available_width() - INSET;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, width)));
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(
+                ui.available_width(),
+                galley.size().y.max(HINT_LINE_H) + TRACK_GAP,
+            ),
+            Sense::hover(),
+        );
+        let palette = Tokens::get(ui.ctx()).color;
+        ui.painter().galley(
+            egui::pos2(rect.left() + INSET, rect.top() + TRACK_GAP),
+            galley,
+            if refusals > 0 {
+                palette.err
+            } else {
+                palette.text_faint
+            },
+        );
+        response.on_hover_text(hint);
+    }
+    ui.add_space(TABLE_GAP);
 }
 
 /// The table's words.
