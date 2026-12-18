@@ -214,7 +214,10 @@ pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
     if refused_before || cx.state.generated.building(key) {
         return;
     }
-    let build = match GeneratedDeckBuild::of(cx.model, key, cx.wb.messages()) {
+    let build = match next_generated_revision(cx.model, &cx.state.generated)
+        .map_err(GeneratedRefusal::Kept)
+        .and_then(|revision| GeneratedDeckBuild::of(cx.model, key, revision, cx.wb.messages()))
+    {
         Ok(build) => build,
         Err(refusal) => {
             cx.state.generated.let_go();
@@ -284,11 +287,22 @@ fn land(
         Ok(next) => next,
         Err(error) => return failed(cx, GeneratedRefusal::Kept(error)),
     };
-    let generated_document =
-        match publish_generated_document(cx.model, built.artifact, next, cx.wb.messages()) {
+    // The build made the document it lands, at the revision after the last
+    // one shown when it was taken; only new inputs move that on, and new
+    // inputs let the build go. Should it have moved all the same, the
+    // document is made again here.
+    let generated_document = if built.document.revision() == next {
+        built.document
+    } else {
+        let Some(artifact) = built.document.generated_artifact().cloned() else {
+            let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
+            return failed(cx, GeneratedRefusal::Kept(error));
+        };
+        match publish_generated_document(cx.model, artifact, next, cx.wb.messages()) {
             Ok(document) => document,
             Err(error) => return failed(cx, GeneratedRefusal::Kept(error)),
-        };
+        }
+    };
     if let (Some(previous), Some(current)) = (
         cx.model
             .netlist_artifacts
@@ -467,11 +481,11 @@ impl std::fmt::Display for GeneratedRefusal {
     }
 }
 
-/// A build of the Generated netlist, kept: the deck as the page shows it,
-/// and what the generator raised while writing it.
+/// A build of the Generated netlist, kept: the document the page shows it
+/// in, and what the generator raised while writing it.
 #[derive(Debug, Clone)]
 pub struct GeneratedDeck {
-    artifact: GeneratedArtifact,
+    document: NetlistDocument,
     warnings: Vec<String>,
 }
 
@@ -480,12 +494,14 @@ pub type GeneratedDeckAnswer = Result<GeneratedDeck, GeneratedRefusal>;
 
 /// What building the Generated netlist reads, taken from the model on the
 /// frame: the deck's request, the design its lines are read back to, the
-/// Verilog-A its parts bind, and what the artifact records of its inputs.
+/// Verilog-A its parts bind, what the artifact records of its inputs, and
+/// the revision its document takes.
 pub struct GeneratedDeckBuild {
     request: DesignDeckRequest,
     root: CellViewRef,
     veriloga: Vec<BoundVerilogA>,
     input: GenerationInput,
+    revision: crate::product::ObjectRevision,
     messages: MessageCatalog,
 }
 
@@ -504,6 +520,7 @@ impl GeneratedDeckBuild {
     pub fn of(
         model: &Model,
         key: crate::product::ContentDigest,
+        revision: crate::product::ObjectRevision,
         messages: MessageCatalog,
     ) -> Result<Self, GeneratedRefusal> {
         Ok(Self {
@@ -511,12 +528,13 @@ impl GeneratedDeckBuild {
             root: model.plan_root_reference(),
             veriloga: bound_veriloga(model, messages).map_err(GeneratedRefusal::Kept)?,
             input: GenerationInput::new(model.workspace.content.project.revision(), key),
+            revision,
             messages,
         })
     }
 
-    /// Build the deck, its source map and its Verilog-A closure: away from
-    /// the frame, on any thread.
+    /// Build the deck, its source map, its Verilog-A closure and the
+    /// document that shows them: away from the frame, on any thread.
     pub fn answer(self) -> GeneratedDeckAnswer {
         let deck = self.request.build().map_err(GeneratedRefusal::Run)?;
         let kept = |error: String| GeneratedRefusal::Kept(error);
@@ -538,8 +556,11 @@ impl GeneratedDeckBuild {
             source_map,
         )
         .map_err(|error| kept(error.to_string()))?;
+        let document =
+            NetlistDocument::from_generated_at(generated_netlist_id(), artifact, self.revision)
+                .map_err(|error| kept(error.to_string()))?;
         Ok(GeneratedDeck {
-            artifact,
+            document,
             warnings: deck.warnings,
         })
     }
