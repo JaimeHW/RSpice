@@ -986,3 +986,185 @@ R4 d 0 1k
         );
     }
 }
+
+/// Run `run` with every behavioural kernel and with none, and return both
+/// results with the owners and entries the first run installed kernels for.
+fn with_and_without_kernels<R>(run: impl Fn() -> R) -> (R, R, Vec<(&'static str, Entries)>) {
+    super::install::take_installed();
+    set_behavioral_kernels(true);
+    let compiled = run();
+    let installed = super::install::take_installed();
+    set_behavioral_kernels(false);
+    let interpreted = run();
+    set_behavioral_kernels(true);
+    (compiled, interpreted, installed)
+}
+
+/// Every bit of `values`.
+fn bits(values: &[Vec<f64>]) -> Vec<Vec<u64>> {
+    values
+        .iter()
+        .map(|wave| wave.iter().map(|v| v.to_bits()).collect())
+        .collect()
+}
+
+/// A transient deck of capacitances that read the solution, an expression
+/// switch, a state machine and integrals in sources and capacitances gives
+/// the same output, bit for bit, on its kernels and on the interpreter, and
+/// every one of them gets its kernels.
+#[test]
+fn capacitors_switches_machines_and_integrals_answer_identically_with_and_without_kernels() {
+    let deck = "compiled capacitors, switches, machines and integrals
+V1 in 0 SIN(0 2 1k)
+R1 in a 1k
+C1 a 0 C={1u*(1+0.5*tanh(v(b)))}
+B1 b 0 V=sdt(v(in))*1e3+0.2*v(a)
+R2 b 0 1k
+C2 b c C={1n*(1+abs(sdt(v(a)))*1e2)}
+R3 c 0 10k
+SW1 in d SW OFF CONTROL={v(a)*2+i(V1)*1e3}
+.MODEL SW SWITCH (ON=1 ONH=0.6 OFF=0 OFFH=0.3 RON=10 ROFF=1e6)
+R4 d 0 1k
+R5 e 0 1k
+.mach 1u
+.rule * S1 V(a) > .5
+.rule S1 S0 V(a) < -.5
+.state S0 0
+.state S1 1
+.output (e) state*2+V(b)
+.endmach
+.tran 10u 3m
+.end
+";
+    let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        crate::engine::Engine::default()
+            .run_tran(&netlist, 3e-3, 10e-6)
+            .expect("transient runs")
+    });
+    for (owner, entries) in [
+        ("Behavioural source", Entries::SOURCE),
+        ("Behavioural source", Entries::DIRECTION),
+        ("Capacitor", Entries::SOURCE),
+        ("Capacitor", Entries::DIRECTION),
+        ("Switch", Entries::SOURCE),
+        ("State machine", Entries::VALUE),
+    ] {
+        assert!(
+            installed.contains(&(owner, entries)),
+            "{owner} {entries:?} in {installed:?}"
+        );
+    }
+    assert_eq!(
+        bits(std::slice::from_ref(&compiled.time)),
+        bits(std::slice::from_ref(&interpreted.time))
+    );
+    assert_eq!(bits(&compiled.voltages), bits(&interpreted.voltages));
+    assert_eq!(
+        bits(&compiled.branch_currents),
+        bits(&interpreted.branch_currents)
+    );
+}
+
+/// Harmonic balance of chained integrals, which it solves through their
+/// equations' derivatives along a direction, gives the same spectra.
+#[test]
+fn periodic_integrals_answer_identically_with_and_without_kernels() {
+    let rate = 1e3;
+    let omega = std::f64::consts::TAU * rate;
+    let netlist = crate::netlist::Netlist::parse(&format!(
+        "Chained integrals\nItest 0 input SIN(0 1m {rate})\n\
+         Rinput input 0 1k\nBnonlinear input 0 I=.001*v(input)^3\n\
+         BA first 0 V={omega}*sdt(v(input))\nRa first 0 1k\n\
+         BB second 0 V={omega}*sdt((2*v(first)-v(first)^2)*sin(2*pi*{rate}*time))\n\
+         Rb second 0 1k\n.options hbint tahb=0\n.end\n"
+    ))
+    .expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        let config = crate::analysis::HbConfig::new(rate)
+            .with_harmonics(4)
+            .with_collocation_points(33);
+        crate::engine::Engine::default()
+            .run_hb(&netlist, config)
+            .expect("harmonic balance solves")
+    });
+    assert!(
+        installed.contains(&("Behavioural source", Entries::DIRECTION)),
+        "{installed:?}"
+    );
+    assert_eq!(
+        format!("{:?}", compiled.result.spectral_voltages),
+        format!("{:?}", interpreted.result.spectral_voltages)
+    );
+}
+
+/// A quasi-periodic solve compiles the expressions its lift rewrites, and
+/// gives the same spectra.
+#[test]
+fn quasi_periodic_lifts_answer_identically_with_and_without_kernels() {
+    use crate::analysis::quasi_periodic::QuasiPeriodicSampling;
+    let netlist = crate::netlist::Netlist::parse(
+        "Behavioural clocks\n\
+         rnoise noise 0 1k\nitest 0 noise dc 1m\n\
+         bvol out 0 v=(1+sin(2*pi*1k*time)*cos(2*pi*1414.213562373095*time))*v(noise)\n\
+         rload out 0 1k\nbcur sink 0 i=i(bvol)\nrsink sink 0 1k\n\
+         cvar sink 0 C={1n*(1+0.1*sin(2*pi*1k*time))}\n.end\n",
+    )
+    .expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        let mut config =
+            crate::engine::QpssConfig::new(vec![1e3, 1e3 * std::f64::consts::SQRT_2], vec![1, 1]);
+        config.grid.sampling = QuasiPeriodicSampling::Exact(vec![8, 8]);
+        crate::engine::Engine::default()
+            .run_qpss(&netlist, config)
+            .expect("quasi-periodic steady state solves")
+    });
+    // Built once, then lifted: the lift's own programs get kernels too.
+    let lifted = installed
+        .iter()
+        .filter(|site| **site == ("Behavioural source", Entries::SOURCE))
+        .count();
+    assert!(lifted > 2, "{installed:?}");
+    assert!(
+        installed.contains(&("Capacitor", Entries::DIRECTION)),
+        "{installed:?}"
+    );
+    assert_eq!(
+        format!("{:?}", compiled.spectra()),
+        format!("{:?}", interpreted.spectra())
+    );
+}
+
+/// An OTA's noise densities written as expressions of the frequency compile
+/// when the noise analysis collects them, and give the same noise.
+#[test]
+fn noise_densities_answer_identically_with_and_without_kernels() {
+    let netlist = crate::netlist::Netlist::parse(
+        "* en of freq under a flicker corner
+V1 in 0 0 AC 1
+A1 0 in 0 0 0 0 out 0 OTA G=1m Iout=20u Vhigh=10 Vlow=-10 Rout=10k en=10n*(1+freq/1k)+1n*v(in) enk=100 in=1p*sqrt(1+freq/1meg)
+.end
+",
+    )
+    .expect("deck parses");
+    let frequencies = [1.0, 10.0, 1e3, 1e5];
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        crate::engine::Engine::default()
+            .run_noise_named_with_input_source_and_abort(
+                &netlist,
+                "out",
+                None,
+                "V1",
+                &frequencies,
+                300.15,
+                &crate::abort_signal::NoAbort,
+            )
+            .expect("noise solves")
+    });
+    let densities = installed
+        .iter()
+        .filter(|site| **site == ("Noise source", Entries::VALUE))
+        .count();
+    assert_eq!(densities, 2, "{installed:?}");
+    assert_eq!(format!("{compiled:?}"), format!("{interpreted:?}"));
+}

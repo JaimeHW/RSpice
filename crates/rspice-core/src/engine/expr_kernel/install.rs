@@ -57,6 +57,18 @@ static SHAPES: LazyLock<Mutex<BoundedCache<ShapeKey, Arc<CompiledShape>>>> =
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(true) };
+    /// The owner and entries of every site this thread installed a kernel
+    /// on, for the tests to see that each owner gets its kernels.
+    #[cfg(test)]
+    static INSTALLED: std::cell::RefCell<Vec<(&'static str, Entries)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The owner and entries of every site this thread installed a kernel on
+/// since the last call.
+#[cfg(test)]
+pub(super) fn take_installed() -> Vec<(&'static str, Entries)> {
+    INSTALLED.with(|installed| std::mem::take(&mut *installed.borrow_mut()))
 }
 
 /// Whether circuits built on this thread get compiled kernels. On by
@@ -261,6 +273,12 @@ impl Engine {
         if !ENABLED.with(Cell::get) || sites.is_empty() {
             return Ok(());
         }
+        #[cfg(test)]
+        let fresh = sites
+            .iter()
+            .filter(|site| site.program.get().kernel().is_none())
+            .map(|site| (site.owner, site.entries))
+            .collect::<Vec<_>>();
         let cache_bytes = self.config.resource_limits.max_shared_cache_bytes;
         #[cfg(feature = "parallel")]
         let installed = {
@@ -277,6 +295,10 @@ impl Engine {
         };
         #[cfg(not(feature = "parallel"))]
         let installed = install(sites, cache_bytes, 1);
+        #[cfg(test)]
+        if installed.is_ok() {
+            INSTALLED.with(|installed| installed.borrow_mut().extend(fresh));
+        }
         installed.map_err(SimulationError::from)
     }
 }
