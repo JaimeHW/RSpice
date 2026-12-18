@@ -152,7 +152,123 @@ impl PropertyCatalog {
                 .with_category("Electrical")
                 .required(),
         );
+        sheet.add(
+            PropertyDefinition::new(COUPLING_CORE)
+                .with_display_name("Core")
+                .with_description(
+                    "None couples the windings linearly by the coupling coefficient. A Jiles-Atherton core links them through a saturating core with hysteresis, and reads each winding's inductance as its number of turns.",
+                )
+                .with_type(PropertyType::Enum)
+                .with_default(PropertyValue::enumeration(
+                    NO_CORE,
+                    vec![NO_CORE.to_owned(), JILES_ATHERTON_CORE.to_owned()],
+                ))
+                .with_order(12)
+                .with_category("Electrical"),
+        );
+        let with_core = VisibilityCondition::WhenPropertyEquals {
+            property: COUPLING_CORE.to_owned(),
+            value: JILES_ATHERTON_CORE.to_owned(),
+        };
+        sheet.add(
+            PropertyDefinition::new("core_model")
+                .with_display_name("Core model")
+                .with_description(
+                    "A CORE model from a library; left blank, the core takes the parameters below",
+                )
+                .with_type(PropertyType::String)
+                .with_default(PropertyValue::string(""))
+                .with_order(13)
+                .with_category("Electrical")
+                .with_visibility(with_core.clone()),
+        );
+        let core_fields: [(&str, &str, &str, f64, &str, i32); 8] = [
+            (
+                "core_ms",
+                "Saturation magnetization",
+                "Magnetization the core saturates at",
+                1e6,
+                "A/m",
+                20,
+            ),
+            (
+                "core_a",
+                "Anhysteretic shape",
+                "Field that shapes the anhysteretic magnetization curve",
+                1000.0,
+                "A/m",
+                21,
+            ),
+            (
+                "core_k",
+                "Pinning",
+                "Domain-wall pinning: the half-width of the hysteresis loop in field",
+                500.0,
+                "A/m",
+                22,
+            ),
+            (
+                "core_c",
+                "Reversibility",
+                "Share of the magnetization that changes reversibly, from 0 to 1",
+                0.2,
+                "",
+                23,
+            ),
+            (
+                "core_alpha",
+                "Inter-domain coupling",
+                "Mean-field coupling between the domains",
+                5e-5,
+                "",
+                24,
+            ),
+            (
+                "core_area",
+                "Core area",
+                "Mean magnetic cross-section of the core",
+                1e-5,
+                "m²",
+                30,
+            ),
+            (
+                "core_path",
+                "Path length",
+                "Mean magnetic path length around the core",
+                0.01,
+                "m",
+                31,
+            ),
+            (
+                "core_gap",
+                "Air gap",
+                "Length of the air gap in the magnetic path",
+                0.0,
+                "m",
+                32,
+            ),
+        ];
+        for (name, caption, description, default, unit, order) in core_fields {
+            let category = if order < 30 { "Core" } else { "Geometry" };
+            let mut field = PropertyDefinition::new(name)
+                .with_display_name(caption)
+                .with_description(description)
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(default))
+                .with_order(order)
+                .with_category(category)
+                .with_visibility(with_core.clone());
+            if !unit.is_empty() {
+                field = field.with_unit(unit);
+            }
+            sheet.add(field);
+        }
 
         self.sheets.insert(ComponentType::CoupledInductor, sheet);
     }
 }
+
+/// The coupling's Core setting and its two settings.
+pub const COUPLING_CORE: &str = "core";
+pub const NO_CORE: &str = "None";
+pub const JILES_ATHERTON_CORE: &str = "Jiles-Atherton";
