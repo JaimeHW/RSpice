@@ -208,10 +208,21 @@ fn power_grid_short_and_long_spellings_name_the_same_family() {
     assert!(long.contains("YPOWERGRIDBRANCH"), "{long}");
 }
 
+/// Xyce's YDAC plays the time-voltage pairs an outside program hands it while
+/// Xyce runs; a netlist alone gives it nothing to play.
+#[test]
+fn ydac_is_refused_because_an_outside_program_drives_it() {
+    let message = parse_error("YDAC dac1 1 0 2 0 DACMOD");
+    assert!(
+        message.contains("digital-to-analog converter")
+            && message.contains("takes its output voltages from an outside program"),
+        "{message}"
+    );
+}
+
 #[test]
 fn digital_and_mixed_signal_families_name_the_owning_effort() {
     for (line, family) in [
-        ("YDAC dac1 1 0 2 0 DACMOD", "digital-to-analog converter"),
         ("YBUF b1 in out DMOD", "digital buffer"),
         ("YJKFF ff1 j k clk q qb DMOD", "digital JK flip-flop"),
         ("YTFF ff1 t clk q qb DMOD", "digital T flip-flop"),

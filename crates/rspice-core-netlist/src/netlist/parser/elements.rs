@@ -6641,6 +6641,9 @@ pub(super) enum XyceYDeviceOwnership {
     /// Digital or mixed-signal code model owned by the separate digital
     /// effort. This plan neither parses nor lowers it.
     DigitalSeparateEffort,
+    /// Device whose values an outside program sets while Xyce runs, through
+    /// Xyce's simulator interface. RSpice runs no outside program.
+    ExternallyDriven,
     /// Device whose behavior lives outside the analog kernel — a Verilog-A
     /// plugin or a coupled external simulator — and belongs to the separate
     /// Verilog/AMS effort.
@@ -6872,9 +6875,13 @@ impl XyceYDeviceFamily {
                 Ownership::DigitalXspiceBridge(Lowering::AnalogToDigital)
             }
 
+            // Xyce's YDAC holds the time-voltage pairs an outside program
+            // hands it through Simulator::updateTimeVoltagePairs
+            // (N_CIR_Xyce.C); a netlist alone gives it no waveform.
+            Self::DigitalToAnalogConverter => Ownership::ExternallyDriven,
+
             Self::Buffer
             | Self::DigitalAdder
-            | Self::DigitalToAnalogConverter
             | Self::DLatch
             | Self::FlipFlopJk
             | Self::FlipFlopT => Ownership::DigitalSeparateEffort,
@@ -6982,6 +6989,16 @@ fn lower_xyce_ydevice(
                 "the Xyce Y-device keyword '{keyword}' names the \
                  {description} family ({canonical}), which is owned by the separate \
                  digital/mixed-signal effort and is not parsed by the analog netlist grammar"
+            ),
+        }),
+        XyceYDeviceOwnership::ExternallyDriven => Err(ParseError::UnsupportedCapability {
+            origin: NetlistSourceLocation::in_memory(line_num),
+            capability: "netlist.xyce.ydevice.externally_driven",
+            detail: format!(
+                "the Xyce Y-device keyword '{keyword}' names the {description} family \
+                 ({canonical}). In Xyce this device takes its output voltages from an outside \
+                 program while the simulation runs. RSpice runs no outside program, so nothing \
+                 would drive it. A PWL voltage source can play a fixed waveform instead"
             ),
         }),
         XyceYDeviceOwnership::ExternalCouplingSeparateEffort => {
