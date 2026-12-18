@@ -110,7 +110,7 @@ fn a_parameter_is_found_on_a_continuation_line_and_in_the_file_the_deck_includes
 }
 
 #[test]
-fn renaming_a_subcircuit_changes_both_files_and_undoes_a_file_at_a_time() {
+fn renaming_a_subcircuit_changes_both_files_and_undoes_in_one_step() {
     let root = format!("amp_tb\n{INCLUDE_INCLUDE}X1 a b cell\nX2 b 0 cell\n.end\n");
     let include = ".subckt cell a b\nR1 a b 1k\n.ends cell\n";
     let mut harness = deck(&root, include);
@@ -140,29 +140,28 @@ fn renaming_a_subcircuit_changes_both_files_and_undoes_a_file_at_a_time() {
         ".subckt core a b\nR1 a b 1k\n.ends core\n"
     );
 
-    // One Undo takes back one file; the next, the other.
-    let undo = |harness: &mut SourceHarness| {
-        super::super::undo_netlist_edit(
-            &mut harness.model,
-            &mut harness.state.netlist,
-            crate::workbench::MessageCatalog::new(
-                crate::workbench::UiTextLocale::EnglishUnitedStates,
-            ),
-        )
-        .expect("the step is taken back")
-        .expect("there is a step")
-    };
-    assert_eq!(undo(&mut harness), "rename cell to core");
+    // One Undo takes back both files, as half a rename would leave a deck
+    // that does not run.
+    let undone = super::super::undo_netlist_edit(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+    )
+    .expect("the step is taken back")
+    .expect("there is a step");
+    assert_eq!(
+        undone,
+        "Undid the rename of cell to core in amp.cir and resistor.inc."
+    );
     assert_eq!(
         (
             file_text(&harness, None),
             file_text(&harness, Some(DECK_INCLUDE))
         ),
-        (renamed_root, include.to_owned()),
-        "the first Undo takes back the include alone"
+        (root, include.to_owned()),
+        "one Undo takes back both files"
     );
-    undo(&mut harness);
-    assert_eq!(file_text(&harness, None), root);
+    assert!(!super::super::can_undo_netlist_edit(&harness.state.netlist));
 }
 
 #[test]

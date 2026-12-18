@@ -1254,6 +1254,7 @@ fn editor_commit_rejects_generated_artifact_mutation() {
         &front,
         1,
         2.5,
+        true,
     );
     assert!(harness.state.netlist.open_deck.is_none());
     assert_eq!(
@@ -1284,6 +1285,7 @@ fn editor_commit_edits_the_open_deck_and_keeps_its_file() {
         &front,
         1,
         7.25,
+        true,
     );
     let deck = harness
         .state
@@ -1325,6 +1327,7 @@ fn editor_commit_over_a_document_no_longer_in_front_is_dropped() {
         &crate::workbench::documents::netlist_document::NetlistTab::Generated,
         1,
         7.25,
+        true,
     );
     let deck = harness
         .state

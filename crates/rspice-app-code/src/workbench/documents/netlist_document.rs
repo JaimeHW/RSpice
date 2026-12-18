@@ -146,18 +146,70 @@ impl OwnedNetlistReplacement {
     }
 }
 
+/// A step of the netlist page's history: a command's change to one or more
+/// files of the open deck, which Undo takes back in all of them at once.
 #[derive(Debug, Clone)]
 struct NetlistEditJournalEntry {
+    /// The deck whose files the step changed.
+    deck: crate::state::DeckId,
     description: EditDescription,
     forward: Vec<OwnedNetlistReplacement>,
     reverse: Vec<OwnedNetlistReplacement>,
 }
 
+impl NetlistEditJournalEntry {
+    /// Whether the step changed the file `include` names in `deck`, the deck
+    /// itself for `None`.
+    fn touches(&self, deck: crate::state::DeckId, include: Option<&str>) -> bool {
+        self.deck == deck
+            && self
+                .forward
+                .iter()
+                .any(|replacement| replacement.include() == include)
+    }
+
+    /// Whether the step changed a file `other` changed too.
+    fn shares_a_file_with(&self, other: &Self) -> bool {
+        self.forward
+            .iter()
+            .any(|replacement| other.touches(self.deck, replacement.include()))
+    }
+
+    /// The files the step changed, by the names their tabs show, as a
+    /// sentence lists them.
+    fn files(
+        &self,
+        deck: Option<&super::deck_files::OpenDeck>,
+        messages: MessageCatalog,
+    ) -> String {
+        let names = self
+            .forward
+            .iter()
+            .map(|replacement| {
+                deck.and_then(|deck| deck.file(replacement.include()))
+                    .map_or_else(
+                        || replacement.include().unwrap_or_default().to_owned(),
+                        super::deck_files::OpenFile::name,
+                    )
+            })
+            .collect::<Vec<_>>();
+        match names.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => messages.format(
+                MessageId::NetlistStepFiles,
+                &[("files", &rest.join(", ")), ("last", last)],
+            ),
+            None => String::new(),
+        }
+    }
+}
+
 /// What a step of the netlist page's history did, as Undo and Redo name it.
 #[derive(Debug, Clone)]
 enum EditDescription {
-    /// Matches replaced, counted.
-    Replaced(usize),
+    /// A step its maker gave no name: a file read again from disk, a draft
+    /// recovered.
+    Unnamed,
     /// A step its maker named, such as a rename.
     Named(String),
 }
@@ -165,49 +217,69 @@ enum EditDescription {
 impl EditDescription {
     fn text(&self, messages: MessageCatalog) -> String {
         match self {
-            Self::Replaced(count) => messages.counted(
-                *count,
-                MessageId::NetlistReplaceStepSingular,
-                MessageId::NetlistReplaceStep,
-            ),
+            Self::Unnamed => messages.text(MessageId::NetlistEditStep),
             Self::Named(text) => text.clone(),
         }
     }
 }
 
 /// Why a set of replacements changed nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeckEditRefusal {
     /// No deck is open.
     NoDeck,
     /// A file a replacement names is no longer open.
     FileClosed,
-    /// A file changed after the replacements were prepared from it.
-    FileChanged,
+    /// A file changed after the replacements were prepared from it: the
+    /// file, by the name its tab shows.
+    FileChanged(String),
 }
 
 impl DeckEditRefusal {
     #[must_use]
-    pub fn text(self, messages: MessageCatalog) -> String {
+    pub fn text(&self, messages: MessageCatalog) -> String {
         messages.text(match self {
             Self::NoDeck => MessageId::NetlistReplaceNoDeck,
             Self::FileClosed => MessageId::NetlistReplaceFileClosed,
-            Self::FileChanged => MessageId::NetlistReplaceFileChanged,
+            Self::FileChanged(_) => MessageId::NetlistReplaceFileChanged,
         })
+    }
+
+    /// Why a step of the page's history was not taken: a file it changed
+    /// has changed since, named, so the reader knows which edit to take back
+    /// first.
+    fn of_step(&self, messages: MessageCatalog) -> String {
+        match self {
+            Self::FileChanged(file) => {
+                messages.format(MessageId::SourceEditStepRefused, &[("file", file)])
+            }
+            Self::NoDeck | Self::FileClosed => self.text(messages),
+        }
     }
 }
 
-const MAX_NETLIST_EDIT_JOURNAL_ENTRIES: usize = 32;
+/// As many steps as the editor keeps of the histories a replaced text took
+/// with it, and as the Verilog-A page keeps of its own: the histories that
+/// make one chain of Undo run out together.
+const MAX_NETLIST_EDIT_JOURNAL_ENTRIES: usize = 64;
 
+/// Keep `entry` as the newest step of the page's history. What was undone
+/// in a file it changed can no longer be redone, and the steps of a deck
+/// that is no longer open are gone.
 fn record_netlist_edit(state: &mut NetlistDocumentState, entry: NetlistEditJournalEntry) {
-    state.edit_redo.clear();
+    state
+        .edit_redo
+        .retain(|step| step.deck == entry.deck && !step.shares_a_file_with(&entry));
+    state.edit_undo.retain(|step| step.deck == entry.deck);
     state.edit_undo.push(entry);
     if state.edit_undo.len() > MAX_NETLIST_EDIT_JOURNAL_ENTRIES {
         state.edit_undo.remove(0);
     }
 }
 
-fn clear_netlist_edit_journal(state: &mut NetlistDocumentState) {
+/// Forget the page's whole history: the deck whose files it changed was
+/// replaced by another.
+pub(crate) fn clear_netlist_edit_journal(state: &mut NetlistDocumentState) {
     state.edit_undo.clear();
     state.edit_redo.clear();
 }
@@ -228,6 +300,36 @@ pub(crate) fn forget_edits_to(state: &mut NetlistDocumentState, files: &[Option<
     state.edit_redo.retain(|entry| !touches(entry));
 }
 
+/// The deck file `front` shows: the deck's id, and the include it shows,
+/// none for the deck itself. `None` for any other tab, whose text the page's
+/// history never changes.
+fn front_file(front: &NetlistTab) -> Option<(crate::state::DeckId, Option<&str>)> {
+    match front {
+        NetlistTab::Deck(deck) => Some((*deck, None)),
+        NetlistTab::Include {
+            deck: Some(deck),
+            path,
+        } => Some((*deck, Some(path.as_str()))),
+        _ => None,
+    }
+}
+
+/// Where the newest of `steps` that changed the file `front` shows is.
+fn newest_step(front: &NetlistTab, steps: &[NetlistEditJournalEntry]) -> Option<usize> {
+    let (deck, include) = front_file(front)?;
+    steps.iter().rposition(|step| step.touches(deck, include))
+}
+
+/// The file in front was edited: what was undone in it can no longer be
+/// redone.
+fn drop_redo_in_front(netlist: &mut NetlistDocumentState) {
+    if let Some((deck, include)) = front_file(&netlist.front) {
+        netlist
+            .edit_redo
+            .retain(|step| !step.touches(deck, include));
+    }
+}
+
 /// Apply a set of replacements to the open deck and its open includes, all
 /// or none: every file's text is checked against the text the replacement
 /// was prepared from before any of them changes.
@@ -246,14 +348,35 @@ pub(crate) fn apply_deck_replacements(
     netlist: &mut NetlistDocumentState,
     replacements: Vec<OwnedNetlistReplacement>,
 ) -> Result<usize, DeckEditRefusal> {
-    replace_deck_files_impl(model, netlist, replacements, true)
+    replace_deck_files_impl(model, netlist, replacements, Some(EditDescription::Unnamed))
 }
 
+/// [`replace_deck_files`] as a step of the page's history named
+/// `description`, which Undo takes back in every file it changed at once.
+pub(crate) fn replace_deck_files_as(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    replacements: Vec<OwnedNetlistReplacement>,
+    description: String,
+    messages: MessageCatalog,
+) -> Result<usize, String> {
+    replace_deck_files_impl(
+        model,
+        netlist,
+        replacements,
+        Some(EditDescription::Named(description)),
+    )
+    .map_err(|refusal| refusal.text(messages))
+}
+
+/// Apply `replacements`, all or none, kept as a step of the page's history
+/// so `described` when there is a description: Undo and Redo apply theirs
+/// without one.
 fn replace_deck_files_impl(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     replacements: Vec<OwnedNetlistReplacement>,
-    record_edit: bool,
+    described: Option<EditDescription>,
 ) -> Result<usize, DeckEditRefusal> {
     let applied = replacements
         .into_iter()
@@ -272,9 +395,10 @@ fn replace_deck_files_impl(
         // The text the replacement was prepared from, told at once by its
         // revision when the file still holds that very text.
         if !file.text.same_text(&replacement.original) {
-            return Err(DeckEditRefusal::FileChanged);
+            return Err(DeckEditRefusal::FileChanged(file.name()));
         }
     }
+    let deck_id = deck.id;
     let changed_count = applied
         .iter()
         .map(|replacement| replacement.replacement_count)
@@ -290,7 +414,7 @@ fn replace_deck_files_impl(
     }
     netlist.revision = netlist.revision.wrapping_add(1);
     model.invalidate_source_evidence();
-    if record_edit {
+    if let Some(description) = described {
         let reverse = applied
             .iter()
             .rev()
@@ -299,7 +423,8 @@ fn replace_deck_files_impl(
         record_netlist_edit(
             netlist,
             NetlistEditJournalEntry {
-                description: EditDescription::Replaced(changed_count),
+                deck: deck_id,
+                description,
                 forward: applied,
                 reverse,
             },
@@ -308,84 +433,151 @@ fn replace_deck_files_impl(
     Ok(changed_count)
 }
 
-/// Publish `replacements` as one all-or-nothing change that Undo takes back
-/// one file at a time: each file's change is its own step, `description`.
-pub(crate) fn replace_deck_files_a_step_per_file(
+/// Put `text` in place of the text of the file in front, as a step of the
+/// page's history named `description`. What the editor shows is kept as the
+/// file's text first, so the typing before it stays a step of the editor's
+/// own, the next one Undo takes. Whether that changed the file.
+pub(crate) fn replace_front_file(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
-    replacements: Vec<OwnedNetlistReplacement>,
-    description: &str,
-    messages: MessageCatalog,
-) -> Result<usize, String> {
-    let steps = replacements
-        .iter()
-        .filter(|replacement| {
-            replacement.replacement_count > 0 && replacement.original != replacement.replacement
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let changed = replace_deck_files_impl(model, netlist, replacements, false)
-        .map_err(|refusal| refusal.text(messages))?;
-    for step in steps {
-        let reverse = vec![step.reversed()];
-        record_netlist_edit(
-            netlist,
-            NetlistEditJournalEntry {
-                description: EditDescription::Named(description.to_owned()),
-                forward: vec![step],
-                reverse,
+    text: String,
+    description: String,
+) -> bool {
+    if !netlist.front.shows_deck() {
+        return false;
+    }
+    keep_editor_text(model, netlist, true);
+    let include = netlist.front.include().map(str::to_owned);
+    let Some(original) = netlist
+        .open_deck
+        .as_ref()
+        .and_then(|deck| deck.file(include.as_deref()))
+        .map(|file| file.text.clone())
+    else {
+        return false;
+    };
+    let edit = OwnedNetlistReplacement::of_texts(include.as_deref(), original, text.into(), 1);
+    replace_deck_files_impl(
+        model,
+        netlist,
+        vec![edit],
+        Some(EditDescription::Named(description)),
+    )
+    .is_ok_and(|changed| changed > 0)
+}
+
+/// Give a tab to each include of the open deck that holds edits not yet
+/// saved and has none, so no unsaved edit is out of sight: a step of the
+/// page's history can change a file whose tab was closed.
+pub(crate) fn show_edited_includes(
+    netlist: &NetlistDocumentState,
+    open_documents: &mut HashSet<crate::workbench::state::WorkspaceDocumentId>,
+) {
+    let Some(deck) = netlist.open_deck.as_ref() else {
+        return;
+    };
+    let root = deck.tab_id();
+    for file in deck.includes.iter().filter(|file| file.dirty) {
+        open_documents.insert(
+            crate::workbench::state::WorkspaceDocumentId::NetlistDependency {
+                root,
+                logical_identity: file.key(),
             },
         );
     }
-    Ok(changed)
 }
 
+/// Whether Undo has a step of the page's history to take in the file in
+/// front. Never on a tab the page's history does not change.
 #[must_use]
 pub fn can_undo_netlist_edit(netlist: &NetlistDocumentState) -> bool {
-    !netlist.edit_undo.is_empty()
+    newest_step(&netlist.front, &netlist.edit_undo).is_some()
 }
 
+/// Whether Redo has a step of the page's history to take in the file in
+/// front.
 #[must_use]
 pub fn can_redo_netlist_edit(netlist: &NetlistDocumentState) -> bool {
-    !netlist.edit_redo.is_empty()
+    newest_step(&netlist.front, &netlist.edit_redo).is_some()
 }
 
+/// Take back the newest step of the page's history that changed the file in
+/// front, in every file it changed: what was undone and where, in a
+/// sentence, or `None` when the file has no step to take back. A step a file
+/// has changed since is kept, and the refusal names the file.
 pub fn undo_netlist_edit(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     messages: MessageCatalog,
 ) -> Result<Option<String>, String> {
-    let Some(entry) = netlist.edit_undo.pop() else {
-        return Ok(None);
-    };
-    if let Err(refusal) = replace_deck_files_impl(model, netlist, entry.reverse.clone(), false) {
-        netlist.edit_undo.push(entry);
-        return Err(refusal.text(messages));
-    }
-    let description = entry.description.text(messages);
-    netlist.edit_redo.push(entry);
-    Ok(Some(description))
+    take_netlist_step(model, netlist, true, messages)
 }
 
+/// Apply again the newest step undone in the file in front, in every file
+/// it changed, as [`undo_netlist_edit`] takes one back.
 pub fn redo_netlist_edit(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     messages: MessageCatalog,
 ) -> Result<Option<String>, String> {
-    let Some(entry) = netlist.edit_redo.pop() else {
+    take_netlist_step(model, netlist, false, messages)
+}
+
+fn take_netlist_step(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    undo: bool,
+    messages: MessageCatalog,
+) -> Result<Option<String>, String> {
+    let steps = if undo {
+        &netlist.edit_undo
+    } else {
+        &netlist.edit_redo
+    };
+    let Some(index) = newest_step(&netlist.front, steps) else {
         return Ok(None);
     };
-    if let Err(refusal) = replace_deck_files_impl(model, netlist, entry.forward.clone(), false) {
-        netlist.edit_redo.push(entry);
-        return Err(refusal.text(messages));
+    let (entry, replacements) = if undo {
+        let entry = netlist.edit_undo.remove(index);
+        let replacements = entry.reverse.clone();
+        (entry, replacements)
+    } else {
+        let entry = netlist.edit_redo.remove(index);
+        let replacements = entry.forward.clone();
+        (entry, replacements)
+    };
+    if let Err(refusal) = replace_deck_files_impl(model, netlist, replacements, None) {
+        // The step stays where it was, to be taken once the newer edit in
+        // the file named is taken back.
+        if undo {
+            netlist.edit_undo.insert(index, entry);
+        } else {
+            netlist.edit_redo.insert(index, entry);
+        }
+        return Err(refusal.of_step(messages));
     }
-    let description = entry.description.text(messages);
-    netlist.edit_undo.push(entry);
-    Ok(Some(description))
+    let said = messages.format(
+        if undo {
+            MessageId::NetlistStepUndone
+        } else {
+            MessageId::NetlistStepRedone
+        },
+        &[
+            ("step", &entry.description.text(messages)),
+            ("files", &entry.files(netlist.open_deck.as_ref(), messages)),
+        ],
+    );
+    if undo {
+        netlist.edit_redo.push(entry);
+    } else {
+        netlist.edit_undo.push(entry);
+    }
+    Ok(Some(said))
 }
 
 /// Replace the text of the file in front, the open deck or an include open
-/// beside it, with `text`. Whether that changed it.
+/// beside it, with `text`. Whether that changed it. What a test types.
+#[cfg(any(test, feature = "test-support"))]
 pub fn edit_deck_file(model: &mut Model, netlist: &mut NetlistDocumentState, text: String) -> bool {
     let shown = std::mem::replace(&mut model.simulation.source.netlist_content, text.into());
     if keep_editor_text(model, netlist, false) {
@@ -398,7 +590,9 @@ pub fn edit_deck_file(model: &mut Model, netlist: &mut NetlistDocumentState, tex
 /// Keep the text the editor left as the model's netlist source as the text
 /// of the file in front, the open deck or an include open beside it: the
 /// one copy an edit makes. Whether that changed it, which a text the editor
-/// `typed` says by its revision and any other text by its content.
+/// `typed` says by its revision and any other text by its content. The
+/// page's history stays: a step is checked against the files' texts when it
+/// is taken.
 fn keep_editor_text(model: &mut Model, netlist: &mut NetlistDocumentState, typed: bool) -> bool {
     if !netlist.front.shows_deck() {
         return false;
@@ -420,7 +614,6 @@ fn keep_editor_text(model: &mut Model, netlist: &mut NetlistDocumentState, typed
     super::deck_files::keep_stored_edit(model, deck, include.as_deref());
     netlist.revision = netlist.revision.wrapping_add(1);
     model.invalidate_source_evidence();
-    clear_netlist_edit_journal(netlist);
     true
 }
 

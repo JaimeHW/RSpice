@@ -754,7 +754,7 @@ pub(crate) fn settle_deck_references(
 }
 
 /// Rename the name the open rename names to its new name, as one change
-/// that Undo takes back a file at a time. The words for the status bar.
+/// that Undo takes back in every file at once. The words for the status bar.
 pub(crate) fn commit_rename(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -768,11 +768,11 @@ pub(crate) fn commit_rename(
     let old = rename.caret.written.clone();
     let plan = rename.plan().clone()?;
     let replacements = replacements(&rename.caret, &plan);
-    super::replace_deck_files_a_step_per_file(
+    super::replace_deck_files_as(
         model,
         netlist,
         replacements,
-        &messages.format(
+        messages.format(
             MessageId::NetlistRenameStep,
             &[("old", &old), ("new", &new_name)],
         ),

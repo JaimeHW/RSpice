@@ -2019,7 +2019,13 @@ fn apply_quick_fix(
     } else {
         super::OwnedNetlistReplacement::root(&source, replacement, 1)
     };
-    super::replace_deck_files(model, netlist, vec![edit], messages)?;
+    super::replace_deck_files_as(
+        model,
+        netlist,
+        vec![edit],
+        messages.text(MessageId::NetlistQuickFixStep),
+        messages,
+    )?;
     Ok(messages.format(MessageId::NetlistQuickFixApplied, &[("fix", &fix.label)]))
 }
 

@@ -135,7 +135,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             selected,
         } => {
             use crate::workbench::documents::netlist_document::{
-                OwnedNetlistReplacement, replace_deck_files,
+                OwnedNetlistReplacement, replace_deck_files_as, show_edited_includes,
             };
             let edit = match dependency.as_deref() {
                 Some(identity) => {
@@ -143,8 +143,18 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 }
                 None => OwnedNetlistReplacement::root(&original, replacement, 1),
             };
-            match replace_deck_files(cx.model, &mut cx.state.netlist, vec![edit], cx.wb.messages()) {
-                Ok(_) => cx.wb.prompt(selected),
+            let messages = cx.wb.messages();
+            match replace_deck_files_as(
+                cx.model,
+                &mut cx.state.netlist,
+                vec![edit],
+                messages.text(MessageId::NetlistSectionStep),
+                messages,
+            ) {
+                Ok(_) => {
+                    show_edited_includes(&cx.state.netlist, &mut cx.state.netlist_open_documents);
+                    cx.wb.prompt(selected);
+                }
                 Err(error) => {
                     let title = cx.wb.messages().text(MessageId::NetlistSectionNotChangedTitle);
                     cx.model.report_failure(title, error);
@@ -224,6 +234,7 @@ pub fn answer_netlist_editor(cx: &mut Cx<'_, SourceFeature>, request: NetlistEdi
             front,
             cursor_line,
             now,
+            new_step,
         } => netlist_document::commit_editor_edit(
             cx.model,
             &mut cx.state.netlist,
@@ -231,6 +242,7 @@ pub fn answer_netlist_editor(cx: &mut Cx<'_, SourceFeature>, request: NetlistEdi
             &front,
             cursor_line,
             now,
+            new_step,
         ),
         NetlistEditorRequest::StepHistory(step) => {
             let undo = step == StandardCommand::Undo;
@@ -246,14 +258,24 @@ pub fn answer_netlist_editor(cx: &mut Cx<'_, SourceFeature>, request: NetlistEdi
     }
 }
 
-/// Take the netlist page's own history step: Undo's where `undo`, otherwise
-/// Redo's. `Ok(None)` when that history holds no step that way.
+/// Take the netlist page's own history step in the file in front: Undo's
+/// where `undo`, otherwise Redo's. `Ok(None)` when that history holds no
+/// step that way. The status line says what was taken and in which files,
+/// and a file it changed that has no tab gets one.
 pub fn step_history(cx: &mut Cx<'_, SourceFeature>, undo: bool) -> Result<Option<String>, String> {
-    if undo {
+    let taken = if undo {
         netlist_document::undo_netlist_edit(cx.model, &mut cx.state.netlist, cx.wb.messages())
     } else {
         netlist_document::redo_netlist_edit(cx.model, &mut cx.state.netlist, cx.wb.messages())
+    }?;
+    if let Some(said) = &taken {
+        netlist_document::show_edited_includes(
+            &cx.state.netlist,
+            &mut cx.state.netlist_open_documents,
+        );
+        cx.wb.prompt(said.clone());
     }
+    Ok(taken)
 }
 
 /// Stop a compile of text a history step has since replaced: its result

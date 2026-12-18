@@ -22,7 +22,8 @@ fn shows_spectre(cx: &Cx<'_, SourceFeature>) -> bool {
 
 /// Format the deck or the include the netlist editor shows, when it is
 /// editable and its check finds no error: trailing blanks come off every
-/// card but the title, and the text ends with a line end.
+/// card but the title, and the text ends with a line end. The formatting is
+/// one step of the page's history, after the typing before it.
 pub fn format_owned_netlist(cx: &mut Cx<'_, SourceFeature>) {
     if !crate::workbench::documents::netlist_document::active_netlist_source_is_editable_in(
         cx.model,
@@ -51,10 +52,13 @@ pub fn format_owned_netlist(cx: &mut Cx<'_, SourceFeature>) {
                 .messages()
                 .text(crate::workbench::MessageId::NetlistFormatUnchanged),
         );
-    } else if crate::workbench::documents::netlist_document::edit_deck_file(
+    } else if crate::workbench::documents::netlist_document::replace_front_file(
         cx.model,
         &mut cx.state.netlist,
         formatted,
+        cx.wb
+            .messages()
+            .text(crate::workbench::MessageId::NetlistFormatStep),
     ) {
         cx.wb.prompt(
             cx.wb

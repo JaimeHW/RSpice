@@ -304,8 +304,9 @@ const DECK_NEW_NAME_FIELD: &str = "workbench.rename-symbol.deck-new-name";
 
 /// Rename symbol over the deck: the name under the caret, the new name, and
 /// how far a rename of it reaches; or why it refuses, naming the file and
-/// line. Enter renames, as one change Undo takes back a file at a time;
-/// Esc and Cancel close.
+/// line. Enter renames, as one change Undo takes back in every file at once,
+/// and gives a tab to each file it changed that has none; Esc and Cancel
+/// close.
 pub(in crate::workbench) fn render_deck_rename_form(
     cx: &mut crate::workbench::framework::feature::Cx<'_, crate::workbench::code::SourceFeature>,
     ctx: &Context,
@@ -373,7 +374,13 @@ pub(in crate::workbench) fn render_deck_rename_form(
     match choice {
         DialogChoice::Primary => {
             match references::commit_rename(cx.model, &mut cx.state.netlist, &mut rename) {
-                Ok(done) => cx.wb.prompt(done),
+                Ok(done) => {
+                    crate::workbench::documents::netlist_document::show_edited_includes(
+                        &cx.state.netlist,
+                        &mut cx.state.netlist_open_documents,
+                    );
+                    cx.wb.prompt(done);
+                }
                 Err(error) => {
                     rename.error = Some(error);
                     cx.state.deck_rename = Some(rename);

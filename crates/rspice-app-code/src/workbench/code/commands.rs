@@ -267,11 +267,13 @@ pub enum CodeHandOff {
 pub enum NetlistEditorRequest {
     /// Commit the text the editor left as the model's netlist source at
     /// the end of its frame over the document `front`, typed on
-    /// `cursor_line` at input time `now`, through the ownership guard.
+    /// `cursor_line` at input time `now`, through the ownership guard. A
+    /// `new_step` of the editor's history is an edit, not an Undo or Redo.
     Commit {
         front: crate::workbench::documents::netlist_document::NetlistTab,
         cursor_line: usize,
         now: f64,
+        new_step: bool,
     },
     /// Take the undo or redo step the editor's own history could not.
     StepHistory(StandardCommand),

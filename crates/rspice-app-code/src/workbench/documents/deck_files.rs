@@ -3605,7 +3605,8 @@ pub fn land_deck_read(
 }
 
 /// Make `deck` the open deck and put it in front: the tabs of the deck it
-/// replaces close with it, and a deck being read is let go.
+/// replaces close with it, the page's history of that deck's edits goes,
+/// and a deck being read is let go.
 pub fn install_open_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -3625,6 +3626,7 @@ pub fn install_open_deck(
     netlist.reading_deck = None;
     netlist.language_off = super::deck_memory::LanguageOff::as_opened(&deck);
     netlist.open_deck = Some(deck);
+    super::netlist_document::clear_netlist_edit_journal(netlist);
     show_deck(model, netlist);
     runs.manual_run.edited_lines.clear();
 }

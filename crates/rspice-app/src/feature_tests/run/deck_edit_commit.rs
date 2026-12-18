@@ -9,13 +9,24 @@
 //! editor raises the commit and the shell carries it out once the page has
 //! drawn, before anything else the frame raised.
 
+use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 
 use super::engine_recovery_path::author_deck;
 use crate::feature_tests::replay::{PRIMARY, Replay};
+use crate::workbench::features;
+use rspice_app_code::workbench::code::SourceFeature;
+use rspice_app_code::workbench::code::commands::SourceRequest;
+use rspice_app_code::workbench::code::requests::answer;
+use rspice_app_code::workbench::documents::netlist_document::fixtures::{DECK_INCLUDE, seed_deck};
 use rspice_app_code::workbench::documents::netlist_document::{
-    OwnedNetlistReplacement, replace_deck_files,
+    NetlistRoot, OwnedNetlistReplacement, open_netlist_dependency_from_root_in, replace_deck_files,
 };
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::chrome::document_bar::{
+    activate_document, document_descriptors,
+};
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 /// A key pressed and released.
 fn key(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
@@ -282,4 +293,352 @@ fn a_completion_is_one_undo_and_the_typing_before_it_is_the_next() {
     redo(&mut replay);
     redo(&mut replay);
     assert_eq!(committed(&replay), completed, "Redo puts both back");
+}
+
+/// Format is one step of the page's history, after the typing before it:
+/// Undo takes the formatting back, the next Undo the typing, and Redo puts
+/// back the typing and then the formatting.
+#[test]
+fn format_is_one_undo_and_the_typing_before_it_is_the_next() {
+    let mut replay = Replay::new();
+    author_deck(&mut replay);
+    pause(&mut replay);
+    let before = committed(&replay);
+    typed(&mut replay, "* typed   ");
+    let typed_text = format!("{before}* typed   ");
+    assert_eq!(committed(&replay), typed_text);
+
+    replay.frame(key(Key::I, PRIMARY | Modifiers::SHIFT));
+    replay.frames(Vec::new());
+    let formatted = format!("{before}* typed\n");
+    assert_eq!(committed(&replay), formatted, "Format takes the blanks off");
+
+    undo(&mut replay);
+    assert_eq!(
+        committed(&replay),
+        typed_text,
+        "Undo takes the formatting back"
+    );
+    replay.frame(Vec::new());
+    undo(&mut replay);
+    assert_eq!(committed(&replay), before, "the next Undo, the typing");
+    redo(&mut replay);
+    assert_eq!(committed(&replay), typed_text, "Redo puts the typing back");
+    replay.frame(Vec::new());
+    redo(&mut replay);
+    assert_eq!(
+        committed(&replay),
+        formatted,
+        "and the next Redo the formatting"
+    );
+}
+
+/// The deck the multi-file cases open: it calls a subcircuit its include
+/// defines, under a name long enough that a click on the middle of the
+/// call's line lands in it.
+const ROOT: &str =
+    "amp_tb\n.include \"models/resistor.inc\"\nX1 a b longcellname\nX2 b 0 longcellname\n.end\n";
+const CALL: &str = "X1 a b longcellname";
+const RENAMED_CALL: &str = "X1 a b core";
+const INCLUDE: &str = ".subckt longcellname a b\nR1 a b 1k\n.ends longcellname\n";
+const RENAMED_ROOT: &str =
+    "amp_tb\n.include \"models/resistor.inc\"\nX1 a b core\nX2 b 0 core\n.end\n";
+const RENAMED_INCLUDE: &str = ".subckt core a b\nR1 a b 1k\n.ends core\n";
+
+/// The Netlist page showing a deck of `root` that includes a file of
+/// `include`, both open, the deck in front.
+fn deck_with_include(root: &str, include: &str) -> Replay {
+    let mut replay = Replay::new();
+    seed_deck(
+        &mut replay.app.state.model,
+        &mut replay.app.state.code.netlist,
+        root,
+        include,
+    );
+    replay.app.state.workbench.activate(Workspace::Netlist);
+    replay.frames(Vec::new());
+    replay
+}
+
+/// The text of the open deck's file `include`, the deck itself for `None`.
+fn file_text(replay: &Replay, include: Option<&str>) -> String {
+    replay
+        .app
+        .state
+        .code
+        .netlist
+        .open_deck
+        .as_ref()
+        .and_then(|deck| deck.file(include))
+        .map(|file| file.text.as_str().to_owned())
+        .expect("the file is open")
+}
+
+/// Both files' texts, the deck's first.
+fn both(replay: &Replay) -> (String, String) {
+    (
+        file_text(replay, None),
+        file_text(replay, Some(DECK_INCLUDE)),
+    )
+}
+
+/// The include opened on its own tab in front, as its row opens it.
+fn open_include(replay: &mut Replay) {
+    let state = &mut replay.app.state;
+    open_netlist_dependency_from_root_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        NetlistRoot::Deck,
+        DECK_INCLUDE,
+        state.workbench.messages(),
+    )
+    .expect("the include opens");
+    replay.frames(Vec::new());
+}
+
+/// The tab labelled `label` brought to the front, as a click on it does.
+fn front_tab(replay: &mut Replay, label: &str) {
+    let tab = document_descriptors(&replay.app.state)
+        .into_iter()
+        .find(|tab| tab.label == label)
+        .unwrap_or_else(|| panic!("no tab is labelled {label}"));
+    assert!(activate_document(&mut replay.app.state, &tab.id));
+    replay.frames(Vec::new());
+}
+
+/// A click on the middle of the editor's line reading `line`, which puts the
+/// caret in it and gives the editor the keyboard.
+fn click_line(replay: &mut Replay, line: &str) {
+    let at = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.role == Role::TextRun && control.value.trim_end() == line)
+        .unwrap_or_else(|| panic!("the editor publishes {line:?}"))
+        .center;
+    replay.press_at(at);
+}
+
+/// Rename symbol on the call, through its form: F2, the new name typed over
+/// the old one, and Enter.
+fn rename_the_call_to(replay: &mut Replay, name: &str) {
+    click_line(replay, CALL);
+    let shown = replay.key(Key::F2, Modifiers::NONE);
+    let field = shown
+        .iter()
+        .find(|control| control.label == "New name")
+        .expect("F2 opens the rename form")
+        .center;
+    replay.press_at(field);
+    replay.key(Key::A, PRIMARY);
+    replay.type_text(name);
+    replay.key(Key::Enter, Modifiers::NONE);
+}
+
+/// The detail of each failure the frames reported, newest last.
+fn failures(replay: &Replay) -> Vec<String> {
+    replay
+        .app
+        .state
+        .workbench
+        .toasts
+        .queued()
+        .iter()
+        .map(|toast| toast.message().to_owned())
+        .collect()
+}
+
+/// A rename stays a step of the page's history after typing: Undo takes the
+/// typing back, then the rename, in every file it changed.
+#[test]
+fn a_rename_stays_undoable_after_typing() {
+    let mut replay = deck_with_include(ROOT, INCLUDE);
+    rename_the_call_to(&mut replay, "core");
+    assert_eq!(
+        both(&replay),
+        (RENAMED_ROOT.to_owned(), RENAMED_INCLUDE.to_owned())
+    );
+
+    click_line(&mut replay, "X2 b 0 core");
+    typed(&mut replay, "x");
+    assert_ne!(file_text(&replay, None), RENAMED_ROOT, "the typing landed");
+
+    undo(&mut replay);
+    assert_eq!(file_text(&replay, None), RENAMED_ROOT, "Undo, the typing");
+    replay.frame(Vec::new());
+    undo(&mut replay);
+    assert_eq!(
+        both(&replay),
+        (ROOT.to_owned(), INCLUDE.to_owned()),
+        "the next Undo, the rename in both files"
+    );
+}
+
+/// A rename across files is one step, taken back and put back in both files
+/// at once from either file's tab, and the status line says where.
+#[test]
+fn a_rename_across_files_is_one_undo_from_either_tab() {
+    let mut replay = deck_with_include(ROOT, INCLUDE);
+    rename_the_call_to(&mut replay, "core");
+    assert_eq!(
+        both(&replay),
+        (RENAMED_ROOT.to_owned(), RENAMED_INCLUDE.to_owned())
+    );
+
+    open_include(&mut replay);
+    click_line(&mut replay, ".subckt core a b");
+    undo(&mut replay);
+    assert_eq!(
+        both(&replay),
+        (ROOT.to_owned(), INCLUDE.to_owned()),
+        "Undo on the include's tab takes the rename back in both files"
+    );
+    assert_eq!(
+        replay.app.state.prompt_text(),
+        Some("Undid the rename of longcellname to core in amp.cir and resistor.inc.")
+    );
+
+    front_tab(&mut replay, "amp.cir");
+    click_line(&mut replay, CALL);
+    redo(&mut replay);
+    assert_eq!(
+        both(&replay),
+        (RENAMED_ROOT.to_owned(), RENAMED_INCLUDE.to_owned()),
+        "Redo on the deck's tab puts it back in both"
+    );
+}
+
+/// A step a newer edit stands in the way of is kept, and the refusal names
+/// the file: once that edit is taken back, Undo takes the step.
+#[test]
+fn an_undo_refused_by_a_newer_edit_names_the_file_and_keeps_the_step() {
+    let mut replay = deck_with_include(ROOT, INCLUDE);
+    rename_the_call_to(&mut replay, "core");
+    open_include(&mut replay);
+    click_line(&mut replay, "R1 a b 1k");
+    typed(&mut replay, "x");
+    let edited = file_text(&replay, Some(DECK_INCLUDE));
+    assert_ne!(edited, RENAMED_INCLUDE, "the typing landed");
+
+    let typed_line = edited.lines().nth(1).expect("the typed line").to_owned();
+
+    front_tab(&mut replay, "amp.cir");
+    click_line(&mut replay, RENAMED_CALL);
+    undo(&mut replay);
+    assert_eq!(
+        both(&replay),
+        (RENAMED_ROOT.to_owned(), edited),
+        "the rename stays in both files"
+    );
+    assert_eq!(
+        failures(&replay).last().map(String::as_str),
+        Some("resistor.inc has changed since that edit, so the edit was left as it is.")
+    );
+
+    front_tab(&mut replay, "resistor.inc");
+    click_line(&mut replay, &typed_line);
+    undo(&mut replay);
+    assert_eq!(file_text(&replay, Some(DECK_INCLUDE)), RENAMED_INCLUDE);
+    front_tab(&mut replay, "amp.cir");
+    click_line(&mut replay, RENAMED_CALL);
+    undo(&mut replay);
+    assert_eq!(
+        both(&replay),
+        (ROOT.to_owned(), INCLUDE.to_owned()),
+        "the kept step is taken once the newer edit is"
+    );
+}
+
+/// The deck's step belongs to the deck's tab: on the generated netlist's
+/// tab and on the include's, Undo is not offered and changes nothing.
+#[test]
+fn undo_on_another_tab_never_takes_back_the_decks_step() {
+    let mut replay = deck_with_include(ROOT, INCLUDE);
+    let replaced = ROOT.replace("X2 b 0", "X2 b c");
+    replace_deck_files(
+        &mut replay.app.state.model,
+        &mut replay.app.state.code.netlist,
+        vec![OwnedNetlistReplacement::root(ROOT, replaced.clone(), 1)],
+        replay.app.state.workbench.messages(),
+    )
+    .expect("the deck is open");
+    replay.frames(Vec::new());
+
+    front_tab(&mut replay, "Generated netlist");
+    assert!(
+        !replay.app.command_availability(ids::UNDO).is_available(),
+        "Undo is not offered on the generated netlist"
+    );
+    replay.key(Key::Z, PRIMARY);
+    assert_eq!(
+        file_text(&replay, None),
+        replaced,
+        "and Ctrl+Z changes nothing"
+    );
+
+    open_include(&mut replay);
+    click_line(&mut replay, "R1 a b 1k");
+    assert!(
+        !replay.app.command_availability(ids::UNDO).is_available(),
+        "nor on the include's tab"
+    );
+    undo(&mut replay);
+    assert_eq!(file_text(&replay, None), replaced);
+
+    front_tab(&mut replay, "amp.cir");
+    assert!(replay.app.command_availability(ids::UNDO).is_available());
+}
+
+/// A quick fix and a section switch stay steps of the page's history after
+/// typing.
+#[test]
+fn a_quick_fix_and_a_section_switch_stay_undoable_after_typing() {
+    const FIXABLE: &str = "fix check\n.include \"models/resistor.inc\"\n.model nch nmos\nM1 d g 0 0 nchh\nV1 d 0 1\nV2 g 0 1\n.op\n.end\n";
+    let mut replay = deck_with_include(FIXABLE, INCLUDE);
+    replay.frames(Vec::new());
+    click_line(&mut replay, "M1 d g 0 0 nchh");
+    replay.frames(Vec::new());
+    answer(
+        &mut features::cx::<SourceFeature>(&mut replay.app),
+        SourceRequest::ApplyNetlistQuickFix,
+    );
+    let fixed = FIXABLE.replace("nchh", "nch");
+    assert_eq!(
+        file_text(&replay, None),
+        fixed,
+        "the fix lands: {:?}",
+        replay.app.state.prompt_text()
+    );
+    replay.frames(Vec::new());
+    click_line(&mut replay, "M1 d g 0 0 nch");
+    typed(&mut replay, "x");
+    undo(&mut replay);
+    replay.frame(Vec::new());
+    undo(&mut replay);
+    assert_eq!(file_text(&replay, None), FIXABLE, "the fix is taken back");
+
+    const SECTIONED: &str = "corner check\n.include \"models/resistor.inc\"\n.lib \"corners.lib\" tt\nR1 a 0 1k\n.end\n";
+    let mut replay = deck_with_include(SECTIONED, INCLUDE);
+    answer(
+        &mut features::cx::<SourceFeature>(&mut replay.app),
+        SourceRequest::UseLibSection {
+            dependency: None,
+            original: SECTIONED.to_owned(),
+            replacement: SECTIONED.replace(" tt", " ff"),
+            selected: "Section ff is in use.".to_owned(),
+        },
+    );
+    assert_eq!(file_text(&replay, None), SECTIONED.replace(" tt", " ff"));
+    replay.frames(Vec::new());
+    click_line(&mut replay, "R1 a 0 1k");
+    typed(&mut replay, "x");
+    undo(&mut replay);
+    replay.frame(Vec::new());
+    undo(&mut replay);
+    assert_eq!(
+        file_text(&replay, None),
+        SECTIONED,
+        "the section switch is taken back"
+    );
 }

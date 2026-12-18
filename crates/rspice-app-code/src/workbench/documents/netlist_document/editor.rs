@@ -251,6 +251,7 @@ pub fn show(
     let view;
     let paste_refused;
     let refused_edit;
+    let new_step;
     // The first time a document draws after a launch, its editor shows it
     // as the last launch left it.
     let front = netlist.front.clone();
@@ -340,6 +341,10 @@ pub fn show(
             },
         );
         changed = output.changed;
+        // A change that made a step of the editor's history is an edit; one
+        // that made none either joined the last step, as the next letter of
+        // a word does, or took one, as Undo and Redo do.
+        new_step = changed && !output.joins_last_step;
         if changed {
             buffer.set_snapshot(&text);
         }
@@ -432,6 +437,7 @@ pub fn show(
             front: netlist.front.clone(),
             cursor_line,
             now,
+            new_step,
         });
     }
     // The buffer was taken at the beginning of the frame. What the guard
@@ -666,7 +672,9 @@ fn show_signature_help(
 /// end of its frame over `front`, typed on `cursor_line` at input time
 /// `now`, and mark the lines it changed against the run's baseline when the
 /// deck itself is in front. An edit to a document no longer in front is
-/// not the one in front's to take.
+/// not the one in front's to take. A `new_step` of the editor's history, an
+/// edit rather than an Undo or Redo, leaves nothing of the page's history to
+/// redo in the file.
 pub fn commit_edit(
     model: &mut super::Model,
     netlist: &mut super::NetlistDocumentState,
@@ -674,6 +682,7 @@ pub fn commit_edit(
     front: &super::NetlistTab,
     cursor_line: usize,
     now: f64,
+    new_step: bool,
 ) {
     if netlist.front != *front {
         return;
@@ -682,6 +691,9 @@ pub fn commit_edit(
     // netlist, a comparison and a run's input are read-only.
     if !super::keep_editor_text(model, netlist, true) {
         return;
+    }
+    if new_step {
+        super::drop_redo_in_front(netlist);
     }
     netlist.last_edit_time = now;
     netlist.typed_revision = Some(netlist.revision);
