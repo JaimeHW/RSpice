@@ -7,7 +7,7 @@
 //! adds and what it must keep.
 
 use rspice_core::Complex64;
-use rspice_core::analysis::{HbConfig, PssConfig};
+use rspice_core::analysis::{HbConfig, PacConfig, PacSweepType, PssConfig};
 use rspice_core::engine::Engine;
 use rspice_core::netlist::Netlist;
 
@@ -399,4 +399,81 @@ fn s_xfer_refusals_name_the_instance_and_the_reason() {
             refused(engine.run_dc_op(&parse(&deck)).unwrap_err(), &deck);
         }
     }
+}
+
+/// A sine-driven `s_xfer`, from `in` to `out`, whose loop `feedback` closes
+/// or leaves open.
+fn periodic_s_xfer_deck(gain: f64, denominator: &str, fundamental: f64, feedback: bool) -> String {
+    let around = if feedback {
+        "Rs s in 1k\nRf out in 1k\n"
+    } else {
+        "Rs s in 1\nRload out 0 1\n"
+    };
+    format!(
+        "* periodic s_xfer\nV1 s 0 sin(0 1 {fundamental}) ac 1\n{around}A1 in out filt\n.model filt \
+         s_xfer(gain={gain:e} num_coeff=[1] den_coeff=[{denominator}])\n.end\n"
+    )
+}
+
+/// Harmonic balance and periodic AC solve the native network. A harmonic or
+/// sideband on a translated transfer's pole leaves that network singular
+/// when nothing closes a loop around the transfer, and they then name the
+/// instance as AC does. Inside a feedback loop the same transfer solves.
+#[test]
+fn harmonic_balance_and_periodic_ac_name_a_translated_pole_they_land_on() {
+    let engine = Engine::default();
+    let named = |error: rspice_core::SimulationError, context: &str| {
+        let message = error.to_string();
+        assert!(
+            message.contains("A1") && message.contains("pole") && !message.contains("__"),
+            "{context}: {message}"
+        );
+    };
+    // An integrator's pole is at DC, which every steady state holds; s² + 1
+    // has its poles on a fundamental of 1/(2π) Hz.
+    let resonance = 1.0 / std::f64::consts::TAU;
+    for (denominator, fundamental) in [("1 0", 1e3), ("1 0 1", resonance)] {
+        let netlist = parse(&periodic_s_xfer_deck(1.0, denominator, fundamental, false));
+        named(
+            engine
+                .run_hb(&netlist, HbConfig::new(fundamental))
+                .unwrap_err(),
+            denominator,
+        );
+    }
+    let netlist = parse(&periodic_s_xfer_deck(1.0, "1 0 1", 1e3, false));
+    let pac = PacConfig::new()
+        .with_fundamental(1e3)
+        .with_sweep(resonance, resonance, 1)
+        .with_sweep_type(PacSweepType::Linear)
+        .with_sidebands(-1, 1)
+        .with_input_source("V1")
+        .with_output_node("out");
+    named(engine.run_pac(&netlist, pac).unwrap_err(), "PAC");
+
+    // −k/s with k = 2π·1 kHz between equal resistors: the loop holds V(in)
+    // at zero at DC, and V(out)/V(s) = −k/(2s + k), −1/(1 + 2j) at 1 kHz.
+    let k = std::f64::consts::TAU * 1e3;
+    let netlist = parse(&periodic_s_xfer_deck(-k, "1 0", 1e3, true));
+    let ac = ac_out(&engine, &netlist, 1e3);
+    let analytic = -Complex64::new(1.0, 0.0) / Complex64::new(1.0, 2.0);
+    assert!((ac - analytic).norm() <= 1e-9, "AC {ac} against {analytic}");
+    let config = HbConfig::new(1e3);
+    let hb = engine
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance solves the loop: {error}"));
+    assert!(hb.converged);
+    let out = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|row| row.node_name.eq_ignore_ascii_case("out"))
+        .expect("V(out) solved");
+    // SIN(0 1 1k) is sin(ωt): its phasor is −j against the AC drive's 1.
+    let want = ac * Complex64::new(0.0, -1.0);
+    assert!(
+        (out.coefficients[1] - want).norm() <= config.tolerance + config.abstol,
+        "HB fundamental {} against {want}",
+        out.coefficients[1]
+    );
 }

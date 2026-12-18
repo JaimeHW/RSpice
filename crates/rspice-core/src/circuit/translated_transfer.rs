@@ -5,9 +5,13 @@
 //! A translated transfer is a chain of integrator states. Where its frequency
 //! lands on a pole, those states have no finite answer and the circuit's
 //! matrix is singular; far above its poles, its lowest state falls below the
-//! smallest double. Either way the solve can only report the matrix, so each
-//! analysis frequency is checked against every transfer first, and a refusal
-//! names the A-card.
+//! smallest double. Either way the solve can only report the matrix, so the
+//! analysis names the A-card instead. A small-signal analysis checks each
+//! frequency first, as the code model's own stamp of its transfer has no
+//! finite value there. Harmonic balance and periodic AC solve the native
+//! network, which a feedback loop around the transfer can keep regular, so
+//! they look for the transfer only once their solve finds its matrix
+//! singular.
 
 use super::*;
 use crate::{Complex64, SimulationError};
@@ -27,9 +31,11 @@ pub(crate) struct TranslatedTransfer {
 }
 
 impl TranslatedTransfer {
-    /// Why the transfer has no small-signal answer at angular frequency
-    /// `omega`, or `None` when it has one.
-    fn refusal_at(&self, omega: Value) -> Option<String> {
+    /// Why the transfer has no finite `answer` (as "small-signal") at
+    /// angular frequency `omega`, of either sign, or `None` when it has one.
+    fn refusal_at(&self, omega: Value, answer: &str) -> Option<String> {
+        // The coefficients are real, so D(−jx) is the conjugate of D(jx).
+        let omega = omega.abs();
         let x = omega / self.frequency_scale;
         let order = self.denominator.len() - 1;
         // Horner's rule in complex arithmetic, with its rounding bound: the
@@ -52,8 +58,8 @@ impl TranslatedTransfer {
             let bound = operations / (1.0 - operations) * magnitude;
             if value.norm() <= bound {
                 return Some(format!(
-                    "{} has no finite small-signal answer {at}: its s_xfer transfer has a \
-                     pole there",
+                    "{} has no finite {answer} answer {at}: its s_xfer transfer has a pole \
+                     there",
                     self.owner
                 ));
             }
@@ -70,7 +76,7 @@ impl TranslatedTransfer {
             if lowest < f64::MIN_POSITIVE.log2() {
                 return Some(format!(
                     "{}'s s_xfer internal state is too small to represent {at}, so it has no \
-                     small-signal answer there",
+                     {answer} answer there",
                     self.owner
                 ));
             }
@@ -90,10 +96,29 @@ impl CircuitData {
         match self
             .translated_transfers
             .iter()
-            .find_map(|transfer| transfer.refusal_at(omega))
+            .find_map(|transfer| transfer.refusal_at(omega, "small-signal"))
         {
             Some(reason) => Err(SimulationError::Circuit(reason)),
             None => Ok(()),
         }
+    }
+
+    /// The translated transfer that accounts for a singular solve at any of
+    /// `frequencies` in hertz, named, for an analysis whose answer is
+    /// `answer` (as "harmonic-balance"); `None` when no transfer does.
+    pub(crate) fn translated_transfer_on(
+        &self,
+        frequencies: impl IntoIterator<Item = Value>,
+        answer: &str,
+    ) -> Option<String> {
+        if self.translated_transfers.is_empty() {
+            return None;
+        }
+        frequencies.into_iter().find_map(|frequency| {
+            let omega = 2.0 * std::f64::consts::PI * frequency;
+            self.translated_transfers
+                .iter()
+                .find_map(|transfer| transfer.refusal_at(omega, answer))
+        })
     }
 }

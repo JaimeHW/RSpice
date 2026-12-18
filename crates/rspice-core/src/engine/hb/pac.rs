@@ -541,9 +541,21 @@ impl Engine {
                 )
                 .map_err(|error| match error {
                     AnalysisHbError::Aborted => SimulationError::Aborted,
-                    error => SimulationError::Circuit(format!(
-                        "PAC solve failed at offset {offset:.6e} Hz: {error}"
-                    )),
+                    error => SimulationError::Circuit(
+                        matches!(error, AnalysisHbError::SingularMatrix)
+                            .then(|| {
+                                circuit.translated_transfer_on(
+                                    (solve_sideband_min..=solve_sideband_max).map(|sideband| {
+                                        offset + f64::from(sideband) * config.fundamental_freq
+                                    }),
+                                    "small-signal",
+                                )
+                            })
+                            .flatten()
+                            .unwrap_or_else(|| {
+                                format!("PAC solve failed at offset {offset:.6e} Hz: {error}")
+                            }),
+                    ),
                 })?;
 
             if abort.is_aborted() {

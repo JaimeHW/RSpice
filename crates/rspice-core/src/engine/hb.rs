@@ -2609,7 +2609,13 @@ impl Engine {
                         residual,
                     }
                     .into(),
-                    crate::analysis::HbError::SingularMatrix => HbError::SingularMatrix.into(),
+                    crate::analysis::HbError::SingularMatrix => circuit
+                        .translated_transfer_on(
+                            (0..=config.num_harmonics)
+                                .map(|harmonic| harmonic as f64 * config.fundamental_freq),
+                            "harmonic-balance",
+                        )
+                        .map_or_else(|| HbError::SingularMatrix.into(), SimulationError::Circuit),
                     other => hb_kernel_failure("HB linear solve failed", other),
                 })?;
             if abort.is_aborted() {
