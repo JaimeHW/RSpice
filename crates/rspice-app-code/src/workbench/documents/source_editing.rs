@@ -199,67 +199,8 @@ pub fn select_source_document(
     Some(bundle_id)
 }
 
-/// The document the Netlist workspace is showing right now, named after the
-/// deck it edits. A generated primary has no file of its own, so it is named
-/// after the cell that produces it and marked as generated rather than
-/// borrowing a filename it does not have.
-///
-/// One owner for one fact. The title bar, the document tab, and anything else
-/// that names the active document read this: three chrome elements deriving
-/// the same label separately is how the title bar came to state a filename
-/// the workspace was not showing.
-pub(crate) fn active_document_label(workspace: &crate::state::ProjectWorkspace) -> String {
-    workspace
-        .content
-        .decks
-        .first()
-        .map(crate::state::ProjectDeck::name)
-        .unwrap_or_else(|| format!("{}.sp · generated", workspace.content.project.top_cell))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// The title bar used to state a hardcoded `top.sp · generated` for the
-    /// whole workspace, so it named a netlist while the user edited Verilog-A
-    /// and kept naming it after the deck was given a filename. One owner, and
-    /// it follows the deck.
-    #[test]
-    fn the_active_document_label_follows_the_deck() {
-        let mut workspace = crate::state::ProjectWorkspace::default();
-        workspace.content.project.top_cell = "afe".to_owned();
-
-        assert_eq!(active_document_label(&workspace), "afe.sp · generated");
-
-        workspace.content.decks = vec![crate::state::ProjectDeck::for_file(
-            std::path::Path::new("/p/top_override.sp"),
-            None,
-        )];
-        assert_eq!(active_document_label(&workspace), "top_override.sp");
-
-        // A Verilog-A cell view is a Design document with a tab of its own.
-        // Opening one never renames the Netlist workspace's document: the
-        // deck stays named after itself, not after the module's source file.
-        let reference = crate::state::CellViewRef::new("behavioral", "gain", "veriloga");
-        workspace
-            .content
-            .project_sources
-            .insert_bundle(
-                crate::state::ProjectSourceBundle::try_new(
-                    crate::state::ProjectSourceOwner::cell_view(reference.clone()),
-                    "models/gain_cell.va",
-                    "module gain_cell(p, n); inout p, n; electrical p, n; endmodule\n",
-                    [],
-                    [],
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        workspace.open_view(reference, crate::state::ViewType::VerilogA);
-        assert_eq!(active_document_label(&workspace), "top_override.sp");
-    }
-
     /// Verilog-A has no source of its own outside a cell view: with no
     /// Verilog-A view active there is no Verilog-A bundle in front of the
     /// reader, and with one active it is that view's.

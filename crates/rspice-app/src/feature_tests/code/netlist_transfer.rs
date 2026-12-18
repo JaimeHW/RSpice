@@ -23,7 +23,15 @@ fn every_refusal_is_one_footer_line() {
         let mut app = crate::workbench::RSpiceApp::test_instance();
         app.state.code.netlist.export_dialog.open = true;
         app.state.code.netlist.export_dialog.error = export_error.map(str::to_owned);
-        app.state.model.netlist_artifacts.generation_error = generation_error.map(str::to_owned);
+        app.state.model.netlist_artifacts.generation_refusal =
+            generation_error.map(
+                |observed| rspice_app_state::state::GenerationRefusal::Refused {
+                    input: None,
+                    observed: observed.to_owned(),
+                    required: None,
+                    remedy: None,
+                },
+            );
         let painted = rspice_app_workbench::ui::widgets::painted_runs::painted_runs(
             egui::vec2(1440.0, 900.0),
             rspice_app_workbench::ui::tokens::Mode::Light,

@@ -21,7 +21,7 @@ use crate::workbench::documents::netlist_document::NetlistRoot;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::workbench_session::WidthClass;
 
-use super::{active_document_available, document_error_status};
+use super::{active_document_available, document_status};
 
 pub(super) const CODE_TOOLBAR_PADDING_X: f32 = 8.0;
 pub(super) const CODE_TOOLBAR_GAP: f32 = 5.0;
@@ -143,8 +143,13 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
     // chip, an equal gap above and below them in the row.
     let control_h = crate::ui::widgets::compact_height(&t.metrics);
     let dialect = super::dialect_chip::DeckChip::shown(cx.model, &cx.state.netlist);
-    let status = document_error_status(cx.model, &cx.state.netlist, messages)
-        .filter(|(_, problem)| toolbar_status_visible(phone, *problem));
+    let status = document_status(
+        cx.model,
+        &cx.state.netlist,
+        cx.state.generated.under_way(),
+        messages,
+    )
+    .filter(|status| toolbar_status_visible(phone, status.problem));
     // Nothing is said when there are no warnings, and "0 warnings" is not
     // news: the count appears only once there is something in it, and where
     // it fits beside the chip and the status. A note is not a warning, as
@@ -241,10 +246,11 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
             .size()
             .x
     };
-    let status_only_width = status.as_ref().map_or(0.0, |(label, problem)| {
+    let status_only_width = status.as_ref().map_or(0.0, |status| {
         status_extent(
-            label_width(label, t.color.text_dim),
-            counts_findings(*problem),
+            label_width(&status.label, t.color.text_dim),
+            status.counts_findings,
+            status.problem.is_some(),
         )
     });
     let language_width = dialect.map_or(0.0, |chip| chip.width(ui, messages));
@@ -263,13 +269,13 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
             left_rect.width(),
             language_width,
             status_only_width,
-            status_extent(label_width(label, t.color.text_dim), true),
+            status_extent(label_width(label, t.color.text_dim), true, true),
         )
     });
     let mut status_width = status_only_width;
     if let Some(label) = warning_label.as_deref() {
         status_width +=
-            CODE_TOOLBAR_GAP + status_extent(label_width(label, t.color.text_dim), true);
+            CODE_TOOLBAR_GAP + status_extent(label_width(label, t.color.text_dim), true, true);
     }
     status_width = status_width.min(left_rect.width());
     let status_rect = egui::Rect::from_min_max(
@@ -303,10 +309,11 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
         let mut open_problems = false;
         status_ui.with_layout(Layout::right_to_left(Align::Center), |bar| {
             if let Some(label) = warning_label.as_deref() {
-                open_problems |= code_status(bar, label, Problem::Warning, true);
+                open_problems |= code_status(bar, label, Some(Problem::Warning), true);
             }
-            if let Some((label, problem)) = status.as_ref() {
-                open_problems |= code_status(bar, label, *problem, counts_findings(*problem));
+            if let Some(status) = status.as_ref() {
+                open_problems |=
+                    code_status(bar, &status.label, status.problem, status.counts_findings);
             }
         });
         // A count is read in full on the Problems page, whose rows go to the
@@ -577,18 +584,11 @@ pub(super) fn toolbar_warnings_fit(
     language_width + CODE_TOOLBAR_GAP + status_group_width <= left_width
 }
 
-/// Whether a status is a count of the check's findings, which the reader
-/// presses to list them: the errors are a failure, and the generation's
-/// refusal is a warning that names no finding.
-const fn counts_findings(problem: Problem) -> bool {
-    matches!(problem, Problem::Failure)
-}
-
-/// Width one status takes: its mark and its words, and the room either side
-/// of a count the reader presses.
-fn status_extent(label_width: f32, pressable: bool) -> f32 {
-    CODE_STATUS_MARK_COLUMN
-        + label_width
+/// Width one status takes: its mark, when it marks a problem, and its
+/// words, and the room either side of a count the reader presses.
+fn status_extent(label_width: f32, pressable: bool, marked: bool) -> f32 {
+    let mark = if marked { CODE_STATUS_MARK_COLUMN } else { 0.0 };
+    mark + label_width
         + if pressable {
             2.0 * CODE_STATUS_PRESS_PADDING
         } else {
@@ -596,19 +596,25 @@ fn status_extent(label_width: f32, pressable: bool) -> f32 {
         }
 }
 
-/// One problem the toolbar reports: its mark, then the words in the ordinary
-/// tone, at the strip's control height. A count of the check's findings is
-/// pressed to list them on the Problems page; whether it was.
-fn code_status(ui: &mut Ui, label: &str, problem: Problem, pressable: bool) -> bool {
+/// One thing the toolbar reports: a problem's mark, then the words in the
+/// ordinary tone, or news that is no problem in the faint tone with no mark,
+/// at the strip's control height. A count of the check's findings is pressed
+/// to list them on the Problems page; whether it was.
+fn code_status(ui: &mut Ui, label: &str, problem: Option<Problem>, pressable: bool) -> bool {
     let t = Tokens::get(ui.ctx());
+    let tone = if problem.is_some() {
+        t.color.text_dim
+    } else {
+        t.color.text_faint
+    };
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::mono(tokens::FS_0, FontWeight::Medium),
-        t.color.text_dim,
+        tone,
     );
     let (rect, response) = ui.allocate_exact_size(
         vec2(
-            status_extent(galley.size().x, pressable),
+            status_extent(galley.size().x, pressable, problem.is_some()),
             crate::ui::widgets::compact_height(&t.metrics),
         ),
         if pressable {
@@ -627,18 +633,18 @@ fn code_status(ui: &mut Ui, label: &str, problem: Problem, pressable: bool) -> b
         }
         left += CODE_STATUS_PRESS_PADDING;
     }
-    let mark = egui::Rect::from_min_size(
-        egui::pos2(left, rect.center().y - CODE_STATUS_MARK_SIDE * 0.5),
-        vec2(CODE_STATUS_MARK_SIDE, CODE_STATUS_MARK_SIDE),
-    );
-    paint_problem_mark(ui.painter(), mark, problem);
+    if let Some(problem) = problem {
+        let mark = egui::Rect::from_min_size(
+            egui::pos2(left, rect.center().y - CODE_STATUS_MARK_SIDE * 0.5),
+            vec2(CODE_STATUS_MARK_SIDE, CODE_STATUS_MARK_SIDE),
+        );
+        paint_problem_mark(ui.painter(), mark, problem);
+        left = mark.right() + CODE_STATUS_MARK_GAP;
+    }
     ui.painter().galley(
-        egui::pos2(
-            mark.right() + CODE_STATUS_MARK_GAP,
-            rect.center().y - galley.size().y * 0.5,
-        ),
+        egui::pos2(left, rect.center().y - galley.size().y * 0.5),
         galley,
-        t.color.text_dim,
+        tone,
     );
     if !pressable {
         return false;
@@ -649,8 +655,10 @@ fn code_status(ui: &mut Ui, label: &str, problem: Problem, pressable: bool) -> b
         .clicked()
 }
 
-pub(super) const fn toolbar_status_visible(phone: bool, problem: Problem) -> bool {
-    !(phone && matches!(problem, Problem::Warning))
+/// Whether the status stands on the toolbar: on a phone only a failure
+/// does, and warnings and news give their room to the controls.
+pub(super) const fn toolbar_status_visible(phone: bool, problem: Option<Problem>) -> bool {
+    !phone || matches!(problem, Some(Problem::Failure))
 }
 
 #[derive(Debug, Clone, Copy)]

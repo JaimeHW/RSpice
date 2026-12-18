@@ -109,7 +109,7 @@ fn two_amps() -> Replay {
     replay.frames(Vec::new());
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Netlist);
     assert_eq!(
-        replay.app.state.model.netlist_artifacts.generation_error, None,
+        replay.app.state.model.netlist_artifacts.generation_refusal, None,
         "the design generates"
     );
     replay

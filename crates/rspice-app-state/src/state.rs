@@ -67,7 +67,7 @@ pub use model_bound_symbol::{
 };
 pub use model_library::ModelLibraryManager;
 pub(crate) use netlist_artifacts::NetlistArtifacts;
-pub use netlist_artifacts::NetlistValidationReceipt;
+pub use netlist_artifacts::{GenerationRefusal, NetlistValidationReceipt};
 pub use netlist_document::{
     BoundedFindMatches, DependencyMetadata, DependencyResolution, DependencySourceAuthority,
     DiagnosticSeverity, FindDirection, FindError, FindMatch, FindOptions, GeneratedArtifact,

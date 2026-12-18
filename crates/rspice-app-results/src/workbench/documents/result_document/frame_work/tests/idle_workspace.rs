@@ -25,7 +25,7 @@ fn latest_document(state: &mut ResultsTestHost, analysis: AnalysisResult) -> Res
         .netlist_content
         .set("* latest\nV1 out 0 1\n.end\n".to_owned());
     let netlist = &mut state.model.netlist_artifacts;
-    netlist.generation_error = None;
+    netlist.generation_refusal = None;
     netlist.generated_input_digest = Some(digest(0x60));
     netlist.current_generation_input_digest = Some(digest(0x60));
     let source = persistent_document::current_result_source_digest(state.results_reads())

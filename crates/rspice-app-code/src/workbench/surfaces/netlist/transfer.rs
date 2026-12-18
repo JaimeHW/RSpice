@@ -13,7 +13,7 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
         return;
     }
     let mut dialog = cx.state.netlist.export_dialog.clone();
-    let current = cx.model.netlist_artifacts.generation_error.is_none()
+    let current = cx.model.netlist_artifacts.generation_refusal.is_none()
         && cx.model.netlist_artifacts.generated_document.is_some()
         && cx.model.netlist_artifacts.generated_input_digest
             == cx.model.netlist_artifacts.current_generation_input_digest;
@@ -37,7 +37,7 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     let messages = cx.wb.messages();
     let netlist = &cx.model.netlist_artifacts;
     // Each refusal is one line beside Cancel and Export… in the footer.
-    let refusal = if netlist.generation_error.is_some() {
+    let refusal = if netlist.generation_refusal.is_some() {
         Some(MessageId::NetlistExportHasErrors)
     } else if netlist.generated_document.is_none() {
         Some(MessageId::NetlistExportNotGenerated)

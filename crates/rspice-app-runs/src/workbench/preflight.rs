@@ -309,7 +309,7 @@ fn checks_the_design_as_it_stands(
 
 /// The blocker a preparation failure stands as: a limit the run would go
 /// past said in `state`'s words, never the engine's.
-pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
+pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
     use rspice_simulation::preparation::PreparationSubject;
     let mode = state.model().sim_setup.run_set.mode;
     let (check, required) = match error.subject() {

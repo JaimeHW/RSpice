@@ -54,7 +54,8 @@ pub(in crate::workbench) fn source_editing_inspector(ui: &mut Ui, reads: &Source
 /// The input revision, the input digest and the netlist digest were three
 /// counters and hashes a designer cannot act on; the generator's healthy
 /// states reported success. What is left is the cellview that produced the
-/// deck, and a marked line when the deck is not the one the schematic implies.
+/// deck, and a marked line, with the reason, when the design has nothing to
+/// netlist or the netlist cannot be built.
 fn generated_provenance(ui: &mut Ui, model: &Model, messages: MessageCatalog) {
     let source = model
         .netlist_artifacts
@@ -73,6 +74,14 @@ fn generated_provenance(ui: &mut Ui, model: &Model, messages: MessageCatalog) {
             &messages.text(label),
             Some(problem),
         );
+    }
+    if let Some(reason) = model
+        .netlist_artifacts
+        .generation_refusal
+        .as_ref()
+        .and_then(crate::state::GenerationRefusal::refused_sentence)
+    {
+        property_row(ui, &messages.text(MessageId::NetlistStateReason), &reason);
     }
 }
 
@@ -331,18 +340,17 @@ fn dependency_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
     }
 }
 
-/// What is wrong with the generated deck, or nothing when it matches the
-/// schematic. A deck that is current — validated or not — says nothing.
+/// What is wrong with the Generated netlist, or nothing when it can be
+/// built. A deck shown, being built or being updated says nothing here; the
+/// page and its toolbar say it.
 fn generated_state(model: &Model) -> Option<(MessageId, Problem)> {
-    let netlist = &model.netlist_artifacts;
-    if netlist.generated_source.is_empty() {
-        Some((MessageId::NetlistNotGeneratedYet, Problem::Warning))
-    } else if netlist.generation_error.is_some() {
-        Some((MessageId::NetlistCouldNotGenerate, Problem::Failure))
-    } else if netlist.generated_input_digest != netlist.current_generation_input_digest {
-        Some((MessageId::NetlistOlderThanSchematic, Problem::Warning))
-    } else {
-        None
+    match model.netlist_artifacts.generation_refusal.as_ref()? {
+        crate::state::GenerationRefusal::NothingToNetlist { .. } => {
+            Some((MessageId::NetlistStateNoParts, Problem::Warning))
+        }
+        crate::state::GenerationRefusal::Refused { .. } => {
+            Some((MessageId::NetlistStateCannotBeBuilt, Problem::Failure))
+        }
     }
 }
 

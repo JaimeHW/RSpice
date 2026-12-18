@@ -108,7 +108,8 @@ pub(in crate::workbench) fn netlist(
         reading_outline(ui, parts, &mut asked, false);
         return asked;
     }
-    let root_label = active_netlist_artifact_name(parts.model, parts.netlist, parts.runs);
+    let root_label =
+        active_netlist_artifact_name(parts.model, parts.netlist, parts.runs, parts.messages);
     let messages = parts.messages;
     let Some(index) = crate::workbench::documents::netlist_document::visible_source_index_in(
         ui.ctx(),
@@ -912,13 +913,15 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
     )
 }
 
-pub(super) fn active_netlist_artifact_name(
+pub(crate) fn active_netlist_artifact_name(
     model: &Model,
     netlist: &NetlistDocumentState,
     runs: &RunsState,
+    messages: crate::workbench::MessageCatalog,
 ) -> String {
     match netlist.front.root_kind() {
-        NetlistRoot::Generated => "generated.sp".to_owned(),
+        // Named as its tab names it.
+        NetlistRoot::Generated => messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
         NetlistRoot::Deck => netlist
             .open_deck
             .as_ref()
@@ -933,8 +936,8 @@ pub(super) fn active_netlist_artifact_name(
             })
             .unwrap_or_else(|| "deck.cir".to_owned()),
         NetlistRoot::Comparison => "generated.diff".to_owned(),
-        // A synthetic filename, like the two above it: an identifier, never
-        // translated copy.
+        // A synthetic filename, like the comparison's above it: an
+        // identifier, never translated copy.
         NetlistRoot::RunInput => {
             crate::workbench::documents::netlist_document::run_deck_snapshot_artifact_name_in(runs)
         }

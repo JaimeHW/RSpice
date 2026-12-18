@@ -375,6 +375,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         None => {}
     }
     deck_bands::show(ui, cx);
+    refused_generated_band(ui, cx);
     dialect_chip::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
     control_disposition_band(ui, &cx.state.netlist, cx.wb.messages());
     if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
@@ -408,67 +409,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             let messages = cx.wb.messages();
             deck_bands::missing_body(ui, cx, &missing, messages);
         } else if generated_primary_unavailable(cx.model, &cx.state.netlist) {
-            let messages = cx.wb.messages();
-            if cx.state.netlist.open_deck.is_none()
-                && cx.model.netlist_artifacts.generated_document.is_none()
-            {
-                use crate::ui::widgets::Button;
-                use crate::workbench::code::commands::SourceCommand;
-                let mut pressed = None;
-                // Greyed with the reason the deck would be refused for, so
-                // no file is asked for that could not be opened.
-                let refusal = crate::workbench::code::deck_open_refusal(
-                    cx.model,
-                    !cx.platform.project_lifecycle.is_open(),
-                )
-                .map(|reason| {
-                    crate::workbench::chrome::title_bar::menu_entries::reason_sentence(&reason)
-                });
-                let refusal = refusal.as_deref();
-                let open_deck = messages.text(MessageId::NetlistOpenDeck);
-                empty_state_with_actions(
-                    ui,
-                    WorkbenchIcon::Netlist,
-                    &messages.text(MessageId::NetlistEmptyWorkspaceTitle),
-                    &messages.text(MessageId::NetlistEmptyWorkspaceDescription),
-                    |ui| {
-                        if Button::new(SourceCommand::NewDeck.declared_spec().label)
-                            .unavailable(refusal)
-                            .show(ui)
-                            .clicked()
-                        {
-                            pressed = Some(SourceCommand::NewDeck);
-                        }
-                        // A deck file opens only where there are files.
-                        if cfg!(not(target_arch = "wasm32"))
-                            && Button::new(&open_deck)
-                                .unavailable(refusal)
-                                .show(ui)
-                                .clicked()
-                        {
-                            pressed = Some(SourceCommand::OpenNetlist);
-                        }
-                    },
-                );
-                if let Some(command) = pressed {
-                    // The dispatcher carries it out once the page has drawn.
-                    cx.execute(command.key());
-                }
-            } else {
-                let title = messages.text(MessageId::NetlistGeneratedUnavailable);
-                let default_description =
-                    messages.text(MessageId::NetlistGeneratedUnavailableDescription);
-                empty_state(
-                    ui,
-                    WorkbenchIcon::Netlist,
-                    &title,
-                    cx.model
-                        .netlist_artifacts
-                        .generation_error
-                        .as_deref()
-                        .unwrap_or(&default_description),
-                );
-            }
+            generated_empty_state(ui, cx);
         } else if cx.state.netlist.front.is_comparison() {
             // A comparison is a view of two texts, not a text: its lines are
             // listed with both texts' numbers rather than put in an editor.
@@ -1078,6 +1019,173 @@ fn control_disposition_band(
     });
 }
 
+/// The page the Generated netlist stands on while it has no deck to show:
+/// a design with nothing to netlist and the ways on from it, a first build
+/// under way, or why the netlist cannot be built and where that is mended.
+/// With no project open there is no design, and the page offers a deck.
+fn generated_empty_state(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
+    use crate::ui::widgets::Button;
+    use crate::workbench::code::commands::SourceCommand;
+    let messages = cx.wb.messages();
+    let project_open = cx.platform.project_lifecycle.is_open();
+    // Greyed with the reason the deck would be refused for, so no file is
+    // asked for that could not be opened.
+    let deck_refusal = crate::workbench::code::deck_open_refusal(cx.model, !project_open)
+        .map(|reason| crate::workbench::chrome::title_bar::menu_entries::reason_sentence(&reason));
+    let deck_refusal = deck_refusal.as_deref();
+    let open_deck = messages.text(MessageId::NetlistOpenDeck);
+    let new_deck = SourceCommand::NewDeck.declared_spec().label;
+    let mut pressed = None;
+    let mut open_in_design = false;
+    let mut follow = None;
+    match cx
+        .model
+        .netlist_artifacts
+        .generation_refusal
+        .as_ref()
+        .filter(|_| project_open)
+    {
+        Some(crate::state::GenerationRefusal::NothingToNetlist { cell }) => {
+            empty_state_with_actions(
+                ui,
+                WorkbenchIcon::Netlist,
+                &messages.format(MessageId::NetlistNothingToNetlistTitle, &[("cell", cell)]),
+                &messages.text(MessageId::NetlistNothingToNetlistDescription),
+                |ui| {
+                    if Button::new(&messages.text(MessageId::NetlistOpenInDesign))
+                        .show(ui)
+                        .clicked()
+                    {
+                        open_in_design = true;
+                    }
+                    // A deck file opens only where there are files.
+                    if cfg!(not(target_arch = "wasm32"))
+                        && Button::new(&open_deck)
+                            .unavailable(deck_refusal)
+                            .show(ui)
+                            .clicked()
+                    {
+                        pressed = Some(SourceCommand::OpenNetlist);
+                    }
+                    if Button::new(new_deck)
+                        .unavailable(deck_refusal)
+                        .show(ui)
+                        .clicked()
+                    {
+                        pressed = Some(SourceCommand::NewDeck);
+                    }
+                },
+            );
+        }
+        Some(refusal @ crate::state::GenerationRefusal::Refused { remedy, .. }) => {
+            empty_state_with_actions(
+                ui,
+                WorkbenchIcon::Netlist,
+                &messages.text(MessageId::NetlistCannotBeBuiltTitle),
+                &refusal.refused_sentence().unwrap_or_default(),
+                |ui| {
+                    if let Some(remedy) = remedy
+                        && Button::new(&messages.text(MessageId::NetlistShowCause))
+                            .show(ui)
+                            .clicked()
+                    {
+                        follow = Some(remedy.clone());
+                    }
+                },
+            );
+        }
+        None if project_open && cx.state.generated.under_way() => {
+            empty_state(
+                ui,
+                WorkbenchIcon::Netlist,
+                &messages.text(MessageId::NetlistBuilding),
+                "",
+            );
+        }
+        None => {
+            empty_state_with_actions(
+                ui,
+                WorkbenchIcon::Netlist,
+                &messages.text(MessageId::NetlistEmptyWorkspaceTitle),
+                &messages.text(MessageId::NetlistEmptyWorkspaceDescription),
+                |ui| {
+                    if Button::new(new_deck)
+                        .unavailable(deck_refusal)
+                        .show(ui)
+                        .clicked()
+                    {
+                        pressed = Some(SourceCommand::NewDeck);
+                    }
+                    // A deck file opens only where there are files.
+                    if cfg!(not(target_arch = "wasm32"))
+                        && Button::new(&open_deck)
+                            .unavailable(deck_refusal)
+                            .show(ui)
+                            .clicked()
+                    {
+                        pressed = Some(SourceCommand::OpenNetlist);
+                    }
+                },
+            );
+        }
+    }
+    // Each is carried out once the page has drawn.
+    if open_in_design {
+        let root = cx.model.plan_root_reference();
+        cx.wb
+            .outbox
+            .push(crate::workbench::framework::requests::OpenInDesign(root));
+    }
+    if let Some(command) = pressed {
+        cx.execute(command.key());
+    }
+    if let Some(remedy) = follow {
+        follow_generation_remedy(cx, remedy);
+    }
+}
+
+/// The band over an earlier Generated netlist that the design has moved
+/// past and that cannot be built as it stands: what the reader is reading,
+/// why, and the way to where it is mended.
+fn refused_generated_band(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
+    if !cx.state.netlist.front.shows_generated()
+        || !generated_primary_ready_in(cx.model)
+        || !cx.platform.project_lifecycle.is_open()
+    {
+        return;
+    }
+    let Some(refusal @ crate::state::GenerationRefusal::Refused { remedy, .. }) =
+        cx.model.netlist_artifacts.generation_refusal.as_ref()
+    else {
+        return;
+    };
+    let messages = cx.wb.messages();
+    let reason = refusal.refused_sentence().unwrap_or_default();
+    let mut follow = None;
+    advisory_band(ui, Some(Problem::Failure), |ui| {
+        ui.label(messages.format(MessageId::NetlistRefusedKept, &[("reason", &reason)]));
+        if let Some(remedy) = remedy
+            && band_button(ui, &messages.text(MessageId::NetlistShowCause), None).clicked()
+        {
+            follow = Some(remedy.clone());
+        }
+    });
+    if let Some(remedy) = follow {
+        follow_generation_remedy(cx, remedy);
+    }
+}
+
+/// Go where a refusal of the Generated netlist is mended, as Run's check
+/// goes there.
+fn follow_generation_remedy(
+    cx: &mut Cx<'_, SourceFeature>,
+    remedy: crate::state::PreflightRemediation,
+) {
+    cx.model.diagnostics.request_route(
+        rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute::Repair(remedy),
+    );
+}
+
 fn generated_primary_unavailable(
     model: &crate::workbench::app_state::Model,
     netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
@@ -1115,39 +1223,59 @@ fn active_document_available(
     }
 }
 
-/// What is wrong with the active document, or `None` when nothing is.
+/// What the toolbar says of the document in front, beside the dialect chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DocumentStatus {
+    pub(super) label: String,
+    /// The problem it marks; none for news that is not a problem.
+    pub(super) problem: Option<Problem>,
+    /// Whether it is a count of the check's findings, which the reader
+    /// presses to list them.
+    pub(super) counts_findings: bool,
+}
+
+/// What the toolbar says of the active document, or `None` when it has
+/// nothing to say.
 ///
 /// A deck that parses, a comparison that is ready and a sealed run snapshot
-/// are the ordinary cases. The toolbar used to announce each of them in green;
-/// the tab already names the document, so the status now speaks only when the
-/// deck cannot be generated or the check found errors in it: how many, of
-/// every kind. Warnings stay in the Problems list and out of the count.
-fn document_error_status(
+/// are the ordinary cases, and the tab already names the document. The
+/// Generated netlist says it cannot be built when it cannot, and that it is
+/// updating while a build replaces the deck shown; otherwise the status
+/// speaks only when the check found errors: how many, of every kind.
+/// Warnings stay in the Problems list and out of the count.
+fn document_status(
     model: &crate::workbench::app_state::Model,
     netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
+    building: bool,
     messages: crate::workbench::MessageCatalog,
-) -> Option<(String, Problem)> {
+) -> Option<DocumentStatus> {
     if matches!(
         netlist.front.root_kind(),
         NetlistRoot::Comparison | NetlistRoot::RunInput
     ) {
         return None;
     }
-    if netlist.front.shows_generated()
-        && (model.netlist_artifacts.generation_error.is_some()
-            || !generated_primary_ready_in(model)
-            || model.netlist_artifacts.generated_input_digest
-                != model.netlist_artifacts.current_generation_input_digest)
-    {
-        let retained_artifact = generated_primary_ready_in(model);
-        return Some((
-            if retained_artifact {
-                messages.text(MessageId::NetlistGenerationStaleBlocked)
-            } else {
-                messages.text(MessageId::NetlistGenerationBlocked)
-            },
-            Problem::Warning,
-        ));
+    if netlist.front.shows_generated() {
+        let ready = generated_primary_ready_in(model);
+        match &model.netlist_artifacts.generation_refusal {
+            Some(crate::state::GenerationRefusal::Refused { .. }) => {
+                return Some(DocumentStatus {
+                    label: messages.text(MessageId::NetlistCannotBuild),
+                    problem: Some(Problem::Failure),
+                    counts_findings: false,
+                });
+            }
+            Some(crate::state::GenerationRefusal::NothingToNetlist { .. }) => return None,
+            None if building && ready => {
+                return Some(DocumentStatus {
+                    label: messages.text(MessageId::NetlistUpdating),
+                    problem: None,
+                    counts_findings: false,
+                });
+            }
+            None if !ready => return None,
+            None => {}
+        }
     }
     let errors = netlist
         .diagnostics
@@ -1160,8 +1288,8 @@ fn document_error_status(
         .count();
     if errors > 0 {
         let count = errors.to_string();
-        return Some((
-            messages.format(
+        return Some(DocumentStatus {
+            label: messages.format(
                 if errors == 1 {
                     MessageId::NetlistErrorCountSingular
                 } else {
@@ -1169,8 +1297,9 @@ fn document_error_status(
                 },
                 &[("count", &count)],
             ),
-            Problem::Failure,
-        ));
+            problem: Some(Problem::Failure),
+            counts_findings: true,
+        });
     }
     None
 }
@@ -1360,12 +1489,29 @@ mod tests {
         assert_eq!(deck_text(&harness), "the deck\n.end\n");
     }
 
+    /// A refused build the page has nothing to show for.
+    fn refused() -> crate::state::GenerationRefusal {
+        crate::state::GenerationRefusal::Refused {
+            input: None,
+            observed: "The model nmos is not in the project.".to_owned(),
+            required: None,
+            remedy: None,
+        }
+    }
+
+    fn cannot_build(harness: &SourceHarness) -> Option<DocumentStatus> {
+        Some(DocumentStatus {
+            label: harness.wb.messages().text(MessageId::NetlistCannotBuild),
+            problem: Some(Problem::Failure),
+            counts_findings: false,
+        })
+    }
+
     #[test]
-    fn empty_generated_primary_reports_blocked_without_claiming_staleness() {
+    fn a_refused_build_with_nothing_kept_says_it_cannot_build() {
         let mut harness = harness();
         harness.state.netlist.front = NetlistTab::Generated;
-        harness.model.netlist_artifacts.generation_error =
-            Some("Add a circuit to the schematic to generate its netlist.".to_owned());
+        harness.model.netlist_artifacts.generation_refusal = Some(refused());
 
         assert!(generated_primary_unavailable(
             &harness.model,
@@ -1373,17 +1519,18 @@ mod tests {
         ));
         assert!(!generated_primary_ready_in(&harness.model));
         assert_eq!(
-            document_error_status(
+            document_status(
                 &harness.model,
                 &harness.state.netlist,
+                false,
                 harness.wb.messages()
             ),
-            Some(("could not generate".to_owned(), Problem::Warning))
+            cannot_build(&harness)
         );
     }
 
     #[test]
-    fn retained_generated_primary_reports_stale_when_regeneration_is_blocked() {
+    fn a_refused_build_over_a_kept_deck_says_it_cannot_build() {
         let mut harness = harness();
         retain_generated(
             &mut harness.model,
@@ -1391,7 +1538,7 @@ mod tests {
             "retained\n.end\n",
         );
         harness.state.netlist.front = NetlistTab::Generated;
-        harness.model.netlist_artifacts.generation_error = Some("Regeneration failed.".to_owned());
+        harness.model.netlist_artifacts.generation_refusal = Some(refused());
 
         assert!(!generated_primary_unavailable(
             &harness.model,
@@ -1399,15 +1546,48 @@ mod tests {
         ));
         assert!(generated_primary_ready_in(&harness.model));
         assert_eq!(
-            document_error_status(
+            document_status(
                 &harness.model,
                 &harness.state.netlist,
+                false,
                 harness.wb.messages()
             ),
-            Some((
-                "older than the schematic · could not generate".to_owned(),
-                Problem::Warning
-            ))
+            cannot_build(&harness)
+        );
+    }
+
+    /// A build under way over the deck shown says so, unmarked: it is news,
+    /// not a problem. A first build says nothing here; the page says it.
+    #[test]
+    fn a_build_under_way_over_a_kept_deck_says_it_is_updating() {
+        let mut harness = harness();
+        harness.state.netlist.front = NetlistTab::Generated;
+        assert_eq!(
+            document_status(
+                &harness.model,
+                &harness.state.netlist,
+                true,
+                harness.wb.messages()
+            ),
+            None
+        );
+        retain_generated(
+            &mut harness.model,
+            &mut harness.state.netlist,
+            "retained\n.end\n",
+        );
+        assert_eq!(
+            document_status(
+                &harness.model,
+                &harness.state.netlist,
+                true,
+                harness.wb.messages()
+            ),
+            Some(DocumentStatus {
+                label: harness.wb.messages().text(MessageId::NetlistUpdating),
+                problem: None,
+                counts_findings: false,
+            })
         );
     }
 
@@ -1421,7 +1601,7 @@ mod tests {
         );
         harness.state.netlist.front = NetlistTab::Generated;
         harness.model.netlist_artifacts.generated_source.clear();
-        harness.model.netlist_artifacts.generation_error = None;
+        harness.model.netlist_artifacts.generation_refusal = None;
 
         assert!(harness.model.netlist_artifacts.generated_document.is_some());
         assert!(generated_primary_unavailable(
@@ -1435,12 +1615,13 @@ mod tests {
             &harness.runs
         ));
         assert_eq!(
-            document_error_status(
+            document_status(
                 &harness.model,
                 &harness.state.netlist,
+                false,
                 harness.wb.messages()
             ),
-            Some(("could not generate".to_owned(), Problem::Warning))
+            None
         );
     }
 
@@ -1469,12 +1650,17 @@ mod tests {
         );
 
         assert_eq!(
-            document_error_status(
+            document_status(
                 &harness.model,
                 &harness.state.netlist,
+                false,
                 harness.wb.messages()
             ),
-            Some(("2 errors".to_owned(), Problem::Failure))
+            Some(DocumentStatus {
+                label: "2 errors".to_owned(),
+                problem: Some(Problem::Failure),
+                counts_findings: true,
+            })
         );
     }
 

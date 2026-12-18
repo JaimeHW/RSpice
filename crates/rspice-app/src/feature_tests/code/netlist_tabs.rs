@@ -261,6 +261,65 @@ fn the_generated_netlist_is_pinned_first() {
     );
 }
 
+/// The Generated netlist keeps its tab while another is in front: a design
+/// with parts whose netlist cannot be built has its Generated tab beside the
+/// deck's, and pressing the deck's tab leaves it in the strip as the way
+/// back to why it cannot be built.
+#[test]
+fn the_generated_tab_stays_when_another_tab_is_in_front() {
+    let mut app = RSpiceApp::test_instance();
+    app.state = hierarchy_reference::build().state;
+    // A part placing a cell the project does not hold: the test's design
+    // has parts, and its netlist cannot be built.
+    let mut absent =
+        rspice_app_state::state::LibraryCellInstance::new("work", "absent", "schematic");
+    absent.terminal_order = vec!["a".to_owned(), "b".to_owned()];
+    app.state
+        .model
+        .schematic
+        .add_library_cell_component(rspice_app_state::state::Point::new(900, 900), absent);
+    app.state.sync_active_schematic_to_workspace();
+    app.state.seed_test_deck(DECK);
+    app.state.workbench.activate(Workspace::Netlist);
+    application_frame(&mut app);
+    let generated = tab_labelled(&app, "Generated netlist").id;
+    assert!(activate_document(&mut app.state, &generated));
+    application_frame(&mut app);
+    assert!(
+        matches!(
+            app.state.model.netlist_artifacts.generation_refusal,
+            Some(rspice_app_state::state::GenerationRefusal::Refused { .. })
+        ),
+        "the netlist cannot be built"
+    );
+    assert!(
+        app.state
+            .model
+            .netlist_artifacts
+            .generated_document
+            .is_none()
+    );
+
+    let deck = tab_labelled(&app, "deck.cir").id;
+    assert!(activate_document(&mut app.state, &deck));
+    application_frame(&mut app);
+
+    assert_eq!(
+        tabs(&app),
+        [
+            ("Generated netlist".to_owned(), false),
+            ("deck.cir".to_owned(), true),
+        ],
+        "the Generated tab stays beside the deck in front"
+    );
+    assert!(tab_labelled(&app, "deck.cir").active);
+    assert_eq!(
+        tab_labelled(&app, "Generated netlist").id,
+        generated,
+        "one id, built or not"
+    );
+}
+
 /// The generated netlist runs with the plan: its tab in front makes the
 /// plan what F5 runs, where the deck in front ran the deck.
 #[test]

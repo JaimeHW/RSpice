@@ -380,7 +380,7 @@ fn compatible_active_viewer(state: ResultsReads<'_>, pane: &Pane) -> Option<Resu
 pub fn current_result_source_digest(state: ResultsReads<'_>) -> Option<ContentDigest> {
     let netlist = &state.model.netlist_artifacts;
     let content = &state.model.simulation.source.netlist_content;
-    (netlist.generation_error.is_none()
+    (netlist.generation_refusal.is_none()
         && netlist.generated_input_digest.is_some()
         && netlist.generated_input_digest == netlist.current_generation_input_digest
         && !content.trim().is_empty())

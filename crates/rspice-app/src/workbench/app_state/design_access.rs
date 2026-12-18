@@ -185,13 +185,14 @@ impl AppState {
         self.prompt(announced);
     }
 
-    /// What the last generation said when it failed, to follow a refusal.
+    /// Why the netlist cannot be built, when it cannot, to follow a refusal.
     fn generation_failure_detail(&self) -> String {
         self.model
             .netlist_artifacts
-            .generation_error
-            .as_deref()
-            .map(|error| format!(" {error}"))
+            .generation_refusal
+            .as_ref()
+            .and_then(rspice_app_state::state::GenerationRefusal::refused_sentence)
+            .map(|sentence| format!(" {sentence}"))
             .unwrap_or_default()
     }
 

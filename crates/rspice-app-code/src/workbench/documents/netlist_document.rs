@@ -1098,10 +1098,6 @@ pub struct NetlistDocumentState {
     /// Whether initial active-document selection has been reconciled with a
     /// just-opened project's deck.
     pub active_document_initialized: bool,
-    /// Input digest of the latest generation that failed. The same inputs
-    /// fail the same way, so they are not rebuilt, and the failure is not
-    /// recorded again, until one of them changes.
-    pub failed_generation_input_digest: Option<crate::product::ContentDigest>,
     /// Find/replace surface and selection state.
     pub find: NetlistFindState,
     /// Explicit multi-file replacement history. Ordinary editor keystrokes

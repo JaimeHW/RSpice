@@ -24,13 +24,12 @@ pub struct NetlistTabsReads<'a> {
     pub(crate) messages: MessageCatalog,
 }
 
-/// The Netlist page's tabs, in order: the generated netlist (pinned while
-/// there is a design to netlist, and shown while it is in front with nothing
-/// generated beside a deck's tab, which is the way back to the deck), each
-/// include of the generated
-/// netlist the reader opened, the deck and its open includes (or the deck
-/// whose file is missing, alone), the open comparison and the open run
-/// input.
+/// The Netlist page's tabs, in order: the Generated netlist (pinned, with
+/// one id whether or not anything is built, whenever the test's design has
+/// parts, no deck has a tab or it is in front), each include of the
+/// generated netlist the reader opened, the deck and its open includes (or
+/// the deck whose file is missing, or the deck being read, alone), the open
+/// comparison and the open run input.
 pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<WorkspaceDocument> {
     let NetlistTabsReads {
         model,
@@ -39,9 +38,19 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         messages,
     } = reads;
     let mut documents = Vec::new();
-    if nothing_generated_in_front(model, netlist) {
+    let deck_has_tab = !netlist.deck_tab_closed
+        && (netlist.open_deck.is_some()
+            || netlist.reading_deck.is_some()
+            || crate::workbench::documents::deck_files::missing_deck(model, netlist).is_some());
+    let nothing_to_netlist = matches!(
+        model.netlist_artifacts.generation_refusal,
+        Some(crate::state::GenerationRefusal::NothingToNetlist { .. })
+    );
+    if !nothing_to_netlist || !deck_has_tab || netlist.front == NetlistTab::Generated {
         documents.push(WorkspaceDocument {
-            id: WorkspaceDocumentId::NetlistGenerated(nothing_generated_tab_id()),
+            id: WorkspaceDocumentId::NetlistGenerated(
+                crate::workbench::surfaces::netlist::generation::generated_netlist_id(),
+            ),
             library: None,
             name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
             kind: None,
@@ -49,13 +58,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         });
     }
     if let Some(generated) = model.netlist_artifacts.generated_document.as_ref() {
-        documents.push(WorkspaceDocument {
-            id: WorkspaceDocumentId::NetlistGenerated(generated.id()),
-            library: None,
-            name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
-            kind: None,
-            dirty: false,
-        });
         documents.extend(generated.dependencies().iter().filter_map(|dependency| {
             dependency.source()?;
             let id = WorkspaceDocumentId::NetlistDependency {
@@ -153,9 +155,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             kind: None,
             dirty: false,
         });
-    }
-    if documents.is_empty() {
-        documents.push(deck_document(model));
     }
     documents
 }
@@ -283,39 +282,6 @@ fn run_input_label(
     }
 }
 
-/// Whether the generated netlist, with nothing generated, is in front with
-/// a deck's tab beside it, so it has a tab of its own and the deck's tab is
-/// the way back.
-fn nothing_generated_in_front(model: &Model, netlist: &NetlistDocumentState) -> bool {
-    model.netlist_artifacts.generated_document.is_none()
-        && netlist.front == NetlistTab::Generated
-        && !netlist.deck_tab_closed
-        && (netlist.open_deck.is_some()
-            || netlist.reading_deck.is_some()
-            || crate::workbench::documents::deck_files::missing_deck(model, netlist).is_some())
-}
-
-/// The identity of the generated netlist's tab while nothing is generated:
-/// fixed, and never one a generated netlist is given, which is random.
-fn nothing_generated_tab_id() -> crate::state::NetlistDocumentId {
-    crate::state::NetlistDocumentId::try_from_uuid(uuid::Uuid::from_u128(
-        0x0000_0000_0000_8000_8000_0000_0000_0001,
-    ))
-    .unwrap_or_default()
-}
-
-/// The deck's own tab, when the Netlist workspace has no other document to
-/// list.
-fn deck_document(model: &Model) -> WorkspaceDocument {
-    WorkspaceDocument {
-        id: WorkspaceDocumentId::NetlistSource,
-        library: None,
-        name: crate::workbench::documents::source_editing::active_document_label(&model.workspace),
-        kind: None,
-        dirty: model.workspace.content.decks_dirty,
-    }
-}
-
 pub fn active_netlist_document_id(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -344,10 +310,9 @@ pub fn active_netlist_document_id(
             })
     };
     Some(match &netlist.front {
-        NetlistTab::Generated if nothing_generated_in_front(model, netlist) => {
-            WorkspaceDocumentId::NetlistGenerated(nothing_generated_tab_id())
-        }
-        NetlistTab::Generated => WorkspaceDocumentId::NetlistGenerated(generated()?),
+        NetlistTab::Generated => WorkspaceDocumentId::NetlistGenerated(
+            crate::workbench::surfaces::netlist::generation::generated_netlist_id(),
+        ),
 
         NetlistTab::Deck(id) => WorkspaceDocumentId::NetlistOwned(deck(*id)?),
         NetlistTab::Include { deck: root, path } => WorkspaceDocumentId::NetlistDependency {
@@ -365,29 +330,22 @@ pub fn active_netlist_document_id(
     })
 }
 
-/// Show the generated netlist, when it is the one this tab names, or the
-/// page that says why there is none on the tab it stands on.
+/// Show the Generated netlist, when it is the one this tab names: its deck,
+/// or the page that says why there is none.
 pub fn activate_generated_netlist(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     document_id: &crate::state::NetlistDocumentId,
 ) -> bool {
-    if *document_id == nothing_generated_tab_id()
-        && model.netlist_artifacts.generated_document.is_none()
-    {
+    if *document_id != crate::workbench::surfaces::netlist::generation::generated_netlist_id() {
+        return false;
+    }
+    if model.netlist_artifacts.generated_document.is_none() {
         crate::workbench::documents::netlist_document::front_generated(model, netlist);
         return true;
     }
-    let available = model
-        .netlist_artifacts
-        .generated_document
-        .as_ref()
-        .is_some_and(|document| document.id() == *document_id);
-    available
-        && ((netlist.front.shows_generated() && netlist.front.include().is_none())
-            || crate::workbench::documents::netlist_document::open_generated_primary_in(
-                model, netlist,
-            ))
+    (netlist.front.shows_generated() && netlist.front.include().is_none())
+        || crate::workbench::documents::netlist_document::open_generated_primary_in(model, netlist)
 }
 
 /// Show the open deck, or the deck whose file is missing in its missing

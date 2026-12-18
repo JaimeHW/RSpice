@@ -39,6 +39,7 @@ pub fn retain_generated(
     let document = generation::publish_generated_document(
         model,
         artifact,
+        crate::product::ObjectRevision::INITIAL,
         crate::workbench::MessageCatalog::new(
             crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
         ),

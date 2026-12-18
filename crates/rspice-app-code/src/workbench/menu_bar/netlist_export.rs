@@ -24,7 +24,7 @@ pub fn action_export_generated_netlist_with_options(
         wb.prompt(messages.text(MessageId::NetlistExportNotANetlist));
         return false;
     };
-    if model.netlist_artifacts.generation_error.is_some()
+    if model.netlist_artifacts.generation_refusal.is_some()
         || model.netlist_artifacts.generated_input_digest
             != model.netlist_artifacts.current_generation_input_digest
         || model.netlist_artifacts.generated_input_digest

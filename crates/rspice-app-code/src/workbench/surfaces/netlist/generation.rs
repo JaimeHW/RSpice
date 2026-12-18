@@ -10,6 +10,10 @@
 //! shared pool, and the frame publishes what it answers. A build that fails
 //! keeps the last deck and marks it stale rather than publishing partial
 //! bytes.
+//!
+//! The page states which of these it is in: nothing to netlist, building,
+//! shown, updating, or refused with or without an earlier deck kept, with
+//! Run's own words for a refusal and the place it is mended.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
@@ -24,7 +28,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{
     CellViewRef, GeneratedArtifact, GeneratedProvenance, GeneratedSourceMapEntry, GenerationInput,
-    NetlistDocument, NetlistDocumentId, ProjectSourceBundle,
+    GenerationRefusal, NetlistDocument, NetlistDocumentId, ProjectSourceBundle,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
@@ -143,7 +147,12 @@ pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
         Ok(key) => key,
         Err(error) => {
             cx.model.netlist_artifacts.current_generation_input_digest = None;
-            cx.model.netlist_artifacts.generation_error = Some(error);
+            cx.model.netlist_artifacts.generation_refusal = Some(GenerationRefusal::Refused {
+                input: None,
+                observed: error,
+                required: None,
+                remedy: None,
+            });
             return;
         }
     };
@@ -180,21 +189,29 @@ pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
     // the drawing open in Design.
     if let Some(refusal) = cx.model.plan_root_refusal() {
         cx.state.generated.let_go();
-        cx.model.netlist_artifacts.generation_error = Some(match refusal {
-            crate::state::PlanRootRefusal::NoParts { .. } => cx
-                .wb
-                .messages()
-                .text(MessageId::NetlistGeneratedUnavailableDescription),
-            gone => gone.run_sentence(),
+        cx.model.netlist_artifacts.generation_refusal = Some(match refusal {
+            crate::state::PlanRootRefusal::NoParts { cell } => {
+                let_go_of_generated(cx);
+                GenerationRefusal::NothingToNetlist { cell }
+            }
+            gone @ crate::state::PlanRootRefusal::Gone { .. } => GenerationRefusal::Refused {
+                input: Some(key),
+                observed: gone.run_sentence(),
+                required: None,
+                // The test's design is chosen again where the test is set up.
+                remedy: Some(crate::state::PreflightRemediation::SimulationPlan { analysis: None }),
+            },
         });
         return;
     }
-    // This runs every frame the page is shown. Inputs that already failed
-    // fail the same way, and the page still states why; inputs a build is
-    // under way for wait for it.
-    if cx.state.netlist.failed_generation_input_digest == Some(key)
-        || cx.state.generated.building(key)
-    {
+    // This runs every frame the page is shown. Inputs that were refused are
+    // refused the same way, and the page still states why; inputs a build
+    // is under way for wait for it.
+    let refused_before = matches!(
+        cx.model.netlist_artifacts.generation_refusal,
+        Some(GenerationRefusal::Refused { input: Some(input), .. }) if input == key
+    );
+    if refused_before || cx.state.generated.building(key) {
         return;
     }
     let build = match GeneratedDeckBuild::of(cx.model, key, cx.wb.messages()) {
@@ -245,27 +262,32 @@ fn land(
     key: crate::product::ContentDigest,
     answer: GeneratedDeckAnswer,
 ) {
-    let failed = |cx: &mut Cx<'_, SourceFeature>, error: String| {
+    let failed = |cx: &mut Cx<'_, SourceFeature>, refusal: GeneratedRefusal| {
+        let refusal = refusal_in(cx, key, refusal);
+        let sentence = refusal.refused_sentence().unwrap_or_default();
         cx.model.record(
             LogSeverity::Error,
             LogSource::Studio,
             crate::workbench::menu_bar::netlist_failure_text(
                 &cx.wb.messages().text(MessageId::NetlistGenerationHeading),
-                std::slice::from_ref(&error),
+                std::slice::from_ref(&sentence),
             ),
         );
-        cx.state.netlist.failed_generation_input_digest = Some(key);
-        cx.model.netlist_artifacts.generation_error = Some(error);
+        cx.model.netlist_artifacts.generation_refusal = Some(refusal);
         cx.state.generated.landed();
     };
     let built = match answer {
         Ok(built) => built,
-        Err(refusal) => return failed(cx, refusal.to_string()),
+        Err(refusal) => return failed(cx, refusal),
+    };
+    let next = match next_generated_revision(cx.model, &cx.state.generated) {
+        Ok(next) => next,
+        Err(error) => return failed(cx, GeneratedRefusal::Kept(error)),
     };
     let generated_document =
-        match publish_generated_document(cx.model, built.artifact, cx.wb.messages()) {
+        match publish_generated_document(cx.model, built.artifact, next, cx.wb.messages()) {
             Ok(document) => document,
-            Err(error) => return failed(cx, error),
+            Err(error) => return failed(cx, GeneratedRefusal::Kept(error)),
         };
     if let (Some(previous), Some(current)) = (
         cx.model
@@ -277,37 +299,129 @@ fn land(
     ) && previous.content_digest() != current.content_digest()
     {
         let predecessor = previous.clone();
-        if cx
-            .state
-            .netlist
-            .generated_history
-            .last()
-            .is_none_or(|artifact| artifact.content_digest() != predecessor.content_digest())
-        {
-            cx.state.netlist.generated_history.push(predecessor);
-            const RETAINED_GENERATED_REVISIONS: usize = 16;
-            let excess = cx
-                .state
-                .netlist
-                .generated_history
-                .len()
-                .saturating_sub(RETAINED_GENERATED_REVISIONS);
-            if excess > 0 {
-                cx.state.netlist.generated_history.drain(..excess);
-            }
-        }
+        keep_earlier_build(&mut cx.state.netlist, predecessor);
     }
+    cx.state.generated.last_revision = Some(generated_document.revision());
     let Some(generated_artifact) = generated_document.generated_artifact() else {
         let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
-        return failed(cx, error);
+        return failed(cx, GeneratedRefusal::Kept(error));
     };
     cx.model.netlist_artifacts.generated_source = generated_artifact.source().to_owned();
     cx.model.netlist_artifacts.generated_document = Some(generated_document);
     cx.model.netlist_artifacts.generated_input_digest = Some(key);
-    cx.model.netlist_artifacts.generation_error = None;
-    cx.state.netlist.failed_generation_input_digest = None;
+    cx.model.netlist_artifacts.generation_refusal = None;
     crate::workbench::menu_bar::record_netlist_warnings_in(cx.model, built.warnings);
     cx.state.generated.landed();
+}
+
+/// Keep `artifact` among the earlier builds Compare reads, the newest last,
+/// unless it is the newest kept already.
+fn keep_earlier_build(
+    netlist: &mut crate::workbench::documents::netlist_document::NetlistDocumentState,
+    artifact: GeneratedArtifact,
+) {
+    if netlist
+        .generated_history
+        .last()
+        .is_some_and(|kept| kept.content_digest() == artifact.content_digest())
+    {
+        return;
+    }
+    netlist.generated_history.push(artifact);
+    const RETAINED_GENERATED_REVISIONS: usize = 16;
+    let excess = netlist
+        .generated_history
+        .len()
+        .saturating_sub(RETAINED_GENERATED_REVISIONS);
+    if excess > 0 {
+        netlist.generated_history.drain(..excess);
+    }
+}
+
+/// Let go of the Generated netlist a test's design with nothing to netlist
+/// has left behind: it is kept with the earlier builds, and nothing is
+/// shown, exported or outlined in its place.
+fn let_go_of_generated(cx: &mut Cx<'_, SourceFeature>) {
+    let Some(document) = cx.model.netlist_artifacts.generated_document.take() else {
+        return;
+    };
+    if let Some(artifact) = document.generated_artifact() {
+        keep_earlier_build(&mut cx.state.netlist, artifact.clone());
+    }
+    cx.model.netlist_artifacts.generated_source.clear();
+    cx.model.netlist_artifacts.generated_input_digest = None;
+}
+
+/// The revision the next Generated netlist takes: the one after the last
+/// shown, whether it is still shown or was let go. Its outline is indexed by
+/// its id and revision, and its id is always the same, so the revision
+/// never goes back.
+fn next_generated_revision(
+    model: &Model,
+    builds: &GeneratedBuilds,
+) -> Result<crate::product::ObjectRevision, String> {
+    model
+        .netlist_artifacts
+        .generated_document
+        .as_ref()
+        .map(NetlistDocument::revision)
+        .max(builds.last_revision)
+        .map_or(Ok(crate::product::ObjectRevision::INITIAL), |last| {
+            last.next().map_err(|error| error.to_string())
+        })
+}
+
+/// The Generated netlist's one identity: its tab's, whether or not anything
+/// is built, and every build's, so a new build is the same document moved
+/// on rather than a new one.
+#[must_use]
+pub fn generated_netlist_id() -> NetlistDocumentId {
+    NetlistDocumentId::try_from_uuid(uuid::Uuid::from_u128(
+        0x0000_0000_0000_8000_8000_0000_0000_0001,
+    ))
+    .unwrap_or_default()
+}
+
+/// Why a build for `key` was refused, worded as Run words it: a refusal of
+/// the run's own preparation says what Run's check says and sends the reader
+/// where Run sends them.
+fn refusal_in(
+    cx: &mut Cx<'_, SourceFeature>,
+    key: crate::product::ContentDigest,
+    refusal: GeneratedRefusal,
+) -> GenerationRefusal {
+    match refusal {
+        GeneratedRefusal::Run(error) => {
+            let code = crate::workbench::framework::run_view::RunCodeFacts {
+                veriloga_compilation: crate::workbench::slots::veriloga_compilation_in(
+                    &cx.state.source_editing,
+                ),
+                manual_deck: None,
+            };
+            let host = crate::workbench::framework::run_view::RunView::new(
+                &mut *cx.model,
+                &mut *cx.runs,
+                &mut *cx.wb,
+                &*cx.platform,
+                &mut cx.peers,
+                code,
+                cx.commands,
+            );
+            let issue = rspice_app_runs::workbench::preflight::preparation_issue(&host, &error);
+            GenerationRefusal::Refused {
+                input: Some(key),
+                observed: issue.observed,
+                required: Some(issue.required),
+                remedy: Some(issue.remediation),
+            }
+        }
+        GeneratedRefusal::Kept(reason) => GenerationRefusal::Refused {
+            input: Some(key),
+            observed: reason,
+            required: None,
+            remedy: None,
+        },
+    }
 }
 
 /// The Generated netlist built from `artifact`: the document the page shows,
@@ -315,6 +429,7 @@ fn land(
 pub(super) fn publish_generated_document(
     model: &Model,
     artifact: GeneratedArtifact,
+    next: crate::product::ObjectRevision,
     messages: MessageCatalog,
 ) -> Result<NetlistDocument, String> {
     let generated_document = if let Some(existing) = &model.netlist_artifacts.generated_document {
@@ -327,7 +442,7 @@ pub(super) fn publish_generated_document(
             .map_err(|error| error.to_string())?;
         next
     } else {
-        NetlistDocument::from_generated(NetlistDocumentId::new(), artifact)
+        NetlistDocument::from_generated_at(generated_netlist_id(), artifact, next)
             .map_err(|error| error.to_string())?
     };
     Ok(generated_document)
@@ -446,6 +561,9 @@ pub struct GeneratedBuilds {
     /// Show in Netlist was pressed while the deck was being built: the
     /// selection is shown once it is.
     pub reveal_selection: bool,
+    /// The revision of the last Generated netlist shown, which the next one
+    /// passes though the design let go of it in between.
+    last_revision: Option<crate::product::ObjectRevision>,
 }
 
 // Derivable only in a desktop build without test support: tests and the
@@ -459,6 +577,7 @@ impl Default for GeneratedBuilds {
             wake: None,
             inline: cfg!(any(test, feature = "test-support", target_arch = "wasm32")),
             reveal_selection: false,
+            last_revision: None,
         }
     }
 }

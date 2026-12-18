@@ -773,7 +773,12 @@ impl Host for RSpiceApp {
             Workspace::Results => "Results".to_owned(),
             Workspace::Verify => workspace.label().to_owned(),
             Workspace::Models => workspace.label().to_owned(),
-            Workspace::Netlist => code_title_cell(&app.state.model),
+            Workspace::Netlist => code_title_cell(
+                &app.state.model,
+                &app.state.code.netlist,
+                &app.state.runs,
+                app.state.workbench.messages(),
+            ),
         }
     }
 

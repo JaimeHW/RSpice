@@ -130,8 +130,6 @@ define_messages! {
     NetlistSearchUnavailable => "Open a deck or generate the netlist before searching.",
     NetlistLanguageToolsUnavailable => "Open a deck or generate the netlist to use the language tools; a comparison has none.",
     NetlistTopDeck => "Deck",
-    NetlistGenerationBlocked => "could not generate",
-    NetlistGenerationStaleBlocked => "older than the schematic · could not generate",
     NetlistErrorCountSingular => "{count} error",
     NetlistErrorCount => "{count} errors",
     NetlistWarningSingular => "{count} warning",
@@ -149,9 +147,6 @@ define_messages! {
     NetlistGeneratedFrom => "Generated from",
     NetlistState => "State",
     NetlistEncoding => "Encoding",
-    NetlistNotGeneratedYet => "Not generated yet",
-    NetlistCouldNotGenerate => "Could not generate; showing the last deck",
-    NetlistOlderThanSchematic => "Older than the schematic",
     NetlistUnresolved => "Not found",
     NetlistRunDeckUnavailable => "The deck this run used cannot be opened: {reason}.",
     NetlistRunSourceUnavailable => "The input Run {id} executed cannot be opened: {reason}.",
@@ -220,8 +215,6 @@ define_messages! {
     CommonCancel => "Cancel",
     CommonApply => "Apply",
     CommonClose => "Close",
-    NetlistGeneratedUnavailable => "Generated netlist unavailable",
-    NetlistGeneratedUnavailableDescription => "Add a circuit to the schematic to generate its netlist.",
     NetlistEmptyWorkspaceTitle => "Open a SPICE deck",
     NetlistEmptyWorkspaceDescription => "Open a SPICE file as one of the project's decks. The deck stays a file: Save writes it, and a run reads it as written.",
     NetlistOpenDeck => "Open deck…",
@@ -1405,6 +1398,21 @@ define_messages! {
     // deck, then that file and its own line.
     NetlistDeckDidNotRunInFile => "{name} did not run: {file}, line {line}: {error}",
     NetlistDeckCannotRunInFile => "{name} cannot run: {file}, line {line}: {error}",
+    // The Generated netlist's states: a design with nothing to netlist, a
+    // first build under way, a build replacing the deck shown, and a build
+    // that cannot be made, on the page, its toolbar and the inspector.
+    NetlistNothingToNetlistTitle => "'{cell}' has no parts yet.",
+    NetlistNothingToNetlistDescription => "Place parts in Design to see the netlist this test runs, or open a SPICE deck.",
+    NetlistOpenInDesign => "Open in Design",
+    NetlistBuilding => "Building the netlist…",
+    NetlistUpdating => "Updating…",
+    NetlistCannotBuild => "Cannot build",
+    NetlistCannotBeBuiltTitle => "The netlist cannot be built",
+    NetlistRefusedKept => "This is the netlist from before your last change. It cannot be built now: {reason}",
+    NetlistShowCause => "Show where to fix it",
+    NetlistStateNoParts => "No parts",
+    NetlistStateCannotBeBuilt => "Cannot be built",
+    NetlistStateReason => "Reason",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

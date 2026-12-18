@@ -101,7 +101,7 @@ fn latest_tracking_fixture() -> LatestFixture {
         .netlist_content
         .set("* latest tracking\nV1 out 0 1\n.end\n".to_owned());
     let input_digest = digest(0x60);
-    app.state.model.netlist_artifacts.generation_error = None;
+    app.state.model.netlist_artifacts.generation_refusal = None;
     app.state.model.netlist_artifacts.generated_input_digest = Some(input_digest);
     app.state
         .model

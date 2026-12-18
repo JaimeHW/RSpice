@@ -25,6 +25,58 @@ pub struct NetlistValidationReceipt {
     pub advisory_count: usize,
 }
 
+/// Why the Generated netlist cannot be built for the design as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenerationRefusal {
+    /// The test's design holds no parts, so there is nothing to netlist.
+    NothingToNetlist {
+        /// The cell the test simulates.
+        cell: String,
+    },
+    /// The netlist cannot be built, worded as Run words it.
+    Refused {
+        /// The inputs it was refused for, which are not built again; `None`
+        /// when the inputs themselves could not be read.
+        input: Option<ContentDigest>,
+        /// What is wrong, in a sentence.
+        observed: String,
+        /// What the design needs before the netlist can be built.
+        required: Option<String>,
+        /// Where that is mended, when there is a place to go.
+        remedy: Option<crate::state::PreflightRemediation>,
+    },
+}
+
+impl GenerationRefusal {
+    /// A refused build's account in one or two sentences: what is wrong,
+    /// then what the design needs. `None` for a design with nothing to
+    /// netlist, which the page words itself.
+    #[must_use]
+    pub fn refused_sentence(&self) -> Option<String> {
+        match self {
+            Self::NothingToNetlist { .. } => None,
+            Self::Refused {
+                observed, required, ..
+            } => {
+                let mut sentence = observed.trim_end().to_owned();
+                if !sentence.ends_with(['.', '!', '?']) {
+                    sentence.push('.');
+                }
+                if let Some(required) = required.as_deref().map(str::trim_end)
+                    && !required.is_empty()
+                {
+                    sentence.push(' ');
+                    sentence.push_str(required);
+                    if !required.ends_with(['.', '!', '?']) {
+                        sentence.push('.');
+                    }
+                }
+                Some(sentence)
+            }
+        }
+    }
+}
+
 /// The generated deck, the generation inputs it is bound to, and the latest
 /// validation of the visible source.
 #[derive(Debug, Clone, Default)]
@@ -42,8 +94,8 @@ pub struct NetlistArtifacts {
     /// `generated_input_digest` makes the retained artifact stale and blocks
     /// execution until generation succeeds.
     pub current_generation_input_digest: Option<ContentDigest>,
-    /// Diagnostic from the latest failed generation attempt.
-    pub generation_error: Option<String>,
+    /// Why the netlist cannot be built for the inputs observed this frame.
+    pub generation_refusal: Option<GenerationRefusal>,
     /// Receipt for the latest exact visible source validation.
     pub validation: Option<NetlistValidationReceipt>,
     /// Exact validation failure retained until the bytes change or validation

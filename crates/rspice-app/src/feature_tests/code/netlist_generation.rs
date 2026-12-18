@@ -38,13 +38,16 @@ fn a_failed_generation_states_its_reason_with_a_full_ring_and_is_not_rebuilt() {
     }
 
     refresh_generated_artifact(&mut crate::workbench::features::cx(&mut app));
-    let error = app
+    let refusal = app
         .state
         .model
         .netlist_artifacts
-        .generation_error
+        .generation_refusal
         .clone()
         .expect("the failure is stated on the page");
+    let error = refusal
+        .refused_sentence()
+        .expect("the build is refused, not empty");
     let newest = app
         .state
         .model
@@ -70,12 +73,8 @@ fn a_failed_generation_states_its_reason_with_a_full_ring_and_is_not_rebuilt() {
         "the same inputs are neither rebuilt nor reported again"
     );
     assert_eq!(
-        app.state
-            .model
-            .netlist_artifacts
-            .generation_error
-            .as_deref(),
-        Some(error.as_str())
+        app.state.model.netlist_artifacts.generation_refusal,
+        Some(refusal)
     );
 }
 
@@ -111,6 +110,49 @@ fn opamp_app() -> RSpiceApp {
     app
 }
 
+/// Every string one whole frame of `app` painted, one to a line.
+fn painted_text(app: &mut RSpiceApp) -> String {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    fn collect(shape: &egui::epaint::Shape, text: &mut String) {
+        match shape {
+            egui::epaint::Shape::Text(shape) => {
+                text.push_str(shape.galley.text());
+                text.push('\n');
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, text);
+                }
+            }
+            _ => {}
+        }
+    }
+    let output = frame(&themed_context(), app, DESKTOP);
+    let mut text = String::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut text);
+    }
+    text
+}
+
+/// Give the test's transient a stop time that is not a time, which Run
+/// refuses.
+fn unreadable_stop(app: &mut RSpiceApp) {
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the plan resolves");
+    let transient = plan.instances()[0].id();
+    plan.edit(transient, |draft| {
+        if let rspice_simulation_contract::analysis_draft::AnalysisDraft::Transient(setup) = draft {
+            "abc".clone_into(&mut setup.stop);
+        }
+    })
+    .expect("the draft takes the text");
+}
+
 /// The Generated netlist is the deck File ▸ Export ▸ Netlist
 /// writes and Run runs: with the plan's analyses and options, built away
 /// from the frame.
@@ -140,28 +182,20 @@ fn the_generated_netlist_is_the_deck_export_writes() {
 #[test]
 fn the_generated_netlist_refuses_what_run_refuses() {
     let mut app = opamp_app();
-    let plan = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan_mut()
-        .expect("the plan resolves");
-    let transient = plan.instances()[0].id();
-    plan.edit(transient, |draft| {
-        if let rspice_simulation_contract::analysis_draft::AnalysisDraft::Transient(setup) = draft {
-            "abc".clone_into(&mut setup.stop);
-        }
-    })
-    .expect("the draft takes the text");
+    unreadable_stop(&mut app);
     let shown = built_page(&mut app);
     assert!(shown.is_empty(), "nothing is built: {shown}");
-    let stated = app
-        .state
-        .model
-        .netlist_artifacts
-        .generation_error
-        .clone()
-        .expect("the page states the refusal");
+    let Some(rspice_app_state::state::GenerationRefusal::Refused {
+        observed: stated,
+        required,
+        remedy,
+        ..
+    }) = app.state.model.netlist_artifacts.generation_refusal.clone()
+    else {
+        panic!("the page states the refusal")
+    };
+    assert!(required.is_some(), "the page says what the design needs");
+    assert!(remedy.is_some(), "the page offers where to mend it");
 
     let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
     let refusal = super::netlist_export::run_refusals(&mut user)
@@ -184,7 +218,8 @@ fn the_generated_netlist_refuses_what_run_refuses() {
 /// The page netlists the design the test simulates, never the drawing open
 /// in Design: an empty cell open there does not stop the test's top from
 /// building, and a test whose design is an empty cell builds nothing while
-/// the full top is open.
+/// the full top is open. The page says so, and the deck the top built is
+/// let go rather than shown as the empty cell's.
 #[test]
 fn the_generated_netlist_follows_the_tests_design_not_the_open_drawing() {
     use crate::workbench::examples::hierarchy_reference::{SCHEMATIC_VIEW, USER_LIBRARY};
@@ -212,7 +247,7 @@ fn the_generated_netlist_follows_the_tests_design_not_the_open_drawing() {
         shown.lines().any(|line| line.starts_with("X1 ")),
         "the test's top is built with an empty cell open:\n{shown}"
     );
-    assert_eq!(app.state.model.netlist_artifacts.generation_error, None);
+    assert_eq!(app.state.model.netlist_artifacts.generation_refusal, None);
 
     app.state.open_workspace_view(reference.top.clone());
     let mut catalog = (*app.state.model.workspace.content.configuration_sets).clone();
@@ -235,7 +270,15 @@ fn the_generated_netlist_follows_the_tests_design_not_the_open_drawing() {
         .content
         .replace_configuration_sets(catalog)
         .expect("the catalog publishes");
-    let published = app.state.model.netlist_artifacts.generated_input_digest;
+    let earlier = app
+        .state
+        .model
+        .netlist_artifacts
+        .generated_document
+        .as_ref()
+        .and_then(rspice_app_state::state::NetlistDocument::generated_artifact)
+        .map(rspice_app_state::state::GeneratedArtifact::content_digest)
+        .expect("the top's deck is built");
     built_page(&mut app);
     assert_eq!(
         app.state.model.plan_root_refusal(),
@@ -243,13 +286,134 @@ fn the_generated_netlist_follows_the_tests_design_not_the_open_drawing() {
             cell: "blank".to_owned()
         })
     );
-    assert!(
-        app.state.model.netlist_artifacts.generation_error.is_some(),
+    assert_eq!(
+        app.state.model.netlist_artifacts.generation_refusal,
+        Some(
+            rspice_app_state::state::GenerationRefusal::NothingToNetlist {
+                cell: "blank".to_owned()
+            }
+        ),
         "the page states why nothing is built"
     );
+    // The deck the design left behind is let go, and kept for Compare.
+    assert!(
+        app.state
+            .model
+            .netlist_artifacts
+            .generated_document
+            .is_none()
+    );
     assert_eq!(
-        app.state.model.netlist_artifacts.generated_input_digest, published,
-        "nothing new is published for an empty design"
+        app.state.model.netlist_artifacts.generated_input_digest,
+        None
+    );
+    assert_eq!(
+        app.state
+            .code
+            .netlist
+            .generated_history
+            .last()
+            .map(rspice_app_state::state::GeneratedArtifact::content_digest),
+        Some(earlier)
+    );
+    let painted = painted_text(&mut app);
+    let messages = app.state.workbench.messages();
+    for expected in [
+        messages.format(
+            rspice_app_workbench::workbench::localization::MessageId::NetlistNothingToNetlistTitle,
+            &[("cell", "blank")],
+        ),
+        messages
+            .text(rspice_app_workbench::workbench::localization::MessageId::NetlistOpenInDesign),
+    ] {
+        assert!(
+            painted.lines().any(|line| line == expected),
+            "the page says {expected:?}:\n{painted}"
+        );
+    }
+    assert!(
+        !painted.contains("X1 "),
+        "the deck the design left behind is not shown as its netlist:\n{painted}"
+    );
+}
+
+/// With no deck built, the page states why the test's design cannot be
+/// built and where that is mended, in Run's words; it no longer offers to
+/// open a deck in place of the reason, nor calls the netlist older than the
+/// schematic.
+#[test]
+fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
+    use rspice_app_workbench::workbench::localization::MessageId;
+    let mut app = opamp_app();
+    unreadable_stop(&mut app);
+    assert!(built_page(&mut app).is_empty(), "nothing is built");
+    let refusal = app
+        .state
+        .model
+        .netlist_artifacts
+        .generation_refusal
+        .clone()
+        .expect("the build is refused");
+    let painted = painted_text(&mut app);
+    let messages = app.state.workbench.messages();
+    for expected in [
+        messages.text(MessageId::NetlistCannotBeBuiltTitle),
+        refusal
+            .refused_sentence()
+            .expect("a refused build's reason"),
+        messages.text(MessageId::NetlistShowCause),
+        messages.text(MessageId::NetlistCannotBuild),
+    ] {
+        assert!(
+            painted.lines().any(|line| line == expected),
+            "the page says {expected:?}:\n{painted}"
+        );
+    }
+    assert!(
+        !painted.contains(&messages.text(MessageId::NetlistEmptyWorkspaceTitle)),
+        "{painted}"
+    );
+    assert!(
+        !painted.to_lowercase().contains("older than the schematic"),
+        "{painted}"
+    );
+}
+
+/// A deck built before an edit the design cannot be built after stays on
+/// the page under a band that says it is the earlier netlist, why it cannot
+/// be built now and where that is mended, and the toolbar says it cannot
+/// build.
+#[test]
+fn a_deck_the_design_has_moved_past_says_why_it_cannot_be_built_now() {
+    use rspice_app_workbench::workbench::localization::MessageId;
+    let mut app = opamp_app();
+    let earlier = built_page(&mut app);
+    assert!(!earlier.is_empty(), "the opamp builds");
+    unreadable_stop(&mut app);
+    assert_eq!(built_page(&mut app), earlier, "the earlier deck is kept");
+    let reason = app
+        .state
+        .model
+        .netlist_artifacts
+        .generation_refusal
+        .as_ref()
+        .and_then(rspice_app_state::state::GenerationRefusal::refused_sentence)
+        .expect("the build is refused");
+    let painted = painted_text(&mut app);
+    let messages = app.state.workbench.messages();
+    for expected in [
+        messages.format(MessageId::NetlistRefusedKept, &[("reason", &reason)]),
+        messages.text(MessageId::NetlistShowCause),
+        messages.text(MessageId::NetlistCannotBuild),
+    ] {
+        assert!(
+            painted.lines().any(|line| line == expected),
+            "the page says {expected:?}:\n{painted}"
+        );
+    }
+    assert!(
+        !painted.to_lowercase().contains("older than the schematic"),
+        "{painted}"
     );
 }
 
