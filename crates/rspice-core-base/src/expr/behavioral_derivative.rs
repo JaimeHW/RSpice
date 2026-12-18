@@ -7,14 +7,17 @@
 //! derivative semantics cannot drift apart.
 
 use super::{
-    BinaryOp, CompiledExpr, Derivative, EXPR_ZERO_TOLERANCE, Expr, Function, LogarithmDomain,
-    UnaryOp, XYCE_ATANH_EPSILON, XYCE_TANH_SATURATION_THRESHOLD, derivative_pair,
+    BinaryOp, CompiledExpr, Derivative, Expr, Function, LogarithmDomain, UnaryOp,
+    XYCE_ATANH_EPSILON, XYCE_TANH_SATURATION_THRESHOLD, derivative_pair,
     lookup_table_interpolate_with_derivative, normalize_expression_boundary, ordered_limit,
-    ordered_sign, real_function_pwr_with_derivative, real_function_pwrs_with_derivative,
+    real_function_pwr_with_derivative, real_function_pwrs_with_derivative,
     real_pow_with_derivative,
 };
 use crate::Value;
 use crate::config::ExpressionDialect;
+use rspice_veriloga_runtime::spice_expr::{
+    self, DEFAULT_RANDOM_SEED, pwl_points_with_derivative, slope, table_points_with_derivative,
+};
 
 /// The point a behavioral expression is evaluated at, beyond its own operands:
 /// the analysis coordinate, the ambient temperature, the conductance floor the
@@ -263,7 +266,7 @@ pub fn eval_behavioral_expr_with_derivative(
             let (value, derivative) = eval_behavioral_expr_with_derivative(operand, context)?;
             match op {
                 UnaryOp::Neg => derivative_pair(-value, -derivative),
-                UnaryOp::Not => derivative_pair(if value == 0.0 { 1.0 } else { 0.0 }, 0.0),
+                UnaryOp::Not => derivative_pair(spice_expr::not(value), 0.0),
             }
         }
         Expr::Binary { op, left, right } => {
@@ -364,18 +367,14 @@ pub fn eval_binary_with_derivative(
             }
         }
         BinaryOp::Pow => real_pow_with_derivative(left, d_left, right, d_right, expression_dialect),
-        BinaryOp::Lt => derivative_pair(bool_value(left < right), 0.0),
-        BinaryOp::Le => derivative_pair(bool_value(left <= right), 0.0),
-        BinaryOp::Gt => derivative_pair(bool_value(left > right), 0.0),
-        BinaryOp::Ge => derivative_pair(bool_value(left >= right), 0.0),
-        BinaryOp::Eq => {
-            derivative_pair(bool_value((left - right).abs() < EXPR_ZERO_TOLERANCE), 0.0)
-        }
-        BinaryOp::Ne => {
-            derivative_pair(bool_value((left - right).abs() >= EXPR_ZERO_TOLERANCE), 0.0)
-        }
-        BinaryOp::And => derivative_pair(bool_value(left != 0.0 && right != 0.0), 0.0),
-        BinaryOp::Or => derivative_pair(bool_value(left != 0.0 || right != 0.0), 0.0),
+        BinaryOp::Lt => derivative_pair(spice_expr::less(left, right), 0.0),
+        BinaryOp::Le => derivative_pair(spice_expr::less_equal(left, right), 0.0),
+        BinaryOp::Gt => derivative_pair(spice_expr::greater(left, right), 0.0),
+        BinaryOp::Ge => derivative_pair(spice_expr::greater_equal(left, right), 0.0),
+        BinaryOp::Eq => derivative_pair(spice_expr::equal(left, right), 0.0),
+        BinaryOp::Ne => derivative_pair(spice_expr::not_equal(left, right), 0.0),
+        BinaryOp::And => derivative_pair(spice_expr::and(left, right), 0.0),
+        BinaryOp::Or => derivative_pair(spice_expr::or(left, right), 0.0),
     }
 }
 
@@ -399,14 +398,14 @@ fn eval_function_with_derivative(
         }
         Function::Sqrt => {
             let (x, dx) = eval_arg(0)?;
-            let value = x.max(0.0).sqrt();
+            let value = spice_expr::sqrt(x);
             if value == 0.0 {
                 derivative_pair(value, 0.0)
             } else {
                 derivative_pair(value, 0.5 * dx / value)
             }
         }
-        Function::Exp => unary_derivative(eval_arg(0)?, |x| x.exp(), |x| x.exp()),
+        Function::Exp => unary_derivative(eval_arg(0)?, spice_expr::exp, slope::exp),
         Function::Log => {
             let (x, dx) = eval_arg(0)?;
             let clamped = behavioral_logarithm_argument(context.logarithm_domain, x);
@@ -426,26 +425,11 @@ fn eval_function_with_derivative(
             let clamped = behavioral_logarithm_argument(context.logarithm_domain, x);
             derivative_pair(clamped.log10(), dx / clamped / std::f64::consts::LN_10)
         }
-        Function::Sin => unary_derivative(eval_arg(0)?, |x| x.sin(), |x| x.cos()),
-        Function::Cos => unary_derivative(eval_arg(0)?, |x| x.cos(), |x| -x.sin()),
-        Function::Tan => unary_derivative(
-            eval_arg(0)?,
-            |x| x.tan(),
-            |x| {
-                let cos_x = x.cos();
-                1.0 / (cos_x * cos_x)
-            },
-        ),
-        Function::Asin => unary_derivative(
-            eval_arg(0)?,
-            |x| x.clamp(-1.0, 1.0).asin(),
-            |x| 1.0 / (1.0 - x * x).sqrt(),
-        ),
-        Function::Acos => unary_derivative(
-            eval_arg(0)?,
-            |x| x.clamp(-1.0, 1.0).acos(),
-            |x| -1.0 / (1.0 - x * x).sqrt(),
-        ),
+        Function::Sin => unary_derivative(eval_arg(0)?, spice_expr::sin, slope::sin),
+        Function::Cos => unary_derivative(eval_arg(0)?, spice_expr::cos, slope::cos),
+        Function::Tan => unary_derivative(eval_arg(0)?, spice_expr::tan, slope::tan),
+        Function::Asin => unary_derivative(eval_arg(0)?, spice_expr::asin, slope::asin),
+        Function::Acos => unary_derivative(eval_arg(0)?, spice_expr::acos, slope::acos),
         Function::Atan => {
             let (x, dx) = eval_arg(0)?;
             derivative_pair(
@@ -465,12 +449,12 @@ fn eval_function_with_derivative(
                 )
             }
         }
-        Function::Sinh => unary_derivative(eval_arg(0)?, |x| x.sinh(), |x| x.cosh()),
-        Function::Cosh => unary_derivative(eval_arg(0)?, |x| x.cosh(), |x| x.sinh()),
+        Function::Sinh => unary_derivative(eval_arg(0)?, spice_expr::sinh, slope::sinh),
+        Function::Cosh => unary_derivative(eval_arg(0)?, spice_expr::cosh, slope::cosh),
         Function::Tanh => {
             let (x, dx) = eval_arg(0)?;
             if context.expression_dialect == ExpressionDialect::Xyce {
-                let value = xyce_tanh_behavioral(x);
+                let value = spice_expr::xyce_tanh(x);
                 let derivative = if (-XYCE_TANH_SATURATION_THRESHOLD
                     ..=XYCE_TANH_SATURATION_THRESHOLD)
                     .contains(&x)
@@ -519,19 +503,19 @@ fn eval_function_with_derivative(
         }
         Function::Trunc => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(x.trunc(), 0.0)
+            derivative_pair(spice_expr::trunc(x), 0.0)
         }
         Function::Floor => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(x.floor(), 0.0)
+            derivative_pair(spice_expr::floor(x), 0.0)
         }
         Function::Ceil => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(x.ceil(), 0.0)
+            derivative_pair(spice_expr::ceil(x), 0.0)
         }
         Function::Round => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(x.round_ties_even(), 0.0)
+            derivative_pair(spice_expr::round(x), 0.0)
         }
         Function::Sqr => {
             let (x, dx) = eval_arg(0)?;
@@ -611,12 +595,12 @@ fn eval_function_with_derivative(
         }
         Function::Sign => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(ordered_sign(x), 0.0)
+            derivative_pair(spice_expr::ordered_sign(x), 0.0)
         }
         Function::HspiceSign => {
             let (magnitude, d_magnitude) = eval_arg(0)?;
             let (polarity, _) = eval_arg(1)?;
-            let sign = ordered_sign(polarity);
+            let sign = spice_expr::ordered_sign(polarity);
             let magnitude_derivative = if magnitude >= 0.0 {
                 d_magnitude
             } else {
@@ -633,51 +617,42 @@ fn eval_function_with_derivative(
         }
         Function::Stp => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x > EXPR_ZERO_TOLERANCE), 0.0)
+            derivative_pair(spice_expr::stp(x), 0.0)
         }
         Function::Ustep => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(
-                if x > 0.0 {
-                    1.0
-                } else if x < 0.0 {
-                    0.0
-                } else {
-                    0.5
-                },
-                0.0,
-            )
+            derivative_pair(spice_expr::ustep(x), 0.0)
         }
         Function::U2 => {
             let (x, dx) = eval_arg(0)?;
             derivative_pair(
-                x.clamp(0.0, 1.0),
+                spice_expr::u2(x),
                 if x > 0.0 && x < 1.0 { dx } else { 0.0.into() },
             )
         }
         Function::Eq0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x.abs() < EXPR_ZERO_TOLERANCE), 0.0)
+            derivative_pair(spice_expr::eq0(x), 0.0)
         }
         Function::Ne0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x.abs() >= EXPR_ZERO_TOLERANCE), 0.0)
+            derivative_pair(spice_expr::ne0(x), 0.0)
         }
         Function::Gt0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x > 0.0), 0.0)
+            derivative_pair(spice_expr::gt0(x), 0.0)
         }
         Function::Lt0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x < 0.0), 0.0)
+            derivative_pair(spice_expr::lt0(x), 0.0)
         }
         Function::Ge0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x >= 0.0), 0.0)
+            derivative_pair(spice_expr::ge0(x), 0.0)
         }
         Function::Le0 => {
             let (x, _) = eval_arg(0)?;
-            derivative_pair(bool_value(x <= 0.0), 0.0)
+            derivative_pair(spice_expr::le0(x), 0.0)
         }
         Function::Pow => {
             let (left, d_left) = eval_arg(0)?;
@@ -714,7 +689,7 @@ fn eval_function_with_derivative(
             let seed = if args.len() == 2 {
                 eval_arg(1)?.0
             } else {
-                super::vm::DEFAULT_RANDOM_SEED
+                DEFAULT_RANDOM_SEED
             };
             let (value, slope) = super::vm::seeded_random(func, seed, x);
             derivative_pair(value, slope * dx)
@@ -781,14 +756,14 @@ fn eval_table_function_with_derivative(
     args: &[Expr],
     context: &BehavioralDerivativeContext<'_>,
 ) -> Option<(Value, Derivative)> {
-    eval_piecewise_function_with_derivative(args, context, eval_table_points_with_derivative)
+    eval_piecewise_function_with_derivative(args, context, table_points_with_derivative)
 }
 
 fn eval_pwl_function_with_derivative(
     args: &[Expr],
     context: &BehavioralDerivativeContext<'_>,
 ) -> Option<(Value, Derivative)> {
-    eval_piecewise_function_with_derivative(args, context, eval_pwl_points_with_derivative)
+    eval_piecewise_function_with_derivative(args, context, pwl_points_with_derivative)
 }
 
 /// Interpolate a breakpoint table and report the value and its slope.
@@ -816,102 +791,6 @@ fn eval_piecewise_function_with_derivative(
         points.push((px, py));
     }
     evaluator(x, dx, &points)
-}
-
-fn eval_table_points_with_derivative(
-    x: Value,
-    dx: Derivative,
-    points: &[(Value, Value)],
-) -> Option<(Value, Derivative)> {
-    if points.is_empty() {
-        return derivative_pair(0.0, 0.0);
-    }
-    if points.len() == 1 {
-        return derivative_pair(points[0].1, 0.0);
-    }
-    if x <= points[0].0 {
-        return derivative_pair(points[0].1, 0.0);
-    }
-    let last = points.len() - 1;
-    if x >= points[last].0 {
-        return derivative_pair(points[last].1, 0.0);
-    }
-    let mut segment = (points[0], points[1]);
-    if x > points[0].0 {
-        for pair in points.windows(2) {
-            let left = pair[0];
-            let right = pair[1];
-            segment = (left, right);
-            if x <= right.0 {
-                break;
-            }
-        }
-    }
-    eval_linear_piecewise_segment_with_derivative(x, dx, segment)
-}
-
-fn eval_pwl_points_with_derivative(
-    x: Value,
-    dx: Derivative,
-    points: &[(Value, Value)],
-) -> Option<(Value, Derivative)> {
-    if points.is_empty() {
-        return derivative_pair(0.0, 0.0);
-    }
-    if points.len() == 1 {
-        return derivative_pair(points[0].1, 0.0);
-    }
-
-    let last = points.len() - 1;
-    let ascending = points[last].0 >= points[0].0;
-    let segment = if ascending {
-        if x <= points[0].0 {
-            (points[0], points[1])
-        } else if x >= points[last].0 {
-            (points[last - 1], points[last])
-        } else {
-            points
-                .windows(2)
-                .find(|pair| x >= pair[0].0 && x <= pair[1].0)
-                .map(|pair| (pair[0], pair[1]))
-                .unwrap_or((points[last - 1], points[last]))
-        }
-    } else if x >= points[0].0 {
-        (points[0], points[1])
-    } else if x <= points[last].0 {
-        (points[last - 1], points[last])
-    } else {
-        points
-            .windows(2)
-            .find(|pair| x <= pair[0].0 && x >= pair[1].0)
-            .map(|pair| (pair[0], pair[1]))
-            .unwrap_or((points[last - 1], points[last]))
-    };
-
-    eval_linear_piecewise_segment_with_derivative(x, dx, segment)
-}
-
-fn eval_linear_piecewise_segment_with_derivative(
-    x: Value,
-    dx: Derivative,
-    ((x0, y0), (x1, y1)): ((Value, Value), (Value, Value)),
-) -> Option<(Value, Derivative)> {
-    let span = x1 - x0;
-    if !span.is_finite() || span == 0.0 {
-        return derivative_pair(y0, 0.0);
-    }
-    let slope = (y1 - y0) / span;
-    derivative_pair(y0 + (x - x0) * slope, slope * dx)
-}
-
-fn xyce_tanh_behavioral(value: Value) -> Value {
-    if value > XYCE_TANH_SATURATION_THRESHOLD {
-        1.0
-    } else if value < -XYCE_TANH_SATURATION_THRESHOLD {
-        -1.0
-    } else {
-        value.tanh()
-    }
 }
 
 fn bool_value(value: bool) -> Value {

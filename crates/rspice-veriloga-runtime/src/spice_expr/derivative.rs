@@ -2,7 +2,7 @@
 //! Primal expression values continue to follow the selected binary64 dialect.
 
 use crate::Value;
-use rspice_veriloga_runtime::arithmetic::ScaledValue;
+use crate::arithmetic::ScaledValue;
 use std::cmp::Ordering;
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
 
@@ -18,7 +18,8 @@ impl Derivative {
     }
 
     #[inline]
-    pub(crate) fn abs(self) -> Self {
+    #[doc(hidden)]
+    pub fn abs(self) -> Self {
         if self.binary64().is_sign_negative() {
             -self
         } else {
@@ -27,7 +28,8 @@ impl Derivative {
     }
 
     #[inline]
-    pub(crate) fn max(self, other: Value) -> Self {
+    #[doc(hidden)]
+    pub fn max(self, other: Value) -> Self {
         if self.binary64().is_nan() || self < other {
             other.into()
         } else {
@@ -102,7 +104,8 @@ impl Derivative {
 }
 
 #[inline]
-pub(crate) fn derivative_pair(
+#[doc(hidden)]
+pub fn derivative_pair(
     value: Value,
     derivative: impl Into<Derivative>,
 ) -> Option<(Value, Derivative)> {

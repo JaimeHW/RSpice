@@ -4,7 +4,6 @@
 
 use crate::Value;
 use std::ops::{Add, Div, Mul, Neg, Sub};
-use std::sync::Arc;
 
 /// Mathematical expression AST node
 #[derive(Debug, Clone, PartialEq)]
@@ -229,31 +228,7 @@ impl Function {
     }
 }
 
-/// One-dimensional lookup data resolved and precomputed during circuit build.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LookupTable {
-    /// Sorted `(x, y)` pairs used for interpolation.
-    pub points: Arc<[(Value, Value)]>,
-    /// Interpolation algorithm and any build-time-precomputed coefficients.
-    pub interpolation: LookupInterpolation,
-    /// Whether the transient integrator should land on each `x` knot.
-    pub transient_breakpoints: bool,
-}
-
-/// Interpolation algorithm for a build-time-resolved lookup table.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LookupInterpolation {
-    /// Piecewise-linear interpolation.
-    Linear,
-    /// Natural cubic spline, with one second derivative per knot.
-    NaturalCubic { second_derivatives: Arc<[Value]> },
-    /// Original Akima spline, with `(p1, p2, p3)` for each interval.
-    Akima { coefficients: Arc<[[Value; 3]]> },
-    /// Wodicka spline, with `(p1, p2, p3)` for each interval.
-    Wodicka { coefficients: Arc<[[Value; 3]]> },
-    /// First-form barycentric Lagrange interpolation weights.
-    Barycentric { weights: Arc<[Value]> },
-}
+pub use rspice_veriloga_runtime::spice_expr::{LookupInterpolation, LookupTable};
 
 #[allow(clippy::should_implement_trait)]
 impl Expr {

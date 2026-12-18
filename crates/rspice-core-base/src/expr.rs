@@ -11,10 +11,8 @@ mod ast;
 #[doc(hidden)]
 pub mod behavioral_derivative;
 mod compiler;
-mod derivative;
 mod file_table;
 mod parser;
-mod power;
 mod time_derivatives;
 mod time_enclosure;
 mod vm;
@@ -25,9 +23,6 @@ pub use compiler::compile;
 pub use compiler::{
     compile_time_expression, constant_over_time, constant_value, function_uses_implicit_time,
 };
-#[doc(hidden)]
-pub use derivative::Derivative;
-pub(crate) use derivative::derivative_pair;
 pub use file_table::resolve_file_lookup_functions_with_limits;
 #[doc(hidden)]
 pub use file_table::{file_lookup_dependency, is_file_lookup_function};
@@ -35,23 +30,24 @@ pub use parser::{ParseError, parse_expression, parse_expression_strict};
 #[doc(hidden)]
 pub use parser::{ParseExpressionWithAbortError, parse_expression_strict_with_abort};
 #[doc(hidden)]
-pub use power::{normalize_expression_boundary, ordered_limit, ordered_sign};
-pub(crate) use power::{
-    real_function_pwr, real_function_pwr_with_derivative, real_function_pwrs,
-    real_function_pwrs_with_derivative, real_pow, real_pow_with_derivative,
+pub use rspice_veriloga_runtime::spice_expr::{
+    Derivative, EXPR_ZERO_TOLERANCE, LOGARITHM_MIN_ARGUMENT, LogarithmDomain, XYCE_ATANH_EPSILON,
+    XYCE_TANH_SATURATION_THRESHOLD, normalize_expression_boundary, ordered_limit, ordered_sign,
+    spice_exp_parameters, spice_waveform_parameters,
+};
+pub(crate) use rspice_veriloga_runtime::spice_expr::{
+    derivative_pair, lookup_table_interpolate_with_derivative, real_function_pwr,
+    real_function_pwr_with_derivative, real_function_pwrs, real_function_pwrs_with_derivative,
+    real_pow, real_pow_with_derivative,
 };
 #[doc(hidden)]
 pub use time_derivatives::{TimeDerivativeError, TimeDerivatives};
 #[doc(hidden)]
 pub use time_enclosure::{TimeEnclosure, TimeInterval};
+pub(crate) use vm::spice_waveform_value_and_time_derivative;
 #[doc(hidden)]
 pub use vm::{
-    AcceptedSdtState, EXPR_ZERO_TOLERANCE, LOGARITHM_MIN_ARGUMENT, LogarithmDomain,
-    XYCE_ATANH_EPSILON, XYCE_TANH_SATURATION_THRESHOLD, seeded_random, spice_exp_parameters,
-    spice_waveform_is_periodic, spice_waveform_max_tone_cycles, spice_waveform_minimum_interval,
-    spice_waveform_parameters,
+    AcceptedSdtState, seeded_random, spice_waveform_is_periodic, spice_waveform_max_tone_cycles,
+    spice_waveform_minimum_interval,
 };
 pub use vm::{CompiledExpr, Context, Instruction, Vm};
-pub(crate) use vm::{
-    lookup_table_interpolate_with_derivative, spice_waveform_value_and_time_derivative,
-};

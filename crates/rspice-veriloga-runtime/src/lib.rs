@@ -45,6 +45,7 @@ pub mod polynomial;
 pub mod random;
 pub mod real_net;
 mod simparam;
+pub mod spice_expr;
 pub mod timing_contract;
 pub mod timing_filters;
 pub mod transport_delay;

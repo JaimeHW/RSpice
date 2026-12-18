@@ -1074,11 +1074,11 @@ impl Dual {
             Instruction::Atan => Value::atan,
             Instruction::Sinh => Value::sinh,
             Instruction::Cosh => Value::cosh,
-            Instruction::Tanh if xyce => super::vm::xyce_tanh,
+            Instruction::Tanh if xyce => rspice_veriloga_runtime::spice_expr::xyce_tanh,
             Instruction::Tanh => Value::tanh,
             Instruction::Asinh => Value::asinh,
             Instruction::Acosh => Value::acosh,
-            Instruction::Atanh if xyce => super::vm::xyce_atanh,
+            Instruction::Atanh if xyce => rspice_veriloga_runtime::spice_expr::xyce_atanh,
             Instruction::Atanh => Value::atanh,
             _ => return None,
         };
@@ -1089,7 +1089,7 @@ impl Dual {
         // unbounded. The outer function can therefore use its defined
         // infinite limits without hiding invalid arithmetic such as 0*inf.
         if matches!(instruction, Instruction::Atanh) && xyce {
-            let limit = 1.0 - super::vm::XYCE_ATANH_EPSILON;
+            let limit = 1.0 - super::XYCE_ATANH_EPSILON;
             self = self
                 .extremum(Self::constant(-limit), true)
                 .extremum(Self::constant(limit), false);
@@ -1098,7 +1098,7 @@ impl Dual {
             }
         }
         if matches!(instruction, Instruction::Tanh) && xyce {
-            let threshold = super::vm::XYCE_TANH_SATURATION_THRESHOLD;
+            let threshold = super::XYCE_TANH_SATURATION_THRESHOLD;
             if self.value.lower > threshold || self.value.upper < -threshold {
                 return Some(Self::constant(evaluate(self.value.lower)));
             }
@@ -1182,7 +1182,7 @@ impl Dual {
         let mut slope = chain(self.slope).unwrap_or(TimeInterval::WHOLE);
         if matches!(instruction, Instruction::Tanh)
             && xyce
-            && farthest > super::vm::XYCE_TANH_SATURATION_THRESHOLD
+            && farthest > super::XYCE_TANH_SATURATION_THRESHOLD
         {
             slope = slope.union(TimeInterval::ZERO);
         }

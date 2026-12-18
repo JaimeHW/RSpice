@@ -373,7 +373,7 @@ impl Operations<'_> {
         } else if negative && !(b.constant && b.point().fract() == 0.0) {
             // A negative base is on the branch `sign * |x|^y` its exponent
             // selects, the real odd root say, or zero off every root.
-            let sign = super::power::negative_base_sign(b.point());
+            let sign = rspice_veriloga_runtime::spice_expr::negative_base_sign(b.point());
             if sign == 0.0 {
                 self.constant(0.0)
             } else {

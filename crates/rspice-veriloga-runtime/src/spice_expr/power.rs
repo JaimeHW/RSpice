@@ -7,11 +7,11 @@
 //! fractional exponent. Keeping the value and its Newton derivative here
 //! prevents the bytecode and analytic evaluators from drifting apart.
 
-use super::{Derivative, derivative_pair};
+use super::{Derivative, ExpressionDialect, derivative_pair};
 use crate::Value;
-use crate::config::ExpressionDialect;
 
-const XYCE_NONFINITE_REPLACEMENT: Value = 1.0e50;
+/// What Xyce puts in place of a non-finite expression result, with its sign.
+pub const XYCE_NONFINITE_REPLACEMENT: Value = 1.0e50;
 
 /// How far an exponent's reciprocal may lie from an odd integer and still
 /// select the real odd root of a negative base. QSPICE takes the root within
@@ -39,7 +39,7 @@ pub fn normalize_expression_boundary(value: Value, dialect: ExpressionDialect) -
 /// an odd integer, so `(-8)^(1/3)` is -2, and is zero at every other
 /// fractional exponent: `(-8)^(2/3)` and `(-2)^2.5` are 0.
 #[inline]
-pub(crate) fn real_pow(base: Value, exponent: Value) -> Value {
+pub fn real_pow(base: Value, exponent: Value) -> Value {
     if base.is_nan() || base >= 0.0 || !exponent.is_finite() || exponent.fract() == 0.0 {
         return base.powf(exponent);
     }
@@ -55,7 +55,7 @@ pub(crate) fn real_pow(base: Value, exponent: Value) -> Value {
 /// of an integer exponent, -1 at the reciprocal of an odd integer (the real
 /// odd root), and 0 at every other exponent.
 #[inline]
-pub(super) fn negative_base_sign(exponent: Value) -> Value {
+pub fn negative_base_sign(exponent: Value) -> Value {
     if exponent.fract() == 0.0 {
         return if exponent.rem_euclid(2.0) == 0.0 {
             1.0
@@ -75,7 +75,7 @@ pub(super) fn negative_base_sign(exponent: Value) -> Value {
 /// Evaluate the named `PWR` function. It is an alias of `POW` in Xyce and a
 /// sign-preserving magnitude power in ngspice behavioral expressions.
 #[inline]
-pub(crate) fn real_function_pwr(base: Value, exponent: Value, dialect: ExpressionDialect) -> Value {
+pub fn real_function_pwr(base: Value, exponent: Value, dialect: ExpressionDialect) -> Value {
     if dialect == ExpressionDialect::Xyce {
         real_pow(base, exponent)
     } else {
@@ -86,7 +86,7 @@ pub(crate) fn real_function_pwr(base: Value, exponent: Value, dialect: Expressio
 /// Evaluate the signed-magnitude `PWRS` operation. Both supported SPICE
 /// dialects select the ordinary power branch for zero and positive bases.
 #[inline]
-pub(crate) fn real_function_pwrs(base: Value, exponent: Value) -> Value {
+pub fn real_function_pwrs(base: Value, exponent: Value) -> Value {
     real_signed_magnitude_power(base, exponent)
 }
 
@@ -148,7 +148,7 @@ pub fn ordered_limit(
 ///
 /// `d_base` and `d_exponent` are derivatives with respect to the same Newton
 /// variable.
-pub(crate) fn real_pow_with_derivative(
+pub fn real_pow_with_derivative(
     base: Value,
     d_base: Derivative,
     exponent: Value,
@@ -205,7 +205,7 @@ pub(crate) fn real_pow_with_derivative(
     derivative_pair(value, power_base_direction(base, exponent, value, d_base))
 }
 
-pub(crate) fn real_function_pwr_with_derivative(
+pub fn real_function_pwr_with_derivative(
     base: Value,
     d_base: Derivative,
     exponent: Value,
@@ -218,7 +218,7 @@ pub(crate) fn real_function_pwr_with_derivative(
     signed_magnitude_power_with_derivative(base, d_base, exponent, d_exponent)
 }
 
-pub(crate) fn real_function_pwrs_with_derivative(
+pub fn real_function_pwrs_with_derivative(
     base: Value,
     d_base: Derivative,
     exponent: Value,
