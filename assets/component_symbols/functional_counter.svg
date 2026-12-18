@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Divide-by-N counter: block with a clock wedge and a division sign, every pin named.
+<!-- Divide-by-N counter: block with a clock wedge, every pin named, the
+     division sign at the top of the block as its qualifying symbol.
      Box 60x40, pins clk(0,10), rst(0,30), out(60,20). -->
 <svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
@@ -9,8 +10,8 @@
   <path d="M 10,7 L 13.6,10 L 10,13" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 12.5,33 V 27 H 15.5 L 16.5,28 V 29 L 15.5,30 H 12.5 M 14.5,30 L 16.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 34.1,17 H 36.1 L 37.1,18 V 22 L 36.1,23 H 34.1 L 33.1,22 V 18 Z M 38.3,17 V 22 L 39.3,23 H 41.3 L 42.3,22 V 17 M 43.5,17 H 47.5 M 45.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 18.5,20 H 24.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 20.6,17.1 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
-  <path d="M 20.6,22.9 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
-  <path d="M 26,23 V 17 L 30,23 V 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 24.5,9.5 H 30.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 26.6,6.6 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
+  <path d="M 26.6,12.4 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
+  <path d="M 32,12.5 V 6.5 L 36,12.5 V 6.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
