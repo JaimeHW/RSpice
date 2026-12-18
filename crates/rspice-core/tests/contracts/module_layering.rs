@@ -97,6 +97,10 @@ const LAYERS: &[(&str, u32)] = &[
     // `xspice` registers against it, so both read down instead of the parser
     // reaching eight ranks up.
     ("codemodels", 0),
+    // The parameter names that mark a LEVEL 7 or 9 MOSFET card as BSIM3. A
+    // list of names is data: the engine's model policy and the model library
+    // read the same list, so a card is named the family it runs as.
+    ("bsim3_signature", 0),
     // Physical-unit vocabulary is data carried by both engine results and
     // execution schemas, so neither producer owns it.
     ("signal_unit", 0),
