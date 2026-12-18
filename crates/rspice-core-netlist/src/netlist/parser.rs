@@ -3209,6 +3209,11 @@ fn source_map_diagnostics(diagnostics: &mut [ParseDiagnostic], origin: &NetlistS
 /// after include expansion. `ParseError::Syntax::line` remains source-local,
 /// while the stable `path:line` prefix lets downstream diagnostics show
 /// an included source without projecting it onto the root editor gutter.
+///
+/// `expanded_line` counts the lines of the text the parse reads, in which an
+/// include's lines stand where its `.include` card was. A card of the deck's
+/// own file below an include is therefore further down the expanded text than
+/// in its file; its failure names `origin`'s line, the one in its file.
 fn source_map_logical_line_error(
     error: ParseError,
     expanded_line: usize,
@@ -3228,10 +3233,10 @@ fn source_map_logical_line_error(
         // its own (`Undefined parameter: Z`, `Missing closing parenthesis`);
         // name the card, as the command parsers' `line N:` prefix does.
         ParseError::InvalidValue(message) => {
-            let location = if source_is_included && origin.path.is_some() {
-                origin.to_string()
-            } else {
-                format!("line {expanded_line}")
+            let location = match (source_is_included, origin.path.is_some()) {
+                (true, true) => origin.to_string(),
+                (true, false) => format!("line {expanded_line}"),
+                (false, _) => format!("line {}", origin.line),
             };
             let located = message.starts_with("line ")
                 || message.starts_with(&location)
@@ -3244,7 +3249,16 @@ fn source_map_logical_line_error(
         }
         other => return other,
     };
-    if !source_is_included || line != expanded_line || origin.path.is_none() {
+    if line != expanded_line {
+        return ParseError::Syntax { line, message };
+    }
+    if !source_is_included {
+        return ParseError::Syntax {
+            line: origin.line,
+            message,
+        };
+    }
+    if origin.path.is_none() {
         return ParseError::Syntax { line, message };
     }
     let prefix = format!("{origin}: ");
@@ -3387,6 +3401,74 @@ mod source_mapping_tests {
             Some(NetlistSourceLocation::in_file(&canonical_child, 1))
         );
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A deck with an include of three lines on its line 2, and `cards` from
+    /// its line 3: what the parse of it from its file fails with.
+    fn root_card_error_below_an_include(cards: &str) -> ParseError {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rspice-parser-root-line-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create root-line fixture directory");
+        std::fs::write(
+            directory.join("models.inc"),
+            "* models\n.model dmod d\n.model dmod2 d\n",
+        )
+        .expect("write the include");
+        let error = Netlist::parse_with_path(
+            &format!("root line\n.include \"models.inc\"\n{cards}"),
+            &directory.join("main.cir"),
+        )
+        .expect_err("the deck has a card in error");
+        let _ = std::fs::remove_dir_all(&directory);
+        error
+    }
+
+    /// A card of the deck's own file below an include fails on its line in
+    /// that file. It used to fail on its line in the text with the include
+    /// read in, so the editor marked a card further down: with a two-line
+    /// include, the `X1` card under a short `R2` card.
+    #[test]
+    fn root_card_error_below_an_include_names_the_card_line_in_its_file() {
+        for (cards, line) in [
+            ("R1 in 0 1k\nR2 out\nX1 out filt rc\n.end\n", 4),
+            ("C2 out\nR1 in 0 1k\n.end\n", 3),
+            ("R1 in 0 1k\nL2 out\n.op\n.end\n", 4),
+            ("V2 out\n.op\n.end\n", 3),
+            ("R1 in 0 1k\nX2\n.op\n.end\n", 4),
+            ("R1 in 0 1k\nR2 out\n.end\n", 4),
+            ("R1 in 0 1k\nR2 out\n* a comment\n\n.op\n.end\n", 4),
+            ("R1 in 0 1k\nR2\n+ out\n+\n.op\n.end\n", 4),
+            ("R1 in 0 1k\n.param x='2\n.op\n.end\n", 4),
+        ] {
+            match root_card_error_below_an_include(cards) {
+                ParseError::Syntax {
+                    line: reported,
+                    message,
+                } => {
+                    assert_eq!(reported, line, "{cards:?}: {message}");
+                }
+                other => panic!("{cards:?}: expected a syntax error, got {other:?}"),
+            }
+        }
+    }
+
+    /// A value error of a card below an include names the card's line in its
+    /// file too.
+    #[test]
+    fn root_card_value_error_below_an_include_names_the_card_line_in_its_file() {
+        for card in ["V1 1 0 {1+(2}", "V1 1 0 {}"] {
+            let message =
+                root_card_error_below_an_include(&format!("R1 in 0 1k\n{card}\n.op\n.end\n"))
+                    .to_string();
+            assert!(message.contains("line 4"), "{card}: {message}");
+            assert!(!message.contains("line 6"), "{card}: {message}");
+        }
     }
 }
 
