@@ -24,10 +24,10 @@ pub struct NetlistTabsReads<'a> {
     pub(crate) messages: MessageCatalog,
 }
 
-/// The Netlist page's tabs, in order: the generated netlist and the Added
-/// lines (pinned while there is a design to netlist, and the generated
-/// netlist alone while it is in front with nothing generated beside a deck's
-/// tab, which is the way back to the deck), each include of the generated
+/// The Netlist page's tabs, in order: the generated netlist (pinned while
+/// there is a design to netlist, and shown while it is in front with nothing
+/// generated beside a deck's tab, which is the way back to the deck), each
+/// include of the generated
 /// netlist the reader opened, the deck and its open includes (or the deck
 /// whose file is missing, alone), the open comparison and the open run
 /// input.
@@ -53,13 +53,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             id: WorkspaceDocumentId::NetlistGenerated(generated.id()),
             library: None,
             name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
-            kind: None,
-            dirty: false,
-        });
-        documents.push(WorkspaceDocument {
-            id: WorkspaceDocumentId::NetlistAddedLines,
-            library: None,
-            name: messages.text(crate::workbench::MessageId::NetlistAddedLinesDocument),
             kind: None,
             dirty: false,
         });
@@ -355,7 +348,7 @@ pub fn active_netlist_document_id(
             WorkspaceDocumentId::NetlistGenerated(nothing_generated_tab_id())
         }
         NetlistTab::Generated => WorkspaceDocumentId::NetlistGenerated(generated()?),
-        NetlistTab::AddedLines => WorkspaceDocumentId::NetlistAddedLines,
+
         NetlistTab::Deck(id) => WorkspaceDocumentId::NetlistOwned(deck(*id)?),
         NetlistTab::Include { deck: root, path } => WorkspaceDocumentId::NetlistDependency {
             root: match root {
@@ -466,11 +459,6 @@ pub fn activate_netlist_dependency(
 /// Show the generated netlist's comparison.
 pub fn activate_netlist_comparison(model: &mut Model, netlist: &mut NetlistDocumentState) -> bool {
     crate::workbench::documents::netlist_document::open_netlist_comparison(model, netlist)
-}
-
-/// Show the Added lines of the plan's root design.
-pub fn activate_added_lines(model: &mut Model, netlist: &mut NetlistDocumentState) -> bool {
-    crate::workbench::documents::netlist_document::show_added_lines(model, netlist)
 }
 
 /// Show the input run `run` executed, for `point` of it or, with no point,

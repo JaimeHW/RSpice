@@ -1,6 +1,6 @@
 //! The Netlist workspace's inspector: the findings of the text in front, and
 //! where that text comes from: the deck's file, an include, the generated
-//! netlist's design, the Added lines' design, or the run a run input is of.
+//! netlist's design, or the run a run input is of.
 
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2};
 use rspice_ui_kit::panels::{
@@ -126,9 +126,6 @@ pub(in crate::workbench) fn source_editing_inspector(
         match &reads.netlist.front {
             crate::workbench::documents::netlist_document::NetlistTab::RunInput { run, point } => {
                 run_input_facts(ui, reads, *run, *point);
-            }
-            crate::workbench::documents::netlist_document::NetlistTab::AddedLines => {
-                added_lines_facts(ui, reads);
             }
             front => {
                 let top = ui.cursor().min;
@@ -471,32 +468,6 @@ fn comparison_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
         ui,
         &messages.text(MessageId::NetlistInspectorLinesRemoved),
         &lines(removed),
-    );
-}
-
-/// The Added lines: the design they belong to, and the plan they run with,
-/// by its name.
-fn added_lines_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
-    use crate::workbench::MessageId;
-    let messages = reads.messages;
-    section_header(
-        ui,
-        &messages.text(MessageId::NetlistAddedLinesDocument),
-        None,
-    );
-    if let Some(design) =
-        crate::workbench::documents::netlist_document::added_lines_design(reads.model)
-    {
-        property_row(
-            ui,
-            &messages.text(MessageId::NetlistInspectorDesign),
-            &design.display_path(),
-        );
-    }
-    property_row(
-        ui,
-        &messages.text(MessageId::NetlistInspectorRunsWith),
-        reads.model.sim_setup.active_plan_name().as_str(),
     );
 }
 

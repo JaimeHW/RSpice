@@ -112,7 +112,7 @@ impl NetlistSession {
     /// Whether `tab` is open, as this session has the workspace.
     fn keeps(&self, tab: &NetlistTab) -> bool {
         match tab {
-            NetlistTab::Generated | NetlistTab::AddedLines => true,
+            NetlistTab::Generated => true,
             NetlistTab::Deck(deck) => self.deck == Some(*deck),
             NetlistTab::Include {
                 deck: Some(deck),
@@ -325,9 +325,6 @@ fn bring_to_front(
                 netlist.front = NetlistTab::Generated;
             }
         }
-        NetlistTab::AddedLines => {
-            super::show_added_lines(model, netlist);
-        }
         NetlistTab::Deck(_) => {
             crate::workbench::documents::deck_files::show_deck(model, netlist);
         }
@@ -414,11 +411,12 @@ mod tests {
         let opened = OpenDeck::in_memory("C:/p/new.cir", "new\n.end\n");
         let opened_id = opened.id;
         harness.state.netlist.open_deck = Some(opened);
+        let restored = DeckId::new();
         restore(
             &mut harness.state.netlist,
             NetlistSession {
-                deck: Some(DeckId::new()),
-                front: Some(NetlistTab::AddedLines),
+                deck: Some(restored),
+                front: Some(NetlistTab::Deck(restored)),
                 ..NetlistSession::default()
             },
         );
@@ -435,7 +433,7 @@ mod tests {
             harness.state.netlist.open_deck.as_ref().map(|deck| deck.id),
             Some(opened_id)
         );
-        assert_ne!(harness.state.netlist.front, NetlistTab::AddedLines);
+        assert_ne!(harness.state.netlist.front, NetlistTab::Deck(restored));
         assert!(harness.state.netlist.pending_session.is_none());
     }
 }

@@ -116,7 +116,7 @@ fn netlist_roots_and_dependencies_are_independent_stable_tabs() {
     let mut state = multi_document_netlist_state();
     assert_eq!(
         document_descriptors(&state).len(),
-        3,
+        2,
         "resolved closures are available in the navigator, not opened as thousands of tabs"
     );
     rspice_app_code::workbench::documents::netlist_document::open_netlist_dependency_from_root_in(
@@ -144,27 +144,26 @@ fn netlist_roots_and_dependencies_are_independent_stable_tabs() {
         &mut state.code.netlist,
     );
     let descriptors = document_descriptors(&state);
-    assert_eq!(descriptors.len(), 5);
+    assert_eq!(descriptors.len(), 4);
     assert!(matches!(
         descriptors[0].id,
         WorkspaceDocumentId::NetlistGenerated(_)
     ));
-    assert_eq!(descriptors[1].id, WorkspaceDocumentId::NetlistAddedLines);
     assert!(matches!(
-        descriptors[2].id,
+        descriptors[1].id,
         WorkspaceDocumentId::NetlistDependency { .. }
     ));
     assert!(matches!(
-        descriptors[3].id,
+        descriptors[2].id,
         WorkspaceDocumentId::NetlistOwned(_)
     ));
     assert!(matches!(
-        descriptors[4].id,
+        descriptors[3].id,
         WorkspaceDocumentId::NetlistDependency { .. }
     ));
     assert!(descriptors[0].active);
 
-    let deck_include = descriptors[4].id.clone();
+    let deck_include = descriptors[3].id.clone();
     assert!(activate_document(&mut state, &deck_include));
     assert_eq!(
         state.code.netlist.front.root_kind(),
@@ -173,7 +172,7 @@ fn netlist_roots_and_dependencies_are_independent_stable_tabs() {
     assert_eq!(state.code.netlist.front.include(), Some(DECK_INCLUDE));
     assert_eq!(active_document_id(&state), Some(deck_include.clone()));
 
-    let generated_dependency = descriptors[2].id.clone();
+    let generated_dependency = descriptors[1].id.clone();
     let documents = netlist_workspace_documents(
         state
             .code

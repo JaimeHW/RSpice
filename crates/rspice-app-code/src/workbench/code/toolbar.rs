@@ -306,9 +306,7 @@ fn veriloga_format_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layou
 /// and compared with an earlier build; a deck is saved, saved elsewhere
 /// when it is a file, exported and compared; an include of a deck is saved.
 /// A deck whose file is missing shows its Save and Export, unavailable until
-/// the file is found. The Added lines are saved with the project, by the
-/// Save at the toolbar's head, and a run's input and a comparison are only
-/// read.
+/// the file is found. A run's input and a comparison are only read.
 ///
 /// Find is deliberately absent: the page's own toolbar sits directly under
 /// this one and owns it.

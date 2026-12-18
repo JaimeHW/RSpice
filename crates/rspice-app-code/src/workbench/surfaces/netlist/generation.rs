@@ -92,7 +92,7 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
     .map(str::to_owned)
     .or_else(|| match cx.state.netlist.front.root_kind() {
         NetlistRoot::Generated => Some(cx.model.netlist_artifacts.generated_source.clone()),
-        NetlistRoot::AddedLines | NetlistRoot::Deck => None,
+        NetlistRoot::Deck => None,
         NetlistRoot::Comparison => Some(cx.state.netlist.generated_diff_source.clone()),
         NetlistRoot::RunInput => Some(
             crate::workbench::documents::netlist_document::run_snapshot_source_in(

@@ -94,8 +94,6 @@ pub enum WorkspaceDocumentId {
     Verification,
     Models,
     NetlistGenerated(crate::state::NetlistDocumentId),
-    /// The lines the plan's root design adds to its generated netlist.
-    NetlistAddedLines,
     NetlistOwned(crate::state::NetlistDocumentId),
     NetlistDependency {
         root: crate::state::NetlistDocumentId,
@@ -123,7 +121,6 @@ impl WorkspaceDocumentId {
             Self::Verification => Workspace::Verify,
             Self::Models => Workspace::Models,
             Self::NetlistGenerated(_)
-            | Self::NetlistAddedLines
             | Self::NetlistOwned(_)
             | Self::NetlistDependency { .. }
             | Self::NetlistComparison
@@ -133,14 +130,10 @@ impl WorkspaceDocumentId {
     }
 
     /// Whether the document's tab stays while its workspace is open, first
-    /// on its strip: the generated netlist and the Added lines, which every
-    /// schematic design has, and the run the data browser picked for
-    /// Results.
+    /// on its strip: the generated netlist, which every schematic design
+    /// has, and the run the data browser picked for Results.
     pub const fn is_pinned(&self) -> bool {
-        matches!(
-            self,
-            Self::NetlistGenerated(_) | Self::NetlistAddedLines | Self::ResultDataset(_)
-        )
+        matches!(self, Self::NetlistGenerated(_) | Self::ResultDataset(_))
     }
 }
 

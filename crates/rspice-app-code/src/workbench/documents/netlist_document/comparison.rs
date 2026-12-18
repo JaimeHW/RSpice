@@ -250,8 +250,8 @@ fn run_input_text(
     }
 }
 
-/// Put the tab a read-only view was opened from back in front: the Added
-/// lines, the deck or the generated netlist.
+/// Put the tab a read-only view was opened from back in front: the deck or
+/// the generated netlist.
 ///
 /// The deck is the open deck's text, not the document that was on screen:
 /// leaving a view must never overwrite an edit the engineer has not saved
@@ -266,7 +266,6 @@ fn return_to_working_deck(
         .as_ref()
         .map(|deck| (deck.id, deck.root.text.clone()));
     match (root.root(), deck) {
-        (NetlistTab::AddedLines, _) if super::show_added_lines(model, netlist) => return,
         (NetlistTab::Deck(id), Some((open, source))) if id == open => {
             netlist.front = NetlistTab::Deck(id);
             netlist.run_target = crate::workbench::documents::netlist_tabs::RunTarget::Deck(id);

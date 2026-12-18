@@ -1336,8 +1336,8 @@ impl DocumentHost for AppState {
 
     fn activate_owned_document(&mut self, document: &WorkspaceDocumentId) -> bool {
         use rspice_app_code::workbench::chrome::document_bar::code::{
-            activate_added_lines, activate_generated_netlist, activate_netlist_comparison,
-            activate_netlist_dependency, activate_netlist_run_input, activate_owned_netlist,
+            activate_generated_netlist, activate_netlist_comparison, activate_netlist_dependency,
+            activate_netlist_run_input, activate_owned_netlist,
         };
         use rspice_app_design::workbench::chrome::document_bar::design::activate_cell_view;
         use rspice_app_results::workbench::chrome::document_bar::results::{
@@ -1380,9 +1380,6 @@ impl DocumentHost for AppState {
             ),
             WorkspaceDocumentId::NetlistComparison => {
                 activate_netlist_comparison(&mut state.model, &mut state.code.netlist)
-            }
-            WorkspaceDocumentId::NetlistAddedLines => {
-                activate_added_lines(&mut state.model, &mut state.code.netlist)
             }
             WorkspaceDocumentId::NetlistRunInput { run, point } => activate_netlist_run_input(
                 &mut state.model,

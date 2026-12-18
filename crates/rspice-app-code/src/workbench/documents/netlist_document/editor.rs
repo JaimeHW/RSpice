@@ -62,8 +62,8 @@ const fn platform_include_access() -> IncludeAccess {
 }
 
 /// Stable per-document id so cursor, selection, undo, and scroll state do not
-/// leak between the generated netlist, the Added lines, a deck, an include or
-/// a run's input, over the model and the netlist editor's state.
+/// leak between the generated netlist, a deck, an include or a run's input,
+/// over the model and the netlist editor's state.
 pub fn editor_id_in(model: &super::Model, netlist: &super::NetlistDocumentState) -> egui::Id {
     let base = egui::Id::new("rspice.netlist.editor.text");
     let root = netlist.front.root_kind();
@@ -74,9 +74,7 @@ pub fn editor_id_in(model: &super::Model, netlist: &super::NetlistDocumentState)
             .as_ref()
             .map(|document| document.id()),
         super::NetlistRoot::Deck => netlist.open_deck.as_ref().map(|deck| deck.tab_id()),
-        super::NetlistRoot::AddedLines
-        | super::NetlistRoot::Comparison
-        | super::NetlistRoot::RunInput => None,
+        super::NetlistRoot::Comparison | super::NetlistRoot::RunInput => None,
     };
     match (document_id, netlist.front.include()) {
         (Some(document_id), Some(identity)) => base.with((document_id, identity)),
@@ -84,7 +82,6 @@ pub fn editor_id_in(model: &super::Model, netlist: &super::NetlistDocumentState)
         (None, Some(identity)) => base.with(("dependency", identity)),
         (None, None) => base.with(match root {
             super::NetlistRoot::Generated => "generated",
-            super::NetlistRoot::AddedLines => "added-lines",
             super::NetlistRoot::Deck => "owned",
             super::NetlistRoot::Comparison => "comparison",
             super::NetlistRoot::RunInput => "run-snapshot",
@@ -261,14 +258,11 @@ pub fn show(
 
     {
         let messages = workbench.messages();
-        let accessible_label = messages.text(if netlist.front == super::NetlistTab::AddedLines {
-            MessageId::EditorAddedLinesEditor
-        } else if editable {
+        let accessible_label = messages.text(if editable {
             MessageId::EditorProjectSpiceNetlistEditor
         } else {
             match netlist.front.root_kind() {
                 super::NetlistRoot::Generated => MessageId::EditorGeneratedSpiceNetlistViewer,
-                super::NetlistRoot::AddedLines => MessageId::EditorAddedLinesEditor,
                 super::NetlistRoot::Deck => MessageId::EditorProjectSpiceNetlistViewer,
                 super::NetlistRoot::Comparison => MessageId::EditorGeneratedSpiceComparisonViewer,
                 super::NetlistRoot::RunInput => MessageId::EditorRunSnapshotSpiceNetlistViewer,
@@ -634,17 +628,8 @@ pub fn commit_edit(
     if netlist.front != *front {
         return;
     }
-    // Only the Added lines, the open deck and its open includes take an
-    // edit: the generated netlist, a comparison and a run's input are
-    // read-only.
-    if netlist.front == super::NetlistTab::AddedLines {
-        let lines = model.simulation.source.netlist_content.as_str().to_owned();
-        if super::edit_added_lines(model, netlist, lines) {
-            netlist.last_edit_time = now;
-            netlist.typed_revision = Some(netlist.revision);
-        }
-        return;
-    }
+    // Only the open deck and its open includes take an edit: the generated
+    // netlist, a comparison and a run's input are read-only.
     if !super::keep_editor_text(model, netlist, true) {
         return;
     }
@@ -1111,7 +1096,7 @@ struct CheckedSource {
     /// its own deck.
     includes: Option<Vec<CheckedInclude>>,
     /// What the buffer, read as a root deck, says of the program that wrote
-    /// it; absent for the Added lines and a dependency.
+    /// it; absent for a dependency.
     dialect_hint: Option<super::dialect::DialectHint>,
     /// The findings as the editor marks them, worked out here so the frame
     /// the check lands in does not read the text for them.
@@ -1165,9 +1150,6 @@ struct SourceCheck {
     /// For a deck the project keeps as text, the model libraries the check
     /// seals, on its worker, when a line of the deck names a file to read.
     sealing: Option<Arc<SealingInputs>>,
-    /// Whether the text is the Added lines, which are checked for the lines
-    /// the generated netlist cannot take rather than parsed as a deck.
-    added_lines: bool,
     include_resolutions: BTreeMap<String, IncludeResolution>,
     /// The name the page shows the text under: what a source with no file
     /// is read as, and what its findings name.
@@ -1246,7 +1228,6 @@ impl SourceCheck {
     ) -> Self {
         let buffer = model.simulation.source.netlist_content.clone();
         let is_dependency = netlist.front.include().is_some();
-        let added_lines = netlist.front == super::NetlistTab::AddedLines;
         let deck = CheckedDeck::Buffer;
         let source_path = if let Some(dependency) = super::active_dependency_in(model, netlist) {
             dependency.locator().native_origin().map(PathBuf::from)
@@ -1256,9 +1237,7 @@ impl SourceCheck {
                     super::active_deck_file_in(netlist).map(|file| file.path.clone())
                 }
                 super::NetlistRoot::Generated => model.schematic.session.current_file.clone(),
-                super::NetlistRoot::AddedLines
-                | super::NetlistRoot::Comparison
-                | super::NetlistRoot::RunInput => None,
+                super::NetlistRoot::Comparison | super::NetlistRoot::RunInput => None,
             }
         };
         let stored = (netlist.front.root_kind() == super::NetlistRoot::Deck)
@@ -1306,7 +1285,6 @@ impl SourceCheck {
             is_dependency,
             stored,
             sealing,
-            added_lines,
             include_resolutions: include_resolutions.clone(),
             shown_path: super::dialect::shown_source_in(model, netlist)
                 .map(|shown| shown.path)
@@ -1345,7 +1323,6 @@ impl SourceCheck {
             is_dependency,
             stored,
             sealing,
-            added_lines,
             include_resolutions,
             shown_path,
             messages,
@@ -1366,31 +1343,6 @@ impl SourceCheck {
                 .filter(|_| first_external_dependency_line(&buffer).is_some())
                 .map(|inputs| inputs.seal())
         });
-        if added_lines {
-            let validation_id = crate::state::content_digest(&buffer).to_string();
-            let mut diagnostics = super::added_lines::refusals(&buffer);
-            for diagnostic in &mut diagnostics {
-                diagnostic.bind_validation(revision, &validation_id);
-            }
-            return CheckedSource {
-                revision,
-                basis,
-                diagnostics: bounded_netlist_diagnostics(
-                    diagnostics,
-                    &buffer,
-                    revision,
-                    &validation_id,
-                    messages,
-                ),
-                symbols: None,
-                unread: None,
-                reading: None,
-                includes: None,
-                dialect_hint: None,
-                marks: Arc::from([]),
-                missing_file_lines: Arc::from([]),
-            };
-        }
         // The hint reads the whole text, so it is read here, away from the
         // frame, rather than by the band that shows it.
         let dialect_hint = (!is_dependency)

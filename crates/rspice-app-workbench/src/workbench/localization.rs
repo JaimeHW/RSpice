@@ -84,7 +84,7 @@ define_messages! {
     EditorProjectSpiceNetlistViewer => "Deck viewer",
     EditorGeneratedSpiceComparisonViewer => "Comparison viewer",
     EditorRunSnapshotSpiceNetlistViewer => "Run input viewer",
-    EditorAddedLinesEditor => "Added lines editor",
+
     EditorVerilogASourceEditor => "Verilog-A/AMS source editor",
     EditorVerilogASourceViewer => "Verilog-A/AMS source viewer",
     EditorTomlManifestEditor => "TOML manifest editor",
@@ -195,7 +195,7 @@ define_messages! {
     NetlistRunSnapshotOpenRun => "Open Run {id}",
     NetlistRunSnapshotDocument => "Run {id} input",
     NetlistRunInputPointDocument => "Run {id} · point {point}/{count}",
-    NetlistAddedLinesDocument => "Added lines",
+
     NetlistGeneratedInclude => "{name} · generated",
     NetlistComparisonDocument => "{left} vs {right}",
     NetlistCompareOnDisk => "{name} on disk",
@@ -216,8 +216,7 @@ define_messages! {
     NetlistInspectorRanDeck => "A deck",
     NetlistInspectorRanPlan => "The test",
     NetlistInspectorFinished => "Finished",
-    NetlistInspectorDesign => "Design",
-    NetlistInspectorRunsWith => "Runs with",
+
     NetlistInspectorCompareFrom => "From",
     NetlistInspectorCompareTo => "To",
     NetlistInspectorLinesAdded => "Added",

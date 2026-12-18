@@ -450,7 +450,7 @@ fn index_texts_in(
                     .collect(),
             )
         }
-        NetlistRoot::AddedLines | NetlistRoot::Comparison | NetlistRoot::RunInput => None,
+        NetlistRoot::Comparison | NetlistRoot::RunInput => None,
     }
 }
 
@@ -1721,9 +1721,6 @@ pub(crate) fn open_project_location_in(
                 if !crate::workbench::documents::deck_files::show_deck(model, netlist) {
                     return Err(messages.text(MessageId::NetlistDeckClosed));
                 }
-            }
-            NetlistRoot::AddedLines => {
-                super::show_added_lines(model, netlist);
             }
             NetlistRoot::Comparison => {
                 return Err(messages.text(MessageId::NetlistComparisonHasNoDefinitions));

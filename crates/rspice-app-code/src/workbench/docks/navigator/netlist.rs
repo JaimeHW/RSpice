@@ -105,8 +105,7 @@ pub(in crate::workbench) fn netlist(
         reading_outline(ui, parts, &mut asked, false);
         return asked;
     }
-    let root_label =
-        active_netlist_artifact_name(parts.model, parts.netlist, parts.runs, parts.messages);
+    let root_label = active_netlist_artifact_name(parts.model, parts.netlist, parts.runs);
     let messages = parts.messages;
     let Some(index) = crate::workbench::documents::netlist_document::visible_source_index_in(
         ui.ctx(),
@@ -914,13 +913,9 @@ pub(super) fn active_netlist_artifact_name(
     model: &Model,
     netlist: &NetlistDocumentState,
     runs: &RunsState,
-    messages: crate::workbench::MessageCatalog,
 ) -> String {
     match netlist.front.root_kind() {
         NetlistRoot::Generated => "generated.sp".to_owned(),
-        NetlistRoot::AddedLines => {
-            messages.text(crate::workbench::MessageId::NetlistAddedLinesDocument)
-        }
         NetlistRoot::Deck => netlist
             .open_deck
             .as_ref()
@@ -949,10 +944,7 @@ pub(super) fn active_canonical_netlist_document<'a>(
 ) -> Option<&'a crate::state::NetlistDocument> {
     match netlist.front.root_kind() {
         NetlistRoot::Generated => model.netlist_artifacts.generated_document.as_ref(),
-        NetlistRoot::AddedLines
-        | NetlistRoot::Deck
-        | NetlistRoot::Comparison
-        | NetlistRoot::RunInput => None,
+        NetlistRoot::Deck | NetlistRoot::Comparison | NetlistRoot::RunInput => None,
     }
 }
 

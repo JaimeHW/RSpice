@@ -59,7 +59,7 @@ pub(crate) fn shown_source_in(
     }
     let path = match netlist.front.root_kind() {
         NetlistRoot::Deck => super::active_deck_file_in(netlist).map(|file| file.path.clone()),
-        NetlistRoot::Generated | NetlistRoot::AddedLines | NetlistRoot::RunInput => None,
+        NetlistRoot::Generated | NetlistRoot::RunInput => None,
         NetlistRoot::Comparison => return None,
     };
     Some(ShownSource {

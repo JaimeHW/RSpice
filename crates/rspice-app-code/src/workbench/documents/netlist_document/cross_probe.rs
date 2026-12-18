@@ -222,7 +222,7 @@ pub(crate) fn generated_netlist_in_front(netlist: &NetlistDocumentState) -> bool
 /// note that wrote it, the net under the caret when the line's card connects
 /// it, else the instance the line is the card of. The generator recorded each
 /// as it wrote the line; a line it wrote for no instance and no note (a
-/// comment, an analysis, an added line, `.end`) has nowhere to go.
+/// comment, an analysis, `.end`) has nowhere to go.
 pub(crate) fn schematic_target(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -360,8 +360,7 @@ fn document_run<'a>(
         run.filter(|run| !run.analyses.is_empty()).ok_or(reason)
     };
     match netlist.front.root_kind() {
-        // The Added lines run with the plan, so their run is the plan's.
-        NetlistRoot::Generated | NetlistRoot::AddedLines => {
+        NetlistRoot::Generated => {
             let of_design = |run: &&SimulationRun| {
                 !run.analyses.is_empty()
                     && run.prepared_receipt().is_some_and(|receipt| {

@@ -17,7 +17,6 @@ use crate::workbench::{MessageCatalog, MessageId};
 
 const MAX_OPEN_NETLIST_SECONDARY_DOCUMENTS: usize = 128;
 
-mod added_lines;
 mod baseline;
 mod comparison;
 mod completion;
@@ -41,7 +40,7 @@ pub use session::NetlistSession;
 pub use value_at_caret::{SayAtCaret, ShowValueAtCaret, say_at_caret};
 
 pub use super::netlist_tabs::{CompareSide, NetlistRoot, NetlistTab};
-pub use added_lines::{added_lines_design, added_lines_text, edit_added_lines, show_added_lines};
+
 pub use comparison::{close_revision_comparison, reveal_executed_deck};
 pub use comparison::{
     close_run_deck_snapshot, compare_run_deck_snapshot_in, open_executed_deck_in,
@@ -419,10 +418,7 @@ fn canonical_root_document_in<'a>(
 ) -> Option<&'a crate::state::NetlistDocument> {
     match root {
         NetlistRoot::Generated => model.netlist_artifacts.generated_document.as_ref(),
-        NetlistRoot::AddedLines
-        | NetlistRoot::Deck
-        | NetlistRoot::Comparison
-        | NetlistRoot::RunInput => None,
+        NetlistRoot::Deck | NetlistRoot::Comparison | NetlistRoot::RunInput => None,
     }
 }
 
@@ -460,7 +456,7 @@ pub fn active_netlist_source_is_editable_in(
     _model: &Model,
     netlist: &NetlistDocumentState,
 ) -> bool {
-    netlist.front == NetlistTab::AddedLines || active_deck_file_in(netlist).is_some()
+    active_deck_file_in(netlist).is_some()
 }
 
 /// Which netlist document a manual deck run would take its source from.
@@ -568,7 +564,7 @@ pub fn deck_place_refusal(
             NetlistRoot::RunInput => {
                 Some(messages.text(MessageId::NetlistRunInputHasNoDefinitions))
             }
-            NetlistRoot::Generated | NetlistRoot::AddedLines | NetlistRoot::Deck => None,
+            NetlistRoot::Generated | NetlistRoot::Deck => None,
         };
     };
     match root {

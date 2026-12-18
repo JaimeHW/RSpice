@@ -1,15 +1,14 @@
 //! The Netlist workspace's documents as tabs, and what Run runs there.
 //!
 //! The page shows one document at a time, the tab in front: the generated
-//! netlist, the plan's Added lines, a deck, an include open beside its deck
-//! or beside the generated netlist, the input one run executed, or a
-//! comparison of two of these. [`NetlistTab`] says which, and is the only
-//! record of it.
+//! netlist, a deck, an include open beside its deck or beside the generated
+//! netlist, the input one run executed, or a comparison of two of these.
+//! [`NetlistTab`] says which, and is the only record of it.
 //!
 //! Run (F5, the toolbar's Run, the palette) on the Netlist workspace runs one
 //! target: the plan, as Simulate runs it, or one deck as written. Bringing a
 //! deck's tab to the front makes that deck the target; bringing the generated
-//! netlist or the Added lines makes the plan the target. An include, a run's
+//! netlist makes the plan the target. An include, a run's
 //! input and a comparison leave the target as it was, and closing the target
 //! deck's tab makes the plan the target again. The toolbar names the target,
 //! so a change is never silent.
@@ -32,8 +31,6 @@ pub enum NetlistTab {
     /// The deck the active plan's root design netlists to.
     #[default]
     Generated,
-    /// The lines the plan's root design adds to its generated netlist.
-    AddedLines,
     /// A deck, as written.
     Deck(DeckId),
     /// A file a deck reads (`deck` names it), or the generated netlist reads
@@ -135,7 +132,6 @@ impl NetlistTab {
 pub enum NetlistRoot {
     #[default]
     Generated,
-    AddedLines,
     Deck,
     Comparison,
     RunInput,
@@ -147,7 +143,6 @@ impl NetlistTab {
     pub fn root_kind(&self) -> NetlistRoot {
         match self {
             Self::Generated | Self::Include { deck: None, .. } => NetlistRoot::Generated,
-            Self::AddedLines => NetlistRoot::AddedLines,
             Self::Deck(_) | Self::Include { deck: Some(_), .. } => NetlistRoot::Deck,
             Self::RunInput { .. } => NetlistRoot::RunInput,
             Self::Compare { .. } => NetlistRoot::Comparison,

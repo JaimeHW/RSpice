@@ -1322,7 +1322,7 @@ fn editor_commit_over_a_document_no_longer_in_front_is_dropped() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.runs,
-        &crate::workbench::documents::netlist_document::NetlistTab::AddedLines,
+        &crate::workbench::documents::netlist_document::NetlistTab::Generated,
         1,
         7.25,
     );

@@ -1105,7 +1105,6 @@ fn active_document_available(
     }
     match netlist.front.root_kind() {
         NetlistRoot::Generated => generated_primary_ready_in(model),
-        NetlistRoot::AddedLines => true,
         NetlistRoot::Deck => netlist.open_deck.is_some(),
         NetlistRoot::Comparison => !netlist.generated_diff_source.is_empty(),
         NetlistRoot::RunInput => {

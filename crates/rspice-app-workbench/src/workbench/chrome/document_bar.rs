@@ -934,8 +934,7 @@ fn owned_available_documents(state: &impl DocumentSession) -> Vec<WorkspaceDocum
 }
 
 /// The `documents` the current window holds, in its order, the pinned ones
-/// first: the generated netlist and the Added lines lead the strip however
-/// late they were built.
+/// first: the generated netlist leads the strip however late it was built.
 fn owned_documents(
     workbench: &WorkbenchSession,
     documents: Vec<WorkspaceDocument>,

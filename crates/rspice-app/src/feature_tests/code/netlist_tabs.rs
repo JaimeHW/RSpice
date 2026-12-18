@@ -1,7 +1,6 @@
 //! The Netlist workspace's tabs, in whole applications: the generated
-//! netlist and the Added lines pinned first, what Run runs as tabs come to
-//! the front and close, the Added lines' check, and the tab a run's input
-//! opens on.
+//! netlist pinned first, what Run runs as tabs come to the front and close,
+//! and the tab a run's input opens on.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, themed_context};
@@ -14,8 +13,6 @@ use rspice_app_workbench::workbench::chrome::document_bar::{
     visible_documents,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
-use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
-use rspice_vocabulary::diagnostics::DiagnosticSeverity;
 
 const DECK: &str = "standalone\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
 
@@ -138,8 +135,8 @@ fn toolbar_verbs(drawn: &str) -> Vec<&'static str> {
     .collect()
 }
 
-/// The strip draws the generated netlist and the Added lines first even
-/// when the deck was open before the generated netlist was built.
+/// The strip draws the generated netlist first even when the deck was open
+/// before the generated netlist was built.
 #[test]
 fn the_pinned_tabs_lead_the_strip_when_the_deck_opened_first() {
     let mut app = RSpiceApp::test_instance();
@@ -153,7 +150,7 @@ fn the_pinned_tabs_lead_the_strip_when_the_deck_opened_first() {
         .into_iter()
         .map(|tab| tab.label())
         .collect::<Vec<_>>();
-    assert_eq!(strip, ["Generated netlist", "Added lines", "deck.cir"]);
+    assert_eq!(strip, ["Generated netlist", "deck.cir"]);
 }
 
 /// On a 1024-point window the toolbar still says what Run runs: the deck's
@@ -167,8 +164,7 @@ fn the_deck_chip_stays_beside_run_on_a_small_window() {
 
 /// Each tab's toolbar holds only the verbs that tab has: the deck is saved,
 /// saved elsewhere, exported and compared, with one Save; the generated
-/// netlist is saved as a deck, exported and compared with an earlier build;
-/// the Added lines, saved with the project, add none.
+/// netlist is saved as a deck, exported and compared with an earlier build.
 #[test]
 fn the_toolbar_offers_each_tab_only_its_own_verbs() {
     let mut app = plan_and_deck_session();
@@ -191,16 +187,6 @@ fn the_toolbar_offers_each_tab_only_its_own_verbs() {
             "Compare with earlier build"
         ],
         "the generated netlist"
-    );
-
-    assert!(activate_document(
-        &mut app.state,
-        &WorkspaceDocumentId::NetlistAddedLines
-    ));
-    assert_eq!(
-        toolbar_verbs(&drawn_frame_at(&mut app, 3.0)),
-        [] as [&str; 0],
-        "the Added lines"
     );
 }
 
@@ -260,34 +246,31 @@ fn the_decks_compare_menu_opens_the_comparison_chosen() {
     std::fs::remove_dir_all(folder).expect("fixture removed");
 }
 
-/// The generated netlist and the Added lines come first and stay: neither
-/// closes. The deck beside them does.
+/// The generated netlist comes first and stays: it does not close. The deck
+/// beside it does.
 #[test]
-fn the_generated_netlist_and_the_added_lines_are_pinned_first() {
+fn the_generated_netlist_is_pinned_first() {
     let app = plan_and_deck_session();
 
     assert_eq!(
         tabs(&app),
         [
             ("Generated netlist".to_owned(), false),
-            ("Added lines".to_owned(), false),
             ("deck.cir".to_owned(), true),
         ]
     );
 }
 
-/// The Added lines run with the plan: their tab in front makes the plan
-/// what F5 runs, where the deck in front ran the deck.
+/// The generated netlist runs with the plan: its tab in front makes the
+/// plan what F5 runs, where the deck in front ran the deck.
 #[test]
-fn the_added_lines_in_front_make_the_plan_what_runs() {
+fn the_generated_netlist_in_front_makes_the_plan_what_runs() {
     let mut app = plan_and_deck_session();
+    let generated = tab_labelled(&app, "Generated netlist").id;
 
-    assert!(activate_document(
-        &mut app.state,
-        &WorkspaceDocumentId::NetlistAddedLines
-    ));
+    assert!(activate_document(&mut app.state, &generated));
 
-    assert_eq!(app.state.code.netlist.front, NetlistTab::AddedLines);
+    assert_eq!(app.state.code.netlist.front, NetlistTab::Generated);
     assert_eq!(press_run(&mut app), "plan");
 }
 
@@ -310,57 +293,11 @@ fn closing_the_deck_tab_that_runs_makes_the_plan_what_runs() {
 
     assert_eq!(
         tabs(&app),
-        [
-            ("Generated netlist".to_owned(), false),
-            ("Added lines".to_owned(), false),
-        ],
+        [("Generated netlist".to_owned(), false)],
         "the deck's tab has gone and stays gone"
     );
-    assert_eq!(app.state.code.netlist.front, NetlistTab::AddedLines);
+    assert_eq!(app.state.code.netlist.front, NetlistTab::Generated);
     assert_eq!(press_run(&mut app), "plan");
-}
-
-/// A line the plan owns is refused on its own line of the Added lines, and
-/// what was typed is kept with the project.
-#[test]
-fn an_added_line_the_plan_owns_is_refused_on_its_line() {
-    let mut app = plan_and_deck_session();
-    assert!(activate_document(
-        &mut app.state,
-        &WorkspaceDocumentId::NetlistAddedLines
-    ));
-    let typed = "R9 out 0 10k\n.tran 1n 1u\n";
-
-    assert!(netlist_document::edit_added_lines(
-        &mut app.state.model,
-        &mut app.state.code.netlist,
-        typed.to_owned(),
-    ));
-    // The check reads the lines once typing has paused.
-    application_frame_at(&mut app, 1.0);
-
-    let errors = app
-        .state
-        .code
-        .netlist
-        .diagnostics
-        .iter()
-        .filter(|finding| finding.severity == DiagnosticSeverity::Error)
-        .map(|finding| (finding.line, finding.message.clone()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        errors,
-        [(
-            Some(1),
-            "Analyses belong to the test: add .tran in Simulate ▸ Analyses".to_owned()
-        )],
-        "the second line is refused, the first is not"
-    );
-    assert_eq!(netlist_document::added_lines_text(&app.state.model), typed);
-    assert!(
-        app.state.model.workspace.content.project_metadata_dirty,
-        "the project has the edit to save"
-    );
 }
 
 /// A run's input opened from Results is a tab named for the run, holding
@@ -536,40 +473,6 @@ fn a_comparison_tab_names_the_two_texts_it_compares() {
     assert!(
         shown.starts_with("--- deck.cir\n+++ Generated netlist\n"),
         "{shown}"
-    );
-}
-
-/// With the Added lines in front, the inspector names the design they
-/// belong to and the plan they run with, by the plan's name.
-#[test]
-fn the_inspector_says_whose_added_lines_are_in_front() {
-    let mut app = plan_and_deck_session();
-    assert!(activate_document(
-        &mut app.state,
-        &WorkspaceDocumentId::NetlistAddedLines
-    ));
-    let design = netlist_document::added_lines_design(&app.state.model)
-        .expect("the reference design has a root")
-        .display_path();
-    let plan = app
-        .state
-        .model
-        .sim_setup
-        .active_plan_name()
-        .as_str()
-        .to_owned();
-
-    let painted = drawn_frame_at(&mut app, 0.0);
-
-    for row in ["Design", design.as_str(), "Runs with", plan.as_str()] {
-        assert!(
-            painted.lines().any(|line| line == row),
-            "the inspector shows {row}: {painted}"
-        );
-    }
-    assert!(
-        !painted.lines().any(|line| line == "The test"),
-        "the plan is named, not called the plan: {painted}"
     );
 }
 

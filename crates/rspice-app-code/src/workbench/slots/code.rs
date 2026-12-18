@@ -256,7 +256,6 @@ const fn netlist_document_key(document: NetlistRoot) -> NetlistDocumentKey {
         NetlistRoot::Deck => 1,
         NetlistRoot::Comparison => 2,
         NetlistRoot::RunInput => 3,
-        NetlistRoot::AddedLines => 4,
     })
 }
 
@@ -284,7 +283,6 @@ mod tests {
                 run: 1,
                 point: None,
             },
-            NetlistTab::AddedLines,
         ];
         let mut code = SourceState::default();
         let keys = documents.map(|document| {
