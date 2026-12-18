@@ -164,9 +164,9 @@ const SITES_TO_START_POOL: usize = 128;
 impl Engine {
     /// Lower and compile every behavioural expression `circuit`'s solves
     /// evaluate, and install each kernel on its program: the behavioural
-    /// sources, the capacitances that read the solution, and the equations
-    /// of their integrals. An expression the lowering has no kernel for is
-    /// refused, naming its owner.
+    /// sources, the capacitances that read the solution, the switch
+    /// controls, and the equations of their integrals. An expression the
+    /// lowering has no kernel for is refused, naming its owner.
     pub(in crate::engine) fn install_behavioral_kernels(
         &self,
         circuit: &mut CircuitData,
@@ -181,6 +181,9 @@ impl Engine {
         }
         for capacitor in circuit.capacitors.value_expressions.iter_mut().flatten() {
             Site::of("Capacitor", capacitor.kernel_programs(), &mut sites);
+        }
+        for switch in &mut circuit.generic_switches {
+            Site::of("Switch", switch.kernel_programs(), &mut sites);
         }
         self.install_kernels(sites)
     }

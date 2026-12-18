@@ -53,13 +53,14 @@
 //! PSpice's cubic log-resistance law between the two control values, again
 //! exactly `RON`/`ROFF` outside them.
 
-use super::behavioral::BehavioralEnvironment;
+use super::behavioral::{BehavioralEnvironment, KernelPrograms, compiled_partial};
 use super::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::expr::{
-    BinaryOp, CompiledExpr, Context, Expr, Function, LogarithmDomain, UnaryOp, Vm, compile,
+    BinaryOp, CompiledExpr, Context, Expr, Function, LogarithmDomain, UnaryOp, Vm, compile_shared,
     parse_expression_strict,
 };
 use crate::{NodeId, Value};
+use std::sync::Arc;
 
 //=============================================================================
 // Switch State
@@ -2431,7 +2432,7 @@ pub struct GenericSwitch {
     pub node_neg: NodeId,
 
     /// Compiled scalar control expression
-    ast: Expr,
+    ast: Arc<Expr>,
     pub program: CompiledExpr,
     vm: Vm,
     /// Compiled-expression references mapped to circuit solution indices.
@@ -2498,7 +2499,9 @@ impl GenericSwitch {
             )
         })?;
         let time_breakpoints = Self::collect_time_breakpoints(&ast);
-        let program = compile(&ast);
+        // The program keeps its tree, so the circuit builder can compile it.
+        let ast = Arc::new(ast);
+        let program = compile_shared(&ast);
         Ok(Self {
             name,
             node_pos,
@@ -2967,6 +2970,21 @@ impl GenericSwitch {
         self.current_conductance
     }
 
+    /// What the circuit builder compiles of this switch: its control
+    /// expression.
+    #[doc(hidden)]
+    pub fn kernel_programs(&mut self) -> KernelPrograms<'_, CompiledExpr> {
+        KernelPrograms {
+            name: &self.name,
+            dialect: self.expression_dialect,
+            // The control's value comes from the VM without opting into
+            // IEEE.
+            domain: LogarithmDomain::Guarded,
+            program: &mut self.program,
+            equations: Vec::new(),
+        }
+    }
+
     fn refresh_expression_inputs(&mut self, solution: &[Value]) {
         for (idx, binding) in self.node_bindings.iter().enumerate() {
             self.node_values[idx] = binding
@@ -3000,7 +3018,28 @@ impl GenericSwitch {
     /// bounded central-difference fallback for discontinuous/unsupported
     /// functions, preserving a finite, fail-closed Newton companion.
     fn linearize_control(&mut self, time: Value) -> Value {
-        let f0 = self.evaluate_control(time);
+        // The value and every partial from the compiled kernel in one call,
+        // when one is installed.
+        let compiled = if self.program.kernel().is_some() {
+            let ctx = Context::transient(&self.node_values, &self.branch_values, time)
+                .with_temperature(self.temperature)
+                .with_gmin(self.gmin)
+                .with_expression_dialect(self.expression_dialect);
+            self.vm.execute_linearized(
+                &self.program,
+                &ctx,
+                &mut self.node_partials,
+                &mut self.branch_partials,
+            )
+        } else {
+            None
+        };
+        let f0 = match compiled {
+            Some(linearized) if linearized.value.is_finite() => linearized.value,
+            Some(_) => self.off,
+            None => self.evaluate_control(time),
+        };
+        let compiled = compiled.map(|linearized| linearized.partials);
         if !f0.is_finite() {
             self.node_partials.fill(0.0);
             self.branch_partials.fill(0.0);
@@ -3008,24 +3047,28 @@ impl GenericSwitch {
         }
 
         for idx in 0..self.node_values.len() {
-            let analytic = super::behavioral::compiled_expression_node_partial(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                BehavioralEnvironment {
-                    time,
-                    frequency: 0.0,
-                    temperature: self.temperature,
-                    gmin: self.gmin,
-                    expression_dialect: self.expression_dialect,
-                    // The control expression's value comes from the VM
-                    // without opting into IEEE, so its Jacobian keeps the
-                    // same guard.
-                    logarithm_domain: LogarithmDomain::Guarded,
-                },
-                idx,
-            );
+            let analytic =
+                compiled_partial(compiled, self.node_partials[idx], self.expression_dialect)
+                    .unwrap_or_else(|| {
+                        super::behavioral::compiled_expression_node_partial(
+                            &self.ast,
+                            &self.program,
+                            &self.node_values,
+                            &self.branch_values,
+                            BehavioralEnvironment {
+                                time,
+                                frequency: 0.0,
+                                temperature: self.temperature,
+                                gmin: self.gmin,
+                                expression_dialect: self.expression_dialect,
+                                // The control expression's value comes from the VM
+                                // without opting into IEEE, so its Jacobian keeps
+                                // the same guard.
+                                logarithm_domain: LogarithmDomain::Guarded,
+                            },
+                            idx,
+                        )
+                    });
             self.node_partials[idx] = analytic.unwrap_or_else(|| {
                 let base = self.node_values[idx];
                 let h = Self::derivative_step(base);
@@ -3052,24 +3095,28 @@ impl GenericSwitch {
         }
 
         for idx in 0..self.branch_values.len() {
-            let analytic = super::behavioral::compiled_expression_branch_partial(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                BehavioralEnvironment {
-                    time,
-                    frequency: 0.0,
-                    temperature: self.temperature,
-                    gmin: self.gmin,
-                    expression_dialect: self.expression_dialect,
-                    // The control expression's value comes from the VM
-                    // without opting into IEEE, so its Jacobian keeps the
-                    // same guard.
-                    logarithm_domain: LogarithmDomain::Guarded,
-                },
-                idx,
-            );
+            let analytic =
+                compiled_partial(compiled, self.branch_partials[idx], self.expression_dialect)
+                    .unwrap_or_else(|| {
+                        super::behavioral::compiled_expression_branch_partial(
+                            &self.ast,
+                            &self.program,
+                            &self.node_values,
+                            &self.branch_values,
+                            BehavioralEnvironment {
+                                time,
+                                frequency: 0.0,
+                                temperature: self.temperature,
+                                gmin: self.gmin,
+                                expression_dialect: self.expression_dialect,
+                                // The control expression's value comes from the VM
+                                // without opting into IEEE, so its Jacobian keeps
+                                // the same guard.
+                                logarithm_domain: LogarithmDomain::Guarded,
+                            },
+                            idx,
+                        )
+                    });
             self.branch_partials[idx] = analytic.unwrap_or_else(|| {
                 let base = self.branch_values[idx];
                 let h = Self::derivative_step(base);
