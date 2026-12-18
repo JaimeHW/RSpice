@@ -498,7 +498,11 @@ mod slot {
     pub(super) const STATE: usize = 5;
     /// Each input's value, for edges and threshold crossings.
     pub(super) const INPUTS: usize = 6;
-    pub(super) const COUNT: usize = INPUTS + 5;
+    /// When the word the outputs last switched to took hold: their edge is
+    /// `Td` after it, and a later word that has not reached its own edge
+    /// leaves it as it was.
+    pub(super) const SWITCHED: usize = INPUTS + 5;
+    pub(super) const COUNT: usize = SWITCHED + 1;
 }
 
 const INPUT_PORTS: [&str; 5] = ["in1", "in2", "in3", "in4", "in5"];
@@ -801,7 +805,7 @@ impl CodeModel for LogicModel {
         // The output switched inside the step where its word changed, at its
         // edge: the delay after the instant its change was dated from.
         let switched = level != was_level;
-        let since = read(end, slot::SINCE);
+        let since = read(end, slot::SWITCHED);
         let edge = since + stage.delay;
         let ((from, from_b), (to, to_b)) = (bits(was_level), bits(level));
         self.output_ports()
@@ -851,14 +855,21 @@ impl CodeModel for LogicModel {
         let read = |slot: usize| state.get(slot).copied().unwrap_or(0.0);
         let (level, since) = (read(slot::LEVEL), read(slot::SINCE));
         let edge = since + stage.delay;
+        // The edge the outputs last left from, which a later word still
+        // short of its own edge does not move.
+        let switched = read(slot::SWITCHED);
+        let left = switched + stage.delay;
         let tripdt = stage.tripdt.unwrap_or(0.0);
         let longest = stage.delay.max(stage.trise).max(stage.tfall).max(tripdt);
         let resolution = (RAMP_RESOLUTION * longest).max(64.0 * Value::EPSILON * time.abs());
         let near = |at: Value| (time - at).abs() <= resolution;
         // The edge, where the output changes `Td` after its input crossed,
         // and the breakpoint `Tripdt` after it.
-        if (stage.delay > 0.0 && near(edge)) || (stage.tripdt.is_some() && near(edge + tripdt)) {
+        if stage.delay > 0.0 && near(edge) {
             return Some(since);
+        }
+        if stage.tripdt.is_some() && near(left + tripdt) {
+            return Some(switched);
         }
         // A ramp's end, a full ramp after an edge that left the other level,
         // and an edge a source with no ramp jumps from.
@@ -870,16 +881,16 @@ impl CodeModel for LogicModel {
                 (read(slot::QB), high_b)
             };
             let Some(full) = stage.ramp_duration(stage.level(!high), high) else {
-                if source != stage.level(high) && near(edge) {
-                    return Some(since);
+                if source != stage.level(high) && near(left) {
+                    return Some(switched);
                 }
                 continue;
             };
             let ended = stage
                 .ramp_duration(source, high)
                 .is_none_or(|ramp| ramp <= RAMP_RESOLUTION * longest);
-            if ended && near(edge + full) {
-                return Some(since);
+            if ended && near(left + full) {
+                return Some(switched);
             }
         }
         None
@@ -921,6 +932,7 @@ impl CodeModel for LogicModel {
             ctx.set_initial_state(slot::STATE, state);
             let since = if held.is_some() { 0.0 } else { Value::MIN };
             ctx.set_initial_state(slot::SINCE, since);
+            ctx.set_initial_state(slot::SWITCHED, since);
             for (index, input) in self.operating_point_inputs(inputs).into_iter().enumerate() {
                 ctx.set_initial_state(slot::INPUTS + index, input);
             }
@@ -951,6 +963,12 @@ impl CodeModel for LogicModel {
             let qb = advance(ctx.state_prev(slot::QB), from_b, to_b);
             ctx.set_state(slot::DESIRED, desired);
             ctx.set_state(slot::SINCE, since);
+            let switched = if switches {
+                since
+            } else {
+                ctx.state_prev(slot::SWITCHED)
+            };
+            ctx.set_state(slot::SWITCHED, switched);
             ctx.set_state(slot::LEVEL, level);
             ctx.set_state(slot::Q, q);
             ctx.set_state(slot::QB, qb);

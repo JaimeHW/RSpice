@@ -3730,6 +3730,41 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_current_mode_buck_whose_
     );
 }
 
+/// The same buck with its sensed current filtered by 1 Ohm and 1 nF, under a
+/// flip-flop that jumps. The comparator's output is still rising when the
+/// opened switch pulls its input back, and it decides to fall before that
+/// rise has ended. The rise's end stays dated by the crossing it left from,
+/// not by the later decision, and moves with that crossing's instant.
+///
+/// Between steps of 1e-6 and 3e-7 the central differences change by 3.0e-7
+/// of the largest entry, at most `c` = 3.4e5. Between 3e-7 and 1e-7 they
+/// change by 2.2e-8, all rounding: `ρ` = 3.4e-15. At 3e-7 they err by at
+/// most 3.1e-8 + 1.1e-8 = 4.2e-8, and the recurrence meets them to 1.1e-8.
+/// With the rise's end dated by the later decision, it missed them by
+/// 3.2e-7.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_buck_whose_comparator_turns_mid_rise() {
+    let (miss, at) = recurrence_miss(
+        "filtered current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
+         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS csr 0 s1 sw 50\n\
+         RF csr cs 1\nCF cs 0 1n\nD1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\n\
+         L1 sw out 47u\nC1 out 0 22u\nRL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n",
+        100.0e3,
+        200.0e-6,
+        3.0e-7,
+    );
+    eprintln!(
+        "filtered current-mode buck: |exact - central| = {miss:e} of the largest entry at {at:?}"
+    );
+    assert!(
+        miss <= 4.2e-8,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}
+
 /// Forming an event orbit again is its PSS's own work. A point carried
 /// through transport keeps no orbit, and the first analysis on it forms the
 /// orbit afresh under the limits the PSS ran under, not its own. Under a
