@@ -1377,6 +1377,7 @@ fn noise_restarts_only_continue_across_a_constant_linear_system() {
             },
             follows: 0.0,
             dated_by: None,
+            restart: index == 2,
         }),
     };
     let carries_history = |edit: fn(&mut [Point])| {

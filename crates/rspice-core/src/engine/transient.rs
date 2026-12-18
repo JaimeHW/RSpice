@@ -8034,6 +8034,9 @@ impl Engine {
         // `FORCE_ACCEPT_COOLDOWN_RETRIES`.
         let mut force_accept_cooldown = 0_usize;
         let mut trap_order = native_order_after_restart(current_integration_method(&trapgear));
+        // Whether the next step leaves a restart of the integration, which
+        // backward Euler's order does not show ([`AcceptedStep::restart`]).
+        let mut restart_pending = true;
         // Xyce starts at order 1; native Gear2 returns to order 2 after restart.
         const MAX_RETRIES: usize = 200; // Maximum recovery retries per timepoint
         const MAX_VERILOGA_EVENT_REFINEMENTS: usize = 64;
@@ -8601,6 +8604,7 @@ impl Engine {
                     );
                     timestep.force_step(restart_dt.max(timestep.preferred_min_dt()).min(max_step));
                     trap_order = native_order_after_restart(current_integration_method(&trapgear));
+                    restart_pending = true;
                     log::warn!(
                         "Transient stall at t={:.6e}s: integration restarted \
                          (histories re-seeded, dt -> {:.3e})",
@@ -9702,6 +9706,13 @@ impl Engine {
             // happens only after the landing point is accepted, so the first
             // interval *leaving* the breakpoint is the order-one step.
             let is_first_resumed_interval = resume_is_restart_normalized && rows.points() == 1;
+            let landing_forces_order_one = (at_breakpoint
+                && Self::breakpoint_landing_forces_order_one(
+                    self.config.spice_dialect,
+                    breakpoint_landing,
+                ))
+                || locked_edge_order_reset
+                || locked_reference_order_restart;
             let step_trap_order = if physical_sources.is_some()
                 && native_predictor_local
                 && current_method == IntegrationMethod::Gear2
@@ -9714,17 +9725,12 @@ impl Engine {
             } else if is_first_resumed_interval {
                 native_order_after_restart(current_method)
             } else {
-                Self::step_trapezoidal_order(
-                    current_method,
-                    trap_order,
-                    (at_breakpoint
-                        && Self::breakpoint_landing_forces_order_one(
-                            self.config.spice_dialect,
-                            breakpoint_landing,
-                        ))
-                        || locked_edge_order_reset
-                        || locked_reference_order_restart,
-                )
+                Self::step_trapezoidal_order(current_method, trap_order, landing_forces_order_one)
+            };
+            let step_restarts = if current_method == IntegrationMethod::BackwardEuler {
+                is_first_resumed_interval || restart_pending || landing_forces_order_one
+            } else {
+                step_trap_order <= 1
             };
             let xyce_one_step = self.config.spice_dialect == SpiceDialect::Xyce
                 && !xyce_one_step_stateful_topology
@@ -9875,6 +9881,7 @@ impl Engine {
                         Some(conduction_change::ConductionCut::OrderOne) => {
                             self.record_convergence(|quality| quality.record_timestep_reduction());
                             trap_order = 1;
+                            restart_pending = true;
                             timestep.force_step(dt);
                             restore_rejected_transient_nonlinear_state!();
                             total_middle_nanos += $phase_start.elapsed().as_nanos();
@@ -13513,6 +13520,7 @@ impl Engine {
                                     coefficients: coeff,
                                     follows: switch_crossings.follows(accepted_from, t),
                                     dated_by: switch_crossings.dated_by(accepted_from),
+                                    restart: step_restarts,
                                 }),
                                 breakpoints.merge_tolerance(),
                             ),
@@ -13540,6 +13548,7 @@ impl Engine {
                     force_accept_cooldown = FORCE_ACCEPT_COOLDOWN_RETRIES;
                     timestep
                         .force_step(next_force_dt.min(model_restart_dt.unwrap_or(Value::INFINITY)));
+                    restart_pending = true;
                     if matches!(
                         current_method,
                         IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear
@@ -14368,6 +14377,7 @@ impl Engine {
                             coefficients: coeff,
                             follows: switch_crossings.follows(accepted_from, t),
                             dated_by: switch_crossings.dated_by(accepted_from),
+                            restart: step_restarts,
                         }),
                         breakpoints.merge_tolerance(),
                     ),
@@ -14646,6 +14656,7 @@ impl Engine {
             // next step, which leaves at order one as a breakpoint's does, so
             // no step averages the slopes on both sides of the change. The
             // steps after it resume the order held here, or a breakpoint's.
+            restart_pending = hit_breakpoint || switch_crossings.landed_at(step_time);
             if switch_crossings.landed_at(step_time) {
                 switch_crossings.hold_order(step_time, trap_order);
                 trap_order = xyce_startup_or_restart_order(xyce_min_order);

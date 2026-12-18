@@ -104,6 +104,9 @@ pub(super) struct Accepted {
     pub(super) time: Value,
     /// The formula of the step into it; the starting point has none.
     pub(super) order: Option<StepOrder>,
+    /// Whether the step into it restarts the integration
+    /// ([`AcceptedStep::restart`]).
+    pub(super) restart: bool,
     /// The orbit's states there, in [`Orbit::states`] order.
     pub(super) state: Vec<Value>,
 }
@@ -306,10 +309,9 @@ impl Orbit<'_> {
         let observer =
             |time: Value, circuit: &CircuitData, solution: &[Value], step: Option<AcceptedStep>| {
                 let state = self.states.iter().map(|&row| solution[row]).collect();
-                let order = step
-                    .as_ref()
-                    .filter(|step| step.step > 0.0)
-                    .map(StepOrder::of);
+                let step = step.as_ref().filter(|step| step.step > 0.0);
+                let order = step.map(StepOrder::of);
+                let restart = step.is_some_and(|step| step.restart);
                 probes
                     .borrow_mut()
                     .push(super::basis::probe(time, circuit)?);
@@ -319,9 +321,17 @@ impl Orbit<'_> {
                 match accepted.last_mut() {
                     Some(last) if time <= last.time => {
                         last.state = state;
-                        last.order = order.or(last.order);
+                        if order.is_some() {
+                            last.order = order;
+                            last.restart = restart;
+                        }
                     }
-                    _ => accepted.push(Accepted { time, order, state }),
+                    _ => accepted.push(Accepted {
+                        time,
+                        order,
+                        restart,
+                        state,
+                    }),
                 }
                 for (peak, value) in peaks.borrow_mut().iter_mut().zip(solution) {
                     *peak = peak.max(value.abs());

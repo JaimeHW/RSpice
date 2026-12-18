@@ -55,6 +55,11 @@ pub(in crate::engine) struct AcceptedStep {
     /// The switch whose crossing dated the step's start, voltage switches
     /// first in circuit order, when the step leaves a landing.
     pub(in crate::engine) dated_by: Option<usize>,
+    /// Whether the step restarts the integration where the solution may turn
+    /// (a resume, a source's corner, a switch's change), which a
+    /// second-order formula takes at order one. Backward Euler takes every
+    /// step at that order and restarts only where the others would.
+    pub(in crate::engine) restart: bool,
 }
 
 /// Offered every accepted point of a run, with the circuit and solution as

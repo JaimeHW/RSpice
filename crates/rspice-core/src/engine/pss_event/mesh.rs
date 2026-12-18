@@ -12,9 +12,11 @@
 //! interval longer than the limits inside it is halved until it is not
 //! ([`refine`]), so the meshes nest.
 //!
-//! - **The order's restarts.** A step at order one leaves a switch's change, a
-//!   source's corner or the boundary, where a state's slope may jump, so no
-//!   difference is taken across its start. The order-one step also damps what
+//! - **The integration's restarts.** The step that leaves a switch's change,
+//!   a source's corner or the boundary restarts the integration, at order one
+//!   on a second-order formula, where a state's slope may jump, so no
+//!   difference is taken across its start. Backward Euler takes every step at
+//!   order one and restarts only there. The order-one step also damps what
 //!   the change leaves faster than the mesh, and one too long to resolve it
 //!   leaves the trapezoid ringing after it: the steps that follow are sized
 //!   once it is short enough.
@@ -57,7 +59,7 @@ pub(super) fn landings(traversal: &Traversal, mesh: &[Value]) -> Vec<Value> {
         .accepted
         .windows(2)
         .skip(1)
-        .filter(|pair| matches!(pair[1].order, Some(StepOrder::One)))
+        .filter(|pair| pair[1].restart)
         .map(|pair| pair[0].time)
         .filter(|time| {
             mesh.binary_search_by(|point| point.total_cmp(time))
@@ -169,9 +171,9 @@ impl Orbit<'_> {
                 .map_or(first.time, |previous| ends[previous].0);
             ends.get(index).map(|(end, _)| end - start)
         };
-        // A smooth stretch runs from the start of one order-one step to the
-        // start of the next.
-        let restarts = |point: &Accepted| matches!(point.order, Some(StepOrder::One));
+        // A smooth stretch runs from the start of one restart to the start of
+        // the next.
+        let restarts = |point: &Accepted| point.restart;
         let mut begin = 0;
         while begin + 1 < accepted.len() {
             let end = accepted[begin + 2..]
