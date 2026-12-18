@@ -1381,6 +1381,10 @@ define_messages! {
     ResourceMegabytes => "{amount} MB",
     ResourceGigabytes => "{amount} GB",
     ResourceOfDevice => "{device}: {refusal}",
+    // A deck's check or run refused on a card a file it includes wrote: the
+    // deck, then that file and its own line.
+    NetlistDeckDidNotRunInFile => "{name} did not run: {file}, line {line}: {error}",
+    NetlistDeckCannotRunInFile => "{name} cannot run: {file}, line {line}: {error}",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

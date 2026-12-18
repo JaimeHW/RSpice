@@ -978,12 +978,30 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
 }
 
 /// Prepare from an immutable set of editor buffers, resolving all remaining
-/// files by the same search rules as a disk-only run.
+/// files by the same search rules as a disk-only run. A failure on a card
+/// names the file and line that wrote it, an included file's or the deck's,
+/// so a reader can be taken there.
 pub fn build_prepared_manual_deck_reading<R, A>(
     inputs: &RunPreparationInputs<'_, R, A>,
     manual: ManualSourceInputs<'_>,
     editor_sources: Vec<(std::path::PathBuf, std::sync::Arc<str>)>,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<PreparedRunSnapshot, PreparationError> {
+    let root = manual.origin;
+    let mut lines = None;
+    prepare_manual_deck_reading(inputs, manual, editor_sources, abort, &mut lines)
+        .map_err(|failure| super::source_lines::placed_failure(failure, lines.as_deref(), root))
+}
+
+/// [`build_prepared_manual_deck_reading`], its failures on the lines of the
+/// deck it expanded. Once the expansion has made one, `placed` holds the map
+/// that reads those lines back to the files that wrote them.
+fn prepare_manual_deck_reading<R, A>(
+    inputs: &RunPreparationInputs<'_, R, A>,
+    manual: ManualSourceInputs<'_>,
+    editor_sources: Vec<(std::path::PathBuf, std::sync::Arc<str>)>,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+    placed: &mut Option<std::sync::Arc<rspice_core::netlist::ExpandedLineMap>>,
 ) -> Result<PreparedRunSnapshot, PreparationError> {
     let source = manual.source;
     let origin = manual.origin;
@@ -1019,6 +1037,13 @@ pub fn build_prepared_manual_deck_reading<R, A>(
         ),
         None => (expanded, source_lines),
     };
+    // A card's line in the deck as expanded, read back to the file and line
+    // that wrote it; in a Spectre root, as the root counts it, without the
+    // title the expansion wrote.
+    let lines = source_lines.as_ref().and_then(|(lines, expansion)| {
+        super::source_lines::aligned_line_map(lines, expansion, &expanded)
+    });
+    placed.clone_from(&lines);
     // One parse and one flattening serve the model checks, the deck's own
     // warnings (a dropped control command, a shadowed definition), which the
     // run advises as a headless run of the same deck does, and the snapshot
@@ -1033,24 +1058,14 @@ pub fn build_prepared_manual_deck_reading<R, A>(
             // a deck past a limit has no such card.
             if let rspice_core::netlist::ParseWithAbortError::Parse(failure) = &error
                 && !matches!(failure, rspice_core::netlist::ParseError::ResourceLimit(_))
-                && let Some(lines) = source_lines.as_ref().and_then(|(lines, expansion)| {
-                    super::source_lines::aligned_line_map(lines, expansion, &expanded)
-                })
+                && let Some(lines) = &lines
             {
-                return Err(PreparationError::new(
-                    PreparationStage::SourceChecks,
-                    super::source_lines::located_parse_message(failure.to_string(), &lines),
-                ));
+                return Err(super::source_lines::located_parse_failure(failure, lines));
             }
             return Err(inputs.too_big(unparsed_executable_source(error)));
         }
     };
-    // A warning names its card's line as the refusals do: in the file that
-    // wrote it, and in a Spectre root as the root counts it, without the
-    // title the expansion wrote.
-    let warning_lines = source_lines.as_ref().and_then(|(lines, expansion)| {
-        super::source_lines::aligned_line_map(lines, expansion, &expanded)
-    });
+    // A warning names its card's line as the refusals do.
     let advisories = parsed
         .diagnostics
         .iter()
@@ -1058,7 +1073,7 @@ pub fn build_prepared_manual_deck_reading<R, A>(
             0 => diagnostic.message.clone(),
             line => {
                 let warning = format!("line {line}: {}", diagnostic.message);
-                match &warning_lines {
+                match &lines {
                     Some(lines) => super::source_lines::located_warning(warning, lines),
                     None => warning,
                 }
@@ -1142,9 +1157,6 @@ pub fn build_prepared_manual_deck_reading<R, A>(
     .map_err(|error| {
         // A card an included file wrote is named by that file and line, as
         // a parse of the files names it.
-        let lines = source_lines.as_ref().and_then(|(lines, expansion)| {
-            super::source_lines::aligned_line_map(lines, expansion, &expanded)
-        });
         let messages = error
             .into_messages()
             .into_iter()

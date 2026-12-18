@@ -23,14 +23,17 @@
 //! press then goes on with the text they chose; Stop drops it.
 //!
 //! Run starts the run once it is prepared. A deck its preparation stops does
-//! not run: the deck comes to the front, where the editor marks its errors,
-//! and the notice names the deck and why. A preparation that would read a
+//! not run: the file that wrote the card it stopped on comes to the front,
+//! the deck or a file it includes, where the editor marks its errors, the
+//! caret on that card's line, and the notice names the deck, the file and
+//! line, and why. A preparation that would read a
 //! Verilog-A source still compiling on another thread waits for that compile
 //! beside the frame instead of holding it: the status bar says so, the frame
 //! loop runs the deck once the compile ends, and Stop drops it.
 //!
 //! Check and netlist starts nothing: the notice says that nothing stops the
-//! deck running, or names the deck, the line and why, with the deck in front.
+//! deck running, or names the deck, the line and why, with the file that
+//! wrote the line in front.
 //!
 //! Both request current findings for Problems. The desktop accepts them
 //! on a later frame even if the netlist editor is no longer in front.
@@ -759,10 +762,12 @@ enum Verdict {
     CannotRun,
 }
 
-/// Bring the deck `name` the check stopped to the front, where the editor
-/// marks its errors, and say what came of it (`verdict`), on which line of
-/// `text` and why: once the line is named, why is what the line's finding
-/// says, as its Problems row says it.
+/// Bring the file the check stopped on to the front, where the editor marks
+/// its errors, the caret on the line of the card it stopped on, and say what
+/// came of the deck `name` (`verdict`), on which line and why: once the line
+/// is named, why is what the line's finding says, as its Problems row says
+/// it. A card a file the deck includes wrote is named by that file and its
+/// own line; any other by the deck's line, `text` holding the deck.
 fn refuse(
     cx: &mut Cx<'_, SourceFeature>,
     name: &str,
@@ -770,15 +775,16 @@ fn refuse(
     text: &crate::state::RevisedText,
     error: &PreparationError,
 ) {
-    deck_files::show_deck(cx.model, &mut cx.state.netlist);
     let messages = cx.wb.messages();
-    let (at_line, without_line, title) = match verdict {
+    let (in_file, at_line, without_line, title) = match verdict {
         Verdict::DidNotRun => (
+            MessageId::NetlistDeckDidNotRunInFile,
             MessageId::NetlistDeckDidNotRunAt,
             MessageId::NetlistDeckDidNotRun,
             MessageId::NetlistDeckDidNotRunTitle,
         ),
         Verdict::CannotRun => (
+            MessageId::NetlistDeckCannotRunInFile,
             MessageId::NetlistDeckCannotRunAt,
             MessageId::NetlistDeckCannotRun,
             MessageId::NetlistDeckCannotRunTitle,
@@ -788,6 +794,7 @@ fn refuse(
     // in short on the status line, whole in the log, and in the band above
     // the deck until it is edited or pressed again.
     if let Some(&shortfall) = error.memory_shortfall() {
+        deck_files::show_deck(cx.model, &mut cx.state.netlist);
         let whole = messages.format(
             without_line,
             &[
@@ -814,13 +821,23 @@ fn refuse(
     let refusal = error
         .catalogued_limit()
         .map(|refusal| messages.resource_refusal(refusal));
-    let notice = match failure_line(error, text) {
-        Some(line) => messages.format(
+    let finding = refusal.as_deref().unwrap_or(error.finding());
+    let notice = match show_failure(cx, error, text) {
+        Some((Some(file), line)) => messages.format(
+            in_file,
+            &[
+                ("name", name),
+                ("file", &file),
+                ("line", &line.to_string()),
+                ("error", finding),
+            ],
+        ),
+        Some((None, line)) => messages.format(
             at_line,
             &[
                 ("name", name),
                 ("line", &line.to_string()),
-                ("error", refusal.as_deref().unwrap_or(error.finding())),
+                ("error", finding),
             ],
         ),
         None => messages.format(
@@ -834,8 +851,70 @@ fn refuse(
     cx.model.report_failure(messages.text(title), notice);
 }
 
-/// The line of the deck the check's failure is on: the line it names, or
-/// else the card of the instance it names first, as "Q1 (BJT) references
+/// Bring the file `error` is on to the front, the caret on its line, and
+/// say where that is: a file the deck includes by its name and its own line,
+/// or the deck's line, `None` for the file. An include that cannot be shown
+/// is still named, with the deck in front.
+fn show_failure(
+    cx: &mut Cx<'_, SourceFeature>,
+    error: &PreparationError,
+    text: &str,
+) -> Option<(Option<String>, usize)> {
+    let include = error.source_location().and_then(|source| {
+        let path = source.path.as_deref()?;
+        let deck = cx.state.netlist.open_deck.as_ref()?;
+        (source.line > 0 && !is_deck_file(deck, path)).then_some((path, source.line))
+    });
+    if let Some((path, line)) = include {
+        let file = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let shown = deck_files::show_include(
+            cx.model,
+            &mut cx.state.netlist,
+            &mut cx.state.netlist_open_documents,
+            cx.runs,
+            path,
+            cx.wb.messages(),
+        );
+        if shown.is_ok() {
+            put_caret(cx, line);
+        } else {
+            deck_files::show_deck(cx.model, &mut cx.state.netlist);
+        }
+        return Some((Some(file), line));
+    }
+    deck_files::show_deck(cx.model, &mut cx.state.netlist);
+    let line = match error.source_location() {
+        Some(source) => (source.line > 0).then_some(source.line),
+        None => failure_line(error, text),
+    };
+    if let Some(line) = line {
+        put_caret(cx, line);
+    }
+    line.map(|line| (None, line))
+}
+
+/// The editor's caret on `line` of the file in front, scrolled to it.
+fn put_caret(cx: &mut Cx<'_, SourceFeature>, line: usize) {
+    cx.state.netlist.cursor_line = line.saturating_sub(1);
+    cx.state.netlist.requested_line = Some(line);
+}
+
+/// Whether `path`, where the run read a card, is the open deck's own file
+/// rather than one it includes.
+fn is_deck_file(deck: &deck_files::OpenDeck, path: &std::path::Path) -> bool {
+    if deck.is_stored() {
+        rspice_design::deck::stored_file_path(path)
+            == rspice_design::deck::stored_file_path(&deck.root.path)
+    } else {
+        deck_files::file_identity(path) == deck_files::file_identity(&deck.root.path)
+    }
+}
+
+/// The deck's line a failure that names no file is on: the line it names,
+/// or else the card of the instance it names first, as "Q1 (BJT) references
 /// unknown model" names Q1.
 fn failure_line(error: &PreparationError, text: &str) -> Option<usize> {
     error.line().or_else(|| {

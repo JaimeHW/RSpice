@@ -330,6 +330,44 @@ fn run_saves_an_edited_include_and_the_run_reads_it() {
     assert!(netlist.contains("3e-14"), "{netlist}");
 }
 
+/// A run refused on a card an include wrote brings the include to the front
+/// on its tab, the caret on that card's line, and the notice names the deck,
+/// then the include and its own line, and the parser's words.
+#[test]
+fn a_run_refused_by_a_card_in_an_include_opens_the_include_at_that_line() {
+    let folder = Folder::new();
+    folder.write(
+        "models.inc",
+        "* models\n.model dmod d is=1e-14\nR9 a 0 {1k\n",
+    );
+    let deck = folder.write(
+        "inc.cir",
+        "* include\n.include models.inc\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n",
+    );
+    let mut app = app_with_deck(&deck);
+    app.state.workbench.activate(Workspace::Netlist);
+
+    app.execute_command_key(ids::RUN_SIMULATION);
+
+    assert_eq!(
+        super::notices_said(&mut app),
+        [(
+            "Deck did not run".to_owned(),
+            "inc.cir did not run: models.inc, line 3: Unterminated expression".to_owned()
+        )]
+    );
+    let netlist = &app.state.code.netlist;
+    assert!(
+        netlist
+            .front
+            .include()
+            .is_some_and(|include| include.ends_with("models.inc")),
+        "{:?}",
+        netlist.front
+    );
+    assert_eq!(netlist.requested_line, Some(3));
+}
+
 /// A deck whose file is not where the project says is named with where it
 /// was looked for, and Locate reads it from where it is now.
 #[test]

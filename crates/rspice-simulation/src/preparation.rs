@@ -58,6 +58,9 @@ struct PreparationAsides {
     /// The SPICE directive note line the failure is on, where a note wrote
     /// the card that failed.
     directive_note: Option<crate::netlist_gen::DirectiveNoteLine>,
+    /// The file and line that wrote the card that failed, in a deck run as
+    /// written: a file the deck includes, or the deck's own.
+    source: Option<rspice_core::netlist::NetlistSourceLocation>,
     /// What the machine lacks, when the failure refuses a run that needs
     /// more memory than the machine has installed.
     shortfall: Option<crate::execution::run_memory::MemoryShortfall>,
@@ -201,6 +204,26 @@ impl PreparationError {
             .and_then(|asides| asides.directive_note.as_ref())
     }
 
+    /// The same failure, on the card `source` names by the file and line
+    /// that wrote it.
+    #[must_use]
+    pub(crate) fn written_at(
+        mut self,
+        source: rspice_core::netlist::NetlistSourceLocation,
+    ) -> Self {
+        self.asides.get_or_insert_with(Box::default).source = Some(source);
+        self
+    }
+
+    /// The file and line that wrote the card the failure is on, when a deck
+    /// run as written names one: a file the deck includes, or the deck's
+    /// own, with no path for a deck that has no file.
+    pub fn source_location(&self) -> Option<&rspice_core::netlist::NetlistSourceLocation> {
+        self.asides
+            .as_ref()
+            .and_then(|asides| asides.source.as_ref())
+    }
+
     /// The same failure, as a refusal: the host lacks `capability`, which
     /// `instances` need.
     pub fn refusing(mut self, capability: &'static str, instances: Vec<String>) -> Self {
@@ -246,6 +269,17 @@ impl PreparationError {
     /// The same failure, at the line the parser reported it on.
     pub fn at_line(mut self, line: Option<usize>) -> Self {
         self.line = line;
+        self
+    }
+
+    /// The same failure, its [`finding`](Self::finding) the parser's own
+    /// `words` its message ends with, after the line it names.
+    pub(crate) fn finding_ending(mut self, words: &str) -> Self {
+        if let Some(from) = self.message.len().checked_sub(words.len())
+            && self.message.ends_with(words)
+        {
+            self.finding_from = u32::try_from(from).unwrap_or(0);
+        }
         self
     }
 
@@ -329,15 +363,12 @@ impl PreparationError {
             // words say what and where, once, with no step of the
             // preparation in front of them.
             ParseWithAbortError::Parse(error) => {
-                let mut failure = Self::new(stage, error.to_string());
-                failure.line = crate::execution::parse_error_line(&error);
-                if let ParseError::Syntax { message, .. } = &error
-                    && let Some(from) = failure.message.len().checked_sub(message.len())
-                    && failure.message.ends_with(message.as_str())
-                {
-                    failure.finding_from = u32::try_from(from).unwrap_or(0);
+                let failure = Self::new(stage, error.to_string())
+                    .at_line(crate::execution::parse_error_line(&error));
+                match &error {
+                    ParseError::Syntax { message, .. } => failure.finding_ending(message),
+                    _ => failure,
                 }
-                failure
             }
         }
     }

@@ -8,9 +8,11 @@
 //! the CLI reports for the same deck, which parses the files themselves.
 
 use rspice_core::netlist::{ExpandedLineMap, NetlistSourceLocation};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::SimulationError;
+use crate::preparation::{PreparationError, PreparationStage};
 
 /// The map an expansion kept, when any of its lines came from an included
 /// file, or when it wrote a Spectre root's title before the root's first
@@ -158,6 +160,51 @@ pub(crate) fn located_parse_message(message: String, lines: &ExpandedLineMap) ->
     match message.strip_prefix(QUEUE) {
         Some(rest) => format!("{QUEUE}{}", parse_message(rest.to_owned(), lines)),
         None => parse_message(message, lines),
+    }
+}
+
+/// The refusal of an expanded deck whose parse failed on `failure`, worded
+/// as a parse of the files words it, at the expanded line the failure names:
+/// [`placed_failure`] reads that line back to the file that wrote it. What is
+/// wrong is the parser's own words.
+pub(crate) fn located_parse_failure(
+    failure: &rspice_core::netlist::ParseError,
+    lines: &ExpandedLineMap,
+) -> PreparationError {
+    let refusal = PreparationError::new(
+        PreparationStage::SourceChecks,
+        located_parse_message(failure.to_string(), lines),
+    )
+    .at_line(crate::execution::parse_error_line(failure));
+    match failure {
+        rspice_core::netlist::ParseError::Syntax { message, .. } => refusal.finding_ending(message),
+        _ => refusal,
+    }
+}
+
+/// `failure`, on a line of the deck as its run expanded it, named by the
+/// file and line that wrote that line: read through `lines`, the expansion's
+/// map, when the deck included files; else the same line of `root`, the
+/// deck's own file, which a deck with no file names by number alone. A
+/// failure that names no line, or a line past the map, is left as it is.
+pub(crate) fn placed_failure(
+    failure: PreparationError,
+    lines: Option<&ExpandedLineMap>,
+    root: Option<&Path>,
+) -> PreparationError {
+    let Some(line) = failure.line() else {
+        return failure;
+    };
+    let source = match lines {
+        Some(lines) => lines.locate(line),
+        None => Some(NetlistSourceLocation {
+            path: root.map(Path::to_path_buf),
+            line,
+        }),
+    };
+    match source {
+        Some(source) => failure.written_at(source),
+        None => failure,
     }
 }
 
@@ -328,6 +375,46 @@ mod tests {
                 "{}: unsupported capability [x]: y",
                 file(&dir, "deck.cir", 3)
             )
+        );
+    }
+
+    /// A syntax error on line 5 of the expansion is line 3 of `sub/a.inc`:
+    /// the refusal names that file and line, so a reader is taken there, and
+    /// its finding is the parser's words. One on a root card names the deck
+    /// and the deck's own line; a deck that included nothing names its own
+    /// file and the line the parser counted.
+    #[test]
+    fn a_parse_error_in_an_include_carries_its_file_and_line() {
+        let (dir, _, lines) = expanded();
+        let refused = |line: usize| {
+            let failure = rspice_core::netlist::ParseError::Syntax {
+                line,
+                message: "Expected value".to_owned(),
+            };
+            placed_failure(located_parse_failure(&failure, &lines), Some(&lines), None)
+        };
+        let in_include = refused(5);
+        let a3 = NetlistSourceLocation::in_file(dir.join("sub/a.inc").canonicalize().unwrap(), 3);
+        assert_eq!(in_include.source_location(), Some(&a3));
+        assert_eq!(
+            in_include.message(),
+            format!("Syntax error at line 3: {a3}: Expected value")
+        );
+        assert_eq!(in_include.finding(), "Expected value");
+        let deck = NetlistSourceLocation::in_file(dir.join("deck.cir").canonicalize().unwrap(), 3);
+        assert_eq!(refused(6).source_location(), Some(&deck), "a root card");
+
+        let root = Path::new("alone.cir");
+        let alone =
+            PreparationError::new(PreparationStage::SourceChecks, "Unterminated").at_line(Some(4));
+        assert_eq!(
+            placed_failure(alone, None, Some(root)).source_location(),
+            Some(&NetlistSourceLocation::in_file(root, 4))
+        );
+        let unplaced = PreparationError::new(PreparationStage::SourceChecks, "no line");
+        assert_eq!(
+            placed_failure(unplaced, Some(&lines), None).source_location(),
+            None
         );
     }
 
