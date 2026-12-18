@@ -4976,3 +4976,40 @@ ad out 0 dmod
         "the solved endpoint of the ramp must not move: got {last:e}"
     );
 }
+
+/// multi_input_pwl's small-signal gain is the slope of its own DC curve at
+/// the operating point, as its native equivalent's is: LTspice 26.1.1 AC of
+/// B sources V=table(min(...)) and V=table(max(...)) gives 10 and 20 here.
+/// ngspice-46 sets no AC gain and reports 0 for all four gates. Its reverse
+/// lookups (nand, nor) are piecewise constant in its own DC, so their slope,
+/// and their AC, is 0.
+#[test]
+fn multi_input_pwl_ac_is_the_slope_of_its_dc_curve() {
+    let deck = "\
+* multi_input_pwl AC at sloped operating points
+va a 0 dc 0.4 ac 1
+vb b 0 dc 0.9
+vc c 0 dc 1.6
+a1 [%vd(a 0) %vd(b 0) %vd(c 0)] %vd(oand 0) andl
+a2 [%vd(a 0) %vd(b 0) %vd(c 0)] %vd(onand 0) nandl
+vd d 0 dc 0.4
+ve e 0 dc 0.9
+vf f 0 dc 1.6 ac 1
+a3 [%vd(d 0) %vd(e 0) %vd(f 0)] %vd(oor 0) orl
+a4 [%vd(d 0) %vd(e 0) %vd(f 0)] %vd(onor 0) norl
+.model andl multi_input_pwl (x=[0 1 2] y=[0 10 30] model=\"and\")
+.model nandl multi_input_pwl (x=[0 1 2] y=[0 10 30] model=\"nand\")
+.model orl multi_input_pwl (x=[0 1 2] y=[0 10 30] model=\"or\")
+.model norl multi_input_pwl (x=[0 1 2] y=[0 10 30] model=\"nor\")
+r1 oand 0 1k
+r2 onand 0 1k
+r3 oor 0 1k
+r4 onor 0 1k
+.end
+";
+    // Each output is an ideal source of the slope times a unit drive.
+    for (node, slope) in [("oand", 10.0), ("onand", 0.0), ("oor", 20.0), ("onor", 0.0)] {
+        let ac = ac_voltage(deck, node);
+        assert_eq!(ac, Complex64::new(slope, 0.0), "V({node})");
+    }
+}
