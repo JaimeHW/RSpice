@@ -1635,7 +1635,12 @@ impl XyceTestRunner {
                         "Release 7.10 file_compare cannot serialize gold {probe} at row {row_index}: {error}"
                     )
                 })?;
-                let actual = Self::xyce_default_prn_roundtrip(crate::suites::perturb::actual(test_value)).map_err(|error| {
+                let test_value = if Self::is_coordinate_column(probe) {
+                    test_value
+                } else {
+                    crate::suites::perturb::actual(test_value)
+                };
+                let actual = Self::xyce_default_prn_roundtrip(test_value).map_err(|error| {
                     format!(
                         "Release 7.10 file_compare cannot serialize test {probe} at row {row_index}: {error}"
                     )
@@ -1668,15 +1673,25 @@ impl XyceTestRunner {
         Ok(mismatches)
     }
 
-    /// Whether a `.prn` header names a phase in degrees: Xyce's `VP(...)`,
-    /// `IP(...)` and `P(...)` outputs, the `PH(...)` function, or an FFT
-    /// column whose name says phase.
+    /// Whether a `.prn` header names a phase in degrees: Xyce's `VP(...)`
+    /// and `IP(...)` outputs, `P(...)` of a node voltage or current, the
+    /// `PH(...)` function, or an FFT column whose name says phase. A bare
+    /// `P(R1)` is a device's power, not a phase.
     fn is_phase_column(header: &str) -> bool {
         let header = header.trim_start_matches('{').to_ascii_uppercase();
-        ["VP(", "IP(", "P(", "PH("]
+        ["VP(", "IP(", "P(V(", "P(I(", "PH("]
             .iter()
             .any(|prefix| header.starts_with(prefix))
             || header.contains("PHASE")
+    }
+
+    /// Whether a `.prn` column is a coordinate: the row index, the time or
+    /// the frequency. The perturbation hook leaves coordinates alone, so a
+    /// perturbed run asks whether the values are checked.
+    fn is_coordinate_column(header: &str) -> bool {
+        ["INDEX", "TIME", "FREQ"]
+            .iter()
+            .any(|name| header.eq_ignore_ascii_case(name))
     }
 
     pub(super) fn compare_bug655_continuation_tables(
@@ -7002,20 +7017,26 @@ mod release_7_10_file_compare_tests {
             1
         );
 
-        // A column that is not a phase gets no wrap at all.
-        let voltage_gold = table(&["V(1)"], &[&[179.999_999_9]]);
-        let voltage_test = table(&["V(1)"], &[&[-179.999_999_9]]);
-        assert_eq!(
-            runner
-                .compare_release_7_10_file_compare_tables(
-                    &voltage_gold,
-                    &voltage_test,
-                    tolerance(1.0e-6, 0.0, 0.0),
-                )
-                .unwrap()
-                .len(),
-            1
-        );
+        // A column that is not a phase gets no wrap at all: a voltage, nor
+        // a device's power, which Xyce also spells `P(...)`.
+        for header in ["V(1)", "P(R1)"] {
+            let gold = table(&[header], &[&[179.999_999_9]]);
+            let test = table(&[header], &[&[-179.999_999_9]]);
+            assert_eq!(
+                runner
+                    .compare_release_7_10_file_compare_tables(
+                        &gold,
+                        &test,
+                        tolerance(1.0e-6, 0.0, 0.0),
+                    )
+                    .unwrap()
+                    .len(),
+                1,
+                "{header}"
+            );
+        }
+        assert!(XyceTestRunner::is_phase_column("P(I(R1))"));
+        assert!(XyceTestRunner::is_phase_column("{VP(2)}"));
     }
 
     #[test]

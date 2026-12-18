@@ -2303,6 +2303,9 @@ pub(super) fn parse_pspice_u_device(
     }
 
     let name = fields[0].to_ascii_uppercase();
+    if params.expression_dialect() == crate::config::ExpressionDialect::Xyce {
+        check_xyce_u_node_count(&name, &fields, line_num)?;
+    }
 
     if let Some(gate) = parse_pspice_simple_u_gate(&fields[1]) {
         return parse_pspice_simple_u_gate_instance(
@@ -5376,6 +5379,59 @@ fn pspice_u_nullable_conductance_output_port(raw: &str) -> XspicePort {
 struct PspiceSimpleUGate {
     xspice_model: &'static str,
     input_count: usize,
+}
+
+/// An Xyce digital U-device names its two power pins, its inputs and its
+/// outputs, then one model, and any parameters after that as name=value.
+/// Xyce refuses a line with the wrong number of nodes ("Incorrect number of
+/// nodes in digital device", N_DEV_Digital.C); reading on would take a node
+/// for the model or the model for a node.
+fn check_xyce_u_node_count(
+    name: &str,
+    fields: &[String],
+    line_num: usize,
+) -> Result<(), ParseError> {
+    let (kind, count) = parse_pspice_u_kind_and_count(&fields[1]);
+    let (inputs, outputs) = match (kind.as_str(), count) {
+        ("INV" | "BUF" | "NOT", None) => (1, 1),
+        ("AND" | "NAND" | "OR" | "NOR", count) => (count.unwrap_or(2), 1),
+        ("XOR" | "NXOR" | "XNOR", None) => (2, 1),
+        ("ADD", None) => (3, 2),
+        ("DFF" | "DLTCH", None) => (4, 2),
+        ("JKFF", None) => (5, 2),
+        ("TFF", None) => (2, 2),
+        _ => return Ok(()),
+    };
+    let rest = &fields[2..];
+    let before_parameters = match rest.iter().position(|field| field.contains('=')) {
+        // `IC1 = 1` puts the name before a lone `=`.
+        Some(at) if rest[at].starts_with('=') => at.saturating_sub(1),
+        Some(at) => at,
+        None => rest.len(),
+    };
+    let nodes = before_parameters.saturating_sub(1);
+    let needed = 2 + inputs + outputs;
+    if nodes == needed {
+        return Ok(());
+    }
+    let device = fields[1].to_ascii_uppercase();
+    let plural = |count: usize, noun: &str| {
+        if count == 1 {
+            format!("1 {noun}")
+        } else {
+            format!("{count} {noun}s")
+        }
+    };
+    Err(ParseError::Syntax {
+        line: line_num,
+        message: format!(
+            "Xyce {device} U-device '{name}' has {} before its model, but {device} \
+             needs {needed}: digital power, digital ground, {} and {}",
+            plural(nodes, "node"),
+            plural(inputs, "input"),
+            plural(outputs, "output")
+        ),
+    })
 }
 
 fn parse_pspice_simple_u_gate(raw: &str) -> Option<PspiceSimpleUGate> {

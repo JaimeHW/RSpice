@@ -1118,6 +1118,8 @@ const XYCE_MESSAGE_DUPLICATE_DEVICE_EXPECTED_FAILURE_RECORD: &str =
     "netlists/message/device/circuitblock_addtabledata_1.cir";
 const XYCE_MESSAGE_MISSING_DEVICE_NODES_EXPECTED_FAILURE_RECORD: &str =
     "netlists/message/device/deviceblock_extractnodes_1.cir";
+const XYCE_DIGITAL_NODE_COUNTS_EXPECTED_FAILURE_RECORD: &str =
+    "netlists/digital/errormessagetest.cir";
 const XYCE_BUG702_DUP_EXTERNAL_EXPECTED_FAILURE_RECORD: &str =
     "netlists/certification_tests/bug_702/dup-external.cir";
 const XYCE_BUG702_DUP_INLINED_EXPECTED_FAILURE_RECORD: &str =
@@ -1349,6 +1351,7 @@ enum XyceExpectedFailureKind {
     MessageMissingLibraryFileQuoted,
     MessageDuplicateDevice,
     MessageMissingDeviceNodes,
+    DigitalIncorrectNodeCounts,
     Bug702DuplicateExternalInitcond,
     Bug702DuplicateInlinedInitcond,
     Bug702MalformedInitcondFile,
@@ -1522,6 +1525,9 @@ impl XyceExpectedFailureKind {
             XYCE_MESSAGE_MISSING_DEVICE_NODES_EXPECTED_FAILURE_RECORD => {
                 Some(Self::MessageMissingDeviceNodes)
             }
+            XYCE_DIGITAL_NODE_COUNTS_EXPECTED_FAILURE_RECORD => {
+                Some(Self::DigitalIncorrectNodeCounts)
+            }
             XYCE_BUG702_DUP_EXTERNAL_EXPECTED_FAILURE_RECORD => {
                 Some(Self::Bug702DuplicateExternalInitcond)
             }
@@ -1630,6 +1636,7 @@ impl XyceExpectedFailureKind {
             Self::MessageMissingDeviceNodes => {
                 XYCE_MESSAGE_MISSING_DEVICE_NODES_EXPECTED_FAILURE_RECORD
             }
+            Self::DigitalIncorrectNodeCounts => XYCE_DIGITAL_NODE_COUNTS_EXPECTED_FAILURE_RECORD,
             Self::Bug702DuplicateExternalInitcond => {
                 XYCE_BUG702_DUP_EXTERNAL_EXPECTED_FAILURE_RECORD
             }
@@ -1724,6 +1731,9 @@ impl XyceExpectedFailureKind {
             Self::MessageDuplicateDevice => "expected_failure_message_duplicate_device_parse",
             Self::MessageMissingDeviceNodes => {
                 "expected_failure_message_missing_device_nodes_parse"
+            }
+            Self::DigitalIncorrectNodeCounts => {
+                "expected_failure_digital_incorrect_node_counts_parse"
             }
             Self::Bug702DuplicateExternalInitcond => {
                 "expected_failure_bug702_duplicate_external_initcond_parse"
@@ -1881,6 +1891,54 @@ impl XyceExpectedFailureKind {
             Self::MessageMissingDeviceNodes => {
                 &["Not enough fields on input line for device R2"][..]
             }
+            // The removed sidecar's grouped search, in the order Xyce 7.10
+            // prints it: last line first.
+            Self::DigitalIncorrectNodeCounts => &[
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 55",
+                r"Device instance UDFF!DFF12: Incorrect number of nodes in digital device\.",
+                "Found 7, should be 8",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 54",
+                r"Device instance UDLTCH!DLTCH11: Incorrect number of nodes in digital device\.",
+                "Found 7, should be 8",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 51",
+                r"Device instance UADD!ADD10: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 48",
+                r"Device instance UNXOR!NXOR9: Incorrect number of nodes in digital device\.",
+                "Found 4, should be 5",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 47",
+                r"Device instance UXOR!XOR8: Incorrect number of nodes in digital device\. Found",
+                "4, should be 5",
+                r"Netlist warning in file ErrorMessageTest\.cir at or near line 44",
+                r"Device instance YNOT!NOT7: Y-type digital device is deprecated\. Consider",
+                r"using U-type digital device instead\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 41",
+                r"Device instance UNOR!NOR6!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 41",
+                r"Device instance UNOR!NOR6!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 40",
+                r"Device instance UOR!OR5!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 40",
+                r"Device instance UOR!OR5!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 39",
+                r"Device instance UNAND!NAND4!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 39",
+                r"Device instance UNAND!NAND4!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 38",
+                r"Device instance UAND!AND3!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 38",
+                r"Device instance UAND!AND3!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 35",
+                r"Device instance UBUF!BUF2: Incorrect number of nodes in digital device\. Found",
+                "3, should be 4",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 34",
+                r"Device instance UINV!INV1: Incorrect number of nodes in digital device\. Found",
+                "3, should be 4",
+            ][..],
             Self::Bug702DuplicateExternalInitcond | Self::Bug702DuplicateInlinedInitcond => {
                 &[".INITCOND line may appear only once."][..]
             }
@@ -2477,6 +2535,14 @@ impl XyceExpectedFailureKind {
                 category: XyceExpectedFailureCategory::MissingDeviceNodes,
                 identifiers: vec!["R2".to_string(), "OUT_1".to_string(), "line 14".to_string()],
             },
+            Self::DigitalIncorrectNodeCounts => XyceExpectedFailureObservation {
+                stage: XyceExpectedFailureStage::NetlistParse,
+                category: XyceExpectedFailureCategory::IncorrectDigitalNodeCount,
+                identifiers: XYCE_DIGITAL_NODE_COUNT_FAILURES
+                    .iter()
+                    .map(|(line, name, _)| format!("{name} line {line}"))
+                    .collect(),
+            },
             Self::Bug702DuplicateExternalInitcond => XyceExpectedFailureObservation {
                 stage: XyceExpectedFailureStage::NetlistParse,
                 category: XyceExpectedFailureCategory::DuplicateDeviceInitialCondition,
@@ -2690,7 +2756,68 @@ enum XyceExpectedFailureCategory {
     ConflictingStartupDirectives,
     UnknownOutputFunction,
     UnresolvedOutputIdentifier,
+    IncorrectDigitalNodeCount,
 }
+
+/// DIGITAL/ErrorMessageTest.cir's eleven digital U-devices with the wrong
+/// number of nodes: each line, device and RSpice's refusal of it.
+const XYCE_DIGITAL_NODE_COUNT_FAILURES: [(usize, &str, &str); 11] = [
+    (
+        34,
+        "UINV1",
+        "Xyce INV U-device 'UINV1' has 3 nodes before its model, but INV needs 4: digital power, digital ground, 1 input and 1 output",
+    ),
+    (
+        35,
+        "UBUF2",
+        "Xyce BUF U-device 'UBUF2' has 3 nodes before its model, but BUF needs 4: digital power, digital ground, 1 input and 1 output",
+    ),
+    (
+        38,
+        "UAND3",
+        "Xyce AND(4) U-device 'UAND3' has 6 nodes before its model, but AND(4) needs 7: digital power, digital ground, 4 inputs and 1 output",
+    ),
+    (
+        39,
+        "UNAND4",
+        "Xyce NAND(4) U-device 'UNAND4' has 6 nodes before its model, but NAND(4) needs 7: digital power, digital ground, 4 inputs and 1 output",
+    ),
+    (
+        40,
+        "UOR5",
+        "Xyce OR(4) U-device 'UOR5' has 6 nodes before its model, but OR(4) needs 7: digital power, digital ground, 4 inputs and 1 output",
+    ),
+    (
+        41,
+        "UNOR6",
+        "Xyce NOR(4) U-device 'UNOR6' has 6 nodes before its model, but NOR(4) needs 7: digital power, digital ground, 4 inputs and 1 output",
+    ),
+    (
+        47,
+        "UXOR8",
+        "Xyce XOR U-device 'UXOR8' has 4 nodes before its model, but XOR needs 5: digital power, digital ground, 2 inputs and 1 output",
+    ),
+    (
+        48,
+        "UNXOR9",
+        "Xyce NXOR U-device 'UNXOR9' has 4 nodes before its model, but NXOR needs 5: digital power, digital ground, 2 inputs and 1 output",
+    ),
+    (
+        51,
+        "UADD10",
+        "Xyce ADD U-device 'UADD10' has 6 nodes before its model, but ADD needs 7: digital power, digital ground, 3 inputs and 2 outputs",
+    ),
+    (
+        54,
+        "UDLTCH11",
+        "Xyce DLTCH U-device 'UDLTCH11' has 7 nodes before its model, but DLTCH needs 8: digital power, digital ground, 4 inputs and 2 outputs",
+    ),
+    (
+        55,
+        "UDFF12",
+        "Xyce DFF U-device 'UDFF12' has 7 nodes before its model, but DFF needs 8: digital power, digital ground, 4 inputs and 2 outputs",
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct XyceExpectedFailureObservation {

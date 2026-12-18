@@ -183,6 +183,9 @@ impl XyceTestRunner {
             XyceExpectedFailureKind::MessageMissingDeviceNodes => {
                 Self::observe_message_missing_device_nodes_failure(source, &deck.path)?
             }
+            XyceExpectedFailureKind::DigitalIncorrectNodeCounts => {
+                Self::observe_digital_node_count_failures(source, &deck.path)?
+            }
             XyceExpectedFailureKind::Bug702DuplicateExternalInitcond
             | XyceExpectedFailureKind::Bug702DuplicateInlinedInitcond
             | XyceExpectedFailureKind::Bug702MalformedInitcondFile
@@ -1063,6 +1066,41 @@ impl XyceTestRunner {
                 "line 9".to_string(),
             ],
         })
+    }
+
+    /// Xyce reports all eleven devices with the wrong number of nodes; RSpice
+    /// stops at the first. The deck must stop at line 34, and each device,
+    /// with the other ten taken out, must be refused on its own line.
+    pub(super) fn observe_digital_node_count_failures(
+        source: &str,
+        deck_path: &Path,
+    ) -> Result<XyceExpectedFailureObservation, String> {
+        let label = "DIGITAL ErrorMessageTest";
+        Self::require_expected_failure_file_name(label, deck_path, "ErrorMessageTest.cir")?;
+        let lines = source.lines().collect::<Vec<_>>();
+        for (line, name, message) in XYCE_DIGITAL_NODE_COUNT_FAILURES {
+            let authored = lines.get(line - 1).copied().unwrap_or_default();
+            if !authored.trim_start().starts_with(name) {
+                return Err(format!(
+                    "{label} line {line} no longer names {name}: {authored:?}"
+                ));
+            }
+            let alone = lines
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    let other = XYCE_DIGITAL_NODE_COUNT_FAILURES
+                        .iter()
+                        .any(|(bad, ..)| *bad == index + 1 && *bad != line);
+                    if other { "*" } else { text }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Self::require_exact_syntax_failure(label, &alone, deck_path, line, message)?;
+        }
+        let (first_line, _, first_message) = XYCE_DIGITAL_NODE_COUNT_FAILURES[0];
+        Self::require_exact_syntax_failure(label, source, deck_path, first_line, first_message)?;
+        Ok(XyceExpectedFailureKind::DigitalIncorrectNodeCounts.expected_observation())
     }
 
     pub(super) fn observe_message_missing_device_nodes_failure(

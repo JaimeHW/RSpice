@@ -24394,6 +24394,55 @@ fn expected_failure_oracles_retain_exact_removed_wrapper_policies() {
             &["Not enough fields on input line for device R2"][..],
         ),
         (
+            XyceExpectedFailureKind::DigitalIncorrectNodeCounts,
+            &[
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 55",
+                r"Device instance UDFF!DFF12: Incorrect number of nodes in digital device\.",
+                "Found 7, should be 8",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 54",
+                r"Device instance UDLTCH!DLTCH11: Incorrect number of nodes in digital device\.",
+                "Found 7, should be 8",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 51",
+                r"Device instance UADD!ADD10: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 48",
+                r"Device instance UNXOR!NXOR9: Incorrect number of nodes in digital device\.",
+                "Found 4, should be 5",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 47",
+                r"Device instance UXOR!XOR8: Incorrect number of nodes in digital device\. Found",
+                "4, should be 5",
+                r"Netlist warning in file ErrorMessageTest\.cir at or near line 44",
+                r"Device instance YNOT!NOT7: Y-type digital device is deprecated\. Consider",
+                r"using U-type digital device instead\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 41",
+                r"Device instance UNOR!NOR6!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 41",
+                r"Device instance UNOR!NOR6!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 40",
+                r"Device instance UOR!OR5!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 40",
+                r"Device instance UOR!OR5!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 39",
+                r"Device instance UNAND!NAND4!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 39",
+                r"Device instance UNAND!NAND4!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 38",
+                r"Device instance UAND!AND3!4: too few I/O nodes on instance line\.",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 38",
+                r"Device instance UAND!AND3!4: Incorrect number of nodes in digital device\.",
+                "Found 6, should be 7",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 35",
+                r"Device instance UBUF!BUF2: Incorrect number of nodes in digital device\. Found",
+                "3, should be 4",
+                r"Netlist error in file ErrorMessageTest\.cir at or near line 34",
+                r"Device instance UINV!INV1: Incorrect number of nodes in digital device\. Found",
+                "3, should be 4",
+            ][..],
+        ),
+        (
             XyceExpectedFailureKind::Bug702DuplicateExternalInitcond,
             &[".INITCOND line may appear only once."][..],
         ),
@@ -24527,7 +24576,7 @@ fn expected_failure_oracles_retain_exact_removed_wrapper_policies() {
 }
 
 #[test]
-fn expected_failure_oracle_census_is_exactly_fifty_two_distinct_records() {
+fn expected_failure_oracle_census_is_exactly_fifty_three_distinct_records() {
     let root = expected_failure_test_root();
     let runner = XyceTestRunner::new(&root, XyceRunnerConfig::default());
     let mut records = runner
@@ -24675,6 +24724,10 @@ fn expected_failure_oracle_census_is_exactly_fifty_two_distinct_records() {
                 XyceExpectedFailureKind::Issue455DuplicateDcSourceFunction,
             ),
             (
+                XYCE_DIGITAL_NODE_COUNTS_EXPECTED_FAILURE_RECORD.to_string(),
+                XyceExpectedFailureKind::DigitalIncorrectNodeCounts,
+            ),
+            (
                 XYCE_FOURIER_BAD_LINE3_EXPECTED_FAILURE_RECORD.to_string(),
                 XyceExpectedFailureKind::FourierBadLine3OutputSymbols,
             ),
@@ -24762,7 +24815,7 @@ fn expected_failure_oracle_census_is_exactly_fifty_two_distinct_records() {
         .collect::<BTreeSet<_>>();
     assert_eq!(
         contracts.len(),
-        52,
+        53,
         "each record requires a distinct contract"
     );
 }
@@ -24891,6 +24944,10 @@ fn expected_failure_oracles_run_end_to_end_with_distinct_contracts() {
         (
             "Netlists/Message/Device/DeviceBlock_extractNodes_1.cir",
             "expected_failure_message_missing_device_nodes_parse",
+        ),
+        (
+            "Netlists/DIGITAL/ErrorMessageTest.cir",
+            "expected_failure_digital_incorrect_node_counts_parse",
         ),
         (
             "Netlists/Certification_Tests/BUG_702/dup-external.cir",
