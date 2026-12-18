@@ -17,6 +17,14 @@ impl Derivative {
         self.0.binary64()
     }
 
+    /// The derivative as an ordinary double, when it is one: `None` once
+    /// it holds an exponent outside binary64's normal range.
+    #[inline]
+    #[doc(hidden)]
+    pub fn regular(self) -> Option<Value> {
+        self.0.is_regular().then(|| self.0.binary64())
+    }
+
     #[inline]
     #[doc(hidden)]
     pub fn abs(self) -> Self {

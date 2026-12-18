@@ -793,6 +793,7 @@ impl SpiceOp {
 
     /// The operation's value at `args`, which must hold [`Self::arity`]
     /// operands.
+    #[inline]
     pub fn eval(self, args: &[Value]) -> Value {
         assert_eq!(
             args.len(),
