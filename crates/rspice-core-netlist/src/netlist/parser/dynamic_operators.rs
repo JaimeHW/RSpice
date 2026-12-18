@@ -30,10 +30,13 @@ use crate::netlist::expr::DEFAULT_RANDOM_SEED;
 use crate::netlist::lexer::parse_spice_value_complete;
 use crate::netlist::{ElementProvenance, SynthesizedTransferForm};
 
-/// Impedance of the delay line and its termination. A lossless line falls
-/// back to a milliohm series resistance at DC, so a high impedance keeps that
-/// fallback a part-per-billion error in the operating point and its history.
-const DELAY_LINE_IMPEDANCE: f64 = 1e6;
+/// Impedance of a delay line and of the resistor that matches it at its
+/// source. Its far end is open, so no current flows at DC and the far end is
+/// the source's voltage exactly, whatever series resistance the lossless
+/// line falls back to there; in time and frequency the source-matched line
+/// delivers the source's voltage delayed. A low impedance keeps an authored
+/// GSHUNT from loading the matching resistor.
+const DELAY_LINE_IMPEDANCE: f64 = 1.0;
 
 /// One operator call located in an expression.
 struct Call {
@@ -471,8 +474,10 @@ pub(super) enum DelayTime {
     Deferred(String),
 }
 
-/// Launch `input` into a matched lossless line of `delay` owned by `owner`,
-/// appending its elements; returns the expression of its delayed far end.
+/// Launch `input` through a matching resistor into a lossless line of
+/// `delay` owned by `owner`, open at its far end, appending its elements;
+/// returns the expression of the delayed far end. The resistor is noiseless:
+/// the line only delays its input.
 pub(super) fn delay_line(
     owner: &str,
     ordinal: usize,
@@ -491,6 +496,7 @@ pub(super) fn delay_line(
         DelayTime::Fixed(value) => (Some(value), Vec::new()),
         DelayTime::Deferred(text) => (None, vec![("TD".to_string(), text)]),
     };
+    let source = node("DLYS");
     let launch = node("DLYI");
     let far = node("DLYO");
     elements.push(Element {
@@ -502,7 +508,19 @@ pub(super) fn delay_line(
             multiplicity: SourceMultiplicity::default(),
             jacobian: true,
         },
-        nodes: vec![launch.clone(), "0".to_string()],
+        nodes: vec![source.clone(), "0".to_string()],
+        provenance: internal(&source),
+    });
+    elements.push(Element {
+        name: node("RDLY"),
+        kind: ElementKind::Resistor {
+            value: DELAY_LINE_IMPEDANCE,
+            value_expr: None,
+            model: None,
+            instance_params: vec![("NOISY".to_string(), 0.0)],
+            deferred_params: Vec::new(),
+        },
+        nodes: vec![source, launch.clone()],
         provenance: internal(&launch),
     });
     elements.push(Element {
@@ -516,18 +534,6 @@ pub(super) fn delay_line(
             deferred_params,
         },
         nodes: vec![launch, "0".to_string(), far.clone(), "0".to_string()],
-        provenance: internal(&far),
-    });
-    elements.push(Element {
-        name: node("RDLY"),
-        kind: ElementKind::Resistor {
-            value: DELAY_LINE_IMPEDANCE,
-            value_expr: None,
-            model: None,
-            instance_params: Vec::new(),
-            deferred_params: Vec::new(),
-        },
-        nodes: vec![far.clone(), "0".to_string()],
         provenance: internal(&far),
     });
     format!("V({far})")

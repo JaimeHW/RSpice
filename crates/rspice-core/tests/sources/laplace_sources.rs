@@ -269,6 +269,37 @@ fn delay_factor_shifts_the_step_response() {
     }
 }
 
+/// A delay factor's line is matched at its source and open at its far end,
+/// so at DC no current flows and the output is its input with no divider.
+/// Its matching resistor is noiseless, so the delay adds no noise: an ideal
+/// source drives `out` from a node `vin` holds, and `out` has none.
+#[test]
+fn a_delay_factor_passes_dc_unscaled_and_adds_no_noise() {
+    let deck = "* pure delay\nvin in 0 dc 1.234567890123 ac 1\nrin in 0 1k\n\
+                E1 out 0 in 0 Laplace=exp(-s*1u)\nrl out 0 1k\n.end\n";
+    let out = op_voltage(deck, "out");
+    assert_eq!(out, 1.234567890123, "the delayed operating point");
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let noise = Engine::new(SimulationConfig::default())
+        .run_noise_named_with_input_source_and_abort(
+            &netlist,
+            "out",
+            None,
+            "vin",
+            &[1e3, 1e5],
+            300.15,
+            &rspice_core::NoAbort,
+        )
+        .expect("noise solves");
+    for point in &noise {
+        assert_eq!(
+            point.output_noise_density, 0.0,
+            "output noise at {} Hz",
+            point.frequency
+        );
+    }
+}
+
 /// LTspice's HalfSlope example: the square root has no rational realization.
 const HALF_SLOPE: &str = "G2 0 b a 0 Laplace=1/sqrt(1+1u*s)/(1+5n*s)**2\nR1 b 0 1";
 
