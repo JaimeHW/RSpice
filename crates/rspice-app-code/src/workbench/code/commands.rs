@@ -190,6 +190,14 @@ pub enum SourceRequest {
         schematic: CellViewRef,
         net: String,
     },
+    /// Open `schematic` with its SPICE directive note `note` selected and
+    /// centred, saying which of its lines (`line`, from 1) wrote the netlist
+    /// line, or none for the comments that open and close the note's block.
+    ShowDirectiveNote {
+        schematic: CellViewRef,
+        note: u64,
+        line: Option<usize>,
+    },
     /// Apply the preferred quick fix at the netlist editor's caret.
     ApplyNetlistQuickFix,
     /// Apply the fix the netlist finding offers, pressed on its row.
@@ -236,6 +244,11 @@ pub enum CodeHandOff {
     ShowNetInSchematic {
         schematic: CellViewRef,
         net: String,
+    },
+    ShowDirectiveNote {
+        schematic: CellViewRef,
+        note: u64,
+        line: Option<usize>,
     },
     OpenDroppedDeck(Vec<egui::DroppedFile>),
     /// Add file…: ask for the file a line of the deck kept as text names,

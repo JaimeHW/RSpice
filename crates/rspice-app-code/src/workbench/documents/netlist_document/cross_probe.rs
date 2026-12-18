@@ -195,6 +195,14 @@ pub enum SchematicTarget {
     Instance(CellInstanceUse),
     /// A net the line's card connects, in the cell view the line belongs to.
     Net { schematic: CellViewRef, net: String },
+    /// The SPICE directive note of `schematic` that wrote the line, and the
+    /// note's line it is, from 1; `None` for the comments that open and close
+    /// the note's block.
+    DirectiveNote {
+        schematic: CellViewRef,
+        note: u64,
+        line: Option<usize>,
+    },
 }
 
 /// Why a line of the generated netlist has nowhere on the schematic to show.
@@ -210,11 +218,11 @@ pub(crate) fn generated_netlist_in_front(netlist: &NetlistDocumentState) -> bool
     netlist.front.shows_generated() && netlist.front.include().is_none()
 }
 
-/// Where the generated line under the caret came from: the net under the
-/// caret when the line's card connects it, else the instance the line is
-/// the card of. The generator recorded both as it wrote the line; a line it
-/// wrote for no instance (a comment, an analysis, an added line, `.end`) has
-/// nowhere to go.
+/// Where the generated line under the caret came from: the SPICE directive
+/// note that wrote it, the net under the caret when the line's card connects
+/// it, else the instance the line is the card of. The generator recorded each
+/// as it wrote the line; a line it wrote for no instance and no note (a
+/// comment, an analysis, an added line, `.end`) has nowhere to go.
 pub(crate) fn schematic_target(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -224,6 +232,13 @@ pub(crate) fn schematic_target(
         .and_then(|artifact| artifact.source_map_entry(netlist.cursor_line + 1))
         .ok_or(NO_SCHEMATIC_SOURCE)?;
     let schematic = CellViewRef::from_key(entry.view_identity()).ok_or(NO_SCHEMATIC_SOURCE)?;
+    if let Some((note, line)) = entry.directive_note() {
+        return Ok(SchematicTarget::DirectiveNote {
+            schematic,
+            note,
+            line,
+        });
+    }
     if let Some(CaretName::Node { name, .. }) = name
         && let Some(net) = entry
             .nets()

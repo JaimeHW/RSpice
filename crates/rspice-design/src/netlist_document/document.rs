@@ -339,6 +339,11 @@ pub struct GeneratedSourceMapEntry {
     /// The nets the line's card connects, as the netlist names them.
     #[serde(default)]
     nets: Vec<String>,
+    /// The SPICE directive note of the view that wrote the line, and the
+    /// note's line it is (from 1); no line for the comments that open and
+    /// close the note's block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directive_note: Option<(u64, Option<usize>)>,
 }
 
 impl GeneratedSourceMapEntry {
@@ -361,6 +366,7 @@ impl GeneratedSourceMapEntry {
             instance_identity,
             component_identity,
             nets: Vec::new(),
+            directive_note: None,
         };
         value.validate_identity()?;
         Ok(value)
@@ -370,6 +376,14 @@ impl GeneratedSourceMapEntry {
     #[must_use]
     pub fn with_nets(mut self, nets: Vec<String>) -> Self {
         self.nets = nets;
+        self
+    }
+
+    /// The entry, saying the view's SPICE directive note `note` wrote the
+    /// line as its line `line` (from 1), or as a comment of its block.
+    #[must_use]
+    pub fn with_directive_note(mut self, note: u64, line: Option<usize>) -> Self {
+        self.directive_note = Some((note, line));
         self
     }
 
@@ -414,6 +428,14 @@ impl GeneratedSourceMapEntry {
     #[must_use]
     pub fn nets(&self) -> &[String] {
         &self.nets
+    }
+
+    /// The SPICE directive note that wrote the line, and the note's line it
+    /// is (from 1), or `None` for the comments that open and close the
+    /// note's block.
+    #[must_use]
+    pub const fn directive_note(&self) -> Option<(u64, Option<usize>)> {
+        self.directive_note
     }
 
     /// The identity the generator writes for one schematic component.

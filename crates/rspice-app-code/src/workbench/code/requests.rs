@@ -169,6 +169,17 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
         SourceRequest::ShowNetInSchematic { schematic, net } => {
             return Some(CodeHandOff::ShowNetInSchematic { schematic, net });
         }
+        SourceRequest::ShowDirectiveNote {
+            schematic,
+            note,
+            line,
+        } => {
+            return Some(CodeHandOff::ShowDirectiveNote {
+                schematic,
+                note,
+                line,
+            });
+        }
         SourceRequest::ApplyNetlistQuickFix => {
             // Add file… asks for the file, which the shell's pickers do.
             if let Some(request) =

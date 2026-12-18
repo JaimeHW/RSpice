@@ -749,9 +749,10 @@ fn editor_takes(wb: &WorkbenchSession, command: SourceCommand) -> bool {
 }
 
 /// Open the schematic the generated line under the caret was written from,
-/// at the net under the caret when the line connects it, else at the
-/// instance the line is the card of. The name is read from the text as it
-/// stands, not from the frame before.
+/// at the SPICE directive note that wrote the line, at the net under the
+/// caret when the line connects it, else at the instance the line is the
+/// card of. The name is read from the text as it stands, not from the frame
+/// before.
 pub(crate) fn show_in_schematic(cx: &mut Cx<'_, SourceFeature>) {
     if !cross_probe::generated_netlist_in_front(&cx.state.netlist) {
         return;
@@ -765,6 +766,17 @@ pub(crate) fn show_in_schematic(cx: &mut Cx<'_, SourceFeature>) {
             cx.wb
                 .outbox
                 .push(SourceRequest::ShowNetInSchematic { schematic, net });
+        }
+        Ok(cross_probe::SchematicTarget::DirectiveNote {
+            schematic,
+            note,
+            line,
+        }) => {
+            cx.wb.outbox.push(SourceRequest::ShowDirectiveNote {
+                schematic,
+                note,
+                line,
+            });
         }
         Err(reason) => {
             let text = cx.wb.messages().format(

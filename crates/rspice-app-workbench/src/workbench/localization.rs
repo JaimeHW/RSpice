@@ -798,6 +798,10 @@ define_messages! {
     NetlistFindingOutOfDate => "That finding is from an earlier version of the text.",
     NetlistFindingFileGone => "{file} is no longer an include of the deck.",
     NetlistCannotShowInSchematic => "Cannot show the line in the schematic: {reason}.",
+    // SPICE directive notes, the one place for a design's extra cards: Show
+    // in schematic on a netlist line a note wrote.
+    NetlistLineFromDirectiveLine => "Line {line} of the selected SPICE directive wrote this netlist line.",
+    NetlistLineFromDirective => "The selected SPICE directive wrote this netlist line.",
     NetlistPlotVector => "Plot {vector}",
     NetlistCannotPlot => "Cannot plot: {reason}.",
     NetlistComparisonNoChanges => "No changes",

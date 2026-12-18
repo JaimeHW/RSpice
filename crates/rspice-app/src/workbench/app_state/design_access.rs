@@ -268,4 +268,68 @@ impl AppState {
         );
         Ok(())
     }
+
+    /// Show the SPICE directive note `id` of `cell_view` selected and
+    /// centred, and say which of its lines (from 1) wrote the generated
+    /// netlist's line: none for the comments that open and close the note's
+    /// block.
+    pub(crate) fn show_note_writing_netlist_line(
+        &mut self,
+        cell_view: CellViewRef,
+        id: u64,
+        line: Option<usize>,
+    ) {
+        use rspice_app_workbench::workbench::localization::MessageId;
+
+        if self.select_directive_note(cell_view, id) {
+            let messages = self.workbench.messages();
+            let notice = match line {
+                Some(line) => messages.format(
+                    MessageId::NetlistLineFromDirectiveLine,
+                    &[("line", &line.to_string())],
+                ),
+                None => messages.text(MessageId::NetlistLineFromDirective),
+            };
+            self.prompt(notice);
+        }
+    }
+
+    /// Open `cell_view` with its SPICE directive note `id` selected and
+    /// centred. A drawing that no longer holds the note says so; `false`
+    /// then.
+    pub(crate) fn select_directive_note(&mut self, cell_view: CellViewRef, id: u64) -> bool {
+        use rspice_app_workbench::workbench::localization::MessageId;
+
+        self.open_workspace_view(cell_view.clone());
+        let Some(point) = self
+            .model
+            .schematic
+            .document()
+            .design_notes
+            .iter()
+            .find(|note| note.id == id)
+            .map(|note| note.pos)
+        else {
+            let refusal = self.workbench.messages().format(
+                MessageId::ProblemRouteNoDirectiveNote,
+                &[("view", &cell_view.display_path())],
+            );
+            self.prompt(refusal);
+            return false;
+        };
+        let mut selection = rspice_design::schematic::selection::Selection::default();
+        selection.select_design_note(id);
+        let sheet = self
+            .model
+            .multi_sheet_catalog()
+            .and_then(|catalog| catalog.sheet_for_object(id));
+        self.navigation().show_on_schematic(
+            rspice_app_workbench::workbench::framework::requests::ShowOnSchematic {
+                cell_view,
+                sheet,
+                point,
+                selection,
+            },
+        )
+    }
 }

@@ -411,6 +411,13 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
                     .prompt(format!("Net {net} is not on {} any more.", schematic.cell));
             }
         }
+        CodeHandOff::ShowDirectiveNote {
+            schematic,
+            note,
+            line,
+        } => app
+            .state
+            .show_note_writing_netlist_line(schematic, note, line),
         CodeHandOff::OpenDroppedDeck(dropped) => {
             let new_project = !app.state.platform.project_lifecycle.is_open();
             app.state.open_dropped_deck(&dropped, new_project);

@@ -496,20 +496,41 @@ fn compiler_dependency_locator(
 }
 
 /// The netlist's line map as the netlist document keeps it: each line's cell
-/// view, the component its card writes, and the nets it connects, as the
-/// generator recorded them while writing the line. A line no cell view writes
-/// belongs to the design's own netlist.
+/// view, the component its card writes, the nets it connects and the SPICE
+/// directive note it was written from, as the generator recorded them while
+/// writing the line. A line no cell view writes belongs to the design's own
+/// netlist.
+///
+/// A note is written as one block: a comment that opens it, the note's lines
+/// as they stand, and a comment that closes it, each recorded for the note.
+/// So the note's line a deck line is counts from the block's first line, and
+/// the two comments are none of its lines.
 fn generated_source_map(
     model: &Model,
     source: &str,
     line_map: &[rspice_simulation::netlist_gen::WrittenLine],
 ) -> Result<Vec<GeneratedSourceMapEntry>, String> {
     let root = model.workspace.content.simulation_root_reference();
+    let same_note = |index: usize, written: &rspice_simulation::netlist_gen::WrittenLine| {
+        line_map
+            .get(index)
+            .is_some_and(|other| other.note == written.note && other.cell_view == written.cell_view)
+    };
+    let mut block_start = 0;
     source
         .lines()
         .enumerate()
         .map(|(index, _)| {
             let written = line_map.get(index);
+            let note = written.and_then(|written| {
+                let note = written.note?;
+                if index == 0 || !same_note(index - 1, written) {
+                    block_start = index;
+                }
+                let line = index - block_start;
+                let closing = !same_note(index + 1, written);
+                Some((note, (line > 0 && !closing).then_some(line)))
+            });
             let view = written
                 .and_then(|written| written.cell_view.as_ref())
                 .unwrap_or(&root);
@@ -525,11 +546,15 @@ fn generated_source_map(
                     }),
             )
             .map_err(|error| error.to_string())?;
-            Ok(entry.with_nets(
+            let entry = entry.with_nets(
                 written
                     .map(|written| written.nets.clone())
                     .unwrap_or_default(),
-            ))
+            );
+            Ok(match note {
+                Some((note, line)) => entry.with_directive_note(note, line),
+                None => entry,
+            })
         })
         .collect()
 }

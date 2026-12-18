@@ -600,39 +600,7 @@ fn open_analysis(
 /// Show the SPICE directive note `id` of `cell_view` selected and centred,
 /// and say which of its lines the finding is on.
 fn show_directive_note(app: &mut RSpiceApp, cell_view: CellViewRef, id: u64, line: usize) {
-    app.state.open_workspace_view(cell_view.clone());
-    let Some(point) = app
-        .state
-        .model
-        .schematic
-        .document()
-        .design_notes
-        .iter()
-        .find(|note| note.id == id)
-        .map(|note| note.pos)
-    else {
-        let refusal = app.state.workbench.messages().format(
-            MessageId::ProblemRouteNoDirectiveNote,
-            &[("view", &cell_view.display_path())],
-        );
-        app.state.prompt(refusal);
-        return;
-    };
-    let mut selection = rspice_design::schematic::selection::Selection::default();
-    selection.select_design_note(id);
-    let sheet = app
-        .state
-        .model
-        .multi_sheet_catalog()
-        .and_then(|catalog| catalog.sheet_for_object(id));
-    if app.state.navigation().show_on_schematic(
-        rspice_app_workbench::workbench::framework::requests::ShowOnSchematic {
-            cell_view,
-            sheet,
-            point,
-            selection,
-        },
-    ) {
+    if app.state.select_directive_note(cell_view, id) {
         let notice = app.state.workbench.messages().format(
             MessageId::ProblemRouteDirectiveLine,
             &[("line", &line.to_string())],

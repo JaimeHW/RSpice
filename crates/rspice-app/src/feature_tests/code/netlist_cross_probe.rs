@@ -11,8 +11,8 @@ use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::netlist_document::editor_id_in;
 use rspice_app_state::state::{
-    CellViewRef, Component, ComponentType, GeneratedSourceMapEntry, Library, LibraryCellInstance,
-    Point, PortDirection, PortSpec, SchematicState, View, ViewType,
+    CellViewRef, Component, ComponentType, DesignNote, DesignNoteKind, GeneratedSourceMapEntry,
+    Library, LibraryCellInstance, Point, PortDirection, PortSpec, SchematicState, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
@@ -307,6 +307,94 @@ fn a_line_no_schematic_wrote_offers_nothing_and_says_why() {
         replay.key(Key::Escape, Modifiers::NONE);
         replay.key(Key::F12, Modifiers::ALT);
         assert_eq!(replay.app.state.workbench.workspace, Workspace::Netlist);
+    }
+}
+
+/// Show in schematic on a line a SPICE directive note wrote opens the
+/// design with that note selected and says which of the note's lines wrote
+/// it; on the comment that opens the note's block, it names no line.
+#[test]
+fn a_line_a_directive_note_wrote_selects_that_note() {
+    const NOTE: u64 = 9_101;
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.workspace = Workspace::Design;
+    let top = app.state.model.schematic.document_mut_for_test();
+    top.components.push(resistor(R9, "R9", Point::new(0, 0)));
+    top.design_notes.push(
+        DesignNote::new(
+            NOTE,
+            Point::new(400, 400),
+            DesignNoteKind::SpiceDirective,
+            "* start-up\n.nodeset v(out)=0.5",
+        )
+        .expect("a directive note"),
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let design = app.state.model.workspace.content.active_view.clone();
+    let mut replay = Replay::of(app);
+    replay
+        .app
+        .execute_command_key(SourceCommand::GenerateNetlist.key());
+    replay.frames(Vec::new());
+    let lines = replay
+        .app
+        .state
+        .model
+        .simulation
+        .source
+        .netlist_content
+        .split('\n')
+        .count();
+    let card = (1..=lines)
+        .find(|line| shown_line(&replay, *line) == ".nodeset v(out)=0.5")
+        .expect("the deck writes the note's card");
+    let opening = card - 2;
+    assert!(
+        shown_line(&replay, opening).starts_with("* SPICE directive note"),
+        "{}",
+        shown_line(&replay, opening)
+    );
+
+    for (line, said) in [
+        (
+            card,
+            "Line 2 of the selected SPICE directive wrote this netlist line.",
+        ),
+        (
+            opening,
+            "The selected SPICE directive wrote this netlist line.",
+        ),
+    ] {
+        replay
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .clear();
+        replay.app.state.workbench.workspace = Workspace::Netlist;
+        replay.frames(Vec::new());
+        caret_at(&mut replay, line, 1);
+
+        replay.key(Key::F12, Modifiers::ALT);
+
+        let state = &replay.app.state;
+        assert_eq!(state.workbench.workspace, Workspace::Design, "line {line}");
+        assert_eq!(state.model.workspace.content.active_view, design);
+        assert_eq!(
+            state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .single_design_note(),
+            Some(NOTE),
+            "line {line}"
+        );
+        assert_eq!(state.prompt_text(), Some(said));
     }
 }
 
