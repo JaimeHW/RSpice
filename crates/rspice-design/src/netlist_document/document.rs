@@ -945,12 +945,24 @@ impl NetlistDocument {
         id: NetlistDocumentId,
         generated_artifact: GeneratedArtifact,
     ) -> Result<Self, DocumentError> {
+        Self::from_generated_at(id, generated_artifact, ObjectRevision::INITIAL)
+    }
+
+    /// The document `id` showing `generated_artifact` at `revision`: what
+    /// [`Self::update_generated_artifact`] makes of the document at the
+    /// revision before, made where there is none to update, or wherever the
+    /// artifact was built.
+    pub fn from_generated_at(
+        id: NetlistDocumentId,
+        generated_artifact: GeneratedArtifact,
+        revision: ObjectRevision,
+    ) -> Result<Self, DocumentError> {
         generated_artifact.validate()?;
         let source = generated_artifact.source.clone();
         let include_directives = parse_include_directives(&source);
         let value = Self {
             id,
-            revision: ObjectRevision::INITIAL,
+            revision,
             content_digest: generated_artifact.content_digest,
             provenance: SourceProvenance {
                 generated: Some(generated_artifact.provenance.clone()),
