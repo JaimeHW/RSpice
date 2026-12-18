@@ -34,7 +34,7 @@ impl Component {
     ///
     /// A VCVS, VCCS, CCVS or CCCS is lowered by a polynomial or by either
     /// output limit. An op-amp is written as a VCVS and is lowered by either
-    /// rail; it has no polynomial, and a blank rail is no rail.
+    /// rail; it has no polynomial. A blank limit or rail is none.
     pub fn behavioral_lowering(&self) -> Option<BehavioralLowering> {
         let (upper_key, lower_key) = match self.kind {
             ComponentType::OpAmp | ComponentType::Vcvs | ComponentType::Ccvs => ("vmax", "vmin"),
@@ -42,17 +42,17 @@ impl Component {
             _ => return None,
         };
         let params = crate::parameters::parse_params_string(&self.params);
+        let authored = |key: &str| {
+            params
+                .get(key)
+                .filter(|value| !value.trim().is_empty())
+                .cloned()
+        };
         let lowering = if self.kind == ComponentType::OpAmp {
-            let rail = |key: &str| {
-                params
-                    .get(key)
-                    .filter(|value| !value.trim().is_empty())
-                    .cloned()
-            };
             BehavioralLowering {
                 polynomial: None,
-                lower: rail(lower_key),
-                upper: rail(upper_key),
+                lower: authored(lower_key),
+                upper: authored(upper_key),
             }
         } else {
             BehavioralLowering {
@@ -61,8 +61,8 @@ impl Component {
                     .map(|value| value.trim())
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned),
-                lower: params.get(lower_key).cloned(),
-                upper: params.get(upper_key).cloned(),
+                lower: authored(lower_key),
+                upper: authored(upper_key),
             }
         };
         (lowering.polynomial.is_some() || lowering.lower.is_some() || lowering.upper.is_some())

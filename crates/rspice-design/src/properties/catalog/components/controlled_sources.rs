@@ -337,9 +337,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmax")
                 .with_display_name("Max output")
-                .with_description("Positive output rail (clipping)")
+                .with_description("Positive output rail; left blank, the output has none")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_order(40)
                 .with_category("Limits"),
@@ -347,9 +347,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmin")
                 .with_display_name("Min output")
-                .with_description("Negative output rail (clipping)")
+                .with_description("Negative output rail; left blank, the output has none")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(-1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_order(41)
                 .with_category("Limits"),
@@ -557,9 +557,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmax")
                 .with_display_name("Max output")
-                .with_description("Maximum output voltage (clipping)")
+                .with_description("Highest output voltage; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_visibility(in_mode(GAIN_MODE))
                 .with_order(40)
@@ -568,9 +568,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmin")
                 .with_display_name("Min output")
-                .with_description("Minimum output voltage (clipping)")
+                .with_description("Lowest output voltage; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(-1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_visibility(in_mode(GAIN_MODE))
                 .with_order(41)
@@ -645,9 +645,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("imax")
                 .with_display_name("Max output")
-                .with_description("Maximum output current")
+                .with_description("Highest output current; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("A")
                 .with_visibility(in_mode(GAIN_MODE))
                 .with_order(40)
@@ -656,9 +656,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("imin")
                 .with_display_name("Min output")
-                .with_description("Minimum output current")
+                .with_description("Lowest output current; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(-1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("A")
                 .with_visibility(in_mode(GAIN_MODE))
                 .with_order(41)
@@ -729,8 +729,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmax")
                 .with_display_name("Max output")
+                .with_description("Highest output voltage; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_order(40)
                 .with_category("Limits"),
@@ -738,8 +739,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("vmin")
                 .with_display_name("Min output")
+                .with_description("Lowest output voltage; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(-1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("V")
                 .with_order(41)
                 .with_category("Limits"),
@@ -807,8 +809,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("imax")
                 .with_display_name("Max output")
+                .with_description("Highest output current; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("A")
                 .with_order(40)
                 .with_category("Limits"),
@@ -816,8 +819,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("imin")
                 .with_display_name("Min output")
+                .with_description("Lowest output current; left blank, the output is not limited")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(-1e308))
+                .with_default(PropertyValue::expression(""))
                 .with_unit("A")
                 .with_order(41)
                 .with_category("Limits"),
