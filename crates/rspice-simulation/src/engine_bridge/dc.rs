@@ -315,14 +315,6 @@ impl EngineBridge {
 
             evidence.family = DcSweepFamily::Nested { axes };
             for member in 0..evidence.member_count() {
-                // Every outer source's value at this member, nearest the
-                // primary first.
-                let coordinates = evidence
-                    .member_coordinates(member)
-                    .into_iter()
-                    .map(|(source, value)| format!("{source}={value:.16e}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 ensure_not_aborted(abort)?;
                 let sweep_results = points
                     .by_ref()
@@ -334,8 +326,11 @@ impl EngineBridge {
                 ensure_not_aborted(abort)?;
                 let mut point_measurements =
                     rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results);
+                // A measurement names its member as the member's curves do,
+                // point included, so an outer list that repeats a value
+                // still gives each member's measurement a name of its own.
                 for measurement in &mut point_measurements {
-                    measurement.name = format!("{} [{coordinates}]", measurement.name);
+                    measurement.name = evidence.member_trace_name(&measurement.name, member);
                 }
                 measurements.extend(point_measurements);
                 ensure_not_aborted(abort)?;

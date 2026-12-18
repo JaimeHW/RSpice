@@ -196,3 +196,33 @@ fn a_three_source_dc_card_runs_in_the_app_as_the_engine_tables_it() {
         );
     }
 }
+
+/// An outer list may step one value twice. Each member's measurement still
+/// gets a name of its own, the member's point included as its curves carry
+/// it, so the sweep runs rather than failing on a repeated name.
+#[test]
+fn a_repeated_outer_list_value_names_each_members_measurement_apart() {
+    const DECK: &str = "Repeated outer value\nV1 in 0 0\nV2 b 0 0\nR1 in out 1k\n\
+                        R2 b out 1k\nR3 out 0 1k\n.meas dc vmax max V(out)\n\
+                        .dc V1 0 1 0.5 V2 LIST 2 -1 2\n.end\n";
+    let run = super::test_execution::run_manual_batch(DECK);
+    let analysis = &run.analyses[0];
+    assert!(analysis.success, "{:?}", analysis.error_message);
+    let measured = analysis
+        .measurements
+        .iter()
+        .map(|measurement| (measurement.name.as_str(), measurement.value))
+        .collect::<Vec<_>>();
+    // V(out) is (V1 + V2) / 3, largest at V1 = 1.
+    let expected = [
+        ("VMAX [V2=2; point 1]", 1.0),
+        ("VMAX [V2=-1; point 2]", 0.0),
+        ("VMAX [V2=2; point 3]", 1.0),
+    ];
+    assert_eq!(measured.len(), expected.len(), "{measured:?}");
+    for ((name, value), (expected_name, expected_value)) in measured.iter().zip(expected) {
+        assert_eq!(*name, expected_name);
+        let value = value.expect("each member measures its maximum");
+        assert!((value - expected_value).abs() < 1e-12, "{name}: {value}");
+    }
+}
