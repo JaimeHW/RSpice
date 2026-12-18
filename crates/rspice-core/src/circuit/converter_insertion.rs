@@ -147,6 +147,9 @@ pub enum ConverterSource {
     Parameter(String),
     /// The one rail that reaches the boundary, at its level in volts.
     Inferred { source: String, level: f64 },
+    /// The DPWR pin of the PSpice U-device on the boundary, at its level in
+    /// volts.
+    DevicePower { device: String, level: f64 },
     /// No supply reaches the boundary; the default level, in volts.
     Default(f64),
     /// ngspice's auto-bridge default.
@@ -427,6 +430,9 @@ impl fmt::Display for ConverterSource {
             Self::RuleSet(name) => write!(f, "rule set {name}"),
             Self::Parameter(name) => write!(f, ".param {name}"),
             Self::Inferred { source, level } => write!(f, "inferred from {source} = {level} V"),
+            Self::DevicePower { device, level } => {
+                write!(f, "DPWR pin of {device} = {level} V")
+            }
             Self::Default(level) => write!(f, "default {level} V"),
             Self::AutoBridge => f.write_str("ngspice auto-bridge default"),
             Self::Template(key) => write!(f, "template {key}"),

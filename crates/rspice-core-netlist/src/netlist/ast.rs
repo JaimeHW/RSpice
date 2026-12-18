@@ -883,8 +883,10 @@ pub enum ElementKind {
     Xspice {
         /// Code model type name (e.g., "gain", "d_and", "adc_bridge")
         model: String,
-        /// Internal metadata for PSpice U-device frontend lowering. This is
-        /// consumed by parser normalization before simulation.
+        /// Internal metadata for PSpice U-device frontend lowering. Parser
+        /// normalization applies its timing model as a generated model card;
+        /// the record stays for the device's power pins, which the builder's
+        /// boundary supply resolver reads.
         pspice_u_timing: Option<PspiceUTiming>,
         /// Port connections with type information
         ports: Vec<XspicePort>,
@@ -1089,6 +1091,7 @@ pub struct PspiceUTiming {
     pub delay_mode: PspiceUTimingMode,
     /// Digital power and ground nodes carried by a PSpice U-device.
     ///
+    /// The device's analog boundaries convert at the DPWR pin's supply, and
     /// Xyce's `DIG` code model uses these pins as the analog reference rails
     /// for its input loads and finite-impedance outputs.  They are retained
     /// here instead of being folded into the typed XSPICE port list so the

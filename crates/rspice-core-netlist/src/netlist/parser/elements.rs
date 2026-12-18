@@ -2700,9 +2700,9 @@ const PSPICE_CONVERTER_BITS_MAX: usize = 52;
 /// a conversion is busy, is `~rdy`. `DAC(n) dpwr dgnd out ref gnd msb..lsb`
 /// drives `out` over the same span. The bits are listed least significant
 /// first, so PSpice's order is reversed. The builder takes the delays from
-/// the `UADC`/`UDAC` timing card. The power pins and the I/O model are
-/// dropped: the digital pins convert at analog boundaries as every other
-/// digital pin does, which [`note_pspice_converter_io_models`] states.
+/// the `UADC`/`UDAC` timing card. The digital pins convert at analog
+/// boundaries at the power pins' supply, as every other U-device's do; the
+/// I/O model is dropped, which [`pspice_converter_io_model_note`] states.
 fn parse_pspice_u_converter(
     name: &str,
     fields: &[String],
@@ -2812,8 +2812,8 @@ fn parse_pspice_u_converter(
 }
 
 /// The note a deck with PSpice `ADC`/`DAC` primitives gets once, naming
-/// each: their power pins and I/O models are dropped. Read before the
-/// timing cards are resolved, while the converters still carry them.
+/// each: their I/O models are dropped. Read before the timing cards are
+/// resolved, while the converters still carry them.
 pub(super) fn pspice_converter_io_model_note(
     elements: &[Element],
     subcircuits: &[SubcircuitDef],
@@ -2841,8 +2841,8 @@ pub(super) fn pspice_converter_io_model_note(
         0,
         "pspice-converter-io-model",
         format!(
-            "RSpice converts the digital pins of {names} at analog boundaries from vcc or the \
-             rail that reaches them, not from PSpice I/O models"
+            "RSpice converts the digital pins of {names} at analog boundaries at their DPWR \
+             supply, not through PSpice I/O models"
         ),
     );
     note.severity = DiagnosticSeverity::Note;
@@ -2876,20 +2876,14 @@ fn parse_pspice_u_add(
                 name
             ),
         })?;
-    let mut pspice_u_timing =
-        pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num).ok_or_else(
-            || ParseError::Syntax {
-                line: line_num,
-                message: format!(
-                    "PSpice ADD U-device '{}' requires a valid timing model",
-                    name
-                ),
-            },
-        )?;
-    pspice_u_timing.power_pins = Some((
-        normalize_pspice_u_node(&fields[2]),
-        normalize_pspice_u_node(&fields[3]),
-    ));
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
+        .ok_or_else(|| ParseError::Syntax {
+            line: line_num,
+            message: format!(
+                "PSpice ADD U-device '{}' requires a valid timing model",
+                name
+            ),
+        })?;
     debug_assert_eq!(pspice_u_timing.timing_model, timing_model);
 
     for (role, pin) in [
@@ -3074,14 +3068,7 @@ fn parse_pspice_simple_u_gate_instance(
 
     let pspice_u_timing = pins
         .get(gate.input_count + 1)
-        .and_then(|token| pspice_u_timing_from_token(token, fields, params, line_num))
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+        .and_then(|token| pspice_u_timing_from_token(token, fields, params, line_num));
 
     // Xyce's generic U-gates accept a scalar IC/IC1 instance parameter.  U
     // devices are also valid inside subcircuits, so a formal such as
@@ -3387,14 +3374,7 @@ fn parse_pspice_u_dff(
     let prebar = pspice_u_active_low_control_port(&pins[0], elements);
     let clrbar = pspice_u_active_low_control_port(&pins[1], elements);
     let clk = pspice_u_required_digital_port(&pins[2], "clock", fields, line_num, elements)?;
-    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num);
     let instance_params =
         parse_pspice_u_sequential_ic_params(&pins[required..], name, line_num, params)?;
     let d_offset = 3;
@@ -3451,14 +3431,7 @@ fn parse_pspice_u_tff(
     let clock = pspice_u_required_digital_port(&pins[1], "clock", fields, line_num, elements)?;
     let output = pspice_u_nullable_conductance_output_port(&pins[2]);
     let inverted_output = pspice_u_nullable_conductance_output_port(&pins[3]);
-    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num);
     let instance_params =
         parse_pspice_u_sequential_ic_params(&pins[required..], name, line_num, params)?;
     push_pspice_u_xspice_element_with_params(
@@ -3527,14 +3500,7 @@ fn parse_pspice_u_vector_gate_array(
     }
 
     let output_offset = input_total;
-    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num);
     for gate_index in 0..gate_count {
         let input_start = gate_index * input_count;
         let inputs = pins[input_start..input_start + input_count]
@@ -4942,14 +4908,7 @@ fn parse_pspice_u_jkff(
     let clrbar = pspice_u_active_low_control_port(&pins[1], elements);
     let clkbar =
         pspice_u_required_inverted_digital_port(&pins[2], "clock", fields, line_num, elements)?;
-    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num);
     let instance_params =
         parse_pspice_u_sequential_ic_params(&pins[required..], name, line_num, params)?;
     let j_offset = 3;
@@ -5022,14 +4981,7 @@ fn parse_pspice_u_dlatch(
     let prebar = pspice_u_active_low_control_port(&pins[0], elements);
     let clrbar = pspice_u_active_low_control_port(&pins[1], elements);
     let enable = pspice_u_required_digital_port(&pins[2], "enable", fields, line_num, elements)?;
-    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num)
-        .map(|mut timing| {
-            timing.power_pins = Some((
-                normalize_pspice_u_node(&fields[2]),
-                normalize_pspice_u_node(&fields[3]),
-            ));
-            timing
-        });
+    let pspice_u_timing = pspice_u_timing_from_token(&pins[required - 1], fields, params, line_num);
     let instance_params =
         parse_pspice_u_sequential_ic_params(&pins[required..], name, line_num, params)?;
     let d_offset = 3;
@@ -5526,10 +5478,17 @@ fn pspice_u_timing_from_token(
     line_num: usize,
 ) -> Option<PspiceUTiming> {
     let timing_model = pspice_u_timing_model_token(raw)?;
+    // Every U line names its DPWR and DGND nodes right after the primitive.
+    let power_pins = fields.get(2..4).map(|pins| {
+        (
+            normalize_pspice_u_node(&pins[0]),
+            normalize_pspice_u_node(&pins[1]),
+        )
+    });
     Some(PspiceUTiming {
         timing_model,
         delay_mode: pspice_u_delay_mode(fields, fields.len(), params, line_num),
-        power_pins: None,
+        power_pins,
         xyce_y_rail_nodes: None,
     })
 }

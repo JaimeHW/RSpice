@@ -926,8 +926,8 @@ fn a_pspice_converter_import_says_once_that_its_io_models_are_dropped() {
     assert_eq!(
         notes,
         [
-            "RSpice converts the digital pins of U1 and U2 at analog boundaries from vcc or the \
-          rail that reaches them, not from PSpice I/O models"
+            "RSpice converts the digital pins of U1 and U2 at analog boundaries at their DPWR \
+             supply, not through PSpice I/O models"
         ]
     );
 }

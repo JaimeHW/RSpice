@@ -10,6 +10,8 @@
 //! through the passive network is the supply, said out loud; no rail is 3.3 V,
 //! said out loud; two rails is a refusal naming both. A `.param vcc` and a
 //! `connectrules` `vsup` both outrank the derivation and stay silent.
+//!
+//! A PSpice U-device names its supply: its DPWR pin, which outranks both.
 
 use std::path::{Path, PathBuf};
 
@@ -494,4 +496,144 @@ fn two_rails_with_an_explicit_supply_parameter_build() {
         1.8,
     );
     assert!(warnings.is_empty(), "nothing is derived: {warnings:?}");
+}
+
+//=============================================================================
+// A PSpice U-device converts at its DPWR pin
+//=============================================================================
+
+/// Run `body` with every supply line it logs, notes included, collected,
+/// deduplicated and sorted.
+fn supply_lines_of<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let (value, lines) = log_capture::lines_logged(log::LevelFilter::Info, body);
+    let mut lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("boundary net"))
+        .collect();
+    lines.sort();
+    lines.dedup();
+    (value, lines)
+}
+
+/// A PSpice inverter on `line`, its input a 5 V pulse that rises at 10 ns,
+/// after the cards in `header`.
+fn u_inverter_deck(header: &str, line: &str) -> String {
+    format!(
+        "* PSpice U inverter\n\
+         {header}\
+         VIN in 0 PULSE(0 5 10n 1n 1n 50n 100n)\n\
+         {line}\n\
+         .model D0_GATE UGATE (TPLHTY=5n TPHLTY=5n)\n\
+         .model IO_STD UIO (DRVH=96.4 DRVL=104)\n\
+         RL out 0 10k\n\
+         .end\n"
+    )
+}
+
+/// The inverter's output before the input rises, and once its fall has
+/// settled.
+fn assert_inverter_swings(label: &str, result: &TransientResult, supply: f64) {
+    assert_level(
+        &format!("{label}_high"),
+        value_at(result, "out", 5e-9),
+        supply,
+    );
+    assert_level(&format!("{label}_low"), value_at(result, "out", 35e-9), 0.0);
+}
+
+#[test]
+fn a_u_device_converts_at_its_dpwr_pin_whatever_vcc_says() {
+    let deck = u_inverter_deck(
+        ".param vcc=3.3\nVDD vdd 0 5\n",
+        "U1 INV vdd 0 in out D0_GATE IO_STD",
+    );
+    let (result, lines) = supply_lines_of(|| run(&deck, 40e-9, 0.5e-9));
+    assert_inverter_swings("u_dpwr_5v", &result, 5.0);
+    assert_eq!(
+        lines,
+        [
+            "supply for boundary net 'IN' is the DPWR pin of U1, net 'VDD' = 5 V, bound live",
+            "supply for boundary net 'OUT' is the DPWR pin of U1, net 'VDD' = 5 V, bound live",
+        ]
+    );
+}
+
+/// PSpice's DIGIFPWR holds `$G_DPWR` at 5 V when the deck does not drive it.
+#[test]
+fn an_undriven_global_dpwr_converts_at_five_volts() {
+    let deck = u_inverter_deck("", "U1 INV $G_DPWR $G_DGND in out D0_GATE IO_STD");
+    let (result, lines) = supply_lines_of(|| run(&deck, 40e-9, 0.5e-9));
+    assert_inverter_swings("u_global_dpwr", &result, 5.0);
+    assert_eq!(
+        lines,
+        [
+            "supply for boundary net 'IN' is the DPWR pin of U1 at 5 V",
+            "supply for boundary net 'OUT' is the DPWR pin of U1 at 5 V",
+        ]
+    );
+}
+
+/// A library part takes its rails through `OPTIONAL:` pins: the global ones
+/// unless its X line names others.
+#[test]
+fn a_library_part_converts_at_the_rail_its_optional_pins_reach() {
+    let part = ".subckt INVS A Y\n\
+                + optional: DPWR=$G_DPWR DGND=$G_DGND\n\
+                U1 INV DPWR DGND A Y D0_GATE IO_STD\n\
+                .ends\n";
+    for (label, header, line, supply) in [
+        (
+            "part_global_rails",
+            "VDD $G_DPWR 0 5\n",
+            "X1 in out INVS",
+            5.0,
+        ),
+        (
+            "part_named_rails",
+            "VDD vdd3 0 3.3\n",
+            "X1 in out vdd3 0 INVS",
+            3.3,
+        ),
+    ] {
+        let deck = u_inverter_deck(&format!("{header}{part}"), line);
+        let (result, lines) = supply_lines_of(|| run(&deck, 40e-9, 0.5e-9));
+        assert_inverter_swings(label, &result, supply);
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("the DPWR pin of X1.U1")),
+            "{label}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn u_devices_at_different_supplies_on_one_net_are_refused() {
+    let deck = u_inverter_deck(
+        "VDD vdd 0 5\nVCC vcc 0 3.3\nRm mid 0 10k\n",
+        "U1 INV vdd 0 in mid D0_GATE IO_STD\nU2 INV vcc 0 mid out D0_GATE IO_STD",
+    );
+    let error = build_error(&deck);
+    println!("SUPPLY refusal={error}");
+    assert!(
+        error.contains(
+            "boundary net 'MID' connects U-device U1, whose DPWR net 'VDD' is at 5 V, \
+             and U-device U2, whose DPWR net 'VCC' is at 3.3 V"
+        ),
+        "the refusal names both devices and both levels, got: {error}"
+    );
+}
+
+#[test]
+fn a_u_device_whose_dgnd_is_off_ground_is_refused() {
+    let deck = u_inverter_deck(
+        "VDD vdd 0 5\nVG vg 0 1\n",
+        "U1 INV vdd vg in out D0_GATE IO_STD",
+    );
+    let error = build_error(&deck);
+    println!("SUPPLY refusal={error}");
+    assert!(
+        error.contains("U-device U1, whose DGND net 'VG' is held at 1 V by VG"),
+        "the refusal names the device, the net and its level, got: {error}"
+    );
 }

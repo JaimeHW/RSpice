@@ -30,11 +30,11 @@
 //! [`crate::netlist::analyze_supply_reachability`], which owns both rules.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::SimulationError;
 use crate::circuit::{ConverterInsertion, ConverterSource};
-use crate::netlist::{Element, Netlist, analyze_supply_reachability};
+use crate::netlist::{Element, ElementKind, Netlist, analyze_supply_reachability};
 use crate::notice::BoundarySupplyKind;
 
 /// The level a boundary converts against when the deck names no supply and no
@@ -52,6 +52,25 @@ pub(super) const DEFAULT_BOUNDARY_SUPPLY: crate::Value = 3.3;
 /// same volt through different arithmetic, not to merge nearby supplies: 1.8 V
 /// and 1.85 V are two supplies and the refusal should say so.
 const SUPPLY_LEVEL_TOLERANCE: crate::Value = 1e-9;
+
+/// PSpice's global digital supply net, which its default TTL supply
+/// `DIGIFPWR` holds at [`PSPICE_DEFAULT_DIGITAL_SUPPLY`] when the deck does
+/// not drive it (PSpice User's Guide, chapter 15, "Default digital power
+/// supplies").
+const PSPICE_DEFAULT_DPWR: &str = "$G_DPWR";
+
+/// The level `DIGIFPWR` gives `$G_DPWR`, in volts. Its ground, `$G_DGND`, is
+/// at 0 V.
+const PSPICE_DEFAULT_DIGITAL_SUPPLY: crate::Value = 5.0;
+
+/// A PSpice U-device's digital power and ground pins, which PSpice converts
+/// each of its analog boundaries against.
+#[derive(Debug, Clone)]
+struct DevicePowerPins {
+    device: String,
+    dpwr: String,
+    dgnd: String,
+}
 
 /// Where one boundary net's supply came from.
 #[derive(Debug, Clone)]
@@ -78,6 +97,19 @@ pub(super) enum SupplyDerivation {
     /// only a statement naming a net outranks it.
     #[cfg(feature = "veriloga")]
     Attribute { attribute: String, net: String },
+    /// The PSpice U-devices on this net name their own supply: PSpice
+    /// converts each of their pins at its device's DPWR. `device` is the
+    /// first of them. `node` is the DPWR net the boundary binds to live; it
+    /// is `None` for PSpice's default supply, and for devices whose DPWR nets
+    /// differ but sit at one level.
+    Device {
+        device: String,
+        level: crate::Value,
+        node: Option<String>,
+    },
+    /// The U-devices on this net name supplies one converter per net cannot
+    /// follow: DPWR levels that differ, or a DGND above ground.
+    DeviceRefused { reason: String },
 }
 
 #[cfg(feature = "veriloga")]
@@ -102,6 +134,9 @@ pub(super) struct BoundarySupplies<'a> {
     parameter: String,
     elements: &'a [Element],
     reference: Option<&'a str>,
+    /// The PSpice U-devices whose digital pins touch each net, by upper-case
+    /// net name.
+    device_power: BTreeMap<String, Vec<DevicePowerPins>>,
     /// Worked out when the first boundary net asks, so a design with no
     /// boundary never walks its sources for rails.
     reachability: OnceCell<crate::netlist::SupplyReachability>,
@@ -132,6 +167,7 @@ impl<'a> BoundarySupplies<'a> {
             parameter,
             elements: flat_elements,
             reference,
+            device_power: device_power_by_net(flat_elements),
             reachability: OnceCell::new(),
             reported: RefCell::new(BTreeSet::new()),
         }
@@ -144,10 +180,16 @@ impl<'a> BoundarySupplies<'a> {
 
     /// One boundary net's supply.
     ///
-    /// `scoped` is a value the deck stated for this net specifically -- the
-    /// subcircuit-scoped `vcc` the flattener records for a hierarchical
-    /// instance -- and outranks the design-wide parameter, as it always has.
+    /// The PSpice U-devices on the net outrank everything: their DPWR pins
+    /// are the deck's own statement of the supply each of their pins
+    /// converts at. `scoped` is a value the deck stated for this net
+    /// specifically -- the subcircuit-scoped `vcc` the flattener records for
+    /// a hierarchical instance -- and outranks the design-wide parameter, as
+    /// it always has.
     pub(super) fn resolve(&self, node_label: &str, scoped: Option<crate::Value>) -> ResolvedSupply {
+        if let Some(resolved) = self.device_supply(node_label) {
+            return resolved;
+        }
         if let Some(level) = scoped.filter(|value| value.is_finite()).or(self.declared) {
             return ResolvedSupply {
                 level,
@@ -180,6 +222,83 @@ impl<'a> BoundarySupplies<'a> {
                 },
             },
         }
+    }
+
+    /// The supply the PSpice U-devices on `node_label` name, if any of them
+    /// names one RSpice can find.
+    ///
+    /// A device's DPWR net converts at the one rail that reaches it, bound
+    /// live; an undriven `$G_DPWR` at PSpice's default 5 V; a DPWR net no rail
+    /// reaches names nothing, and the net falls back to the rails that reach
+    /// it. PSpice gives every device pin its own converter while RSpice
+    /// converts a net once, so devices whose supplies disagree are refused,
+    /// and so is a DGND a rail holds above ground, because the converters
+    /// are referenced to ground.
+    fn device_supply(&self, node_label: &str) -> Option<ResolvedSupply> {
+        let devices = self.device_power.get(&node_label.to_ascii_uppercase())?;
+        let refused = |reason: String| ResolvedSupply {
+            level: DEFAULT_BOUNDARY_SUPPLY,
+            derivation: SupplyDerivation::DeviceRefused { reason },
+        };
+        let mut supplies: Vec<(&DevicePowerPins, crate::Value, Option<&str>)> = Vec::new();
+        for pins in devices {
+            if let Some(rail) = self.distinct_rails(&pins.dgnd).first() {
+                return Some(refused(format!(
+                    "boundary net '{node_label}' connects U-device {}, whose DGND net '{}' is \
+                     held at {} V by {}. PSpice converts the device's pins against that net, but \
+                     RSpice's boundary converters are referenced to ground, so it will not \
+                     convert them.",
+                    pins.device, pins.dgnd, rail.level, rail.source
+                )));
+            }
+            match self.distinct_rails(&pins.dpwr).as_slice() {
+                [] if pins.dpwr.eq_ignore_ascii_case(PSPICE_DEFAULT_DPWR) => {
+                    supplies.push((pins, PSPICE_DEFAULT_DIGITAL_SUPPLY, None));
+                }
+                [] => {}
+                [only] => supplies.push((pins, only.level, Some(pins.dpwr.as_str()))),
+                many => {
+                    let named = many
+                        .iter()
+                        .map(|rail| format!("{} = {} V", rail.source, rail.level))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Some(refused(format!(
+                        "boundary net '{node_label}' connects U-device {}, whose DPWR net '{}' \
+                         is reached by {} supply rails at different levels ({named}); RSpice \
+                         will not choose one of them for you.",
+                        pins.device,
+                        pins.dpwr,
+                        many.len()
+                    )));
+                }
+            }
+        }
+        let ((first, level, node), rest) = supplies.split_first()?;
+        if let Some((other, other_level, _)) = rest
+            .iter()
+            .find(|(_, other, _)| !same_level(*other, *level))
+        {
+            return Some(refused(format!(
+                "boundary net '{node_label}' connects U-device {}, whose DPWR net '{}' is at {level} \
+                 V, and U-device {}, whose DPWR net '{}' is at {other_level} V. PSpice converts \
+                 each device's pins at its own supply, but RSpice converts a net once, so it will \
+                 not choose one of them.",
+                first.device, first.dpwr, other.device, other.dpwr
+            )));
+        }
+        let shared_node = node.filter(|node| {
+            rest.iter()
+                .all(|(_, _, other)| other.is_some_and(|other| other.eq_ignore_ascii_case(node)))
+        });
+        Some(ResolvedSupply {
+            level: *level,
+            derivation: SupplyDerivation::Device {
+                device: first.device.clone(),
+                level: *level,
+                node: shared_node.map(str::to_string),
+            },
+        })
     }
 
     /// The rails that reach `node_label`, one per distinct level.
@@ -235,6 +354,9 @@ impl<'a> BoundarySupplies<'a> {
         derivation: &SupplyDerivation,
         live: bool,
     ) -> Result<(), SimulationError> {
+        if let SupplyDerivation::DeviceRefused { reason } = derivation {
+            return Err(SimulationError::Circuit(reason.clone()));
+        }
         if let SupplyDerivation::Ambiguous { rails } = derivation {
             let named = rails
                 .iter()
@@ -260,7 +382,30 @@ impl<'a> BoundarySupplies<'a> {
         }
 
         let (kind, level, from, stated) = match derivation {
-            SupplyDerivation::Declared { .. } | SupplyDerivation::Ambiguous { .. } => {
+            SupplyDerivation::Declared { .. }
+            | SupplyDerivation::Ambiguous { .. }
+            | SupplyDerivation::DeviceRefused { .. } => {
+                return Ok(());
+            }
+            SupplyDerivation::Device {
+                device,
+                level,
+                node,
+            } => {
+                match node {
+                    Some(net) if live => log::info!(
+                        "supply for boundary net '{node_label}' is the DPWR pin of {device}, net \
+                         '{net}' = {level} V, bound live"
+                    ),
+                    Some(net) => log::info!(
+                        "supply for boundary net '{node_label}' is the DPWR pin of {device}, net \
+                         '{net}' = {level} V"
+                    ),
+                    None => log::info!(
+                        "supply for boundary net '{node_label}' is the DPWR pin of {device} at \
+                         {level} V"
+                    ),
+                }
                 return Ok(());
             }
             #[cfg(feature = "veriloga")]
@@ -352,11 +497,13 @@ pub(super) fn live_supply_net(bridge: &super::PlannedXspiceAutoBridge) -> Option
     }
     match bridge.supply.as_ref()? {
         SupplyDerivation::Derived { node, .. } => Some(node),
+        SupplyDerivation::Device { node, .. } => node.as_deref(),
         #[cfg(feature = "veriloga")]
         SupplyDerivation::Attribute { net, .. } => Some(net),
         SupplyDerivation::Declared { .. }
         | SupplyDerivation::Defaulted
-        | SupplyDerivation::Ambiguous { .. } => None,
+        | SupplyDerivation::Ambiguous { .. }
+        | SupplyDerivation::DeviceRefused { .. } => None,
     }
 }
 
@@ -432,13 +579,20 @@ pub(super) fn supply_source(derivation: Option<&SupplyDerivation>) -> ConverterS
             source: source.clone(),
             level: *level,
         },
+        Some(SupplyDerivation::Device { device, level, .. }) => ConverterSource::DevicePower {
+            device: device.clone(),
+            level: *level,
+        },
         #[cfg(feature = "veriloga")]
         Some(SupplyDerivation::Attribute { attribute, .. }) => {
             ConverterSource::PortAttribute(attribute.clone())
         }
-        Some(SupplyDerivation::Ambiguous { .. } | SupplyDerivation::Defaulted) | None => {
-            ConverterSource::Default(DEFAULT_BOUNDARY_SUPPLY)
-        }
+        Some(
+            SupplyDerivation::Ambiguous { .. }
+            | SupplyDerivation::DeviceRefused { .. }
+            | SupplyDerivation::Defaulted,
+        )
+        | None => ConverterSource::Default(DEFAULT_BOUNDARY_SUPPLY),
     }
 }
 
@@ -489,6 +643,39 @@ pub(super) fn report_supply_port(
         binding.net,
         binding.source
     );
+}
+
+/// The PSpice U-devices whose digital pins touch each net, and the DPWR and
+/// DGND nets they name, by upper-case net name.
+fn device_power_by_net(elements: &[Element]) -> BTreeMap<String, Vec<DevicePowerPins>> {
+    let mut by_net: BTreeMap<String, Vec<DevicePowerPins>> = BTreeMap::new();
+    for element in elements {
+        let ElementKind::Xspice {
+            ports,
+            pspice_u_timing: Some(timing),
+            ..
+        } = &element.kind
+        else {
+            continue;
+        };
+        let Some((dpwr, dgnd)) = &timing.power_pins else {
+            continue;
+        };
+        let pins = DevicePowerPins {
+            device: element.name.clone(),
+            dpwr: dpwr.clone(),
+            dgnd: dgnd.clone(),
+        };
+        for port in ports.iter().filter(|port| port.is_digital()) {
+            for net in port.node_names() {
+                by_net
+                    .entry(net.to_ascii_uppercase())
+                    .or_default()
+                    .push(pins.clone());
+            }
+        }
+    }
+    by_net
 }
 
 fn same_level(left: crate::Value, right: crate::Value) -> bool {

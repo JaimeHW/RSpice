@@ -4188,7 +4188,6 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
             .find(|candidate| candidate.name.eq_ignore_ascii_case(&timing.timing_model))
         else {
             if let Some(params) = pspice_u_builtin_timing_params(&timing.timing_model, model) {
-                pspice_u_timing.take();
                 let alias_name =
                     unique_pspice_u_timing_model_name(scope, &element.name, existing_names);
                 generated_models.push(ModelDef {
@@ -4209,8 +4208,10 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
         if !pspice_u_timing_model_supported(model, timing_model) {
             continue;
         }
+        // The record stays: its timing is applied here, and its power pins are
+        // the supply the device's analog boundaries convert at.
         let timing = pspice_u_timing
-            .take()
+            .as_ref()
             .expect("PSpice U timing metadata should still be present");
         let alias_name = unique_pspice_u_timing_model_name(scope, &element.name, existing_names);
         let alias =

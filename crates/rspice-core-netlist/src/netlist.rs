@@ -13282,7 +13282,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -13333,7 +13340,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("DPWR".to_string(), "DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -13484,7 +13498,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -13549,7 +13570,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -13603,7 +13631,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert_eq!(
                     ports,
                     &[
@@ -13748,7 +13783,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert_ne!(model, "d_buffer");
                 assert_eq!(
                     ports,
@@ -13833,7 +13875,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert_eq!(
                     ports,
                     &[
@@ -14178,7 +14227,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -14271,7 +14327,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 model.as_str()
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
@@ -14375,7 +14438,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert_eq!(
                     ports,
                     &[
@@ -14440,7 +14510,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert!(
                     netlist
                         .models
@@ -14509,7 +14586,14 @@ mod tests {
                 pspice_u_timing,
                 ..
             } => {
-                assert!(pspice_u_timing.is_none());
+                // The timing became the generated model; the record stays for
+                // the device's power pins.
+                assert_eq!(
+                    pspice_u_timing
+                        .as_ref()
+                        .and_then(|timing| timing.power_pins.clone()),
+                    Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                );
                 assert_eq!(
                     ports,
                     &[
@@ -14607,7 +14691,14 @@ mod tests {
                     pspice_u_timing,
                     ..
                 } => {
-                    assert!(pspice_u_timing.is_none());
+                    // The timing became the generated model; the record stays for
+                    // the device's power pins.
+                    assert_eq!(
+                        pspice_u_timing
+                            .as_ref()
+                            .and_then(|timing| timing.power_pins.clone()),
+                        Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                    );
                     model.as_str()
                 }
                 other => panic!("expected XSPICE lowering, got {other:?}"),
