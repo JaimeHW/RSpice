@@ -860,24 +860,47 @@ fn outline_group_row(
     response.clicked()
 }
 
-/// Open the file an include line of the open deck names, as the check read
-/// it, else where it is found now.
+/// Open the file an include line of the deck's file in front names, as the
+/// check read it from that file, else where it is found now from that
+/// file's folder, as the engine looks.
 fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Result<(), String> {
-    let traced = parts
+    use crate::workbench::documents::deck_files;
+    let owner = crate::workbench::documents::netlist_document::active_deck_file_in(parts.netlist)
+        .map(|file| file.path.clone());
+    let named: Vec<_> = parts
         .netlist
         .diagnostics
         .includes()
         .iter()
-        .find(|include| include.requested == requested)
-        .map(|include| include.path.clone());
+        .filter(|include| include.requested == requested)
+        .collect();
+    // Two files may each name a `models.inc` that is another file.
+    let traced = match owner.as_deref() {
+        Some(owner) => named
+            .iter()
+            .find(|include| include.owner == owner)
+            .or_else(|| {
+                let identity = deck_files::file_identity(owner);
+                named
+                    .iter()
+                    .find(|include| deck_files::file_identity(&include.owner) == identity)
+            }),
+        None => named.first(),
+    }
+    .map(|include| include.path.clone());
     #[cfg(not(target_arch = "wasm32"))]
     let traced = traced.or_else(|| {
-        parts.netlist.open_deck.as_ref().and_then(|deck| {
-            crate::workbench::documents::deck_files::resolve_include(parts.model, deck, requested)
-        })
+        let owner = owner.or_else(|| {
+            parts
+                .netlist
+                .open_deck
+                .as_ref()
+                .map(|deck| deck.root.path.clone())
+        })?;
+        deck_files::resolve_include(parts.model, &owner, requested)
     });
     let path = traced.ok_or_else(|| format!("Include '{requested}' was not found."))?;
-    crate::workbench::documents::deck_files::show_include(
+    deck_files::show_include(
         parts.model,
         parts.netlist,
         parts.open_documents,

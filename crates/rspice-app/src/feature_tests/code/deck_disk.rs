@@ -508,6 +508,94 @@ fn an_include_found_only_in_the_projects_include_folders_runs() {
     assert!(netlist.to_lowercase().contains("dpdk"), "{netlist}");
 }
 
+/// Where the navigator, left of the editor, paints `label` alone.
+fn navigator_row(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    fn walk(shape: &egui::epaint::Shape, label: &str, found: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                found.push(text.visual_bounding_rect());
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, label, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, label, &mut found);
+    }
+    found.retain(|rect| rect.center().x < 300.0);
+    assert_eq!(found.len(), 1, "one navigator row reads {label}: {found:?}");
+    found[0].center()
+}
+
+/// An include row of an include in front opens the file that include
+/// names from its own folder, as the engine reads it, not a file of the
+/// same name beside the deck, which the deck names too.
+#[test]
+fn a_nested_include_opens_from_the_folder_of_the_file_that_names_it() {
+    let folder = Folder::new();
+    folder.write("b.inc", ".model dtop d is=1e-14\n");
+    let nested = folder.write("lib/b.inc", ".model dlib d is=2e-14\n");
+    let named = folder.write("lib/a.inc", "* a\n.include b.inc\n");
+    let deck = folder.write(
+        "deck.cir",
+        "* nested\n.include b.inc\n.include lib/a.inc\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dlib\n.op\n.end\n",
+    );
+    let mut app = app_with_deck(&deck);
+    app.state.workbench.activate(Workspace::Netlist);
+    app.state.workbench.navigator_visible = true;
+    let found = deck_files::resolve_include(&app.state.model, &named, "b.inc");
+    assert_eq!(
+        found.as_deref().map(deck_files::file_identity),
+        Some(deck_files::file_identity(&nested)),
+        "found from the folder of the file that names it before any check"
+    );
+    let state = &mut app.state;
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        &named,
+        state.workbench.messages(),
+    )
+    .expect("a.inc opens");
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    let at = navigator_row(&frame(&ctx, &mut app, DESKTOP), "b.inc");
+
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let frame_with = crate::workbench::app::veriloga_design_tests::frame_with;
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::PointerMoved(at), press(true)],
+    );
+    frame_with(&ctx, &mut app, DESKTOP, vec![press(false)]);
+    frame(&ctx, &mut app, DESKTOP);
+
+    let shown = rspice_app_code::workbench::documents::netlist_document::active_deck_file_in(
+        &app.state.code.netlist,
+    )
+    .map(|file| deck_files::file_identity(&file.path));
+    assert_eq!(
+        shown,
+        Some(deck_files::file_identity(&nested)),
+        "{:?}",
+        app.state.prompt_text()
+    );
+}
+
 /// New deck writes a file the deck is read from; a relative and an
 /// absolute include written in it are read from there, and nothing asks
 /// where the deck comes from (NL-17).

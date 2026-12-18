@@ -3748,18 +3748,17 @@ pub fn show_include(
     )
 }
 
-/// The file an include line of the open deck names as `requested`: beside
-/// the deck, else in the project's include search chain, the first one that
-/// exists.
+/// The file an include line of the file at `owner` names as `requested`:
+/// beside that file, else in the project's include search chain, the first
+/// one that exists, as the engine looks.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
-pub fn resolve_include(model: &Model, deck: &OpenDeck, requested: &str) -> Option<PathBuf> {
+pub fn resolve_include(model: &Model, owner: &Path, requested: &str) -> Option<PathBuf> {
     let requested = Path::new(requested.trim_matches(|c| c == '"' || c == '\''));
     if requested.is_absolute() {
         return requested.is_file().then(|| requested.to_path_buf());
     }
-    deck.root
-        .path
+    owner
         .parent()
         .map(Path::to_path_buf)
         .into_iter()
