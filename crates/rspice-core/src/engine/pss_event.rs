@@ -500,7 +500,8 @@ enum EventCause {
     /// carry.
     VerilogA(String),
     /// A code model whose state event shooting carries: a logic gate,
-    /// Schmitt trigger, flip-flop or counter.
+    /// Schmitt trigger, flip-flop, counter, phase detector or
+    /// sample-and-hold.
     Logic(String),
 }
 
@@ -562,7 +563,7 @@ impl EventCause {
                 format!("Verilog-A instance '{name}' keeps a state of its own between time points")
             }
             Some(Self::Logic(name)) => {
-                format!("logic device '{name}' switches its output inside the period")
+                format!("device '{name}' changes the state it stores inside the period")
             }
             None => "the circuit changes state inside the period".to_owned(),
         }
@@ -585,7 +586,7 @@ pub(in crate::engine) fn native_carrier_refusal(
         Some(EventCause::Mixed(_)) => "a steady state without a running HDL scheduler",
         Some(EventCause::Switch(_)) => "a steady state in which no switch changes state",
         Some(EventCause::VerilogA(_)) => "a steady state in which no device keeps such a state",
-        Some(EventCause::Logic(_)) => "a steady state in which no logic output switches",
+        Some(EventCause::Logic(_)) => "a steady state in which no device changes its stored state",
         None => "a steady state in which nothing changes state",
     };
     const RUNS: &str = " PAC, PXF from one input, PNOISE, STB and PSTB do run around it.";

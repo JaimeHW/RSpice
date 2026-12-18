@@ -90,10 +90,46 @@ impl CodeModel for PhaseDetectorModel {
     }
 
     fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        // Event shooting carries the state ([`Self::event_state`]); harmonic
+        // balance and the shooting of smooth circuits do not.
         XspicePeriodicSupport::Unsupported(
-            "a phase detector stores which edge came first at the accepted steps its inputs \
-             crossed at, which no period map carries",
+            "a phase detector stores which edge came first where its inputs crossed, which \
+             only a shooting PSS follows",
         )
+    }
+
+    fn event_state(&self, ctx: &CmContext) -> Option<XspiceEventState> {
+        // The state is -1, 0 or 1: pumping down, idle or pumping up.
+        let state = ctx.state_prev(pfd_slot::STATE);
+        Some(XspiceEventState {
+            words: vec![("state", (state + 1.0) as u64)],
+            reals: Vec::new(),
+            busy: false,
+        })
+    }
+
+    fn restart_event_inputs(&self, ctx: &mut CmContext) {
+        ctx.set_initial_state(pfd_slot::A, ctx.input("a"));
+        ctx.set_initial_state(pfd_slot::B, ctx.input("b"));
+    }
+
+    fn event_thresholds(&self, ctx: &CmContext) -> Vec<XspiceInputThreshold> {
+        // Only a rising edge moves the state, and only short of its end:
+        // A's toward pumping up, B's toward pumping down.
+        let reference = self.detector.reference;
+        let state = ctx.state_prev(pfd_slot::STATE);
+        [
+            ("a", pfd_slot::A, state < 1.0),
+            ("b", pfd_slot::B, state > -1.0),
+        ]
+        .into_iter()
+        .filter(|&(_, slot, moves)| moves && ctx.state_prev(slot) < reference)
+        .map(|(port, _, _)| XspiceInputThreshold {
+            port,
+            level: reference,
+            rising: Some(true),
+        })
+        .collect()
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -249,10 +285,43 @@ impl CodeModel for SampleHoldModel {
     }
 
     fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        // Event shooting carries the held value ([`Self::event_state`]);
+        // harmonic balance and the shooting of smooth circuits do not.
         XspicePeriodicSupport::Unsupported(
-            "a sample-and-hold stores the value it held at the accepted step its sample \
-             input fell at, which no period map carries",
+            "a sample-and-hold stores the value its input had where its sample input crossed, \
+             which only a shooting PSS follows",
         )
+    }
+
+    fn event_state(&self, ctx: &CmContext) -> Option<XspiceEventState> {
+        // The held value is a coordinate. Where S/H is high the output follows
+        // the input and the value is rewritten every step, which a word
+        // tells apart.
+        let tracking = self.tracking && ctx.state_prev(sh_slot::CONTROL) >= self.device.reference;
+        Some(XspiceEventState {
+            words: vec![("tracking", u64::from(tracking))],
+            reals: vec![("held", sh_slot::HELD)],
+            busy: false,
+        })
+    }
+
+    fn restart_event_inputs(&self, ctx: &mut CmContext) {
+        ctx.set_initial_state(sh_slot::CONTROL, ctx.input(self.control_port()));
+        ctx.set_initial_state(sh_slot::INPUT, ctx.input("in"));
+    }
+
+    fn event_thresholds(&self, ctx: &CmContext) -> Vec<XspiceInputThreshold> {
+        // CLK samples rising; S/H starts following rising and holds falling.
+        let reference = self.device.reference;
+        let below = ctx.state_prev(sh_slot::CONTROL) < reference;
+        if !self.tracking && !below {
+            return Vec::new();
+        }
+        vec![XspiceInputThreshold {
+            port: self.control_port(),
+            level: reference,
+            rising: Some(below),
+        }]
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {

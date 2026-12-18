@@ -1115,6 +1115,115 @@ fn a_latch_an_rc_resets_through_a_schmitt_trigger_meets_its_closed_form() {
     }
 }
 
+/// The least and greatest values node `name` takes on a PSS orbit.
+fn orbit_range(analysis: &rspice_core::engine::PssAnalysisResult, name: &str) -> (f64, f64) {
+    let result = &analysis.result;
+    let node = result
+        .node_names
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("{name} solved"));
+    let values = &result.waveforms[node].values;
+    values.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(least, most), &value| (least.min(value), most.max(value)),
+    )
+}
+
+/// `orbit`, a value event shooting certified, is `expected` within the
+/// tolerance it is certified to: the run's relative tolerance of the value
+/// and its voltage tolerance.
+fn assert_certified(what: &str, orbit: f64, expected: f64) {
+    let (reltol, vntol): (f64, f64) = (1e-3, 1e-6);
+    let bound = reltol * expected.abs() + vntol;
+    assert!(
+        (orbit - expected).abs() <= bound,
+        "{what} is {orbit:.9} V on the orbit and {expected:.9} V in closed form, more than \
+         {bound:e} V apart"
+    );
+}
+
+/// A phase detector whose B input rises 1 us after its A input, every 10 us,
+/// pumping 100 uA into 10 kOhm and 1 nF for that microsecond.
+const PHASE_DETECTOR_RC: &str = "* phase detector pumping an RC
+VA a 0 PULSE(0 1 0 1n 1n 4u 10u)
+VB b 0 PULSE(0 1 1u 1n 1n 4u 10u)
+A1 a b 0 0 0 0 out 0 PHASEDET IOUT=100u
+R1 out 0 10k
+C1 out 0 1n
+.end
+";
+
+/// Event shooting carries the phase detector's state through the period:
+/// the RC's least and greatest voltages are the closed form's.
+#[test]
+fn a_phase_detector_pumping_an_rc_meets_its_closed_form() {
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(PHASE_DETECTOR_RC),
+            rspice_core::analysis::PssConfig::new(1e5).with_tstab(5e-5),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let (least, greatest) = orbit_range(&analysis, "out");
+    // Each input trips halfway up its 1 ns edge, so the pump runs for 1 us
+    // a period into R1 beside the detector's 1e10 Ohm output; between
+    // pulses the RC falls back to where the next pulse starts.
+    let (period, width, current): (f64, f64, f64) = (1e-5, 1e-6, 100e-6);
+    let resistance = 1.0 / (1.0 / 10e3 + 1.0 / 1e10);
+    let tau = resistance * 1e-9;
+    let (on, off) = ((-width / tau).exp(), (-(period - width) / tau).exp());
+    let pumped = current * resistance;
+    // v1 = I·R + (v0 − I·R)·on, v0 = v1·off.
+    let start = pumped * (1.0 - on) * off / (1.0 - on * off);
+    let end = start / off;
+    assert_certified("the RC's least voltage", least, start);
+    assert_certified("the RC's greatest voltage", greatest, end);
+}
+
+/// A sample-and-hold whose clock samples a 10 kHz sine twice a period, an
+/// eighth and five eighths of the way through it, holding each through its
+/// 1 kOhm output on 10 nF.
+const SAMPLE_HOLD_RC: &str = "* sample-and-hold sampling a sine twice a period
+VS in 0 SIN(0 1 10k)
+VCLK clk 0 PULSE(0 1 12.5u 1n 1n 10u 50u)
+A1 in 0 clk 0 0 0 out 0 SAMPLEHOLD
+C1 out 0 10n
+.end
+";
+
+/// Event shooting carries the held value through the period: the held
+/// samples, and the output's least and greatest voltages, are the closed
+/// form's.
+#[test]
+fn a_sample_and_hold_sampling_a_sine_meets_its_closed_form() {
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(SAMPLE_HOLD_RC),
+            rspice_core::analysis::PssConfig::new(1e4).with_tstab(5e-4),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let (least, greatest) = orbit_range(&analysis, "out");
+    // The clock trips halfway up its 1 ns edge, 12.5 us and 62.5 us into
+    // each 100 us period, and the output relaxes toward each sample as
+    // tau = 1 kOhm x 10 nF for half a period.
+    let (frequency, period, tau): (f64, f64, f64) = (1e4, 1e-4, 1e-5);
+    let first = 12.5e-6 + 0.5e-9;
+    let samples =
+        [first, first + period / 2.0].map(|time| (std::f64::consts::TAU * frequency * time).sin());
+    let decay = (-(period / 2.0) / tau).exp();
+    // o1 = h0 + (o0 − h0)·d at the second sample, o0 = h1 + (o1 − h1)·d at
+    // the next first one.
+    let at_first =
+        (samples[1] * (1.0 - decay) + samples[0] * (1.0 - decay) * decay) / (1.0 - decay * decay);
+    let at_second = samples[0] + (at_first - samples[0]) * decay;
+    assert_certified(
+        "the output's greatest voltage",
+        greatest,
+        at_second.max(at_first),
+    );
+    assert_certified("the output's least voltage", least, at_second.min(at_first));
+}
+
 /// The times `wave` rises through `level`, interpolated.
 fn rising_crossings(time: &[f64], wave: &[f64], level: f64) -> Vec<f64> {
     wave.windows(2)
