@@ -165,20 +165,20 @@ pub fn efficiency_summary(report: &EfficiencyReport) -> String {
         ),
         (Some(why), None) => format!(
             "Efficiency is not computed, because no input is picked. {why} To pick one, add \
-             .options effinput=<source> to the design's Added lines in the Netlist workspace. \
-             {}.",
+             .options effinput=<source> to the deck, or to a SPICE directive on the \
+             schematic. {}.",
             sentence(&load.stated())
         ),
         (None, Some(why)) => format!(
             "Efficiency is not computed, because no load is picked. {why} To pick one, add \
-             .options effload=<device> to the design's Added lines in the Netlist workspace. \
-             {}.",
+             .options effload=<device> to the deck, or to a SPICE directive on the \
+             schematic. {}.",
             sentence(&input.stated())
         ),
         (Some(input_why), Some(load_why)) => format!(
             "Efficiency is not computed, because neither an input nor a load is picked. \
              {input_why} {load_why} To pick them, add .options effinput=<source> \
-             effload=<device> to the design's Added lines in the Netlist workspace."
+             effload=<device> to the deck, or to a SPICE directive on the schematic."
         ),
     }
 }
@@ -307,10 +307,10 @@ mod tests {
     /// the reactances took.
     #[test]
     fn the_efficiency_summary_states_each_outcome_in_sentences() {
-        let pick_input = "To pick one, add .options effinput=<source> to the design's Added \
-                          lines in the Netlist workspace.";
-        let pick_load = "To pick one, add .options effload=<device> to the design's Added \
-                         lines in the Netlist workspace.";
+        let pick_input = "To pick one, add .options effinput=<source> to the deck, or to a \
+                          SPICE directive on the schematic.";
+        let pick_load = "To pick one, add .options effload=<device> to the deck, or to a \
+                         SPICE directive on the schematic.";
         let cases = [
             (
                 report(device("VDD"), device("RLOAD"), Some(0.9124)),
@@ -356,7 +356,7 @@ mod tests {
                  The circuit has no voltage source that is not periodic to take as the input. \
                  The circuit has no current source and no resistor named RLOAD to take as the \
                  load. To pick them, add .options effinput=<source> effload=<device> to the \
-                 design's Added lines in the Netlist workspace."
+                 deck, or to a SPICE directive on the schematic."
                     .to_owned(),
             ),
             (
