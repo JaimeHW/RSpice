@@ -4,6 +4,8 @@
 
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
+use crate::symbol_generation::GENERATED_WIDTH;
+
 use super::{
     ComponentCategory, FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor,
     FunctionalPin, FunctionalPreset, FunctionalPresetChoice, In, InOut, Out, choice, number, pin,
@@ -12,6 +14,7 @@ use super::{
 
 /// Two terminals on the block's centre line, one each side.
 const TWO_TERMINAL_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 20,
     pins: &[(SymbolPinSide::Left, -30, 0), (SymbolPinSide::Right, 30, 0)],
 };
@@ -20,12 +23,14 @@ const TWO_TERMINAL_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("B", InOut)];
 
 const POTENTIOMETER_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("W", InOut), pin("B", InOut)];
 
-/// The ends on the block's centre line, the wiper on its upper edge.
+/// The ends on the block's centre line, the wiper on its upper edge, high
+/// enough above the zigzag for its arrow.
 const POTENTIOMETER_BLOCK: FunctionalBlock = FunctionalBlock {
-    height: 20,
+    width: GENERATED_WIDTH,
+    height: 40,
     pins: &[
         (SymbolPinSide::Left, -30, 0),
-        (SymbolPinSide::Top, 0, -10),
+        (SymbolPinSide::Top, 0, -20),
         (SymbolPinSide::Right, 30, 0),
     ],
 };
@@ -307,6 +312,7 @@ const RELAY_PINS: &[FunctionalPin] = &[
 /// The coil drawn upright on the left, its terminals top and bottom; the
 /// contact's common below on the right, under its NC and NO terminals.
 const RELAY_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Top, -20, -20),
@@ -447,6 +453,7 @@ const OPTO_PINS: &[FunctionalPin] = &[pin("A", In), pin("K", In), pin("C", Out),
 /// The LED's anode and cathode down the left edge, the phototransistor's
 /// collector and emitter down the right.
 const OPTO_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Left, -30, -10),
@@ -586,6 +593,7 @@ const SCR_PINS: &[FunctionalPin] = &[pin("A", InOut), pin("G", In), pin("K", InO
 
 /// Anode left, cathode right, the gate leaving the cathode side downward.
 const THYRISTOR_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Left, -30, 0),
@@ -786,6 +794,7 @@ const IGBT_PINS: &[FunctionalPin] = &[pin("C", InOut), pin("G", In), pin("E", In
 /// The gate on the left, the collector above and the emitter below, as a
 /// transistor is drawn.
 const IGBT_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Top, 10, -20),

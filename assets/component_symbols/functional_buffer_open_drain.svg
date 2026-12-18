@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Buffer, open drain: the open-output diamond, barred below. Box 60x40, pins a(0,20), y(60,20). -->
 <svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,20 H 14" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 14,4 L 46,20 L 14,36 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 27,17.5 L 29.5,20 L 27,22.5 L 24.5,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 24.5,24 H 29.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 46,20 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,20 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,4 L 50,20 L 10,36 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 24,17.5 L 26.5,20 L 24,22.5 L 21.5,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 21.5,24 H 26.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 50,20 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

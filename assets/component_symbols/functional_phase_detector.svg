@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Phase-frequency detector: block with a phase sign.
+<!-- Phase-frequency detector: block with a phase sign, every pin named.
      Box 60x40, pins a(0,10), b(0,30), out(60,20). -->
 <svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
@@ -8,6 +8,7 @@
   <path d="M 10,4 H 50 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 12.5,13 L 14.5,7 L 16.5,13 M 13.2,11 H 15.8" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 12.5,27 V 33 H 15.5 L 16.5,32 V 31 L 15.5,30 H 12.5 M 15.5,30 L 16.5,29 V 28 L 15.5,27 H 12.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 25,20 A 5,5 0 0 1 35,20 A 5,5 0 0 1 25,20" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 30,13 V 27" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 34.1,17 H 36.1 L 37.1,18 V 22 L 36.1,23 H 34.1 L 33.1,22 V 18 Z M 38.3,17 V 22 L 39.3,23 H 41.3 L 42.3,22 V 17 M 43.5,17 H 47.5 M 45.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21,20 A 4,4 0 0 1 29,20 A 4,4 0 0 1 21,20" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 25,14 V 26" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

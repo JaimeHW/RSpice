@@ -3,6 +3,8 @@
 
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
+use crate::symbol_generation::GENERATED_WIDTH;
+
 use super::{
     FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor, FunctionalPin, In,
     LOGIC_LEVELS, LOGIC_PARAMETERS, LOGIC_TIMING, Out, choice, gate_part, logic_part, pin,
@@ -25,12 +27,13 @@ pub(super) const XNOR: FunctionalPartDescriptor = gate_part(
 
 const TRISTATE_PINS: &[FunctionalPin] = &[pin("A", In), pin("EN", In), pin("Y", Out)];
 
-/// The Buffer's triangle, its enable entering the upper edge.
+/// A buffer triangle, its enable a full pin's length above the upper edge.
 const TRISTATE_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Left, -30, 0),
-        (SymbolPinSide::Top, 0, -20),
+        (SymbolPinSide::Top, -10, -20),
         (SymbolPinSide::Right, 30, 0),
     ],
 };
@@ -88,12 +91,13 @@ const D_FLIP_FLOP_PINS: &[FunctionalPin] = &[
 /// D and the clock left, preset and clear on the upper and lower edges, Q
 /// and its complement right.
 const D_FLIP_FLOP_BLOCK: FunctionalBlock = FunctionalBlock {
-    height: 40,
+    width: GENERATED_WIDTH,
+    height: 60,
     pins: &[
         (SymbolPinSide::Left, -30, -10),
         (SymbolPinSide::Left, -30, 10),
-        (SymbolPinSide::Top, 0, -20),
-        (SymbolPinSide::Bottom, 0, 20),
+        (SymbolPinSide::Top, 0, -30),
+        (SymbolPinSide::Bottom, 0, 30),
         (SymbolPinSide::Right, 30, -10),
         (SymbolPinSide::Right, 30, 10),
     ],

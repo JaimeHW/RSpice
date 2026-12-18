@@ -87,10 +87,11 @@ pub struct FunctionalInputs {
 pub const FUNCTIONAL_INPUTS_SETTING: &str = "INPUTS";
 
 /// Pin geometry a part draws instead of the generated block's: the block
-/// height and, in pin order, the edge each pin meets and its terminal
-/// relative to the block's centre. The block is the generated width.
+/// width and height and, in pin order, the edge each pin meets and its
+/// terminal relative to the block's centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionalBlock {
+    pub width: i32,
     pub height: i32,
     pub pins: &'static [(SymbolPinSide, i32, i32)],
 }
@@ -389,6 +390,7 @@ const OTA_PINS: &[FunctionalPin] = &[
 /// The Op-Amp's triangle and pins, with the bias current entering the lower
 /// edge left of V-, as the LM13700 and CA3080 datasheets draw it.
 const OTA_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
     height: 40,
     pins: &[
         (SymbolPinSide::Left, -30, -10),
@@ -600,6 +602,24 @@ const TIMER_PINS: &[FunctionalPin] = &[
     pin("VCC", Supply),
     pin("GND", Supply),
 ];
+
+/// Three pins down each side, the supply on the upper edge and ground on the
+/// lower, the block wide and tall enough that every pin's name stands inside
+/// it clear of the others.
+const TIMER_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 80,
+    height: 80,
+    pins: &[
+        (SymbolPinSide::Left, -40, -20),
+        (SymbolPinSide::Left, -40, 0),
+        (SymbolPinSide::Left, -40, 20),
+        (SymbolPinSide::Right, 40, -20),
+        (SymbolPinSide::Right, 40, 0),
+        (SymbolPinSide::Right, 40, 20),
+        (SymbolPinSide::Top, 0, -40),
+        (SymbolPinSide::Bottom, 0, 40),
+    ],
+};
 
 /// A bipolar 555; the Process preset fills in a CMOS one.
 const TIMER_PARAMETERS: &[FunctionalParameter] = &[
@@ -1039,6 +1059,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     logic::SR_LATCH,
     FunctionalPartDescriptor {
         preset: Some(TIMER_PRESET),
+        block: Some(TIMER_BLOCK),
         ..logic_part(
             "rspice.functional.timer555",
             "555 Timer",
@@ -1449,17 +1470,17 @@ pub fn functional_block_symbol(binding: &LibraryCellInstance) -> Option<Generate
     let descriptor = functional_part(&binding.builtin_functional.as_ref()?.stable_id)?;
     let inputs = functional_input_count(descriptor, binding).unwrap_or(0);
     let pins = placed_pins(descriptor, inputs);
-    let (height, geometry) = if descriptor.inputs.is_some() {
+    let (width, height, geometry) = if descriptor.inputs.is_some() {
         let (height, rows) = gate_input_rows(inputs);
         let geometry = rows
             .iter()
             .map(|&y| (SymbolPinSide::Left, -GENERATED_WIDTH / 2, y))
             .chain([(SymbolPinSide::Right, GENERATED_WIDTH / 2, 0)])
             .collect::<Vec<_>>();
-        (height, geometry)
+        (GENERATED_WIDTH, height, geometry)
     } else {
         let block = descriptor.block?;
-        (block.height, block.pins.to_vec())
+        (block.width, block.height, block.pins.to_vec())
     };
     let same_pins = binding.terminal_order.len() == pins.len()
         && geometry.len() == pins.len()
@@ -1479,7 +1500,7 @@ pub fn functional_block_symbol(binding: &LibraryCellInstance) -> Option<Generate
                     offset: Point::new(x, y),
                 })
                 .collect(),
-            GENERATED_WIDTH,
+            width,
             height,
         )
     })

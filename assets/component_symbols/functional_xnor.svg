@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- XNOR gate. Box 60x40, pins a(0,10), b(0,30), y(60,20). -->
 <svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,10 H 13.4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 0,30 H 13.4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 7,4 C 12,13 12,27 7,36" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 11,4 C 25,5 34,11 43,20 C 34,29 25,35 11,36 C 16,27 16,13 11,4 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 43,20 A 2.5,2.5 0 0 1 48,20 A 2.5,2.5 0 0 1 43,20" fill="none" stroke="#000000" stroke-width="1"/>
-  <path d="M 48,20 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,10 H 12.43" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,30 H 12.43" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,4 C 15,12.96 15,27.04 10,36" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 14,4 C 26.6,4.96 35.9,11.04 44,20 C 35.9,28.96 26.6,35.04 14,36 C 19,27.04 19,12.96 14,4 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 44,20 A 3,3 0 0 1 50,20 A 3,3 0 0 1 44,20" fill="none" stroke="#000000" stroke-width="1"/>
+  <path d="M 50,20 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

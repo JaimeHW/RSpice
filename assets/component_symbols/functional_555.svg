@@ -1,21 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 555 timer: block with stroked pin names.
-     Box 60x60, pins trig(0,10), thr(0,30), reset(0,50), out(60,10),
-     dis(60,30), ctrl(60,50), vcc(30,0), gnd(30,60). -->
-<svg viewBox="0 0 60 60" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 0,50 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 50,10 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 50,30 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 50,50 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 30,0 V 4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 30,60 V 56" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,4 H 50 V 56 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 12.5,7 H 16.5 M 14.5,7 V 13 M 17.7,13 V 7 H 20.7 L 21.7,8 V 9 L 20.7,10 H 17.7 M 19.7,10 L 21.7,13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 12.5,27 H 16.5 M 14.5,27 V 33 M 17.7,27 V 33 M 21.7,27 V 33 M 17.7,30 H 21.7" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 12.5,53 V 47 H 15.5 L 16.5,48 V 49 L 15.5,50 H 12.5 M 14.5,50 L 16.5,53" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 34.1,7 H 36.1 L 37.1,8 V 12 L 36.1,13 H 34.1 L 33.1,12 V 8 Z M 38.3,7 V 12 L 39.3,13 H 41.3 L 42.3,12 V 7 M 43.5,7 H 47.5 M 45.5,7 V 13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 33.1,27 V 33 H 35.6 L 37.1,31.5 V 28.5 L 35.6,27 Z M 38.8,27 H 41.8 M 40.3,27 V 33 M 38.8,33 H 41.8 M 47.5,28 L 46.5,27 H 44.5 L 43.5,28 V 29 L 44.5,30 H 46.5 L 47.5,31 V 32 L 46.5,33 H 44.5 L 43.5,32" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 42.3,48 L 41.3,47 H 39.3 L 38.3,48 V 52 L 39.3,53 H 41.3 L 42.3,52 M 43.5,47 L 45.5,53 L 47.5,47" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<!-- 555 timer: block with every pin named inside it.
+     Box 80x80, pins trig(0,20), thr(0,40), reset(0,60), out(80,20),
+     dis(80,40), ctrl(80,60), vcc(40,0), gnd(40,80). -->
+<svg viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,20 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,40 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,60 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 70,20 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 70,40 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 70,60 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 40,0 V 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 40,80 V 70" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,10 H 70 V 70 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 12.5,17 H 16.5 M 14.5,17 V 23 M 17.7,23 V 17 H 20.7 L 21.7,18 V 19 L 20.7,20 H 17.7 M 19.7,20 L 21.7,23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 12.5,37 H 16.5 M 14.5,37 V 43 M 17.7,37 V 43 M 21.7,37 V 43 M 17.7,40 H 21.7" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 12.5,63 V 57 H 15.5 L 16.5,58 V 59 L 15.5,60 H 12.5 M 14.5,60 L 16.5,63" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 54.1,17 H 56.1 L 57.1,18 V 22 L 56.1,23 H 54.1 L 53.1,22 V 18 Z M 58.3,17 V 22 L 59.3,23 H 61.3 L 62.3,22 V 17 M 63.5,17 H 67.5 M 65.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 53.1,37 V 43 H 55.6 L 57.1,41.5 V 38.5 L 55.6,37 Z M 58.8,37 H 61.8 M 60.3,37 V 43 M 58.8,43 H 61.8 M 67.5,38 L 66.5,37 H 64.5 L 63.5,38 V 39 L 64.5,40 H 66.5 L 67.5,41 V 42 L 66.5,43 H 64.5 L 63.5,42" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 62.3,58 L 61.3,57 H 59.3 L 58.3,58 V 62 L 59.3,63 H 61.3 L 62.3,62 M 63.5,57 L 65.5,63 L 67.5,57" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 32.8,12.5 L 34.8,18.5 L 36.8,12.5 M 42,13.5 L 41,12.5 H 39 L 38,13.5 V 17.5 L 39,18.5 H 41 L 42,17.5 M 47.2,13.5 L 46.2,12.5 H 44.2 L 43.2,13.5 V 17.5 L 44.2,18.5 H 46.2 L 47.2,17.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 36.8,62.5 L 35.8,61.5 H 33.8 L 32.8,62.5 V 66.5 L 33.8,67.5 H 35.8 L 36.8,66.5 V 64.5 H 34.8 M 38,67.5 V 61.5 L 42,67.5 V 61.5 M 43.2,61.5 V 67.5 H 45.7 L 47.2,66 V 63 L 45.7,61.5 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

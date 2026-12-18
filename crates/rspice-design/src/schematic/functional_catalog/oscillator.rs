@@ -1,8 +1,10 @@
 //! The voltage-controlled oscillator.
 
+use rspice_design_model::symbol_pin::SymbolPinSide;
+
 use super::{
-    ComponentCategory, FunctionalParameter, FunctionalPartDescriptor, FunctionalPin, In, Out,
-    number, pin,
+    ComponentCategory, FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor,
+    FunctionalPin, In, Out, number, pin,
 };
 
 const VCO_PINS: &[FunctionalPin] = &[
@@ -11,6 +13,19 @@ const VCO_PINS: &[FunctionalPin] = &[
     pin("SQR", Out),
     pin("TRI", Out),
 ];
+
+/// Wide enough that the control input's name and each output's stand clear
+/// of one another across the block.
+const VCO_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 80,
+    height: 60,
+    pins: &[
+        (SymbolPinSide::Left, -40, 0),
+        (SymbolPinSide::Right, 40, -20),
+        (SymbolPinSide::Right, 40, 0),
+        (SymbolPinSide::Right, 40, 20),
+    ],
+};
 
 /// A 1 kHz oscillator swinging between -1 V and 1 V, tuned 1 kHz per volt.
 const VCO_PARAMETERS: &[FunctionalParameter] = &[
@@ -85,7 +100,7 @@ pub(super) const VCO: FunctionalPartDescriptor = FunctionalPartDescriptor {
     subcircuit: "RSPICE_FN_VCO",
     pins: VCO_PINS,
     symbol_asset: "functional_vco.svg",
-    block: None,
+    block: Some(VCO_BLOCK),
     keywords: &[
         "vco",
         "oscillator",
