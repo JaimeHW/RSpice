@@ -376,8 +376,10 @@ macro_rules! lift_source {
                     .iter()
                     .map(|(name, &index)| (name.clone(), self.branch_bindings[index]))
                     .collect();
-                self.program = Arc::new(compile(&ast));
-                self.ast = Arc::new(ast);
+                // The program keeps its tree, so the solve can compile it.
+                let ast = Arc::new(ast);
+                self.program = Arc::new(compile_shared(&ast));
+                self.ast = ast;
                 self.vm = Vm::new();
                 self.bind_references(
                     |name| {

@@ -86,6 +86,23 @@ impl PeriodicCapacitor {
 }
 
 impl HbSolver {
+    /// The behavioural expressions the solve evaluates: its sources and
+    /// its capacitance laws, as a quasi-periodic lift leaves them.
+    #[cfg(feature = "veriloga-native")]
+    pub(crate) fn behavioral_expressions_mut(
+        &mut self,
+    ) -> (
+        &mut crate::device::behavioral::BehavioralSources,
+        impl Iterator<Item = &mut SolutionDependentCapacitor>,
+    ) {
+        (
+            &mut self.behavioral_sources,
+            self.periodic_capacitors
+                .iter_mut()
+                .map(|capacitor| &mut capacitor.expression),
+        )
+    }
+
     /// Configure before behavioral primitives are prepared: their independent
     /// input discovery must include capacitor dependencies from the start.
     pub(crate) fn set_periodic_capacitors(

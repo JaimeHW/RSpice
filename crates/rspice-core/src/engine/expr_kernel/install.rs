@@ -12,7 +12,8 @@ use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
 use crate::circuit::CircuitData;
 use crate::config::ExpressionDialect;
-use crate::device::behavioral::KernelPrograms;
+use crate::device::behavioral::{BehavioralSources, KernelPrograms};
+use crate::device::{GenericSwitch, SolutionDependentCapacitor};
 use crate::engine::Engine;
 use crate::expr::{CompiledExpr, ExprKernelRef, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
@@ -171,18 +172,32 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
     ) -> Result<(), SimulationError> {
+        self.install_expression_kernels(
+            &mut circuit.behavioral_sources,
+            circuit.capacitors.value_expressions.iter_mut().flatten(),
+            &mut circuit.generic_switches,
+        )
+    }
+
+    /// [`Self::install_behavioral_kernels`] over the owners given, skipping
+    /// every program that has its kernel already.
+    pub(in crate::engine) fn install_expression_kernels<'a>(
+        &self,
+        sources: &'a mut BehavioralSources,
+        capacitors: impl IntoIterator<Item = &'a mut SolutionDependentCapacitor>,
+        switches: impl IntoIterator<Item = &'a mut GenericSwitch>,
+    ) -> Result<(), SimulationError> {
         let mut sites = Vec::new();
-        let sources = &mut circuit.behavioral_sources;
         for source in &mut sources.voltage_sources {
             Site::of("Behavioural source", source.kernel_programs(), &mut sites);
         }
         for source in &mut sources.current_sources {
             Site::of("Behavioural source", source.kernel_programs(), &mut sites);
         }
-        for capacitor in circuit.capacitors.value_expressions.iter_mut().flatten() {
+        for capacitor in capacitors {
             Site::of("Capacitor", capacitor.kernel_programs(), &mut sites);
         }
-        for switch in &mut circuit.generic_switches {
+        for switch in switches {
             Site::of("Switch", switch.kernel_programs(), &mut sites);
         }
         self.install_kernels(sites)
