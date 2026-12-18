@@ -1505,10 +1505,7 @@ fn library_parts(
             form: PartForm::Card,
             class: card_class(card),
             kind: card_kind(card),
-            description: text
-                .as_ref()
-                .map(|text| text.said.clone())
-                .unwrap_or_default(),
+            description: described_by(text.as_ref(), &card.description),
             section,
             path: card.file_path.clone().or_else(|| library.root_path.clone()),
             line: text.as_ref().map(|text| text.first_line),
@@ -1577,10 +1574,10 @@ fn library_parts(
                 ),
                 None => format!("Subcircuit, {} pins", interface.ports.len()),
             },
-            description: text
-                .as_ref()
-                .map(|text| text.said.clone())
-                .unwrap_or_default(),
+            description: described_by(
+                text.as_ref(),
+                interface.description.as_deref().unwrap_or_default(),
+            ),
             section: interface.section.clone(),
             path: interface
                 .file_path
@@ -1618,6 +1615,21 @@ fn library_parts(
 /// in a ring are not helpers of one another, so a file whose every
 /// subcircuit is called still has its top ones, and one with no calls has
 /// no helper; a ring any subcircuit outside it calls is helpers as a whole.
+/// What a part says it is: the line its file's text gives it, which leaves
+/// out a vendor's licence and history, or, where no text of the file is to
+/// hand, the first line of the description its card was read with.
+fn described_by(text: Option<&PartText>, read: &str) -> String {
+    match text {
+        Some(text) => text.said.clone(),
+        None => read
+            .lines()
+            .map(|line| line.trim().trim_start_matches('*').trim())
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
 fn helpers(library: &ModelLibrary) -> std::collections::BTreeSet<String> {
     let mut names = Vec::<String>::new();
     let mut at = HashMap::<String, usize>::new();
