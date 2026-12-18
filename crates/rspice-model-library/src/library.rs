@@ -123,7 +123,48 @@ pub struct ModelSourcePin {
 #[serde(deny_unknown_fields)]
 pub struct ModelSourceContent {
     pub path: PathBuf,
+    /// Written as one base64 string. Serde writes a byte vector as an array
+    /// of numbers, one to a line in a saved project, which made a project
+    /// twenty times the size of the model files it carries. A project saved
+    /// with the array still opens.
+    #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
+}
+
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserializer, Serializer, de};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        struct Bytes;
+        impl<'de> de::Visitor<'de> for Bytes {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a model file's bytes as a base64 string")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<u8>, E> {
+                STANDARD.decode(text).map_err(E::custom)
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(byte) = seq.next_element()? {
+                    bytes.push(byte);
+                }
+                Ok(bytes)
+            }
+        }
+        deserializer.deserialize_any(Bytes)
+    }
 }
 
 /// One authenticated dependency-resolution edge captured at explicit import
@@ -738,6 +779,24 @@ impl ModelLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model file's bytes, a Latin-1 µ among them, are saved as one string
+    /// and read back exactly; a project that saved them as numbers opens.
+    #[test]
+    fn a_model_files_bytes_are_saved_as_one_string_and_read_back_exactly() {
+        let content = ModelSourceContent {
+            path: PathBuf::from("models/opamp.lib"),
+            bytes: b".model D1 D (IS=1e-14) * 1 \xb5A\n".to_vec(),
+        };
+        let saved = serde_json::to_string_pretty(&content).expect("the content saves");
+        assert_eq!(saved.lines().count(), 4, "{saved}");
+        let read: ModelSourceContent = serde_json::from_str(&saved).expect("the content reads");
+        assert_eq!(read, content);
+
+        let older = r#"{"path": "models/opamp.lib", "bytes": [46, 101, 110, 100, 181]}"#;
+        let read: ModelSourceContent = serde_json::from_str(older).expect("the older form reads");
+        assert_eq!(read.bytes, b".end\xb5");
+    }
 
     #[test]
     fn the_sealed_comments_name_the_model_sources_the_engine_was_given() {
