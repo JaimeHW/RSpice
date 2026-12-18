@@ -16,6 +16,9 @@ pub mod abort_signal;
 /// Which code ran a result: the analog backends and digital engines a run's
 /// circuit builds record into its log scope.
 pub mod backends;
+/// The parameters that mark a MOSFET card as BSIM3 where its LEVEL number is
+/// shared with another model, read by the engine and the model catalog alike.
+pub mod bsim3_signature;
 /// Starter model cards embedded in the binary; a leaf with no dependencies so
 /// that library, netlist and engine can all share one copy.
 #[doc(hidden)]

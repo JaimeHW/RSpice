@@ -23,11 +23,7 @@ impl DeviceModel {
             spice_type: Some(model.spice_type.clone()),
             // A catalog is read before any deck chooses a dialect, so a card
             // is classified as the default dialect reads it.
-            level: ModelLevel::from_spice_card(
-                model.level,
-                &model.spice_type,
-                rspice_core_base::config::SpiceDialect::default(),
-            ),
+            level: card_level(model),
             spice_level: model.level,
             model_version: model.version,
             description: model.description.clone().unwrap_or_default(),
@@ -48,6 +44,34 @@ impl DeviceModel {
             string_parameters: model.string_params.clone(),
             source_line: model.source_line,
         }
+    }
+}
+
+/// The family a parsed card claims, as the default dialect reads it. A
+/// LEVEL=7 MOS card that names VERSION or a BSIM3 parameter is PSpice's
+/// BSIM3, as the engine runs it; any other LEVEL=7 card the engine refuses,
+/// and it stays unclassified.
+fn card_level(model: &rspice_core_netlist::library::ParsedModel) -> ModelLevel {
+    use rspice_core_base::config::SpiceDialect;
+    let dialect = SpiceDialect::default();
+    let level = ModelLevel::from_spice_card(model.level, &model.spice_type, dialect);
+    let mos = matches!(
+        model.spice_type.trim().to_ascii_uppercase().as_str(),
+        "NMOS" | "PMOS"
+    );
+    let pspice_bsim3 = level == ModelLevel::Unknown
+        && model.level == Some(7)
+        && mos
+        && dialect == SpiceDialect::BestAvailable
+        && rspice_core_base::bsim3_signature::level7_names_pspice_bsim3(
+            (model.parameters.keys())
+                .chain(model.string_params.keys())
+                .map(String::as_str),
+        );
+    if pspice_bsim3 {
+        ModelLevel::Bsim3v3
+    } else {
+        level
     }
 }
 
@@ -462,4 +486,31 @@ fn has_authenticated_veriloga_sources(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DeviceModel, ModelLevel};
+    use std::path::Path;
+
+    fn level_of(card: &str) -> (ModelLevel, Option<std::borrow::Cow<'static, str>>) {
+        let parsed = rspice_core_netlist::library::LibParser::new("/").parse_string(card);
+        let model =
+            DeviceModel::from_parsed(&parsed.top_level_models[0], Path::new("/m.lib"), None);
+        (model.level, model.level_label())
+    }
+
+    /// A PSpice LEVEL=7 card, one that names VERSION or a BSIM3 parameter,
+    /// reads as BSIM3, the model the engine runs it as; a LEVEL=7 card that
+    /// names neither, which the engine refuses, reads as its level.
+    #[test]
+    fn a_pspice_level7_card_reads_as_bsim3() {
+        let (level, _) = level_of(".model FET nmos level=7 version=3.2 vth0=1.8 tox=5e-8\n");
+        assert_eq!(level, ModelLevel::Bsim3v3);
+        let (level, _) = level_of(".model FET pmos (LEVEL=7 PDIBLC1=0.39 U0=200)\n");
+        assert_eq!(level, ModelLevel::Bsim3v3);
+        let (level, label) = level_of(".model FET nmos level=7 vto=1 kp=2e-5 acm=2\n");
+        assert_eq!(level, ModelLevel::Unknown);
+        assert_eq!(label.as_deref(), Some("Level 7"));
+    }
 }

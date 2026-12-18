@@ -267,13 +267,10 @@ pub(super) fn has_any_model_param(
 // These are dispatch signatures, not complete model parameter inventories.
 // BestAvailable chooses Xyce-style BSIM3 LEVEL=9 only for a decisive BSIM3
 // surface, while ngspice-shaped LEVEL=9 remains MOS9.
-pub(super) const LEVEL9_BSIM3_VERSION_PARAM: &[&str] = &["VERSION"];
-pub(super) const LEVEL9_BSIM3_STRONG_SIGNATURE_PARAMS: &[&str] = &[
-    "NCH", "NDEP", "TOXE", "TOXM", "DVT0", "DVT1", "DVT2", "NLX", "W0", "A0", "AGS", "B0", "B1",
-    "KETA", "A1", "A2", "RDSW", "PRWG", "PRWB", "WR", "PCLM", "PDIBLC1", "PDIBLC2", "PDIBLCB",
-    "DROUT", "PSCBE1", "PSCBE2", "PVAG", "MOBMOD", "CAPMOD", "NQSMOD", "ACNQSMOD", "NOIMOD", "ACM",
-    "CALCACM", "BINUNIT", "PARAMCHK",
-];
+pub(super) use rspice_core_base::bsim3_signature::{
+    BSIM3_STRONG_SIGNATURE_PARAMS as LEVEL9_BSIM3_STRONG_SIGNATURE_PARAMS,
+    BSIM3_VERSION_PARAM as LEVEL9_BSIM3_VERSION_PARAM,
+};
 pub(super) const LEVEL9_MOS9_SIGNATURE_PARAMS: &[&str] = &[
     "VTO", "VT0", "VTH0", "KP", "U0", "UO", "GAMMA", "PHI", "ETA", "THETA", "KAPPA", "DELTA",
     "NFS", "VMAX", "XJ", "TOX", "LD", "XL", "XW", "WD", "RD", "RS", "RSH", "CBD", "CBS", "CJ",
@@ -313,27 +310,20 @@ pub(super) fn level9_selects_bsim3(
     }
 }
 
-/// Whether a LEVEL=7 card is PSpice's BSIM3.
-///
-/// PSpice numbers BSIM3 LEVEL=7, and QSPICE and LTspice read every LEVEL=7
-/// card as BSIM3v3.3. HSPICE gives LEVEL=7 to another model (Lattin-Jenkins-
-/// Grove with SPICE-style parasitics), so a card counts only when it names
-/// VERSION or a parameter BSIM3 has and that model lacks. ACM and CALCACM,
-/// which every HSPICE MOS level reads, do not count.
+/// Whether a LEVEL=7 card is PSpice's BSIM3, by the rule the model catalog
+/// names its family with: `rspice_core_base::bsim3_signature`.
 pub(super) fn level7_selects_pspice_bsim3(
     params: &HashMap<String, f64>,
     expr_params: &[(String, String)],
     string_params: &[(String, String)],
 ) -> bool {
-    has_any_model_param(
-        params,
-        expr_params,
-        string_params,
-        LEVEL9_BSIM3_VERSION_PARAM,
-    ) || LEVEL9_BSIM3_STRONG_SIGNATURE_PARAMS
-        .iter()
-        .filter(|name| !matches!(**name, "ACM" | "CALCACM"))
-        .any(|name| has_any_model_param(params, expr_params, string_params, &[name]))
+    rspice_core_base::bsim3_signature::level7_names_pspice_bsim3(
+        params
+            .keys()
+            .map(String::as_str)
+            .chain(expr_params.iter().map(|(name, _)| name.as_str()))
+            .chain(string_params.iter().map(|(name, _)| name.as_str())),
+    )
 }
 
 /// The refusal for a LEVEL=7 card the deck's dialect does not run.
