@@ -217,3 +217,32 @@ fn unrelated_values_do_not_add_unknowns_and_genuine_singularities_still_fail() {
         "{limited}"
     );
 }
+
+#[test]
+fn a_node_an_ideal_source_holds_to_ground_ends_a_weak_chain() {
+    // Op-amp macro-models hang 1T resistors on a mid-supply node an E source
+    // drives, beside 1 ohm and 1 mOhm clamp links. The source supplies those
+    // links whatever current they carry, so the hub's weak shunt promotes
+    // none of them, and the weak current R2 brings to the hub ends there.
+    let deck = Netlist::parse(
+        "held hub\nV1 vin 0 DC 1 AC 1\nE1 hub 0 vin 0 0.5\nRW hub 0 1T\n\
+         RL1 x hub 1\nRL2 y x 1m\nC1 hub y 1f\nR1 vin a 100Meg\nR2 a hub 1n\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let circuit = engine.build_circuit(&deck).unwrap();
+    assert_eq!(circuit.resistor_branches.names, ["R2"]);
+    let op = engine.run_dc_op(&deck).unwrap();
+    close(op.try_dc_observable_named("I(R2)").unwrap(), 5e-9);
+    let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+    let i = ac
+        .branch_names
+        .iter()
+        .position(|name| name == "R2")
+        .unwrap();
+    close(ac.currents[i].re, 5e-9);
+    for node in ["X", "Y"] {
+        let n = ac.node_names.iter().position(|name| name == node).unwrap();
+        close(ac.voltages[n].re, 0.5);
+    }
+}

@@ -4,7 +4,7 @@
 use super::{CircuitData, ResistorValues, xyce_load::XyceDeviceRef};
 use crate::abort_signal::AbortSignal;
 use crate::resource::{ResourceKind, ResourceLimitError};
-use crate::{SimulationError, Value};
+use crate::{NodeId, SimulationError, Value};
 
 // A diagonal g + h must still represent h after eliminating the -g mutual
 // stamp. Even compensated accumulation leaves the factorization using a
@@ -16,9 +16,50 @@ fn at_risk(strong: Value, weak: Value) -> bool {
 }
 
 impl CircuitData {
+    /// Nodes an ideal voltage element holds to ground, directly or through
+    /// other ideal voltage elements. Such an element carries whatever current
+    /// the circuit asks of it, so a weak conductance at one of these nodes
+    /// does not set the current of a link beside it, and a weak current that
+    /// arrives at one along a link ends there.
+    fn ground_held_nodes(&self) -> Vec<bool> {
+        fn root(parents: &mut [usize], mut node: usize) -> usize {
+            while parents[node] != node {
+                parents[node] = parents[parents[node]];
+                node = parents[node];
+            }
+            node
+        }
+        let size = self.num_nodes() + 1;
+        let mut parents: Vec<usize> = (0..size).collect();
+        let mut join = |p: NodeId, n: NodeId| {
+            if p < size && n < size {
+                let (p, n) = (root(&mut parents, p), root(&mut parents, n));
+                // The smaller root wins, so ground roots its own set.
+                parents[p.max(n)] = p.min(n);
+            }
+        };
+        let sources = &self.voltage_sources;
+        for (&p, &n) in sources.node_pos.iter().zip(&sources.node_neg) {
+            join(p, n);
+        }
+        for (&p, &n) in self.vcvs.node_pos.iter().zip(&self.vcvs.node_neg) {
+            join(p, n);
+        }
+        for (&p, &n) in self.ccvs.node_pos.iter().zip(&self.ccvs.node_neg) {
+            join(p, n);
+        }
+        for source in &self.behavioral_sources.voltage_sources {
+            join(source.node_pos, source.node_neg);
+        }
+        (0..size)
+            .map(|node| root(&mut parents, node) == 0)
+            .collect()
+    }
+
     fn vulnerable_links(
         &self,
         conductances: &[Value],
+        held: &mut Option<Vec<bool>>,
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
@@ -38,6 +79,7 @@ impl CircuitData {
         if !at_risk(max, min) {
             return Ok(());
         }
+        let held = held.get_or_insert_with(|| self.ground_held_nodes());
 
         // Build adjacency only for potentially strong links. Ground has
         // no equation and a shunt has no mutual stamp to cancel.
@@ -72,12 +114,13 @@ impl CircuitData {
         }
 
         // Eliminating a chain of strong links transfers the weak conductance
-        // through the chain. Visit the weakest incident conductances first:
-        // any link they cannot cross is also safe for all later visits.
+        // through the chain, up to a node held to ground. Visit the weakest
+        // incident conductances first: any link they cannot cross is also
+        // safe for all later visits.
         let mut starts: Vec<_> = links
             .keys()
             .copied()
-            .filter(|&n| at_risk(max, weakest[n]))
+            .filter(|&n| !held[n] && at_risk(max, weakest[n]))
             .collect();
         starts.sort_unstable_by(|&a, &b| weakest[a].total_cmp(&weakest[b]));
         let mut stack = Vec::new();
@@ -105,7 +148,9 @@ impl CircuitData {
                             r.names[index]
                         );
                         promote.push(index);
-                        stack.push(other);
+                        if !held[other] {
+                            stack.push(other);
+                        }
                     }
                 }
             }
@@ -125,8 +170,9 @@ impl CircuitData {
         // The usual case only reads two dense columns. Don't compare a DC
         // value with an AC one: they never share a diagonal.
         let mut promote = Vec::new();
-        self.vulnerable_links(&r.conductances, &mut promote, abort)?;
-        self.vulnerable_links(&r.small_signal_conductances, &mut promote, abort)?;
+        let mut held = None;
+        self.vulnerable_links(&r.conductances, &mut held, &mut promote, abort)?;
+        self.vulnerable_links(&r.small_signal_conductances, &mut held, &mut promote, abort)?;
         promote.sort_unstable();
         promote.dedup();
         if promote.is_empty() {
