@@ -1093,7 +1093,7 @@ impl Engine {
             tstep: period / config.points_per_period as Value,
             tstop: period,
         };
-        let (stabilization, images) = resolved.run_tran_observed(
+        let (stepped, images) = resolved.run_tran_observed(
             (netlist, built),
             (tstop, max_step, Some(sources)),
             dc_seed,
@@ -1188,7 +1188,7 @@ impl Engine {
             .filter(|event| event.state_dependent)
             .flat_map(|event| [event.before, event.time])
             .collect();
-        let mesh = boundary::nominal_mesh(&stabilization.time, boundary_time, period, &excluded);
+        let mesh = boundary::nominal_mesh(&stepped, boundary_time, period, &excluded);
         Ok(Prepared {
             mesh_tolerance: {
                 let refinement = resolved.periodic_refinement_tolerances();

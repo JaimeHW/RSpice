@@ -397,6 +397,11 @@ impl Engine {
     /// of `netlist` for `tstop`, and the run integrates it instead of
     /// building it again. The sources take their default timing from
     /// `sources`, when given, rather than from the run's step and stop time.
+    ///
+    /// Returns every accepted time beside the captured states. The run
+    /// keeps none of its waveforms: its callers read only the states it
+    /// captures and where it stepped, so it holds no result of the caller's
+    /// and spends none of the caller's result budget.
     pub(in crate::engine) fn run_tran_observed(
         &self,
         (netlist, built): (&Netlist, Option<CircuitData>),
@@ -405,7 +410,7 @@ impl Engine {
         times: &[Value],
         observer: &AcceptedPointObserver<'_>,
         abort: &dyn AbortSignal,
-    ) -> Result<(TransientResult, Vec<CapturedTransientState>), SimulationError> {
+    ) -> Result<(Vec<Value>, Vec<CapturedTransientState>), SimulationError> {
         validate_transient_window(tstop, max_step)?;
         let mut capture = TransientStateCapture::through_stop(times, tstop)?;
         capture.observer = Some(observer);
@@ -413,8 +418,8 @@ impl Engine {
         capture.sources = sources;
         let requested = times.len();
         let engine = self.resolved_for_netlist(netlist);
-        let (result, _, _) = engine.run_tran_resolved_with_resume(
-            netlist,
+        let mut stepped = AcceptedTimes::default();
+        engine.tran_into_sink(
             netlist,
             TransientRunWindow {
                 tstop,
@@ -423,16 +428,12 @@ impl Engine {
                 dc_seed,
                 integral_trace: None,
             },
-            abort,
-            TransientResumePlan {
-                resume: None,
-                resume_validation: ResumeValidation::ExactNetlist,
-                final_checkpoint_retention: FinalCheckpointRetention::Discarded,
-                scheduled_checkpoint_times: &[],
-                checkpoint_observer: None,
+            super::sink_route::SinkRunPlan {
                 state_capture: Some(&capture),
-                result_sink: None,
+                ..super::sink_route::SinkRunPlan::to_stop(None, FinalCheckpointRetention::Discarded)
             },
+            abort,
+            &mut stepped,
         )?;
         let captured = capture.into_captured();
         if captured.len() != requested {
@@ -441,7 +442,7 @@ impl Engine {
                 captured.len(),
             )));
         }
-        Ok((result, captured))
+        Ok((stepped.0, captured))
     }
 
     /// Continue the circuit `image` holds over `mesh`, a locked time grid
@@ -620,6 +621,60 @@ impl Engine {
             return Err(refusal.into());
         }
         Ok(captured)
+    }
+}
+
+/// A result sink that keeps the time of every accepted point and nothing of
+/// its values.
+#[derive(Default)]
+struct AcceptedTimes(Vec<Value>);
+
+impl crate::result_sink::ResultSink for AcceptedTimes {
+    fn begin(
+        &mut self,
+        _schema: &crate::result_sink::ResultSchema,
+        _meta: &crate::result_sink::RunMeta,
+    ) -> Result<(), crate::result_sink::SinkStop> {
+        self.0.clear();
+        Ok(())
+    }
+
+    fn row(&mut self, time: Value, _values: &[Value]) -> Result<(), crate::result_sink::SinkStop> {
+        self.0.push(time);
+        Ok(())
+    }
+
+    fn amend_open_row(
+        &mut self,
+        _row: u64,
+        _column: u32,
+        _value: Value,
+    ) -> Result<(), crate::result_sink::SinkStop> {
+        Ok(())
+    }
+
+    fn events(
+        &mut self,
+        _changes: &[crate::result_sink::EventChange],
+    ) -> Result<(), crate::result_sink::SinkStop> {
+        Ok(())
+    }
+
+    fn end(
+        &mut self,
+        _status: crate::result_sink::RunStatus,
+    ) -> Result<crate::result_sink::SinkReceipt, crate::result_sink::SinkStop> {
+        Ok(crate::result_sink::SinkReceipt {
+            rows: self.0.len() as u64,
+            events: 0,
+            bytes: 0,
+            digest: None,
+        })
+    }
+
+    fn restart(&mut self) -> Result<(), crate::result_sink::SinkStop> {
+        self.0.clear();
+        Ok(())
     }
 }
 
@@ -1033,6 +1088,71 @@ mod tests {
         assert!(before > 2, "the comparison spans accepted points");
         assert_eq!(task_run.time[..before], plain.time[..before]);
         assert_eq!(out(&task_run)[..before], out(&plain)[..before]);
+    }
+
+    /// The observed run keeps none of its waveforms, so they spend nothing of
+    /// the engine's result budget: under a budget one value short of the
+    /// rows a retaining run keeps, which refuses that run, it steps where
+    /// the retaining run steps, across the pulse's corners, and captures the
+    /// same states to the bit.
+    #[test]
+    fn an_observed_run_spends_none_of_the_result_budget() {
+        let netlist = Netlist::parse(PULSE_DECK).expect("the deck parses");
+        let (tstop, max_step) = (5.0e-6, 1.0e-8);
+        let times = [1.0e-6, 3.0e-6];
+        let (retained, retained_states) = Engine::default()
+            .run_tran_capturing_states_to_stop(
+                &netlist,
+                tstop,
+                max_step,
+                TransientStartupMode::OperatingPoint,
+                &times,
+                &NoAbort,
+            )
+            .expect("the retained run converges");
+        let mut config = crate::engine::SimulationConfig::default();
+        config.resource_limits.max_result_values =
+            Engine::transient_result_value_count(&retained) - 1;
+        let limited = Engine::new(config);
+        let refused = limited.run_tran_capturing_states_to_stop(
+            &netlist,
+            tstop,
+            max_step,
+            TransientStartupMode::OperatingPoint,
+            &times,
+            &NoAbort,
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(SimulationError::ResourceLimit(
+                    crate::resource::ResourceLimitError {
+                        resource: crate::resource::ResourceKind::ResultValues,
+                        ..
+                    }
+                ))
+            ),
+            "the budget refuses the retained rows"
+        );
+        let observer: &AcceptedPointObserver<'_> = &|_, _, _, _| Ok(());
+        let (stepped, states) = limited
+            .run_tran_observed(
+                (&netlist, None),
+                (tstop, max_step, None),
+                None,
+                &times,
+                observer,
+                &NoAbort,
+            )
+            .expect("the observed run holds nothing the budget counts");
+        assert!(retained.time.len() > 2, "the run takes steps");
+        assert_eq!(stepped, retained.time);
+        assert_eq!(states.len(), retained_states.len());
+        let bits = |solution: &[Value]| solution.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        for (observed, retained) in states.iter().zip(&retained_states) {
+            assert_eq!(observed.time.to_bits(), retained.0.time.to_bits());
+            assert_eq!(bits(&observed.solution), bits(&retained.0.solution));
+        }
     }
 
     /// A request must be ordered and inside the run.
