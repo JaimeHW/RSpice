@@ -515,15 +515,18 @@ impl Engine {
     ) -> Result<LinearParameterResponse, SimulationError> {
         *runs = runs.saturating_add(1);
         self.ensure_batch_runs(*runs)?;
-        let mut prepared = self.prepare_ac_circuit(
-            netlist,
-            circuit,
-            crate::engine::CapabilityAnalysis::Sens,
-            abort,
-        )?;
-        if frequencies.is_none() {
+        let mut prepared = if frequencies.is_some() {
+            self.prepare_ac_circuit(
+                netlist,
+                circuit,
+                crate::engine::CapabilityAnalysis::Sens,
+                abort,
+            )?
+        } else {
+            let mut prepared = self.prepare_dc_sensitivity_circuit(netlist, circuit, abort)?;
             prepared.circuit.keep_gshunt_in_dc_linearization();
-        }
+            prepared
+        };
         let circuit = &prepared.circuit;
         let size = circuit.matrix_size();
         let points = frequencies.unwrap_or(&[0.0]);

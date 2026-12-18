@@ -80,6 +80,21 @@ fn dynamic_charge_label(analysis: CapabilityAnalysis, physical: u8) -> Option<&'
     }
 }
 
+/// Whether `smallsig()` reads 1 while `analysis` solves its bias and
+/// linearizes: in the frequency-domain small-signal analyses, their operating
+/// points included, and not in the DC linearizations. LTspice 26.1.1 reads 0
+/// in `.tf`, and a held output already sits at its DC value in a DC
+/// linearization, so the transfer function and DC sensitivity hold nothing.
+/// `physical` 0 marks the adjoint DC sensitivity.
+pub(in crate::engine) fn reads_small_signal(analysis: CapabilityAnalysis, physical: u8) -> bool {
+    use CapabilityAnalysis as A;
+    match analysis {
+        A::Ac | A::Noise | A::Sp | A::Stb | A::Pz | A::Disto => true,
+        A::Sens => physical != 0,
+        _ => false,
+    }
+}
+
 /// The coupled-line refusal of the analyses that have one: a CPL line has no
 /// small-signal load, so the AC family and distortion refuse it instead of
 /// returning silently dead ports.
@@ -116,6 +131,32 @@ impl Engine {
         source: BiasSource,
         abort: &dyn AbortSignal,
     ) -> Result<SmallSignalBias, SimulationError> {
+        let small_signal = reads_small_signal(analysis, physical);
+        self.prepare_small_signal_bias_reading(
+            netlist,
+            circuit,
+            analysis,
+            physical,
+            source,
+            small_signal,
+            abort,
+        )
+    }
+
+    /// [`Self::prepare_small_signal_bias`] with `smallsig()` reading 1 when
+    /// `small_signal` is set, for a caller whose analysis alone does not say
+    /// whether it linearizes in the frequency domain.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::engine) fn prepare_small_signal_bias_reading(
+        &self,
+        netlist: &Netlist,
+        circuit: Option<CircuitData>,
+        analysis: CapabilityAnalysis,
+        physical: u8,
+        source: BiasSource,
+        small_signal: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<SmallSignalBias, SimulationError> {
         if let Some(state) = self.small_signal_state.clone() {
             if source != BiasSource::OperatingPoint {
                 return Err(SimulationError::Circuit(
@@ -133,7 +174,7 @@ impl Engine {
             None => self.build_circuit_with_abort(netlist, abort)?,
         };
         source.check_capability(&circuit, analysis)?;
-        if matches!(analysis, CapabilityAnalysis::Ac | CapabilityAnalysis::Noise) {
+        if small_signal {
             circuit.behavioral_sources.enter_small_signal_analysis();
         }
         circuit

@@ -11,6 +11,7 @@ use rspice_core::analysis::measure_signals::{
     evaluate_ac_measurements, evaluate_tran_measurements,
 };
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
+use rspice_core::netlist::AnalysisCommand;
 use rspice_core::netlist::Netlist;
 
 fn parse(deck: &str) -> Netlist {
@@ -2024,10 +2025,12 @@ fn a_sin_stops_after_its_cycle_count() {
     }
 }
 
-// LTspice 26.1.1 (QSPICE has no such function): `smallsig()` is 0 in `.op` and
-// `.tran` and 1 through `.ac` and `.noise`, their operating points included.
+// LTspice 26.1.1 (QSPICE has no such function): `smallsig()` is 0 in `.op`,
+// `.tran` and `.tf` and 1 through `.ac` and `.noise`, their operating points
+// included. RSpice holds it at 1 through every frequency-domain small-signal
+// analysis, pole-zero among them, and at 0 through the DC linearizations.
 #[test]
-fn smallsig_is_one_through_ac_and_noise_only() {
+fn smallsig_is_one_in_frequency_domain_small_signal_analyses() {
     let netlist = parse(
         "* smallsig
 B1 a 0 V=smallsig()+2
@@ -2035,6 +2038,9 @@ R1 a 0 1k
 V1 in 0 0 AC 1
 B2 out 0 V=V(a)*V(in)
 R2 out 0 1k
+R3 out lp 1k
+C1 lp 0 1u
+.pz in 0 lp 0 vol pz
 .op
 .end
 ",
@@ -2077,6 +2083,24 @@ R2 out 0 1k
         3.0,
         1e-9,
     );
+    let pz_card = netlist
+        .analyses
+        .iter()
+        .find(|command| matches!(command, AnalysisCommand::PoleZero { .. }))
+        .expect("the .pz card");
+    let pz = Engine::default()
+        .run_pz_from_card_with_abort(&netlist, pz_card, &NoAbort)
+        .expect("pole-zero solves");
+    assert_close(
+        "PZ dc gain",
+        pz.dc_gain.expect("a finite DC gain"),
+        3.0,
+        1e-9,
+    );
+    let tf = Engine::default()
+        .run_transfer_function_with_abort(&netlist, "out", None, false, "V1", &NoAbort)
+        .expect("transfer function solves");
+    assert_close("TF gain", tf.gain, 2.0, 1e-9);
 }
 
 // LTspice 26.1.1 and QSPICE: `mc(x,y)` is a uniform draw between x*(1-y) and

@@ -141,6 +141,37 @@ impl Engine {
         analysis: CapabilityAnalysis,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
+        let small_signal = super::super::small_signal_bias::reads_small_signal(analysis, 1);
+        self.prepare_linearized_circuit(netlist, circuit, excitation, analysis, small_signal, abort)
+    }
+
+    /// The AC machinery prepared for a DC parameter sensitivity: the same
+    /// linearization, at 0 Hz, but a DC one, so `smallsig()` reads 0.
+    pub(in crate::engine) fn prepare_dc_sensitivity_circuit(
+        &self,
+        netlist: &Netlist,
+        circuit: CircuitData,
+        abort: &dyn AbortSignal,
+    ) -> Result<PreparedAc, SimulationError> {
+        self.prepare_linearized_circuit(
+            netlist,
+            circuit,
+            None,
+            CapabilityAnalysis::Sens,
+            false,
+            abort,
+        )
+    }
+
+    fn prepare_linearized_circuit(
+        &self,
+        netlist: &Netlist,
+        circuit: CircuitData,
+        excitation: Option<AcExcitation>,
+        analysis: CapabilityAnalysis,
+        small_signal: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<PreparedAc, SimulationError> {
         // The excitation is read from the elaborated topology, before the
         // bias is solved: an ideal-source loop has no unique AC branch
         // current, and saying so names the source, where the singular DC
@@ -154,12 +185,13 @@ impl Engine {
             circuit,
             matrix,
             bias: dc_solution,
-        } = self.prepare_small_signal_bias(
+        } = self.prepare_small_signal_bias_reading(
             netlist,
             Some(circuit),
             analysis,
             1,
             BiasSource::OperatingPoint,
+            small_signal,
             abort,
         )?;
 
