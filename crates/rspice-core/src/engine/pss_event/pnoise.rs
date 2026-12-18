@@ -50,12 +50,9 @@
 //!   less the reference crossing's, `periods` periods earlier, so its
 //!   timing reads `e^{jωT}` per period between them. The result is the
 //!   one-sided spectrum of the crossing times on `[0, f₀/2]`, in s²/Hz.
-//!   Otherwise `y` is `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the output sideband
-//!   `k`, its edge term included, read as a white noise's response is
-//!   ([`super::forced::Waveform::White`]): the samples a white noise leaves
-//!   are independent draws, which PAC's cubics would weigh by more than
-//!   their share of the period. The input's gain is PAC's own read. The
-//!   result is the time-averaged spectrum at `ω + kω₀`.
+//!   Otherwise `y` is PAC's read of `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the
+//!   output sideband `k`, its edge term included, and the result is the
+//!   time-averaged spectrum at `ω + kω₀`.
 //! - **Scope.** Thermal, shot and white sources, whose density does not
 //!   depend on frequency. A source whose density does, a correlated pair,
 //!   and a source on a device's private noise nodes are refused by name, and
@@ -66,7 +63,7 @@
 //!   orbit's own Richardson rule ([`super::certify::MeshConvergence`]), as
 //!   PAC's response is.
 
-use super::forced::{ForcedPeriod, Functional, HeldBecause, Waveform};
+use super::forced::{ForcedPeriod, Functional, HeldBecause};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, seconds, small_signal_refusal,
@@ -459,15 +456,10 @@ impl ForcedPeriod {
         fundamental: Value,
         observation: &Observation,
         output: (usize, Option<usize>),
-        waveform: Waveform,
     ) -> Result<Functional, SimulationError> {
         Ok(match observation {
             Observation::Sideband(k) => {
-                let frequency = omega + Value::from(*k) * fundamental;
-                match waveform {
-                    Waveform::Smooth => self.sideband(frequency, output),
-                    Waveform::White => self.white_sideband(frequency, output),
-                }
+                self.sideband(omega + Value::from(*k) * fundamental, output)
             }
             Observation::Timing(timing) => {
                 let mut functional = Functional::empty(self);
@@ -718,19 +710,10 @@ impl ForcedPeriod {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            // The noise folds through a white noise's read, and the input's
-            // gain, when it is asked for, is PAC's read of the input.
-            let waveforms = std::iter::once(Waveform::White).chain(input.map(|_| Waveform::Smooth));
-            let functionals = waveforms
-                .flat_map(|waveform| block.iter().map(move |probe| (waveform, probe)))
-                .map(|(waveform, probe)| {
-                    self.observed(
-                        probe.omega,
-                        fundamental,
-                        &probe.observation,
-                        probe.output,
-                        waveform,
-                    )
+            let functionals = block
+                .iter()
+                .map(|probe| {
+                    self.observed(probe.omega, fundamental, &probe.observation, probe.output)
                 })
                 .collect::<Result<Vec<Functional>, SimulationError>>()?;
             let mut shares = vec![vec![0.0; sources]; block.len()];
@@ -756,10 +739,9 @@ impl ForcedPeriod {
         Ok(noises)
     }
 
-    /// Every source's share of each probe in `block`, added to `shares`, and
-    /// the input's gain into it to `gains` when `input` names the input
-    /// sideband and its excitation. `functionals` holds each probe's white
-    /// read, followed, when `input` is named, by each one's smooth read.
+    /// Every source's share of each probe in `block`, whose functionals are
+    /// `functionals`, added to `shares`, and the input's gain into it to
+    /// `gains` when `input` names the input sideband and its excitation.
     fn fold(
         &self,
         block: &[NoiseProbe],
@@ -769,14 +751,7 @@ impl ForcedPeriod {
         shares: &mut [Vec<Value>],
         gains: &mut [Complex64],
     ) -> Result<(), SimulationError> {
-        let omegas: Vec<Value> = block
-            .iter()
-            .cycle()
-            .take(functionals.len())
-            .map(|probe| probe.omega)
-            .collect();
-        // Where each probe's smooth read starts among the functionals.
-        let smooth = functionals.len() - block.len();
+        let omegas: Vec<Value> = block.iter().map(|probe| probe.omega).collect();
         let n = self.dimension();
         let phases = self.phases();
         let period = self.period();
@@ -858,8 +833,7 @@ impl ForcedPeriod {
             later = Some((k, d));
             if let Some((m, excitation)) = input {
                 for (request, probe) in block.iter().enumerate() {
-                    let functional = smooth + request;
-                    let gradient = &gradients[functional * n..(functional + 1) * n];
+                    let gradient = &gradients[request * n..(request + 1) * n];
                     let frequency = probe.omega + Value::from(m) * fundamental;
                     let u = Complex64::from_polar(1.0, frequency * phases[k + 1]);
                     for (&entry, &value) in excitation.iter().zip(gradient) {

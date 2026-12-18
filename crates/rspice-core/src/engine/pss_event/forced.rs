@@ -16,27 +16,17 @@
 //!   `Φ` is the period map's own Jacobian: the retained one where the
 //!   orbit's mesh is the PSS's, else this mesh's own.
 //! - **The read.** Sideband `m` is `Y_m = (1/T)∫x(t)·e^{−jΩ_m t}dt`,
-//!   `Ω_m = ω + mω₀`, over absolute time, the exponential integrated exactly
-//!   against a waveform through the samples ([`Waveform`]). An input's
-//!   response is smooth between a period's restarts (its first step, a
-//!   source's corner the transient restarted at, a switch's change), and
-//!   each step carries the cubics through it and two more knots of its
-//!   stretch, weighed alike: fourth order on an uneven mesh, where the line
-//!   between a step's ends errs by about `(Ωh)²/12` of the step. A cubic
-//!   spans no order-one step and no point that moves with a change's
-//!   instant, and a step with none carries the line, but for the step that
-//!   leaves a change, which carries its end's value, so the waveform's jump
-//!   stays at the instant. A white noise's response is no smoother than the
-//!   steps that carry it: its samples are as many independent draws, which
-//!   the cubics would weigh by more than their share of the period and so
-//!   fold more noise than there is. It is read by the line, and over every
-//!   order-one step by the value the step's end holds, as the step's balance
-//!   holds the noise. A signal that jumps at a change `e` (the switch node,
-//!   a branch current, an output across a capacitor's series resistance)
-//!   moves with the instant: the read takes the derivative of that integral
-//!   with respect to the landing's time and the ends of the steps that
-//!   follow it, and that tends to `−(1/T)·J_e·e^{−jΩ_m τ_e}·δτ_e`,
-//!   `J_e = x(τ_e+) − x(τ_e−)`.
+//!   `Ω_m = ω + mω₀`, over absolute time, of the waveform the steps carry:
+//!   the line between a step's ends, and over an order-one step the value
+//!   its end holds, which is what the step's balance integrates. The step
+//!   that leaves a landing is one, so the waveform's jump stays at the
+//!   instant, and the laws the steps solve, an inductor's volt-seconds and a
+//!   capacitor's charge, hold between the sidebands too. A signal that
+//!   jumps at a change `e` (the switch node, a branch current, an output
+//!   across a capacitor's series resistance) moves with the instant: the read
+//!   takes the derivative of that integral with respect to the landing's time
+//!   and the ends of the steps that follow it, and that tends to
+//!   `−(1/T)·J_e·e^{−jΩ_m τ_e}·δτ_e`, `J_e = x(τ_e+) − x(τ_e−)`.
 //!
 //! **Calling it.** [`ForcedPeriod::read`] takes any excitation vector, so one
 //! period serves several inputs: a periodic loop gain's two forced solves at
@@ -45,8 +35,7 @@
 //! **The transpose.** [`ForcedPeriod::transpose`] runs the same arithmetic
 //! backwards for a block of linear functionals of the periodic response,
 //! each given by its weights on every point's `δx` and every change's
-//! `δτ` ([`Functional`]; [`ForcedPeriod::sideband`] is the read's own, and
-//! [`ForcedPeriod::white_sideband`] a white noise's): from
+//! `δτ` ([`Functional`]; [`ForcedPeriod::sideband`] is the read's own): from
 //! the period's end, [`super::variational::Recurrence::retreat`] step by
 //! step with each point's and each change's weight injected where the
 //! forward read takes it, to the start's gradient `μ`; the periodicity's
@@ -77,28 +66,6 @@ pub(super) const SAME_MAP: Value = 1.0e-12;
 /// Inputs swept together: their columns share each step's factored solve.
 const INPUTS_PER_BLOCK: usize = 16;
 
-/// How many knots a step's cubics reach: two before it, its own two and two
-/// after it.
-const BEND_KNOTS: usize = 6;
-
-/// What a read takes the response to be between its samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Waveform {
-    /// An input's response: the cubics through a step where they run
-    /// smoothly ([`Bend`]), the line elsewhere, and over the step that
-    /// leaves a switch's change the value its end holds.
-    Smooth,
-    /// A white noise's response: the line, and over every order-one step
-    /// the value its end holds.
-    White,
-}
-
-/// What the cubics through a step add to the line between its ends, on each
-/// knot from two before the step to two after it: the pair `(a, b)` of the
-/// cubic `u(u − 1)(a·u + b)` in the step's own time `u ∈ [0, 1]`, which
-/// vanishes at both ends.
-type Bend = [(Value, Value); BEND_KNOTS];
-
 /// The linearized period of an event orbit with its switches' timing.
 pub(super) struct ForcedPeriod {
     recurrence: Recurrence,
@@ -113,8 +80,6 @@ pub(super) struct ForcedPeriod {
     monodromy: Monodromy,
     /// Every accepted point's device noise sources, when collected.
     noise: Vec<Vec<PointNoise>>,
-    /// Each step's cubics, where the read carries any ([`bends`]).
-    bends: Vec<Option<Bend>>,
 }
 
 /// What [`ForcedPeriod::transpose`] offers at each step: the step's index,
@@ -222,9 +187,8 @@ impl Orbit<'_> {
             )));
         }
         let origin = (t0 / period).floor() * period;
-        let phases: Vec<Value> = linearized.times.iter().map(|time| time - origin).collect();
+        let phases = linearized.times.iter().map(|time| time - origin).collect();
         let recurrence = linearized.recurrence;
-        let bends = bends(&phases, &recurrence);
         let miss = self.retained_miss(&recurrence, z, retained)?;
         log::debug!("event PAC: the retained monodromy misses this mesh's by {miss:?}");
         let phi = if miss.is_some_and(|miss| miss <= SAME_MAP) {
@@ -242,7 +206,6 @@ impl Orbit<'_> {
             solutions: linearized.solutions,
             monodromy: Monodromy::reduce(flat, n),
             noise: linearized.noise,
-            bends,
         }))
     }
 
@@ -365,8 +328,7 @@ impl ForcedPeriod {
 
     /// The sidebands every reading asks for of the response to `excitation`,
     /// its inputs swept a block at a time and accumulated as the sweep
-    /// passes. A step's cubics are read once the sweep has passed their last
-    /// knot, from the latest knots it keeps.
+    /// passes.
     pub(super) fn read(
         &self,
         excitation: &[Value],
@@ -376,7 +338,6 @@ impl ForcedPeriod {
     ) -> Result<Vec<Vec<Vec<Complex64>>>, SimulationError> {
         let n = self.recurrence.dimension();
         let last = self.phases.len() - 1;
-        let bent = self.bends.iter().any(Option::is_some);
         let mut spectra = Vec::with_capacity(readings.len());
         for block in readings.chunks(INPUTS_PER_BLOCK) {
             if abort.is_aborted() {
@@ -398,9 +359,6 @@ impl ForcedPeriod {
                 }
             };
             let entries: Vec<Vec<usize>> = block.iter().map(entries_of).collect();
-            // The latest knots the sweep has passed, the newest last.
-            let mut knots: std::collections::VecDeque<Vec<Value>> =
-                std::collections::VecDeque::with_capacity(BEND_KNOTS);
             self.sweep(excitation, &omegas, &start, |index, before, after| {
                 for (input, ((reading, sums), entries)) in
                     block.iter().zip(&mut sums).zip(&entries).enumerate()
@@ -410,7 +368,7 @@ impl ForcedPeriod {
                     };
                     for (m, sum) in (reading.first..).zip(sums.iter_mut()) {
                         let frequency = reading.omega + Value::from(m) * fundamental;
-                        let (a, b) = self.weights(index, frequency, Waveform::Smooth);
+                        let (a, b) = self.weights(index, frequency);
                         for (entry, &row) in sum.iter_mut().zip(entries) {
                             *entry += column(before, row) * a + column(after.x.as_slice(), row) * b;
                         }
@@ -421,67 +379,9 @@ impl ForcedPeriod {
                         if delay == Complex64::new(0.0, 0.0) {
                             continue;
                         }
-                        let moved = self.edge(index, frequency, entries, last, Waveform::Smooth);
+                        let moved = self.edge(index, frequency, entries, last);
                         for (entry, value) in sum.iter_mut().zip(moved) {
                             *entry += value * delay;
-                        }
-                    }
-                }
-                if !bent {
-                    return;
-                }
-                if index == 0 {
-                    knots.push_back(before.to_vec());
-                }
-                let mut newest = if knots.len() == BEND_KNOTS {
-                    knots.pop_front().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                newest.clone_from(&after.x);
-                knots.push_back(newest);
-                // The knots kept start at `oldest`; a step is read once its
-                // last knot is in, the period's last steps at its end.
-                let oldest = index + 2 - knots.len();
-                let due = if index + 1 == last {
-                    index.saturating_sub(2)..index + 1
-                } else {
-                    index.saturating_sub(2)..index.saturating_sub(1)
-                };
-                for step in due {
-                    let Some(bend) = &self.bends[step] else {
-                        continue;
-                    };
-                    let (t0, h) = (self.phases[step], self.phases[step + 1] - self.phases[step]);
-                    let held: Vec<(&[Value], (Value, Value))> = bend
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, pair)| **pair != (0.0, 0.0))
-                        .map(|(slot, &pair)| (knots[step + slot - 2 - oldest].as_slice(), pair))
-                        .collect();
-                    for (input, ((reading, sums), entries)) in
-                        block.iter().zip(&mut sums).zip(&entries).enumerate()
-                    {
-                        let column = |x: &[Value], row: usize| {
-                            Complex64::new(x[2 * input * n + row], x[(2 * input + 1) * n + row])
-                        };
-                        let zero = Complex64::new(0.0, 0.0);
-                        let curvatures: Vec<(Complex64, Complex64)> = entries
-                            .iter()
-                            .map(|&row| {
-                                held.iter().fold((zero, zero), |(a, b), (x, (wa, wb))| {
-                                    let x = column(x, row);
-                                    (a + x * *wa, b + x * *wb)
-                                })
-                            })
-                            .collect();
-                        for (m, sum) in (reading.first..).zip(sums.iter_mut()) {
-                            let frequency = reading.omega + Value::from(m) * fundamental;
-                            let (square, cube) = bend_transforms(frequency * h);
-                            let scale = Complex64::from_polar(h, -frequency * t0);
-                            for (entry, &(a, b)) in sum.iter_mut().zip(&curvatures) {
-                                *entry += scale * (cube * a + square * b);
-                            }
                         }
                     }
                 }
@@ -575,55 +475,18 @@ impl ForcedPeriod {
 
     /// The read's sideband at `frequency` (`Ω_m = ω + mω₀`) of `output` less
     /// its reference, as a functional: the weights [`ForcedPeriod::read`]
-    /// sums with, its quadrature and its cubics on each point and its edge
-    /// term on each switch change, over `T`.
+    /// sums with, its quadrature on each point and its edge term on each
+    /// switch change, over `T`.
     pub(super) fn sideband(&self, frequency: Value, output: (usize, Option<usize>)) -> Functional {
-        self.functional(frequency, output, Waveform::Smooth)
-    }
-
-    /// [`ForcedPeriod::sideband`] of a white noise's response
-    /// ([`Waveform::White`]).
-    pub(super) fn white_sideband(
-        &self,
-        frequency: Value,
-        output: (usize, Option<usize>),
-    ) -> Functional {
-        self.functional(frequency, output, Waveform::White)
-    }
-
-    /// The sideband at `frequency` of `output` less its reference, read
-    /// through `waveform`, as a functional.
-    fn functional(
-        &self,
-        frequency: Value,
-        output: (usize, Option<usize>),
-        waveform: Waveform,
-    ) -> Functional {
         let last = self.phases.len() - 1;
         let mut functional = Functional::empty(self);
         let entries: Vec<usize> = std::iter::once(output.0).chain(output.1).collect();
         for index in 0..self.recurrence.len() {
-            let (start, end) = self.weights(index, frequency, waveform);
+            let (start, end) = self.weights(index, frequency);
             functional.add_point(index, output, start / self.period);
             functional.add_point(index + 1, output, end / self.period);
-            if waveform == Waveform::Smooth
-                && let Some(bend) = &self.bends[index]
-            {
-                let (t0, h) = (
-                    self.phases[index],
-                    self.phases[index + 1] - self.phases[index],
-                );
-                let (square, cube) = bend_transforms(frequency * h);
-                let scale = Complex64::from_polar(h, -frequency * t0) / self.period;
-                for (slot, &(a, b)) in bend.iter().enumerate() {
-                    if (a, b) != (0.0, 0.0) {
-                        let weight = scale * (cube * a + square * b);
-                        functional.add_point(index + slot - 2, output, weight);
-                    }
-                }
-            }
             if self.leaves_landing(index) {
-                let moved = self.edge(index, frequency, &entries, last, waveform);
+                let moved = self.edge(index, frequency, &entries, last);
                 let referred = moved.get(1).copied().unwrap_or(Complex64::new(0.0, 0.0));
                 functional.delays[index] = (moved[0] - referred) / self.period;
             }
@@ -703,29 +566,14 @@ impl ForcedPeriod {
         Ok(())
     }
 
-    /// Whether `waveform` holds step `index` at its end's value.
-    fn flat(&self, index: usize, waveform: Waveform) -> bool {
-        match waveform {
-            Waveform::Smooth => self.recurrence.change(index).is_some(),
-            Waveform::White => self.recurrence.first_order(index),
-        }
-    }
-
     /// The weights of step `index`'s start and end in `∫x(t)·e^{−jΩt}dt`
-    /// over it, `Ω = frequency`, for the line between its ends, or its end's
-    /// value where `waveform` holds it. A step's cubics add their own weights
-    /// to these ([`Bend`]); a step beside a point that moves with a change's
-    /// instant has none.
-    fn weights(
-        &self,
-        index: usize,
-        frequency: Value,
-        waveform: Waveform,
-    ) -> (Complex64, Complex64) {
+    /// over it, `Ω = frequency`, for the waveform the step carries: the line
+    /// between its ends, or over an order-one step its end's value.
+    fn weights(&self, index: usize, frequency: Value) -> (Complex64, Complex64) {
         let (t0, t1) = (self.phases[index], self.phases[index + 1]);
         let start = Complex64::from_polar(t1 - t0, -frequency * t0);
         let (flat, ramp) = transforms(frequency * (t1 - t0));
-        if self.flat(index, waveform) {
+        if self.recurrence.first_order(index) {
             (Complex64::new(0.0, 0.0), start * flat)
         } else {
             (start * (flat - ramp), start * ramp)
@@ -733,8 +581,7 @@ impl ForcedPeriod {
     }
 
     /// The read's derivative with respect to the instant of the change at
-    /// step `index`'s start, at frequency `frequency`, on `entries`, through
-    /// `waveform`. The
+    /// step `index`'s start, at frequency `frequency`, on `entries`. The
     /// landing `L` is the step's start, and the ends `L + i` of the steps
     /// that leave it follow the instant by `s_i`. With `a_j` point `j`'s
     /// weight in the integral `S`, it is `∂S/∂t_L + Σ s_i·∂S/∂t_{L+i}`, each
@@ -751,7 +598,6 @@ impl ForcedPeriod {
         frequency: Value,
         entries: &[usize],
         last: usize,
-        waveform: Waveform,
     ) -> Vec<Complex64> {
         let Some((slope, follows)) = self.recurrence.change(index) else {
             return vec![Complex64::new(0.0, 0.0); entries.len()];
@@ -769,16 +615,16 @@ impl ForcedPeriod {
             let mut rate = Complex64::new(0.0, 0.0);
             let mut weight = Complex64::new(0.0, 0.0);
             if let Some(previous) = point.checked_sub(1) {
-                let (_, end) = self.weights(previous, frequency, waveform);
+                let (_, end) = self.weights(previous, frequency);
                 rate += rotation(point) * x(point);
-                if !self.flat(previous, waveform) {
+                if !self.recurrence.first_order(previous) {
                     rate -= end * tilt(previous);
                 }
                 weight += end;
             }
             if point < last {
-                let (start, _) = self.weights(point, frequency, waveform);
-                if self.flat(point, waveform) {
+                let (start, _) = self.weights(point, frequency);
+                if self.recurrence.first_order(point) {
                     rate -= rotation(point) * x(point + 1);
                 } else {
                     rate -= rotation(point) * x(point) + start * tilt(point);
@@ -825,120 +671,6 @@ fn transforms(theta: Value) -> (Complex64, Complex64) {
         }
     }
     (flat, ramp)
-}
-
-/// `∫₀¹u(u − 1)·e^{−jθu}du` and `∫₀¹u²(u − 1)·e^{−jθu}du`, the transforms of
-/// a [`Bend`]'s two cubics. Below `|θ| = 2` their series converges to
-/// roundoff in a few terms; above it their closed forms, by the moments
-/// `M_p = ∫₀¹u^p·e^{−jθu}du = (p·M_{p−1} − e^{−jθ})/(jθ)`, lose little to
-/// cancellation.
-fn bend_transforms(theta: Value) -> (Complex64, Complex64) {
-    if theta.abs() >= 2.0 {
-        let end = Complex64::from_polar(1.0, -theta);
-        let turn = Complex64::new(0.0, theta);
-        let m0 = (Complex64::new(1.0, 0.0) - end) / turn;
-        let m1 = (m0 - end) / turn;
-        let m2 = (m1 * 2.0 - end) / turn;
-        let m3 = (m2 * 3.0 - end) / turn;
-        return (m2 - m1, m3 - m2);
-    }
-    let mut square = Complex64::new(-1.0 / 6.0, 0.0);
-    let mut cube = Complex64::new(-1.0 / 12.0, 0.0);
-    let mut term = Complex64::new(1.0, 0.0);
-    for k in 1..=40_u32 {
-        let k = Value::from(k);
-        term *= Complex64::new(0.0, -theta / k);
-        square -= term / ((k + 2.0) * (k + 3.0));
-        cube -= term / ((k + 3.0) * (k + 4.0));
-        if term.norm() <= Value::EPSILON {
-            break;
-        }
-    }
-    (square, cube)
-}
-
-/// Each step's [`Bend`]: the cubics through it and two more knots of its
-/// stretch, weighed alike, less the line between its ends; `None` for a step
-/// the read carries by its line or its end's value alone. A stretch runs
-/// between order-one steps (the period's first, a source's corner the
-/// transient restarted at, a switch's change), where the response may turn
-/// or jump, and a cubic spans none of them, nor a point that moves with a
-/// change's instant, where the read keeps the line its derivative is taken
-/// through. A cubic whose correction can outweigh the step itself, at any
-/// frequency, reaches past knots bunched to one side, and is left out.
-fn bends(phases: &[Value], recurrence: &Recurrence) -> Vec<Option<Bend>> {
-    let steps = recurrence.len();
-    let mut moving = vec![false; steps + 1];
-    for index in 0..steps {
-        if let Some((_, follows)) = recurrence.change(index) {
-            moving[index] = true;
-            for (point, follows) in (index + 1..=steps).zip(follows) {
-                moving[point] |= follows != 0.0;
-            }
-        }
-    }
-    let restarts = |step: usize| recurrence.first_order(step) || recurrence.change(step).is_some();
-    (0..steps)
-        .map(|step| {
-            if restarts(step) || moving[step] || moving[step + 1] {
-                return None;
-            }
-            let h = phases[step + 1] - phases[step];
-            let mut bend = [(0.0, 0.0); BEND_KNOTS];
-            let mut cubics = 0_u32;
-            for first in step.saturating_sub(2)..=step {
-                if first + 3 > steps
-                    || (first..first + 3).any(restarts)
-                    || (first..=first + 3).any(|knot| moving[knot])
-                {
-                    continue;
-                }
-                let at: [Value; 4] =
-                    std::array::from_fn(|i| (phases[first + i] - phases[step]) / h);
-                // Each knot's Lagrange basis in `u`, less the line's: `1 − u`
-                // at the step's start and `u` at its end.
-                let pairs: [(Value, Value); 4] = std::array::from_fn(|i| {
-                    let mut basis = [1.0, 0.0, 0.0, 0.0];
-                    for (m, &other) in at.iter().enumerate() {
-                        if m == i {
-                            continue;
-                        }
-                        let scale = 1.0 / (at[i] - other);
-                        for degree in (0..4).rev() {
-                            let lower = if degree > 0 { basis[degree - 1] } else { 0.0 };
-                            basis[degree] = (lower - other * basis[degree]) * scale;
-                        }
-                    }
-                    if first + i == step {
-                        basis[0] -= 1.0;
-                        basis[1] += 1.0;
-                    } else if first + i == step + 1 {
-                        basis[1] -= 1.0;
-                    }
-                    (basis[3], -basis[1])
-                });
-                // At any `θ` the pair weighs its knot by no more than
-                // `h·∫₀¹|u(u − 1)(a·u + b)|du ≤ (|a|/12 + |b|/6)·h`.
-                let size: Value = pairs
-                    .iter()
-                    .map(|&(a, b)| a.abs() / 12.0 + b.abs() / 6.0)
-                    .sum();
-                if size > 1.0 {
-                    continue;
-                }
-                for (i, &(a, b)) in pairs.iter().enumerate() {
-                    let slot = &mut bend[first + i + 2 - step];
-                    slot.0 += a;
-                    slot.1 += b;
-                }
-                cubics += 1;
-            }
-            (cubics > 0).then(|| {
-                let share = 1.0 / Value::from(cubics);
-                bend.map(|(a, b)| (a * share, b * share))
-            })
-        })
-        .collect()
 }
 
 /// The complex values of `inputs` blocks of `n` held as real and imaginary
