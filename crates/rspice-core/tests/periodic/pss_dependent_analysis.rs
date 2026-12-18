@@ -896,6 +896,70 @@ fn a_shooting_carriers_noise_reads_the_orbits_harmonics_beyond_the_folding_windo
     }
 }
 
+/// With its window open to every sideband the rectifier's orbit holds, PNOISE
+/// folds them all, on native shooting and on event shooting alike: the noise
+/// an independent linear periodically time-varying solve of the one-node
+/// circuit gives (65536 steps, the transfer's every sideband), to `1e-4`.
+/// Event shooting takes the rectifier beside an idle switch that no noise
+/// of the rectifier's reaches.
+#[test]
+fn every_carrier_folds_every_sideband_of_an_open_window() {
+    const EVERY_SIDEBAND: [f64; 2] = [9.240312e-18, 8.965718e-18];
+    const BOUND: f64 = 1e-4;
+    let netlist = rectifying_diode();
+    let beside_a_switch = Netlist::parse(
+        "* rectifying diode beside an idle switch\n\
+         V1 in 0 SIN(0 2 1meg)\n\
+         D1 in out DM\n\
+         R1 out 0 1k\n\
+         C1 out 0 100p\n\
+         .model DM D(IS=1e-14)\n\
+         S9 x 0 xc 0 idle\n\
+         RX x 0 1k\n\
+         VXC xc 0 DC 0\n\
+         .model idle sw vt=0.5 ron=1 roff=1meg\n\
+         .end\n",
+    )
+    .expect("deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let offsets = [0.13 * F0, 0.37 * F0];
+    let on_shooting = |netlist: &Netlist| {
+        let point = engine
+            .run_pss_operating_point_with_abort(
+                netlist,
+                PssConfig::new(F0)
+                    .with_points_per_period(512)
+                    .with_tolerance(1e-9),
+                &NoAbort,
+            )
+            .expect("shooting solves");
+        (
+            !point.analysis().mesh.is_empty(),
+            engine.run_pnoise_from_pss_with_abort(
+                netlist, &offsets, "out", None, None, 87, &point, &NoAbort,
+            ),
+        )
+    };
+    let (native, native_noise) = on_shooting(&netlist);
+    let (event, event_noise) = on_shooting(&beside_a_switch);
+    assert!(!native && event, "each deck takes its own shooting");
+    for (label, noise) in [
+        ("native shooting", native_noise),
+        ("event shooting", event_noise),
+    ] {
+        let noise = noise
+            .unwrap_or_else(|error| panic!("{label}: {error}"))
+            .output_noise;
+        for ((offset, noise), reference) in offsets.iter().zip(&noise).zip(EVERY_SIDEBAND) {
+            let gap = (noise - reference).abs() / reference;
+            assert!(
+                gap < BOUND,
+                "{label} at {offset:e} Hz: {noise:e}, every sideband {reference:e}, gap {gap:e}"
+            );
+        }
+    }
+}
+
 /// Periodic AC on a shooting orbit linearizes about every harmonic the orbit
 /// holds, not only those of its sideband window: the rectifying diode's
 /// conversion from V1 to V(out) at sidebands -1 to 1 on a 512-point shooting
