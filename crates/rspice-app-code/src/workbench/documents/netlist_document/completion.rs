@@ -11,6 +11,7 @@
 //! accepts, Esc dismisses until the next edit.
 
 use egui::{Key, Modifiers, Ui};
+use rspice_core::netlist::SourceKind;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -41,6 +42,34 @@ pub struct CompletionAnchor {
     /// `None` when the caret is scrolled or folded out of view. The popover
     /// closes rather than float somewhere the caret is not.
     pub screen_position: Option<egui::Pos2>,
+}
+
+/// How the engine reads the line the caret is on, as the page draws it: how
+/// the source is read, the line's index in it, and the stretches of the line
+/// no card is read from (its comment, or the whole of a deck's title line),
+/// as byte ranges of the line.
+#[derive(Debug, Clone)]
+pub struct CaretReading {
+    pub kind: SourceKind,
+    pub line_index: usize,
+    pub comments: Vec<std::ops::Range<usize>>,
+}
+
+/// Whether anything is offered with the caret at byte `caret` of line
+/// `line_index`, whose unread stretches are `comments`, in a source read as
+/// `kind`: nothing is in a comment, where the parser reads no card, nor on
+/// a deck's title line.
+fn completes_at(
+    comments: &[std::ops::Range<usize>],
+    caret: usize,
+    kind: SourceKind,
+    line_index: usize,
+) -> bool {
+    let title = kind == SourceKind::DeckRoot && line_index == 0;
+    !title
+        && !comments
+            .iter()
+            .any(|comment| comment.start < caret && caret <= comment.end)
 }
 
 /// One row offered by the popover.
@@ -292,13 +321,15 @@ pub fn consume_keys(ui: &Ui, state: &NetlistDocumentState, menu_open: bool) -> (
 }
 
 /// Drive the popover for this frame: trigger detection, rendering, and
-/// acceptance. Returns the byte splice to apply, if a completion landed:
+/// acceptance. The caret's line reads as `reading` says. Returns the byte
+/// splice to apply, if a completion landed:
 /// `(start, end, replacement, caret_char_index)`.
 pub fn show(
     ui: &mut Ui,
     state: &mut NetlistDocumentState,
     anchor: CompletionAnchor,
     buffer: &crate::state::RevisedText,
+    reading: &CaretReading,
     keys: (i32, bool, bool),
     messages: MessageCatalog,
 ) -> Option<(usize, usize, String, usize)> {
@@ -321,6 +352,15 @@ pub fn show(
     }
 
     let caret = anchor.caret_byte.min(buffer.len());
+    if !completes_at(
+        &reading.comments,
+        caret - buffer.line_start_at(caret),
+        reading.kind,
+        reading.line_index,
+    ) {
+        state.completion_open = false;
+        return None;
+    }
     // Only the card the caret is on is read, as the deck reads there; what
     // is found in it is placed back by the byte it starts at.
     let (card, from) = card_around(buffer, caret);
@@ -328,7 +368,14 @@ pub fn show(
     // After a blank on an element line the next pin is what is offered.
     let (token_start, token, line_start) =
         token_at(&card, at).unwrap_or((at, String::new(), usize::MAX));
-    let pins = pin_help(state, &card, token_start, messages);
+    let pins = pin_help(
+        state,
+        &card,
+        token_start,
+        || card_after(buffer, caret),
+        reading.kind,
+        messages,
+    );
     let parameters = parameter_site(state, &card, token_start);
     let unprompted = parameters
         .as_ref()
@@ -434,6 +481,28 @@ fn card_around(
     (buffer.slice(from..buffer.line_end_at(caret)), from)
 }
 
+/// The rest of the card the caret at byte `caret` is on, past the caret's
+/// line: the lines that `+` continues it with, each after the line break
+/// before it, past any blank or comment line between them, as
+/// [`card_around`] reads the lines before.
+fn card_after(buffer: &crate::state::RevisedText, caret: usize) -> String {
+    let mut rest = String::new();
+    let mut end = buffer.line_end_at(caret);
+    while end < buffer.len() {
+        let next = end + 1;
+        end = buffer.line_end_at(next);
+        let line = buffer.slice(next..end);
+        let text = line.trim();
+        if text.starts_with('+') {
+            rest.push('\n');
+            rest.push_str(&line);
+        } else if !(text.is_empty() || text.starts_with('*')) {
+            break;
+        }
+    }
+    rest
+}
+
 /// The identifier token ending at the caret's byte `caret`: `(token's
 /// first byte, text, byte of its line's first non-blank)`. `None` when the
 /// caret doesn't trail a token. Only the caret's line is read, and on a
@@ -524,26 +593,37 @@ fn device_terminals(letter: char) -> &'static [MessageId] {
     }
 }
 
-/// Which pin of the element on its line the token starting at byte
-/// `start` of `buffer` is written for, when it is one: a subcircuit's
-/// port, by the subcircuit the line names or, before it names one, each
-/// subcircuit in scope with a port there; or a device's terminal.
+/// The words of the card lines `text`, as the parser reads them: each
+/// line's comment left out, and the `+` that continues a card dropped.
+fn card_words(text: &str, kind: SourceKind) -> impl Iterator<Item = &str> {
+    text.split('\n').flat_map(move |line| {
+        let line = &line[..rspice_core::netlist::comment_start(line, kind).unwrap_or(line.len())];
+        let line = line.trim_start();
+        line.strip_prefix('+').unwrap_or(line).split_whitespace()
+    })
+}
+
+/// Which pin of the element the token starting at byte `start` of `buffer`
+/// is written for, when it is one: a subcircuit's port, by the subcircuit
+/// the card names or, before it names one, each subcircuit in scope with a
+/// port there; or a device's terminal. The card is read whole, over the
+/// lines `+` continues it with; `after` gives the rest of it past the
+/// caret's line. In a source read as `kind` the first line is a card,
+/// except in a deck, whose first line is its title.
 fn pin_help(
     state: &NetlistDocumentState,
     buffer: &str,
     start: usize,
+    after: impl FnOnce() -> String,
+    kind: SourceKind,
     messages: MessageCatalog,
 ) -> Option<PinHelp> {
-    let line_start = buffer[..start].rfind('\n').map_or(0, |at| at + 1);
-    if line_start == 0 {
+    let card = card_before(buffer, start);
+    let head_at = start - card.len();
+    if head_at == 0 && kind == SourceKind::DeckRoot {
         return None;
     }
-    let line_end = buffer[start..]
-        .find('\n')
-        .map_or(buffer.len(), |at| start + at);
-    let before = buffer[line_start..start]
-        .split_whitespace()
-        .collect::<Vec<_>>();
+    let before = card_words(card, kind).collect::<Vec<_>>();
     let head = *before.first()?;
     let letter = head.chars().next().filter(char::is_ascii_alphabetic)?;
     let written = before.len() - 1;
@@ -552,8 +632,12 @@ fn pin_help(
         let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
         let subcircuits =
             project.defined_in_reach(scope, &[rspice_core::netlist::DeckSymbolKind::Subcircuit]);
-        let words = buffer[line_start..line_end]
-            .split_whitespace()
+        let line_end = buffer[start..]
+            .find('\n')
+            .map_or(buffer.len(), |at| start + at);
+        let rest = after();
+        let words = card_words(&buffer[head_at..line_end], kind)
+            .chain(card_words(&rest, kind))
             .skip(1)
             .collect::<Vec<_>>();
         let named = subcircuits
@@ -1470,7 +1554,14 @@ mod tests {
         caret: usize,
         token: &str,
     ) -> Vec<Candidate> {
-        let pins = pin_help(state, deck, caret, english());
+        let pins = pin_help(
+            state,
+            deck,
+            caret,
+            String::new,
+            SourceKind::DeckRoot,
+            english(),
+        );
         let parameters = parameter_site(state, deck, caret);
         every_row(&collect_candidates(
             state,
@@ -1716,6 +1807,104 @@ mod tests {
         assert!(rows.iter().all(|(kind, _, _)| *kind == "node"));
     }
 
+    /// What the pin help says with the caret at the end of `buffer`, read as
+    /// `kind`, the rest of its card being `after`.
+    fn pin_note(buffer: &str, after: &str, kind: SourceKind) -> Option<String> {
+        let state = deck_state_of(&format!("{SUBCIRCUIT_DECK}.subckt buf a b\n.ends buf\n"));
+        let help = pin_help(
+            &state,
+            buffer,
+            buffer.len(),
+            || after.to_owned(),
+            kind,
+            english(),
+        )?;
+        let rows = every_row(&collect_candidates(
+            &state,
+            "",
+            false,
+            Some(help),
+            None,
+            english(),
+        ));
+        rows.first().map(|row| row.doc.clone())
+    }
+
+    #[test]
+    fn a_continued_card_says_which_terminal_comes_next() {
+        let deck = format!("{SUBCIRCUIT_DECK}M1 d g\n+ ");
+        assert_eq!(
+            pin_note(&deck, "", SourceKind::DeckRoot).as_deref(),
+            Some("M1: drain gate source bulk. Pin 3 of 4 is source.")
+        );
+        // A comment line between the card and its continuation, and a
+        // comment after a pin, are not pins.
+        let deck = format!("{SUBCIRCUIT_DECK}M1 d ; the drain\n* between\n+ g s ");
+        assert_eq!(
+            pin_note(&deck, "", SourceKind::DeckRoot).as_deref(),
+            Some("M1: drain gate source bulk. Pin 4 of 4 is bulk.")
+        );
+    }
+
+    #[test]
+    fn a_continued_subcircuit_call_names_its_port() {
+        // The subcircuit is named on a line after the caret's; before the
+        // second subcircuit is named, the first in scope would be said.
+        assert_eq!(
+            pin_note("x\nX1 a\n+ ", "\n* between\n+ buf", SourceKind::DeckRoot).as_deref(),
+            Some("X1 → buf: a b. Pin 2 of 2 is b.")
+        );
+        assert_eq!(
+            pin_note("x\nX1 a\n+ ", "", SourceKind::DeckRoot).as_deref(),
+            Some("X1 → amp: in out vdd. Pin 2 of 3 is out.")
+        );
+    }
+
+    #[test]
+    fn an_includes_first_line_gets_pin_help() {
+        assert_eq!(
+            pin_note("M1 a ", "", SourceKind::Included).as_deref(),
+            Some("M1: drain gate source bulk. Pin 2 of 4 is gate.")
+        );
+        // A deck's first line is its title, and its continuation no card.
+        assert_eq!(pin_note("M1 a ", "", SourceKind::DeckRoot), None);
+        assert_eq!(pin_note("M1 a\n+ ", "", SourceKind::DeckRoot), None);
+    }
+
+    /// Whether anything is offered at the end of line `index`, `line`, of a
+    /// source read as `kind`, its comments read as the page reads them.
+    fn completes_at_end(line: &str, kind: SourceKind, index: usize) -> bool {
+        let comments = super::super::highlight::on_line_alone(index, line, kind);
+        completes_at(&comments, line.len(), kind, index)
+    }
+
+    #[test]
+    fn nothing_is_offered_in_a_comment() {
+        for line in ["* ou", "R1 a b 1k ; ou", "R1 a b 1k $ ou", "# ou"] {
+            assert!(!completes_at_end(line, SourceKind::DeckRoot, 3), "{line}");
+            assert!(!completes_at_end(line, SourceKind::Included, 0), "{line}");
+        }
+        assert!(!completes_at_end("R1 a b 1k // ou", SourceKind::Spectre, 3));
+        // A card, and a PSpice `$G_` name, are read.
+        assert!(completes_at_end("R1 a b 1k", SourceKind::DeckRoot, 3));
+        assert!(completes_at_end("R1 $G_DPWR", SourceKind::DeckRoot, 3));
+        // The caret before a comment is not in it.
+        let comments = super::super::highlight::on_line_alone(3, "* ou", SourceKind::DeckRoot);
+        assert!(completes_at(&comments, 0, SourceKind::DeckRoot, 3));
+    }
+
+    #[test]
+    fn nothing_is_offered_on_a_decks_title_line() {
+        assert!(!completes_at_end(".tr", SourceKind::DeckRoot, 0));
+        assert!(!completes_at_end("", SourceKind::DeckRoot, 0));
+    }
+
+    #[test]
+    fn an_includes_first_line_is_a_card() {
+        assert!(completes_at_end(".tr", SourceKind::Included, 0));
+        assert!(completes_at_end(".tr", SourceKind::Spectre, 0));
+    }
+
     #[test]
     fn a_name_completes_from_what_the_carets_scope_sees() {
         let deck =
@@ -1734,11 +1923,16 @@ mod tests {
     /// A deck's editing state, its index built, for rows offered at the end
     /// of any buffer.
     fn deck_state() -> NetlistDocumentState {
+        deck_state_of(HEAD)
+    }
+
+    /// The editing state of `deck`, its index built.
+    fn deck_state_of(deck: &str) -> NetlistDocumentState {
         let mut harness = crate::workbench::code::tests::harness();
         super::super::fixtures::seed_deck(
             &mut harness.model,
             &mut harness.state.netlist,
-            HEAD,
+            deck,
             "* models
 ",
         );
@@ -1755,7 +1949,14 @@ mod tests {
         let caret = buffer.len();
         let (token_start, token, line_start) =
             token_at(buffer, caret).unwrap_or((caret, String::new(), usize::MAX));
-        let pins = pin_help(state, buffer, token_start, english());
+        let pins = pin_help(
+            state,
+            buffer,
+            token_start,
+            String::new,
+            SourceKind::DeckRoot,
+            english(),
+        );
         let parameters = parameter_site(state, buffer, token_start);
         every_row(&collect_candidates(
             state,

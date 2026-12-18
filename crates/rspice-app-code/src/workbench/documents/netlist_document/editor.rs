@@ -369,6 +369,20 @@ pub fn show(
             screen_position: output.caret_anchor,
         };
     }
+    // The caret's line reads as the page draws it: nothing is offered where
+    // it is drawn as a comment or a title.
+    let caret_reading = editable.then(|| {
+        let caret = anchor.caret_byte.min(buffer.len());
+        let line = buffer.slice(buffer.line_start_at(caret)..buffer.line_end_at(caret));
+        let line = line.strip_suffix('\r').unwrap_or(&line);
+        let (kind, comments) =
+            source_comments.on_text_line(buffer.revision(), cursor_line, line, &shown_source);
+        completion::CaretReading {
+            kind,
+            line_index: cursor_line,
+            comments,
+        }
+    });
     ui.ctx()
         .data_mut(|data| data.insert_temp(comments_id, source_comments));
 
@@ -391,12 +405,13 @@ pub fn show(
     }
 
     // Completion is an edit and therefore exists only for project-owned source.
-    if editable
+    if let Some(reading) = &caret_reading
         && let Some((start, end, text, caret)) = completion::show(
             ui,
             netlist,
             anchor,
             &buffer,
+            reading,
             completion_keys,
             workbench.messages(),
         )

@@ -108,6 +108,22 @@ impl SourceComments {
                 move || ctx.request_repaint(),
             );
         }
+        let line = row.line();
+        let (_, on_line) = self.on_text_line(key.0, row.logical_line, &line, source);
+        (line, on_line)
+    }
+
+    /// How the document read from `source` is read, and the comments on its
+    /// line `index`, whose text is `line`, in its text at `revision`: from
+    /// the reading of that text once it has arrived, and until then from the
+    /// line alone in the reading the last one found. Nothing is started.
+    pub(crate) fn on_text_line(
+        &self,
+        revision: u64,
+        index: usize,
+        line: &str,
+        source: &ShownSource,
+    ) -> (SourceKind, Vec<Range<usize>>) {
         let reading = self
             .reading
             .last_built()
@@ -115,22 +131,21 @@ impl SourceComments {
         let kind = reading
             .as_ref()
             .map_or_else(|| source.kind(""), |reading| reading.kind);
-        let current = reading.filter(|reading| reading.key == key);
-        let line = row.line();
+        let current = reading.filter(|reading| reading.key.0 == revision);
         let on_line = match current
             .as_ref()
             .and_then(|reading| reading.by_line.as_ref())
         {
             Some(by_line) => by_line
-                .get(row.logical_line)
+                .get(index)
                 .into_iter()
                 .flatten()
                 .filter(|range| range.end <= line.len())
                 .cloned()
                 .collect(),
-            None => on_line_alone(row.logical_line, &line, kind),
+            None => on_line_alone(index, line, kind),
         };
-        (line, on_line)
+        (kind, on_line)
     }
 
     /// Read the text `document` holds now, here, as the frame after the
@@ -148,7 +163,7 @@ impl SourceComments {
 
 /// The comments on line `index`, whose text is `line`, read from the line
 /// alone in the reading `kind`.
-fn on_line_alone(index: usize, line: &str, kind: SourceKind) -> Vec<Range<usize>> {
+pub(super) fn on_line_alone(index: usize, line: &str, kind: SourceKind) -> Vec<Range<usize>> {
     match kind {
         SourceKind::DeckRoot if index == 0 => std::iter::once(0..line.len()).collect(),
         kind => comment_start(line, kind)
