@@ -23,8 +23,9 @@ pub use rspice_veriloga_runtime::spice_expr::{SpiceOp, SpiceWaveform};
 use crate::jit::JitError;
 use crate::jit::expr::{CompareOp, NativeOp, VoltageNode};
 use crate::jit::plan_program::BlockProgram;
-use crate::jit::ssa::{BlockId, BuilderTerminator, BuilderValue, ProgramBuilder, ValueType};
+use crate::jit::ssa::{Program, ValueId, ValueType};
 use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
 
 /// An array element a kernel reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,10 +76,19 @@ enum Node {
 /// once, so a front end may ask for a value as often as its rules name it.
 #[derive(Debug, Default)]
 pub struct KernelBuilder {
-    nodes: Vec<(Node, Box<[Value]>)>,
-    interned: FxHashMap<(Node, Box<[Value]>), Value>,
+    /// Each value's operation and where its operands start in `operands`.
+    nodes: Vec<(Node, u32)>,
+    operands: Vec<Value>,
+    /// The operations of at most three operands, by operation and operands,
+    /// unused operands [`NO_OPERAND`]: interned without an allocation.
+    interned: FxHashMap<(Node, [u32; 3]), Value>,
+    /// The operations of more operands.
+    interned_wide: FxHashMap<(Node, Box<[Value]>), Value>,
     outputs: Vec<Option<Value>>,
 }
+
+/// An unused operand of an interned operation: no value has this number.
+const NO_OPERAND: u32 = u32::MAX;
 
 impl KernelBuilder {
     pub fn new() -> Self {
@@ -86,21 +96,48 @@ impl KernelBuilder {
     }
 
     fn push(&mut self, node: Node, operands: &[Value]) -> Value {
+        debug_assert_eq!(operands.len(), node.arity(), "{node:?}");
         for operand in operands {
             assert!(
                 (operand.0 as usize) < self.nodes.len(),
                 "{operand:?} is not a value of this kernel"
             );
         }
-        let key = (node, Box::<[Value]>::from(operands));
-        if let Some(value) = self.interned.get(&key) {
-            return *value;
+        let value = Value(
+            u32::try_from(self.nodes.len())
+                .ok()
+                .filter(|&count| count != NO_OPERAND)
+                .expect("a kernel's value count fits u32"),
+        );
+        if operands.len() <= 3 {
+            let mut key = [NO_OPERAND; 3];
+            for (slot, operand) in key.iter_mut().zip(operands) {
+                *slot = operand.0;
+            }
+            match self.interned.entry((node, key)) {
+                Entry::Occupied(existing) => return *existing.get(),
+                Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+            }
+        } else {
+            let key = (node, Box::<[Value]>::from(operands));
+            if let Some(existing) = self.interned_wide.get(&key) {
+                return *existing;
+            }
+            self.interned_wide.insert(key, value);
         }
-        let value =
-            Value(u32::try_from(self.nodes.len()).expect("a kernel's value count fits u32"));
-        self.nodes.push(key.clone());
-        self.interned.insert(key, value);
+        let start = u32::try_from(self.operands.len()).expect("a kernel's operand count fits u32");
+        self.operands.extend_from_slice(operands);
+        self.nodes.push((node, start));
         value
+    }
+
+    /// The operands of value `index`.
+    fn operands_of(&self, index: usize) -> &[Value] {
+        let (node, start) = self.nodes[index];
+        let start = start as usize;
+        &self.operands[start..start + node.arity()]
     }
 
     pub fn input(&mut self, input: Input) -> Value {
@@ -174,106 +211,67 @@ impl KernelBuilder {
     }
 
     /// The kernel: the operations its outputs need, in the order they were
-    /// built, then the output stores in slot order.
+    /// built, then the output stores in slot order. Its program is built
+    /// only when it is compiled: a shape already compiled needs none.
     pub fn finish(self) -> Result<Kernel, JitError> {
-        let mut shape = Vec::with_capacity(4 * self.nodes.len());
         let mut live = vec![false; self.nodes.len()];
         for value in self.outputs.iter().flatten() {
             live[value.0 as usize] = true;
         }
         for index in (0..self.nodes.len()).rev() {
             if live[index] {
-                for operand in self.nodes[index].1.iter() {
+                for operand in self.operands_of(index) {
                     live[operand.0 as usize] = true;
                 }
             }
         }
 
         let mut extents = Extents::default();
-        let mut builder = ProgramBuilder::new(&[Vec::new()])?;
-        let block = BlockId::new(0)?;
-        builder.begin_block(block)?;
-        let mut built = vec![None; self.nodes.len()];
+        let mut shape = Vec::with_capacity(4 * self.nodes.len());
+        let mut nodes = Vec::new();
+        let mut operands = Vec::with_capacity(self.operands.len());
         // Each live value's position among the live values, which the shape
-        // names operands by.
-        let mut position = vec![0_u64; self.nodes.len()];
-        let mut live_count = 0_u64;
-        let resolve = |built: &[Option<BuilderValue>], value: Value| {
-            built[value.0 as usize].expect("an operand precedes its use")
-        };
-        let mut resolved = Vec::new();
-        for (index, (node, operands)) in self.nodes.iter().enumerate() {
+        // and the kernel name operands by.
+        let mut position = vec![0_u32; self.nodes.len()];
+        for (index, &(node, _)) in self.nodes.iter().enumerate() {
             if !live[index] {
                 continue;
             }
-            let op = match *node {
-                Node::Input(input) => {
-                    extents.read(input);
-                    match input {
-                        Input::Node(index) => NativeOp::LoadVoltage {
-                            pos: VoltageNode::Terminal(index),
-                            neg: VoltageNode::Ground,
-                        },
-                        Input::Branch(index) => NativeOp::LoadVoltage {
-                            pos: VoltageNode::Internal(index),
-                            neg: VoltageNode::Ground,
-                        },
-                        Input::Parameter(index) => NativeOp::LoadParam(index),
-                        Input::Variable(index) => NativeOp::LoadVariable(index),
-                    }
-                }
-                Node::Constant(bits) => NativeOp::Const(f64::from_bits(bits)),
-                Node::Add => NativeOp::Add,
-                Node::Subtract => NativeOp::Sub,
-                Node::Multiply => NativeOp::Mul,
-                Node::Divide => NativeOp::Div,
-                Node::Negate => NativeOp::Neg,
-                Node::Abs => NativeOp::Abs,
-                Node::Sqrt => NativeOp::Sqrt,
-                Node::Compare(comparison) => NativeOp::Compare(match comparison {
-                    Comparison::Less => CompareOp::Lt,
-                    Comparison::LessEqual => CompareOp::Le,
-                    Comparison::Greater => CompareOp::Gt,
-                    Comparison::GreaterEqual => CompareOp::Ge,
-                    Comparison::Equal => CompareOp::Eq,
-                    Comparison::NotEqual => CompareOp::Ne,
-                }),
-                Node::Select => NativeOp::IfElse,
+            match node {
+                Node::Input(input) => extents.read(input),
                 Node::Call(call) => {
                     extents.tables |= matches!(
                         call.function(),
                         SpiceFunction::Table(..) | SpiceFunction::Lookup(_)
                     );
-                    NativeOp::SpiceCall(call)
                 }
-            };
+                _ => {}
+            }
+            let node_operands = self.operands_of(index);
             shape.extend(node.shape_words());
-            shape.push(operands.len() as u64);
-            shape.extend(operands.iter().map(|operand| position[operand.0 as usize]));
-            position[index] = live_count;
-            live_count += 1;
-            resolved.clear();
-            resolved.extend(operands.iter().map(|operand| resolve(&built, *operand)));
-            built[index] = Some(builder.push(op, &resolved, ValueType::F64)?);
+            shape.push(node_operands.len() as u64);
+            for operand in node_operands {
+                let at = position[operand.0 as usize];
+                shape.push(u64::from(at));
+                operands.push(at);
+            }
+            position[index] = nodes.len() as u32;
+            nodes.push(node);
         }
-        let mut result = None;
+        let mut stores = Vec::new();
         for (slot, value) in self.outputs.iter().enumerate() {
             let Some(value) = value else {
                 continue;
             };
             extents.variables = extents.variables.max(slot + 1);
-            shape.extend([u64::MAX, slot as u64, position[value.0 as usize]]);
-            let source = resolve(&built, *value);
-            result =
-                Some(builder.push(NativeOp::StoreVariable(slot), &[source], ValueType::F64)?);
+            let at = position[value.0 as usize];
+            shape.extend([u64::MAX, slot as u64, u64::from(at)]);
+            stores.push((slot, at));
         }
-        let result = match result {
-            Some(result) => result,
-            None => builder.push(NativeOp::Const(0.0), &[], ValueType::F64)?,
-        };
-        builder.end_block(BuilderTerminator::Return(result))?;
         Ok(Kernel {
-            program: BlockProgram::adopt_stateless(builder.finish(block, block)?),
+            nodes: nodes.into(),
+            operands: operands.into(),
+            stores: stores.into(),
             extents,
             shape: shape.into(),
         })
@@ -281,6 +279,51 @@ impl KernelBuilder {
 }
 
 impl Node {
+    /// How many operands the node takes.
+    fn arity(self) -> usize {
+        match self {
+            Node::Input(_) | Node::Constant(_) => 0,
+            Node::Negate | Node::Abs | Node::Sqrt => 1,
+            Node::Add | Node::Subtract | Node::Multiply | Node::Divide | Node::Compare(_) => 2,
+            Node::Select => 3,
+            Node::Call(call) => call.arity(),
+        }
+    }
+
+    /// The native operation the node compiles to.
+    fn op(self) -> NativeOp {
+        match self {
+            Node::Input(Input::Node(index)) => NativeOp::LoadVoltage {
+                pos: VoltageNode::Terminal(index),
+                neg: VoltageNode::Ground,
+            },
+            Node::Input(Input::Branch(index)) => NativeOp::LoadVoltage {
+                pos: VoltageNode::Internal(index),
+                neg: VoltageNode::Ground,
+            },
+            Node::Input(Input::Parameter(index)) => NativeOp::LoadParam(index),
+            Node::Input(Input::Variable(index)) => NativeOp::LoadVariable(index),
+            Node::Constant(bits) => NativeOp::Const(f64::from_bits(bits)),
+            Node::Add => NativeOp::Add,
+            Node::Subtract => NativeOp::Sub,
+            Node::Multiply => NativeOp::Mul,
+            Node::Divide => NativeOp::Div,
+            Node::Negate => NativeOp::Neg,
+            Node::Abs => NativeOp::Abs,
+            Node::Sqrt => NativeOp::Sqrt,
+            Node::Compare(comparison) => NativeOp::Compare(match comparison {
+                Comparison::Less => CompareOp::Lt,
+                Comparison::LessEqual => CompareOp::Le,
+                Comparison::Greater => CompareOp::Gt,
+                Comparison::GreaterEqual => CompareOp::Ge,
+                Comparison::Equal => CompareOp::Eq,
+                Comparison::NotEqual => CompareOp::Ne,
+            }),
+            Node::Select => NativeOp::IfElse,
+            Node::Call(call) => NativeOp::SpiceCall(call),
+        }
+    }
+
     /// The node as words a kernel's shape is compared by.
     fn shape_words(self) -> [u64; 2] {
         match self {
@@ -331,7 +374,12 @@ impl Extents {
 /// A built kernel, ready to compile.
 #[derive(Debug, Clone)]
 pub struct Kernel {
-    program: BlockProgram,
+    /// The operations its outputs need, in order.
+    nodes: Box<[Node]>,
+    /// Their operands, in order: positions in `nodes`.
+    operands: Box<[u32]>,
+    /// Each output's slot and the position of its value.
+    stores: Box<[(usize, u32)]>,
     extents: Extents,
     shape: Box<[u64]>,
 }
@@ -363,9 +411,42 @@ impl Kernel {
         &self.shape
     }
 
-    /// How many operations the kernel performs.
+    /// How many operations the kernel performs: its values and its stores,
+    /// or a return of zero when it stores nothing.
     pub fn operation_count(&self) -> usize {
-        self.program.ssa().instructions().len()
+        self.nodes.len() + self.stores.len().max(1)
+    }
+
+    /// The kernel as a program the back ends compile: its operations, then
+    /// its stores, returning the last of them, or zero when it stores
+    /// nothing. A value's position among the operations is its SSA value.
+    fn program(&self) -> Result<BlockProgram, JitError> {
+        let mut operands = self.operands.iter();
+        let mut instructions = Vec::with_capacity(self.operation_count());
+        for &node in self.nodes.iter() {
+            let node_operands = operands
+                .by_ref()
+                .take(node.arity())
+                .map(|&at| ValueId::new(at as usize))
+                .collect::<Result<Box<[_]>, _>>()?;
+            instructions.push((node.op(), node_operands, ValueType::F64));
+        }
+        for &(slot, at) in self.stores.iter() {
+            let source = ValueId::new(at as usize)?;
+            instructions.push((
+                NativeOp::StoreVariable(slot),
+                Box::from([source]),
+                ValueType::F64,
+            ));
+        }
+        if self.stores.is_empty() {
+            instructions.push((NativeOp::Const(0.0), Box::default(), ValueType::F64));
+        }
+        let result = ValueId::new(instructions.len() - 1)?;
+        Ok(BlockProgram::adopt_stateless(Program::straight_line(
+            instructions,
+            result,
+        )?))
     }
 }
 
@@ -397,6 +478,7 @@ pub use native::NativeKernels;
 mod native {
     use super::{Arrays, Extents, Kernel, RunError};
     use crate::jit::JitError;
+    use crate::jit::plan_program::BlockProgram;
     use crate::native::EvalContext;
     use crate::native::runtime::ExecutableMemory;
     use std::cell::RefCell;
@@ -429,8 +511,9 @@ mod native {
         pub fn compile(kernels: &[&Kernel]) -> Result<Self, JitError> {
             let programs = kernels
                 .iter()
-                .map(|kernel| kernel.program.ssa())
-                .collect::<Vec<_>>();
+                .map(|kernel| kernel.program())
+                .collect::<Result<Vec<_>, _>>()?;
+            let programs = programs.iter().map(BlockProgram::ssa).collect::<Vec<_>>();
             #[cfg(target_arch = "x86_64")]
             let (memory, starts) = crate::native::x64::publish_spice_kernels(&programs)?;
             #[cfg(target_arch = "aarch64")]
@@ -533,9 +616,10 @@ mod native {
 pub fn wasm_module(kernels: &[&Kernel]) -> Result<Vec<u8>, crate::wasm_jit::WasmJitError> {
     let programs = kernels
         .iter()
-        .map(|kernel| &kernel.program)
-        .collect::<Vec<_>>();
-    crate::wasm_jit::emit_spice_module(&programs)
+        .map(|kernel| kernel.program())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| crate::wasm_jit::WasmJitError::Encoding(error.to_string()))?;
+    crate::wasm_jit::emit_spice_module(&programs.iter().collect::<Vec<_>>())
 }
 
 #[cfg(test)]

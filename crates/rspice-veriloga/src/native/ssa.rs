@@ -59,7 +59,7 @@ pub(crate) const INLINE_DYNAMIC_LOWER_ABS_LIMIT: i64 = 1_i64 << 51;
 pub(crate) struct ValueId(u32);
 
 impl ValueId {
-    fn new(index: usize) -> JitResult<Self> {
+    pub(crate) fn new(index: usize) -> JitResult<Self> {
         u32::try_from(index)
             .map(Self)
             .map_err(|_| JitError::Verifier {
@@ -404,6 +404,51 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// One block of `instructions`, each an operation, its operands and its
+    /// type, returning `result`: the program [`ProgramBuilder`] builds for a
+    /// single block, without its intermediate copy of every operand list.
+    pub(crate) fn straight_line(
+        instructions: impl IntoIterator<Item = (NativeOp, Box<[ValueId]>, ValueType)>,
+        result: ValueId,
+    ) -> JitResult<Self> {
+        let instructions = instructions
+            .into_iter()
+            .enumerate()
+            .map(|(index, (op, operands, value_type))| {
+                Ok(Instruction {
+                    result: ValueId::new(index)?,
+                    value_type,
+                    op,
+                    operands,
+                    effects: Effects::for_op(op),
+                })
+            })
+            .collect::<JitResult<Vec<_>>>()?;
+        let maximum_stack_depth = instructions
+            .iter()
+            .map(|instruction| instruction.operands.len().max(1))
+            .max()
+            .unwrap_or(1);
+        let block = BlockId::new(0)?;
+        let program = Self {
+            entry: block,
+            exit: block,
+            blocks: vec![BasicBlock {
+                id: block,
+                parameter_start: 0,
+                parameter_end: 0,
+                instruction_start: 0,
+                instruction_end: instructions.len(),
+                terminator: Terminator::Return(result),
+            }],
+            block_parameters: Vec::new(),
+            instructions,
+            maximum_stack_depth,
+        };
+        program.validate()?;
+        Ok(program)
+    }
+
     pub(crate) fn lower(program: &NativeProgram) -> JitResult<Self> {
         let mut lowerer = ProgramLowerer::with_capacity(program.ops().len());
         let (result, maximum_stack_depth) = lowerer.append(program)?;
