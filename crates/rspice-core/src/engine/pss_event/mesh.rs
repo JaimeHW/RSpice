@@ -291,13 +291,21 @@ pub(super) fn longest(mesh: &[Value], t0: Value) -> Value {
 }
 
 /// `mesh` with every interval, including the first from `t0` and cut at the
-/// `landings` inside it, halved.
-pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value) -> Vec<Value> {
+/// `landings` inside it, halved where its halves are no shorter than `floor`,
+/// as [`refine`] halves one.
+///
+/// Two landings may lie a search's resolution apart, where a change carries
+/// a control across its threshold just after the crossing it follows. A
+/// point laid between them lies within that resolution of a crossing, which
+/// the search takes as dated at the point it leaves, though no landing dates
+/// it there: a buck's clock edge and the flip-flop it sets went undated on
+/// the finer mesh, and its recurrence gave way to differences.
+pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value, floor: Value) -> Vec<Value> {
     let mut refined = Vec::with_capacity(2 * (mesh.len() + landings.len()));
     let mut previous = t0;
     for (time, laid) in stretches(mesh, landings) {
         let middle = previous + 0.5 * (time - previous);
-        if middle > previous && middle < time {
+        if 0.5 * (time - previous) >= floor && middle > previous && middle < time {
             refined.push(middle);
         }
         if laid {
@@ -377,11 +385,16 @@ mod tests {
 
     #[test]
     fn halving_halves_every_interval_from_the_boundary() {
-        assert_eq!(halved(&[1.0, 2.0], &[], 0.0), vec![0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(halved(&[1.0, 2.0], &[], 0.0, 0.0), vec![0.5, 1.0, 1.5, 2.0]);
         assert_eq!(
-            halved(&[1.0, 2.0], &[1.5], 0.0),
+            halved(&[1.0, 2.0], &[1.5], 0.0, 0.0),
             vec![0.5, 1.0, 1.25, 1.75, 2.0],
             "a landing is an end of the stretches beside it, and no mesh point"
+        );
+        assert_eq!(
+            halved(&[1.0, 2.0], &[1.5, 1.75], 0.0, 0.2),
+            vec![0.5, 1.0, 1.25, 2.0],
+            "no stretch is halved below the floor, as between two landings close together"
         );
     }
 

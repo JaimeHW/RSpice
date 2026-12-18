@@ -2568,7 +2568,7 @@ c2 x 0 300p
         crate::identity::AnalysisKind::Pac,
     )
     .expect("PAC reproduces the orbit");
-    let finer = super::mesh::halved(&mesh, &[], start.time);
+    let finer = super::mesh::halved(&mesh, &[], start.time, 0.0);
     for (label, mesh, same) in [("certified", mesh, true), ("finer", finer, false)] {
         let linearized = orbit
             .linearize(&start, &event.state, &mesh)
@@ -3730,6 +3730,16 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_current_mode_buck_whose_
     );
 }
 
+/// A buck under peak current control whose sensed current is filtered by
+/// 1 Ohm and 1 nF: a clock sets an SR flip-flop that drives the switch, and
+/// a comparator on the filtered current resets it.
+const FILTERED_CURRENT_MODE_BUCK: &str = "filtered current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
+     VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+     .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS csr 0 s1 sw 50\n\
+     RF csr cs 1\nCF cs 0 1n\nD1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\n\
+     L1 sw out 47u\nC1 out 0 22u\nRL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+     A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
+
 /// The same buck with its sensed current filtered by 1 Ohm and 1 nF, under a
 /// flip-flop that jumps. The comparator's output is still rising when the
 /// opened switch pulls its input back, and it decides to fall before that
@@ -3744,17 +3754,7 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_current_mode_buck_whose_
 /// 3.2e-7.
 #[test]
 fn the_recurrence_meets_the_differenced_period_map_of_a_buck_whose_comparator_turns_mid_rise() {
-    let (miss, at) = recurrence_miss(
-        "filtered current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
-         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
-         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS csr 0 s1 sw 50\n\
-         RF csr cs 1\nCF cs 0 1n\nD1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\n\
-         L1 sw out 47u\nC1 out 0 22u\nRL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
-         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n",
-        100.0e3,
-        200.0e-6,
-        3.0e-7,
-    );
+    let (miss, at) = recurrence_miss(FILTERED_CURRENT_MODE_BUCK, 100.0e3, 200.0e-6, 3.0e-7);
     eprintln!(
         "filtered current-mode buck: |exact - central| = {miss:e} of the largest entry at {at:?}"
     );
@@ -3763,6 +3763,112 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_whose_comparator_tu
         "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
          error"
     );
+}
+
+/// The filtered buck on the two finer meshes its certificate takes. The
+/// clock's landing and the switch landing just after it, which the
+/// flip-flop's jump carries across, lie a search's resolution apart.
+/// Halving laid a point between them, within that resolution of the clock's
+/// crossing, which no landing then dated, and the recurrence gave way to
+/// differences on both meshes. Halving now stops at the least time a
+/// traversal resolves, as refinement does, and the search and the
+/// certificate take the recurrence's `Φ` on both.
+///
+/// On the first finer mesh, between steps of 3e-6 and 1e-6 the central
+/// differences change by 1.71e-7 of the largest entry, at most `c` = 2.14e4.
+/// Over each pair of steps from 1e-6 down to 1e-8 they change by no more
+/// than a rounding of `ρ` = 1.59e-13 makes. At 1e-6 they err by at most 2.14e-8 +
+/// 1.59e-7 = 1.81e-7, and the recurrence meets them to 1.7e-8. On the
+/// second, a step of 3e-6 moves its events; between 1e-6 and 3e-7 the
+/// differences change by 2.14e-7, at most `c` = 2.35e5, and from 3e-7 down
+/// to 1e-8 by no more than `ρ` = 8.74e-14 makes. At 3e-7 they err by at most 2.12e-8 +
+/// 2.91e-7 = 3.13e-7, and the recurrence meets them to 6.6e-9.
+#[test]
+fn the_recurrence_meets_the_differenced_period_maps_of_a_filtered_buck_on_its_finer_meshes() {
+    let mut steps = [(1.0e-6, 1.81e-7), (3.0e-7, 3.13e-7)].into_iter();
+    on_finer_meshes(
+        FILTERED_CURRENT_MODE_BUCK,
+        (100.0e3, 200.0e-6),
+        2,
+        |orbit, start, solved, mesh| {
+            let (relative, bound) = steps.next().expect("a step for each mesh");
+            assert!(
+                solved.exact,
+                "the search takes the recurrence's Φ on {} steps",
+                mesh.len()
+            );
+            let exact = orbit
+                .variational_jacobian(start, &solved.z, mesh)
+                .expect("the recurrence runs")
+                .expect("the recurrence carries the finer mesh");
+            let central =
+                central_monodromy(orbit, start, (&solved.z, mesh), &solved.traversal, relative);
+            let (miss, at) = worst_relative(&exact, &central);
+            eprintln!(
+                "filtered buck on {} steps: |exact - central| = {miss:e} of the largest entry at \
+                 {at:?}",
+                mesh.len()
+            );
+            assert!(
+                miss <= bound,
+                "the recurrence misses the map by {miss:e} at {at:?} on {} steps, beyond the \
+                 differences' own error",
+                mesh.len()
+            );
+        },
+    );
+    assert!(steps.next().is_none(), "both finer meshes are measured");
+}
+
+/// The orbit on the finer meshes its certificate takes, `levels` of them:
+/// solved on the mesh its own steps asked for, then on each one's next mesh
+/// at half the length, from the boundary the coarser one solved, as the
+/// certificate solves it. `each` is given every finer one's start, its
+/// solved orbit and its mesh.
+fn on_finer_meshes(
+    deck: &str,
+    (frequency, tstab): (Value, Value),
+    levels: usize,
+    mut each: impl FnMut(
+        &super::newton::Orbit<'_>,
+        &crate::engine::transient::state_capture::CapturedTransientState,
+        &super::newton::Solved,
+        &[Value],
+    ),
+) {
+    let config = PssConfig::new(frequency).with_tstab(tstab);
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, adapted, _) = orbit
+        .solve_discrete(
+            prepared.image.clone(),
+            prepared.mesh.clone(),
+            prepared.period,
+        )
+        .expect("the orbit solves");
+    let (mut coarse, mut coarse_mesh, mut halvings) =
+        (adapted.solved, adapted.mesh, adapted.halvings);
+    for _ in 0..levels {
+        let fine_mesh = orbit.next_mesh(&coarse.traversal, &coarse_mesh, image.time, halvings + 1);
+        let start = orbit
+            .basis
+            .write(&image, &coarse.z)
+            .expect("the boundary takes the orbit");
+        let finer = orbit
+            .solve_adapted(
+                &start,
+                fine_mesh,
+                halvings + 1,
+                Some((coarse.jacobian.clone(), coarse.exact)),
+            )
+            .expect("the orbit solves on the finer mesh");
+        each(&orbit, &start, &finer.solved, &finer.mesh);
+        (coarse, coarse_mesh, halvings) = (finer.solved, finer.mesh, finer.halvings);
+    }
 }
 
 /// Forming an event orbit again is its PSS's own work. A point carried
