@@ -180,15 +180,22 @@ A4 N3 E 0 0 0 Y 0 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE
 * not, the output lets go, leaving 1 GOhm to ground. EN is active high with
 * ENLEVEL=1 and active low with ENLEVEL=0: an active-low EN is read reflected
 * about VTH, so it is active at or below VTH. Enabling and disabling take TD
-* and the edge times, as a change of A does.
+* and the edge times, as a change of A does. The output is a pull-up and a
+* pull-down behind ROUT, each switched by a gate of A and EN, as a 74HC125's
+* are, so A changing as EN goes inactive turns neither on: the output just
+* lets go. Each takes the edge time of the output edge it makes.
 .subckt RSPICE_FN_TRISTATE A EN Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n TFALL=5n
 + ROUT=50 ENLEVEL=1
-A1 A 0 0 0 0 0 ND 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
-+ TFALL={TFALL}
 EEN NEN 0 EN 0 {2*ENLEVEL-1}
 VEN NEA NEN {2*VTH*(1-ENLEVEL)}
-A2 NEA 0 0 0 0 0 NE 0 BUF VHIGH=1 VLOW=0 REF={VTH} TD={TD} TRISE={TRISE} TFALL={TFALL}
-A3 Y ND NE 0 0 0 Y 0 OTA G={1/ROUT} LINEAR VHIGH=1e9 VLOW=-1e9
+EEB NEBN 0 NEA 0 -1
+VEB NEB NEBN {2*VTH}
+A1 A NEA 0 0 0 0 NU 0 AND VHIGH=1 VLOW=0 REF={VTH} TD={TD} TRISE={TRISE} TFALL={TFALL}
+A2 A NEB 0 0 0 ND 0 0 OR VHIGH=1 VLOW=0 REF={VTH} TD={TD} TRISE={TFALL} TFALL={TRISE}
+VH NH 0 {VHIGH}
+VL NL 0 {VLOW}
+A3 Y NH NU 0 0 0 Y 0 OTA G={1/ROUT} LINEAR VHIGH=1e9 VLOW=-1e9
+A4 Y NL ND 0 0 0 Y 0 OTA G={1/ROUT} LINEAR VHIGH=1e9 VLOW=-1e9
 ROFF Y 0 1G
 .ends RSPICE_FN_TRISTATE
 

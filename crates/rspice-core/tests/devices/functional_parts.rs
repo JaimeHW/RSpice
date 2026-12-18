@@ -1009,6 +1009,44 @@ fn tri_state_buffer_drives_while_enabled_at_either_enable_level_and_lets_go_othe
 }
 
 #[test]
+fn a_tri_state_output_released_as_its_data_changes_just_goes_to_its_pull_up() {
+    // Data and the enable switch at the same instant, each output pulled up
+    // by 1 kOhm to 5 V. Driven high as its data falls, Y stays at 5 V; driven
+    // low as its data rises, Z only rises. Both end where 1 GOhm to ground
+    // leaves them. The bound is the solver's own: RELTOL 1e-3 of 5 V plus
+    // VNTOL 1 uV.
+    let deck = "* tri-state release
+VE en 0 PULSE(5 0 1u 1n 1n 1u 4u)
+VA a 0 PULSE(5 0 1u 1n 1n 1u 4u)
+VB b 0 PULSE(0 5 1u 1n 1n 1u 4u)
+VH h 0 5
+X1 a en y RSPICE_FN_TRISTATE
+RY y h 1k
+X2 b en z RSPICE_FN_TRISTATE
+RZ z h 1k
+.end
+";
+    let tolerance = 1e-3 * 5.0 + 1e-6;
+    let released = (5.0 / 1e3) / (1.0 / 1e3 + 1e-9);
+    let tran = transient(deck, 1.5e-6, 1e-9);
+    let y = waveform(&tran, "y");
+    let least = y.iter().copied().fold(f64::MAX, f64::min);
+    assert!(least > released - tolerance, "Y fell to {least} V");
+    let z = waveform(&tran, "z");
+    for (index, pair) in z.windows(2).enumerate() {
+        assert!(
+            pair[1] > pair[0] - tolerance,
+            "Z fell from {} V to {} V at {} s",
+            pair[0],
+            pair[1],
+            tran.time[index + 1]
+        );
+    }
+    assert_close("Z released", z[z.len() - 1], released, tolerance);
+    assert_close("Y released", y[y.len() - 1], released, tolerance);
+}
+
+#[test]
 fn a_gate_output_moves_its_delay_after_the_input_and_slews_its_edge_times() {
     // A 0.1 ns input edge at 1 us crosses 2.5 V 0.05 ns in. A 5 ns pulse is
     // shorter than the 10 ns delay and never reaches the output. The edge
