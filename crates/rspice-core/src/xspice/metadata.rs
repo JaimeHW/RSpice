@@ -179,6 +179,78 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.periodic_support(ctx)
     }
 
+    fn candidate_event_time(&self, ctx: &CmContext) -> Option<Value> {
+        self.inner.candidate_event_time(ctx)
+    }
+
+    fn converter_noise_conductances(&self, ctx: &CmContext) -> Vec<(usize, Value)> {
+        self.inner.converter_noise_conductances(ctx)
+    }
+
+    fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<super::DigitalWord> {
+        self.inner.digital_word(ctx, port)
+    }
+
+    fn event_moves(&self, state: &[Value], time: Value) -> Option<Value> {
+        self.inner.event_moves(state, time)
+    }
+
+    fn event_sources(
+        &self,
+        start: &[Value],
+        end: &[Value],
+        times: (Value, Value),
+    ) -> Vec<super::XspiceEventSource> {
+        self.inner.event_sources(start, end, times)
+    }
+
+    fn event_sources_are_complete(&self) -> bool {
+        self.inner.event_sources_are_complete()
+    }
+
+    fn event_state(&self, ctx: &CmContext) -> Option<super::XspiceEventState> {
+        self.inner.event_state(ctx)
+    }
+
+    fn event_thresholds(&self, ctx: &CmContext) -> Vec<super::XspiceInputThreshold> {
+        self.inner.event_thresholds(ctx)
+    }
+
+    fn expressions(&self) -> Vec<&crate::expr::CompiledExpr> {
+        self.inner.expressions()
+    }
+
+    fn op_report(
+        &self,
+        ctx: &CmContext,
+        current_output: &dyn Fn(&str) -> bool,
+    ) -> Option<(
+        crate::op_label::OpLabel,
+        Vec<(crate::op_label::OpLabel, Value)>,
+    )> {
+        self.inner.op_report(ctx, current_output)
+    }
+
+    fn partials_are_exact(&self) -> bool {
+        self.inner.partials_are_exact()
+    }
+
+    fn port_noise_currents(&self, ctx: &CmContext) -> Vec<super::PortNoiseCurrent> {
+        self.inner.port_noise_currents(ctx)
+    }
+
+    fn receives_real_output(&self, port: &str) -> bool {
+        self.inner.receives_real_output(port)
+    }
+
+    fn restart_event_inputs(&self, ctx: &mut CmContext) {
+        self.inner.restart_event_inputs(ctx)
+    }
+
+    fn starts_from_operating_point(&self) -> bool {
+        self.inner.starts_from_operating_point()
+    }
+
     fn output_input_vector_ac_partials(
         &self,
         ctx: &CmContext,
@@ -525,4 +597,43 @@ fn set_real_vector_default(params: &mut [ParamSpec], name: &str, values: &[Value
     }
     param.real_vector_default = Some(values.to_vec());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// The names of the methods a block of source declares at its first
+    /// indentation level, from the line that opens it to its closing brace.
+    fn declared_methods(source: &str, opening: &str) -> BTreeSet<String> {
+        let start = source
+            .find(opening)
+            .unwrap_or_else(|| panic!("`{opening}` is in the source"));
+        let block = &source[start..];
+        let end = block.find("\n}").expect("the block closes");
+        block[..end]
+            .lines()
+            .filter_map(|line| line.strip_prefix("    fn "))
+            .map(|rest| rest.split(['(', '<']).next().unwrap_or(rest).to_owned())
+            .collect()
+    }
+
+    /// The overlay changes only a model's port and parameter metadata. A
+    /// method it leaves to the trait's default silently replaces the wrapped
+    /// model's own answer, so it must forward every method the trait has.
+    #[test]
+    fn metadata_overlay_forwards_every_code_model_method() {
+        let trait_methods = declared_methods(include_str!("traits.rs"), "\npub trait CodeModel");
+        let overlay_methods = declared_methods(
+            include_str!("metadata.rs"),
+            "\nimpl CodeModel for MetadataOverlayModel",
+        );
+        let missing: Vec<&String> = trait_methods.difference(&overlay_methods).collect();
+        assert!(
+            missing.is_empty(),
+            "the metadata overlay leaves {missing:?} to the trait's defaults"
+        );
+        // The reader found both blocks: each declares the required method.
+        assert!(trait_methods.contains("evaluate") && overlay_methods.contains("evaluate"));
+    }
 }
