@@ -76,6 +76,9 @@ pub(crate) struct NetlistNavigatorAsked {
     pub(crate) prompt: Option<String>,
     /// What a row's press failed at: the notice's title, and why.
     pub(crate) failure: Option<(String, String)>,
+    /// The deck a Decks row asks for, and its name: it opens once any
+    /// unsaved work in the open deck is answered for.
+    pub(crate) open_deck: Option<(crate::state::DeckId, String)>,
     /// The cell view an include row opens in Design.
     pub(crate) open_in_design: Option<crate::state::CellViewRef>,
     /// The library section a card was rewritten to.

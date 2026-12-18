@@ -114,10 +114,10 @@ fn the_generated_netlist_saved_as_a_deck_names_the_design_and_opens_as_a_deck() 
     );
 }
 
-/// A deck open with edits stops Save netlist as deck… before any file is
-/// written: the new deck would put the edited one away.
+/// A deck open with edits makes Save netlist as deck… ask about them before
+/// any file is written: the new deck would put the edited one away.
 #[test]
-fn a_deck_holding_edits_stops_save_netlist_as_deck_before_a_file_is_written() {
+fn a_deck_holding_edits_asks_before_save_netlist_as_deck_writes_a_file() {
     let folder = Folder::new();
     let open = folder.write("amp.cir", "* amp\nR1 a 0 1k\n.op\n.end\n");
     let mut app = app_with_deck(&open);
@@ -132,8 +132,15 @@ fn a_deck_holding_edits_stops_save_netlist_as_deck_before_a_file_is_written() {
     assert!(!app.state.save_generated_as_deck_at(&path));
 
     assert!(!path.exists());
+    let choice = app.state.code.deck_choice.as_deref().expect("a question");
     assert_eq!(
-        app.state.prompt_text(),
-        Some("Save amp.cir before opening another deck.")
+        choice.words(&app.state.code.netlist, app.state.workbench.messages()),
+        (
+            "Save changes to amp.cir?".to_owned(),
+            "Only one deck is open at a time, and generated.cir takes its place. \
+             Your changes to amp.cir are lost if you don't save them."
+                .to_owned(),
+            Vec::new()
+        )
     );
 }

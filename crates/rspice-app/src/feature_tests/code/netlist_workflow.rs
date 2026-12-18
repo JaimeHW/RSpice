@@ -381,28 +381,3 @@ fn opening_a_deck_refuses_a_read_only_project_without_change() {
     assert!(state.model.workspace.content.decks.is_empty());
     assert!(state.code.netlist.open_deck.is_none());
 }
-
-/// The open deck's unsaved edits are never dropped by opening another.
-#[test]
-fn another_deck_waits_for_the_open_decks_edits_to_be_saved() {
-    let folder = Folder::new();
-    let first = folder.write("first.cir", "first\n.op\n.end\n");
-    let second = folder.write("second.cir", "second\n.op\n.end\n");
-    let mut state = opened(&first);
-    assert!(edit_deck_file(
-        &mut state.model,
-        &mut state.code.netlist,
-        "first edited\n.op\n.end\n".to_owned()
-    ));
-
-    assert!(!state.open_deck_at(&second, false));
-
-    assert_eq!(
-        state.prompt_text(),
-        Some("Save first.cir before opening another deck.")
-    );
-    assert_eq!(
-        state.code.netlist.open_deck.as_ref().unwrap().root.text,
-        "first edited\n.op\n.end\n"
-    );
-}

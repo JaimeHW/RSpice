@@ -65,6 +65,9 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if let Some((title, why)) = asked.failure {
         cx.model.report_failure(title, why);
     }
+    if let Some((id, name)) = asked.open_deck {
+        open_project_deck(cx, id, name);
+    }
     if let Some(rewrite) = asked.use_section {
         cx.wb.outbox.push(SourceRequest::UseLibSection {
             dependency: rewrite.dependency,
@@ -75,6 +78,33 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     }
     if let Some(reference) = asked.open_in_design {
         cx.wb.outbox.push(OpenInDesign(reference));
+    }
+}
+
+/// Bring the project's deck `id`, named `name`, to the front, once the
+/// reader has answered for any unsaved work in the deck it puts away.
+fn open_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId, name: String) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if cx.state.asks_before_another_deck(
+        crate::workbench::documents::deck_files::discard::AfterDeckChoice::OpenProjectDeck(
+            id, name,
+        ),
+    ) {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = name;
+    let messages = cx.wb.messages();
+    if let Err(error) = crate::workbench::documents::deck_files::open_deck_by_id(
+        cx.model,
+        &mut cx.state.netlist,
+        &mut cx.state.netlist_open_documents,
+        cx.runs,
+        id,
+        messages,
+    ) {
+        cx.model
+            .report_failure(messages.text(MessageId::NetlistDeckNotOpenedTitle), error);
     }
 }
 

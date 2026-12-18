@@ -416,9 +416,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                 // no file is asked for that could not be opened.
                 let refusal = crate::workbench::code::deck_open_refusal(
                     cx.model,
-                    &cx.state.netlist,
                     !cx.platform.project_lifecycle.is_open(),
-                    messages,
                 )
                 .map(|reason| {
                     crate::workbench::chrome::title_bar::menu_entries::reason_sentence(&reason)

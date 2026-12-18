@@ -301,9 +301,13 @@ impl AppState {
                 let files = choice.files.clone();
                 let then = choice.then.clone();
                 self.code.deck_choice = Some(choice);
-                let done = self.follow_deck_choice(&then);
+                let closed = self.follow_deck_choice(&then)
+                    && matches!(then, deck_files::discard::AfterDeckChoice::CloseTab(_));
                 self.code.deck_choice = None;
-                if done {
+                // A deck that took the open one's place put its edits away
+                // with it; a closed tab's edits go now. Should the picker
+                // be closed, nothing took its place, and they stay.
+                if closed {
                     self.drop_deck_edits(&files);
                 }
             }
@@ -338,6 +342,12 @@ impl AppState {
                 let documents = visible_documents(self);
                 close_document(self, tab, &documents)
             }
+            AfterDeckChoice::OpenDeckPicker => self.open_deck(),
+            AfterDeckChoice::NewDeck => self.new_deck(),
+            AfterDeckChoice::SaveGeneratedAsDeck => self.save_generated_as_deck(),
+            AfterDeckChoice::SaveGeneratedAsDeckAt(path) => self.save_generated_as_deck_at(path),
+            AfterDeckChoice::OpenDeckAt(path, new_project) => self.open_deck_at(path, *new_project),
+            AfterDeckChoice::OpenProjectDeck(id, _) => self.open_project_deck(*id),
         }
     }
 

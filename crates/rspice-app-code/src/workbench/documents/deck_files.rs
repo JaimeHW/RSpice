@@ -2749,31 +2749,18 @@ pub fn keep_stored_edit(model: &mut Model, deck: &mut OpenDeck, include: Option<
     content.decks_dirty = true;
 }
 
-/// Why another deck cannot be opened while `unsaved`, a file of the open
-/// deck, holds edits: its edits are never dropped for another deck.
-pub fn save_first(messages: crate::workbench::MessageCatalog, unsaved: &OpenFile) -> String {
-    messages.format(
-        MessageId::NetlistSaveBeforeAnotherDeck,
-        &[("name", &unsaved.name())],
-    )
-}
-
 /// Add a new deck the project keeps as text, named `deck<N>.cir` after the
 /// first number no deck has, and bring it to the front: what New deck makes
 /// where there is no file system, a title line and `.end`, or `text`. Its
-/// name, or why there is none: the deck open before it goes, so one with
-/// unsaved edits stops this.
+/// name. The deck open before it goes: the reader was asked about any
+/// unsaved work in it first.
 pub fn new_stored_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     runs: &mut RunsState,
     text: Option<String>,
-    messages: crate::workbench::MessageCatalog,
-) -> Result<String, String> {
-    if let Some(unsaved) = netlist.open_deck.as_ref().and_then(OpenDeck::unsaved) {
-        return Err(save_first(messages, unsaved));
-    }
+) -> String {
     let content = &mut *model.workspace.content;
     let names = content
         .decks
@@ -2790,13 +2777,13 @@ pub fn new_stored_deck(
     content.decks.push(deck);
     content.decks_dirty = true;
     install_open_deck(model, netlist, open_documents, runs, open);
-    Ok(name)
+    name
 }
 
 /// Add `decks`, decks the project keeps as text, to the project, each under
 /// a name no other deck of it has, and bring the first to the front. Their
-/// names, or why none was added: the deck open before goes, so one with
-/// unsaved edits stops this.
+/// names, or why none was added. The deck open before goes: the reader
+/// was asked about any unsaved work in it first.
 pub fn add_stored_decks(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -2805,9 +2792,6 @@ pub fn add_stored_decks(
     decks: Vec<StoredDeck>,
     messages: crate::workbench::MessageCatalog,
 ) -> Result<Vec<String>, String> {
-    if let Some(unsaved) = netlist.open_deck.as_ref().and_then(OpenDeck::unsaved) {
-        return Err(save_first(messages, unsaved));
-    }
     let content = &mut *model.workspace.content;
     let mut names = content
         .decks
@@ -2869,32 +2853,28 @@ pub fn open_deck(
     messages: crate::workbench::MessageCatalog,
 ) -> Result<(), String> {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if shown_if_open(model, netlist, &path, messages)? {
+    if shown_if_open(model, netlist, &path) {
         return Ok(());
     }
     let root = read_file(&path, messages)?;
-    open_read_deck(model, netlist, open_documents, runs, root, messages)
+    open_read_deck(model, netlist, open_documents, runs, root);
+    Ok(())
 }
 
 /// Whether the deck file at `path` is the open deck, now brought to the
-/// front; why no other deck can open in its place, its edits unsaved.
+/// front. Another deck takes its place otherwise: the reader was asked
+/// about any unsaved work in it first.
 #[cfg(not(target_arch = "wasm32"))]
-fn shown_if_open(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    path: &Path,
-    messages: MessageCatalog,
-) -> Result<bool, String> {
-    if let Some(open) = &netlist.open_deck {
-        if open.root.path == path {
-            show_deck(model, netlist);
-            return Ok(true);
-        }
-        if let Some(unsaved) = open.unsaved() {
-            return Err(save_first(messages, unsaved));
-        }
+fn shown_if_open(model: &mut Model, netlist: &mut NetlistDocumentState, path: &Path) -> bool {
+    if netlist
+        .open_deck
+        .as_ref()
+        .is_some_and(|open| open.root.path == path)
+    {
+        show_deck(model, netlist);
+        return true;
     }
-    Ok(false)
+    false
 }
 
 /// Open `root`, a deck file already read, as [`open_deck`] opens one.
@@ -2905,10 +2885,9 @@ fn open_read_deck(
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     runs: &mut RunsState,
     root: OpenFile,
-    messages: MessageCatalog,
-) -> Result<(), String> {
-    if shown_if_open(model, netlist, &root.path, messages)? {
-        return Ok(());
+) {
+    if shown_if_open(model, netlist, &root.path) {
+        return;
     }
     let folder = model
         .workspace
@@ -2945,7 +2924,6 @@ fn open_read_deck(
             stored_files: None,
         },
     );
-    Ok(())
 }
 
 /// The project's deck `deck`, opened: its text as the project keeps it, or
@@ -3030,9 +3008,6 @@ fn open_project_deck_by_id(
     {
         show_deck_being_read(netlist);
         return Ok(());
-    }
-    if let Some(unsaved) = netlist.open_deck.as_ref().and_then(OpenDeck::unsaved) {
-        return Err(save_first(messages, unsaved));
     }
     let deck = model
         .workspace

@@ -16,22 +16,26 @@ const DECK: &str =
     "* include\n.include models.inc\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n";
 const MODEL: &str = ".model dmod d is=1e-14\n";
 const CHANGED: &str = ".model dmod d is=3e-14\n";
+const OTHER: &str = "* filter\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.tran 1u\n.end\n";
 
 /// A project with a design, so the deck's tab sits beside the generated
-/// netlist's and can close, and the deck `main.cir`, which reads
-/// `models.inc`, open in it.
+/// netlist's and can close, and two decks: `other.cir`, and `main.cir`,
+/// which reads `models.inc`, open in front.
 fn setup() -> (RSpiceApp, Folder) {
     let folder = Folder::new();
+    let other = folder.write("other.cir", OTHER);
     let path = folder.write("main.cir", DECK);
     folder.write("models.inc", MODEL);
     let mut app = RSpiceApp::test_instance();
     app.state = hierarchy_reference::build().state;
-    let new_project = !app.state.platform.project_lifecycle.is_open();
-    assert!(
-        app.state.open_deck_at(&path, new_project),
-        "{:?}",
-        app.state.prompt_text()
-    );
+    for deck in [&other, &path] {
+        let new_project = !app.state.platform.project_lifecycle.is_open();
+        assert!(
+            app.state.open_deck_at(deck, new_project),
+            "{:?}",
+            app.state.prompt_text()
+        );
+    }
     app.state.workbench.activate(Workspace::Netlist);
     // The page's first frame generates the design's netlist, whose tab
     // comes first.
@@ -321,5 +325,198 @@ fn a_failed_save_keeps_the_tab_and_its_edit() {
             .map(|(title, _)| title)
             .collect::<Vec<_>>(),
         ["File not saved"]
+    );
+}
+
+/// Don't save on an include lets its Undo steps go with it: Undo then
+/// changes the deck's own step and nothing of the include, which stays
+/// closed and as it is on disk.
+#[test]
+fn after_dont_save_on_an_include_undo_touches_nothing_of_it() {
+    use rspice_app_code::workbench::documents::netlist_document::{
+        OwnedNetlistReplacement, replace_deck_files, undo_netlist_edit,
+    };
+    let (mut app, folder) = setup();
+    let edited = DECK.replace("1k", "2k");
+    let messages = app.state.workbench.messages();
+    let state = &mut app.state;
+    assert!(deck_files::show_deck(
+        &mut state.model,
+        &mut state.code.netlist
+    ));
+    replace_deck_files(
+        &mut state.model,
+        &mut state.code.netlist,
+        vec![OwnedNetlistReplacement::root(DECK, edited.clone(), 1)],
+        messages,
+    )
+    .unwrap();
+    show_models(&mut app, &folder);
+    let key = deck(&app).includes[0].key();
+    let state = &mut app.state;
+    replace_deck_files(
+        &mut state.model,
+        &mut state.code.netlist,
+        vec![OwnedNetlistReplacement::dependency(
+            key,
+            MODEL,
+            CHANGED.to_owned(),
+            1,
+        )],
+        messages,
+    )
+    .unwrap();
+    assert!(deck(&app).includes[0].dirty);
+
+    assert!(!close(&mut app, "models.inc"));
+    click(&themed_context(), &mut app, "Don't save");
+
+    let state = &mut app.state;
+    assert!(undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages).is_ok());
+    assert_eq!(deck(&app).root.text, DECK, "the deck's step was undone");
+    let state = &mut app.state;
+    assert_eq!(
+        undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages),
+        Ok(None),
+        "no step of the include is left"
+    );
+    assert!(deck(&app).includes.is_empty());
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MODEL
+    );
+}
+
+/// The name of the open deck's file.
+fn open_deck_name(app: &RSpiceApp) -> String {
+    deck(app).root.name()
+}
+
+/// The question's title and sentence.
+fn said(app: &RSpiceApp) -> (String, String) {
+    let (title, sentence, _) = app
+        .state
+        .code
+        .deck_choice
+        .as_deref()
+        .expect("a question")
+        .words(&app.state.code.netlist, app.state.workbench.messages());
+    (title, sentence)
+}
+
+/// `main.cir` edited, and `other.cir` asked to open over it; the edited
+/// text.
+fn another_deck_asked_for(app: &mut RSpiceApp, folder: &Folder) -> String {
+    let edited = DECK.replace("1k", "2k");
+    edit_deck(app, &edited);
+    assert!(!app.state.open_deck_at(&folder.0.join("other.cir"), false));
+    assert_eq!(open_deck_name(app), "main.cir", "nothing opens yet");
+    assert_eq!(
+        said(app),
+        (
+            "Save changes to main.cir?".to_owned(),
+            "Only one deck is open at a time, and other.cir takes its place. \
+             Your changes to main.cir are lost if you don't save them."
+                .to_owned()
+        )
+    );
+    edited
+}
+
+#[test]
+fn opening_another_deck_asks_and_save_then_opens_it() {
+    let (mut app, folder) = setup();
+    let edited = another_deck_asked_for(&mut app, &folder);
+
+    let ctx = themed_context();
+    click(&ctx, &mut app, "Save");
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("main.cir")).unwrap(),
+        edited
+    );
+    assert_eq!(open_deck_name(&app), "other.cir");
+    assert!(app.state.code.deck_choice.is_none());
+}
+
+#[test]
+fn dont_save_opens_the_other_deck_and_leaves_the_first_file_as_it_was() {
+    let (mut app, folder) = setup();
+    another_deck_asked_for(&mut app, &folder);
+
+    click(&themed_context(), &mut app, "Don't save");
+
+    assert_eq!(open_deck_name(&app), "other.cir");
+    assert!(app.state.code.deck_choice.is_none());
+    assert_eq!(fs::read_to_string(folder.0.join("main.cir")).unwrap(), DECK);
+}
+
+#[test]
+fn cancel_keeps_the_first_deck() {
+    let (mut app, folder) = setup();
+    let edited = another_deck_asked_for(&mut app, &folder);
+
+    click(&themed_context(), &mut app, "Cancel");
+
+    assert_eq!(open_deck_name(&app), "main.cir");
+    assert!(deck(&app).root.dirty && deck(&app).root.text == edited);
+    assert_eq!(fs::read_to_string(folder.0.join("main.cir")).unwrap(), DECK);
+}
+
+#[test]
+fn dropping_a_deck_on_an_edited_one_asks() {
+    let (mut app, folder) = setup();
+    edit_deck(&mut app, &DECK.replace("1k", "2k"));
+    let dropped = egui::DroppedFile {
+        path: Some(folder.0.join("other.cir")),
+        ..Default::default()
+    };
+
+    assert!(!app.state.open_dropped_deck(&[dropped], false));
+
+    assert_eq!(open_deck_name(&app), "main.cir");
+    assert_eq!(said(&app).0, "Save changes to main.cir?");
+}
+
+/// The navigator's row of another deck is no longer greyed while the open
+/// deck holds edits: its press asks, and Don't save opens it.
+#[test]
+fn pressing_another_decks_row_asks() {
+    let (mut app, _folder) = setup();
+    edit_deck(&mut app, &DECK.replace("1k", "2k"));
+    let ctx = themed_context();
+
+    click(&ctx, &mut app, "other.cir");
+
+    assert_eq!(open_deck_name(&app), "main.cir");
+    assert_eq!(
+        said(&app).1,
+        "Only one deck is open at a time, and other.cir takes its place. \
+         Your changes to main.cir are lost if you don't save them."
+    );
+    click(&ctx, &mut app, "Don't save");
+    assert_eq!(open_deck_name(&app), "other.cir");
+}
+
+/// Open deck… stays available while the open deck holds edits, since it
+/// asks about them before any file is asked for, and the question then
+/// names no next deck.
+#[test]
+fn open_deck_stays_available_and_asks_without_naming_a_next_deck() {
+    use rspice_app_code::workbench::documents::deck_files::discard::{AfterDeckChoice, DeckChoice};
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+    let (mut app, _folder) = setup();
+    edit_deck(&mut app, &DECK.replace("1k", "2k"));
+
+    assert!(app.command_key_enabled(ids::OPEN_NETLIST));
+    let question =
+        DeckChoice::replacing(&app.state.code.netlist, AfterDeckChoice::OpenDeckPicker).unwrap();
+    assert_eq!(
+        question
+            .words(&app.state.code.netlist, app.state.workbench.messages())
+            .1,
+        "Only one deck is open at a time. \
+         Your changes to main.cir are lost if you don't save them."
     );
 }

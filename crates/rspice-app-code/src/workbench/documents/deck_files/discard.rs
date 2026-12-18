@@ -1,5 +1,6 @@
 //! Save, Don't save or Cancel: the question asked before unsaved work in
-//! the open deck's files would be left behind, and letting that work go.
+//! the open deck's files would be left behind, by a tab closing or by
+//! another deck taking the open one's place, and letting that work go.
 
 use super::jobs::Job;
 use super::*;
@@ -10,6 +11,40 @@ pub enum AfterDeckChoice {
     /// The tab closes: an include's, or the deck's, whose include tabs
     /// close with it.
     CloseTab(WorkspaceDocumentId),
+    /// Open deck… asks for the deck to open.
+    OpenDeckPicker,
+    /// New deck… asks where the new deck goes.
+    NewDeck,
+    /// Save netlist as deck… asks where the deck goes.
+    SaveGeneratedAsDeck,
+    /// The generated netlist is written to this file and opens as a deck.
+    SaveGeneratedAsDeckAt(PathBuf),
+    /// The deck file at this path opens, in a new project around it when
+    /// the flag says so.
+    OpenDeckAt(PathBuf, bool),
+    /// The project's deck of this id, named so, opens.
+    OpenProjectDeck(DeckId, String),
+}
+
+impl AfterDeckChoice {
+    /// The name of the deck that takes the open one's place, when it is
+    /// known before any file is asked for; `None` when nothing takes its
+    /// place, or a picker asks which.
+    fn next(&self) -> Option<String> {
+        match self {
+            Self::OpenDeckAt(path, _) | Self::SaveGeneratedAsDeckAt(path) => {
+                Some(path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ))
+            }
+            Self::OpenProjectDeck(_, name) => Some(name.clone()),
+            Self::CloseTab(_)
+            | Self::OpenDeckPicker
+            | Self::NewDeck
+            | Self::SaveGeneratedAsDeck => None,
+        }
+    }
 }
 
 /// The answer to the question, while what follows it is carried out.
@@ -67,6 +102,34 @@ impl DeckChoice {
         })
     }
 
+    /// The question `then` asks first, when it would put the open deck,
+    /// holding unsaved work, away for another: about every file of the
+    /// deck that holds some. None when the deck `then` opens is the open
+    /// one, which only comes to the front, and for a deck the project keeps
+    /// as text, whose edits are the project's.
+    #[must_use]
+    pub fn replacing(netlist: &NetlistDocumentState, then: AfterDeckChoice) -> Option<Self> {
+        let deck = netlist
+            .open_deck
+            .as_ref()
+            .filter(|deck| !deck.is_stored())?;
+        let same = match &then {
+            AfterDeckChoice::OpenDeckAt(path, _) => {
+                std::path::absolute(path).is_ok_and(|path| path == deck.root.path)
+            }
+            AfterDeckChoice::OpenProjectDeck(id, _) => *id == deck.id,
+            AfterDeckChoice::CloseTab(_) => true,
+            _ => false,
+        };
+        let files = unsaved_files(deck);
+        (!same && !files.is_empty()).then_some(Self {
+            deck: deck.id,
+            files,
+            then,
+            answer: None,
+        })
+    }
+
     /// Whether any file the question names still holds unsaved work: one
     /// edited again while it was being saved.
     #[must_use]
@@ -107,10 +170,24 @@ impl DeckChoice {
             .filter_map(|key| deck?.file(key.as_deref()).map(OpenFile::name))
             .collect::<Vec<_>>();
         let name = names.first().cloned().unwrap_or_default();
+        // A deck taking the open one's place says so first.
+        let replaced = match (&self.then, self.then.next()) {
+            (AfterDeckChoice::CloseTab(_), _) => None,
+            (_, Some(next)) => {
+                Some(messages.format(MessageId::NetlistOneDeckAtATimeNext, &[("next", &next)]))
+            }
+            (_, None) => Some(messages.text(MessageId::NetlistOneDeckAtATime)),
+        };
+        let sentence = |lost: String| match &replaced {
+            Some(replaced) => format!("{replaced} {lost}"),
+            None => lost,
+        };
         match names.len() {
             0 | 1 => (
                 messages.format(MessageId::NetlistSaveChangesTo, &[("name", &name)]),
-                messages.format(MessageId::NetlistChangesLostUnlessSaved, &[("name", &name)]),
+                sentence(
+                    messages.format(MessageId::NetlistChangesLostUnlessSaved, &[("name", &name)]),
+                ),
                 Vec::new(),
             ),
             count => (
@@ -125,10 +202,33 @@ impl DeckChoice {
                         &[("name", &name), ("count", &(count - 1).to_string())],
                     )
                 },
-                messages.text(MessageId::NetlistChangesToFilesLostUnlessSaved),
+                sentence(messages.text(MessageId::NetlistChangesToFilesLostUnlessSaved)),
                 names,
             ),
         }
+    }
+}
+
+impl crate::workbench::slots::code::SourceState {
+    /// Whether `then`, which puts the open deck away for another, waits
+    /// for the reader to answer the question about the deck's unsaved work,
+    /// asked now unless one is asked already. Never once the reader has
+    /// answered Don't save, while what follows the answer goes on.
+    pub fn asks_before_another_deck(&mut self, then: AfterDeckChoice) -> bool {
+        if self
+            .deck_choice
+            .as_ref()
+            .is_some_and(|choice| choice.answer == Some(DeckAnswer::DontSave))
+        {
+            return false;
+        }
+        let Some(question) = DeckChoice::replacing(&self.netlist, then) else {
+            return false;
+        };
+        if self.deck_choice.is_none() {
+            self.deck_choice = Some(Box::new(question));
+        }
+        true
     }
 }
 

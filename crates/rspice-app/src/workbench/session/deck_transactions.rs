@@ -12,6 +12,8 @@
 
 use crate::workbench::app_state::AppState;
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::documents::deck_files::discard::AfterDeckChoice;
+#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::workbench::localization::MessageCatalog;
@@ -276,12 +278,19 @@ impl AppState {
     }
 
     /// Ask for a deck file and open it. A deck that could not be opened now
-    /// is refused before any file is asked for.
+    /// is refused, and unsaved work in the open deck asked about, before any
+    /// file is asked for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_deck(&mut self) -> bool {
         let new_project = !self.platform.project_lifecycle.is_open();
         if let Some(reason) = self.deck_open_refusal(new_project) {
             self.prompt(reason);
+            return false;
+        }
+        if self
+            .code
+            .asks_before_another_deck(AfterDeckChoice::OpenDeckPicker)
+        {
             return false;
         }
         let Some(path) =
@@ -297,7 +306,8 @@ impl AppState {
     /// New deck: on the desktop, ask where its file goes, write a title line
     /// and `.end` there and open it; where there is no file system, a deck
     /// the project keeps as text. A deck that could not be added now is
-    /// refused before any file is asked for.
+    /// refused, and unsaved work in the open deck asked about, before any
+    /// file is asked for.
     pub(crate) fn new_deck(&mut self) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -308,6 +318,9 @@ impl AppState {
             let new_project = !self.platform.project_lifecycle.is_open();
             if let Some(reason) = self.deck_open_refusal(new_project) {
                 self.prompt(reason);
+                return false;
+            }
+            if self.code.asks_before_another_deck(AfterDeckChoice::NewDeck) {
                 return false;
             }
             let folder = self
@@ -509,8 +522,14 @@ impl AppState {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Some(reason) = self.generated_deck_refusal() {
+            if let Some(reason) = self.deck_open_refusal(false) {
                 self.prompt(reason);
+                return false;
+            }
+            if self
+                .code
+                .asks_before_another_deck(AfterDeckChoice::SaveGeneratedAsDeck)
+            {
                 return false;
             }
             let folder = self
@@ -543,8 +562,14 @@ impl AppState {
     /// naming the design and when, and open it as a deck of the project.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_generated_as_deck_at(&mut self, path: &std::path::Path) -> bool {
-        if let Some(reason) = self.generated_deck_refusal() {
+        if let Some(reason) = self.deck_open_refusal(false) {
             self.prompt(reason);
+            return false;
+        }
+        if self
+            .code
+            .asks_before_another_deck(AfterDeckChoice::SaveGeneratedAsDeckAt(path.to_path_buf()))
+        {
             return false;
         }
         if let Err(error) = std::fs::write(path, self.generated_deck_text()) {
@@ -559,27 +584,6 @@ impl AppState {
         }
         let new_project = !self.platform.project_lifecycle.is_open();
         self.open_deck_at(path, new_project)
-    }
-
-    /// Why the generated netlist cannot become a deck now: a run in
-    /// progress, a project open read-only, or a deck open with edits, which
-    /// the new deck would put away.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn generated_deck_refusal(&self) -> Option<String> {
-        if let Some(reason) = self.deck_open_refusal(false) {
-            return Some(reason);
-        }
-        self.code
-            .netlist
-            .open_deck
-            .as_ref()
-            .and_then(|deck| deck.unsaved())
-            .map(|unsaved| {
-                rspice_app_code::workbench::documents::deck_files::save_first(
-                    self.workbench.messages(),
-                    unsaved,
-                )
-            })
     }
 
     /// The generated netlist as a deck: a first line naming the design and,
@@ -642,20 +646,13 @@ impl AppState {
             ));
         }
         let messages = self.workbench.messages();
-        let name = match rspice_app_code::workbench::documents::deck_files::new_stored_deck(
+        let name = rspice_app_code::workbench::documents::deck_files::new_stored_deck(
             &mut candidate.model,
             &mut candidate.code.netlist,
             &mut candidate.code.netlist_open_documents,
             &mut candidate.runs,
             text,
-            messages,
-        ) {
-            Ok(name) => name,
-            Err(error) => {
-                self.prompt(error);
-                return false;
-            }
-        };
+        );
         candidate
             .workbench
             .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
@@ -691,7 +688,7 @@ impl AppState {
     /// that does not open is refused now.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_deck_at(&mut self, path: &std::path::Path, new_project: bool) -> bool {
-        if !self.may_open_deck(new_project) {
+        if !self.may_open_deck(path, new_project) {
             return false;
         }
         let shown = std::path::absolute(path).is_ok_and(|path| {
@@ -984,30 +981,41 @@ impl AppState {
         }
     }
 
-    /// Whether a deck may open now, else the page says why not: no run in
-    /// progress, no read-only project it would be added to, and no deck open
-    /// with edits it would put away.
+    /// Whether the deck file at `path` may open now, else the page says why
+    /// not: no run in progress and no read-only project it would be added
+    /// to. Unsaved work in the open deck, which it would put away, is asked
+    /// about first, and the deck opens once that is answered.
     #[cfg(not(target_arch = "wasm32"))]
-    fn may_open_deck(&mut self, new_project: bool) -> bool {
+    fn may_open_deck(&mut self, path: &std::path::Path, new_project: bool) -> bool {
         if let Some(reason) = self.deck_open_refusal(new_project) {
             self.prompt(reason);
             return false;
         }
-        if let Some(unsaved) = self
+        !self
             .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .and_then(rspice_app_code::workbench::documents::deck_files::OpenDeck::unsaved)
-        {
-            let refusal = rspice_app_code::workbench::documents::deck_files::save_first(
-                self.workbench.messages(),
-                unsaved,
-            );
-            self.prompt(refusal);
-            return false;
+            .asks_before_another_deck(AfterDeckChoice::OpenDeckAt(path.to_path_buf(), new_project))
+    }
+
+    /// Bring the project's deck `id` to the front, as its row in the
+    /// navigator does once any unsaved work in the open deck is answered
+    /// for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_project_deck(&mut self, id: rspice_app_state::state::DeckId) -> bool {
+        let messages = self.workbench.messages();
+        match rspice_app_code::workbench::documents::deck_files::open_deck_by_id(
+            &mut self.model,
+            &mut self.code.netlist,
+            &mut self.code.netlist_open_documents,
+            &mut self.runs,
+            id,
+            messages,
+        ) {
+            Ok(()) => true,
+            Err(error) => {
+                self.report_failure(messages.text(MessageId::NetlistDeckNotOpenedTitle), error);
+                false
+            }
         }
-        true
     }
 
     /// Open the deck file at `path` with `open`, on a copy of the whole
