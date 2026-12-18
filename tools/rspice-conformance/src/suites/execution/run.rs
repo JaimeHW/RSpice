@@ -591,6 +591,7 @@ fn execute_dc_sweep(
         step,
         mode,
         sweep2,
+        further_sweeps,
         restart,
     } = analysis
     else {
@@ -605,8 +606,9 @@ fn execute_dc_sweep(
         mode: mode.clone(),
         restart: *restart,
     };
+    let outer = rspice_core::netlist::DcSecondSweep::nested(sweep2.as_ref(), further_sweeps);
     engine
-        .run_dc_sweep2_spec_with_report_and_abort(netlist, source, &primary, sweep2.as_ref(), abort)
+        .run_nested_dc_sweep_spec_with_report_and_abort(netlist, source, &primary, &outer, abort)
         .map(|points| {
             points
                 .into_iter()

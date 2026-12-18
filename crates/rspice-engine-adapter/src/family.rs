@@ -27,8 +27,8 @@ use rspice_core::execution::{
     ResultAxisKind, RunCoordinateId, SignalUnit,
 };
 use rspice_core::netlist::{
-    AnalysisCommand, DcSweepSpec, ElementKind, FftFormat, FreqVariation, MonteCarloDistribution,
-    PspCarrier, StbCarrier,
+    AnalysisCommand, DcSecondSweep, DcSweepSpec, ElementKind, FftFormat, FreqVariation,
+    MonteCarloDistribution, PspCarrier, StbCarrier,
 };
 use rspice_core::{Engine, Netlist, SimulationError};
 
@@ -258,6 +258,7 @@ pub(crate) fn run_directive(
             step,
             mode,
             sweep2,
+            further_sweeps,
             restart,
         } => {
             let primary = DcSweepSpec {
@@ -267,21 +268,19 @@ pub(crate) fn run_directive(
                 mode: mode.clone(),
                 restart: *restart,
             };
-            let points = engine.run_dc_sweep2_spec_with_report_and_abort(
-                netlist,
-                source,
-                &primary,
-                sweep2.as_ref(),
-                abort,
+            let outer = DcSecondSweep::nested(sweep2.as_ref(), further_sweeps);
+            let points = engine.run_nested_dc_sweep_spec_with_report_and_abort(
+                netlist, source, &primary, &outer, abort,
             )?;
             if points.len() > MAX_SERIES_SAMPLES {
                 return Err(DirectiveFailure::SeriesBudget);
             }
-            // Both authored sweep variables are declared, so the shared
-            // document keeps the outer source instead of losing it, and the
-            // core constructor checks the flattened grid against the card.
+            // Every authored sweep variable is declared, outermost first, so
+            // the shared document keeps the outer sources instead of losing
+            // them, and the core constructor checks the flattened grid
+            // against the card.
             let mut axes = Vec::new();
-            if let Some(outer) = sweep2 {
+            for outer in outer.iter().rev() {
                 axes.push(DcSweepAxisDocument {
                     name: outer.source.trim().to_ascii_lowercase(),
                     unit: sweep_axis_unit(netlist, &outer.source),
@@ -295,22 +294,31 @@ pub(crate) fn run_directive(
             });
             let mut builder = AnalysisResultDocument::from_nested_dc_sweep(id, &axes, &points)
                 .map_err(map_result_document_error)?;
-            if let Some(outer) = sweep2 {
-                let inner_count = primary.points().len();
-                let values: Vec<f64> = outer
-                    .spec()
-                    .points()
-                    .into_iter()
-                    .flat_map(|value| std::iter::repeat_n(value, inner_count))
+            // Each outer coordinate at every point: a source holds each value
+            // for one full sweep of every source inside it.
+            let mut held = primary.points().len();
+            let mut outer_axes = Vec::with_capacity(outer.len());
+            for outer in &outer {
+                let coordinates = outer.spec().points();
+                let values: Vec<f64> = coordinates
+                    .iter()
+                    .flat_map(|&value| std::iter::repeat_n(value, held))
+                    .cycle()
+                    .take(points.len())
                     .collect();
-                let axis = ResultAxis::new(
-                    format!("sweep:{}", outer.source.trim().to_ascii_lowercase()),
-                    outer.source.trim(),
-                    ResultAxisKind::SweepValue,
-                    sweep_axis_unit(netlist, &outer.source),
-                    AxisValues::Real { values },
-                )
-                .map_err(map_result_document_error)?;
+                held = held.saturating_mul(coordinates.len());
+                outer_axes.push(
+                    ResultAxis::new(
+                        format!("sweep:{}", outer.source.trim().to_ascii_lowercase()),
+                        outer.source.trim(),
+                        ResultAxisKind::SweepValue,
+                        sweep_axis_unit(netlist, &outer.source),
+                        AxisValues::Real { values },
+                    )
+                    .map_err(map_result_document_error)?,
+                );
+            }
+            for axis in outer_axes.into_iter().rev() {
                 builder = builder.axis(axis);
             }
             Ok(builder)

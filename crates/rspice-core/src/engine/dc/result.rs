@@ -61,24 +61,45 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         self.run_dc_analysis_with_linearization_and_abort(
+            netlist,
+            source,
+            primary,
+            outer.map_or(&[][..], std::slice::from_ref),
+            None,
+            abort,
+        )
+    }
+
+    /// Execute a DC specification over any number of sources and retain
+    /// every coordinate. `outer` lists the sources after the first, nearest
+    /// it first; the result's axes run outermost to innermost.
+    pub fn run_nested_dc_analysis_with_abort(
+        &self,
+        netlist: &Netlist,
+        source: &str,
+        primary: &DcSweepSpec,
+        outer: &[DcSecondSweep],
+        abort: &dyn AbortSignal,
+    ) -> Result<DcSweepResult, SimulationError> {
+        self.run_dc_analysis_with_linearization_and_abort(
             netlist, source, primary, outer, None, abort,
         )
     }
 
-    /// [`Self::run_dc_analysis_with_abort`], with `linearize` run against
-    /// every converged point before it is accepted.
+    /// [`Self::run_nested_dc_analysis_with_abort`], with `linearize` run
+    /// against every converged point before it is accepted.
     pub(in crate::engine) fn run_dc_analysis_with_linearization_and_abort(
         &self,
         netlist: &Netlist,
         source: &str,
         primary: &DcSweepSpec,
-        outer: Option<&DcSecondSweep>,
+        outer: &[DcSecondSweep],
         linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
-        let mut axes = Vec::with_capacity(2);
-        if let Some(outer) = outer {
+        let mut axes = Vec::with_capacity(outer.len() + 1);
+        for outer in outer.iter().rev() {
             axes.push(DcSweepAxis {
                 name: outer.source.trim().to_ascii_lowercase(),
                 unit: crate::signal_unit::sweep_axis_unit(&outer.source),

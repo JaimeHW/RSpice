@@ -479,16 +479,19 @@ pub(super) fn run_dc_sweep(
     card: &rspice_core::netlist::AnalysisCommand,
     source: &str,
     spec: &rspice_core::netlist::DcSweepSpec,
-    sweep2: Option<&rspice_core::netlist::DcSecondSweep>,
+    outer: &[rspice_core::netlist::DcSecondSweep],
 ) -> Result<(), CliError> {
     let result = match super::frequency::xyce_sensitivity_cards_reading(ctx, card) {
+        Some(_) if outer.len() > 1 => {
+            Err(rspice_core::engine::Engine::nested_dc_sensitivity_refusal())
+        }
         Some(cards) => ctx
             .engine
             .run_dc_analysis_with_xyce_sensitivity_and_abort(
                 ctx.netlist,
                 source,
                 spec,
-                sweep2,
+                outer.first(),
                 &cards,
                 &crate::abort::ProcessAbort,
             )
@@ -496,11 +499,11 @@ pub(super) fn run_dc_sweep(
                 ctx.retain_xyce_dc_sensitivity(study);
                 result
             }),
-        None => ctx.engine.run_dc_analysis_with_abort(
+        None => ctx.engine.run_nested_dc_analysis_with_abort(
             ctx.netlist,
             source,
             spec,
-            sweep2,
+            outer,
             &crate::abort::ProcessAbort,
         ),
     }

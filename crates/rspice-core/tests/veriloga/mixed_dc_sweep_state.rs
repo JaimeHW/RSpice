@@ -117,6 +117,7 @@ fn sweep_of(netlist: &Netlist, node: &str) -> Vec<(f64, f64)> {
         mode,
         sweep2,
         restart,
+        ..
     }) = netlist.analyses.first()
     else {
         panic!("the deck carries a .dc card")

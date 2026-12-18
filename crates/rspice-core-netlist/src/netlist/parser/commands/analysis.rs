@@ -470,31 +470,34 @@ impl ParsedAnalysisCard {
                     &spec,
                 );
 
-                // Optional second (outer) source: .DC V1 a b s V2 a2 b2 s2
+                // Optional outer sources, each sweeping the ones before it
+                // at every value: .DC V1 a b s V2 a2 b2 s2 [V3 a3 b3 s3 ...]
                 skip_commas(stream);
                 let mut restart = take_dc_restart_option(stream, line_num, None)?;
-                let sweep2 =
-                    if restart.is_none() && matches!(stream.peek().kind, TokenKind::Ident(_)) {
-                        let (source2, spec2) = parse_dc_sweep_spec(stream, line_num, params)?;
-                        push_xyce_inconsistent_dc_sweep_warning(
-                            params,
-                            diagnostics,
-                            origin,
-                            &source2,
-                            &spec2,
-                        );
-                        Some(crate::netlist::DcSecondSweep {
-                            source: source2,
-                            start: spec2.start,
-                            stop: spec2.stop,
-                            step: spec2.step,
-                            mode: spec2.mode,
-                        })
-                    } else {
-                        None
-                    };
+                let mut outer = Vec::new();
+                while restart.is_none() && matches!(stream.peek().kind, TokenKind::Ident(_)) {
+                    let (source_n, spec_n) = parse_dc_sweep_spec(stream, line_num, params)?;
+                    push_xyce_inconsistent_dc_sweep_warning(
+                        params,
+                        diagnostics,
+                        origin,
+                        &source_n,
+                        &spec_n,
+                    );
+                    outer.push(crate::netlist::DcSecondSweep {
+                        source: source_n,
+                        start: spec_n.start,
+                        stop: spec_n.stop,
+                        step: spec_n.step,
+                        mode: spec_n.mode,
+                    });
+                    skip_commas(stream);
+                    restart = take_dc_restart_option(stream, line_num, None)?;
+                }
                 skip_commas(stream);
                 restart = take_dc_restart_option(stream, line_num, restart)?;
+                let mut outer = outer.into_iter();
+                let sweep2 = outer.next();
 
                 analysis = Some(AnalysisCommand::Dc {
                     source,
@@ -503,6 +506,7 @@ impl ParsedAnalysisCard {
                     step: spec.step,
                     mode: spec.mode,
                     sweep2,
+                    further_sweeps: outer.collect(),
                     restart: restart.unwrap_or(false),
                 });
             }
@@ -994,6 +998,44 @@ mod tests {
         assert!(dc_restart(".dc v1 0 1 0.1 v2 0 2 1 RESTART=YES").unwrap());
         assert!(dc_restart(".dc v1 0 1 0.1 restart=yes restart=no").is_err());
         assert!(dc_restart(".dc v1 0 1 0.1 restart=maybe").is_err());
+        assert!(dc_restart(".dc v1 0 1 0.1 v2 0 2 1 v3 0 1 1 restart=yes").unwrap());
+    }
+
+    /// Xyce and LTspice nest any further sources on one card outside the
+    /// second, in card order.
+    #[test]
+    fn a_dc_card_names_any_number_of_sources_each_outside_the_last() {
+        let mut state = ParseState::new();
+        parse(&mut state, ".dc v1 0 1 1 v2 0 2 1, v3 0 1 1 v4 list 1 2 3").unwrap();
+        let [
+            AnalysisCommand::Dc {
+                source,
+                sweep2: Some(second),
+                further_sweeps,
+                ..
+            },
+        ] = state.analyses.as_slice()
+        else {
+            panic!("expected one .DC card, got {:?}", state.analyses);
+        };
+        assert_eq!(source, "V1");
+        assert_eq!(second.source, "V2");
+        let further = further_sweeps
+            .iter()
+            .map(|sweep| (sweep.source.as_str(), sweep.spec().points()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            further,
+            [("V3", vec![0.0, 1.0]), ("V4", vec![1.0, 2.0, 3.0])]
+        );
+
+        let mut state = ParseState::new();
+        parse(&mut state, ".dc v1 0 1 1 v2 0 2 1").unwrap();
+        assert!(matches!(
+            state.analyses.as_slice(),
+            [AnalysisCommand::Dc { sweep2: Some(_), further_sweeps, .. }] if further_sweeps.is_empty()
+        ));
+        assert!(parse(&mut ParseState::new(), ".dc v1 0 1 1 v2 0 2 1 v3 0 1").is_err());
     }
 
     fn parse(state: &mut ParseState, line: &str) -> Result<(), ParseError> {

@@ -1055,6 +1055,7 @@ impl ControlCircuit {
                 step,
                 mode,
                 sweep2,
+                further_sweeps,
                 restart,
             } => {
                 let spec = crate::netlist::DcSweepSpec {
@@ -1064,8 +1065,9 @@ impl ControlCircuit {
                     mode: mode.clone(),
                     restart: *restart,
                 };
+                let outer = crate::netlist::DcSecondSweep::nested(sweep2.as_ref(), further_sweeps);
                 let result = bounded
-                    .run_dc_analysis_with_abort(&netlist, source, &spec, sweep2.as_ref(), abort)
+                    .run_nested_dc_analysis_with_abort(&netlist, source, &spec, &outer, abort)
                     .map_err(|error| simulation_error(line, error))?;
                 let count = result.value_count();
                 (

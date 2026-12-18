@@ -1064,6 +1064,7 @@ impl<'a> RunContext<'a> {
                 stop,
                 step,
                 sweep2,
+                further_sweeps,
                 mode,
                 restart,
             } => basic::run_dc_sweep(
@@ -1077,7 +1078,7 @@ impl<'a> RunContext<'a> {
                     mode: mode.clone(),
                     restart: *restart,
                 },
-                sweep2.as_ref(),
+                &rspice_core::netlist::DcSecondSweep::nested(sweep2.as_ref(), further_sweeps),
             )?,
             AnalysisCommand::Tran {
                 step,

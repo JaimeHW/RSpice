@@ -1822,7 +1822,8 @@ pub enum MesfetType {
     Pmf, // P-channel MESFET
 }
 
-/// Second (outer) source of a two-source `.DC` sweep.
+/// An outer source of a nested `.DC` sweep: the second source, or one
+/// beyond it.
 #[derive(Debug, Clone)]
 pub struct DcSecondSweep {
     pub source: String,
@@ -1851,6 +1852,12 @@ impl DcSecondSweep {
             mode: self.mode.clone(),
             restart: false,
         }
+    }
+
+    /// A `.DC` card's outer sources, nearest the first source first: its
+    /// second source, then every further one.
+    pub fn nested(sweep2: Option<&Self>, further: &[Self]) -> Vec<Self> {
+        sweep2.into_iter().chain(further).cloned().collect()
     }
 }
 
@@ -2988,6 +2995,10 @@ pub enum AnalysisCommand {
         /// Optional second (outer) sweep source: the first source sweeps
         /// fully at every value of this one, ngspice-style.
         sweep2: Option<DcSecondSweep>,
+        /// Sources after the second, in card order: each sweeps fully at
+        /// every value of the next, so the last is outermost. Xyce takes any
+        /// number of sources, LTspice three; empty unless `sweep2` is set.
+        further_sweeps: Vec<DcSecondSweep>,
         /// `RESTART=YES`: every point is an independent operating point; see
         /// [`DcSweepSpec::restart`].
         restart: bool,

@@ -246,6 +246,7 @@ fn analysis_request(
             step,
             mode,
             sweep2,
+            further_sweeps,
             ..
         } => {
             let inner = dc_points(
@@ -259,10 +260,11 @@ fn analysis_request(
                 limits,
             )?;
             let outer = sweep2
-                .as_ref()
-                .map(|sweep| dc_points(sweep.spec(), limits))
-                .transpose()?
-                .unwrap_or(1);
+                .iter()
+                .chain(further_sweeps)
+                .try_fold(1usize, |count, sweep| {
+                    dc_points(sweep.spec(), limits).map(|points| count.saturating_mul(points))
+                })?;
             let count = inner.saturating_mul(outer);
             if count > limits.max_result_values {
                 Err(values_limit(count, limits.max_result_values))

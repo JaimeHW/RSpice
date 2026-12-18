@@ -1883,7 +1883,30 @@ impl Engine {
             netlist,
             source_name,
             primary,
-            sweep2,
+            sweep2.map_or(&[][..], std::slice::from_ref),
+            None,
+            false,
+            abort,
+        )
+    }
+
+    /// A DC sweep over any number of sources. `outer` lists the sources after
+    /// the first, nearest it first: each one sweeps fully at every value of
+    /// the next, so the last is the outermost. Points come in that order,
+    /// the first source varying fastest, as Xyce and LTspice order them.
+    pub fn run_nested_dc_sweep_spec_with_report_and_abort(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+        primary: &crate::netlist::DcSweepSpec,
+        outer: &[crate::netlist::DcSecondSweep],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
+        self.run_dc_sweep2_spec_with_linearization_and_abort(
+            netlist,
+            source_name,
+            primary,
+            outer,
             None,
             false,
             abort,
@@ -1909,23 +1932,24 @@ impl Engine {
             netlist,
             source_name,
             primary,
-            sweep2,
+            sweep2.map_or(&[][..], std::slice::from_ref),
             None,
             true,
             abort,
         )
     }
 
-    /// [`Self::run_dc_sweep2_spec_with_report_and_abort`], with `linearize`
-    /// run against every converged point before it is accepted, and of each
-    /// point only what the deck's save list names when `keep_saves` is set.
+    /// [`Self::run_nested_dc_sweep_spec_with_report_and_abort`], with
+    /// `linearize` run against every converged point before it is accepted,
+    /// and of each point only what the deck's save list names when
+    /// `keep_saves` is set.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_dc_sweep2_spec_with_linearization_and_abort(
         &self,
         netlist: &Netlist,
         source_name: &str,
         primary: &crate::netlist::DcSweepSpec,
-        sweep2: Option<&crate::netlist::DcSecondSweep>,
+        outer: &[crate::netlist::DcSecondSweep],
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         keep_saves: bool,
         abort: &dyn AbortSignal,
@@ -1934,7 +1958,12 @@ impl Engine {
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
         self.reset_convergence_quality();
-        let Some(sweep2) = sweep2 else {
+        if outer.len() > 1 {
+            return Err(SimulationError::Circuit(
+                "A DC sweep over more than two sources is not supported yet".to_string(),
+            ));
+        }
+        let Some(sweep2) = outer.first() else {
             return self.run_dc_sweep_spec_with_linearization_and_abort(
                 netlist,
                 source_name,

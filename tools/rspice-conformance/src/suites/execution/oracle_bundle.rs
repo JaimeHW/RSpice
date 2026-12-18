@@ -31,8 +31,14 @@ pub(super) fn analysis_key(analysis: &AnalysisCommand) -> Result<Option<String>,
             step,
             mode,
             sweep2,
+            further_sweeps,
             ..
         } => {
+            if !further_sweeps.is_empty() {
+                return Err(
+                    "analysis-addressed ngspice capture sweeps at most two DC sources".into(),
+                );
+            }
             if *mode != DcSweepMode::Linear
                 || sweep2
                     .as_ref()

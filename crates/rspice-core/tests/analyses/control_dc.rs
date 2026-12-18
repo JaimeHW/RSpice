@@ -46,6 +46,7 @@ fn direct(
         mode,
         sweep2,
         restart,
+        ..
     } = analysis
     else {
         panic!("DC")

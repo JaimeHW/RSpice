@@ -69,6 +69,13 @@ impl SensitivityColumn {
 }
 
 impl Engine {
+    /// A Xyce `.SENS` study reads at most a two-source `.DC` sweep.
+    pub fn nested_dc_sensitivity_refusal() -> SimulationError {
+        SimulationError::Circuit(
+            ".SENS over a DC sweep of more than two sources is not supported".to_string(),
+        )
+    }
+
     /// Run a Xyce `.SENS` study: each card is one `OBJFUNC` objective, and
     /// its filters are the card's `PARAM` list.
     ///
@@ -95,6 +102,7 @@ impl Engine {
                 step,
                 mode,
                 sweep2,
+                further_sweeps,
                 restart,
             } => Some((
                 source,
@@ -106,9 +114,17 @@ impl Engine {
                     restart: *restart,
                 },
                 sweep2.as_ref(),
+                further_sweeps,
             )),
             _ => None,
         });
+        if sweep
+            .as_ref()
+            .is_some_and(|(_, _, _, further)| !further.is_empty())
+        {
+            return Err(Self::nested_dc_sensitivity_refusal());
+        }
+        let sweep = sweep.map(|(source, spec, sweep2, _)| (source, spec, sweep2));
         match sweep {
             Some((source, spec, sweep2)) => {
                 let (_, points) = self.dc_sensitivity_sweep(
@@ -404,7 +420,7 @@ impl Engine {
             netlist,
             source,
             primary,
-            sweep2,
+            sweep2.map_or(&[][..], std::slice::from_ref),
             Some(&mut linearize),
             abort,
         )?;

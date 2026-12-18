@@ -787,6 +787,13 @@ fn unique_temp_directive_values(analyses: &[AnalysisCommand]) -> Vec<f64> {
     temperatures
 }
 
+/// The app runs a `.DC` card over at most two sources.
+fn nested_dc_refusal(sources: usize) -> String {
+    format!(
+        "This .DC card sweeps {sources} sources, but the app can run a DC sweep over at most two."
+    )
+}
+
 fn is_analysis_command(command: &AnalysisCommand) -> bool {
     !matches!(command, AnalysisCommand::Temp { .. })
 }
@@ -810,9 +817,13 @@ fn temperature_base_mode(command: &AnalysisCommand) -> Result<CornerBaseMode, St
             stop,
             step,
             sweep2,
+            further_sweeps,
             mode,
             ..
         } => {
+            if !further_sweeps.is_empty() {
+                return Err(nested_dc_refusal(further_sweeps.len() + 2));
+            }
             if let Some(second) = sweep2 {
                 return Ok(CornerBaseMode::DcSweepNested {
                     modes: rspice_simulation_contract::config::DcSweepModes {
@@ -1126,9 +1137,13 @@ pub(crate) fn command_to_queue_item(
             stop,
             step,
             sweep2,
+            further_sweeps,
             mode,
             ..
         } => {
+            if !further_sweeps.is_empty() {
+                return Err(nested_dc_refusal(further_sweeps.len() + 2));
+            }
             let (source2, start2, stop2, step2) = match sweep2 {
                 Some(second) => (
                     Some(second.source.clone()),

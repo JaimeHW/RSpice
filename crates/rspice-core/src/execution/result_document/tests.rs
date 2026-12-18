@@ -3391,6 +3391,7 @@ fn a_nested_dc_sweep_publishes_every_authored_sweep_variable() {
         mode,
         sweep2: Some(outer),
         restart,
+        ..
     } = command
     else {
         panic!("the .DC card must carry an outer sweep");
