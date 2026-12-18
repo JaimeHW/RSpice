@@ -1476,7 +1476,7 @@ Netlists/DIAGNOSTIC/RCLadderVICheck.cir	expected_unsupported	unsupported_xyce_co
 Netlists/DIAGNOSTIC/VICheck1.cir	expected_unsupported	unsupported_xyce_contract
 Netlists/DIAGNOSTIC/VoltageCheck1.cir	expected_unsupported	unsupported_xyce_contract
 Netlists/DIGITAL/ErrorMessageTest.cir	expected_unsupported	unsupported_xyce_contract
-Netlists/DIGITAL/IC_test.cir	expected_unsupported	unsupported_xyce_contract
+Netlists/DIGITAL/IC_test.cir	executed	static_xyce_verify_prn_tran
 Netlists/DIGITAL/add_unit_test.cir	executed	static_xyce_verify_prn_tran
 Netlists/DIGITAL/and4_unit_test.cir	executed	static_xyce_verify_prn_tran
 Netlists/DIGITAL/buf_unit_test.cir	executed	static_xyce_verify_prn_tran

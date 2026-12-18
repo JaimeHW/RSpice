@@ -898,7 +898,8 @@ impl ParsedAnalysisCard {
         });
         if let Some(analysis) = self.analysis {
             let analysis = match self.xyce_line {
-                Some(_) => nest_xyce_dc_card(sink.analyses, analysis),
+                Some(_) => nest_xyce_dc_card(sink.analyses, analysis)
+                    .and_then(|card| replace_xyce_tran_card(sink.analyses, card)),
                 None => Some(analysis),
             };
             sink.analyses.extend(analysis);
@@ -987,6 +988,29 @@ fn nest_xyce_dc_card(
     }
 }
 
+/// Xyce keeps one transient analysis: a later `.TRAN` card's values
+/// overwrite an earlier one's (N_ANP_Transient.C, TransientFactory: "if more
+/// than one of the analysis and associated lines are parsed, the second
+/// options simply overwrite the previously parsed values"). The card takes
+/// the earlier one's place, which keeps every analysis index. Xyce says
+/// nothing of it, and neither does this.
+fn replace_xyce_tran_card(
+    analyses: &mut [AnalysisCommand],
+    card: AnalysisCommand,
+) -> Option<AnalysisCommand> {
+    if !matches!(card, AnalysisCommand::Tran { .. }) {
+        return Some(card);
+    }
+    let Some(earlier) = analyses
+        .iter_mut()
+        .find(|analysis| matches!(analysis, AnalysisCommand::Tran { .. }))
+    else {
+        return Some(card);
+    };
+    *earlier = card;
+    None
+}
+
 impl AnalysisHead {
     /// The small-signal cards that may linearize around a transient state.
     const fn takes_small_signal_state(self) -> bool {
@@ -1066,6 +1090,34 @@ mod tests {
         assert!(dc_restart(".dc v1 0 1 0.1 restart=yes restart=no").is_err());
         assert!(dc_restart(".dc v1 0 1 0.1 restart=maybe").is_err());
         assert!(dc_restart(".dc v1 0 1 0.1 v2 0 2 1 v3 0 1 1 restart=yes").unwrap());
+    }
+
+    /// Xyce runs the last `.TRAN` card in the first one's place; every other
+    /// dialect keeps both.
+    #[test]
+    fn xyce_runs_the_last_tran_card() {
+        let mut state = ParseState::new();
+        state
+            .params
+            .set_expression_dialect(crate::config::ExpressionDialect::Xyce);
+        for card in [".tran 10ns 1us", ".op", ".tran 10ns 2us"] {
+            parse(&mut state, card).unwrap();
+        }
+        assert!(
+            matches!(
+                state.analyses.as_slice(),
+                [AnalysisCommand::Tran { stop, .. }, AnalysisCommand::Op] if *stop == 2e-6
+            ),
+            "{:?}",
+            state.analyses
+        );
+        assert!(state.diagnostics.is_empty(), "{:?}", state.diagnostics);
+
+        let mut state = ParseState::new();
+        for card in [".tran 10ns 1us", ".tran 10ns 2us"] {
+            parse(&mut state, card).unwrap();
+        }
+        assert_eq!(state.analyses.len(), 2);
     }
 
     /// Xyce nests each `.DC` card outside the ones before it; every other
