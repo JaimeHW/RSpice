@@ -151,6 +151,20 @@ struct DcSweepLifecycle {
     resistor_branches: std::collections::BTreeMap<String, usize>,
 }
 
+/// A source outside a DC sweep's first source: its points and how its value
+/// reaches each outer point's deck.
+struct DcOuterLevel<'a> {
+    sweep: &'a crate::netlist::DcSecondSweep,
+    points: Vec<Value>,
+    is_temp: bool,
+    is_parameter: bool,
+    device_parameter: Option<String>,
+    /// A parameter or temperature that enters the inner sweep's own parse.
+    deferred: bool,
+    /// Whether any point bound the swept name to a netlist expression.
+    bound: bool,
+}
+
 /// What a DC sweep keeps of each point when it honours the deck's save list:
 /// the operating-point observables (`I(R1)`, `P(R1)`, `R1:R`) and device
 /// values (`@m1[gm]`) the list names. The node voltages and branch currents
@@ -1958,11 +1972,6 @@ impl Engine {
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
         self.reset_convergence_quality();
-        if outer.len() > 1 {
-            return Err(SimulationError::Circuit(
-                "A DC sweep over more than two sources is not supported yet".to_string(),
-            ));
-        }
         let Some(sweep2) = outer.first() else {
             return self.run_dc_sweep_spec_with_linearization_and_abort(
                 netlist,
@@ -1987,9 +1996,24 @@ impl Engine {
                 "Invalid primary sweep parameters".to_string(),
             ));
         }
-        let total_point_count = outer_points
-            .len()
-            .checked_mul(inner_points.len())
+        // Every source beyond the second holds each of its values for one
+        // complete sweep of the sources inside it.
+        let mut level_points = vec![outer_points];
+        for sweep in &outer[1..] {
+            let points = bounded_dc_sweep_points(&engine, &sweep.spec(), abort)?;
+            if points.is_empty() {
+                return Err(SimulationError::Circuit(format!(
+                    "Invalid sweep parameters for DC source '{}'",
+                    sweep.source
+                )));
+            }
+            level_points.push(points);
+        }
+        let total_point_count = level_points
+            .iter()
+            .try_fold(inner_points.len(), |count, points| {
+                count.checked_mul(points.len())
+            })
             .ok_or_else(|| {
                 SimulationError::Circuit(
                     "Nested DC sweep point count overflows the platform address space".to_string(),
@@ -2000,73 +2024,38 @@ impl Engine {
         lifecycle.restart = primary.restart;
         lifecycle.sweep_label = sweep2.source.clone();
 
-        let outer_is_temp = sweep2.source.eq_ignore_ascii_case("TEMP")
-            || sweep2.source.eq_ignore_ascii_case("TEMPER");
-        let outer_is_parameter = Self::netlist_has_numeric_parameter(netlist, &sweep2.source);
-        let outer_device_parameter = self.dc_sweep_parameter_override(netlist, &sweep2.source)?;
-        // A second numeric axis must enter the same parse as the first.
-        // Evaluating the outer binding against the authored inner default
-        // could select a different conditional or even divide by zero.
-        let defer_outer = (outer_is_parameter || outer_is_temp)
-            && netlist.source_text.is_some()
-            && matches!(
-                self.dc_sweep_variable(netlist, source_name)?,
-                DcSweepVariable::Parameter(_) | DcSweepVariable::Temperature
-            );
+        let mut levels = Vec::with_capacity(outer.len());
+        for (sweep, points) in outer.iter().zip(level_points) {
+            levels.push(self.dc_outer_level(netlist, source_name, sweep, points)?);
+        }
+        if levels.iter().filter(|level| level.is_temp).count() > 1 {
+            return Err(SimulationError::Circuit(
+                "A DC sweep can sweep the temperature only once".to_string(),
+            ));
+        }
 
+        let outer_count = total_point_count / inner_points.len();
         let mut results = Vec::new();
         let mut retained_values = 0usize;
-        let mut any_outer_parameter_binding = false;
-        for &outer_value in &outer_points {
+        let mut coordinate = vec![0usize; levels.len()];
+        for _ in 0..outer_count {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let swept = if defer_outer {
-                let mut swept = netlist.clone();
-                let mut parameters = netlist.ast_overlay().parameters.clone();
-                let key = if outer_is_temp {
-                    "TEMP".to_owned()
-                } else {
-                    sweep2.source.to_ascii_uppercase()
-                };
-                parameters.insert(key, outer_value);
-                swept.retain_overlay_parameters(parameters);
-                // Use the same definition of a bound name as parameter replay.
-                any_outer_parameter_binding |=
-                    netlist.params.has_any_parameter_binding(&sweep2.source);
-                swept
-            } else if outer_is_temp {
-                self.step_temperature_netlist(netlist, outer_value, abort)?
-                    .0
-            } else if outer_is_parameter {
-                let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
-                    netlist,
-                    &sweep2.source,
-                    outer_value,
-                    engine.config.resource_limits,
-                    abort,
-                )?;
-                any_outer_parameter_binding |= bindings > 0;
-                swept
-            } else if let Some(device_parameter) = &outer_device_parameter {
-                let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
-                    netlist,
-                    device_parameter,
-                    outer_value,
-                    engine.config.resource_limits,
-                    abort,
-                )?;
-                any_outer_parameter_binding |= bindings > 0;
-                swept
-            } else {
-                let mut swept = netlist.clone();
-                Self::override_independent_source_dc(&mut swept, &sweep2.source, outer_value)?;
-                swept
-            };
-            let outer_temperature_engine = if outer_is_temp {
-                Some(self.temperature_point_engine(&swept, outer_value)?)
-            } else {
-                None
+            let values = levels
+                .iter()
+                .zip(&coordinate)
+                .map(|(level, &index)| level.points[index])
+                .collect::<Vec<_>>();
+            let swept =
+                self.dc_outer_point_netlist(&engine, netlist, &mut levels, &values, abort)?;
+            let outer_temperature = levels
+                .iter()
+                .zip(&values)
+                .find_map(|(level, &value)| level.is_temp.then_some(value));
+            let outer_temperature_engine = match outer_temperature {
+                Some(celsius) => Some(self.temperature_point_engine(&swept, celsius)?),
+                None => None,
             };
             let inner = outer_temperature_engine
                 .as_ref()
@@ -2087,19 +2076,135 @@ impl Engine {
             if lifecycle.finished {
                 break;
             }
+            // The source nearest the first moves fastest.
+            for (index, level) in coordinate.iter_mut().zip(&levels) {
+                *index += 1;
+                if *index < level.points.len() {
+                    break;
+                }
+                *index = 0;
+            }
         }
-        if !outer_is_temp
-            && (outer_is_parameter || outer_device_parameter.is_some())
-            && netlist.source_text.is_some()
-            && !any_outer_parameter_binding
-        {
-            return Err(SimulationError::Circuit(format!(
-                "Second DC sweep parameter '{}' is not bound to any netlist expression",
-                sweep2.source
-            )));
+        for (index, level) in levels.iter().enumerate() {
+            if !level.is_temp
+                && (level.is_parameter || level.device_parameter.is_some())
+                && netlist.source_text.is_some()
+                && !level.bound
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "{} sweep parameter '{}' is not bound to any netlist expression",
+                    if index == 0 { "Second DC" } else { "DC" },
+                    level.sweep.source
+                )));
+            }
         }
         lifecycle.finish(&mut results, &engine, abort)?;
         Ok(results)
+    }
+
+    /// How one source outside a DC sweep's first source reaches its points.
+    fn dc_outer_level<'a>(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+        sweep: &'a crate::netlist::DcSecondSweep,
+        points: Vec<Value>,
+    ) -> Result<DcOuterLevel<'a>, SimulationError> {
+        let is_temp = sweep.source.eq_ignore_ascii_case("TEMP")
+            || sweep.source.eq_ignore_ascii_case("TEMPER");
+        let is_parameter = Self::netlist_has_numeric_parameter(netlist, &sweep.source);
+        let device_parameter = self.dc_sweep_parameter_override(netlist, &sweep.source)?;
+        // An outer numeric axis must enter the same parse as the first.
+        // Evaluating the outer binding against the authored inner default
+        // could select a different conditional or even divide by zero.
+        let deferred = (is_parameter || is_temp)
+            && netlist.source_text.is_some()
+            && matches!(
+                self.dc_sweep_variable(netlist, source_name)?,
+                DcSweepVariable::Parameter(_) | DcSweepVariable::Temperature
+            );
+        Ok(DcOuterLevel {
+            sweep,
+            points,
+            is_temp,
+            is_parameter,
+            device_parameter,
+            deferred,
+            bound: false,
+        })
+    }
+
+    /// The deck at one outer point: each outer source at its value there.
+    /// Values that enter the inner sweep's own parse are retained first;
+    /// the rest apply outermost first, each to the deck the one outside it
+    /// made.
+    fn dc_outer_point_netlist(
+        &self,
+        engine: &Self,
+        netlist: &Netlist,
+        levels: &mut [DcOuterLevel<'_>],
+        values: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Netlist, SimulationError> {
+        let mut point: Option<Netlist> = None;
+        if levels.iter().any(|level| level.deferred) {
+            let mut swept = netlist.clone();
+            let mut parameters = netlist.ast_overlay().parameters.clone();
+            for (level, &value) in levels.iter_mut().zip(values) {
+                if !level.deferred {
+                    continue;
+                }
+                let key = if level.is_temp {
+                    "TEMP".to_owned()
+                } else {
+                    level.sweep.source.to_ascii_uppercase()
+                };
+                parameters.insert(key, value);
+                // Use the same definition of a bound name as parameter replay.
+                level.bound |= netlist
+                    .params
+                    .has_any_parameter_binding(&level.sweep.source);
+            }
+            swept.retain_overlay_parameters(parameters);
+            point = Some(swept);
+        }
+        for (level, &value) in levels.iter_mut().zip(values).rev() {
+            if level.deferred {
+                continue;
+            }
+            let base = point.as_ref().unwrap_or(netlist);
+            let swept = if level.is_temp {
+                self.step_temperature_netlist(base, value, abort)?.0
+            } else if level.is_parameter {
+                let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
+                    base,
+                    &level.sweep.source,
+                    value,
+                    engine.config.resource_limits,
+                    abort,
+                )?;
+                level.bound |= bindings > 0;
+                swept
+            } else if let Some(device_parameter) = &level.device_parameter {
+                let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
+                    base,
+                    device_parameter,
+                    value,
+                    engine.config.resource_limits,
+                    abort,
+                )?;
+                level.bound |= bindings > 0;
+                swept
+            } else {
+                let mut swept = base.clone();
+                Self::override_independent_source_dc(&mut swept, &level.sweep.source, value)?;
+                swept
+            };
+            point = Some(swept);
+        }
+        point.ok_or_else(|| {
+            SimulationError::Circuit("A nested DC sweep has no outer source".to_string())
+        })
     }
 
     /// The engine that solves a temperature-sweep point. The swept value is the

@@ -1,0 +1,180 @@
+//! A `.DC` card over three or more sources: each source sweeps fully at every
+//! value of the next, the first fastest, as Xyce and LTspice order them
+//! (LTspice 26.1.1 `-b -ascii` on `.dc V1 0 1 1 V2 0 2 1 V3 0 1 1` runs V1
+//! fastest, then V2, then V3).
+
+use rspice_core::engine::DcSweepResult;
+use rspice_core::netlist::{AnalysisCommand, DcSecondSweep, DcSweepSpec};
+use rspice_core::{Engine, Netlist, NoAbort, SimulationError};
+
+/// Run the deck's sole `.DC` card over every source it names.
+fn run_card(netlist: &Netlist) -> Result<DcSweepResult, SimulationError> {
+    let [
+        AnalysisCommand::Dc {
+            source,
+            start,
+            stop,
+            step,
+            mode,
+            sweep2,
+            further_sweeps,
+            restart,
+        },
+    ] = netlist.analyses.as_slice()
+    else {
+        panic!("expected one .DC card, got {:?}", netlist.analyses);
+    };
+    let primary = DcSweepSpec {
+        start: *start,
+        stop: *stop,
+        step: *step,
+        mode: mode.clone(),
+        restart: *restart,
+    };
+    let outer = DcSecondSweep::nested(sweep2.as_ref(), further_sweeps);
+    Engine::default().run_nested_dc_analysis_with_abort(netlist, source, &primary, &outer, &NoAbort)
+}
+
+fn node(result: &DcSweepResult, row: usize, name: &str) -> f64 {
+    let point = &result.points[row].result;
+    let index = point
+        .node_names
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("{name} is not a node of {:?}", point.node_names));
+    point.node_voltages[index]
+}
+
+/// Three ideal amplifiers stack v(out) = v(a) + 10 v(b) + 100 v(c), so each
+/// point names its coordinates.
+#[test]
+fn three_sources_nest_with_the_first_fastest() {
+    let netlist = Netlist::parse(
+        "three sources\n\
+         V1 a 0 0\n\
+         V2 b 0 0\n\
+         V3 c 0 0\n\
+         E1 n1 0 a 0 1\n\
+         E2 n2 n1 b 0 10\n\
+         E3 out n2 c 0 100\n\
+         R1 out 0 1k\n\
+         .dc V1 0 1 1 V2 0 2 1 V3 0 1 1\n\
+         .end\n",
+    )
+    .expect("the deck parses");
+    let result = run_card(&netlist).expect("the sweep runs");
+
+    let axes = result
+        .axes
+        .iter()
+        .map(|axis| (axis.name.as_str(), axis.values.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        axes,
+        [
+            ("v3", vec![0.0, 1.0]),
+            ("v2", vec![0.0, 1.0, 2.0]),
+            ("v1", vec![0.0, 1.0]),
+        ]
+    );
+    let expected = [
+        0.0, 1.0, 10.0, 11.0, 20.0, 21.0, 100.0, 101.0, 110.0, 111.0, 120.0, 121.0,
+    ];
+    assert_eq!(result.points.len(), expected.len());
+    for (row, expected) in expected.into_iter().enumerate() {
+        let (v1, v2, v3) = (
+            result.axis_value(2, row).unwrap(),
+            result.axis_value(1, row).unwrap(),
+            result.axis_value(0, row).unwrap(),
+        );
+        assert_eq!(result.points[row].sweep_value, v1, "row {row}");
+        assert_eq!(v1 + 10.0 * v2 + 100.0 * v3, expected, "row {row}");
+        assert_eq!(
+            (
+                node(&result, row, "a"),
+                node(&result, row, "b"),
+                node(&result, row, "c")
+            ),
+            (v1, v2, v3),
+            "row {row}"
+        );
+        let out = node(&result, row, "out");
+        assert!(
+            (out - expected).abs() <= 1e-9 * expected.max(1.0),
+            "row {row}: {out}"
+        );
+    }
+}
+
+/// An outer parameter and an outer temperature reach every point beside an
+/// inner source: v(a) = i * rv * (1 + tc1 (T - 27)).
+#[test]
+fn an_outer_parameter_and_the_temperature_reach_every_point() {
+    let netlist = Netlist::parse(
+        "outer parameter and temperature\n\
+         .param rv=1k\n\
+         I1 0 a 1m\n\
+         R1 a 0 {rv} tc1=0.01\n\
+         .dc I1 1m 2m 1m rv 1k 2k 1k temp 27 37 10\n\
+         .end\n",
+    )
+    .expect("the deck parses");
+    let result = run_card(&netlist).expect("the sweep runs");
+    assert_eq!(result.points.len(), 8);
+    for row in 0..8 {
+        let (temp, rv, i) = (
+            result.axis_value(0, row).unwrap(),
+            result.axis_value(1, row).unwrap(),
+            result.axis_value(2, row).unwrap(),
+        );
+        let expected = i * rv * (1.0 + 0.01 * (temp - 27.0));
+        let actual = node(&result, row, "a");
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected,
+            "row {row} at T={temp} rv={rv} i={i}: {actual} against {expected}"
+        );
+    }
+}
+
+/// With a parameter as the first source, every outer parameter and the
+/// temperature enter that sweep's own parse together.
+#[test]
+fn outer_parameters_enter_an_inner_parameter_sweep_together() {
+    let netlist = Netlist::parse(
+        "inner parameter\n\
+         .param g=1 rv=1k\n\
+         I1 0 a {g*1m}\n\
+         R1 a 0 {rv} tc1=0.01\n\
+         .dc g 1 2 1 rv 1k 2k 1k temp 27 37 10\n\
+         .end\n",
+    )
+    .expect("the deck parses");
+    let result = run_card(&netlist).expect("the sweep runs");
+    assert_eq!(result.points.len(), 8);
+    for row in 0..8 {
+        let (temp, rv, g) = (
+            result.axis_value(0, row).unwrap(),
+            result.axis_value(1, row).unwrap(),
+            result.axis_value(2, row).unwrap(),
+        );
+        let expected = g * 1e-3 * rv * (1.0 + 0.01 * (temp - 27.0));
+        let actual = node(&result, row, "a");
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected,
+            "row {row} at T={temp} rv={rv} g={g}: {actual} against {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_second_outer_temperature_sweep_is_refused() {
+    let netlist = Netlist::parse(
+        "two temperatures\nV1 a 0 0\nR1 a 0 1k\n.dc V1 0 1 1 temp 0 10 10 temper 0 10 10\n.end\n",
+    )
+    .expect("the deck parses");
+    let error = run_card(&netlist).expect_err("two temperature sweeps");
+    assert!(
+        error.to_string().contains("temperature only once"),
+        "{error}"
+    );
+}

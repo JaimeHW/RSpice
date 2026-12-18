@@ -27,6 +27,7 @@ mod control_script_flow;
 mod control_stability;
 mod control_transfer_function;
 mod dc_model_parameter_sweep;
+mod dc_nested_sources;
 mod dc_operating_point_aids;
 mod dc_topology_policy;
 mod dc_two_source;

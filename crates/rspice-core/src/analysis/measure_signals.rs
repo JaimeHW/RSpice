@@ -2581,11 +2581,11 @@ fn evaluate_dc_output_columns_with_abort(
 /// A deck's `.DC` sweep variables as named series. Xyce reads a swept
 /// device, source or parameter by its bare name, in `.PRINT DC R1` and in
 /// expressions such as `{P*2}` alike: the inner variable is the axis value at
-/// each row and the outer variable of a two-source sweep is its own value.
+/// each row and each outer variable of a nested sweep is its own value.
 /// Only a deck's single `.DC` names its sweeps unambiguously.
 struct DcSweepVariables {
     inner: Option<String>,
-    outer: Option<(String, Vec<Value>)>,
+    outer: Vec<(String, Vec<Value>)>,
 }
 
 impl DcSweepVariables {
@@ -2601,37 +2601,56 @@ impl DcSweepVariables {
                     step,
                     mode,
                     sweep2,
+                    further_sweeps,
                     ..
-                } => Some((source, start, stop, step, mode, sweep2)),
+                } => Some((source, start, stop, step, mode, sweep2, further_sweeps)),
                 _ => None,
             });
-        let (Some((source, start, stop, step, mode, sweep2)), None) =
+        let (Some((source, start, stop, step, mode, sweep2, further_sweeps)), None) =
             (sweeps.next(), sweeps.next())
         else {
             return Self {
                 inner: None,
-                outer: None,
+                outer: Vec::new(),
             };
         };
-        let outer = sweep2.as_ref().and_then(|sweep2| {
-            let inner = crate::netlist::DcSweepSpec {
-                start: *start,
-                stop: *stop,
-                step: *step,
-                mode: mode.clone(),
-                restart: false,
-            }
-            .points()
-            .len();
-            let outer = sweep2.spec().points();
-            (inner > 0 && inner.checked_mul(outer.len()) == Some(point_count)).then(|| {
-                let values = outer
-                    .iter()
-                    .flat_map(|&value| std::iter::repeat_n(value, inner))
-                    .collect();
-                (sweep2.source.trim().to_string(), values)
-            })
-        });
+        let inner = crate::netlist::DcSweepSpec {
+            start: *start,
+            stop: *stop,
+            step: *step,
+            mode: mode.clone(),
+            restart: false,
+        }
+        .points()
+        .len();
+        let levels = sweep2
+            .iter()
+            .chain(further_sweeps)
+            .map(|sweep| (sweep.source.trim().to_string(), sweep.spec().points()))
+            .collect::<Vec<_>>();
+        let grid = levels
+            .iter()
+            .try_fold(inner, |count, (_, points)| count.checked_mul(points.len()));
+        // Each outer source holds each value for one full sweep of every
+        // source inside it.
+        let outer = if inner > 0 && grid == Some(point_count) {
+            let mut held = inner;
+            levels
+                .into_iter()
+                .map(|(name, points)| {
+                    let values = points
+                        .iter()
+                        .flat_map(|&value| std::iter::repeat_n(value, held))
+                        .cycle()
+                        .take(point_count)
+                        .collect();
+                    held *= points.len();
+                    (name, values)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             inner: Some(source.trim().to_string()),
             outer,
@@ -2653,7 +2672,7 @@ impl DcSweepVariables {
             .into_iter()
             .chain(
                 self.outer
-                    .as_ref()
+                    .iter()
                     .map(|(name, values)| (name.as_str(), values.as_slice())),
             );
         for (name, values) in variables {
@@ -8098,6 +8117,7 @@ fn dc_primary_segment_starts(netlist: &Netlist, point_count: usize) -> Vec<usize
             step,
             mode,
             sweep2: Some(sweep2),
+            further_sweeps,
             ..
         } = analysis
         else {
@@ -8112,7 +8132,13 @@ fn dc_primary_segment_starts(netlist: &Netlist, point_count: usize) -> Vec<usize
         }
         .points()
         .len();
-        let secondary_points = sweep2.spec().points().len();
+        // Every outer source together: the first source restarts once per
+        // point of their grid.
+        let secondary_points = std::iter::once(sweep2)
+            .chain(further_sweeps)
+            .try_fold(1usize, |count, sweep| {
+                count.checked_mul(sweep.spec().points().len())
+            })?;
         (primary_points > 0
             && secondary_points > 0
             && primary_points.checked_mul(secondary_points) == Some(point_count))
