@@ -616,11 +616,15 @@ fn finish_image(
     ))
 }
 
+#[cfg(test)]
 fn verify_x64_function_code(bytes: &[u8], entry_kind: &str) -> JitResult<()> {
     verifier::verify_exact_function(bytes, entry_kind).map(|_| ())
 }
 
-fn verify_x64_function_artifact(artifact: &CompiledX64Function, entry_kind: &str) -> JitResult<()> {
+fn verify_x64_function_artifact(
+    artifact: &CompiledX64Function,
+    entry_kind: &str,
+) -> JitResult<verifier::VerifiedX64Code> {
     if artifact.code_len == 0 || artifact.code_len > artifact.bytes.len() {
         return Err(JitError::Verifier {
             model: "native-x64".into(),
@@ -757,7 +761,7 @@ fn verify_x64_function_artifact(artifact: &CompiledX64Function, entry_kind: &str
             });
         }
     }
-    Ok(())
+    Ok(verified)
 }
 
 /// Verify every entry of an image and report the indirect calls it makes.
@@ -780,10 +784,11 @@ pub(crate) fn publish_spice_kernels(
 ) -> JitResult<(ExecutableMemory, Vec<usize>)> {
     let mut image = Vec::new();
     let mut entry_starts = Vec::with_capacity(programs.len());
+    let mut direct_calls = Vec::with_capacity(programs.len());
     let mut windows_unwind_functions = Vec::new();
     for program in programs {
-        // Verified as it is compiled.
-        let artifact = codegen::compile_value_function_artifact_from_ssa(program)?;
+        // Verified as it is compiled, and copied into the image unchanged.
+        let (artifact, verified) = codegen::compile_verified_value_function_from_ssa(program)?;
         let offset = align_image_for_entry(&mut image, &mut entry_starts);
         place_verified_function_at_offset(
             &mut image,
@@ -791,8 +796,14 @@ pub(crate) fn publish_spice_kernels(
             &mut windows_unwind_functions,
             artifact,
         )?;
+        direct_calls.push(verified.direct_call_targets);
     }
-    verify_x64_image_entries(&"spice-expression".into(), &image, &entry_starts)?;
+    verify_x64_verified_entries(
+        &"spice-expression".into(),
+        image.len(),
+        &entry_starts,
+        &direct_calls,
+    )?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     let memory = {
         let functions = append_windows_x64_unwind_metadata(&mut image, &windows_unwind_functions)?;
@@ -807,6 +818,59 @@ pub(crate) fn publish_spice_kernels(
         memory,
         entry_starts.into_iter().map(CodeOffset::as_usize).collect(),
     ))
+}
+
+/// [`verify_x64_image_entries`] for an image whose entries were each verified
+/// as they were compiled and copied into it unchanged: the entries' layout
+/// and every direct call's target, from what verifying each found, without
+/// decoding the code again.
+fn verify_x64_verified_entries(
+    name: &smol_str::SmolStr,
+    image_len: usize,
+    entry_starts: &[CodeOffset],
+    direct_calls: &[Vec<i64>],
+) -> JitResult<()> {
+    let error = |detail: String| JitError::Verifier {
+        model: name.clone(),
+        detail: detail.into(),
+    };
+    if entry_starts.first().map(|start| start.as_usize()) != Some(0) {
+        return Err(error("emitted x64 image has no entry at byte 0".into()));
+    }
+    if direct_calls.len() != entry_starts.len() {
+        return Err(error(format!(
+            "x64 image has {} entries but {} verified functions",
+            entry_starts.len(),
+            direct_calls.len()
+        )));
+    }
+    for (index, (start, calls)) in entry_starts.iter().zip(direct_calls).enumerate() {
+        let start = start.as_usize();
+        let end = entry_starts
+            .get(index + 1)
+            .map_or(image_len, |offset| offset.as_usize());
+        if start % ENTRY_ALIGNMENT != 0 || end <= start || end > image_len {
+            return Err(error(format!(
+                "x64 entry {index} has invalid byte range {start}..{end} for image length {image_len}"
+            )));
+        }
+        for &relative_target in calls {
+            let target = i64::try_from(start)
+                .ok()
+                .and_then(|start| start.checked_add(relative_target))
+                .and_then(|target| usize::try_from(target).ok());
+            if target.is_none_or(|target| {
+                entry_starts
+                    .binary_search_by_key(&target, |offset| offset.as_usize())
+                    .is_err()
+            }) {
+                return Err(error(format!(
+                    "x64 entry {index} has a direct call to non-entry byte {target:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn verify_x64_image_entries(

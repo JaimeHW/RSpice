@@ -177,6 +177,14 @@ pub(crate) fn compile_value_function_artifact(
 pub(crate) fn compile_value_function_artifact_from_ssa(
     ssa: &X64SsaProgram,
 ) -> JitResult<CompiledX64Function> {
+    compile_verified_value_function_from_ssa(ssa).map(|(artifact, _)| artifact)
+}
+
+/// [`compile_value_function_artifact_from_ssa`], with what verifying it
+/// found: an image of such functions need not decode them again.
+pub(super) fn compile_verified_value_function_from_ssa(
+    ssa: &X64SsaProgram,
+) -> JitResult<(CompiledX64Function, super::verifier::VerifiedX64Code)> {
     validate_expression_stack_depth(ssa.maximum_stack_depth())?;
     let allocation = RegisterAllocation::build(&ssa, X64_VALUE_BANK)?;
     let loops = ssa.loop_ranges()?;
@@ -220,8 +228,8 @@ pub(crate) fn compile_value_function_artifact_from_ssa(
     let windows_unwind = compiler.windows_unwind_info();
     let body = compiler.finish_value_function()?;
     let artifact = CompiledX64Function::new(body, windows_unwind);
-    super::verify_x64_function_artifact(&artifact, "generated value function")?;
-    Ok(artifact)
+    let verified = super::verify_x64_function_artifact(&artifact, "generated value function")?;
+    Ok((artifact, verified))
 }
 
 pub(super) fn compile_fused_stamp_kernel_artifact(
@@ -4887,10 +4895,13 @@ impl FunctionCompiler {
         }
     }
 
+    /// The code followed by its literal pools, every literal reference
+    /// patched. Not verified here: every caller verifies the finished
+    /// artifact, whose decode covers this same code with its references
+    /// resolved, so decoding it here as well only doubled the cost.
     fn finish_with_literals(self) -> JitResult<X64FunctionBody> {
         let mut bytes = self.encoder.into_bytes();
         let code_len = bytes.len();
-        super::verify_x64_function_code(&bytes, "generated function")?;
         let layout = FunctionLiteralLayout::build(code_len, &self.literals, &self.vector_literals)?;
         bytes.resize(layout.final_len, LITERAL_POOL_PADDING_BYTE);
         let mut data_ranges = Vec::new();
