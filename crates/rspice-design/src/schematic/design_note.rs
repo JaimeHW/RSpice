@@ -19,7 +19,8 @@ use rspice_design_model::design_management::{
 pub use rspice_design_model::symbol_geometry::SymbolTextAlign;
 use std::borrow::Cow;
 
-/// Maximum authored note source retained in a schematic document.
+/// Maximum authored text of a plain or property note. A SPICE directive note
+/// takes any length: it holds the cards a design adds to its netlist.
 pub const MAX_DESIGN_NOTE_TEXT_LEN: usize = 4096;
 
 /// A note's type size at the standard size, in world units. Every surface
@@ -504,15 +505,13 @@ impl std::fmt::Display for DesignNoteError {
 
 impl std::error::Error for DesignNoteError {}
 
-/// Normalize bounded authored text before preparing a note or a placement.
+/// Normalize authored text before preparing a note or a placement. How long
+/// it may be depends on the note's kind (`validate_kind_text`).
 pub fn normalize_design_note_text(source: &str) -> Result<String, DesignNoteError> {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     let normalized = normalized.trim().to_owned();
     if normalized.is_empty() {
         return Err(DesignNoteError::EmptyText);
-    }
-    if normalized.chars().count() > MAX_DESIGN_NOTE_TEXT_LEN {
-        return Err(DesignNoteError::TextTooLong);
     }
     if normalized
         .chars()
@@ -525,6 +524,9 @@ pub fn normalize_design_note_text(source: &str) -> Result<String, DesignNoteErro
 
 /// Validate the authored text against its note semantics.
 pub fn validate_kind_text(kind: DesignNoteKind, text: &str) -> Result<(), DesignNoteError> {
+    if kind != DesignNoteKind::SpiceDirective && text.chars().count() > MAX_DESIGN_NOTE_TEXT_LEN {
+        return Err(DesignNoteError::TextTooLong);
+    }
     match kind {
         DesignNoteKind::PropertyDisplay => validate_property_template(text),
         DesignNoteKind::SpiceDirective => {
@@ -608,6 +610,30 @@ mod tests {
             validate_kind_text(DesignNoteKind::PropertyDisplay, "Revision"),
             Err(DesignNoteError::NoProperty)
         );
+    }
+
+    /// A design's extra cards may run long; a note people read keeps its cap.
+    #[test]
+    fn a_spice_directive_note_holds_text_of_any_length() {
+        let text = (0..400)
+            .map(|index| format!(".ic v(n{index:03})=0"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.chars().count() > 5_000);
+        let note = DesignNote::new(1, Point::origin(), DesignNoteKind::SpiceDirective, &*text)
+            .expect("a directive note of any length");
+        assert_eq!(note.validate(), Ok(()));
+        assert_eq!(
+            DesignNote::new(2, Point::origin(), DesignNoteKind::PlainText, &*text),
+            Err(DesignNoteError::TextTooLong)
+        );
+        let mut plain = DesignNote::new(3, Point::origin(), DesignNoteKind::PlainText, "a")
+            .expect("a plain note");
+        assert_eq!(
+            plain.update(DesignNoteKind::PlainText, &*text),
+            Err(DesignNoteError::TextTooLong)
+        );
+        assert_eq!(plain.update(DesignNoteKind::SpiceDirective, &*text), Ok(()));
     }
 
     /// The form's Field list writes the field into the text: after it when
