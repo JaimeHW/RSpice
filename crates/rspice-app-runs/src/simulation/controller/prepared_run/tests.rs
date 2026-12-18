@@ -1874,3 +1874,33 @@ fn a_run_is_prepared_under_the_projects_retention_else_the_preferences() {
         .expect("no cap is inside the preference domain");
     assert_eq!(prepared(&state), (Some(7), None));
 }
+
+/// A line the export rewrites in place leaves every generator line below it
+/// with what it was written for: the line map is carried by comparing the
+/// two texts, not by walking them in step until one line differs.
+#[test]
+fn a_rewritten_line_keeps_the_origins_of_the_lines_below_it() {
+    use rspice_simulation::netlist_gen::WrittenLine;
+    let card = |element: &str| WrittenLine {
+        element: Some(element.to_owned()),
+        ..WrittenLine::default()
+    };
+    let written = "title\nM1 d g s b nch\nR1 a b 1k\nR2 b 0 1k\n.end\n";
+    let deck = "title\n* bound\nM1 d g s b nch_bound\nR1 a b 1k\nR2 b 0 1k\n.tran 1n 1u\n.end\n";
+    let map = vec![
+        WrittenLine::default(),
+        card("M1"),
+        card("R1"),
+        card("R2"),
+        WrittenLine::default(),
+    ];
+    let carried = carried_line_map(written, map, deck);
+    let elements = carried
+        .iter()
+        .map(|line| line.element.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        elements,
+        [None, None, None, Some("R1"), Some("R2"), None, None]
+    );
+}

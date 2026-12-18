@@ -439,6 +439,15 @@ pub struct ExportedDesignDeck {
     /// it cannot be made here: in the browser, a library the deck reads
     /// that has not been imported.
     pub model_check: Result<ExportModelCheck, String>,
+    /// What each line of `netlist` was written for, one entry per line: the
+    /// generator's own lines keep what it recorded, and a line binding, the
+    /// includes' naming, the measurements or the analyses wrote is written
+    /// for nothing.
+    pub line_map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
+    /// Every include the deck reads, as the run resolves it: the path each
+    /// directive asks for and the file it read. None in the browser, which
+    /// reads the deck's libraries from its sealed bundle.
+    pub includes: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
 }
 
 /// The deck an export writes with its libraries read into it, to be judged
@@ -469,6 +478,9 @@ struct DesignRunDeck {
     sealed_models: rspice_simulation::model_sources::SealedModelExecutionSources,
     origin: Option<std::path::PathBuf>,
     warnings: Vec<String>,
+    /// The generator's own text and its line map, as [`DesignNetlist`]
+    /// holds them.
+    written: (String, Vec<rspice_simulation::netlist_gen::WrittenLine>),
 }
 
 /// The design deck a run executes, netlisted from the drawings and not yet
@@ -485,6 +497,9 @@ struct DesignNetlist {
     warnings: Vec<String>,
     /// The simulation options the deck states.
     options_block: String,
+    /// The generator's own text, before its provenance was bound, and what
+    /// each of its lines was written for.
+    written: (String, Vec<rspice_simulation::netlist_gen::WrittenLine>),
 }
 
 impl DesignNetlist {
@@ -535,6 +550,7 @@ impl DesignNetlist {
             sealed_models,
             origin: self.origin,
             warnings: self.warnings,
+            written: self.written,
         })
     }
 }
@@ -581,6 +597,220 @@ impl InspectedDesignDeck {
         )?;
         Ok(source)
     }
+}
+
+/// The deck [`SimulationController::prepare_design_netlist_for_export`]
+/// builds, taken from the model in two halves. Taking it netlists the
+/// design and makes Run's design checks, which a frame affords, so a refusal
+/// is known at once; [`Self::build`] seals and reads the model files and
+/// every include, which a frame does not, and runs on any thread.
+pub struct DesignDeckRequest {
+    deck: InspectedDesignDeck,
+    /// The test's specifications, whose measurements the deck states.
+    specifications: Vec<rspice_results::specification::SpecificationDefinition>,
+    /// Each enabled analysis's draft, by its instance, which the
+    /// measurements are written for.
+    drafts: Vec<(
+        crate::product::AnalysisInstanceId,
+        rspice_simulation_contract::analysis_draft::AnalysisDraft,
+    )>,
+    /// Every enabled analysis's card, or the refusal Run gives one.
+    analysis_cards: Result<Vec<String>, PreparationError>,
+}
+
+impl DesignDeckRequest {
+    /// The design deck of `model`, netlisted, with what building it reads.
+    /// The reason, when the design does not netlist or Run refuses it.
+    pub fn of(model: &Model) -> Result<Self, PreparationError> {
+        let deck = InspectedDesignDeck::of(model)?;
+        // The netlist was written for this plan: it holds the test's record.
+        let plan = model
+            .sim_setup
+            .stable_analysis_plan()
+            .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
+        let specifications = model
+            .workspace
+            .content
+            .plan_data(plan.id())
+            .map(|payload| payload.specification_definitions.clone())
+            .unwrap_or_default();
+        let drafts = plan
+            .instances()
+            .iter()
+            .filter(|instance| instance.enabled())
+            .map(|instance| (instance.id(), instance.draft().clone()))
+            .collect();
+        Ok(Self {
+            deck,
+            specifications,
+            drafts,
+            analysis_cards: analysis_cards(model),
+        })
+    }
+
+    /// The deck File \u{25b8} Export \u{25b8} Netlist writes, as
+    /// [`SimulationController::prepare_design_netlist_for_export`] builds it
+    /// from the model this was taken from.
+    pub fn build(self) -> Result<ExportedDesignDeck, PreparationError> {
+        let InspectedDesignDeck {
+            netlist,
+            model_libraries,
+            model_file_choices,
+            run_set,
+            include_search_chain,
+        } = self.deck;
+        let deck = netlist.bound(&model_libraries, &model_file_choices, &run_set)?;
+        // The browser reads libraries from the sealed bundle, by names no
+        // host folder holds, so its deck keeps them as written.
+        let expanded = expand_generated_dependencies_with_sealed_sources(
+            &deck.source,
+            deck.origin.as_deref(),
+            &include_search_chain,
+            Some(&deck.sealed_models),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let (design, expanded, includes) = {
+            let (expanded, dependencies) = expanded?;
+            (
+                rspice_simulation::netlist_preparation::dependencies::name_resolved_includes(
+                    &deck.source,
+                    &dependencies,
+                ),
+                Ok(expanded),
+                dependencies,
+            )
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (design, expanded, includes) = (
+            deck.source.clone(),
+            expanded
+                .map(|(text, _)| text)
+                .map_err(|error| error.message().to_owned()),
+            Vec::new(),
+        );
+        // The models the design names are judged as Run judges them, over
+        // the deck with its libraries read in.
+        let model_check = expanded.map(|expanded| ExportModelCheck { expanded });
+        let mut source = measurements::append_to_generated_source(
+            &design,
+            &self.specifications,
+            &self
+                .drafts
+                .iter()
+                .map(|(instance, draft)| (*instance, draft))
+                .collect(),
+        )?;
+        let cards = self.analysis_cards?;
+        if !cards.is_empty() {
+            source = rspice_simulation::netlist_preparation::splice_before_terminal_end_card(
+                &source,
+                &cards.join("\n"),
+            );
+        }
+        let model_library_veriloga = deck
+            .sealed_models
+            .reference_model_library_veriloga_authority()
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
+            .map(|authority| rspice_simulation::veriloga::model_library_veriloga_files(&authority))
+            .transpose()
+            .map_err(|error| {
+                PreparationError::new(PreparationStage::ModelBindings, error.to_string())
+            })?
+            .unwrap_or_default();
+        let (written, written_map) = deck.written;
+        let line_map = carried_line_map(&written, written_map, &source);
+        Ok(ExportedDesignDeck {
+            netlist: source,
+            model_library_veriloga,
+            warnings: deck.warnings,
+            model_check,
+            line_map,
+            includes,
+        })
+    }
+}
+
+/// Every enabled analysis's card in the test of `model`, or the refusal Run
+/// gives one. A plan nobody has edited runs what Run chooses from the
+/// drawing's sources as it stands, so the deck carries that choice, not the
+/// analysis the plan holds from the last Run or a new project.
+fn analysis_cards(model: &Model) -> Result<Vec<String>, PreparationError> {
+    let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model)
+        .transpose()
+        .map_err(|reason| PreparationError::new(PreparationStage::AnalysisPlan, reason))?;
+    let plan = match &first_run {
+        Some((plan, _)) => plan,
+        None => model
+            .sim_setup
+            .stable_analysis_plan()
+            .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?,
+    };
+    let inputs = analysis_inputs(model);
+    let mut cards = Vec::new();
+    for instance in plan
+        .instances()
+        .iter()
+        .filter(|instance| instance.enabled())
+    {
+        let draft = instance.draft();
+        // A setting Run refuses writes no card: the export refuses it in the
+        // sentence Run gives.
+        if let Some(refusal) = model.sim_setup.analysis_draft_refusals(draft).first() {
+            return Err(PreparationError::new(
+                PreparationStage::AnalysisPlan,
+                crate::workbench::preflight::field_line(instance.display_name(), refusal),
+            ));
+        }
+        let card = rspice_simulation::analysis_preparation::analysis_draft_spec(&inputs, draft)
+            .and_then(|spec| {
+                rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
+                    &inputs, draft, &spec,
+                )
+            })
+            .map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    format!("{}: {error}", instance.display_name()),
+                )
+            })?;
+        cards.push(card);
+    }
+    Ok(cards)
+}
+
+/// The generator's line map carried onto the deck it became.
+///
+/// Binding the models rewrites lines in place, naming the includes rewrites
+/// their directives, and the measurements and analyses are spliced in, so
+/// the two texts are compared line by line: a line the generator wrote that
+/// stands unchanged keeps what it was written for, and every other line is
+/// written for nothing.
+fn carried_line_map(
+    written: &str,
+    map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
+    deck: &str,
+) -> Vec<rspice_simulation::netlist_gen::WrittenLine> {
+    let mut map = map.into_iter().map(Some).collect::<Vec<_>>();
+    let mut carried =
+        vec![rspice_simulation::netlist_gen::WrittenLine::default(); deck.lines().count()];
+    for operation in similar::TextDiff::from_lines(written, deck).ops() {
+        if let similar::DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = *operation
+        {
+            for offset in 0..len {
+                if let (Some(origin), Some(line)) = (
+                    map.get_mut(old_index + offset).and_then(Option::take),
+                    carried.get_mut(new_index + offset),
+                ) {
+                    *line = origin;
+                }
+            }
+        }
+    }
+    carried
 }
 
 /// What the shell has seen of runs and campaigns, so that each one's end is
@@ -779,102 +1009,7 @@ impl SimulationController {
     pub fn prepare_design_netlist_for_export(
         model: &Model,
     ) -> Result<ExportedDesignDeck, PreparationError> {
-        let deck = Self::design_run_deck(model)?;
-        // The browser reads libraries from the sealed bundle, by names no
-        // host folder holds, so its deck keeps them as written.
-        let expanded = expand_generated_dependencies_with_sealed_sources(
-            &deck.source,
-            deck.origin.as_deref(),
-            &model.include_search_chain(),
-            Some(&deck.sealed_models),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        let (design, expanded) = {
-            let (expanded, dependencies) = expanded?;
-            (
-                rspice_simulation::netlist_preparation::dependencies::name_resolved_includes(
-                    &deck.source,
-                    &dependencies,
-                ),
-                Ok(expanded),
-            )
-        };
-        #[cfg(target_arch = "wasm32")]
-        let (design, expanded) = (
-            deck.source.clone(),
-            expanded
-                .map(|(text, _)| text)
-                .map_err(|error| error.message().to_owned()),
-        );
-        // The models the design names are judged as Run judges them, over
-        // the deck with its libraries read in.
-        let model_check = expanded.map(|expanded| ExportModelCheck { expanded });
-        let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
-        // A plan nobody has edited runs what Run chooses from the drawing's
-        // sources as it stands, so the deck carries that choice, not the
-        // analysis the plan holds from the last Run or a new project.
-        let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model)
-            .transpose()
-            .map_err(|reason| PreparationError::new(PreparationStage::AnalysisPlan, reason))?;
-        let plan = match &first_run {
-            Some((plan, _)) => plan,
-            None => model
-                .sim_setup
-                .stable_analysis_plan()
-                .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?,
-        };
-        let inputs = analysis_inputs(model);
-        let mut cards = Vec::new();
-        for instance in plan
-            .instances()
-            .iter()
-            .filter(|instance| instance.enabled())
-        {
-            let draft = instance.draft();
-            // A setting Run refuses writes no card: the export refuses it in
-            // the sentence Run gives.
-            if let Some(refusal) = model.sim_setup.analysis_draft_refusals(draft).first() {
-                return Err(PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    crate::workbench::preflight::field_line(instance.display_name(), refusal),
-                ));
-            }
-            let card = rspice_simulation::analysis_preparation::analysis_draft_spec(&inputs, draft)
-                .and_then(|spec| {
-                    rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
-                        &inputs, draft, &spec,
-                    )
-                })
-                .map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("{}: {error}", instance.display_name()),
-                    )
-                })?;
-            cards.push(card);
-        }
-        if !cards.is_empty() {
-            source = rspice_simulation::netlist_preparation::splice_before_terminal_end_card(
-                &source,
-                &cards.join("\n"),
-            );
-        }
-        let model_library_veriloga = deck
-            .sealed_models
-            .reference_model_library_veriloga_authority()
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
-            .map(|authority| rspice_simulation::veriloga::model_library_veriloga_files(&authority))
-            .transpose()
-            .map_err(|error| {
-                PreparationError::new(PreparationStage::ModelBindings, error.to_string())
-            })?
-            .unwrap_or_default();
-        Ok(ExportedDesignDeck {
-            netlist: source,
-            model_library_veriloga,
-            warnings: deck.warnings,
-            model_check,
-        })
+        DesignDeckRequest::of(model)?.build()
     }
 
     /// The design deck a run executes before its includes are read: the
@@ -977,12 +1112,12 @@ impl SimulationController {
         {
             return Err(error);
         }
-        let generated_netlist = generated.netlist;
+        let written = (generated.netlist.clone(), generated.line_map);
         Ok(DesignNetlist {
             source: rspice_design::netlist_document::bind_generated_netlist_provenance(
                 &model.workspace.content.design_management,
                 &**plan_configuration_sets(model)?,
-                generated_netlist,
+                generated.netlist,
             ),
             named_sources,
             origin: root_schematic
@@ -990,6 +1125,7 @@ impl SimulationController {
                 .map(std::path::Path::to_path_buf),
             warnings: generated.warnings,
             options_block: model.sim_setup.options_block(),
+            written,
         })
     }
 
