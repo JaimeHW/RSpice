@@ -279,7 +279,7 @@ fn run_saves_the_deck_away_from_the_press() {
     frame(&ctx, &mut app, DESKTOP);
     assert_eq!(std::fs::read_to_string(&path).expect("the deck"), EDITED);
     assert_eq!(
-        deck_files::unsaved_before_run(&app.state.code.netlist),
+        deck_files::unsaved_files(&app.state.code.netlist),
         0,
         "the tab is clean"
     );
@@ -316,7 +316,7 @@ fn a_save_made_while_the_run_waits_to_save_is_kept() {
         "the text the press took is not written over the reader's save"
     );
     assert_eq!(
-        deck_files::unsaved_before_run(&app.state.code.netlist),
+        deck_files::unsaved_files(&app.state.code.netlist),
         0,
         "the tab is clean"
     );
@@ -337,7 +337,7 @@ fn assert_the_failed_save_held_the_run(app: &mut RSpiceApp, path: &Path, message
     assert!(!deck_run_started(app), "nothing runs");
     assert_eq!(std::fs::read_to_string(path).expect("the deck"), DECK);
     assert_eq!(
-        deck_files::unsaved_before_run(&app.state.code.netlist),
+        deck_files::unsaved_files(&app.state.code.netlist),
         1,
         "the tab keeps its edits"
     );

@@ -208,3 +208,118 @@ fn closing_an_include_deleted_on_disk_asks() {
     assert!(!tabs(&app).iter().any(|tab| tab.starts_with("models.inc")));
     assert!(!folder.0.join("models.inc").exists());
 }
+
+/// Save on an include's tab writes that include and nothing else, though
+/// the deck holds edits too, and the tab closes once it is written.
+#[test]
+fn closing_an_edited_include_and_saving_writes_only_it_then_closes() {
+    let (mut app, folder) = setup();
+    let edited = DECK.replace("1k", "2k");
+    edit_deck(&mut app, &edited);
+    edit_include(&mut app, &folder, CHANGED);
+
+    assert!(!close(&mut app, "models.inc"));
+    assert_eq!(question(&app), "Save changes to models.inc?");
+    let ctx = themed_context();
+    click(&ctx, &mut app, "Save");
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        CHANGED
+    );
+    assert_eq!(
+        fs::read_to_string(folder.0.join("main.cir")).unwrap(),
+        DECK,
+        "the deck is not saved"
+    );
+    assert!(deck(&app).root.dirty && deck(&app).root.text == edited);
+    assert!(app.state.code.deck_choice.is_none());
+    assert!(
+        !tabs(&app).contains(&"models.inc".to_owned()),
+        "{:?}",
+        tabs(&app)
+    );
+}
+
+/// Save on the deck's tab writes every file the question names, and the
+/// deck's tab and its include's close.
+#[test]
+fn closing_the_deck_tab_and_saving_writes_every_file_named() {
+    let (mut app, folder) = setup();
+    edit_include(&mut app, &folder, CHANGED);
+    let edited = DECK.replace("1k", "2k");
+    edit_deck(&mut app, &edited);
+
+    assert!(!close(&mut app, "main.cir"));
+    let ctx = themed_context();
+    click(&ctx, &mut app, "Save");
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("main.cir")).unwrap(),
+        edited
+    );
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        CHANGED
+    );
+    let names = tabs(&app);
+    assert!(
+        !names.contains(&"main.cir".to_owned()) && !names.contains(&"models.inc".to_owned()),
+        "{names:?}"
+    );
+}
+
+/// Save writes an include deleted on disk where it was, as it was.
+#[test]
+fn saving_an_include_deleted_on_disk_writes_it_again() {
+    let (mut app, folder) = setup();
+    show_models(&mut app, &folder);
+    fs::remove_file(folder.0.join("models.inc")).unwrap();
+    let ctx = themed_context();
+    app.state.workbench.activate(Workspace::Design);
+    frame(&ctx, &mut app, DESKTOP);
+    app.state.workbench.activate(Workspace::Netlist);
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert!(!close(&mut app, "models.inc (deleted)"));
+    click(&ctx, &mut app, "Save");
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MODEL
+    );
+    assert!(!tabs(&app).iter().any(|tab| tab.starts_with("models.inc")));
+}
+
+/// A save that fails leaves the tab open with its edit, and says why.
+#[test]
+fn a_failed_save_keeps_the_tab_and_its_edit() {
+    let (mut app, folder) = setup();
+    edit_include(&mut app, &folder, CHANGED);
+    let path = folder.0.join("models.inc");
+    let before = fs::metadata(&path).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+
+    assert!(!close(&mut app, "models.inc"));
+    let ctx = themed_context();
+    click(&ctx, &mut app, "Save");
+    frame(&ctx, &mut app, DESKTOP);
+    fs::set_permissions(&path, before).unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), MODEL);
+    assert!(app.state.code.deck_choice.is_none());
+    assert!(tabs(&app).contains(&"models.inc".to_owned()));
+    assert!(deck(&app).includes[0].dirty);
+    assert_eq!(
+        super::notices_said(&mut app)
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect::<Vec<_>>(),
+        ["File not saved"]
+    );
+}

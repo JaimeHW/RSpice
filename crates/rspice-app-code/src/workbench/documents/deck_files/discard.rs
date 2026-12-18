@@ -54,7 +54,7 @@ impl DeckChoice {
                 logical_identity,
             } if *root == deck.tab_id() => deck
                 .include(logical_identity)
-                .filter(|file| holds_unsaved_work(file))
+                .filter(|file| file.holds_unsaved_work())
                 .map(|file| vec![Some(file.key())])
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -65,6 +65,22 @@ impl DeckChoice {
             then: AfterDeckChoice::CloseTab(tab.clone()),
             answer: None,
         })
+    }
+
+    /// Whether any file the question names still holds unsaved work: one
+    /// edited again while it was being saved.
+    #[must_use]
+    pub fn still_unsaved(&self, netlist: &NetlistDocumentState) -> bool {
+        netlist
+            .open_deck
+            .as_ref()
+            .filter(|deck| deck.id == self.deck)
+            .is_some_and(|deck| {
+                self.files
+                    .iter()
+                    .filter_map(|key| deck.file(key.as_deref()))
+                    .any(OpenFile::holds_unsaved_work)
+            })
     }
 
     /// Whether the question asks about closing `tab`.
@@ -116,18 +132,11 @@ impl DeckChoice {
     }
 }
 
-/// Whether `file` holds work closing it would lose: edits not yet saved,
-/// or a file deleted on disk, which Save writes again.
-#[must_use]
-pub fn holds_unsaved_work(file: &OpenFile) -> bool {
-    file.dirty || file.deleted
-}
-
 /// The files of `deck` that hold unsaved work, the deck itself first.
 fn unsaved_files(deck: &OpenDeck) -> Vec<Option<String>> {
     std::iter::once((None, &deck.root))
         .chain(deck.includes.iter().map(|file| (Some(file.key()), file)))
-        .filter(|(_, file)| holds_unsaved_work(file))
+        .filter(|(_, file)| file.holds_unsaved_work())
         .map(|(key, _)| key)
         .collect()
 }

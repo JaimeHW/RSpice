@@ -25,6 +25,8 @@ pub(crate) mod writes;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub use jobs::hold_next_file_task;
 #[cfg(not(target_arch = "wasm32"))]
+pub use writes::SaveScope;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod save_as;
 #[cfg(not(target_arch = "wasm32"))]
 mod staging;
@@ -211,6 +213,13 @@ impl OpenFile {
     #[must_use]
     pub fn key(&self) -> String {
         self.path.to_string_lossy().into_owned()
+    }
+
+    /// Whether the file holds work not on disk: edits not yet saved, or the
+    /// text of a file deleted on disk, which Save writes again.
+    #[must_use]
+    pub fn holds_unsaved_work(&self) -> bool {
+        self.dirty || self.deleted
     }
 
     /// A UTF-8 file of `text` at `path`, read from nowhere: what a test
@@ -2341,9 +2350,10 @@ impl DeckSaves {
     }
 }
 
-/// How many of the open deck's files hold edits a run saves first.
+/// How many of the open deck's files hold work not on disk: edits, or the
+/// text of a file deleted on disk.
 #[must_use]
-pub fn unsaved_before_run(netlist: &NetlistDocumentState) -> usize {
+pub fn unsaved_files(netlist: &NetlistDocumentState) -> usize {
     netlist
         .open_deck
         .as_ref()
@@ -2351,7 +2361,7 @@ pub fn unsaved_before_run(netlist: &NetlistDocumentState) -> usize {
         .map_or(0, |deck| {
             std::iter::once(&deck.root)
                 .chain(&deck.includes)
-                .filter(|file| file.dirty)
+                .filter(|file| file.holds_unsaved_work())
                 .count()
         })
 }

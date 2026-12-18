@@ -4,6 +4,8 @@
 use super::*;
 use rspice_app_code::workbench::documents::deck_files;
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::documents::deck_files::discard::DeckAnswer;
+#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::native_window::{
     MessageButtons, MessageDialog, MessageDialogResult, MessageLevel,
 };
@@ -127,7 +129,7 @@ impl AppState {
     }
 
     pub(crate) fn external_work(&self) -> bool {
-        self.standalone_dirty() || deck_files::unsaved_before_run(&self.code.netlist) != 0
+        self.standalone_dirty() || deck_files::unsaved_files(&self.code.netlist) != 0
     }
 
     pub(crate) fn file_changes(&self) -> bool {
@@ -186,21 +188,27 @@ impl AppState {
             Ok(paths) => paths,
             Err(why) => {
                 let Some(transaction) = transaction else {
-                    self.report_failure("File not saved", why);
+                    // A question asked before a tab closed waits no longer:
+                    // the tab stays with its edits.
+                    self.code
+                        .deck_choice
+                        .take_if(|choice| choice.answer == Some(DeckAnswer::Save));
+                    let title = self
+                        .workbench
+                        .messages()
+                        .text(MessageId::NetlistFileNotSavedTitle);
+                    self.report_failure(title, why);
                     return None;
                 };
                 self.files_failed(&why);
                 return Some(SaveContinuationEvent::Failed(transaction, why));
             }
         };
-        let transaction = transaction?;
-        if self
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .is_some_and(|deck| deck.unsaved().is_some())
-        {
+        let Some(transaction) = transaction else {
+            self.continue_after_deck_save();
+            return None;
+        };
+        if deck_files::unsaved_files(&self.code.netlist) != 0 {
             self.log_saved_files(&saved);
             return Some(SaveContinuationEvent::SavedWithNewerChanges(transaction));
         }
@@ -235,7 +243,7 @@ impl AppState {
     ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use deck_files::discard::{DeckAnswer, DeckChoice};
+            use deck_files::discard::DeckChoice;
             let Some(question) = DeckChoice::closing(&self.code.netlist, tab) else {
                 return false;
             };
@@ -263,19 +271,29 @@ impl AppState {
     }
 
     /// Carry out the answer to the question about the open deck's unsaved
-    /// files. Save writes the file in front. Don't save lets the files'
-    /// edits go once what follows is done.
+    /// files. Save writes exactly the files the question names, and what
+    /// follows waits for them. Don't save lets the files' edits go once
+    /// what follows is done.
     #[cfg(not(target_arch = "wasm32"))]
-    fn answer_deck_choice(&mut self, answer: deck_files::discard::DeckAnswer) {
-        use deck_files::discard::DeckAnswer;
+    fn answer_deck_choice(&mut self, answer: DeckAnswer) {
         let Some(mut choice) = self.code.deck_choice.take() else {
             return;
         };
         match answer {
             DeckAnswer::Save => {
                 let messages = self.workbench.messages();
-                if let Err(why) = self.code.save_front_file(messages) {
-                    self.report_failure(messages.text(MessageId::NetlistFileNotSavedTitle), why);
+                let scope = deck_files::SaveScope::Files(choice.files.clone());
+                match self.code.start_file_save(scope, None, messages) {
+                    Ok(()) => {
+                        choice.answer = Some(DeckAnswer::Save);
+                        self.code.deck_choice = Some(choice);
+                    }
+                    Err(why) => {
+                        self.report_failure(
+                            messages.text(MessageId::NetlistFileNotSavedTitle),
+                            why,
+                        );
+                    }
                 }
             }
             DeckAnswer::DontSave => {
@@ -289,6 +307,22 @@ impl AppState {
                     self.drop_deck_edits(&files);
                 }
             }
+        }
+    }
+
+    /// Once the files a question named are saved, do what follows it,
+    /// unless one of them was edited again meanwhile: then its tab stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn continue_after_deck_save(&mut self) {
+        let Some(choice) = self
+            .code
+            .deck_choice
+            .take_if(|choice| choice.answer == Some(DeckAnswer::Save))
+        else {
+            return;
+        };
+        if !choice.still_unsaved(&self.code.netlist) {
+            self.follow_deck_choice(&choice.then);
         }
     }
 
@@ -442,7 +476,6 @@ impl RSpiceApp {
             .as_deref()
             .filter(|choice| choice.answer.is_none())
         {
-            use deck_files::discard::DeckAnswer;
             let (title, sentence, names) =
                 choice.words(&self.state.code.netlist, self.state.workbench.messages());
             // The question every save prompt in the application asks, in

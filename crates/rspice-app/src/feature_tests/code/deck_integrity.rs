@@ -143,6 +143,42 @@ fn save_all_includes_disk_only_edits_and_close_waits_for_the_write() {
     assert!(!app.state.platform.project_lifecycle.is_open());
 }
 
+/// A file deleted on disk holds the only copy of its text, so closing asks
+/// about it and Save All writes it again, though nothing was typed into it.
+#[test]
+fn save_all_writes_again_an_include_deleted_on_disk() {
+    let (mut app, folder) = setup(LIB);
+    let state = &mut app.state;
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        &folder.0.join("A/models.inc"),
+        state.workbench.messages(),
+    )
+    .unwrap();
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    fs::remove_file(folder.0.join("A/models.inc")).unwrap();
+    app.state.workbench.activate(Workspace::Design);
+    frame(&ctx, &mut app, DESKTOP);
+    app.state.workbench.activate(Workspace::Netlist);
+    frame(&ctx, &mut app, DESKTOP);
+    let file = &app.state.code.netlist.open_deck.as_ref().unwrap().includes[0];
+    assert!(file.deleted && !file.dirty);
+    assert!(!app.state.closing_loses_nothing());
+
+    app.execute_command_key(ProjectCommand::SaveAll.key());
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
+        MODEL
+    );
+    assert!(!app.state.code.netlist.open_deck.as_ref().unwrap().includes[0].deleted);
+    assert!(app.state.closing_loses_nothing());
+}
+
 /// Make the file at `path` read-only; its permissions before.
 fn read_only(path: &std::path::Path) -> fs::Permissions {
     let before = fs::metadata(path).unwrap().permissions();

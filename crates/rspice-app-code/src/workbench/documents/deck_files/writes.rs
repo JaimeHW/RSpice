@@ -7,6 +7,18 @@ use super::*;
 use crate::product::TransactionId;
 use std::collections::HashMap;
 
+/// Which files of the open deck a save writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveScope {
+    /// The file in front, as it is.
+    Front,
+    /// Those of the files named, by include (none for the deck itself),
+    /// that hold unsaved work: what a question about them names.
+    Files(Vec<Option<String>>),
+    /// Every file of the deck that holds unsaved work.
+    Unsaved,
+}
+
 #[derive(Debug, Clone)]
 pub struct FileSave {
     pub transaction: Option<TransactionId>,
@@ -18,6 +30,7 @@ pub struct FileSave {
 impl FileSave {
     fn start(
         netlist: &mut NetlistDocumentState,
+        scope: SaveScope,
         transaction: Option<TransactionId>,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
@@ -27,19 +40,28 @@ impl FileSave {
             .as_mut()
             .filter(|d| !d.is_stored())
             .ok_or_else(|| messages.text(MessageId::NetlistSaveNotADeckFile))?;
-        let files: Vec<_> = if transaction.is_some() {
+        // Includes are written before the deck that reads them.
+        let unsaved = |named: &dyn Fn(Option<&str>) -> bool| -> Vec<_> {
             deck.includes
                 .iter()
                 .map(|file| (Some(file.key()), file))
                 .chain(std::iter::once((None, &deck.root)))
-                .filter(|(_, file)| file.dirty)
+                .filter(|(key, file)| named(key.as_deref()) && file.holds_unsaved_work())
                 .collect()
-        } else {
-            let file = deck
-                .file(shown.as_deref())
-                .ok_or_else(|| not_open(messages, shown.as_deref()))?;
-            vec![(shown, file)]
         };
+        let files: Vec<_> = match &scope {
+            SaveScope::Front => {
+                let file = deck
+                    .file(shown.as_deref())
+                    .ok_or_else(|| not_open(messages, shown.as_deref()))?;
+                vec![(shown, file)]
+            }
+            SaveScope::Files(named) => {
+                unsaved(&|key| named.iter().any(|name| name.as_deref() == key))
+            }
+            SaveScope::Unsaved => unsaved(&|_| true),
+        };
+        let several = scope != SaveScope::Front;
         for (_, file) in &files {
             if file.pending_save.is_some() {
                 return Err(format!("{} is still being saved.", file.path.display()));
@@ -57,9 +79,7 @@ impl FileSave {
             .collect();
         let edits = requested.clone();
         let snapshot = deck.clone();
-        let result = Job::start(move |cancel| {
-            save(snapshot, edits, messages, cancel, transaction.is_some())
-        })?;
+        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel, several))?;
         for edit in &requested {
             if let Some(file) = deck.file_mut(edit.include.as_deref()) {
                 file.pending_save = Some(edit.save);
@@ -83,7 +103,7 @@ fn save(
     edits: Vec<EditedFile>,
     messages: MessageCatalog,
     cancel: Cancel,
-    all: bool,
+    several: bool,
 ) -> Result<SavedBeforeRun, String> {
     let mut seen = HashMap::new();
     for file in std::iter::once(&snapshot.root).chain(&snapshot.includes) {
@@ -118,7 +138,7 @@ fn save(
                     Some(wrote)
                 }
                 Err(why) => {
-                    saved.refusal = Some(if all {
+                    saved.refusal = Some(if several {
                         format!("Stopped at {}. {why}", file.path.display())
                     } else {
                         why
@@ -136,8 +156,11 @@ fn save(
 }
 
 impl crate::workbench::slots::code::SourceState {
+    /// Write the files of the open deck `scope` names away from the frame;
+    /// `transaction` is the project save waiting on them, if one is.
     pub fn start_file_save(
         &mut self,
+        scope: SaveScope,
         transaction: Option<TransactionId>,
         messages: MessageCatalog,
     ) -> Result<(), String> {
@@ -146,6 +169,7 @@ impl crate::workbench::slots::code::SourceState {
         }
         self.file_save = Some(Box::new(FileSave::start(
             &mut self.netlist,
+            scope,
             transaction,
             messages,
         )?));
@@ -187,7 +211,7 @@ impl crate::workbench::slots::code::SourceState {
         if !self.netlist.front.shows_deck() {
             return Err(messages.text(MessageId::NetlistSaveNotADeckFile));
         }
-        self.start_file_save(None, messages)?;
+        self.start_file_save(SaveScope::Front, None, messages)?;
         if let Some(result) = self.poll_file_save() {
             result?;
         }

@@ -1161,15 +1161,15 @@ impl AppState {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if scope == SaveScope::AllDocuments
-            && rspice_app_code::workbench::documents::deck_files::unsaved_before_run(
-                &self.code.netlist,
-            ) > 0
+            && rspice_app_code::workbench::documents::deck_files::unsaved_files(&self.code.netlist)
+                > 0
         {
             let transaction = TransactionId::new();
-            if let Err(why) = self
-                .code
-                .start_file_save(Some(transaction), self.workbench.messages())
-            {
+            if let Err(why) = self.code.start_file_save(
+                rspice_app_code::workbench::documents::deck_files::SaveScope::Unsaved,
+                Some(transaction),
+                self.workbench.messages(),
+            ) {
                 self.files_failed(&why);
                 return SaveRequestOutcome::Failed(why);
             }
