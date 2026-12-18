@@ -143,6 +143,15 @@ fn save_all_includes_disk_only_edits_and_close_waits_for_the_write() {
     assert!(!app.state.platform.project_lifecycle.is_open());
 }
 
+/// Make the file at `path` read-only; its permissions before.
+fn read_only(path: &std::path::Path) -> fs::Permissions {
+    let before = fs::metadata(path).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(path, read_only).unwrap();
+    before
+}
+
 #[test]
 fn exit_checks_dirty_includes_and_a_failed_save_stays_open() {
     let (mut app, folder) = setup(LIB);
@@ -152,10 +161,12 @@ fn exit_checks_dirty_includes_and_a_failed_save_stays_open() {
     app.answer_confirmation(ConfirmationResponse::Cancel);
     assert!(!app.state.shell.exit_requested);
     let file = folder.0.join("A/models.inc");
-    fs::remove_file(&file).unwrap();
+    let writable = read_only(&file);
     app.execute_command_key(ShellCommand::Exit.key());
     app.answer_confirmation(ConfirmationResponse::Yes);
-    assert!(!file.exists() && !app.state.shell.exit_requested && app.state.external_work());
+    fs::set_permissions(&file, writable).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), MODEL);
+    assert!(!app.state.shell.exit_requested && app.state.external_work());
     app.execute_command_key(ShellCommand::Exit.key());
     app.answer_confirmation(ConfirmationResponse::No);
     assert!(app.state.shell.exit_requested);
