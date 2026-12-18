@@ -20,7 +20,8 @@ pub use crate::jit::spice::{
 };
 pub use rspice_veriloga_runtime::spice_expr::{SpiceOp, SpiceWaveform};
 
-use crate::jit::JitError;
+pub use crate::jit::JitError;
+
 use crate::jit::expr::{CompareOp, NativeOp, VoltageNode};
 use crate::jit::plan_program::BlockProgram;
 use crate::jit::ssa::{Program, ValueId, ValueType};

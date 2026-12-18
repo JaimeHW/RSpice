@@ -829,6 +829,23 @@ impl ExecutableMemory {
     }
 }
 
+/// A failed `VirtualAlloc` of `bytes` bytes of code: out of memory when
+/// Windows says so, otherwise the step and the error Windows gave.
+#[cfg(windows)]
+fn windows_allocation_error(bytes: usize, step: &str, error: u32) -> JitError {
+    use windows_sys::Win32::Foundation::{
+        ERROR_COMMITMENT_LIMIT, ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY,
+    };
+    match error {
+        ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY | ERROR_COMMITMENT_LIMIT => {
+            JitError::OutOfMemory { bytes }
+        }
+        _ => JitError::ExecutableMemory {
+            detail: format!("VirtualAlloc {step} failed with error {error}").into(),
+        },
+    }
+}
+
 #[cfg(windows)]
 fn allocate_windows(bytes: &[u8]) -> JitResult<ExecutableMemory> {
     use windows_sys::Win32::Foundation::GetLastError;
@@ -849,12 +866,9 @@ fn allocate_windows(bytes: &[u8]) -> JitResult<ExecutableMemory> {
     let allocation_ptr =
         unsafe { VirtualAlloc(ptr::null_mut(), allocation_len, MEM_RESERVE, PAGE_NOACCESS) };
     if allocation_ptr.is_null() {
-        return Err(JitError::ExecutableMemory {
-            detail: format!("VirtualAlloc reserve failed with error {}", unsafe {
-                GetLastError()
-            })
-            .into(),
-        });
+        return Err(windows_allocation_error(bytes.len(), "reserve", unsafe {
+            GetLastError()
+        }));
     }
     let ptr = unsafe { allocation_ptr.cast::<u8>().add(page_size).cast() };
     let committed_ptr = unsafe { VirtualAlloc(ptr, committed_len, MEM_COMMIT, PAGE_READWRITE) };
@@ -863,9 +877,7 @@ fn allocate_windows(bytes: &[u8]) -> JitResult<ExecutableMemory> {
         unsafe {
             VirtualFree(allocation_ptr, 0, MEM_RELEASE);
         }
-        return Err(JitError::ExecutableMemory {
-            detail: format!("VirtualAlloc commit failed with error {error}").into(),
-        });
+        return Err(windows_allocation_error(bytes.len(), "commit", error));
     }
 
     unsafe {
@@ -949,8 +961,12 @@ impl ExecutableMemory {
             )
         };
         if allocation_ptr == MAP_FAILED {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENOMEM) {
+                return Err(JitError::OutOfMemory { bytes: bytes.len() });
+            }
             return Err(JitError::ExecutableMemory {
-                detail: std::io::Error::last_os_error().to_string().into(),
+                detail: error.to_string().into(),
             });
         }
         let ptr = unsafe { allocation_ptr.cast::<u8>().add(page_size).cast() };

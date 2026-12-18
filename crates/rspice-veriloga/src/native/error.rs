@@ -14,17 +14,54 @@ pub type JitResult<T> = Result<T, JitError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JitError {
-    UnsupportedTarget { target: SmolStr, reason: SmolStr },
-    UnsupportedCanonicalOp { model: SmolStr, op: SmolStr },
-    UnsupportedNativeCoverage { model: SmolStr, feature: SmolStr },
-    InvalidCanonicalIr { model: SmolStr, detail: SmolStr },
-    Lowering { model: SmolStr, detail: SmolStr },
-    Verifier { model: SmolStr, detail: SmolStr },
-    RegisterAllocation { model: SmolStr, detail: SmolStr },
-    Encoding { model: SmolStr, detail: SmolStr },
-    Relocation { model: SmolStr, detail: SmolStr },
-    ExecutableMemory { detail: SmolStr },
-    InternalCompilerError { model: SmolStr, detail: SmolStr },
+    UnsupportedTarget {
+        target: SmolStr,
+        reason: SmolStr,
+    },
+    UnsupportedCanonicalOp {
+        model: SmolStr,
+        op: SmolStr,
+    },
+    UnsupportedNativeCoverage {
+        model: SmolStr,
+        feature: SmolStr,
+    },
+    InvalidCanonicalIr {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    Lowering {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    Verifier {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    RegisterAllocation {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    Encoding {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    Relocation {
+        model: SmolStr,
+        detail: SmolStr,
+    },
+    ExecutableMemory {
+        detail: SmolStr,
+    },
+    /// The operating system had no memory for `bytes` bytes of compiled
+    /// code.
+    OutOfMemory {
+        bytes: usize,
+    },
+    InternalCompilerError {
+        model: SmolStr,
+        detail: SmolStr,
+    },
 }
 
 impl JitError {
@@ -91,6 +128,10 @@ impl std::fmt::Display for JitError {
                     "native JIT executable memory failed: {detail}; no interpreter fallback"
                 )
             }
+            JitError::OutOfMemory { bytes } => write!(
+                f,
+                "there was not enough memory for {bytes} bytes of compiled code"
+            ),
             JitError::InternalCompilerError { model, detail } => write!(
                 f,
                 "model {model}: native JIT internal compiler error: {detail}; no interpreter fallback"
