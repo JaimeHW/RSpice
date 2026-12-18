@@ -302,7 +302,7 @@ fn veriloga_format_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layou
 }
 
 /// The Netlist workspace's toolbar follows the tab in front, with only the
-/// verbs that tab has: the generated netlist is saved as a deck, exported
+/// verbs that tab has: the generated netlist makes a new deck, is exported
 /// and compared with an earlier build; a deck is saved, saved elsewhere
 /// when it is a file, exported and compared; an include of a deck is saved.
 /// A deck whose file is missing shows its Save and Export, unavailable until
@@ -326,7 +326,7 @@ const NETLIST: &[ToolbarEntry<SourceFeature>] = &[
             labelled(
                 SourceCommand::SaveNetlistAsDeck.key(),
                 WorkbenchIcon::Save,
-                "Save as deck",
+                "New deck from netlist",
             ),
             labelled(
                 SourceCommand::ExportNetlist.key(),

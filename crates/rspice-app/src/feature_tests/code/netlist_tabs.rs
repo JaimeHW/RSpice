@@ -116,7 +116,7 @@ fn toolbar_verbs(drawn: &str) -> Vec<&'static str> {
         "Save deck",
         "Save deck as",
         "Save include",
-        "Save as deck",
+        "New deck from netlist",
         "Export deck",
         "Export deck copy",
         "Export netlist",
@@ -182,7 +182,7 @@ fn the_toolbar_offers_each_tab_only_its_own_verbs() {
     assert_eq!(
         toolbar_verbs(&drawn_frame_at(&mut app, 2.0)),
         [
-            "Save as deck",
+            "New deck from netlist",
             "Export netlist",
             "Compare with earlier build"
         ],

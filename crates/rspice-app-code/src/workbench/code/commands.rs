@@ -34,7 +34,7 @@ pub enum SourceCommand {
     /// Save deck as…: the open deck written to a new file, which the
     /// project reads it from from then on.
     SaveDeckAs,
-    /// Save netlist as deck…: the generated netlist written to a new deck
+    /// New deck from netlist…: the generated netlist written to a new deck
     /// file and opened as a deck of the project; nothing links it back.
     SaveNetlistAsDeck,
     ImportVerilogA,
@@ -744,7 +744,7 @@ impl SourceCommand {
                 opens_file,
             ),
             Self::SaveDeckAs => ("Save deck as\u{2026}", "File", imports),
-            Self::SaveNetlistAsDeck => ("Save netlist as deck\u{2026}", "File", imports),
+            Self::SaveNetlistAsDeck => ("New deck from netlist\u{2026}", "File", imports),
             Self::ImportVerilogA => ("Import Verilog/Verilog-A/AMS\u{2026}", "File", imports),
             // With no project open the import makes one, as opening a deck does.
             Self::ImportLtspiceSchematic => {

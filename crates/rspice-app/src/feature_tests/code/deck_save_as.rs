@@ -1,6 +1,6 @@
 //! Save deck as… writes the open deck to a new file, in its own encoding
 //! and line endings, and the project reads it from there; the old file stays
-//! as it was. Save netlist as deck… writes the generated netlist to a new
+//! as it was. New deck from netlist… writes the generated netlist to a new
 //! deck, its first line naming the design and when, and opens it as a deck
 //! of its own.
 
@@ -114,10 +114,10 @@ fn the_generated_netlist_saved_as_a_deck_names_the_design_and_opens_as_a_deck() 
     );
 }
 
-/// A deck open with edits makes Save netlist as deck… ask about them before
+/// A deck open with edits makes New deck from netlist… ask about them before
 /// any file is written: the new deck would put the edited one away.
 #[test]
-fn a_deck_holding_edits_asks_before_save_netlist_as_deck_writes_a_file() {
+fn a_deck_holding_edits_asks_before_new_deck_from_netlist_writes_a_file() {
     let folder = Folder::new();
     let open = folder.write("amp.cir", "* amp\nR1 a 0 1k\n.op\n.end\n");
     let mut app = app_with_deck(&open);

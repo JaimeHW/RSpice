@@ -295,7 +295,12 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
             .any(|(label, _, disabled, _)| label.starts_with("Run the deck long.cir") && *disabled),
         "Run names the missing deck and cannot run it: {nodes:?}"
     );
-    for gone in ["Save as deck", "Export netlist", "New deck…", "Open deck…"] {
+    for gone in [
+        "New deck from netlist",
+        "Export netlist",
+        "New deck…",
+        "Open deck…",
+    ] {
         assert_eq!(disabled(gone), None, "{gone} belongs to another view");
     }
     for way_out in ["Locate…", "Remove from project"] {

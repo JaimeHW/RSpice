@@ -965,7 +965,7 @@ define_messages! {
     NetlistAddFileTitle => "Add {name} to the deck",
     NetlistSaveDeckAsTitle => "Save deck as",
     NetlistSaveDeckAsFilesTitle => "Save deck as files",
-    NetlistSaveNetlistAsDeckTitle => "Save netlist as deck",
+    NetlistSaveNetlistAsDeckTitle => "New deck from netlist",
     NetlistExportDeckTitle => "Export deck",
     NetlistExportDeckAndFilesTitle => "Export deck and files",
     NetlistExportNetlistTitle => "Export netlist",

@@ -497,7 +497,7 @@ impl AppState {
         )
     }
 
-    /// Save netlist as deck…: write the generated netlist to a new deck and
+    /// New deck from netlist…: write the generated netlist to a new deck and
     /// open it; on the desktop a file, asked where, and in the browser text
     /// the project keeps. Nothing links the deck back to the design.
     pub(crate) fn save_generated_as_deck(&mut self) -> bool {
