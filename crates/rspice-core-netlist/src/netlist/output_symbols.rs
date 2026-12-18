@@ -2462,9 +2462,8 @@ fn collect_interface_node_aliases_impl_with_limits(
                     .into());
                 };
                 let mapped_ports = definition
-                    .ports
-                    .iter()
-                    .zip(&element.nodes)
+                    .formal_ports()
+                    .zip(definition.instance_nodes(&element.nodes).iter())
                     .map(|(formal, actual)| {
                         (
                             formal,

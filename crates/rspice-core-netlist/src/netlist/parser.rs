@@ -2971,6 +2971,7 @@ fn stage_removeunused_subcircuits_with_abort(
         staged.push(SubcircuitDef {
             name: subcircuit.name.clone(),
             ports: clone_slice_with_parse_abort(&subcircuit.ports, abort)?,
+            optional_ports: clone_slice_with_parse_abort(&subcircuit.optional_ports, abort)?,
             elements,
             initial_conditions: clone_slice_with_parse_abort(
                 &subcircuit.initial_conditions,

@@ -6609,6 +6609,10 @@ pub struct SubcircuitDef {
     pub name: String,
     /// Port (terminal) names in connection order
     pub ports: Vec<String>,
+    /// PSpice `OPTIONAL:` ports, which follow `ports`, each with the node it
+    /// takes when an instance leaves it out: `DPWR=$G_DPWR`. An instance may
+    /// name some of them, in order, after its required nodes.
+    pub optional_ports: Vec<(String, String)>,
     /// Internal elements
     pub elements: Vec<Element>,
     /// Initial conditions declared inside the subcircuit body.
@@ -6636,6 +6640,38 @@ pub struct SubcircuitDef {
     pub library_ref: Option<String>,
     /// Nested subcircuit definitions (for hierarchical parsing)
     pub nested_subcircuits: Vec<SubcircuitDef>,
+}
+
+impl SubcircuitDef {
+    /// Every formal port an instance binds, in order: `ports`, then the
+    /// `OPTIONAL:` ports.
+    pub fn formal_ports(&self) -> impl Iterator<Item = &String> {
+        self.ports
+            .iter()
+            .chain(self.optional_ports.iter().map(|(port, _)| port))
+    }
+
+    /// Whether an instance may connect `count` nodes: every required port,
+    /// and any number of the `OPTIONAL:` ports.
+    pub fn accepts_node_count(&self, count: usize) -> bool {
+        (self.ports.len()..=self.ports.len() + self.optional_ports.len()).contains(&count)
+    }
+
+    /// The node each formal port of an instance naming `nodes` takes, in the
+    /// instance's scope: `nodes`, then the default of each `OPTIONAL:` port
+    /// it leaves out, as if the instance had named it.
+    pub fn instance_nodes<'n>(&self, nodes: &'n [String]) -> std::borrow::Cow<'n, [String]> {
+        let Some(omitted) = (self.accepts_node_count(nodes.len()))
+            .then(|| self.optional_ports.get(nodes.len() - self.ports.len()..))
+            .flatten()
+            .filter(|omitted| !omitted.is_empty())
+        else {
+            return std::borrow::Cow::Borrowed(nodes);
+        };
+        let mut bound = nodes.to_vec();
+        bound.extend(omitted.iter().map(|(_, default)| default.clone()));
+        std::borrow::Cow::Owned(bound)
+    }
 }
 
 //======================================================================// Tests

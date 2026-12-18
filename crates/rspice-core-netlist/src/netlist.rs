@@ -8892,6 +8892,7 @@ mod tests {
         netlist.subcircuits.push(SubcircuitDef {
             name: "xgain".to_string(),
             ports: vec!["in".to_string(), "out".to_string()],
+            optional_ports: Vec::new(),
             elements: vec![Element {
                 name: "A1".to_string(),
                 kind: ElementKind::Xspice {
@@ -13086,7 +13087,7 @@ mod tests {
     }
 
     #[test]
-    fn subckt_header_skips_pspice_optional_defaults_before_params() {
+    fn subckt_header_reads_pspice_optional_ports_before_params() {
         let netlist = Netlist::parse(
             "pspice optional subckt pins\n\
              X1 a b y Gate PARAMS: td=2n\n\
@@ -13106,6 +13107,13 @@ mod tests {
             .expect("subcircuit exists");
 
         assert_eq!(subckt.ports, vec!["A", "B", "Y"]);
+        assert_eq!(
+            subckt.optional_ports,
+            [
+                ("DPWR".to_string(), "$G_DPWR".to_string()),
+                ("DGND".to_string(), "$G_DGND".to_string()),
+            ]
+        );
         assert!(subckt.params.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("td") && (*value - 1.0e-9).abs() < 1.0e-21
         }));
@@ -13127,6 +13135,94 @@ mod tests {
                 .all(|(name, _)| !name.eq_ignore_ascii_case("DPWR")
                     && !name.eq_ignore_ascii_case("DGND")),
             "optional pin defaults must not be string subckt params"
+        );
+    }
+
+    /// The nodes the flattened `R1` and `R2` of instance `instance` sit
+    /// between, in a deck whose `Gate` ties `R1` from `a` to `DPWR` and `R2`
+    /// from `y` to `DGND`.
+    fn optional_port_resistor_nodes(netlist: &Netlist, instance: &str) -> [Vec<String>; 2] {
+        let flattened = flatten_netlist_with_models(netlist).expect("deck flattens");
+        ["R1", "R2"].map(|resistor| {
+            let name = format!("{instance}.{resistor}");
+            flattened
+                .elements
+                .iter()
+                .find(|element| element.name.eq_ignore_ascii_case(&name))
+                .unwrap_or_else(|| panic!("{name} is flattened"))
+                .nodes
+                .iter()
+                .map(|node| node.to_ascii_uppercase())
+                .collect()
+        })
+    }
+
+    const OPTIONAL_PORT_GATE: &str = ".subckt Gate a y\n\
+                                      + optional: DPWR=$G_DPWR DGND = $G_DGND\n\
+                                      R1 a DPWR 1k\n\
+                                      R2 y DGND 1k\n\
+                                      .ends\n";
+
+    #[test]
+    fn an_instance_names_its_optional_ports_in_order_or_takes_their_defaults() {
+        let netlist = Netlist::parse(&format!(
+            "pspice optional ports\n\
+             X1 n1 n2 Gate\n\
+             X2 n3 n4 vcc Gate\n\
+             X3 n5 n6 vcc gnd2 Gate\n\
+             {OPTIONAL_PORT_GATE}\
+             .end\n"
+        ))
+        .expect("an X line may name any number of the optional ports");
+
+        assert_eq!(
+            optional_port_resistor_nodes(&netlist, "X1"),
+            [vec!["N1", "$G_DPWR"], vec!["N2", "$G_DGND"]]
+        );
+        assert_eq!(
+            optional_port_resistor_nodes(&netlist, "X2"),
+            [vec!["N3", "VCC"], vec!["N4", "$G_DGND"]]
+        );
+        assert_eq!(
+            optional_port_resistor_nodes(&netlist, "X3"),
+            [vec!["N5", "VCC"], vec!["N6", "GND2"]]
+        );
+    }
+
+    #[test]
+    fn an_instance_naming_more_nodes_than_its_optional_ports_allow_is_refused() {
+        let netlist = Netlist::parse(&format!(
+            "pspice optional ports\n\
+             X1 n1 n2 vcc gnd2 extra Gate\n\
+             {OPTIONAL_PORT_GATE}\
+             .end\n"
+        ))
+        .expect("the X line parses");
+        let error = flatten_netlist_with_models(&netlist)
+            .expect_err("five nodes is more than two ports and two optional ports")
+            .to_string();
+        assert!(
+            error.contains("connects 5 node(s) but 'Gate' declares 2 port(s): A Y, and 2 optional port(s): DPWR DGND"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_optional_port_without_a_default_node_is_refused() {
+        let error = Netlist::parse(
+            "pspice optional port without a default\n\
+             .subckt Gate a y optional: DPWR\n\
+             R1 a y 1k\n\
+             .ends\n\
+             .end\n",
+        )
+        .expect_err("an optional port needs its default node")
+        .to_string();
+        assert!(
+            error.contains(
+                "OPTIONAL: in a .SUBCKT line takes <port>=<default node> pairs, but found 'DPWR'"
+            ),
+            "{error}"
         );
     }
 

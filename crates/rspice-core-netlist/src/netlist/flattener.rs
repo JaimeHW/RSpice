@@ -268,11 +268,25 @@ pub(super) fn validate_subcircuit_port_bindings(
 
     // Xyce validates every available duplicate/global binding before
     // connection count and recursion.
-    if actual_count != subcircuit.ports.len() {
+    if !subcircuit.accepts_node_count(actual_count) {
+        let optional = if subcircuit.optional_ports.is_empty() {
+            String::new()
+        } else {
+            let names = subcircuit
+                .optional_ports
+                .iter()
+                .map(|(port, _)| port.as_str())
+                .collect::<Vec<_>>();
+            format!(
+                ", and {} optional port(s): {}",
+                names.len(),
+                names.join(" ")
+            )
+        };
         return Err(ParseError::Syntax {
             line: 0,
             message: format!(
-                "Subcircuit instance '{}' connects {} node(s) but '{}' declares {} port(s): {}",
+                "Subcircuit instance '{}' connects {} node(s) but '{}' declares {} port(s): {}{optional}",
                 qualified_instance_name,
                 actual_count,
                 invoked_subcircuit_name,
@@ -1537,9 +1551,8 @@ impl<'a> Flattener<'a> {
         // repeated formal ports. Duplicate formals are legal only when every
         // occurrence maps to the same effective node for this invocation.
         let mapped_ports = subckt
-            .ports
-            .iter()
-            .zip(&instance.nodes)
+            .formal_ports()
+            .zip(subckt.instance_nodes(&instance.nodes).iter())
             .map(|(port, actual)| (port, self.remap_node(actual, prefix, parent_node_map)))
             .collect::<Vec<_>>();
         validate_subcircuit_port_bindings(

@@ -615,6 +615,7 @@ mod tests {
             SubcircuitDef {
                 name: name.into(),
                 ports: Vec::new(),
+                optional_ports: Vec::new(),
                 elements,
                 initial_conditions: Vec::new(),
                 node_sets: Vec::new(),
