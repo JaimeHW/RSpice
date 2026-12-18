@@ -492,10 +492,14 @@ mod native {
     }
 
     /// What `entry` damaged of the state the Windows x64 calling convention
-    /// makes nonvolatile, one bit each in [`CHECKED_REGISTERS`] order. Each
-    /// register is loaded with a sentinel before the call and compared after
-    /// it. Debug builds call every kernel through this, so every test that
-    /// runs a kernel holds the code generator to the calling convention.
+    /// makes nonvolatile, one bit each in [`CHECKED_STATE`] order. Each
+    /// nonvolatile register is loaded with a sentinel before the call and
+    /// compared after it; sixteen words above the shadow space the callee
+    /// owns hold a canary, so a write above it is caught too; and MXCSR's
+    /// control bits, the x87 control word and the direction flag must come
+    /// back as they went in. Everything is restored after the comparison. Debug builds call
+    /// every kernel through this, so every test that runs a kernel holds the
+    /// code generator to the calling convention.
     #[cfg(all(debug_assertions, target_arch = "x86_64", windows))]
     unsafe fn call_checked(entry: Entry, context: *const EvalContext, variables: *mut f64) -> u64 {
         let mut saved = [0_u128; 10];
@@ -528,8 +532,30 @@ mod native {
                 "mov rax, rsp",
                 "and rsp, -16",
                 "push rax",
-                "sub rsp, 40",
-                "mov [rsp + 32], rsp",
+                // The shadow space, sixteen words of canary, the stack
+                // pointer the call must return with, then MXCSR and the x87
+                // control word before and after it.
+                "sub rsp, 184",
+                "mov [rsp + 160], rsp",
+                "stmxcsr dword ptr [rsp + 168]",
+                "fnstcw word ptr [rsp + 172]",
+                "mov rax, 0x5a5a0013579bdf30",
+                "mov qword ptr [rsp + 32], rax",
+                "mov qword ptr [rsp + 40], rax",
+                "mov qword ptr [rsp + 48], rax",
+                "mov qword ptr [rsp + 56], rax",
+                "mov qword ptr [rsp + 64], rax",
+                "mov qword ptr [rsp + 72], rax",
+                "mov qword ptr [rsp + 80], rax",
+                "mov qword ptr [rsp + 88], rax",
+                "mov qword ptr [rsp + 96], rax",
+                "mov qword ptr [rsp + 104], rax",
+                "mov qword ptr [rsp + 112], rax",
+                "mov qword ptr [rsp + 120], rax",
+                "mov qword ptr [rsp + 128], rax",
+                "mov qword ptr [rsp + 136], rax",
+                "mov qword ptr [rsp + 144], rax",
+                "mov qword ptr [rsp + 152], rax",
                 "mov rbx, 0x5a5a0013579bdf00",
                 "mov rbp, 0x5a5a0013579bdf01",
                 "mov rsi, 0x5a5a0013579bdf02",
@@ -580,11 +606,72 @@ mod native {
                 "pinsrq xmm15, rax, 1",
                 "call r8",
                 "xor r10, r10",
-                "cmp rsp, [rsp + 32]",
+                "cmp rsp, [rsp + 160]",
                 "je 2f",
                 "bts r10, 0",
                 "2:",
-                "add rsp, 40",
+                "mov r11, 0x5a5a0013579bdf30",
+                "cmp qword ptr [rsp + 32], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 40], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 48], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 56], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 64], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 72], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 80], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 88], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 96], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 104], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 112], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 120], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 128], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 136], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 144], r11",
+                "jne 40f",
+                "cmp qword ptr [rsp + 152], r11",
+                "jne 40f",
+                "jmp 42f",
+                "40:",
+                "bts r10, 29",
+                "42:",
+                // MXCSR's control bits only: its exception flags are the
+                // callee's to set.
+                "stmxcsr dword ptr [rsp + 176]",
+                "mov r11d, dword ptr [rsp + 176]",
+                "xor r11d, dword ptr [rsp + 168]",
+                "and r11d, 0xffc0",
+                "jz 43f",
+                "bts r10, 30",
+                "43:",
+                "fnstcw word ptr [rsp + 180]",
+                "mov r11w, word ptr [rsp + 180]",
+                "cmp r11w, word ptr [rsp + 172]",
+                "je 44f",
+                "bts r10, 31",
+                "44:",
+                "pushfq",
+                "pop r11",
+                "bt r11, 10",
+                "jnc 45f",
+                "bts r10, 32",
+                "45:",
+                "cld",
+                "ldmxcsr dword ptr [rsp + 168]",
+                "fldcw word ptr [rsp + 172]",
+                "add rsp, 184",
                 "pop rsp",
                 "mov r11, 0x5a5a0013579bdf00",
                 "cmp rbx, r11",
@@ -778,7 +865,7 @@ mod native {
 
     /// The state [`call_checked`] reports, by bit.
     #[cfg(all(debug_assertions, target_arch = "x86_64", windows))]
-    const CHECKED_REGISTERS: [&str; 29] = [
+    const CHECKED_STATE: [&str; 33] = [
         "the stack pointer",
         "rbx",
         "rbp",
@@ -808,6 +895,10 @@ mod native {
         "xmm14 high",
         "xmm15 low",
         "xmm15 high",
+        "the stack above the return address",
+        "MXCSR",
+        "the x87 control word",
+        "the direction flag",
     ];
 
     /// Kernels compiled into one executable image.
@@ -915,7 +1006,7 @@ mod native {
                         assert!(
                             damaged == 0,
                             "a compiled expression kernel did not preserve {:?}",
-                            CHECKED_REGISTERS
+                            CHECKED_STATE
                                 .iter()
                                 .enumerate()
                                 .filter(|&(bit, _)| damaged & (1 << bit) != 0)
@@ -956,7 +1047,7 @@ mod native {
             unsafe { call_checked(entry, std::ptr::null(), std::ptr::null_mut()) }
         };
         let bit = |name: &str| {
-            1 << CHECKED_REGISTERS
+            1 << CHECKED_STATE
                 .iter()
                 .position(|&checked| checked == name)
                 .expect("a checked register")
@@ -974,6 +1065,44 @@ mod native {
         );
         // movlhps xmm12, xmm0; ret
         assert_eq!(damaged(&[0x44, 0x0F, 0x16, 0xE0, 0xC3]), bit("xmm12 high"));
+        // The shadow space is the callee's: mov [rsp + 8], rcx; mov [rsp +
+        // 32], rcx; ret
+        assert_eq!(
+            damaged(&[
+                0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x4C, 0x24, 0x20, 0xC3
+            ]),
+            0
+        );
+        // The word above it, and up to the twentieth above the return
+        // address: mov [rsp + 8 * word], rax; ret
+        for word in [5_u32, 7, 15, 16, 20] {
+            let [b0, b1, b2, b3] = (8 * word).to_le_bytes();
+            assert_eq!(
+                damaged(&[0x48, 0x89, 0x84, 0x24, b0, b1, b2, b3, 0xC3]),
+                bit("the stack above the return address"),
+                "word {word}"
+            );
+        }
+        // stmxcsr [rsp + 8]; or dword [rsp + 8], 0x6000; ldmxcsr [rsp + 8]; ret
+        assert_eq!(
+            damaged(&[
+                0x0F, 0xAE, 0x5C, 0x24, 0x08, 0x81, 0x4C, 0x24, 0x08, 0x00, 0x60, 0x00, 0x00, 0x0F,
+                0xAE, 0x54, 0x24, 0x08, 0xC3
+            ]),
+            bit("MXCSR")
+        );
+        // fnstcw [rsp + 8]; or word [rsp + 8], 0x0c00; fldcw [rsp + 8]; ret
+        assert_eq!(
+            damaged(&[
+                0xD9, 0x7C, 0x24, 0x08, 0x66, 0x81, 0x4C, 0x24, 0x08, 0x00, 0x0C, 0xD9, 0x6C, 0x24,
+                0x08, 0xC3
+            ]),
+            bit("the x87 control word")
+        );
+        // std; ret
+        assert_eq!(damaged(&[0xFD, 0xC3]), bit("the direction flag"));
+        // Each check restored what it found damaged.
+        assert_eq!(damaged(&[0xC3]), 0);
     }
 }
 
