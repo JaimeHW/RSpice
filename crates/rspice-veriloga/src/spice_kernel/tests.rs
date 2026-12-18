@@ -37,7 +37,7 @@ fn the_builder_builds_each_operation_once_and_drops_what_no_output_needs() {
     assert_eq!(kernel.node_count(), 3);
     assert_eq!(kernel.branch_count(), 1);
     assert_eq!(kernel.parameter_count(), 0);
-    assert_eq!(kernel.output_count(), 2);
+    assert_eq!(kernel.variable_count(), 2);
     // Two loads, the sum, the sine and its store.
     assert_eq!(kernel.operation_count(), 5);
 }
@@ -48,8 +48,28 @@ fn the_builder_builds_each_operation_once_and_drops_what_no_output_needs() {
 ))]
 mod native {
     use super::*;
-    use crate::jit::spice::differential::{calls, points};
+    use crate::jit::spice::differential::{calls, knot_tables, lookup_tables, operands};
     use rspice_veriloga_runtime::spice_expr::grid::same_bits;
+
+    /// Run `kernels`'s kernel `index` with no node or branch values and no
+    /// tables: its output 0, or why it has none.
+    fn run_one(
+        kernels: &NativeKernels,
+        index: usize,
+        parameters: &[f64],
+        output: &mut [f64],
+    ) -> Result<(), RunError> {
+        kernels.run(
+            index,
+            Arrays {
+                nodes: &[],
+                branches: &[],
+                parameters,
+                variables: output,
+                tables: Tables::default(),
+            },
+        )
+    }
 
     #[test]
     fn every_spice_call_matches_its_definition_bit_for_bit_in_native_code() {
@@ -60,17 +80,31 @@ mod native {
             .collect::<Vec<_>>();
         let compiled =
             NativeKernels::compile(&kernels.iter().collect::<Vec<_>>()).expect("compile kernels");
+        let (lookups, knots) = (lookup_tables(), knot_tables());
+        let tables = Tables {
+            lookups: &lookups,
+            knots: &knots,
+        };
         let mut checked = 0_usize;
         for (index, &call) in calls.iter().enumerate() {
-            for operands in points(call.arity(), index as u64 + 1) {
+            for operands in operands(call, index as u64 + 1) {
                 let mut output = [f64::from_bits(0x7ff8_dead_beef_0000)];
                 let compiled = compiled
-                    .run(index, &[], &[], &operands, &mut output)
+                    .run(
+                        index,
+                        Arrays {
+                            nodes: &[],
+                            branches: &[],
+                            parameters: &operands,
+                            variables: &mut output,
+                            tables,
+                        },
+                    )
                     .map(|()| output[0]);
-                let expected = evaluate(call, &operands);
+                let expected = with_tables(tables, || evaluate(call, &operands));
                 let same = match (compiled, expected) {
                     (Ok(compiled), Ok(expected)) => same_bits(compiled, expected),
-                    (Err(Wide), Err(Wide)) => true,
+                    (Err(RunError::Wide), Err(Wide)) => true,
                     _ => false,
                 };
                 assert!(
@@ -89,11 +123,15 @@ mod native {
         let compiled = NativeKernels::compile(&[&kernel]).expect("compile kernel");
         let mut output = [0.0];
         assert_eq!(
-            compiled.run(0, &[], &[], &[1.0e-200, 1.0e-200], &mut output),
-            Err(Wide)
+            run_one(&compiled, 0, &[1.0e-200, 1.0e-200], &mut output),
+            Err(RunError::Wide)
         );
-        assert_eq!(compiled.run(0, &[], &[], &[2.0, 3.0], &mut output), Ok(()));
+        assert_eq!(run_one(&compiled, 0, &[2.0, 3.0], &mut output), Ok(()));
         assert_eq!(output[0], 6.0);
+        assert_eq!(
+            run_one(&compiled, 0, &[2.0], &mut output),
+            Err(RunError::Short)
+        );
     }
 
     #[test]
@@ -102,6 +140,7 @@ mod native {
         let node = builder.input(Input::Node(1));
         let branch = builder.input(Input::Branch(0));
         let parameter = builder.input(Input::Parameter(0));
+        let variable = builder.input(Input::Variable(4));
         let below = builder.compare(Comparison::Less, node, parameter);
         let sine = builder.call(SpiceCall::op(SpiceOp::Sin), &[branch]);
         let negative_zero = builder.constant(-0.0);
@@ -110,9 +149,11 @@ mod native {
         let magnitude = builder.abs(difference);
         let quotient = builder.divide(magnitude, parameter);
         let negated = builder.negate(quotient);
+        let scaled = builder.multiply(variable, node);
         builder.output(0, node);
         builder.output(1, chosen);
         builder.output(2, negated);
+        builder.output(3, scaled);
         let kernel = builder.finish().expect("build kernel");
         let compiled = NativeKernels::compile(&[&kernel]).expect("compile kernel");
 
@@ -121,16 +162,27 @@ mod native {
             ([0.0, 2.0], [0.25], [1.0]),
             ([0.0, f64::NAN], [-0.5], [3.0]),
         ] {
-            let mut outputs = [f64::NAN; 3];
+            let mut variables = [f64::NAN, f64::NAN, f64::NAN, f64::NAN, 1.5];
             compiled
-                .run(0, &nodes, &branches, &parameters, &mut outputs)
+                .run(
+                    0,
+                    Arrays {
+                        nodes: &nodes,
+                        branches: &branches,
+                        parameters: &parameters,
+                        variables: &mut variables,
+                        tables: Tables::default(),
+                    },
+                )
                 .expect("no wide derivative");
             let (node, branch, parameter) = (nodes[1], branches[0], parameters[0]);
             let expected = [
                 node,
                 if node < parameter { branch.sin() } else { -0.0 },
                 -((node - branch).abs() / parameter),
+                1.5 * node,
             ];
+            let outputs = &variables[..4];
             for (output, expected) in outputs.iter().zip(expected) {
                 assert!(
                     same_bits(*output, expected),

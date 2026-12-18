@@ -8,11 +8,16 @@
 //! [`SpiceCall`] functions, whose bodies the expression VM and the derivative
 //! evaluator share.
 //!
-//! A kernel reads three arrays — node values, branch values and parameters —
-//! and writes its outputs into a fourth. Literals a front end wants to vary
-//! without recompiling are parameters; constants are folded into the code.
+//! A kernel reads node values, branch values and parameters, and reads and
+//! writes a fourth array of variables, its outputs among them. Literals a
+//! front end wants to vary without recompiling are parameters; constants are
+//! folded into the code. Table functions read the caller's tables, which
+//! [`NativeKernels::run`] binds for the call.
 
-pub use crate::jit::spice::{ScaledOp, SpiceCall, SpiceFunction, SpiceRule, Wide, evaluate};
+pub use crate::jit::spice::{
+    KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceRule,
+    TableFunction, Tables, Wide, evaluate, with_tables,
+};
 pub use rspice_veriloga_runtime::spice_expr::{SpiceOp, SpiceWaveform};
 
 use crate::jit::JitError;
@@ -28,8 +33,10 @@ pub enum Input {
     Node(usize),
     /// A branch value.
     Branch(usize),
-    /// A parameter: a pooled literal or an environment value.
+    /// A parameter: a literal the kernel does not fold.
     Parameter(usize),
+    /// A variable: a value the caller writes before the call.
+    Variable(usize),
 }
 
 /// An IEEE ordered comparison, yielding 1 or 0. Every comparison with a NaN
@@ -104,6 +111,14 @@ impl KernelBuilder {
         self.push(Node::Constant(value.to_bits()), &[])
     }
 
+    /// The constant `value` is, if it is one.
+    pub fn constant_value(&self, value: Value) -> Option<f64> {
+        match self.nodes.get(value.0 as usize)?.0 {
+            Node::Constant(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
     pub fn add(&mut self, a: Value, b: Value) -> Value {
         self.push(Node::Add, &[a, b])
     }
@@ -161,6 +176,7 @@ impl KernelBuilder {
     /// The kernel: the operations its outputs need, in the order they were
     /// built, then the output stores in slot order.
     pub fn finish(self) -> Result<Kernel, JitError> {
+        let mut shape = Vec::new();
         let mut live = vec![false; self.nodes.len()];
         for value in self.outputs.iter().flatten() {
             live[value.0 as usize] = true;
@@ -178,6 +194,10 @@ impl KernelBuilder {
         let block = BlockId::new(0)?;
         builder.begin_block(block)?;
         let mut built = vec![None; self.nodes.len()];
+        // Each live value's position among the live values, which the shape
+        // names operands by.
+        let mut position = vec![0_u64; self.nodes.len()];
+        let mut live_count = 0_u64;
         let resolve = |built: &[Option<BuilderValue>], value: Value| {
             built[value.0 as usize].expect("an operand precedes its use")
         };
@@ -198,6 +218,7 @@ impl KernelBuilder {
                             neg: VoltageNode::Ground,
                         },
                         Input::Parameter(index) => NativeOp::LoadParam(index),
+                        Input::Variable(index) => NativeOp::LoadVariable(index),
                     }
                 }
                 Node::Constant(bits) => NativeOp::Const(f64::from_bits(bits)),
@@ -219,6 +240,11 @@ impl KernelBuilder {
                 Node::Select => NativeOp::IfElse,
                 Node::Call(call) => NativeOp::SpiceCall(call),
             };
+            shape.extend(node.shape_words());
+            shape.push(operands.len() as u64);
+            shape.extend(operands.iter().map(|operand| position[operand.0 as usize]));
+            position[index] = live_count;
+            live_count += 1;
             let operands = operands
                 .iter()
                 .map(|operand| resolve(&built, *operand))
@@ -230,7 +256,8 @@ impl KernelBuilder {
             let Some(value) = value else {
                 continue;
             };
-            extents.outputs = slot + 1;
+            extents.variables = extents.variables.max(slot + 1);
+            shape.extend([u64::MAX, slot as u64, position[value.0 as usize]]);
             let source = resolve(&built, *value);
             result =
                 Some(builder.push(NativeOp::StoreVariable(slot), &[source], ValueType::F64)?);
@@ -243,7 +270,34 @@ impl KernelBuilder {
         Ok(Kernel {
             program: BlockProgram::adopt_stateless(builder.finish(block, block)?),
             extents,
+            shape: shape.into(),
         })
+    }
+}
+
+impl Node {
+    /// The node as words a kernel's shape is compared by.
+    fn shape_words(self) -> [u64; 2] {
+        match self {
+            Node::Input(Input::Node(index)) => [0, index as u64],
+            Node::Input(Input::Branch(index)) => [1, index as u64],
+            Node::Input(Input::Parameter(index)) => [2, index as u64],
+            Node::Input(Input::Variable(index)) => [3, index as u64],
+            Node::Constant(bits) => [4, bits],
+            Node::Add => [5, 0],
+            Node::Subtract => [6, 0],
+            Node::Multiply => [7, 0],
+            Node::Divide => [8, 0],
+            Node::Negate => [9, 0],
+            Node::Abs => [10, 0],
+            Node::Sqrt => [11, 0],
+            Node::Compare(comparison) => [12, comparison as u64],
+            Node::Select => [13, 0],
+            Node::Call(call) => [
+                14,
+                u64::from(call.function().code()) | ((call.arity() as u64) << 32),
+            ],
+        }
     }
 }
 
@@ -253,7 +307,7 @@ struct Extents {
     nodes: usize,
     branches: usize,
     parameters: usize,
-    outputs: usize,
+    variables: usize,
 }
 
 impl Extents {
@@ -262,6 +316,7 @@ impl Extents {
             Input::Node(index) => self.nodes = self.nodes.max(index + 1),
             Input::Branch(index) => self.branches = self.branches.max(index + 1),
             Input::Parameter(index) => self.parameters = self.parameters.max(index + 1),
+            Input::Variable(index) => self.variables = self.variables.max(index + 1),
         }
     }
 }
@@ -271,6 +326,7 @@ impl Extents {
 pub struct Kernel {
     program: BlockProgram,
     extents: Extents,
+    shape: Box<[u64]>,
 }
 
 impl Kernel {
@@ -289,9 +345,15 @@ impl Kernel {
         self.extents.parameters
     }
 
-    /// How many outputs the kernel writes.
-    pub fn output_count(&self) -> usize {
-        self.extents.outputs
+    /// How many variables the kernel reads or writes.
+    pub fn variable_count(&self) -> usize {
+        self.extents.variables
+    }
+
+    /// The kernel's operations, operands and outputs as words: two kernels of
+    /// equal shape compile to the same code.
+    pub fn shape(&self) -> &[u64] {
+        &self.shape
     }
 
     /// How many operations the kernel performs.
@@ -300,12 +362,33 @@ impl Kernel {
     }
 }
 
+/// The arrays one kernel call reads and writes.
+#[derive(Debug)]
+pub struct Arrays<'a> {
+    pub nodes: &'a [f64],
+    pub branches: &'a [f64],
+    pub parameters: &'a [f64],
+    /// The variables: the kernel reads its inputs and writes its outputs here.
+    pub variables: &'a mut [f64],
+    pub tables: Tables<'a>,
+}
+
+/// Why a kernel call did not compute a result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// An array is shorter than the kernel reads or writes; nothing ran.
+    Short,
+    /// The kernel ran, but a checked call left the ordinary doubles: the
+    /// outputs no checked call reaches are valid, the rest are not.
+    Wide,
+}
+
 #[cfg(feature = "native")]
 pub use native::NativeKernels;
 
 #[cfg(feature = "native")]
 mod native {
-    use super::{Extents, Kernel, Wide};
+    use super::{Arrays, Extents, Kernel, RunError};
     use crate::jit::JitError;
     use crate::native::EvalContext;
     use crate::native::runtime::ExecutableMemory;
@@ -378,44 +461,47 @@ mod native {
             self.entries.is_empty()
         }
 
-        /// Run kernel `index` on the arrays, writing its outputs.
+        /// Run kernel `index` on the arrays, with their tables bound.
         ///
         /// # Panics
         ///
-        /// When an array is shorter than the kernel reads or writes.
-        pub fn run(
-            &self,
-            index: usize,
-            nodes: &[f64],
-            branches: &[f64],
-            parameters: &[f64],
-            outputs: &mut [f64],
-        ) -> Result<(), Wide> {
+        /// When `index` names no kernel.
+        pub fn run(&self, index: usize, arrays: Arrays<'_>) -> Result<(), RunError> {
             let (entry, extents) = self.entries[index];
-            assert!(
-                nodes.len() >= extents.nodes
-                    && branches.len() >= extents.branches
-                    && parameters.len() >= extents.parameters
-                    && outputs.len() >= extents.outputs,
-                "kernel {index} reads {extents:?}"
-            );
-            CONTEXT.with(|context| {
-                let mut context = context.borrow_mut();
-                context.voltages = nodes.as_ptr();
-                context.internal_voltages = branches.as_ptr();
-                context.params = parameters.as_ptr();
-                // SAFETY: the context is bound to arrays at least as long as
-                // the kernel reads, and `outputs` as long as it writes.
-                unsafe { entry(&*context, outputs.as_mut_ptr()) };
-                context.voltages = std::ptr::null();
-                context.internal_voltages = std::ptr::null();
-                context.params = std::ptr::null();
-                if context.runtime_status.failed() {
-                    context.runtime_status.clear();
-                    Err(Wide)
-                } else {
-                    Ok(())
-                }
+            let Arrays {
+                nodes,
+                branches,
+                parameters,
+                variables,
+                tables,
+            } = arrays;
+            if nodes.len() < extents.nodes
+                || branches.len() < extents.branches
+                || parameters.len() < extents.parameters
+                || variables.len() < extents.variables
+            {
+                return Err(RunError::Short);
+            }
+            crate::jit::spice::with_tables(tables, || {
+                CONTEXT.with(|context| {
+                    let mut context = context.borrow_mut();
+                    context.voltages = nodes.as_ptr();
+                    context.internal_voltages = branches.as_ptr();
+                    context.params = parameters.as_ptr();
+                    // SAFETY: the context is bound to arrays at least as long
+                    // as the kernel reads, and `variables` as long as it
+                    // reads and writes.
+                    unsafe { entry(&*context, variables.as_mut_ptr()) };
+                    context.voltages = std::ptr::null();
+                    context.internal_voltages = std::ptr::null();
+                    context.params = std::ptr::null();
+                    if context.runtime_status.failed() {
+                        context.runtime_status.clear();
+                        Err(RunError::Wide)
+                    } else {
+                        Ok(())
+                    }
+                })
             })
         }
     }
@@ -424,7 +510,8 @@ mod native {
 /// `kernels` as one WebAssembly module, the n-th kernel exported as
 /// `rspice_wasm_jit_value_{n:08x}` under the JIT's frame ABI: node values as
 /// terminal voltages, branch values as internal voltages, parameters, and
-/// outputs as variables.
+/// variables. Its table calls read the tables the host binds with
+/// [`with_tables`] around the call.
 #[cfg(feature = "wasm-jit")]
 pub fn wasm_module(kernels: &[&Kernel]) -> Result<Vec<u8>, crate::wasm_jit::WasmJitError> {
     let programs = kernels

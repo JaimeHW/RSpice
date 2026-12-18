@@ -24,7 +24,13 @@
 //!
 //! [`NativeOp::SpiceCall`]: crate::jit::expr::NativeOp::SpiceCall
 
-use rspice_veriloga_runtime::spice_expr::{Derivative, SpiceOp, SpiceWaveform};
+use rspice_veriloga_runtime::spice_expr::{
+    Derivative, ExpressionDialect, LookupTable, SeededRandom, SpiceOp, SpiceWaveform,
+    lookup_table_interpolate_with_derivative, ordered_limit, pwl_interpolate_from_args,
+    pwl_points_with_derivative, real_function_pwrs_with_derivative, real_pow_with_derivative,
+    seeded_random, table_interpolate_from_args, table_points_with_derivative,
+};
+use std::cell::Cell;
 
 /// One extended-range derivative operation on two ordinary doubles.
 ///
@@ -77,18 +83,192 @@ pub enum SpiceRule {
     ProductRatio,
     /// [`Derivative::multiply_exp`] over `(d, argument)`: `d · exp(argument)`.
     MultiplyExp,
+    /// The power operator's derivative over `(base, d_base, exponent,
+    /// d_exponent)`, as [`real_pow_with_derivative`] gives it outside Xyce.
+    PowDerivative,
+    /// [`Self::PowDerivative`] as Xyce gives it: zero at a zero base.
+    PowDerivativeXyce,
+    /// The sign-preserving magnitude power's derivative over `(base, d_base,
+    /// exponent, d_exponent)`: ngspice's `pwr` and `pwrs`.
+    SignedPowerDerivative,
+    /// Xyce's `pwrs` derivative: zero at a zero base, otherwise
+    /// [`Self::SignedPowerDerivative`].
+    SignedPowerDerivativeXyce,
 }
 
 impl SpiceRule {
     /// Every rule.
-    pub const ALL: [Self; 2] = [Self::ProductRatio, Self::MultiplyExp];
+    pub const ALL: [Self; 6] = [
+        Self::ProductRatio,
+        Self::MultiplyExp,
+        Self::PowDerivative,
+        Self::PowDerivativeXyce,
+        Self::SignedPowerDerivative,
+        Self::SignedPowerDerivativeXyce,
+    ];
 
     const fn arity(self) -> usize {
         match self {
             Self::ProductRatio => 8,
             Self::MultiplyExp => 2,
+            Self::PowDerivative
+            | Self::PowDerivativeXyce
+            | Self::SignedPowerDerivative
+            | Self::SignedPowerDerivativeXyce => 4,
         }
     }
+}
+
+/// A pure function of the derivative evaluator's that no table operation
+/// computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LocalFunction {
+    /// `x.signum()`: the slope `abs` carries.
+    Signum,
+    /// `x.hypot(1)`: the denominator of `asinh`'s slope.
+    Hypot1,
+    /// 1 where three-argument `limit(x, lower, upper)` passes `x` through, and
+    /// so keeps its derivative, else 0.
+    LimitRetains,
+    /// [`Self::LimitRetains`] in Xyce.
+    LimitRetainsXyce,
+    /// `rand(x, seed)`'s slope in `x`, over `(x, seed)`.
+    RandSlope,
+    /// `random(x, seed)`'s slope in `x`, over `(x, seed)`.
+    RandomSlope,
+    /// `white(x, seed)`'s slope in `x`, over `(x, seed)`.
+    WhiteSlope,
+}
+
+impl LocalFunction {
+    /// Every function.
+    pub const ALL: [Self; 7] = [
+        Self::Signum,
+        Self::Hypot1,
+        Self::LimitRetains,
+        Self::LimitRetainsXyce,
+        Self::RandSlope,
+        Self::RandomSlope,
+        Self::WhiteSlope,
+    ];
+
+    const fn arity(self) -> usize {
+        match self {
+            Self::Signum | Self::Hypot1 => 1,
+            Self::LimitRetains | Self::LimitRetainsXyce => 3,
+            Self::RandSlope | Self::RandomSlope | Self::WhiteSlope => 2,
+        }
+    }
+
+    fn eval(self, operands: &[f64]) -> f64 {
+        let truth = |value: bool| if value { 1.0 } else { 0.0 };
+        let random = |kind| seeded_random(kind, operands[1], operands[0]).1;
+        match self {
+            Self::Signum => operands[0].signum(),
+            Self::Hypot1 => operands[0].hypot(1.0),
+            Self::LimitRetains | Self::LimitRetainsXyce => {
+                let dialect = if self == Self::LimitRetainsXyce {
+                    ExpressionDialect::Xyce
+                } else {
+                    ExpressionDialect::Ngspice
+                };
+                truth(ordered_limit(operands[0], operands[1], operands[2], dialect).1)
+            }
+            Self::RandSlope => random(SeededRandom::Rand),
+            Self::RandomSlope => random(SeededRandom::Random),
+            Self::WhiteSlope => random(SeededRandom::White),
+        }
+    }
+}
+
+/// An inline `table()` or `pwl()`: the VM's value, the derivative
+/// evaluator's value, or the evaluator's derivative along an incoming one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableFunction {
+    /// The VM's `table(x, x1, y1, ...)`.
+    Table,
+    /// The VM's `pwl(x, x1, y1, ...)`.
+    Pwl,
+    /// The derivative evaluator's `table()` value.
+    TableWalk,
+    /// The derivative evaluator's `pwl()` value.
+    PwlWalk,
+    /// The derivative evaluator's `table()` derivative along `dx`.
+    TableDerivative,
+    /// The derivative evaluator's `pwl()` derivative along `dx`.
+    PwlDerivative,
+}
+
+impl TableFunction {
+    /// Every function.
+    pub const ALL: [Self; 6] = [
+        Self::Table,
+        Self::Pwl,
+        Self::TableWalk,
+        Self::PwlWalk,
+        Self::TableDerivative,
+        Self::PwlDerivative,
+    ];
+
+    /// Whether the function reads a derivative after `x`.
+    const fn reads_derivative(self) -> bool {
+        matches!(self, Self::TableDerivative | Self::PwlDerivative)
+    }
+
+    /// Whether the function is the evaluator's, which reads whole knot pairs.
+    const fn reads_pairs(self) -> bool {
+        !matches!(self, Self::Table | Self::Pwl)
+    }
+}
+
+/// Where a table function finds its knots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Knots {
+    /// In the operands, after `x` (and its derivative): knots that are
+    /// computed.
+    Operands,
+    /// In the caller's [`KnotTable`] the first operand indexes: knots that
+    /// are literals.
+    Instance,
+}
+
+impl Knots {
+    const ALL: [Self; 2] = [Self::Operands, Self::Instance];
+}
+
+/// The knots of one inline table whose knots are literals, as the VM reads
+/// them, and as the derivative evaluator's whole pairs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnotTable {
+    flat: Box<[f64]>,
+    pairs: Box<[(f64, f64)]>,
+}
+
+impl KnotTable {
+    /// The table of `knots`: `x1, y1, x2, y2, ...`.
+    pub fn new(knots: &[f64]) -> Self {
+        Self {
+            flat: knots.into(),
+            pairs: knots
+                .chunks_exact(2)
+                .map(|pair| (pair[0], pair[1]))
+                .collect(),
+        }
+    }
+}
+
+/// A lookup table's value or slope, over `(table, x)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LookupFunction {
+    Value,
+    ValueXyce,
+    Slope,
+    SlopeXyce,
+}
+
+impl LookupFunction {
+    /// Every function.
+    pub const ALL: [Self; 4] = [Self::Value, Self::ValueXyce, Self::Slope, Self::SlopeXyce];
 }
 
 /// A function compiled code may call.
@@ -102,6 +282,12 @@ pub enum SpiceFunction {
     Scaled(ScaledOp),
     /// A compound extended-range derivative rule.
     Rule(SpiceRule),
+    /// A pure function of the derivative evaluator's.
+    Local(LocalFunction),
+    /// An inline table, with its knots where [`Knots`] says.
+    Table(TableFunction, Knots),
+    /// A lookup table of the caller's.
+    Lookup(LookupFunction),
 }
 
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
@@ -115,8 +301,13 @@ const WAVEFORMS: [SpiceWaveform; 4] = [
 const WAVEFORM_CODE: u32 = 0x100;
 const SCALED_CODE: u32 = 0x200;
 const RULE_CODE: u32 = 0x300;
+const LOCAL_CODE: u32 = 0x400;
+const TABLE_CODE: u32 = 0x500;
+const LOOKUP_CODE: u32 = 0x600;
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
 const CODE_FAMILY: u32 = 0xff00;
+/// A table function's code: the function, then its knots' place.
+const TABLE_KNOTS_SHIFT: u32 = 4;
 
 impl SpiceFunction {
     /// The function's number, stable within one build of the crate; the
@@ -135,6 +326,11 @@ impl SpiceFunction {
             }
             Self::Scaled(op) => SCALED_CODE + op as u32,
             Self::Rule(rule) => RULE_CODE + rule as u32,
+            Self::Local(function) => LOCAL_CODE + function as u32,
+            Self::Table(function, knots) => {
+                TABLE_CODE + function as u32 + ((knots as u32) << TABLE_KNOTS_SHIFT)
+            }
+            Self::Lookup(function) => LOOKUP_CODE + function as u32,
         }
     }
 
@@ -146,6 +342,13 @@ impl SpiceFunction {
             WAVEFORM_CODE => WAVEFORMS.get(index).copied().map(Self::Waveform),
             SCALED_CODE => ScaledOp::ALL.get(index).copied().map(Self::Scaled),
             RULE_CODE => SpiceRule::ALL.get(index).copied().map(Self::Rule),
+            LOCAL_CODE => LocalFunction::ALL.get(index).copied().map(Self::Local),
+            TABLE_CODE => {
+                let function = *TableFunction::ALL.get(index & ((1 << TABLE_KNOTS_SHIFT) - 1))?;
+                let knots = *Knots::ALL.get(index >> TABLE_KNOTS_SHIFT)?;
+                Some(Self::Table(function, knots))
+            }
+            LOOKUP_CODE => LookupFunction::ALL.get(index).copied().map(Self::Lookup),
             _ => None,
         }
     }
@@ -159,6 +362,19 @@ impl SpiceFunction {
                 .is_some_and(|parameters| waveform.accepts(parameters)),
             Self::Scaled(_) => count == 2,
             Self::Rule(rule) => rule.arity() == count,
+            Self::Local(function) => function.arity() == count,
+            Self::Table(function, Knots::Instance) => {
+                count == 2 + usize::from(function.reads_derivative())
+            }
+            Self::Table(function, Knots::Operands) => {
+                let leading = 1 + usize::from(function.reads_derivative());
+                // The VM interpolates at least two operands after `x`; the
+                // evaluator reads one pair or more, and whole pairs only.
+                count
+                    .checked_sub(leading)
+                    .is_some_and(|knots| knots >= 2 && (!function.reads_pairs() || knots % 2 == 0))
+            }
+            Self::Lookup(_) => count == 2,
         }
     }
 }
@@ -172,7 +388,7 @@ pub struct Wide;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpiceCall {
     function: SpiceFunction,
-    arity: u8,
+    arity: u16,
 }
 
 impl SpiceCall {
@@ -184,7 +400,7 @@ impl SpiceCall {
         }
         Some(Self {
             function,
-            arity: u8::try_from(arity).ok()?,
+            arity: u16::try_from(arity).ok()?,
         })
     }
 
@@ -203,6 +419,12 @@ impl SpiceCall {
         Self::new(SpiceFunction::Rule(rule), rule.arity()).expect("a rule takes its arity")
     }
 
+    /// The evaluator's function `function`.
+    pub fn local(function: LocalFunction) -> Self {
+        Self::new(SpiceFunction::Local(function), function.arity())
+            .expect("a local function takes its arity")
+    }
+
     pub fn function(self) -> SpiceFunction {
         self.function
     }
@@ -213,10 +435,11 @@ impl SpiceCall {
 
     /// Whether the call can report [`Wide`].
     pub fn is_checked(self) -> bool {
-        matches!(
-            self.function,
-            SpiceFunction::Scaled(_) | SpiceFunction::Rule(_)
-        )
+        match self.function {
+            SpiceFunction::Scaled(_) | SpiceFunction::Rule(_) => true,
+            SpiceFunction::Table(function, _) => function.reads_derivative(),
+            _ => false,
+        }
     }
 
     /// Whether the backends pass the operands in registers to a helper of
@@ -240,8 +463,66 @@ impl SpiceCall {
     }
 }
 
+/// The tables a call in flight reads: the caller's lookup tables and its
+/// inline tables of literal knots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tables<'a> {
+    pub lookups: &'a [LookupTable],
+    pub knots: &'a [KnotTable],
+}
+
+thread_local! {
+    static TABLES: Cell<(*const LookupTable, usize, *const KnotTable, usize)> =
+        const { Cell::new((std::ptr::null(), 0, std::ptr::null(), 0)) };
+}
+
+/// Run `f` with `tables` as the tables [`evaluate`] reads on this thread.
+pub fn with_tables<R>(tables: Tables<'_>, f: impl FnOnce() -> R) -> R {
+    struct Restore((*const LookupTable, usize, *const KnotTable, usize));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TABLES.with(|cell| cell.set(self.0));
+        }
+    }
+    let bound = (
+        tables.lookups.as_ptr(),
+        tables.lookups.len(),
+        tables.knots.as_ptr(),
+        tables.knots.len(),
+    );
+    let _restore = Restore(TABLES.with(|cell| cell.replace(bound)));
+    f()
+}
+
+/// The tables bound on this thread.
+fn bound_tables<R>(f: impl FnOnce(&[LookupTable], &[KnotTable]) -> R) -> R {
+    let (lookups, lookup_count, knots, knot_count) = TABLES.with(Cell::get);
+    // SAFETY: `with_tables` binds slices that outlive the call it wraps and
+    // unbinds them before they can be dropped; unbound, both are empty.
+    let (lookups, knots) = unsafe {
+        (
+            if lookups.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(lookups, lookup_count)
+            },
+            if knots.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(knots, knot_count)
+            },
+        )
+    };
+    f(lookups, knots)
+}
+
+/// The table a table-index operand names, if it names one.
+fn table_index(operand: f64, count: usize) -> Option<usize> {
+    (operand >= 0.0 && operand.fract() == 0.0 && operand < count as f64).then_some(operand as usize)
+}
+
 /// The call's result at `operands`, which must hold [`SpiceCall::arity`]
-/// values.
+/// values. Table calls read the tables [`with_tables`] bound.
 #[inline]
 pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
     assert_eq!(operands.len(), call.arity(), "{call:?}");
@@ -271,6 +552,106 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
         SpiceFunction::Rule(SpiceRule::MultiplyExp) => {
             regular(Derivative::from(operands[0]).multiply_exp(operands[1]))
         }
+        SpiceFunction::Rule(rule) => {
+            let [base, d_base, exponent, d_exponent] = operands else {
+                unreachable!("the arity was checked")
+            };
+            let (d_base, d_exponent) = (Derivative::from(*d_base), Derivative::from(*d_exponent));
+            let dialect = match rule {
+                SpiceRule::PowDerivativeXyce | SpiceRule::SignedPowerDerivativeXyce => {
+                    ExpressionDialect::Xyce
+                }
+                _ => ExpressionDialect::Ngspice,
+            };
+            let pair = match rule {
+                SpiceRule::PowDerivative | SpiceRule::PowDerivativeXyce => {
+                    real_pow_with_derivative(*base, d_base, *exponent, d_exponent, dialect)
+                }
+                _ => real_function_pwrs_with_derivative(
+                    *base, d_base, *exponent, d_exponent, dialect,
+                ),
+            };
+            pair.map_or(Err(Wide), |(_, derivative)| regular(derivative))
+        }
+        SpiceFunction::Local(function) => Ok(function.eval(operands)),
+        SpiceFunction::Table(function, Knots::Operands) => {
+            let leading = 1 + usize::from(function.reads_derivative());
+            let knots = &operands[leading..];
+            if function.reads_pairs() {
+                let pairs = knots
+                    .chunks_exact(2)
+                    .map(|pair| (pair[0], pair[1]))
+                    .collect::<Vec<_>>();
+                table_pairs(function, operands, &pairs)
+            } else {
+                Ok(table_flat(function, operands[0], knots))
+            }
+        }
+        SpiceFunction::Table(function, Knots::Instance) => bound_tables(|_, tables| {
+            let Some(table) = table_index(operands[0], tables.len()).map(|index| &tables[index])
+            else {
+                return Ok(f64::NAN);
+            };
+            let operands = &operands[1..];
+            if function.reads_pairs() {
+                table_pairs(function, operands, &table.pairs)
+            } else {
+                Ok(table_flat(function, operands[0], &table.flat))
+            }
+        }),
+        SpiceFunction::Lookup(function) => bound_tables(|tables, _| {
+            // The VM reads a table the program does not hold as zero.
+            let Some(table) = table_index(operands[0], tables.len()).map(|index| &tables[index])
+            else {
+                return Ok(0.0);
+            };
+            let dialect = match function {
+                LookupFunction::ValueXyce | LookupFunction::SlopeXyce => ExpressionDialect::Xyce,
+                _ => ExpressionDialect::Ngspice,
+            };
+            let (value, slope) =
+                lookup_table_interpolate_with_derivative(operands[1], table, dialect);
+            Ok(match function {
+                LookupFunction::Value | LookupFunction::ValueXyce => value,
+                LookupFunction::Slope | LookupFunction::SlopeXyce => slope,
+            })
+        }),
+    }
+}
+
+/// The VM's table function at `x` over its knot operands.
+fn table_flat(function: TableFunction, x: f64, knots: &[f64]) -> f64 {
+    match function {
+        TableFunction::Pwl => pwl_interpolate_from_args(x, knots),
+        _ => table_interpolate_from_args(x, knots),
+    }
+}
+
+/// The derivative evaluator's table function over `(x[, dx])` and `pairs`.
+fn table_pairs(
+    function: TableFunction,
+    operands: &[f64],
+    pairs: &[(f64, f64)],
+) -> Result<f64, Wide> {
+    let x = operands[0];
+    let dx = if function.reads_derivative() {
+        Derivative::from(operands[1])
+    } else {
+        Derivative::from(0.0)
+    };
+    let evaluator = match function {
+        TableFunction::Pwl | TableFunction::PwlWalk | TableFunction::PwlDerivative => {
+            pwl_points_with_derivative
+        }
+        _ => table_points_with_derivative,
+    };
+    let Some((value, derivative)) = evaluator(x, dx, pairs) else {
+        return Err(Wide);
+    };
+    if function.reads_derivative() {
+        regular(derivative)
+    } else {
+        Ok(value)
     }
 }
 
@@ -422,15 +803,21 @@ pub(crate) mod native {
 /// The calls and operands every backend's differential check visits.
 #[cfg(test)]
 pub(crate) mod differential {
-    use super::{ScaledOp, SpiceCall, SpiceFunction, SpiceRule, WAVEFORMS};
-    use rspice_veriloga_runtime::spice_expr::SpiceOp;
+    use super::{
+        KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction,
+        SpiceRule, TableFunction, WAVEFORMS,
+    };
     use rspice_veriloga_runtime::spice_expr::grid::{Points, edges};
+    use rspice_veriloga_runtime::spice_expr::{LookupInterpolation, LookupTable, SpiceOp};
+    use std::sync::Arc;
 
     /// Random operand tuples per call, beyond the edge products.
     const RANDOM_POINTS: usize = 20_000;
 
     /// Every call a backend compiles: each table operation, each waveform at
-    /// every parameter count it accepts, each scaled operation and each rule.
+    /// every parameter count it accepts, each scaled operation, each rule,
+    /// each local function, each inline-table function at a few knot counts
+    /// and against the caller's tables, and each lookup.
     pub(crate) fn calls() -> Vec<SpiceCall> {
         let mut calls = SpiceOp::ALL
             .iter()
@@ -444,7 +831,103 @@ pub(crate) mod differential {
         }
         calls.extend(ScaledOp::ALL.map(SpiceCall::scaled));
         calls.extend(SpiceRule::ALL.map(SpiceCall::rule));
+        calls.extend(LocalFunction::ALL.map(SpiceCall::local));
+        for function in TableFunction::ALL {
+            for arity in 0..=10 {
+                calls.extend(SpiceCall::new(
+                    SpiceFunction::Table(function, Knots::Operands),
+                    arity,
+                ));
+            }
+            calls.extend((0..=3).filter_map(|arity| {
+                SpiceCall::new(SpiceFunction::Table(function, Knots::Instance), arity)
+            }));
+        }
+        calls.extend(
+            LookupFunction::ALL
+                .map(|function| SpiceCall::new(SpiceFunction::Lookup(function), 2).expect("two")),
+        );
         calls
+    }
+
+    /// The lookup tables the differential checks bind: each interpolation,
+    /// at one knot and more.
+    pub(crate) fn lookup_tables() -> Vec<LookupTable> {
+        let points = |points: &[(f64, f64)]| Arc::<[(f64, f64)]>::from(points);
+        let four = [(-1.0, 2.0), (0.0, -0.5), (0.5, 1.0e-3), (2.0, 4.0)];
+        let coefficients = |count: usize| -> Arc<[[f64; 3]]> {
+            (0..count)
+                .map(|index| {
+                    let index = index as f64;
+                    [0.5 - index, 0.25 * index, -0.125]
+                })
+                .collect()
+        };
+        let table = |points, interpolation| LookupTable {
+            points,
+            interpolation,
+            transient_breakpoints: false,
+        };
+        vec![
+            table(points(&[(0.0, 1.5)]), LookupInterpolation::Linear),
+            table(points(&four), LookupInterpolation::Linear),
+            table(
+                points(&four),
+                LookupInterpolation::NaturalCubic {
+                    second_derivatives: Arc::from([0.0, 1.5, -2.0, 0.0].as_slice()),
+                },
+            ),
+            table(
+                points(&four),
+                LookupInterpolation::Akima {
+                    coefficients: coefficients(3),
+                },
+            ),
+            table(
+                points(&four),
+                LookupInterpolation::Wodicka {
+                    coefficients: coefficients(3),
+                },
+            ),
+            table(
+                points(&four),
+                LookupInterpolation::Barycentric {
+                    weights: Arc::from([1.0, -3.0, 3.0, -1.0].as_slice()),
+                },
+            ),
+        ]
+    }
+
+    /// The inline tables of literal knots the differential checks bind:
+    /// ascending, descending, repeated and NaN knots, and a trailing half
+    /// pair the VM ignores.
+    pub(crate) fn knot_tables() -> Vec<KnotTable> {
+        [
+            &[0.0, 1.0, 1.0, 3.0][..],
+            &[-2.0, 0.5, -1.0, -1.0, 0.0, 0.0, 1.0, 2.5, 3.0, 2.5][..],
+            &[2.0, 1.0, 0.0, -1.0, -2.0, 4.0][..],
+            &[0.0, 1.0, 0.0, 2.0, 1.0, 3.0][..],
+            &[0.0, f64::NAN, 1.0, 2.0][..],
+            &[-1.0, 1.0, 1.0, -1.0, 7.0][..],
+        ]
+        .map(KnotTable::new)
+        .to_vec()
+    }
+
+    /// The operand tuples `call` is checked on: [`points`], with a table
+    /// index as the first operand of a call that reads one, the last index
+    /// naming no table.
+    pub(crate) fn operands(call: SpiceCall, seed: u64) -> Vec<Vec<f64>> {
+        let tables = match call.function() {
+            SpiceFunction::Table(_, Knots::Instance) => knot_tables().len(),
+            SpiceFunction::Lookup(_) => lookup_tables().len(),
+            _ => return points(call.arity(), seed),
+        };
+        let mut tuples = points(call.arity(), seed);
+        for (index, tuple) in tuples.iter_mut().enumerate() {
+            tuple[0] = (index % (tables + 1)) as f64;
+        }
+        tuples
     }
 
     /// The operand tuples `arity` operands are checked on: every tuple of

@@ -4848,8 +4848,8 @@ endmodule
     /// definition bit for bit, a wide derivative as the wide status.
     #[test]
     fn every_spice_call_matches_its_definition_bit_for_bit_in_webassembly() {
-        use crate::jit::spice::differential::{calls, points};
-        use crate::spice_kernel::{Wide, evaluate, wasm_module};
+        use crate::jit::spice::differential::{calls, knot_tables, lookup_tables, operands};
+        use crate::spice_kernel::{Tables, Wide, evaluate, wasm_module, with_tables};
         use rspice_veriloga_runtime::spice_expr::grid::same_bits;
 
         const PARAMETERS: u32 = 4096;
@@ -4877,6 +4877,11 @@ endmodule
         write_u32(FRAME_VARIABLES_PTR_OFFSET, OUTPUTS);
         write_u32(FRAME_VARIABLES_LEN_OFFSET, 1);
 
+        let (lookups, knots) = (lookup_tables(), knot_tables());
+        let tables = Tables {
+            lookups: &lookups,
+            knots: &knots,
+        };
         let mut checked = 0_usize;
         for (index, &call) in calls.iter().enumerate() {
             let entry = instance
@@ -4885,7 +4890,7 @@ endmodule
             let mut header = frame.clone();
             header[FRAME_PARAMETERS_LEN_OFFSET as usize..FRAME_PARAMETERS_LEN_OFFSET as usize + 4]
                 .copy_from_slice(&(call.arity() as u32).to_le_bytes());
-            for operands in points(call.arity(), index as u64 + 1) {
+            for operands in operands(call, index as u64 + 1) {
                 memory.write(&mut store, 0, &header).expect("write frame");
                 let operand_bytes = operands
                     .iter()
@@ -4894,7 +4899,7 @@ endmodule
                 memory
                     .write(&mut store, PARAMETERS as usize, &operand_bytes)
                     .expect("write operands");
-                let status = entry.call(&mut store, 0).expect("run kernel");
+                let status = with_tables(tables, || entry.call(&mut store, 0)).expect("run kernel");
                 let mut output = [0_u8; 8];
                 memory
                     .read(&store, OUTPUTS as usize, &mut output)
@@ -4904,7 +4909,7 @@ endmodule
                     WASM_JIT_STATUS_SPICE_WIDE => Err(Wide),
                     other => panic!("{call:?} at {operands:?}: status {other}"),
                 };
-                let expected = evaluate(call, &operands);
+                let expected = with_tables(tables, || evaluate(call, &operands));
                 let same = match (compiled, expected) {
                     (Ok(compiled), Ok(expected)) => same_bits(compiled, expected),
                     (Err(Wide), Err(Wide)) => true,
