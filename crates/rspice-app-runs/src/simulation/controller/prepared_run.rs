@@ -123,7 +123,6 @@ fn run_preparation_inputs_reading<'a>(
         library_folders: model.library_folders(),
         compilation,
         design_checks: model.configured_root_design_check_config(),
-        added_lines: &model.workspace.content.added_lines,
         retention: model.run_retention(),
     }
 }
@@ -179,7 +178,6 @@ struct FrozenRunInputs {
     library_folders: Vec<std::path::PathBuf>,
     compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
     design_checks: rspice_design::drc::DrcConfig,
-    added_lines: Vec<rspice_design::added_lines::AddedLines>,
     retention: rspice_simulation_contract::output_policy::RunRetention,
     /// The data-file host, which the worker reads as it is when it reads,
     /// recording what it answered so dispatch can ask again.
@@ -357,7 +355,6 @@ impl FrozenRunInputs {
             library_folders: model.library_folders().to_vec(),
             compilation,
             design_checks: model.configured_root_design_check_config(),
-            added_lines: model.workspace.content.added_lines.clone(),
             retention: model.run_retention(),
             source_files: Default::default(),
         }
@@ -399,7 +396,6 @@ impl FrozenRunInputs {
             library_folders: &self.library_folders,
             compilation: self.compilation.as_ref(),
             design_checks: self.design_checks.clone(),
-            added_lines: &self.added_lines,
             retention: self.retention,
         }
     }
@@ -480,8 +476,8 @@ struct DesignRunDeck {
 /// sealing the model files, reading their cards and naming their Verilog-A
 /// is not, for a foundry library.
 struct DesignNetlist {
-    /// The configured hierarchy with its design variables, added lines and
-    /// provenance, and no model cards.
+    /// The configured hierarchy with its design variables, its SPICE
+    /// directive notes and provenance, and no model cards.
     source: String,
     /// The model sources the design's components name.
     named_sources: rspice_model_library::NamedModelSources,
@@ -981,12 +977,7 @@ impl SimulationController {
         {
             return Err(error);
         }
-        let generated_netlist = rspice_simulation::netlist_gen::append_added_lines(
-            generated.netlist,
-            &root_reference,
-            &model.workspace.content.added_lines,
-        )
-        .map_err(|refused| PreparationError::new(PreparationStage::Netlist, refused.to_string()))?;
+        let generated_netlist = generated.netlist;
         Ok(DesignNetlist {
             source: rspice_design::netlist_document::bind_generated_netlist_provenance(
                 &model.workspace.content.design_management,

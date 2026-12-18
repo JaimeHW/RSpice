@@ -39,7 +39,6 @@ use rspice_design_model::cell_view::CellViewRef;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_vocabulary::hierarchy_path::InstancePath;
 
-mod added_lines;
 mod connectivity;
 #[cfg(test)]
 mod converter_tests;
@@ -65,9 +64,6 @@ mod subcircuits;
 mod vector_nets;
 mod xspice;
 
-pub use added_lines::{
-    AddedLineRefusal, AddedLinesRefused, added_lines_refusals, append_added_lines,
-};
 use directive_notes::DirectiveScope;
 pub use directive_notes::{
     DirectiveNoteLine, PlanStatements, defined_parameters, directive_cards,

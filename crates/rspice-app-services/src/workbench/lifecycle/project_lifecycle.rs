@@ -2526,7 +2526,6 @@ pub fn revert_document_model(
         }
         ProjectDocumentId::NetlistSource => {
             state.model.workspace.content.decks = baseline.file.workspace.decks;
-            state.model.workspace.content.added_lines = baseline.file.workspace.added_lines;
             state
                 .model
                 .workspace

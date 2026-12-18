@@ -1709,7 +1709,7 @@ fn the_authorized_run_receipt_seals_the_decks_hierarchy_map() {
     );
 }
 
-/// The configured root of `state`, whose Added lines its decks end with.
+/// The configured root of `state`, whose sheet the notes are on.
 fn root_design(state: &RunTestHost) -> crate::state::CellViewRef {
     state
         .model
@@ -1724,14 +1724,27 @@ fn root_design(state: &RunTestHost) -> crate::state::CellViewRef {
         .clone()
 }
 
-fn add_lines(state: &mut RunTestHost, text: &str) -> crate::state::CellViewRef {
-    let design = root_design(state);
-    rspice_design::added_lines::set_added_lines(
-        &mut state.model.workspace.content.added_lines,
-        &design,
-        text.to_owned(),
-    );
-    design
+/// The SPICE directive note [`add_note`] places.
+const NOTE: u64 = 9_301;
+
+/// Put a SPICE directive note holding `text` on the configured root's
+/// sheet; the design, which its block names.
+fn add_note(state: &mut RunTestHost, text: &str) -> crate::state::CellViewRef {
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            crate::state::DesignNote::new(
+                NOTE,
+                crate::state::Point::new(100, 400),
+                crate::state::DesignNoteKind::SpiceDirective,
+                text,
+            )
+            .expect("a directive the netlist takes"),
+        );
+    root_design(state)
 }
 
 /// Whether `deck` holds an R2 card of value `value`.
@@ -1746,15 +1759,16 @@ fn holds_r2_of(deck: &str, value: &str) -> bool {
 }
 
 /// A run, the inspected design deck and File ▸ Export ▸ Netlist all run the
-/// schematic as it is now with the design's Added lines after it: the lines
-/// ride the current generated netlist, never a copy of an older one.
+/// schematic as it is now with its SPICE directive notes: the notes ride the
+/// current generated netlist, never a copy of an older one.
 #[test]
-fn every_design_deck_holds_the_edited_schematic_and_its_added_lines() {
+fn every_design_deck_holds_the_edited_schematic_and_its_notes() {
     let mut state = runnable_state();
-    let design = add_lines(&mut state, ".param added_gain=2\n.options gmin=1e-13\n");
+    let design = add_note(&mut state, ".param added_gain=2\n.param added_offset=1");
     state.model.schematic.document_mut_for_test().components[2].value = "22k".to_owned();
     let block = format!(
-        "* Added lines ({})\n.param added_gain=2\n.options gmin=1e-13\n* End of added lines\n",
+        "* SPICE directive note {NOTE} ({})\n.param added_gain=2\n.param added_offset=1\n\
+         * End of SPICE directive note {NOTE}\n",
         design.display_path()
     );
 
@@ -1779,45 +1793,27 @@ fn every_design_deck_holds_the_edited_schematic_and_its_added_lines() {
             .expect("the deck ends");
         let after_block = deck
             .lines()
-            .position(|line| line == "* End of added lines")
+            .position(|line| line == format!("* End of SPICE directive note {NOTE}"))
             .expect("the block closes");
         assert!(after_block < end, "{route}: the block stands before .end");
     }
 }
 
-/// An analysis in the Added lines stops the run, named on its line: the
-/// plan owns analyses, and a card is never dropped from what runs.
+/// A SPICE directive note placed after the check is a change to the design:
+/// dispatch refuses the checked run rather than run a deck without it.
 #[test]
-fn an_analysis_in_the_added_lines_refuses_the_run_on_its_line() {
-    let mut state = runnable_state();
-    let design = add_lines(&mut state, ".param added_gain=2\n.tran 1n 1u\n");
-
-    let error =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
-            .expect_err("a .tran in the Added lines is refused");
-    assert_eq!(error.stage(), PreparationStage::Netlist);
-    assert_eq!(
-        error.message(),
-        format!(
-            "Added lines of {}, line 2: Analyses belong to the test: add .tran in Simulate ▸ Analyses",
-            design.display_path()
-        )
-    );
-}
-
-#[test]
-fn dispatch_refuses_a_run_whose_added_lines_changed_after_its_check() {
+fn dispatch_refuses_a_run_whose_notes_changed_after_its_check() {
     let mut state = runnable_state();
     let mut controller = SimulationController::new();
     controller.preflight_run_set(&state).expect("preflight");
-    add_lines(&mut state, ".param added_gain=2\n");
+    add_note(&mut state, ".param added_gain=2");
     let error = controller
         .consume_snapshot_for_dispatch(&state)
-        .expect_err("changed Added lines must fail closed");
+        .expect_err("a note placed since the check must fail closed");
     assert_eq!(
         error.message(),
         format!(
-            "{} · the Added lines changed",
+            "{} · the design changed",
             crate::simulation::controller::run_inputs::DESIGN_CHANGED_SINCE_CHECK
         )
     );

@@ -212,8 +212,8 @@ pub(super) fn stimulus_library_digest(
     digest(&workspace.stimulus_library)
 }
 
-/// The decks, the project-wide sources and the added lines, each text a
-/// deck keeps named by its digest, which the text takes once.
+/// The decks and the project-wide sources, each text a deck keeps named by
+/// its digest, which the text takes once.
 pub(super) fn netlist_source_digest(workspace: &ProjectWorkspace) -> Result<ContentDigest, String> {
     netlist_source_digest_with(workspace, false)?
         .ok_or_else(|| "a deck's text gave no digest".to_owned())
@@ -256,7 +256,7 @@ pub(super) fn netlist_source_digest_with(
         .filter(|bundle| matches!(bundle.owner(), ProjectSourceOwner::ProjectWide))
         .map(ProjectSourceBundle::authored_content)
         .collect::<Vec<_>>();
-    digest(&(decks, project_wide_sources, &workspace.added_lines)).map(Some)
+    digest(&(decks, project_wide_sources)).map(Some)
 }
 
 /// A cell view's drawing share: the document a save writes of it.

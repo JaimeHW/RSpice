@@ -64,7 +64,6 @@ impl ProjectFile {
             }
             ProjectDocumentId::NetlistSource => {
                 self.workspace.decks = working.workspace.decks.clone();
-                self.workspace.added_lines = working.workspace.added_lines.clone();
                 self.workspace
                     .project_sources
                     .synchronize_project_wide_bundles_from(&working.workspace.project_sources)

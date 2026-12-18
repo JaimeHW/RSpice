@@ -74,9 +74,6 @@ pub struct RunPreparationInputs<'a, R, A> {
     /// rule deck and its waivers — which the source-check gate
     /// judges the run by. The project's to decide, so the caller passes it.
     pub design_checks: rspice_design::drc::DrcConfig,
-    /// The project's Added lines; the configured root's block ends every
-    /// deck of the run.
-    pub added_lines: &'a [rspice_design::added_lines::AddedLines],
     /// What the project keeps of its runs, which the run is prepared under.
     pub retention: RunRetention,
 }
@@ -515,12 +512,7 @@ where
     if let Some(error) = crate::netlist_gen::refusal_of(&generated.errors, &defects) {
         return Err(error);
     }
-    let generated_netlist = crate::netlist_gen::append_added_lines(
-        generated.netlist,
-        &root_reference,
-        inputs.added_lines,
-    )
-    .map_err(|refused| PreparationError::new(PreparationStage::Netlist, refused.to_string()))?;
+    let generated_netlist = generated.netlist;
     // What the design states, before its libraries are read into it: the
     // plan's variables and the sheet's own cards, then the plan's options.
     let stated = super::snapshot::stated_facts(&[
@@ -1637,7 +1629,6 @@ mod tests {
                 library_folders: &[],
                 compilation: None,
                 design_checks: rspice_design::drc::DrcConfig::default(),
-                added_lines: &[],
                 retention: rspice_simulation_contract::output_policy::RunRetention::DEFAULT,
             }
         }

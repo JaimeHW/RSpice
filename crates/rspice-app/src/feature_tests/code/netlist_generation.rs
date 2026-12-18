@@ -77,29 +77,47 @@ fn a_failed_generation_states_its_reason_with_a_full_ring_and_is_not_rebuilt() {
     );
 }
 
-/// The generated netlist on the Netlist workspace ends with the design's
-/// Added lines, and the next frame after they are edited shows the edit: they
-/// are generator input like the schematic.
+/// Put SPICE directive note `id` holding `text` on the open schematic, in
+/// place of any note `id` there.
+fn set_note(app: &mut RSpiceApp, id: u64, text: &str) {
+    let notes = &mut app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes;
+    notes.retain(|note| note.id != id);
+    notes.push(
+        rspice_app_state::state::DesignNote::new(
+            id,
+            Point::new(400, 400),
+            rspice_app_state::state::DesignNoteKind::SpiceDirective,
+            text,
+        )
+        .expect("a directive the netlist takes"),
+    );
+    app.state.sync_active_schematic_to_workspace();
+}
+
+/// The generated netlist on the Netlist workspace holds the design's SPICE
+/// directive notes, and the next frame after a note is edited shows the
+/// edit: notes are generator input like the rest of the schematic.
 #[test]
-fn the_generated_netlist_shows_the_designs_added_lines_and_follows_their_edit() {
+fn the_generated_netlist_shows_the_designs_notes_and_follows_their_edit() {
     use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
     use rspice_app_code::workbench::code::commands::SourceCommand;
-    use rspice_design::added_lines::set_added_lines;
 
+    const NOTE: u64 = 9_401;
     let reference = crate::workbench::examples::hierarchy_reference::build();
     let mut app = RSpiceApp::test_instance();
     app.state = reference.state;
     let block = |line: &str| {
         format!(
-            "* Added lines ({})\n{line}\n* End of added lines\n",
+            "* SPICE directive note {NOTE} ({})\n{line}\n* End of SPICE directive note {NOTE}\n",
             reference.top.display_path()
         )
     };
-    set_added_lines(
-        &mut app.state.model.workspace.content.added_lines,
-        &reference.top,
-        ".nodeset v(out)=1\n".to_owned(),
-    );
+    set_note(&mut app, NOTE, ".nodeset v(out)=1");
     app.execute_command_key(SourceCommand::GenerateNetlist.key());
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);
@@ -111,11 +129,7 @@ fn the_generated_netlist_shows_the_designs_added_lines_and_follows_their_edit() 
     );
     assert!(shown.contains(&block(".nodeset v(out)=1")), "{shown}");
 
-    set_added_lines(
-        &mut app.state.model.workspace.content.added_lines,
-        &reference.top,
-        ".nodeset v(out)=2\n".to_owned(),
-    );
+    set_note(&mut app, NOTE, ".nodeset v(out)=2");
     frame(&ctx, &mut app, DESKTOP);
     frame(&ctx, &mut app, DESKTOP);
     let shown = app.state.model.simulation.source.netlist_content.clone();
@@ -130,18 +144,13 @@ fn compare_generated_revisions_opens_on_the_build_before_the_one_shown() {
     use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
     use rspice_app_code::workbench::code::commands::SourceCommand;
     use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
-    use rspice_design::added_lines::set_added_lines;
 
     let reference = crate::workbench::examples::hierarchy_reference::build();
     let mut app = RSpiceApp::test_instance();
     app.state = reference.state;
     let ctx = themed_context();
     let build = |app: &mut RSpiceApp, nodeset: &str| {
-        set_added_lines(
-            &mut app.state.model.workspace.content.added_lines,
-            &reference.top,
-            format!(".nodeset v(out)={nodeset}\n"),
-        );
+        set_note(app, 9_402, &format!(".nodeset v(out)={nodeset}"));
         frame(&ctx, app, DESKTOP);
         frame(&ctx, app, DESKTOP);
     };
