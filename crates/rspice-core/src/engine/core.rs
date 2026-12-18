@@ -557,6 +557,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether work handed to [`Self::install_parallel`] finds its workers
+    /// already running: the engine's pool has started, or an outer pool
+    /// drives this engine.
+    #[cfg(all(feature = "parallel", feature = "veriloga-native"))]
+    pub(crate) fn parallel_pool_running(&self) -> bool {
+        rayon::current_thread_index().is_some() || self.parallel_pool.get().is_some()
+    }
+
     /// Effective parallel work width for an operation, honoring both the
     /// engine policy and any bounded Rayon pool already driving this engine.
     #[cfg(feature = "parallel")]

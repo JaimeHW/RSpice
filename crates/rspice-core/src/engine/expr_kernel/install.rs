@@ -63,11 +63,19 @@ pub(super) struct Site<'a> {
     pub(super) domain: LogarithmDomain,
 }
 
-/// Sites a worker must have to repay its share of starting the engine's
-/// pool: lowering and compiling one site's two kernels takes about 90 µs, and
-/// starting a pool about a millisecond per thread.
+/// Sites a worker must have to repay handing it work: lowering and compiling
+/// one site's two kernels takes about 60 µs, and waking a worker of a running
+/// pool and joining it again up to about half a millisecond on a busy machine.
 #[cfg(feature = "parallel")]
 const SITES_PER_WORKER: usize = 16;
+
+/// Sites that repay starting the engine's pool when nothing has started it
+/// yet. Starting a pool of every hardware thread and running its first work
+/// costs one to three milliseconds, the serial cost of 20 to 50 sites, and
+/// the pool can save at most the work it shares; so a circuit with fewer
+/// sites than four times that compiles them on the calling thread.
+#[cfg(feature = "parallel")]
+const SITES_TO_START_POOL: usize = 128;
 
 impl Engine {
     /// Lower and compile every behavioural source of `sources`, and install
@@ -109,7 +117,11 @@ impl Engine {
         let cache_bytes = self.config.resource_limits.max_shared_cache_bytes;
         #[cfg(feature = "parallel")]
         let installed = {
-            let workers = self.parallel_worker_count(sites.len() / SITES_PER_WORKER);
+            let workers = if sites.len() >= SITES_TO_START_POOL || self.parallel_pool_running() {
+                self.parallel_worker_count(sites.len() / SITES_PER_WORKER)
+            } else {
+                1
+            };
             if workers > 1 {
                 self.install_parallel(move || install(sites, cache_bytes, workers))?
             } else {
