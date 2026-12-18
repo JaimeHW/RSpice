@@ -1536,6 +1536,56 @@ impl Engine {
                 }
             }
 
+            // A model with a finite-impedance port stamps its own
+            // conductances, and may load its inputs against one another as
+            // well: a Xyce DIG device puts each input's RLOAD and CLOAD
+            // between the input and its reference rail, which is a node of
+            // its own when DGND or a Y-device's VREF node is not ground.
+            // Reserve full coupling among its node terminals, as a Verilog-A
+            // device reserves among its nodes.
+            let stamps_own_conductances = ports.iter().any(|port| {
+                port.direction == crate::xspice::PortDirection::InOut
+                    && matches!(
+                        port.default_type,
+                        crate::xspice::PortType::Conductance
+                            | crate::xspice::PortType::DifferentialConductance
+                    )
+            });
+            if stamps_own_conductances {
+                for (port, connection) in ports.iter().zip(instance.connections()) {
+                    if port.direction != crate::xspice::PortDirection::In
+                        || !port.default_type.is_analog()
+                    {
+                        continue;
+                    }
+                    let mut push = |node: usize| {
+                        if node > 0 {
+                            inout_analog_nodes.push(node);
+                        }
+                    };
+                    match connection {
+                        crate::xspice::PortConnection::Analog(node) => push(*node),
+                        crate::xspice::PortConnection::Differential(pos, neg)
+                        | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
+                            push(*pos);
+                            push(*neg);
+                        }
+                        crate::xspice::PortConnection::AnalogVector(nodes) => {
+                            nodes.iter().copied().for_each(push);
+                        }
+                        crate::xspice::PortConnection::TypedAnalogVector(elements) => {
+                            for (pos, neg) in elements
+                                .iter()
+                                .filter_map(|element| element.voltage_control_nodes())
+                            {
+                                push(pos);
+                                push(neg);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             inout_analog_nodes.sort_unstable();
             inout_analog_nodes.dedup();
             for &row in &inout_analog_nodes {
