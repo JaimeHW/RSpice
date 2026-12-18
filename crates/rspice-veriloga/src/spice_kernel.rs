@@ -176,7 +176,7 @@ impl KernelBuilder {
     /// The kernel: the operations its outputs need, in the order they were
     /// built, then the output stores in slot order.
     pub fn finish(self) -> Result<Kernel, JitError> {
-        let mut shape = Vec::new();
+        let mut shape = Vec::with_capacity(4 * self.nodes.len());
         let mut live = vec![false; self.nodes.len()];
         for value in self.outputs.iter().flatten() {
             live[value.0 as usize] = true;
@@ -201,6 +201,7 @@ impl KernelBuilder {
         let resolve = |built: &[Option<BuilderValue>], value: Value| {
             built[value.0 as usize].expect("an operand precedes its use")
         };
+        let mut resolved = Vec::new();
         for (index, (node, operands)) in self.nodes.iter().enumerate() {
             if !live[index] {
                 continue;
@@ -238,18 +239,22 @@ impl KernelBuilder {
                     Comparison::NotEqual => CompareOp::Ne,
                 }),
                 Node::Select => NativeOp::IfElse,
-                Node::Call(call) => NativeOp::SpiceCall(call),
+                Node::Call(call) => {
+                    extents.tables |= matches!(
+                        call.function(),
+                        SpiceFunction::Table(..) | SpiceFunction::Lookup(_)
+                    );
+                    NativeOp::SpiceCall(call)
+                }
             };
             shape.extend(node.shape_words());
             shape.push(operands.len() as u64);
             shape.extend(operands.iter().map(|operand| position[operand.0 as usize]));
             position[index] = live_count;
             live_count += 1;
-            let operands = operands
-                .iter()
-                .map(|operand| resolve(&built, *operand))
-                .collect::<Vec<_>>();
-            built[index] = Some(builder.push(op, &operands, ValueType::F64)?);
+            resolved.clear();
+            resolved.extend(operands.iter().map(|operand| resolve(&built, *operand)));
+            built[index] = Some(builder.push(op, &resolved, ValueType::F64)?);
         }
         let mut result = None;
         for (slot, value) in self.outputs.iter().enumerate() {
@@ -308,6 +313,8 @@ struct Extents {
     branches: usize,
     parameters: usize,
     variables: usize,
+    /// Whether a call reads the caller's tables.
+    tables: bool,
 }
 
 impl Extents {
@@ -406,7 +413,7 @@ mod native {
     pub struct NativeKernels {
         entries: Vec<(Entry, Extents)>,
         // Owns the code the entries point into.
-        _memory: ExecutableMemory,
+        memory: ExecutableMemory,
     }
 
     impl std::fmt::Debug for NativeKernels {
@@ -446,10 +453,7 @@ mod native {
                         Ok((entry, kernel.extents))
                     })
                     .collect::<Result<Vec<_>, JitError>>()?;
-                Ok(Self {
-                    entries,
-                    _memory: memory,
-                })
+                Ok(Self { entries, memory })
             }
         }
 
@@ -461,11 +465,17 @@ mod native {
             self.entries.is_empty()
         }
 
+        /// The bytes of executable memory the image holds.
+        pub fn code_bytes(&self) -> usize {
+            self.memory.len()
+        }
+
         /// Run kernel `index` on the arrays, with their tables bound.
         ///
         /// # Panics
         ///
         /// When `index` names no kernel.
+        #[inline]
         pub fn run(&self, index: usize, arrays: Arrays<'_>) -> Result<(), RunError> {
             let (entry, extents) = self.entries[index];
             let Arrays {
@@ -482,7 +492,7 @@ mod native {
             {
                 return Err(RunError::Short);
             }
-            crate::jit::spice::with_tables(tables, || {
+            let mut call = move || {
                 CONTEXT.with(|context| {
                     let mut context = context.borrow_mut();
                     context.voltages = nodes.as_ptr();
@@ -502,7 +512,14 @@ mod native {
                         Ok(())
                     }
                 })
-            })
+            };
+            // Binding the tables costs two thread-local writes; a kernel
+            // that reads none skips them.
+            if extents.tables {
+                crate::jit::spice::with_tables(tables, &mut call)
+            } else {
+                call()
+            }
         }
     }
 }
