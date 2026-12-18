@@ -174,6 +174,24 @@ impl PartialEq for CurrentSourceScale {
 impl Eq for CurrentSourceScale {}
 
 impl Element {
+    /// Whether this element's initial condition holds through every
+    /// operating point in every dialect, the DC solves included, not only the
+    /// transient bias: the state capacitor of a behavioral `idt()`, and the
+    /// held state of a translated code model. Their integral is defined at
+    /// the operating point, not an equilibrium of their input.
+    pub fn holds_initial_condition(&self) -> bool {
+        matches!(
+            self.provenance,
+            ElementProvenance::GeneratedDynamicInternalNode {
+                form: SynthesizedTransferForm::Integral,
+                ..
+            } | ElementProvenance::TranslatedCodeModel {
+                role: CodeModelTranslationRole::HeldState,
+                ..
+            }
+        )
+    }
+
     pub fn current_source_multiplier(&self) -> Value {
         match self.provenance {
             ElementProvenance::MultipliedCurrentSource(scale) => scale.multiplier,

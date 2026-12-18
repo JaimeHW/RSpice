@@ -123,9 +123,7 @@ impl CircuitData {
         let sources = &self.voltage_sources;
         let inductors = &self.inductors;
         let shorted = |index: usize| {
-            inductors.dc_loop_resistance(index).is_none()
-                && (inductors.ic_mode != InductorIcMode::AllOperatingPoints
-                    || inductors.ic.get(index).copied().flatten().is_none())
+            inductors.dc_loop_resistance(index).is_none() && inductors.held_ic(index).is_none()
         };
         let edges: Vec<(DcBranch, NodeId, NodeId)> = (0..sources.names.len())
             .map(|index| {

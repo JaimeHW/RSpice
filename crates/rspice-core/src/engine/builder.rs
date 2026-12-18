@@ -5263,9 +5263,7 @@ fn add_generated_xspice_auto_bridge_capacitor(
     let np = circuit.get_or_create_node(&element.nodes[0]);
     let nn = circuit.get_or_create_node(&element.nodes[1]);
     if let Some(ic) = *initial_voltage {
-        if capacitor_ic_dc_mode(spice_dialect)
-            == crate::netlist::CapacitorIcDcMode::EnforcedConstraint
-        {
+        if holds_initial_condition_through_every_operating_point(element, spice_dialect) {
             let branch = circuit.allocate_branch_named(&element.name);
             circuit.capacitors.add_with_ic_branch(
                 element.name.clone(),
@@ -5288,22 +5286,16 @@ fn add_generated_xspice_auto_bridge_capacitor(
     Ok(())
 }
 
-#[inline]
-/// The state capacitor of a behavioral `idt()`, or of a translated code
-/// model's integrator, holds its initial condition through every operating
-/// point in all dialects: the integral is defined there, not an equilibrium
-/// of its input.
-fn holds_integral_initial_condition(element: &Element) -> bool {
-    matches!(
-        element.provenance,
-        crate::netlist::ElementProvenance::GeneratedDynamicInternalNode {
-            form: crate::netlist::SynthesizedTransferForm::Integral,
-            ..
-        } | crate::netlist::ElementProvenance::TranslatedCodeModel {
-            role: crate::netlist::CodeModelTranslationRole::HeldState,
-            ..
-        }
-    )
+/// Whether an element's IC holds through every operating point, the DC
+/// solves included, not only the transient bias: every IC under Xyce, and a
+/// held state ([`Element::holds_initial_condition`]) in every dialect. A
+/// capacitor holds its IC through a branch of its own; a winding holds its
+/// by the same rule, as a current source in place of its short.
+fn holds_initial_condition_through_every_operating_point(
+    element: &Element,
+    spice_dialect: SpiceDialect,
+) -> bool {
+    spice_dialect == SpiceDialect::Xyce || element.holds_initial_condition()
 }
 
 /// Hands each frequency response, measured or a LAPLACE expression known only
@@ -7328,8 +7320,9 @@ impl Engine {
         circuit.scheduler.xspice_max_event_passes = netlist.options.max_event_passes;
         circuit.inductors.ic_mode = match self.config.spice_dialect {
             SpiceDialect::Ngspice => crate::circuit::InductorIcMode::UicOnly,
-            SpiceDialect::Xyce => crate::circuit::InductorIcMode::AllOperatingPoints,
-            SpiceDialect::BestAvailable => crate::circuit::InductorIcMode::TransientOperatingPoint,
+            SpiceDialect::Xyce | SpiceDialect::BestAvailable => {
+                crate::circuit::InductorIcMode::TransientOperatingPoint
+            }
         };
         if netlist
             .options
@@ -8373,8 +8366,11 @@ impl Engine {
                         evaluator.set_gmin(self.config.convergence_config.junction_gmin_target);
                         evaluator.set_expression_dialect(netlist.params.expression_dialect());
                         if let Some(ic) = *initial_voltage {
-                            let branch_ordinal = (capacitor_ic_dc_mode(self.config.spice_dialect)
-                                == crate::netlist::CapacitorIcDcMode::EnforcedConstraint)
+                            let branch_ordinal =
+                                holds_initial_condition_through_every_operating_point(
+                                    element,
+                                    self.config.spice_dialect,
+                                )
                                 .then(|| circuit.allocate_branch_named(&element.name));
                             circuit.capacitors.add_with_value_expression_and_ic(
                                 element.name.clone(),
@@ -8409,10 +8405,10 @@ impl Engine {
                         self.config.spice_dialect,
                     )?;
                     if let Some(ic) = *initial_voltage {
-                        if capacitor_ic_dc_mode(self.config.spice_dialect)
-                            == crate::netlist::CapacitorIcDcMode::EnforcedConstraint
-                            || holds_integral_initial_condition(element)
-                        {
+                        if holds_initial_condition_through_every_operating_point(
+                            element,
+                            self.config.spice_dialect,
+                        ) {
                             let branch = circuit.allocate_branch_named(&element.name);
                             circuit.capacitors.add_with_ic_branch(
                                 element.name.clone(),
@@ -8531,6 +8527,10 @@ impl Engine {
                             inductance,
                             ic,
                         );
+                        if element.holds_initial_condition() {
+                            let index = circuit.inductors.len() - 1;
+                            circuit.inductors.hold_initial_condition(index);
+                        }
                     } else {
                         circuit
                             .inductors
@@ -12171,6 +12171,13 @@ impl Engine {
                         ports.len()
                     );
                 }
+            }
+        }
+        // Xyce holds every winding's IC through the DC solves too, as it
+        // holds every capacitor's through its branch.
+        if self.config.spice_dialect == SpiceDialect::Xyce {
+            for index in 0..circuit.inductors.len() {
+                circuit.inductors.hold_initial_condition(index);
             }
         }
 

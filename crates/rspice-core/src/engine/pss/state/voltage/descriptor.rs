@@ -204,10 +204,9 @@ impl PssDescriptor {
                 }
             }
         }
-        let winding_ics_active = circuit.inductors.has_dc_initial_conditions();
         for (index, &branch) in circuit.inductors.branch_indices.iter().enumerate() {
-            if winding_ics_active && circuit.inductors.ic[index].is_some() {
-                // Xyce's prescribed-current identity is a bias constraint.
+            if circuit.inductors.held_ic(index).is_some() {
+                // A held IC's prescribed-current identity is a bias constraint.
                 // Release it and restore the physical winding incidence before
                 // adding flux derivatives, just as capacitor IC clamps above
                 // are replaced by their dynamic equations.

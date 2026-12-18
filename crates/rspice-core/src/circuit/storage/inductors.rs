@@ -7,7 +7,10 @@
 
 use super::*;
 
-/// Which bias calculations enforce an authored winding current.
+/// Which bias calculations enforce an authored winding current. A winding
+/// whose IC holds through every operating point, the DC solves included,
+/// says so itself ([`Inductors::hold_initial_condition`]): every winding
+/// with an IC under Xyce, and a held state in every dialect.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum InductorIcMode {
     /// Ngspice reserves element ICs for startup that skips the bias solve.
@@ -15,8 +18,6 @@ pub enum InductorIcMode {
     /// The native compatibility mode enforces ICs for transient bias only.
     #[default]
     TransientOperatingPoint,
-    /// Xyce enforces ICs in both DC and transient operating points.
-    AllOperatingPoints,
 }
 
 /// The resistance QSPICE gives every inductor in a DC solve. RSpice gives it
@@ -46,6 +47,9 @@ pub struct Inductors {
     pub ic: Vec<Option<Value>>,
     /// Bias policy; the authored `ic` values remain available to UIC in every mode.
     pub ic_mode: InductorIcMode,
+    /// The windings whose IC holds through every operating point, the DC
+    /// solves included. Empty when none does.
+    held: Vec<bool>,
     /// The windings the DC solve gives [`DC_LOOP_RESISTANCE`] in place of a
     /// short, because they close a loop of fixed DC branch voltages
     /// ([`crate::circuit::CircuitData::resolve_dc_inductor_loops`]). Empty when
@@ -118,20 +122,46 @@ impl Inductors {
         self.ic.iter().any(Option::is_some)
     }
 
+    /// Hold winding `index`'s IC through every operating point, the DC
+    /// solves included, as a current source in place of its short.
+    pub(crate) fn hold_initial_condition(&mut self, index: usize) {
+        if self.held.len() < self.names.len() {
+            self.held.resize(self.names.len(), false);
+        }
+        self.held[index] = true;
+    }
+
+    /// The current winding `index` holds through every operating point.
+    #[inline]
+    pub(crate) fn held_ic(&self, index: usize) -> Option<Value> {
+        if self.held.get(index).copied().unwrap_or(false) {
+            self.ic[index]
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn operating_point_ic(&self, index: usize) -> Option<Value> {
         if self.ic_mode == InductorIcMode::UicOnly {
-            None
+            self.held_ic(index)
         } else {
             self.ic[index]
         }
     }
 
     pub(crate) fn has_operating_point_initial_conditions(&self) -> bool {
-        self.ic_mode != InductorIcMode::UicOnly && self.has_explicit_initial_conditions()
+        if self.ic_mode == InductorIcMode::UicOnly {
+            self.has_dc_initial_conditions()
+        } else {
+            self.has_explicit_initial_conditions()
+        }
     }
 
     pub(crate) fn has_dc_initial_conditions(&self) -> bool {
-        self.ic_mode == InductorIcMode::AllOperatingPoints && self.has_explicit_initial_conditions()
+        self.held
+            .iter()
+            .zip(&self.ic)
+            .any(|(&held, ic)| held && ic.is_some())
     }
 
     /// The resistance the DC solve gives winding `index` in place of a
@@ -156,8 +186,8 @@ impl Inductors {
     /// At DC, an ideal inductor is a short circuit:
     /// V(np) - V(nn) = 0 with unconstrained branch current, or
     /// V(np) - V(nn) = R*I for a winding that closes a loop of fixed DC
-    /// branch voltages ([`Self::dc_loop_resistance`]). Xyce's authored IC
-    /// replaces this short with a fixed-current equation during bias.
+    /// branch voltages ([`Self::dc_loop_resistance`]). A held IC
+    /// ([`Self::held_ic`]) replaces this short with a fixed-current equation.
     #[inline]
     pub fn stamp_dc_short_direct(
         &self,
@@ -165,15 +195,23 @@ impl Inductors {
         rhs: &mut [Value],
         num_nodes: usize,
     ) {
-        if self.ic_mode == InductorIcMode::AllOperatingPoints {
-            self.stamp_transient_operating_point_direct(matrix, rhs, num_nodes);
-            return;
-        }
         for i in 0..self.names.len() {
             let np = self.node_pos[i];
             let nn = self.node_neg[i];
             let br_ordinal = self.branch_indices[i];
             let br = num_nodes + br_ordinal;
+
+            if let Some(current) = self.held_ic(i) {
+                if np > 0 {
+                    rhs[np - 1] -= current;
+                }
+                if nn > 0 {
+                    rhs[nn - 1] += current;
+                }
+                matrix.add(br - 1, br - 1, 1.0);
+                rhs[br - 1] = current;
+                continue;
+            }
 
             if np > 0 {
                 matrix.add(br - 1, np - 1, 1.0);
@@ -343,9 +381,7 @@ impl Inductors {
     #[inline]
     pub fn stamp_dc_short(&self, matrix: &mut TripletMatrix, rhs: &mut [Value], num_nodes: usize) {
         for i in 0..self.names.len() {
-            if let Some(current) =
-                self.ic[i].filter(|_| self.ic_mode == InductorIcMode::AllOperatingPoints)
-            {
+            if let Some(current) = self.held_ic(i) {
                 if self.node_pos[i] > 0 {
                     rhs[self.node_pos[i] - 1] -= current;
                 }

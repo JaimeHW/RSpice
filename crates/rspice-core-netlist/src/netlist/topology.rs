@@ -872,10 +872,13 @@ fn dc_conduction_groups(
         // saves it for a UIC transient instead and leaves the DC node free.
         // Treating it as conducting either way costs only detection on the
         // ngspice reading, where refusing would instead be wrong under Xyce's.
+        // A held state's holds in every dialect.
         ElementKind::Capacitor {
             initial_voltage: Some(_),
             ..
-        } if capacitor_ic_mode == CapacitorIcDcMode::EnforcedConstraint => {
+        } if capacitor_ic_mode == CapacitorIcDcMode::EnforcedConstraint
+            || element.holds_initial_condition() =>
+        {
             return Ok(LeadGroups::AllTerminals);
         }
         // Open at DC: a capacitor blocks it, and a source that prescribes a
@@ -883,7 +886,7 @@ fn dc_conduction_groups(
         ElementKind::Inductor {
             initial_current: Some(_),
             ..
-        } if inductor_ic_enforced => Vec::new(),
+        } if inductor_ic_enforced || element.holds_initial_condition() => Vec::new(),
         ElementKind::Capacitor { .. }
         | ElementKind::CurrentSource(_)
         | ElementKind::Cccs { .. }
