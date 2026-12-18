@@ -985,7 +985,8 @@ impl Engine {
 
         // dctran.c first seeds delta as MIN(TSTOP/100, TSTEP)/10, then
         // cuts the first timepoint after the t=0 breakpoint by another 10.
-        (stop_window.min(step_seed) / 100.0).max(1e-30)
+        // It scales with the run at any time scale.
+        (stop_window.min(step_seed) / 100.0).max(Value::MIN_POSITIVE)
     }
 
     #[inline]
@@ -1020,7 +1021,10 @@ impl Engine {
             Value::INFINITY
         };
 
-        requested.min(restart_bound).min(maximum).max(1.0e-30)
+        requested
+            .min(restart_bound)
+            .min(maximum)
+            .max(Value::MIN_POSITIVE)
     }
 
     /// `breakpoint_gap` is the distance from the start to the first
@@ -1129,34 +1133,35 @@ impl Engine {
         hinted_max_step: Value,
         preferred_min_timestep: Value,
     ) -> Value {
-        let hinted_max_step = if hinted_max_step.is_finite() && hinted_max_step > 0.0 {
-            hinted_max_step
-        } else {
-            0.0
-        };
         let preferred_min_timestep =
             if preferred_min_timestep.is_finite() && preferred_min_timestep > 0.0 {
                 preferred_min_timestep
             } else {
                 Value::INFINITY
             };
-        let ngspice_delmin = (hinted_max_step * 1e-11).max(1e-30);
+        // ngspice's CKTdelmin, 1e-11 of the step at any time scale: a floor
+        // would exceed the steps of a run over attoseconds.
+        let ngspice_delmin = if hinted_max_step.is_finite() && hinted_max_step > 0.0 {
+            hinted_max_step * 1e-11
+        } else {
+            1e-30
+        };
 
         preferred_min_timestep.min(ngspice_delmin)
     }
 
     #[inline]
     pub(in crate::engine) fn ngspice_breakpoint_tolerance(hinted_max_step: Value) -> Value {
-        let hinted_max_step = if hinted_max_step.is_finite() && hinted_max_step > 0.0 {
-            hinted_max_step
-        } else {
-            0.0
-        };
-
         // Local ngspice is built with XSPICE, so dctran.c initializes
         // CKTminBreak to 10 * CKTdelmin, and traninit.c sets CKTdelmin to
-        // 1e-11 * CKTmaxStep.
-        (hinted_max_step * 1e-10).max(1e-30)
+        // 1e-11 * CKTmaxStep. It scales with the step at any time scale: a
+        // floor would merge every breakpoint of a run whose steps are
+        // shorter than it. Without a usable step it is 1e-30.
+        if hinted_max_step.is_finite() && hinted_max_step > 0.0 {
+            hinted_max_step * 1e-10
+        } else {
+            1e-30
+        }
     }
 }
 

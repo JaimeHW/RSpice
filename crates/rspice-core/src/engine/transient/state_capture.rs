@@ -187,14 +187,17 @@ impl<'a> TransientStateCapture<'a> {
     ///
     /// A run that passes a requested time without landing on it is refused:
     /// the requested times are breakpoints, so that is a defect, not a
-    /// state the caller could use.
+    /// state the caller could use. A point lands on one within `landing`,
+    /// the run's own breakpoint tolerance, and never farther than Xyce's
+    /// equality tolerance: a run over attoseconds steps closer than that,
+    /// and its point a step short of the time is not the state there.
     pub(in crate::engine) fn offer(
         &self,
         time: Value,
         circuit: &CircuitData,
         solution: &[Value],
         matrix: &crate::solver::StaticMatrix,
-        step: Option<AcceptedStep>,
+        (step, landing): (Option<AcceptedStep>, Value),
     ) -> Result<bool, SimulationError> {
         if let Some(observer) = self.observer {
             observer(time, circuit, solution, step)?;
@@ -203,7 +206,9 @@ impl<'a> TransientStateCapture<'a> {
         let Some(&requested) = self.times.get(captured.len()) else {
             return Ok(self.stops_at_last);
         };
-        let tolerance = XYCE_BREAKPOINT_TOLERANCE.max(requested.abs() * Value::EPSILON * 4.0);
+        let tolerance = XYCE_BREAKPOINT_TOLERANCE
+            .min(landing)
+            .max(requested.abs() * Value::EPSILON * 4.0);
         if (time - requested).abs() <= tolerance {
             captured.push(CapturedTransientState {
                 time,

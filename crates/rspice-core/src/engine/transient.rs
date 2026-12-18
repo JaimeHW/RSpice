@@ -6322,7 +6322,7 @@ impl Engine {
             // run starts at t = 0, sitting on a breakpoint: the cap is the gap
             // to the next breakpoint, not that breakpoint's absolute time.
             configured_initial_step
-                .map(|step| step.max(1e-30))
+                .map(|step| step.max(Value::MIN_POSITIVE))
                 .unwrap_or_else(|| {
                     Self::ngspice_initial_timestep_from(
                         resume_time,
@@ -8789,7 +8789,13 @@ impl Engine {
         // The starting point is accepted state too, so a capture requested at
         // the run's first time is taken here.
         if let Some(capture) = state_capture
-            && capture.offer(t, &circuit, &solution, &matrix, None)?
+            && capture.offer(
+                t,
+                &circuit,
+                &solution,
+                &matrix,
+                (None, breakpoints.merge_tolerance()),
+            )?
         {
             tstop = t;
         }
@@ -13500,12 +13506,15 @@ impl Engine {
                             &circuit,
                             &solution,
                             &matrix,
-                            Some(state_capture::AcceptedStep {
-                                step: t - accepted_from,
-                                coefficients: coeff,
-                                follows: switch_crossings.follows(accepted_from, t),
-                                dated_by: switch_crossings.dated_by(accepted_from),
-                            }),
+                            (
+                                Some(state_capture::AcceptedStep {
+                                    step: t - accepted_from,
+                                    coefficients: coeff,
+                                    follows: switch_crossings.follows(accepted_from, t),
+                                    dated_by: switch_crossings.dated_by(accepted_from),
+                                }),
+                                breakpoints.merge_tolerance(),
+                            ),
                         )?,
                         None => false,
                     };
@@ -14352,12 +14361,15 @@ impl Engine {
                     &circuit,
                     &solution,
                     &matrix,
-                    Some(state_capture::AcceptedStep {
-                        step: t - accepted_from,
-                        coefficients: coeff,
-                        follows: switch_crossings.follows(accepted_from, t),
-                        dated_by: switch_crossings.dated_by(accepted_from),
-                    }),
+                    (
+                        Some(state_capture::AcceptedStep {
+                            step: t - accepted_from,
+                            coefficients: coeff,
+                            follows: switch_crossings.follows(accepted_from, t),
+                            dated_by: switch_crossings.dated_by(accepted_from),
+                        }),
+                        breakpoints.merge_tolerance(),
+                    ),
                 )?,
                 None => false,
             };

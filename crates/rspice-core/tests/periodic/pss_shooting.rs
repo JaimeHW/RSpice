@@ -4190,3 +4190,63 @@ fn event_shooting_keeps_a_prescribed_ripple_voltage_independent_of_dc_bias() {
         }
     }
 }
+
+/// Beside a switch, a PWL current scaled to a period of 1 µs, 1e-18 s or
+/// 1e-30 s keeps its winding's voltage, as native shooting's does
+/// (`prescribed_pwl_current_preserves_its_physical_voltage_under_time_scaling`).
+/// At 1e-18 s the winding rang by 13655 V, and at 1e-30 s the orbit came
+/// back with no samples.
+#[test]
+fn event_shooting_keeps_a_prescribed_winding_voltage_under_time_scaling() {
+    for period in [1e-6, 1e-18, 1e-30] {
+        let netlist = Netlist::parse(&format!(
+            "scaled PWL winding current beside an idle switch\nI1 0 a PWL(0 0 {:e} 1m {period:e} 0) R=0\nL1 a out {:e}\nR1 out 0 1k\n{IDLE_SWITCH}.end\n",
+            period / 2.0,
+            1000.0 * period,
+        ))
+        .unwrap();
+        let analysis = Engine::default()
+            .run_pss(
+                &netlist,
+                PssConfig::new(1.0 / period)
+                    .with_tstab_periods(0)
+                    .with_points_per_period(128),
+            )
+            .unwrap_or_else(|error| panic!("period={period:e}: {error}"));
+        assert!(!analysis.mesh.is_empty(), "the switch takes event shooting");
+        let result = &analysis.result;
+        assert!(
+            result.time.len() > 128,
+            "period={period:e}: {} samples",
+            result.time.len()
+        );
+        let node = |name: &str| {
+            result
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(name))
+                .unwrap()
+        };
+        for (index, &time) in result.time.iter().enumerate() {
+            let phase = time / period;
+            let current_voltage = if phase < 0.5 {
+                2.0 * phase
+            } else {
+                2.0 * (1.0 - phase)
+            };
+            let falling = phase > 0.5 - 1e-9 && phase < 1.0 - 1e-9;
+            let winding_voltage = if falling { -2.0 } else { 2.0 };
+            let output = result.waveforms[node("out")].values[index];
+            let input = result.waveforms[node("a")].values[index];
+            assert!(
+                (output - current_voltage).abs() < 1e-12,
+                "period={period:e}, phase={phase}: OUT={output}"
+            );
+            assert!(
+                (input - output - winding_voltage).abs() < 1e-12,
+                "period={period:e}, phase={phase}: winding={}",
+                input - output
+            );
+        }
+    }
+}
