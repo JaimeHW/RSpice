@@ -163,6 +163,12 @@ impl ExecutionRunner {
             );
         }
 
+        // A tolerance the deck states was derived from the deck, so it is
+        // applied exactly; the corpus-wide default keeps the comparator's
+        // waveform-scale floors and timing allowances.
+        let stated_tolerance = self.oracle_tolerance(key);
+        let (relative_tolerance, absolute_tolerance) =
+            stated_tolerance.unwrap_or((ORACLE_RELATIVE_TOLERANCE, ORACLE_ABSOLUTE_TOLERANCE));
         for (analysis, label) in netlist.analyses.iter().zip(&analyses) {
             let oracle = match references
                 .as_ref()
@@ -171,9 +177,10 @@ impl ExecutionRunner {
             {
                 Ok(content) => content.flatten().map(|content| {
                     let config = TestRunnerConfig {
-                        relative_tolerance: ORACLE_RELATIVE_TOLERANCE,
-                        absolute_tolerance: ORACLE_ABSOLUTE_TOLERANCE,
+                        relative_tolerance,
+                        absolute_tolerance,
                         max_mismatches: 10,
+                        exact_tolerance: stated_tolerance.is_some(),
                         ..TestRunnerConfig::default()
                     };
                     NgspiceOracleRunner::new_checked_in_oracle(&self.root, config)

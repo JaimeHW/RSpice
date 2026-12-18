@@ -263,6 +263,9 @@ struct ManifestEntry {
     extended: bool,
     measures: bool,
     control: bool,
+    /// The deck's own oracle tolerance, `(relative, absolute)`, in place of
+    /// [`ORACLE_RELATIVE_TOLERANCE`] and [`ORACLE_ABSOLUTE_TOLERANCE`].
+    tolerance: Option<(f64, f64)>,
 }
 
 impl ExecutionRunner {

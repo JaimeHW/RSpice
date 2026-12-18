@@ -440,6 +440,11 @@ pub struct TestRunnerConfig {
     /// Generated parity suites should set this to compare the exact
     /// instrumented deck that RSpice is executing.
     pub live_ngspice_direct_decks: bool,
+    /// Judge every value by `relative_tolerance` and `absolute_tolerance`
+    /// alone: no waveform-scale floors and no transient timing, envelope or
+    /// event-step allowances. For a reference whose tolerance was derived
+    /// from its deck, where those allowances would loosen it unseen.
+    pub exact_tolerance: bool,
 }
 
 impl Default for TestRunnerConfig {
@@ -455,6 +460,7 @@ impl Default for TestRunnerConfig {
             live_ngspice_exe: None,
             live_ngspice_timeout_ms: None,
             live_ngspice_direct_decks: false,
+            exact_tolerance: false,
         }
     }
 }

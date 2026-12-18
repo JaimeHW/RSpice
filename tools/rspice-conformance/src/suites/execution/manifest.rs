@@ -18,6 +18,14 @@
 //! `!control` requires ordered execution and matching `.control.json` and
 //! `.control.oracle.json` sidecars. It qualifies every declared run occurrence
 //! and presentation-vector resolution, without asserting plot rendering.
+//!
+//! `!rel=<r> !abs=<a>` give a deck its own oracle tolerance, derived from the
+//! deck (its `.options` and what its models can differ by), in place of the
+//! corpus-wide default. Both are required together; a malformed or lone
+//! marker is a manifest error rather than a silent fall-back to the looser
+//! default. A stated tolerance is applied exactly: without the comparator's
+//! waveform-scale floors or its transient timing allowances, which would
+//! loosen a derived bound unseen.
 
 use super::*;
 
@@ -29,6 +37,10 @@ const EXTENDED_MARKER: &str = "!extended";
 const MEASURES_MARKER: &str = "!measures";
 /// Execute the ordered script and compare every declared run occurrence.
 const CONTROL_MARKER: &str = "!control";
+/// A deck's own relative oracle tolerance.
+const RELATIVE_MARKER: &str = "!rel=";
+/// A deck's own absolute oracle tolerance.
+const ABSOLUTE_MARKER: &str = "!abs=";
 
 pub(super) fn load(root: &Path) -> HashMap<String, ManifestEntry> {
     let Ok(content) = std::fs::read_to_string(root.join(FILE_NAME)) else {
@@ -62,6 +74,10 @@ fn parse(content: &str, root: &Path) -> HashMap<String, ManifestEntry> {
             continue;
         };
 
+        let tolerance = match deck_tolerance(note) {
+            Ok(tolerance) => tolerance,
+            Err(error) => panic!("{}/{FILE_NAME}:{}: {error}", root.display(), index + 1),
+        };
         manifest.insert(
             normalize_key(path),
             ManifestEntry {
@@ -69,10 +85,37 @@ fn parse(content: &str, root: &Path) -> HashMap<String, ManifestEntry> {
                 extended: note.contains(EXTENDED_MARKER),
                 measures: note.contains(MEASURES_MARKER),
                 control: note.contains(CONTROL_MARKER),
+                tolerance,
             },
         );
     }
     manifest
+}
+
+/// Read a row's `!rel=` and `!abs=` markers, which come as a pair.
+fn deck_tolerance(note: &str) -> Result<Option<(f64, f64)>, String> {
+    let marker = |prefix: &str| -> Result<Option<f64>, String> {
+        let mut values = note
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix(prefix));
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err(format!("{prefix} appears twice"));
+        }
+        match value.parse::<f64>() {
+            Ok(value) if value.is_finite() && value > 0.0 => Ok(Some(value)),
+            _ => Err(format!("{prefix}{value} is not a positive number")),
+        }
+    };
+    match (marker(RELATIVE_MARKER)?, marker(ABSOLUTE_MARKER)?) {
+        (Some(relative), Some(absolute)) => Ok(Some((relative, absolute))),
+        (None, None) => Ok(None),
+        _ => Err(format!(
+            "{RELATIVE_MARKER} and {ABSOLUTE_MARKER} must be given together"
+        )),
+    }
 }
 
 pub(super) fn normalize_key(path: &str) -> String {
@@ -106,6 +149,14 @@ impl ExecutionRunner {
         self.manifest
             .get(&normalize_key(key))
             .is_some_and(|entry| entry.control)
+    }
+
+    /// The deck's own `(relative, absolute)` oracle tolerance, when the
+    /// manifest states one.
+    pub fn oracle_tolerance(&self, key: &str) -> Option<(f64, f64)> {
+        self.manifest
+            .get(&normalize_key(key))
+            .and_then(|entry| entry.tolerance)
     }
 }
 
@@ -144,5 +195,20 @@ mod tests {
         );
         // An unparsable contract must not become an exemption.
         assert!(!manifest.contains_key("bad.cir"));
+    }
+
+    #[test]
+    fn manifest_reads_a_deck_tolerance_only_as_a_pair() {
+        let manifest = parse(
+            "own.cir\texecutes\tderived bound !rel=2e-6 !abs=2e-9\n\
+             default.cir\texecutes\tno marker\n",
+            Path::new("corpus"),
+        );
+        assert_eq!(manifest["own.cir"].tolerance, Some((2e-6, 2e-9)));
+        assert_eq!(manifest["default.cir"].tolerance, None);
+        assert!(deck_tolerance("!rel=1e-3").is_err());
+        assert!(deck_tolerance("!rel=1e-3 !abs=-1").is_err());
+        assert!(deck_tolerance("!rel=x !abs=1e-9").is_err());
+        assert!(deck_tolerance("!rel=1e-3 !rel=1e-4 !abs=1e-9").is_err());
     }
 }

@@ -364,6 +364,9 @@ impl TestRunner {
         actual_series: &[f64],
     ) -> f64 {
         let mut floor = self.config.absolute_tolerance;
+        if self.config.exact_tolerance {
+            return floor;
+        }
         let normalized = Self::normalize_variable_name(var);
         let expected_scale = expected_series
             .y
@@ -421,7 +424,7 @@ impl TestRunner {
         result: &rspice_core::SimulationResult,
     ) -> f64 {
         let mut floor = self.config.absolute_tolerance;
-        if Self::parse_voltage_probe(probe).is_some() {
+        if Self::parse_voltage_probe(probe).is_some() && !self.config.exact_tolerance {
             let expected_scale = reference
                 .node_voltages
                 .iter()
@@ -708,6 +711,29 @@ mod envelope_neighbor_tests {
         // a settled-level error there is a genuine accuracy failure.
         let reference = series(&[0.20, 0.50, 0.30, 0.30, 0.30]);
         assert!(!runner().matches_within_reference_envelope(&reference, 3, 0.32, 1e-12));
+    }
+
+    /// A stated tolerance is the whole bound: a 2 V trace keeps no 0.2 mV
+    /// waveform-scale floor under it.
+    #[test]
+    fn an_exact_tolerance_takes_no_waveform_scale_floor() {
+        let reference = series(&[0.0, 2.0]);
+        let exact = TestRunner::new(
+            std::env::temp_dir(),
+            TestRunnerConfig {
+                absolute_tolerance: 2e-9,
+                exact_tolerance: true,
+                ..TestRunnerConfig::default()
+            },
+        );
+        assert_eq!(
+            exact.series_absolute_tolerance_floor("v(out)", &reference, &[0.0, 2.0]),
+            2e-9
+        );
+        assert_eq!(
+            runner().series_absolute_tolerance_floor("v(out)", &reference, &[0.0, 2.0]),
+            2e-4
+        );
     }
 }
 

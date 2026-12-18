@@ -779,7 +779,10 @@ impl TestRunner {
             let absolute_tolerance =
                 self.series_absolute_tolerance_floor(var, expected_series, &actual_series);
             let ref_monotonic = Self::is_monotonic_axis(&expected_series.x);
-            let time_axis = Self::normalize_variable_name(&reference.x_name) == "time";
+            // The timing, envelope and event-step allowances below apply only
+            // to transient rows, and never under an exact tolerance.
+            let time_axis = Self::normalize_variable_name(&reference.x_name) == "time"
+                && !self.config.exact_tolerance;
             if sim_monotonic && ref_monotonic {
                 for (idx, (&x_ref, &expected)) in expected_series
                     .x
