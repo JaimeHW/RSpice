@@ -5530,6 +5530,7 @@ fn pspice_u_timing_from_token(
         timing_model,
         delay_mode: pspice_u_delay_mode(fields, fields.len(), params, line_num),
         power_pins: None,
+        xyce_y_device: false,
     })
 }
 
@@ -6657,12 +6658,9 @@ pub(super) enum XyceYDeviceOwnership {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum XyceYDeviceLowering {
     Memristor,
-    /// Fixed-arity combinational gate on the legacy XSPICE digital bridge.
-    LegacyGate,
-    /// `YNOT`/`YINV`, which have both a legacy four-field form and Xyce's
-    /// rail-referenced six-field form.
-    Inverter,
-    LegacyFlipFlopD,
+    /// A DIG device: the U-device it is the deprecated form of, with its
+    /// rails from the line's rail nodes or its card's VLO and VHI.
+    Digital,
     /// `YADC`, the multi-bit `adc` code model once its card is read.
     AnalogToDigital,
 }
@@ -6868,9 +6866,9 @@ impl XyceYDeviceFamily {
             | Self::GateNor
             | Self::GateOr
             | Self::GateXnor
-            | Self::GateXor => Ownership::DigitalXspiceBridge(Lowering::LegacyGate),
-            Self::Inverter => Ownership::DigitalXspiceBridge(Lowering::Inverter),
-            Self::FlipFlopD => Ownership::DigitalXspiceBridge(Lowering::LegacyFlipFlopD),
+            | Self::GateXor
+            | Self::Inverter
+            | Self::FlipFlopD => Ownership::DigitalXspiceBridge(Lowering::Digital),
             Self::AnalogToDigitalConverter => {
                 Ownership::DigitalXspiceBridge(Lowering::AnalogToDigital)
             }
@@ -6944,7 +6942,7 @@ fn lower_xyce_ydevice(
             XyceYDeviceLowering::Memristor => {
                 parse_xyce_memristor(stream, line_num, elements, params, defer_simple_param_refs)
             }
-            XyceYDeviceLowering::LegacyGate => parse_xyce_y_legacy_gate(
+            XyceYDeviceLowering::Digital => parse_xyce_y_digital(
                 stream,
                 line_num,
                 elements,
@@ -6952,23 +6950,6 @@ fn lower_xyce_ydevice(
                 defer_simple_param_refs,
                 family,
             ),
-            XyceYDeviceLowering::Inverter => {
-                if xyce_ydevice_remaining_fields(stream) < 6 {
-                    parse_xyce_y_legacy_gate(
-                        stream,
-                        line_num,
-                        elements,
-                        params,
-                        defer_simple_param_refs,
-                        family,
-                    )
-                } else {
-                    parse_xyce_y_not(stream, line_num, elements, canonical)
-                }
-            }
-            XyceYDeviceLowering::LegacyFlipFlopD => {
-                parse_xyce_y_legacy_dff(stream, line_num, elements, params)
-            }
             XyceYDeviceLowering::AnalogToDigital => {
                 parse_xyce_yadc(stream, line_num, elements, params, defer_simple_param_refs)
             }
@@ -7027,30 +7008,58 @@ fn lower_xyce_ydevice(
     }
 }
 
-fn xyce_ydevice_remaining_fields(stream: &TokenStream) -> usize {
+/// How many fields a Y-device line gives before its first `NAME=value`
+/// parameter: its instance name, its nodes and its model.
+fn xyce_ydevice_positional_fields(stream: &TokenStream) -> usize {
     let mut probe = stream.clone();
-    probe
+    let tokens: Vec<Token> = probe
         .collect_line()
         .into_iter()
         .filter(|token| !matches!(token.kind, TokenKind::Comma))
-        .count()
+        .collect();
+    tokens
+        .windows(2)
+        .position(|pair| matches!(pair[1].kind, TokenKind::Equals))
+        .unwrap_or(tokens.len())
 }
 
-/// XSPICE digital-bridge model and input arity for a legacy Xyce gate keyword.
-const fn xyce_legacy_y_gate_spec(family: XyceYDeviceFamily) -> Option<(&'static str, usize)> {
-    match family {
-        XyceYDeviceFamily::GateAnd => Some(("xyce_legacy_d_and", 2)),
-        XyceYDeviceFamily::GateNand => Some(("xyce_legacy_d_nand", 2)),
-        XyceYDeviceFamily::GateNor => Some(("xyce_legacy_d_nor", 2)),
-        XyceYDeviceFamily::GateOr => Some(("xyce_legacy_d_or", 2)),
-        XyceYDeviceFamily::GateXnor => Some(("xyce_legacy_d_xnor", 2)),
-        XyceYDeviceFamily::GateXor => Some(("xyce_legacy_d_xor", 2)),
-        XyceYDeviceFamily::Inverter => Some(("xyce_legacy_d_inverter", 1)),
-        _ => None,
-    }
+/// The U-device a Y-device DIG keyword is the deprecated form of: its XSPICE
+/// model and its pin counts.
+#[derive(Debug, Clone, Copy)]
+struct XyceYDigitalSpec {
+    model: &'static str,
+    inputs: usize,
+    outputs: usize,
 }
 
-fn parse_xyce_y_legacy_gate(
+const fn xyce_y_digital_spec(family: XyceYDeviceFamily) -> Option<XyceYDigitalSpec> {
+    let (model, inputs, outputs) = match family {
+        XyceYDeviceFamily::GateAnd => ("d_and", 2, 1),
+        XyceYDeviceFamily::GateNand => ("d_nand", 2, 1),
+        XyceYDeviceFamily::GateNor => ("d_nor", 2, 1),
+        XyceYDeviceFamily::GateOr => ("d_or", 2, 1),
+        XyceYDeviceFamily::GateXnor => ("d_xnor", 2, 1),
+        XyceYDeviceFamily::GateXor => ("d_xor", 2, 1),
+        XyceYDeviceFamily::Inverter => ("d_inverter", 1, 1),
+        XyceYDeviceFamily::FlipFlopD => ("d_dff", 4, 2),
+        _ => return None,
+    };
+    Some(XyceYDigitalSpec {
+        model,
+        inputs,
+        outputs,
+    })
+}
+
+/// Parse one of Xyce's deprecated Y-device DIG lines,
+/// `Y<TYPE> name [low high] pins... model [IC=...]`, onto the U-device it is
+/// the deprecated form of.
+///
+/// Xyce gives a Y-device a node for each of VLO, VHI and VREF its DIG card
+/// leaves out, in that order and ahead of its pins (`N_DEV_Digital.C`).
+/// RSpice reads VREF from the card, so the line names two rail nodes, VLO's
+/// and VHI's, or none. The builder checks that against the card.
+fn parse_xyce_y_digital(
     stream: &mut TokenStream,
     line_num: usize,
     elements: &mut Vec<Element>,
@@ -7059,74 +7068,100 @@ fn parse_xyce_y_legacy_gate(
     family: XyceYDeviceFamily,
 ) -> Result<(), ParseError> {
     let keyword = family.keywords()[0];
-    let Some((model, input_count)) = xyce_legacy_y_gate_spec(family) else {
+    let Some(spec) = xyce_y_digital_spec(family) else {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!("the Xyce Y-device family '{keyword}' has no digital lowering"),
+        });
+    };
+    let pins = spec.inputs + spec.outputs;
+    // The fields around the nodes are the instance name and the model.
+    let fields = xyce_ydevice_positional_fields(stream);
+    let Some(rail_nodes) = fields.checked_sub(pins + 2) else {
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "the Xyce Y-device family '{keyword}' has no legacy digital-gate lowering"
+                "Xyce {keyword} device needs {pins} pins and a model, but the line gives {} \
+                 fields after its name",
+                fields.saturating_sub(1)
             ),
         });
     };
     let instance_name = expect_element_name(stream, line_num)?;
-    let mut inputs = Vec::with_capacity(input_count);
-    for _ in 0..input_count {
-        inputs.push(expect_node(stream, line_num)?);
-    }
-    let output = expect_node(stream, line_num)?;
-    let timing_model = expect_model_name(stream, line_num)?;
-    let mut instance_params = Vec::new();
-    let mut expr_params = Vec::new();
-
-    while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-        skip_commas(stream);
-        if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-            break;
+    let power_pins = match rail_nodes {
+        0 => None,
+        2 => {
+            let low = expect_node(stream, line_num)?;
+            let high = expect_node(stream, line_num)?;
+            Some((high, low))
         }
-        let parameter = expect_ident(stream, line_num)?.to_ascii_uppercase();
-        if !stream.consume(&TokenKind::Equals) {
-            return Err(ParseError::Syntax {
-                line: line_num,
-                message: format!(
-                    "Legacy Xyce {keyword} device parameter '{parameter}' requires '='"
+        1 | 3 => {
+            return Err(ParseError::UnsupportedCapability {
+                origin: NetlistSourceLocation::in_memory(line_num),
+                capability: "netlist.xyce.ydevice.reference_node",
+                detail: format!(
+                    "{instance_name}: this {keyword} line names {rail_nodes} rail nodes. Xyce \
+                     adds a node for each of VLO, VHI and VREF that the DIG card leaves out. \
+                     RSpice reads VREF from the card, and VLO and VHI either both from the \
+                     card or both from nodes, so the line must name two rail nodes or none"
                 ),
             });
         }
-        let value_token = stream.peek().clone();
-        stream.advance();
-        if parameter.eq_ignore_ascii_case("IC") {
-            let raw_value = value_token.kind.to_string();
-            let (resolved, deferred) = parse_digital_gate_ic_value(
-                &raw_value,
-                params,
-                defer_simple_param_refs,
-                "Legacy Xyce Y-device",
-                &instance_name,
-                line_num,
-            )?;
-            if let Some(value) = resolved {
-                instance_params.push(("ic".to_string(), value));
-            }
-            if let Some(expression) = deferred {
-                expr_params.push(("ic".to_string(), expression));
-            }
+        _ => {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "Xyce {keyword} device {instance_name} names {} nodes; it takes {pins} \
+                     pins and at most two rail nodes",
+                    rail_nodes + pins
+                ),
+            });
         }
-    }
-
-    let input_port = if input_count == 1 {
-        XspicePort::Digital(inputs[0].clone())
-    } else {
-        XspicePort::DigitalVector(inputs)
     };
+    let mut nodes = Vec::with_capacity(pins);
+    for _ in 0..pins {
+        nodes.push(expect_node(stream, line_num)?);
+    }
+    let timing_model = expect_model_name(stream, line_num)?;
+    let (instance_params, expr_params) = match family {
+        XyceYDeviceFamily::FlipFlopD => (
+            parse_xyce_y_flip_flop_params(stream, line_num, params, keyword)?,
+            Vec::new(),
+        ),
+        _ => parse_xyce_y_gate_params(
+            stream,
+            line_num,
+            params,
+            defer_simple_param_refs,
+            keyword,
+            &instance_name,
+        )?,
+    };
+
+    let (inputs, outputs) = nodes.split_at(spec.inputs);
+    let mut ports = match family {
+        // Xyce orders a DFF's inputs PREB, CLRB, CLK, D; the U-device
+        // lowering takes D, CLK, PREB, CLRB.
+        XyceYDeviceFamily::FlipFlopD => [3, 2, 0, 1]
+            .into_iter()
+            .map(|index| XspicePort::Digital(inputs[index].clone()))
+            .collect(),
+        _ if spec.inputs == 1 => vec![XspicePort::Digital(inputs[0].clone())],
+        _ => vec![XspicePort::DigitalVector(inputs.to_vec())],
+    };
+    ports.extend(outputs.iter().cloned().map(XspicePort::Digital));
+
     elements.push(Element {
         name: instance_name,
         kind: ElementKind::Xspice {
-            model: model.to_string(),
+            model: spec.model.to_string(),
             pspice_u_timing: Some(PspiceUTiming {
                 timing_model,
                 delay_mode: PspiceUTimingMode::Typ,
-                power_pins: None,
+                power_pins,
+                xyce_y_device: true,
             }),
-            ports: vec![input_port, XspicePort::Digital(output)],
+            ports,
             params: instance_params,
             expr_params,
             string_params: Vec::new(),
@@ -7142,22 +7177,18 @@ fn parse_xyce_y_legacy_gate(
     Ok(())
 }
 
-fn parse_xyce_y_legacy_dff(
+/// A Y-device gate's parameters: its `IC`, which may name a subcircuit
+/// parameter resolved when the deck is flattened. Others are skipped.
+fn parse_xyce_y_gate_params(
     stream: &mut TokenStream,
     line_num: usize,
-    elements: &mut Vec<Element>,
     params: &ParamContext,
-) -> Result<(), ParseError> {
-    let instance_name = expect_element_name(stream, line_num)?;
-    let mut inputs = Vec::with_capacity(4);
-    for _ in 0..4 {
-        inputs.push(expect_node(stream, line_num)?);
-    }
-    let q = expect_node(stream, line_num)?;
-    let qbar = expect_node(stream, line_num)?;
-    let timing_model = expect_model_name(stream, line_num)?;
+    defer_simple_param_refs: bool,
+    keyword: &str,
+    instance_name: &str,
+) -> Result<ParsedInstanceParams, ParseError> {
     let mut instance_params = Vec::new();
-
+    let mut expr_params = Vec::new();
     while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
         skip_commas(stream);
         if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
@@ -7167,7 +7198,50 @@ fn parse_xyce_y_legacy_dff(
         if !stream.consume(&TokenKind::Equals) {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: format!("Legacy Xyce YDFF parameter '{parameter}' requires '='"),
+                message: format!("Xyce {keyword} device parameter '{parameter}' requires '='"),
+            });
+        }
+        let value_token = stream.peek().clone();
+        stream.advance();
+        if parameter.eq_ignore_ascii_case("IC") {
+            let raw_value = value_token.kind.to_string();
+            let (resolved, deferred) = parse_digital_gate_ic_value(
+                &raw_value,
+                params,
+                defer_simple_param_refs,
+                "Xyce Y-device",
+                instance_name,
+                line_num,
+            )?;
+            if let Some(value) = resolved {
+                instance_params.push(("ic".to_string(), value));
+            }
+            if let Some(expression) = deferred {
+                expr_params.push(("ic".to_string(), expression));
+            }
+        }
+    }
+    Ok((instance_params, expr_params))
+}
+
+/// A Y-device flip-flop's `IC1` and `IC2`, or `IC=<Q>,<QBAR>`.
+fn parse_xyce_y_flip_flop_params(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+    keyword: &str,
+) -> Result<Vec<(String, Value)>, ParseError> {
+    let mut instance_params = Vec::new();
+    while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
+        skip_commas(stream);
+        if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
+            break;
+        }
+        let parameter = expect_ident(stream, line_num)?.to_ascii_uppercase();
+        if !stream.consume(&TokenKind::Equals) {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!("Xyce {keyword} parameter '{parameter}' requires '='"),
             });
         }
         let value_token = stream.peek().clone();
@@ -7178,14 +7252,14 @@ fn parse_xyce_y_legacy_dff(
             _ => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: format!("Unsupported legacy Xyce YDFF parameter '{parameter}'"),
+                    message: format!("Unsupported Xyce {keyword} parameter '{parameter}'"),
                 });
             }
         };
         let Some(value) = parse_xyce_y_ic_value(&value_token, params) else {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: format!("Invalid value for legacy Xyce YDFF parameter '{parameter}'"),
+                message: format!("Invalid value for Xyce {keyword} parameter '{parameter}'"),
             });
         };
         instance_params.push((canonical.to_string(), value));
@@ -7196,40 +7270,13 @@ fn parse_xyce_y_legacy_dff(
             let Some(value) = parse_xyce_y_ic_value(&value_token, params) else {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "Invalid QBAR value in legacy Xyce YDFF parameter 'IC'".to_string(),
+                    message: format!("Invalid QBAR value in Xyce {keyword} parameter 'IC'"),
                 });
             };
             instance_params.push(("ic2".to_string(), value));
         }
     }
-
-    elements.push(Element {
-        name: instance_name,
-        kind: ElementKind::Xspice {
-            model: "xyce_legacy_d_dff".to_string(),
-            pspice_u_timing: Some(PspiceUTiming {
-                timing_model,
-                delay_mode: PspiceUTimingMode::Typ,
-                power_pins: None,
-            }),
-            ports: vec![
-                XspicePort::DigitalVector(inputs),
-                XspicePort::Digital(q),
-                XspicePort::Digital(qbar),
-            ],
-            params: instance_params,
-            expr_params: Vec::new(),
-            string_params: Vec::new(),
-            string_expr_params: Vec::new(),
-            string_vector_params: Vec::new(),
-            string_vector_expr_params: Vec::new(),
-            real_vector_params: Vec::new(),
-            real_vector_expr_params: Vec::new(),
-        },
-        nodes: Vec::new(),
-        provenance: crate::netlist::ElementProvenance::Authored,
-    });
-    Ok(())
+    Ok(instance_params)
 }
 
 fn parse_xyce_y_ic_value(token: &Token, params: &ParamContext) -> Option<Value> {
@@ -7245,62 +7292,6 @@ fn parse_xyce_y_ic_value(token: &Token, params: &ParamContext) -> Option<Value> 
         TokenKind::Number(value) => Some(*value),
         _ => None,
     }
-}
-
-/// Parse Xyce's legacy Y-device inverter keyword.
-///
-/// `YNOT instance vlow vhigh input output model` (equivalently `YINV`) uses
-/// explicit low/high reference rails, while the referenced DIG card supplies
-/// the input reference and analog timing/output parameters.  Lower it to the
-/// same typed XSPICE representation used for a PSpice U inverter; the builder
-/// selects the analog Xyce DIG implementation from the retained metadata.
-fn parse_xyce_y_not(
-    stream: &mut TokenStream,
-    line_num: usize,
-    elements: &mut Vec<Element>,
-    keyword: &str,
-) -> Result<(), ParseError> {
-    let instance_name = expect_element_name(stream, line_num)?;
-    let dgnd = expect_node(stream, line_num)?;
-    let dpwr = expect_node(stream, line_num)?;
-    let input = expect_node(stream, line_num)?;
-    let output = expect_node(stream, line_num)?;
-    let timing_model = expect_model_name(stream, line_num)?;
-
-    skip_commas(stream);
-    if !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-        return Err(ParseError::Syntax {
-            line: line_num,
-            message: format!(
-                "Unexpected trailing token in {keyword} inverter specification: {}",
-                stream.peek().kind
-            ),
-        });
-    }
-
-    elements.push(Element {
-        name: instance_name,
-        kind: ElementKind::Xspice {
-            model: "d_inverter".to_string(),
-            pspice_u_timing: Some(PspiceUTiming {
-                timing_model,
-                delay_mode: PspiceUTimingMode::Typ,
-                power_pins: Some((dpwr.clone(), dgnd.clone())),
-            }),
-            ports: vec![XspicePort::Digital(input), XspicePort::Digital(output)],
-            params: Vec::new(),
-            expr_params: Vec::new(),
-            string_params: Vec::new(),
-            string_expr_params: Vec::new(),
-            string_vector_params: Vec::new(),
-            string_vector_expr_params: Vec::new(),
-            real_vector_params: Vec::new(),
-            real_vector_expr_params: Vec::new(),
-        },
-        nodes: Vec::new(),
-        provenance: crate::netlist::ElementProvenance::Authored,
-    });
-    Ok(())
 }
 
 /// The prefix Xyce qualifies a `YADC` instance's name with, as it prints the
@@ -11994,7 +11985,7 @@ mod literal_resistor_tests {
 #[cfg(test)]
 mod xyce_ydevice_table_tests {
     use super::{
-        XyceYDeviceFamily, XyceYDeviceLowering, XyceYDeviceOwnership, xyce_legacy_y_gate_spec,
+        XyceYDeviceFamily, XyceYDeviceLowering, XyceYDeviceOwnership, xyce_y_digital_spec,
     };
 
     #[test]
@@ -12050,9 +12041,9 @@ mod xyce_ydevice_table_tests {
     }
 
     #[test]
-    fn every_bridged_digital_family_has_a_gate_or_flip_flop_lowering() {
+    fn every_bridged_digital_family_has_a_u_device_lowering() {
         for family in XyceYDeviceFamily::ALL {
-            let has_gate_spec = xyce_legacy_y_gate_spec(family).is_some();
+            let has_gate_spec = xyce_y_digital_spec(family).is_some();
             match family.ownership() {
                 // A YADC is lowered onto the adc code model after the parse.
                 XyceYDeviceOwnership::DigitalXspiceBridge(XyceYDeviceLowering::AnalogToDigital) => {
@@ -12062,7 +12053,7 @@ mod xyce_ydevice_table_tests {
                     );
                 }
                 XyceYDeviceOwnership::DigitalXspiceBridge(_) => assert!(
-                    has_gate_spec || family == XyceYDeviceFamily::FlipFlopD,
+                    has_gate_spec,
                     "{family:?} is routed to the XSPICE digital bridge without a lowering"
                 ),
                 _ => assert!(

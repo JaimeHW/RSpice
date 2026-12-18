@@ -93,8 +93,9 @@
 //! Xyce's `DIG` primitives drive their outputs through state-dependent
 //! rail resistances rather than ideal digital nodes, so these models stamp
 //! a finite-impedance analog output directly instead of relying on a DAC
-//! bridge. The `xyce_legacy_*` names are the Y-device form, which does not
-//! expose power-rail terminals.
+//! bridge. Each takes its rails from its DPWR and DGND ports, or, for
+//! Xyce's deprecated Y-device form, from the VLO, VHI and VREF of its DIG
+//! card where the line names no rail node.
 //!
 //! - **xyce_d_buffer** / **xyce_d_inverter** - Buffer and inverter
 //! - **xyce_d_and** / **xyce_d_nand** - AND/NAND gates
@@ -103,11 +104,6 @@
 //! - **xyce_d_add** - Full adder
 //! - **xyce_d_dff** / **xyce_d_jkff** / **xyce_d_tff** - Flip-flops
 //! - **xyce_d_dlatch** - D latch
-//! - **xyce_legacy_d_inverter** - Legacy Y-device inverter
-//! - **xyce_legacy_d_and** / **xyce_legacy_d_nand** - Legacy Y-device AND/NAND
-//! - **xyce_legacy_d_or** / **xyce_legacy_d_nor** - Legacy Y-device OR/NOR
-//! - **xyce_legacy_d_xor** / **xyce_legacy_d_xnor** - Legacy Y-device XOR/XNOR
-//! - **xyce_legacy_d_dff** - Legacy Y-device D flip-flop
 //!
 //! # Real Event Models
 //!
@@ -199,9 +195,7 @@ pub use connect_bridges::{ConnectAdc, ConnectBidi, ConnectDac};
 pub use connect_real::{ConnectE2r, ConnectR2e, ConnectRbidir};
 pub use converters::{MultiBitAdc, MultiBitDac};
 
-pub use digital_output::{
-    XyceDAdd, XyceDGate, XyceDLegacyDff, XyceDLegacyGate, XyceDSequential, XyceDTff,
-};
+pub use digital_output::{XyceDAdd, XyceDGate, XyceDSequential, XyceDTff};
 
 pub use digital::{
     DFlipFlop, DLatch, DigitalAnd, DigitalBuffer, DigitalCosim, DigitalFrequencyDivider,

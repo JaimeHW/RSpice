@@ -163,14 +163,6 @@ impl CodeModelRegistry {
         self.register(Arc::new(super::models::XyceDTff));
         self.register(Arc::new(super::models::XyceDGate::xnor()));
         self.register(Arc::new(super::models::XyceDGate::xor()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::and()));
-        self.register(Arc::new(super::models::XyceDLegacyDff));
-        self.register(Arc::new(super::models::XyceDLegacyGate::inverter()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::nand()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::nor()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::or()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::xnor()));
-        self.register(Arc::new(super::models::XyceDLegacyGate::xor()));
 
         // Real-valued event models
         self.register(Arc::new(super::models::DigitalToReal));

@@ -2095,7 +2095,6 @@ impl XyceTestRunner {
         timing: Option<&rspice_core::netlist::PspiceUTiming>,
     ) -> bool {
         let model = model_name.to_ascii_lowercase();
-        let is_legacy = model.starts_with("xyce_legacy_d_");
         if !matches!(
             model.as_str(),
             "d_dff"
@@ -2112,24 +2111,14 @@ impl XyceTestRunner {
                 | "d_xor"
         ) && !matches!(
             model.as_str(),
-            "xyce_legacy_d_and"
-                | "xyce_legacy_d_dff"
-                | "xyce_legacy_d_inverter"
-                | "xyce_legacy_d_nand"
-                | "xyce_legacy_d_nor"
-                | "xyce_legacy_d_or"
-                | "xyce_legacy_d_xnor"
-                | "xyce_legacy_d_xor"
-                | "xyce_d_dff"
-                | "xyce_d_dlatch"
-                | "xyce_d_jkff"
+            "xyce_d_dff" | "xyce_d_dlatch" | "xyce_d_jkff"
         ) {
             return false;
         }
         let Some(timing) = timing else {
             return false;
         };
-        (is_legacy || timing.power_pins.is_some())
+        (timing.xyce_y_device || timing.power_pins.is_some())
             && Self::find_unique_model_in(&netlist.models, &timing.timing_model)
                 .is_some_and(|model| model.model_type.eq_ignore_ascii_case("DIG"))
     }

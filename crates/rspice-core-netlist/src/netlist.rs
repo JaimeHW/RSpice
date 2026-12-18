@@ -17043,7 +17043,7 @@ mod tests {
                 else {
                     return None;
                 };
-                if !model.eq_ignore_ascii_case("xyce_legacy_d_nand") {
+                if !model.eq_ignore_ascii_case("d_nand") {
                     return None;
                 }
                 assert!(

@@ -2334,8 +2334,6 @@ use rspice_core::xspice::models::TriangleOscillator as _;
 use rspice_core::xspice::models::Xfer as _;
 use rspice_core::xspice::models::XyceDAdd as _;
 use rspice_core::xspice::models::XyceDGate as _;
-use rspice_core::xspice::models::XyceDLegacyDff as _;
-use rspice_core::xspice::models::XyceDLegacyGate as _;
 use rspice_core::xspice::models::XyceDSequential as _;
 use rspice_core::xspice::models::XyceDTff as _;
 use rspice_core::xspice::models::Zener as _;

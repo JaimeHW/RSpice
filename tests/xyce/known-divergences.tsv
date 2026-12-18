@@ -8,3 +8,4 @@
 # named probe is not printed, when a named probe matches its gold file again,
 # or when the deck never compares a transient point by point, so a row cannot
 # outlive its cause. Each row says why the gold file is not the answer.
+Netlists/DIGITAL_DFF/DFF_Verify_Xyce.cir	QBAR: CLRB settles at 0.29 V, above the card's -0.5 V falling threshold, and Xyce clears only at its default steps !diverges=v(X_DFF:N285734)

@@ -1095,6 +1095,10 @@ pub struct PspiceUTiming {
     /// historical parser representation remains compatible with ordinary
     /// event-driven U-device lowerings.
     pub power_pins: Option<(String, String)>,
+    /// The element is Xyce's deprecated Y-device form of the DIG device. Its
+    /// card's VREF is its input reference, and where it names no rail nodes
+    /// (`power_pins` is `None`) its card's VLO and VHI are its rails.
+    pub xyce_y_device: bool,
 }
 
 /// PSpice min/typ/max timing selection carried by MNTYMXDLY.

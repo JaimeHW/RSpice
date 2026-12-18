@@ -127,14 +127,6 @@ pub const BUILTIN_MODEL_NAMES: &[&str] = &[
     "xyce_d_tff",
     "xyce_d_xnor",
     "xyce_d_xor",
-    "xyce_legacy_d_and",
-    "xyce_legacy_d_dff",
-    "xyce_legacy_d_inverter",
-    "xyce_legacy_d_nand",
-    "xyce_legacy_d_nor",
-    "xyce_legacy_d_or",
-    "xyce_legacy_d_xnor",
-    "xyce_legacy_d_xor",
     "zener",
 ];
 
