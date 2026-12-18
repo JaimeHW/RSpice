@@ -14849,7 +14849,20 @@ mod tests {
                 ..
             } => {
                 assert_eq!(model, "d_nand");
-                assert!(pspice_u_timing.is_none());
+                // Its terms switch in 1 ps, so the record names no timing
+                // model; it carries the device's power pins.
+                assert_eq!(
+                    pspice_u_timing.as_ref().map(|timing| (
+                        timing.timing_model.as_deref(),
+                        timing.io_model.as_deref(),
+                        timing.power_pins.clone()
+                    )),
+                    Some((
+                        None,
+                        None,
+                        Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                    ))
+                );
                 assert_eq!(
                     ports,
                     &[
@@ -15130,6 +15143,151 @@ mod tests {
         }
     }
 
+    /// A lowered element's name, timing model, I/O model and `IO_LEVEL`.
+    type PspiceURecord<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<u8>);
+
+    /// The I/O model, `IO_LEVEL` and power pins a U line names, as its
+    /// lowered elements record them.
+    fn pspice_u_records(netlist: &Netlist) -> Vec<PspiceURecord<'_>> {
+        netlist
+            .elements
+            .iter()
+            .filter_map(|element| match &element.kind {
+                ElementKind::Xspice {
+                    pspice_u_timing: Some(timing),
+                    ..
+                } => Some((
+                    element.name.as_str(),
+                    timing.timing_model.as_deref(),
+                    timing.io_model.as_deref(),
+                    timing.io_level,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_u_device_records_the_io_model_after_its_timing_model_and_its_io_level() {
+        let netlist = Netlist::parse(
+            "pspice u io models\n\
+             U1 INV $G_DPWR $G_DGND a y D0_GATE IO_STD IO_LEVEL=2\n\
+             U2 INV $G_DPWR $G_DGND a z D0_GATE IO_LS MNTYMXDLY=0\n\
+             U3 INV $G_DPWR $G_DGND a w D0_GATE IO_LEVEL=0\n\
+             U4 PINDLY(1,0,0) $G_DPWR $G_DGND int out IO_HC IO_LEVEL=4\n\
+             + PINDLY:\n\
+             +   out = {CASE(DELAY(2ns,3ns,4ns))}\n\
+             .end\n",
+        )
+        .expect("the U lines parse");
+
+        // IO_LEVEL=0 is .OPTIONS DIGIOLVL's, recorded as none; PINDLY names
+        // no timing model, so its last pin field is its I/O model.
+        assert_eq!(
+            pspice_u_records(&netlist),
+            [
+                ("U1", Some("D0_GATE"), Some("IO_STD"), Some(2)),
+                ("U2", Some("D0_GATE"), Some("IO_LS"), None),
+                ("U3", Some("D0_GATE"), None, None),
+                ("U4", None, Some("IO_HC"), Some(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn digiolvl_picks_the_interface_level_one_to_four() {
+        let netlist =
+            Netlist::parse("digiolvl\n.options digiolvl=3\n.end\n").expect("DIGIOLVL=3 is a level");
+        assert_eq!(netlist.options.digital_io_level, Some(3));
+
+        let error = Netlist::parse("digiolvl\n.options digiolvl=5\n.end\n")
+            .expect_err("there is no level 5");
+        assert!(
+            error.to_string().contains("DIGIOLVL must be 1, 2, 3 or 4"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn pspice_interface_devices_lower_to_the_code_models_their_cards_name() {
+        let netlist = Netlist::parse(
+            "pspice n and o devices\n\
+             N1 ana 0 vdd DIN74 DGTLNET=dnet IO_STD IS=1\n\
+             O1 ana 0 DO74 DGTLNET = rnet IO_STD\n\
+             .model DIN74 DINPUT(S0NAME=\"0\" S0TSW=1n S0RLO=10 S0RHI=1meg)\n\
+             .model DO74 DOUTPUT(S0NAME=\"0\" S0VLO=-1 S0VHI=1)\n\
+             .end\n",
+        )
+        .expect("the interface devices parse");
+
+        let lowered: Vec<_> = netlist
+            .elements
+            .iter()
+            .map(|element| match &element.kind {
+                ElementKind::Xspice {
+                    model,
+                    ports,
+                    string_params,
+                    ..
+                } => (
+                    element.name.as_str(),
+                    model.as_str(),
+                    ports.clone(),
+                    string_params.clone(),
+                ),
+                other => panic!("expected a code model instance, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            lowered,
+            [
+                (
+                    "N1",
+                    "DIN74",
+                    vec![
+                        XspicePort::Digital("DNET".to_string()),
+                        XspicePort::Analog("ANA".to_string()),
+                        XspicePort::Analog("0".to_string()),
+                        XspicePort::Analog("VDD".to_string()),
+                    ],
+                    vec![("is".to_string(), "1".to_string())],
+                ),
+                (
+                    "O1",
+                    "DO74",
+                    vec![
+                        XspicePort::Analog("ANA".to_string()),
+                        XspicePort::Analog("0".to_string()),
+                        XspicePort::Digital("RNET".to_string()),
+                    ],
+                    Vec::new(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_interface_device_without_its_io_model_is_refused() {
+        for (line, expected) in [
+            (
+                "N1 ana 0 vdd DIN74 DGTLNET=dnet",
+                "PSpice N device 'N1' needs a digital I/O model name after DGTLNET=dnet",
+            ),
+            (
+                "O1 ana DO74 DGTLNET=rnet IO_STD",
+                "PSpice O device 'O1' needs 2 nodes and a DOUTPUT model name before DGTLNET",
+            ),
+            (
+                "O1 ana 0 DO74 DGTLNET=rnet IO_STD IS=1",
+                "PSpice O device 'O1' takes nothing after its I/O model, not 'IS=1'",
+            ),
+        ] {
+            let error = Netlist::parse(&format!("interface device\n{line}\n.end\n"))
+                .expect_err("the line is refused");
+            assert!(error.to_string().contains(expected), "{line}: {error}");
+        }
+    }
+
     #[test]
     fn pspice_u_stim_lowers_to_a_digital_stimulus_instance() {
         let netlist = Netlist::parse(
@@ -15158,7 +15316,18 @@ mod tests {
                 assert_eq!(ports, &[XspicePort::DigitalVector(vec!["OUT".to_string()])]);
                 // The trailing model on a STIM device is an I/O model, not a
                 // timing model: a source has no propagation delay to select.
-                assert!(pspice_u_timing.is_none());
+                assert_eq!(
+                    pspice_u_timing.as_ref().map(|timing| (
+                        timing.timing_model.as_deref(),
+                        timing.io_model.as_deref(),
+                        timing.power_pins.clone()
+                    )),
+                    Some((
+                        None,
+                        Some("IO_STM"),
+                        Some(("$G_DPWR".to_string(), "$G_DGND".to_string()))
+                    ))
+                );
             }
             other => panic!("expected XSPICE lowering, got {other:?}"),
         }

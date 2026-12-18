@@ -68,13 +68,13 @@ const Q_PENDING_NONE: Value = -1.0;
 /// voltage and current levels from. They are bare `usize` indices into one
 /// flat state vector, so a transposed pair reads a different port's history.
 #[derive(Clone, Copy)]
-struct DigitalOutputStateSlots {
-    previous_low_voltage_state: usize,
-    previous_high_voltage_state: usize,
-    previous_previous_low_voltage_state: usize,
-    previous_previous_high_voltage_state: usize,
-    previous_low_current_state: usize,
-    previous_high_current_state: usize,
+pub(super) struct DigitalOutputStateSlots {
+    pub(super) previous_low_voltage_state: usize,
+    pub(super) previous_high_voltage_state: usize,
+    pub(super) previous_previous_low_voltage_state: usize,
+    pub(super) previous_previous_high_voltage_state: usize,
+    pub(super) previous_low_current_state: usize,
+    pub(super) previous_high_current_state: usize,
 }
 
 /// Where the output currently is in a transition: when it started and what it
@@ -139,10 +139,11 @@ struct DigParams {
     delay: Value,
 }
 
+/// An output stage's resistances to its low and high rails.
 #[derive(Debug, Clone, Copy)]
-struct OutputResistances {
-    low: Value,
-    high: Value,
+pub(super) struct OutputResistances {
+    pub(super) low: Value,
+    pub(super) high: Value,
 }
 
 fn finite_param(ctx: &CmContext, name: &str) -> CmResult<Value> {
@@ -386,7 +387,7 @@ fn stamp_dig_input_load(
 /// DPWR and DGND nodes; Xyce's deprecated Y-device may instead fix VLO, VHI
 /// and VREF on its DIG card, and then no node carries that rail.
 #[derive(Debug, Clone, Copy)]
-enum DigitalRail {
+pub(super) enum DigitalRail {
     Node {
         port: &'static str,
         pair: (usize, usize),
@@ -442,10 +443,10 @@ impl DigitalRail {
 /// A DIG device's three rails: outputs drive between `low` and `high`, and
 /// inputs read and load against `reference`.
 #[derive(Debug, Clone, Copy)]
-struct DigitalRails {
-    low: DigitalRail,
-    high: DigitalRail,
-    reference: DigitalRail,
+pub(super) struct DigitalRails {
+    pub(super) low: DigitalRail,
+    pub(super) high: DigitalRail,
+    pub(super) reference: DigitalRail,
 }
 
 /// A DIG device's rails: DGND and DPWR, or the card's VLO and VHI where no
@@ -473,7 +474,7 @@ fn digital_rails(ctx: &CmContext) -> CmResult<DigitalRails> {
 /// A DIG device's DPWR, DGND or input-reference port. A Y-device leaves one
 /// unconnected when its card gives that rail, and a U-device leaves its input
 /// reference unconnected and reads its inputs against DGND.
-fn rail_port(name: &str, description: &str) -> PortSpec {
+pub(super) fn rail_port(name: &str, description: &str) -> PortSpec {
     PortSpec {
         null_allowed: true,
         ..PortSpec::input(name, PortType::Voltage).with_description(description)
@@ -499,6 +500,28 @@ fn stamp_digital_output(
     transition: DigitalOutputTransition,
     rails: DigitalRails,
 ) {
+    let resistances = output_resistances(ctx, port_name, state, transition, params);
+    stamp_output_stage(
+        ctx,
+        port_name,
+        slots,
+        resistances,
+        (params.clo, params.chi),
+        rails,
+    );
+}
+
+/// Stamp an output stage on `port_name`: `resistances` to the low and high
+/// rails, and a capacitor of `capacitances` (low, high) beside each. Xyce's
+/// DIG outputs and PSpice's interface devices are this stage.
+pub(super) fn stamp_output_stage(
+    ctx: &mut CmContext,
+    port_name: &str,
+    slots: DigitalOutputStateSlots,
+    resistances: OutputResistances,
+    (clo, chi): (Value, Value),
+    rails: DigitalRails,
+) {
     let DigitalOutputStateSlots {
         previous_low_voltage_state,
         previous_high_voltage_state,
@@ -509,7 +532,6 @@ fn stamp_digital_output(
     } = slots;
     let output_pair = ctx.port_node_pair(port_name).unwrap_or((0, 0));
     let (low, high) = (rails.low, rails.high);
-    let resistances = output_resistances(ctx, port_name, state, transition, params);
     let g_low = 1.0 / resistances.low;
     let g_high = 1.0 / resistances.high;
     if ctx.is_ac() {
@@ -612,17 +634,17 @@ fn stamp_digital_output(
         };
         let dt = ctx.timestep;
         let coefficients = ctx.transient_companion_coefficients();
-        let g_cap_low = coefficients.capacitor_geq(params.clo, dt);
-        let g_cap_high = coefficients.capacitor_geq(params.chi, dt);
+        let g_cap_low = coefficients.capacitor_geq(clo, dt);
+        let g_cap_high = coefficients.capacitor_geq(chi, dt);
         let i_eq_low = coefficients.capacitor_ieq(
-            params.clo,
+            clo,
             dt,
             history_low,
             older_history_low,
             history_current_low,
         );
         let i_eq_high = coefficients.capacitor_ieq(
-            params.chi,
+            chi,
             dt,
             history_high,
             older_history_high,

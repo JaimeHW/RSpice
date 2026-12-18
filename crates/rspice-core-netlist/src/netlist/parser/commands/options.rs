@@ -1109,6 +1109,22 @@ pub(in crate::netlist::parser) fn parse_options_command(
                             })?,
                     );
                 }
+                OptionId::DigitalIoLevel => {
+                    let value = expect_value(stream, line_num, params)?;
+                    let level = parse_i64_option("DIGIOLVL", value, line_num)?;
+                    options.digital_io_level = Some(
+                        u8::try_from(level)
+                            .ok()
+                            .filter(|level| (1..=4).contains(level))
+                            .ok_or_else(|| ParseError::Syntax {
+                                line: line_num,
+                                message: format!(
+                                    "DIGIOLVL must be 1, 2, 3 or 4, the interface subcircuit \
+                                     level of an I/O model; found {level}"
+                                ),
+                            })?,
+                    );
+                }
                 OptionId::DigitalDelayType => {
                     let value = expect_value(stream, line_num, params)?;
                     options.digital_delay_type =

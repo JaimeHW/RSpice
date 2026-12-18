@@ -380,6 +380,8 @@ impl<'a> ElementDetails<'a> {
                 let pspice_timing = pspice_u_timing.as_ref().map(|timing| json!({
                     "model": timing.timing_model,
                     "mode": match timing.delay_mode { PspiceUTimingMode::Min => "min", PspiceUTimingMode::Typ => "typ", PspiceUTimingMode::Max => "max" },
+                    "io_model": timing.io_model,
+                    "io_level": timing.io_level,
                     "power_pins": timing.power_pins,
                     "xyce_y_rail_nodes": timing.xyce_y_rail_nodes,
                 }));

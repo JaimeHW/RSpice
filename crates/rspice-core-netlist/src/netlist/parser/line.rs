@@ -1041,6 +1041,15 @@ pub(super) fn parse_line(
             defer_simple_param_refs,
         ),
         'X' => parse_subcircuit_instance(line, line_num, elements, params),
+        // A PSpice interface device names the digital net it joins; without
+        // `DGTLNET`, `N` and `O` are a Verilog-A instance and a transmission
+        // line.
+        'N' | 'O'
+            if params.expression_dialect() != crate::config::ExpressionDialect::Xyce
+                && is_pspice_interface_device(line) =>
+        {
+            parse_pspice_interface_device(line, line_num, elements)
+        }
         // `N` is the letter ngspice gives a Verilog-A (OSDI) instance. Xyce
         // has no such element, and a line it starts there is refused.
         'N' if params.expression_dialect() != crate::config::ExpressionDialect::Xyce => {

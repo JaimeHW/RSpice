@@ -2410,6 +2410,7 @@ pub(super) fn parse_pspice_u_device(
             line,
             line_num,
             elements,
+            params,
         ),
         "ANDA" => parse_pspice_u_vector_gate_array(
             &name,
@@ -2884,7 +2885,10 @@ fn parse_pspice_u_add(
                 name
             ),
         })?;
-    debug_assert_eq!(pspice_u_timing.timing_model, timing_model);
+    debug_assert_eq!(
+        pspice_u_timing.timing_model.as_deref(),
+        Some(timing_model.as_str())
+    );
 
     for (role, pin) in [
         ("input", &pins[0]),
@@ -3592,6 +3596,7 @@ fn parse_pspice_u_logicexp(
     line: &str,
     line_num: usize,
     elements: &mut Vec<Element>,
+    params: &ParamContext,
 ) -> Result<(), ParseError> {
     let Some((input_count, output_count)) = shape else {
         return Err(ParseError::Syntax {
@@ -3668,10 +3673,29 @@ fn parse_pspice_u_logicexp(
         });
     }
 
+    let record = pspice_u_device_record(
+        pins.get(required)
+            .and_then(|field| pspice_u_timing_model_token(field)),
+        &fields[..logic_index],
+        params,
+        line_num,
+    );
+    let first = elements.len();
     let mut lowerer = PspiceLogicexpLowerer::new(name, elements);
     for statement in statements {
         let target = normalize_pspice_u_node(&statement.output);
         lowerer.lower_to_target(&statement.expr, target);
+    }
+    for element in &mut elements[first..] {
+        if let ElementKind::Xspice {
+            model,
+            pspice_u_timing,
+            ..
+        } = &mut element.kind
+            && !matches!(model.as_str(), "d_pullup" | "d_pulldown")
+        {
+            *pspice_u_timing = Some(record.clone());
+        }
     }
 
     Ok(())
@@ -4214,6 +4238,14 @@ fn parse_pspice_u_pindly(
     }
 
     let delay_mode = pspice_u_delay_mode(fields, section_index, params, line_num);
+    // PINDLY names no timing model: the field before its sections is its I/O
+    // model.
+    let record = pspice_u_device_record(
+        pspice_u_timing_model_token(&pins[required - 1]),
+        &fields[..section_index],
+        params,
+        line_num,
+    );
     if let Some(section) = pspice_u_behavior_section(line, "PINDLY:") {
         apply_pspice_u_pindly_delay_section(section, &mut entries, delay_mode, false);
     }
@@ -4235,7 +4267,7 @@ fn parse_pspice_u_pindly(
                     XspicePort::Digital(entry.output),
                 ],
                 pspice_u_pindly_tristate_delay_params(delay),
-                None,
+                Some(record.clone()),
             );
         } else {
             push_pspice_u_xspice_element_with_params(
@@ -4247,7 +4279,7 @@ fn parse_pspice_u_pindly(
                     XspicePort::Digital(entry.output),
                 ],
                 pspice_u_pindly_buffer_delay_params(delay),
-                None,
+                Some(record.clone()),
             );
         }
     }
@@ -5471,6 +5503,8 @@ fn pspice_u_timing_model_token(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_uppercase())
 }
 
+/// The record of a U line whose timing model is `raw`, one of its `fields`.
+/// Its I/O model is the field after.
 fn pspice_u_timing_from_token(
     raw: &str,
     fields: &[String],
@@ -5478,6 +5512,26 @@ fn pspice_u_timing_from_token(
     line_num: usize,
 ) -> Option<PspiceUTiming> {
     let timing_model = pspice_u_timing_model_token(raw)?;
+    // `raw` is one of `fields`, so the field after it is found by address.
+    let io_model = fields
+        .iter()
+        .position(|field| std::ptr::eq(field.as_str(), raw))
+        .and_then(|index| fields.get(index + 1))
+        .and_then(|field| pspice_u_timing_model_token(field));
+    Some(PspiceUTiming {
+        timing_model: Some(timing_model),
+        ..pspice_u_device_record(io_model, fields, params, line_num)
+    })
+}
+
+/// The record of a U line that names no timing model, or one RSpice does
+/// not apply, with the I/O model `io_model`.
+pub(super) fn pspice_u_device_record(
+    io_model: Option<String>,
+    fields: &[String],
+    params: &ParamContext,
+    line_num: usize,
+) -> PspiceUTiming {
     // Every U line names its DPWR and DGND nodes right after the primitive.
     let power_pins = fields.get(2..4).map(|pins| {
         (
@@ -5485,12 +5539,19 @@ fn pspice_u_timing_from_token(
             normalize_pspice_u_node(&pins[1]),
         )
     });
-    Some(PspiceUTiming {
-        timing_model,
+    let io_level = pspice_u_assignment_value(fields, fields.len(), "IO_LEVEL")
+        .and_then(|value| parse_numeric_field_value(value, params, line_num).ok())
+        .map(|value| value.round())
+        .filter(|value| (1.0..=4.0).contains(value))
+        .map(|value| value as u8);
+    PspiceUTiming {
+        timing_model: None,
         delay_mode: pspice_u_delay_mode(fields, fields.len(), params, line_num),
+        io_model,
+        io_level,
         power_pins,
         xyce_y_rail_nodes: None,
-    })
+    }
 }
 
 pub(super) fn pspice_u_is_no_connect(raw: &str) -> bool {
@@ -7124,8 +7185,10 @@ fn parse_xyce_y_digital(
         kind: ElementKind::Xspice {
             model: spec.model.to_string(),
             pspice_u_timing: Some(PspiceUTiming {
-                timing_model,
+                timing_model: Some(timing_model),
                 delay_mode: PspiceUTimingMode::Typ,
+                io_model: None,
+                io_level: None,
                 power_pins: None,
                 xyce_y_rail_nodes: Some(rail_node_names),
             }),

@@ -4176,7 +4176,8 @@ fn pspice_u_dig_model_params(
     }
 
     let mut params = timing
-        .and_then(|timing| find_model_def(netlist, &timing.timing_model))
+        .and_then(|timing| timing.timing_model.as_deref())
+        .and_then(|name| find_model_def(netlist, name))
         .filter(|model_def| model_def.model_type.eq_ignore_ascii_case("DIG"))
         .map(|model_def| model_def.params.clone())
         .unwrap_or_default();
@@ -4207,7 +4208,7 @@ fn pspice_u_dig_gate_model(
     timing: Option<&crate::netlist::PspiceUTiming>,
 ) -> Option<&'static str> {
     let timing = timing?;
-    let timing_model = find_model_def(netlist, &timing.timing_model)?;
+    let timing_model = find_model_def(netlist, timing.timing_model.as_deref()?)?;
     if !timing_model.model_type.eq_ignore_ascii_case("DIG") {
         return None;
     }
@@ -4338,14 +4339,14 @@ fn dig_rail_ports(
             .module(model)
             .into())
     };
-    let Some(card) = find_model_def(netlist, &timing.timing_model)
+    let timing_model = timing.timing_model.as_deref().unwrap_or_default();
+    let Some(card) = find_model_def(netlist, timing_model)
         .filter(|card| card.model_type.eq_ignore_ascii_case("DIG"))
     else {
         return refuse(
             crate::ElaborationErrorKind::UnknownModule,
             format!(
-                "Xyce digital device {element_name} names model {}, which is not a DIG card",
-                timing.timing_model
+                "Xyce digital device {element_name} names model {timing_model}, which is not a DIG card"
             ),
         );
     };

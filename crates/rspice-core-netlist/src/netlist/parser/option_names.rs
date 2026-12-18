@@ -176,6 +176,7 @@ pub(in crate::netlist::parser) enum OptionId {
     DeviceDebugLevel,
     DeviceSeparateLoad,
     DeviceDigInitState,
+    DigitalIoLevel,
     TimeintDebugLevel,
     DeviceTryToCompact,
     GlobalTopologySupernode,
@@ -548,6 +549,7 @@ pub static OPTION_NAMES: &[OptionName] = &[
     row(Id::EfficiencyInput, Open, &["EFFINPUT"]),
     row(Id::EfficiencyLoad, Open, &["EFFLOAD"]),
     row(Id::MaxEvtIter, Open, &["MAXEVTITER"]),
+    row(Id::DigitalIoLevel, Open, &["DIGIOLVL"]),
     row(
         Id::DigitalDelayType,
         In(&["XSPICE"]),

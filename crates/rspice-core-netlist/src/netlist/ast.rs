@@ -1087,8 +1087,16 @@ impl SpecialFunction {
 /// Internal metadata attached to XSPICE elements lowered from PSpice U devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PspiceUTiming {
-    pub timing_model: String,
+    /// The timing model the line names. `PINDLY` and `STIM` name none, and
+    /// `LOGICEXP`'s is not applied: its terms switch in 1 ps, as ngspice's.
+    pub timing_model: Option<String>,
     pub delay_mode: PspiceUTimingMode,
+    /// The I/O model the line names, whose interface subcircuits the device's
+    /// pins at analog nodes are converted through.
+    pub io_model: Option<String>,
+    /// The line's `IO_LEVEL`, 1 to 4, which picks the I/O model's interface
+    /// subcircuits; `None` for 0 or none, which is `.OPTIONS DIGIOLVL`.
+    pub io_level: Option<u8>,
     /// Digital power and ground nodes carried by a PSpice U-device.
     ///
     /// The device's analog boundaries convert at the DPWR pin's supply, and
@@ -6192,6 +6200,10 @@ pub struct SimulationOptions {
     /// contributions. RSpice's full-assembly path remains mathematically
     /// equivalent to the disabled Xyce path.
     pub device_separate_load: Option<bool>,
+    /// PSpice `.OPTIONS DIGIOLVL`: the interface subcircuit level, 1 to 4, a
+    /// U-device whose `IO_LEVEL` is 0 or unset takes from its I/O model.
+    /// Unset is PSpice's default, 1.
+    pub digital_io_level: Option<u8>,
     /// Xyce `.OPTIONS DEVICE DIGINITSTATE`: how a `DIG` flip-flop or latch
     /// sets its outputs at the operating point, unless its own IC1/IC2 do.
     /// 0 clears (Q low, QBAR high), 1 sets, 2 drives both rails (the X
@@ -6529,6 +6541,9 @@ impl SimulationOptions {
         }
         if other.device_separate_load.is_some() {
             self.device_separate_load = other.device_separate_load;
+        }
+        if other.digital_io_level.is_some() {
+            self.digital_io_level = other.digital_io_level;
         }
         if other.digital_init_state.is_some() {
             self.digital_init_state = other.digital_init_state;

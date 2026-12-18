@@ -837,10 +837,17 @@ pub(super) fn rewrite_scoped_references(
             pspice_u_timing: Some(timing),
             ..
         } = &mut element.kind
-            && let Some(qualified) =
-                visible_model_aliases.get(&timing.timing_model.to_ascii_uppercase())
         {
-            timing.timing_model = qualified.clone();
+            // The timing and I/O models a U line names inside a subcircuit
+            // are the subcircuit's own where it defines them.
+            for name in [&mut timing.timing_model, &mut timing.io_model]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(qualified) = visible_model_aliases.get(&name.to_ascii_uppercase()) {
+                    *name = qualified.clone();
+                }
+            }
         }
     }
 }

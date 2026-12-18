@@ -2119,8 +2119,10 @@ impl XyceTestRunner {
             return false;
         };
         (timing.xyce_y_rail_nodes.is_some() || timing.power_pins.is_some())
-            && Self::find_unique_model_in(&netlist.models, &timing.timing_model)
-                .is_some_and(|model| model.model_type.eq_ignore_ascii_case("DIG"))
+            && timing.timing_model.as_deref().is_some_and(|name| {
+                Self::find_unique_model_in(&netlist.models, name)
+                    .is_some_and(|model| model.model_type.eq_ignore_ascii_case("DIG"))
+            })
     }
 
     pub(super) fn netlist_device_is_native_relational_legacy_diode(

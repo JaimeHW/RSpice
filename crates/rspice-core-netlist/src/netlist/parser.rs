@@ -181,6 +181,7 @@ mod model_references;
 pub mod monte_carlo_identity;
 mod periodic_cards;
 mod psp_card;
+mod pspice_interface;
 mod pspice_stim;
 mod qpac_card;
 mod qpnoise_card;
@@ -209,6 +210,7 @@ use laplace_synthesis::*;
 pub(in crate::netlist) use line::spice_comment_start;
 use line::*;
 pub use line::{SourceKind, comment_ranges, comment_start};
+use pspice_interface::*;
 use pspice_stim::*;
 pub(in crate::netlist) use root_scans::RootScansCell;
 use scoping::*;
@@ -4181,14 +4183,17 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
             continue;
         };
 
-        let Some(timing) = pspice_u_timing.as_ref() else {
+        let Some(timing_name) = pspice_u_timing
+            .as_ref()
+            .and_then(|timing| timing.timing_model.as_deref())
+        else {
             continue;
         };
         let Some(timing_model) = source_models
             .iter()
-            .find(|candidate| candidate.name.eq_ignore_ascii_case(&timing.timing_model))
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(timing_name))
         else {
-            if let Some(params) = pspice_u_builtin_timing_params(&timing.timing_model, model) {
+            if let Some(params) = pspice_u_builtin_timing_params(timing_name, model) {
                 let alias_name =
                     unique_pspice_u_timing_model_name(scope, &element.name, existing_names);
                 generated_models.push(ModelDef {

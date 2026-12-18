@@ -163,6 +163,8 @@ impl CodeModelRegistry {
         self.register(Arc::new(super::models::XyceDTff));
         self.register(Arc::new(super::models::XyceDGate::xnor()));
         self.register(Arc::new(super::models::XyceDGate::xor()));
+        self.register(Arc::new(super::models::PspiceDInput));
+        self.register(Arc::new(super::models::PspiceDOutput));
 
         // Real-valued event models
         self.register(Arc::new(super::models::DigitalToReal));

@@ -138,6 +138,8 @@ mod connect_real;
 
 // Xyce-compatible analog digital output devices
 mod digital_output;
+/// PSpice's digital/analog interface devices, the N and O lines.
+mod pspice_interface;
 
 // Lookup-table analog sources
 mod lookup;
@@ -196,6 +198,7 @@ pub use connect_real::{ConnectE2r, ConnectR2e, ConnectRbidir};
 pub use converters::{MultiBitAdc, MultiBitDac};
 
 pub use digital_output::{XyceDAdd, XyceDGate, XyceDSequential, XyceDTff};
+pub(crate) use pspice_interface::{PspiceDInput, PspiceDOutput};
 
 pub use digital::{
     DFlipFlop, DLatch, DigitalAnd, DigitalBuffer, DigitalCosim, DigitalFrequencyDivider,

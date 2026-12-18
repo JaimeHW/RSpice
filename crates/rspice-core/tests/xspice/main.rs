@@ -18,6 +18,7 @@ mod xspice_native_bindings;
 mod xspice_nonnumeric_bindings;
 mod xspice_partials;
 mod xspice_pole_descriptor;
+mod xspice_pspice_interface;
 mod xspice_pspice_stim;
 mod xspice_quoted_context;
 mod xspice_real_boundary;

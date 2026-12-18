@@ -109,7 +109,14 @@ pub(super) fn parse_pspice_u_stim(
         name: name.to_string(),
         kind: ElementKind::Xspice {
             model: STIM_CODE_MODEL.to_string(),
-            pspice_u_timing: None,
+            // A stimulus names no timing model: the record carries its power
+            // pins and its I/O model.
+            pspice_u_timing: Some(super::elements::pspice_u_device_record(
+                Some(io_model.trim().to_ascii_uppercase()),
+                &fields[..4 + shape.width + 1],
+                params,
+                line_num,
+            )),
             ports: vec![XspicePort::DigitalVector(nodes)],
             params: Vec::new(),
             expr_params: Vec::new(),
