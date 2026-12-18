@@ -116,7 +116,7 @@ fn add_transfer_modes(sheet: &mut PropertySheet, output: Transfer) {
                 FREQUENCY_TABLE_UNITS[0],
                 FREQUENCY_TABLE_UNITS.map(str::to_owned).to_vec(),
             ))
-            .with_order(11)
+            .with_order(6)
             .with_category("Electrical")
             .with_visibility(in_mode(FREQUENCY_TABLE_MODE)),
     );
@@ -129,7 +129,7 @@ fn add_transfer_modes(sheet: &mut PropertySheet, output: Transfer) {
             .with_type(PropertyType::Expression)
             .with_default(PropertyValue::expression(""))
             .with_unit("s")
-            .with_order(12)
+            .with_order(7)
             .with_category("Electrical")
             .with_visibility(in_mode(FREQUENCY_TABLE_MODE)),
     );
