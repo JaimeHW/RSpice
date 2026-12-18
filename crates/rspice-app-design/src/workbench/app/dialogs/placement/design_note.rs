@@ -26,6 +26,9 @@ pub struct DesignNoteDialogState {
     /// What "Add to the plan" last said, and the text it left: the receipt,
     /// or why the plan would not take the card. Typing drops it.
     pub(crate) plan_outcome: Option<(Result<String, String>, String)>,
+    /// The form was opened to place a SPICE directive, and is titled so
+    /// while it stays open, whatever kind is picked in it.
+    pub(crate) for_directive: bool,
 }
 
 impl DesignNoteDialogState {
@@ -38,7 +41,20 @@ impl DesignNoteDialogState {
             text_size_percent: 100,
             align: Default::default(),
             plan_outcome: None,
+            for_directive: false,
         };
+    }
+
+    /// Open the form to place a SPICE directive: the same form, its kind
+    /// already SPICE directive, as LTspice's directive command opens its
+    /// text dialog on that kind.
+    pub fn open_spice_directive(
+        &mut self,
+        source: rspice_schematic_editor::requests::EditorRequestSource,
+    ) {
+        self.open(source);
+        self.kind = crate::state::DesignNoteKind::SpiceDirective;
+        self.for_directive = true;
     }
 
     pub(crate) fn close(&mut self) {
@@ -47,9 +63,11 @@ impl DesignNoteDialogState {
 }
 
 const TITLE: &str = "Place text or design note";
+const DIRECTIVE_TITLE: &str = "Place SPICE directive";
 const PRIMARY: &str = "Place";
 const ADD_TO_PLAN: &str = "Add to the test";
 const DESCRIPTION: &str = "Write the note, then click to place it.";
+const DIRECTIVE_DESCRIPTION: &str = "Write the SPICE cards, then click to place the directive.";
 
 pub(in crate::workbench) fn render_design_note_dialog(
     dialog: &mut DesignNoteDialogState,
@@ -70,9 +88,14 @@ pub(in crate::workbench) fn render_design_note_dialog(
     let validation = validate_draft(dialog, model);
     let to_plan = card_for_the_plan(dialog);
     let status = design_note_status(&dialog.text, &validation, dialog.plan_outcome.as_ref());
+    let (title, description) = if dialog.for_directive {
+        (DIRECTIVE_TITLE, DIRECTIVE_DESCRIPTION)
+    } else {
+        (TITLE, DESCRIPTION)
+    };
     let draft = &mut *dialog;
-    let mut form = CommandForm::new(TITLE, PRIMARY)
-        .describe(DESCRIPTION)
+    let mut form = CommandForm::new(title, PRIMARY)
+        .describe(description)
         .primary_enabled(validation.is_ok())
         // Enter types a line of the note; the primary places it.
         .primary_on_enter(false)

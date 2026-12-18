@@ -701,6 +701,7 @@ impl CommandSet for DesignCommand {
             | Self::PlaceLabel
             | Self::PlaceOffSheetConnector
             | Self::PlaceText
+            | Self::PlaceSpiceDirective
             | Self::PlaceRectangle
             | Self::PlaceLine
             | Self::PlacePolygon
@@ -962,6 +963,11 @@ impl CommandSet for DesignCommand {
                 cx.wb.activate(Workspace::Design);
                 let source = schematic_editor_request_source(&*cx.model);
                 cx.state.design_note.open(source);
+            }
+            Self::PlaceSpiceDirective => {
+                cx.wb.activate(Workspace::Design);
+                let source = schematic_editor_request_source(&*cx.model);
+                cx.state.design_note.open_spice_directive(source);
             }
             Self::PlaceRectangle | Self::PlaceLine | Self::PlacePolygon | Self::PlaceArc => {
                 let kind = self

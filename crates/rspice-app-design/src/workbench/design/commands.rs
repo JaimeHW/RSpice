@@ -101,6 +101,8 @@ pub enum DesignCommand {
     PlacePin,
     /// Open Place text or note.
     PlaceText,
+    /// Open Place text or note with its kind set to SPICE directive.
+    PlaceSpiceDirective,
     /// Arm the rectangle shape tool.
     PlaceRectangle,
     /// Arm the line shape tool.
@@ -346,6 +348,12 @@ const PLACE_TEXT: &[ShortcutBinding] = &[primary(
     chord(Key::T, false, false, true, "Shift+T"),
     EVERYWHERE,
 )];
+// LTspice's directive key is S, which is Stretch here; Shift+S keeps it near,
+// as Shift+T is text and Shift+P pins.
+const PLACE_SPICE_DIRECTIVE: &[ShortcutBinding] = &[primary(
+    chord(Key::S, false, false, true, "Shift+S"),
+    EVERYWHERE,
+)];
 const PLACE_PIN: &[ShortcutBinding] = &[primary(
     chord(Key::P, false, false, true, "Shift+P"),
     EVERYWHERE,
@@ -455,7 +463,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 125] = [
+    pub const ALL: [Self; 126] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -491,6 +499,7 @@ impl DesignCommand {
         Self::PlaceProbe,
         Self::PlacePin,
         Self::PlaceText,
+        Self::PlaceSpiceDirective,
         Self::PlaceRectangle,
         Self::PlaceLine,
         Self::PlacePolygon,
@@ -621,6 +630,7 @@ impl DesignCommand {
             Self::PlaceProbe => CommandKey::new("place-probe"),
             Self::PlacePin => CommandKey::new("place-pin"),
             Self::PlaceText => CommandKey::new("place-text"),
+            Self::PlaceSpiceDirective => CommandKey::new("place-spice-directive"),
             Self::PlaceRectangle => CommandKey::new("place-rectangle"),
             Self::PlaceLine => CommandKey::new("place-line"),
             Self::PlacePolygon => CommandKey::new("place-polygon"),
@@ -763,6 +773,7 @@ impl DesignCommand {
                 | Self::PlaceProbe
                 | Self::PlacePin
                 | Self::PlaceText
+                | Self::PlaceSpiceDirective
                 | Self::PlaceRectangle
                 | Self::PlaceLine
                 | Self::PlacePolygon
@@ -949,6 +960,13 @@ impl DesignCommand {
                 place,
                 canvas,
                 PLACE_TEXT,
+            ),
+            Self::PlaceSpiceDirective => (
+                "Place SPICE directive\u{2026}",
+                "Design",
+                place,
+                canvas,
+                PLACE_SPICE_DIRECTIVE,
             ),
             // Each shape is a tool of its own, drawn by a drag, as KiCad's and
             // Altium's are; none takes a key by default.

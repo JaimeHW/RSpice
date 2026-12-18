@@ -601,6 +601,42 @@ fn shift_t_resolves_schematic_text_without_breaking_plain_bus_tap() {
     assert_eq!(resolve(shift, design_symbol(true)).command, None);
 }
 
+/// Shift+S places a SPICE directive on the schematic canvas and steps the
+/// other cursor in Results: each workspace keeps its own, and plain S stays
+/// Stretch.
+#[test]
+fn shift_s_places_a_spice_directive_on_the_schematic_and_switches_the_cursor_in_results() {
+    let profile = ShortcutPreferences::default();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let resolve = |modifiers, environment| {
+        ShortcutResolverState::default().resolve(
+            &snapshot(&[event(Key::S, modifiers, false)], false),
+            &profile,
+            &CommandRegistry,
+            CommandPlatform::Desktop,
+            environment,
+            Duration::ZERO,
+            |_| true,
+        )
+    };
+
+    assert_eq!(
+        resolve(shift, design(true)).command,
+        Some(DesignCommand::PlaceSpiceDirective.key())
+    );
+    assert_eq!(
+        resolve(shift, results()).command,
+        Some(ResultsCommand::SwitchSteppingCursor.key())
+    );
+    assert_eq!(
+        resolve(Modifiers::NONE, design(true)).command,
+        Some(DesignCommand::StretchSelection.key())
+    );
+}
+
 /// Ctrl+Alt+N on the schematic canvas adds a sheet.
 #[test]
 fn ctrl_alt_n_on_the_schematic_canvas_adds_a_sheet() {

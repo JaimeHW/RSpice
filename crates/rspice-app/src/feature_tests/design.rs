@@ -74,6 +74,7 @@ mod selection_stretch;
 mod sheet_membership;
 mod shelf;
 mod show_in_netlist;
+mod spice_directive_notes;
 mod stimulus_browser;
 mod stimulus_browser_drawn;
 mod stimulus_exchange;

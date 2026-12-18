@@ -563,7 +563,8 @@ const DESIGN_MENU: &[MenuEntry] = &[
 ];
 
 /// What a schematic places: the tools, then a part of each kind the
-/// one-key placements put down.
+/// one-key placements put down. SPICE directive goes without an access key:
+/// an earlier row holds each of its letters.
 const PLACE_MENU: &[MenuEntry] = &[
     MenuEntry::command_as(DesignCommand::PlaceInstance.key(), "Instance\u{2026}").access('I'),
     MenuEntry::command_as(DesignCommand::PlaceWire.key(), "Wire").access('W'),
@@ -579,6 +580,10 @@ const PLACE_MENU: &[MenuEntry] = &[
     MenuEntry::command_as(DesignCommand::PlaceJunction.key(), "Junction").access('J'),
     MenuEntry::command_as(DesignCommand::PlaceNoConnect.key(), "No-connect").access('E'),
     MenuEntry::command_as(DesignCommand::PlaceText.key(), "Text or note\u{2026}").access('N'),
+    MenuEntry::command_as(
+        DesignCommand::PlaceSpiceDirective.key(),
+        "SPICE directive\u{2026}",
+    ),
     MenuEntry::submenu("Shape", SHAPE_MENU).access('S'),
     Separator,
     MenuEntry::command_as(DesignCommand::PlaceResistor.key(), "Resistor").access('R'),
@@ -1169,6 +1174,7 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
             DesignCommand::PlaceOffSheetConnector => Some(WorkbenchIcon::ArrowRight),
             DesignCommand::PlaceProbe => Some(WorkbenchIcon::Probe),
             DesignCommand::PlaceText => Some(WorkbenchIcon::Text),
+            DesignCommand::PlaceSpiceDirective => Some(WorkbenchIcon::Netlist),
             DesignCommand::PlaceRectangle => Some(WorkbenchIcon::Rectangle),
             DesignCommand::PlaceLine => Some(WorkbenchIcon::Line),
             DesignCommand::PlacePolygon => Some(WorkbenchIcon::Polygon),

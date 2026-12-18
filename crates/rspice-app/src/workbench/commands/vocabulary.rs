@@ -512,6 +512,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::PlaceProbe.key(),
     DesignCommand::PlacePin.key(),
     DesignCommand::PlaceText.key(),
+    DesignCommand::PlaceSpiceDirective.key(),
     DesignCommand::PlaceRectangle.key(),
     DesignCommand::PlaceLine.key(),
     DesignCommand::PlacePolygon.key(),

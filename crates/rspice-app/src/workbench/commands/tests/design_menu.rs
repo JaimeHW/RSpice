@@ -21,6 +21,7 @@ fn design_menu_commands_explain_wrong_context_and_read_only_states() {
         DesignCommand::PlaceLabel,
         DesignCommand::PlacePin,
         DesignCommand::PlaceText,
+        DesignCommand::PlaceSpiceDirective,
         DesignCommand::PlaceRectangle,
         DesignCommand::PlaceLine,
         DesignCommand::PlacePolygon,
