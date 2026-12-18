@@ -816,3 +816,84 @@ fn an_include_deleted_on_disk_says_so_until_it_is_back() {
         tab_labels(&app.state)
     );
 }
+
+/// A symbolic link at `link` to `target`; `false`, said on the test's
+/// output, where Windows will not make one without the privilege
+/// (developer mode).
+fn symbolic_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("the link is made");
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(target, link) {
+        // ERROR_PRIVILEGE_NOT_HELD
+        assert_eq!(
+            error.raw_os_error(),
+            Some(1314),
+            "the link is made: {error}"
+        );
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "skipped: this system will not make a symbolic link without the privilege: {error}"
+        );
+        return false;
+    }
+    true
+}
+
+/// A deck opened through a symbolic link is saved to the file the link
+/// leads to, as editors save through one: the link stays a link, and a
+/// later save and look at the disk know the file as before.
+#[test]
+fn a_deck_opened_through_a_symbolic_link_saves_to_its_target_and_keeps_the_link() {
+    let folder = Folder::new();
+    let target = folder.write("decks/amp.cir", DECK);
+    let link = folder.0.join("amp.cir");
+    if !symbolic_link(&target, &link) {
+        return;
+    }
+    let mut state = opened(&link);
+    let messages = state.workbench.messages();
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        EDITED.to_owned()
+    ));
+
+    deck_files::save_shown_file(&mut state.code.netlist, messages).expect("saved through the link");
+
+    let kept = std::fs::symlink_metadata(&link).expect("the link");
+    assert!(kept.file_type().is_symlink(), "the link stays a link");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the target"),
+        EDITED
+    );
+    assert_eq!(
+        std::fs::read_to_string(&link).expect("through the link"),
+        EDITED
+    );
+    assert!(!root(&state).dirty);
+    assert_eq!(
+        deck_files::check_disk(
+            &mut state.model,
+            &mut state.code.netlist,
+            &mut state.code.disk_looks,
+            messages
+        ),
+        Vec::<String>::new(),
+        "the file saved is the file the tab knows"
+    );
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        DECK.to_owned()
+    ));
+    deck_files::save_shown_file(&mut state.code.netlist, messages).expect("saved again");
+    assert_eq!(std::fs::read_to_string(&target).expect("the target"), DECK);
+    let names: Vec<_> = std::fs::read_dir(&folder.0)
+        .expect("the folder")
+        .chain(std::fs::read_dir(target.parent().expect("its folder")).expect("its folder"))
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(names.len(), 3, "nothing staged is left: {names:?}");
+}

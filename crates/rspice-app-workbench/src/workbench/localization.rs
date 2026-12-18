@@ -929,7 +929,6 @@ define_messages! {
     NetlistDiffOnDisk => "{name} on disk",
     NetlistDiffInRSpice => "{name} in RSpice",
     NetlistFileNotSaved => "{name} was not saved: {error}",
-    NetlistSaveSymbolicLink => "Save the original file rather than replacing a symbolic link.",
     NetlistSaveReadOnlyDestination => "The destination is read-only.",
     NetlistSaveChangedOnDisk => "{name} changed on disk since you opened it, so it was not saved: reload it, keep yours or compare the two.",
     // A deck file deleted on disk while it is open: its tab, the notice and

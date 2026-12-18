@@ -1135,8 +1135,9 @@ pub fn compare_with_disk(
 
 /// Write `file` to its path now: its text, with the separators it was read
 /// with, in its encoding, through a temporary file beside it renamed over
-/// it. A file something else changed since it was read is not overwritten,
-/// nor one grown past what this machine can read to tell.
+/// it; through a symbolic link, to the file it leads to. A file something
+/// else changed since it was read is not overwritten, nor one grown past
+/// what this machine can read to tell.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), String> {
     save_file_with(file, messages, &jobs::Cancel::default())
@@ -1174,25 +1175,22 @@ fn save_file_with(
     }
 }
 
-/// Re-read after staging, without trusting timestamps. A new file is
-/// authorized only while its destination remains absent; a file deleted on
-/// disk since it was read is written again, as nothing there is lost.
+/// Re-read `target`, where the save of `edit` writes ([`write_target`]),
+/// after staging, without trusting timestamps. A new file is authorized
+/// only while its destination remains absent; a file deleted on disk since
+/// it was read is written again, as nothing there is lost.
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(), String> {
-    let path = &edit.path;
-    let name = file_name(path);
-    let metadata = match std::fs::symlink_metadata(path) {
+fn validate_write(
+    edit: &mut EditedFile,
+    target: &Path,
+    messages: MessageCatalog,
+) -> Result<(), String> {
+    let name = file_name(&edit.path);
+    let metadata = match std::fs::symlink_metadata(target) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(not_saved(messages, &name, &error)),
     };
-    if metadata.file_type().is_symlink() {
-        return Err(not_saved(
-            messages,
-            &name,
-            &messages.text(MessageId::NetlistSaveSymbolicLink),
-        ));
-    }
     if metadata.permissions().readonly() {
         return Err(not_saved(
             messages,
@@ -1201,7 +1199,7 @@ fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(),
         ));
     }
     if let Some(stamp) = &edit.disk {
-        match read_against(path, stamp, messages) {
+        match read_against(target, stamp, messages) {
             OnDisk::Touched(_) | OnDisk::Missing => return Ok(()),
             OnDisk::Changed(change) => edit.conflict = Some(Box::new(change)),
             OnDisk::Refused(why) => return Err(why),
@@ -2221,9 +2219,12 @@ fn write_edited_file(
         .encode(&line_ending.write(&file.text))
         .map_err(|error| not_saved(messages, &name, &error))?;
     use std::io::Write as _;
-    staging::clear_leftovers(&file.path);
+    // Staged beside the file the save writes, so the rename stays on one
+    // file system.
+    let target = write_target(&file.path);
+    staging::clear_leftovers(&target);
     let (temporary, mut output) =
-        staging::create(&file.path, staging::Purpose::Saving).map_err(|(temporary, error)| {
+        staging::create(&target, staging::Purpose::Saving).map_err(|(temporary, error)| {
             messages.format(
                 MessageId::NetlistSaveNotStaged,
                 &[
@@ -2237,11 +2238,10 @@ fn write_edited_file(
         .write_all(&bytes)
         .and_then(|()| output.sync_all())
         .map_err(|error| not_saved(messages, &name, &error))
-        .and_then(|()| validate_write(file, messages))
+        .and_then(|()| validate_write(file, &target, messages))
         .and_then(|()| {
             cancel.check()?;
-            std::fs::rename(&temporary, &file.path)
-                .map_err(|error| not_saved(messages, &name, &error))
+            std::fs::rename(&temporary, &target).map_err(|error| not_saved(messages, &name, &error))
         });
     // Its lock is held until it is renamed over the file, or removed.
     drop(output);
@@ -2250,6 +2250,22 @@ fn write_edited_file(
         return Err(why);
     }
     Ok((disk_stamp(&file.path, &file.text, &bytes), line_ending))
+}
+
+/// The file a save of `path` writes: where a symbolic link at `path` leads,
+/// so the link stays a link, as editors save through one; else `path`. A
+/// link whose file is gone leads where the file is written again.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_target(path: &Path) -> PathBuf {
+    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return path.to_owned();
+    }
+    std::fs::canonicalize(path).unwrap_or_else(|_| match std::fs::read_link(path) {
+        Ok(target) => path
+            .parent()
+            .map_or_else(|| target.clone(), |folder| folder.join(&target)),
+        Err(_) => path.to_owned(),
+    })
 }
 
 /// Take what saving the deck's edited files came to into the open deck:
