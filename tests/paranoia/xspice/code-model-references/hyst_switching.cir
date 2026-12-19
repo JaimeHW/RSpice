@@ -1,0 +1,22 @@
+* hyst driven through both edges of its band by a sine: the output's edges
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Each period the input 0.5 + sin(2 pi 1k t) rises past in_high + hyst +
+* input_domain, which turns the block onto its falling leg, and falls below
+* in_low - hyst - input_domain, which turns it back onto its rising leg, so
+* the output rises through 5 V on the rising leg, at an input of 0.7, and
+* falls through it on the falling leg, at 0.3. o1 has an absolute smoothing
+* domain, o2 a fractional one. Transient gated by the crossings in
+* hyst_switching.gates.tsv.
+vin in 0 dc 0 sin(0.5 1 1k)
+a1 in o1 hy
+a2 in o2 hyf
+.model hy hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.01 fraction=false)
+.model hyf hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.05 fraction=true)
+r1 o1 0 1k
+r2 o2 0 1k
+.tran 2u 2m 0 2u
+.print tran v(o1) v(o2)
+.end

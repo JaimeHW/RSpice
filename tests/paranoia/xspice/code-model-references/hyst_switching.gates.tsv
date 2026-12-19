@@ -1,0 +1,14 @@
+# Each output edge is on a ramp of slope 10 V/V, y = 10*(0.5 + sin(wt) - x0),
+# crossing 5 V where sin(wt) = +-0.2. Interpolating linearly between points
+# h apart dates it within h^2/8 * w * |sin|/|cos| across the step, which
+# with |sin| <= 0.2 + wh and |cos| >= 0.9798 - wh at h = 2 us (both
+# simulators' largest step) is 6.90e-10 s. Each gate allows that for the
+# reference and as much again for RSpice: tolerance 1.39e-9 s.
+v(o1)	cross	level=5	dir=rise	n=1	tol=1.39e-9
+v(o1)	cross	level=5	dir=fall	n=1	tol=1.39e-9
+v(o1)	cross	level=5	dir=rise	n=2	tol=1.39e-9
+v(o1)	cross	level=5	dir=fall	n=2	tol=1.39e-9
+v(o2)	cross	level=5	dir=rise	n=1	tol=1.39e-9
+v(o2)	cross	level=5	dir=fall	n=1	tol=1.39e-9
+v(o2)	cross	level=5	dir=rise	n=2	tol=1.39e-9
+v(o2)	cross	level=5	dir=fall	n=2	tol=1.39e-9

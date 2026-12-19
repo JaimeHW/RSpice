@@ -145,7 +145,9 @@ transient-noise/simple-noise.cir	executes	25k-step noise transient, run twice by
 xspice/code-model-references/climit_band.cir	executes	in-port AC inside both smoothing bands; control-port AC is ngspice's blend, recorded !rel=2e-6 !abs=2e-9
 xspice/code-model-references/cpline.cir	executes	coupled pair OP and AC; transient settled levels !measures !rel=2e-6 !abs=2e-9
 xspice/code-model-references/delay.cir	executes	OP pass-through; transient held on the tstep grid; ngspice's zero AC recorded !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/hyst_reversals.cir	executes	turned back inside the band on both legs, five kinds of settings !rel=2e-6 !abs=2e-9
 xspice/code-model-references/hyst_sweep.cir	executes	DC sweeps up and down carry the branch !rel=2e-6 !abs=2e-9
+xspice/code-model-references/hyst_switching.cir	executes	output edges through 5 V on both legs, two periods !measures
 xspice/code-model-references/ilimit_band.cir	executes	output-resistance band swept; its AC is ngspice's partial, recorded !rel=1.1e-8 !abs=2e-12
 xspice/code-model-references/ilimit_corner.cir	executes	current-limit corner AC and sweep !rel=1.3e-8 !abs=2e-12
 xspice/code-model-references/inductoric.cir	executes	ic at the operating point; RL transient; AC is ngspice's capacitor form, recorded !measures !rel=2e-6 !abs=2e-9
