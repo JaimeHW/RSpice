@@ -44,12 +44,18 @@ impl CircuitData {
                 }
             }
         }
+        // Asked at every accepted point, so an instance's names are spelled
+        // only once it has a warning to carry them.
         for host in &mut self.mixed_signal_hosts {
+            let texts = host.take_analog_file_warnings();
+            if texts.is_empty() {
+                continue;
+            }
             let (instance, model) = (
                 host.analog_device().name.to_string(),
                 host.analog_device().model_name().to_owned(),
             );
-            for text in host.take_analog_file_warnings() {
+            for text in texts {
                 warnings.push((instance.clone(), model.clone(), text));
             }
         }
