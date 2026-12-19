@@ -1175,6 +1175,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "source_document"),
             ("lib.rs", "source_language_tools"),
             ("lib.rs", "state"),
+            ("lib.rs", "status_bar"),
             ("lib.rs", "surfaces"),
             ("lib.rs", "title_bar"),
             ("lib.rs", "veriloga"),
