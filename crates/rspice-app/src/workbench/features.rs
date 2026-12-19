@@ -771,8 +771,7 @@ mod tests {
     }
 
     /// Every command a feature or its menus read the dispatcher's answer
-    /// for is one the dispatcher answers to, read once, and no feature reads
-    /// more answers than a context holds.
+    /// for is one the dispatcher answers to, read once.
     #[test]
     fn every_command_a_feature_reads_is_one_the_dispatcher_answers() {
         use crate::workbench::commands::vocabulary::ShellCommand;
@@ -782,7 +781,6 @@ mod tests {
             foreign_availability().into_iter().zip(menu_availability())
         {
             let keys = [foreign, menus].concat();
-            assert!(keys.len() <= ForeignAvailability::CAPACITY, "{slot}");
             for (index, key) in keys.iter().enumerate() {
                 assert!(
                     spec(*key).is_some()

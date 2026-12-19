@@ -72,9 +72,8 @@ pub trait Feature: Sized + 'static {
     /// context it lends while one of the feature's menus is open, so a frame
     /// without an open menu asks the dispatcher nothing more, and
     /// [`Cx::foreign_availability`] reads them as it reads the others. No
-    /// command is on both lists, and the two hold at most
-    /// [`ForeignAvailability::CAPACITY`] between them: a feature that
-    /// declares otherwise does not build.
+    /// command is on both lists: a feature that declares one on both does
+    /// not build.
     const MENU_AVAILABILITY: &'static [CommandKey] = &[];
 
     /// Hand the registry everything the feature declares.
@@ -502,11 +501,6 @@ impl<'a, F: Feature> Cx<'a, F> {
     ) -> Self {
         const {
             assert!(
-                F::FOREIGN_AVAILABILITY.len() + F::MENU_AVAILABILITY.len()
-                    <= ForeignAvailability::CAPACITY,
-                "a feature reads at most ForeignAvailability::CAPACITY commands' answers"
-            );
-            assert!(
                 keys_are_disjoint(F::FOREIGN_AVAILABILITY, F::MENU_AVAILABILITY),
                 "a command a feature's menus read is not also one it reads elsewhere"
             );
@@ -633,21 +627,15 @@ impl<'a, F: Feature> Cx<'a, F> {
 /// [`Feature::FOREIGN_AVAILABILITY`], and for a context lent while one of
 /// its menus is open those in [`Feature::MENU_AVAILABILITY`] after them,
 /// taken as the shell lends it a context: whether each would run if raised
-/// then, and why not, in the order it declares them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// then, and why not, in the order it declares them. It holds as many as
+/// were asked for, so a feature's lists grow with its commands, and a lend
+/// that asks for none holds none.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignAvailability {
-    answers: [CommandAvailability; Self::CAPACITY],
-    /// How many of `answers`, from the first, the shell took.
-    taken: usize,
+    answers: Box<[CommandAvailability]>,
 }
 
 impl ForeignAvailability {
-    /// The most commands a feature may declare it reads, its menus'
-    /// included: room for the source editor's menu, the longest, with the
-    /// deck's language tools in it. Each answer is held whole, reason and
-    /// all, in the context the shell lends.
-    pub const CAPACITY: usize = 24;
-
     /// The answers `availability` gives for `keys`, in order.
     pub fn take(
         keys: &[CommandKey],
@@ -664,29 +652,24 @@ impl ForeignAvailability {
         menu_keys: &[CommandKey],
         mut availability: impl FnMut(CommandKey) -> CommandAvailability,
     ) -> Self {
-        debug_assert!(
-            keys.len() + menu_keys.len() <= Self::CAPACITY,
-            "a feature reads at most {} commands' answers",
-            Self::CAPACITY
-        );
-        let mut answers = [CommandAvailability::Hidden; Self::CAPACITY];
-        let mut taken = 0;
-        for (answer, key) in answers.iter_mut().zip(keys.iter().chain(menu_keys)) {
-            *answer = availability(*key);
-            taken += 1;
+        Self {
+            answers: keys
+                .iter()
+                .chain(menu_keys)
+                .map(|key| availability(*key))
+                .collect(),
         }
-        Self { answers, taken }
     }
 
     /// How many commands' answers it holds.
     pub fn answered(&self) -> usize {
-        self.taken
+        self.answers.len()
     }
 
     /// The answer at `index` in the order the feature declares its
     /// commands, its menus' after the rest; `None` where none was taken.
     fn answer(&self, index: usize) -> Option<CommandAvailability> {
-        (index < self.taken).then(|| self.answers[index])
+        self.answers.get(index).copied()
     }
 }
 

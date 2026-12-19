@@ -317,7 +317,7 @@ mod tests {
             let output = context.run_ui(input(events), |ui| {
                 super::super::super::show_prepared(
                     ui,
-                    &mut harness.cx().with_foreign_availability(answers),
+                    &mut harness.cx().with_foreign_availability(answers.clone()),
                 );
             });
             let mut painted = Vec::new();
