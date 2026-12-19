@@ -1192,6 +1192,338 @@ mod native {
     }
 }
 
+#[cfg(feature = "wasm-jit")]
+pub use wasm::WasmKernels;
+
+#[cfg(feature = "wasm-jit")]
+mod wasm {
+    #[cfg(target_arch = "wasm32")]
+    use super::{Arrays, RunError};
+    use super::{Extents, Kernel};
+    use crate::jit::JitError;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Kernels compiled into one WebAssembly module, in order, which the
+    /// browser worker installs synchronously when they compile, wherever the
+    /// solver compiles them: at a circuit build or during an analysis.
+    pub struct WasmKernels {
+        module: Box<[u8]>,
+        /// The module's digest, by which the worker caches it: two modules
+        /// of the same bytes are the same kernels.
+        cache_key: Box<str>,
+        extents: Box<[Extents]>,
+        /// What the kernels were compiled for, as a failed call names them.
+        owners: Box<[&'static str]>,
+        /// The worker's handle for the installed module.
+        handle: AtomicU32,
+    }
+
+    impl std::fmt::Debug for WasmKernels {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WasmKernels")
+                .field("kernels", &self.extents.len())
+                .field("owners", &self.owners)
+                .field("module", &self.cache_key)
+                .field("handle", &self.handle.load(Ordering::Relaxed))
+                .finish()
+        }
+    }
+
+    impl WasmKernels {
+        /// Compile `kernels`, the expressions of `owners`, into one module, in
+        /// order, and install it in the browser worker.
+        pub fn compile(kernels: &[&Kernel], owners: &[&'static str]) -> Result<Self, JitError> {
+            let module = super::wasm_module(kernels)
+                .map_err(|error| JitError::Encoding {
+                    model: "behavioural expressions".into(),
+                    detail: error.to_string().into(),
+                })?
+                .into_boxed_slice();
+            let cache_key = blake3::hash(&module).to_hex().to_string().into_boxed_str();
+            let mut owners = owners.to_vec();
+            owners.sort_unstable();
+            owners.dedup();
+            let kernels = Self {
+                module,
+                cache_key,
+                extents: kernels.iter().map(|kernel| kernel.extents).collect(),
+                owners: owners.into_boxed_slice(),
+                handle: AtomicU32::new(0),
+            };
+            #[cfg(target_arch = "wasm32")]
+            kernels.handle.store(
+                kernels
+                    .install()
+                    .map_err(|detail| JitError::ExecutableMemory {
+                        detail: format!(
+                            "the browser did not install the compiled module: {detail}"
+                        )
+                        .into(),
+                    })?,
+                Ordering::Relaxed,
+            );
+            Ok(kernels)
+        }
+
+        pub fn len(&self) -> usize {
+            self.extents.len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.extents.is_empty()
+        }
+
+        /// The bytes of the module.
+        pub fn code_bytes(&self) -> usize {
+            self.module.len()
+        }
+
+        /// The module's identity in the worker.
+        pub fn cache_key(&self) -> &str {
+            &self.cache_key
+        }
+
+        /// Install the module in the worker, and the handle its calls name.
+        #[cfg(target_arch = "wasm32")]
+        fn install(&self) -> Result<u32, String> {
+            let kernels = u32::try_from(self.extents.len())
+                .map_err(|_| "a module holds more kernels than its exports can name".to_owned())?;
+            crate::wasm_jit::install_kernel_module(&self.module, &self.cache_key, kernels)
+        }
+
+        /// Run kernel `index` on the arrays, with their tables bound. When the
+        /// worker no longer holds the module, it is installed again from its
+        /// bytes and the call made once more.
+        ///
+        /// # Panics
+        ///
+        /// When `index` names no kernel. The run ends with an error naming
+        /// the kernels' owners when the module is still missing after it was
+        /// installed again, or the worker answers a status no kernel
+        /// returns.
+        #[cfg(target_arch = "wasm32")]
+        #[inline]
+        pub fn run(&self, index: usize, arrays: Arrays<'_>) -> Result<(), RunError> {
+            let extents = self.extents[index];
+            let Arrays {
+                nodes,
+                branches,
+                parameters,
+                variables,
+                tables,
+            } = arrays;
+            if nodes.len() < extents.nodes
+                || branches.len() < extents.branches
+                || parameters.len() < extents.parameters
+                || variables.len() < extents.variables
+            {
+                return Err(RunError::Short);
+            }
+            // A table of knots the kernel computes reads them from the
+            // variables, as the module stores them.
+            let (knots, count) = (variables.as_ptr(), variables.len());
+            let call = |handle: u32| {
+                frame::call(nodes, branches, parameters, variables, |frame| {
+                    let call =
+                        || crate::wasm_jit::dispatch_kernel_entry(handle, index as u32, frame);
+                    if extents.tables {
+                        crate::jit::spice::with_tables_and_variables(tables, knots, count, call)
+                    } else {
+                        call()
+                    }
+                })
+            };
+            call_installed(&self.handle, call, || self.install())
+                .unwrap_or_else(|detail| self.fail(index, &detail))
+        }
+
+        /// End the run: kernel `index` could not be called, as `detail` says.
+        #[cfg(target_arch = "wasm32")]
+        #[cold]
+        #[inline(never)]
+        fn fail(&self, index: usize, detail: &str) -> ! {
+            crate::wasm_jit::fail_kernel_call(&format!(
+                "The compiled behavioural expressions of {} could not run kernel {index} of \
+                 module {}: {detail}.",
+                self.owners.join(", "),
+                self.cache_key
+            ))
+        }
+    }
+
+    /// Call the module `handle` names, and what its kernel answered. When the
+    /// worker holds no module for the handle, as after it evicts one,
+    /// `reinstall` installs the module again and the call is made once more;
+    /// a module still missing then is an error, never another attempt.
+    #[cfg(any(target_arch = "wasm32", test))]
+    #[inline(always)]
+    fn call_installed(
+        handle: &AtomicU32,
+        mut call: impl FnMut(u32) -> (i32, i32),
+        reinstall: impl FnOnce() -> Result<u32, String>,
+    ) -> Result<Result<(), super::RunError>, String> {
+        use super::RunError;
+        use crate::wasm_jit::{
+            WASM_JIT_STATUS_OK, WASM_JIT_STATUS_SPICE_WIDE, WASM_JIT_STATUS_UNKNOWN_KERNEL,
+        };
+        let mut answered = call(handle.load(Ordering::Relaxed));
+        if answered.0 == WASM_JIT_STATUS_UNKNOWN_KERNEL {
+            let reinstalled = reinstall()?;
+            handle.store(reinstalled, Ordering::Relaxed);
+            answered = call(reinstalled);
+        }
+        match answered {
+            (WASM_JIT_STATUS_OK, WASM_JIT_STATUS_OK) => Ok(Ok(())),
+            (WASM_JIT_STATUS_SPICE_WIDE, _) | (WASM_JIT_STATUS_OK, WASM_JIT_STATUS_SPICE_WIDE) => {
+                Ok(Err(RunError::Wide))
+            }
+            (WASM_JIT_STATUS_UNKNOWN_KERNEL, _) => {
+                Err("the browser does not hold the module it installed again for the call".into())
+            }
+            (status, recorded) => Err(format!(
+                "the browser answered status {status}, recorded {recorded}"
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::RunError;
+        use super::{AtomicU32, Ordering, call_installed};
+        use crate::wasm_jit::{
+            WASM_JIT_STATUS_OK, WASM_JIT_STATUS_RUNTIME_ERROR, WASM_JIT_STATUS_SPICE_WIDE,
+            WASM_JIT_STATUS_UNKNOWN_KERNEL,
+        };
+
+        const RAN: (i32, i32) = (WASM_JIT_STATUS_OK, WASM_JIT_STATUS_OK);
+        const UNKNOWN: (i32, i32) = (WASM_JIT_STATUS_UNKNOWN_KERNEL, WASM_JIT_STATUS_OK);
+
+        #[test]
+        fn an_installed_module_is_called_once_and_never_installed_again() {
+            let handle = AtomicU32::new(3);
+            let mut calls = Vec::new();
+            let answer = call_installed(
+                &handle,
+                |handle| {
+                    calls.push(handle);
+                    RAN
+                },
+                || panic!("an installed module is not installed again"),
+            );
+            assert_eq!(answer, Ok(Ok(())));
+            assert_eq!(calls, [3]);
+        }
+
+        #[test]
+        fn an_evicted_module_is_installed_again_and_called_once_more() {
+            let handle = AtomicU32::new(3);
+            let mut calls = Vec::new();
+            let mut installs = 0;
+            let answer = call_installed(
+                &handle,
+                |handle| {
+                    calls.push(handle);
+                    if handle == 3 { UNKNOWN } else { RAN }
+                },
+                || {
+                    installs += 1;
+                    Ok(8)
+                },
+            );
+            assert_eq!(answer, Ok(Ok(())));
+            assert_eq!((calls.as_slice(), installs), ([3, 8].as_slice(), 1));
+            assert_eq!(
+                handle.load(Ordering::Relaxed),
+                8,
+                "the next call names the new handle"
+            );
+        }
+
+        #[test]
+        fn a_module_missing_after_it_is_installed_again_is_an_error_not_a_loop() {
+            let handle = AtomicU32::new(3);
+            let mut calls = 0;
+            let answer = call_installed(
+                &handle,
+                |_| {
+                    calls += 1;
+                    UNKNOWN
+                },
+                || Ok(8),
+            );
+            assert!(answer.unwrap_err().contains("installed again"));
+            assert_eq!(calls, 2);
+            let refused = call_installed(&handle, |_| UNKNOWN, || Err("no room".into()));
+            assert_eq!(refused, Err("no room".into()));
+        }
+
+        #[test]
+        fn statuses_no_kernel_answers_are_errors_and_wide_ones_decline() {
+            let handle = AtomicU32::new(1);
+            let wide = |answered| call_installed(&handle, |_| answered, || Ok(2));
+            assert_eq!(
+                wide((WASM_JIT_STATUS_SPICE_WIDE, WASM_JIT_STATUS_OK)),
+                Ok(Err(RunError::Wide))
+            );
+            assert_eq!(
+                wide((WASM_JIT_STATUS_OK, WASM_JIT_STATUS_SPICE_WIDE)),
+                Ok(Err(RunError::Wide))
+            );
+            assert!(wide((WASM_JIT_STATUS_RUNTIME_ERROR, WASM_JIT_STATUS_OK)).is_err());
+            assert!(wide((WASM_JIT_STATUS_OK, WASM_JIT_STATUS_RUNTIME_ERROR)).is_err());
+        }
+    }
+
+    /// The frame every kernel call lends its module, kept for the thread:
+    /// its operand region is the module's to write before it reads it, so
+    /// a call fills in only the header.
+    #[cfg(target_arch = "wasm32")]
+    mod frame {
+        use crate::wasm_jit::{WASM_JIT_STATUS_OK, WasmJitDispatchFrame, WasmJitEvalFrame};
+        use std::cell::RefCell;
+
+        thread_local! {
+            static FRAME: RefCell<Option<Box<WasmJitDispatchFrame>>> = const { RefCell::new(None) };
+        }
+
+        /// A slice's offset and length in this module's memory, both zero
+        /// when it is empty.
+        fn capability(slice: &[f64]) -> (u32, u32) {
+            if slice.is_empty() {
+                (0, 0)
+            } else {
+                (slice.as_ptr() as usize as u32, slice.len() as u32)
+            }
+        }
+
+        /// `dispatch` on the thread's frame, lending it the arrays; the
+        /// status it answers, and the status the kernel recorded.
+        pub(super) fn call(
+            nodes: &[f64],
+            branches: &[f64],
+            parameters: &[f64],
+            variables: &mut [f64],
+            dispatch: impl FnOnce(u32) -> i32,
+        ) -> (i32, i32) {
+            FRAME.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let frame = slot.get_or_insert_with(|| {
+                    Box::new(WasmJitDispatchFrame::new(WasmJitEvalFrame::default()))
+                });
+                let header = &mut frame.frame;
+                header.error_status = WASM_JIT_STATUS_OK;
+                (header.terminal_voltages_ptr, header.terminal_voltages_len) = capability(nodes);
+                (header.internal_voltages_ptr, header.internal_voltages_len) = capability(branches);
+                (header.parameters_ptr, header.parameters_len) = capability(parameters);
+                (header.variables_ptr, header.variables_len) = capability(variables);
+                let offset = header as *mut WasmJitEvalFrame as usize as u32;
+                let status = dispatch(offset);
+                (status, frame.frame.error_status)
+            })
+        }
+    }
+}
+
 /// `kernels` as one WebAssembly module, the n-th kernel exported as
 /// `rspice_wasm_jit_value_{n:08x}` under the JIT's frame ABI: node values as
 /// terminal voltages, branch values as internal voltages, parameters, and

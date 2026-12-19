@@ -19,6 +19,9 @@ pub const WASM_JIT_STATUS_RUNTIME_ERROR: i32 = -2;
 /// A compiled SPICE expression's derivative left the ordinary doubles; its
 /// caller takes the derivative from the evaluator instead.
 pub const WASM_JIT_STATUS_SPICE_WIDE: i32 = -3;
+/// The browser worker holds no module for a compiled expression kernel's
+/// call: it was evicted, or never installed.
+pub const WASM_JIT_STATUS_UNKNOWN_KERNEL: i32 = -4;
 /// Fixed start of the authenticated, frame-relative variable-arity operand
 /// region. The stable header remains independently addressable at its original
 /// offsets.

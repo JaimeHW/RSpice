@@ -19,17 +19,22 @@ mod run_models;
 #[cfg(any(target_arch = "wasm32", test))]
 mod runtime;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use abi::WasmJitEvalFrame;
 pub use abi::{
     WASM_JIT_EVAL_FRAME_BYTES, WASM_JIT_FRAME_MAGIC, WASM_JIT_MAX_EVAL_FRAME_BYTES,
     WASM_JIT_MAX_SLICE_OPERANDS, WASM_JIT_SLICE_OPERANDS_OFFSET, WASM_JIT_STATUS_ABI_MISMATCH,
     WASM_JIT_STATUS_OK, WASM_JIT_STATUS_RUNTIME_ERROR, WASM_JIT_STATUS_SPICE_WIDE,
+    WASM_JIT_STATUS_UNKNOWN_KERNEL,
 };
+#[cfg(target_arch = "wasm32")]
+pub(crate) use abi::{WasmJitDispatchFrame, WasmJitEvalFrame};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use dispatch::dispatch_model_entry;
 #[cfg(target_arch = "wasm32")]
 pub use dispatch::install_browser_dispatcher;
+#[cfg(target_arch = "wasm32")]
+pub use dispatch::install_browser_kernel_dispatcher;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use dispatch::{dispatch_kernel_entry, fail_kernel_call, install_kernel_module};
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use executable::{WasmJitExecutable, WasmJitExecutableEntry};
 #[cfg(target_arch = "wasm32")]

@@ -527,7 +527,7 @@ pub fn with_tables<R>(tables: Tables<'_>, f: impl FnOnce() -> R) -> R {
 /// [`with_tables`], with the `count` variables at `variables` as those a
 /// table of [`Knots::Variables`] reads its knots from. They must stay valid
 /// for reads while `f` runs.
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
 pub(crate) fn with_tables_and_variables<R>(
     tables: Tables<'_>,
     variables: *const f64,

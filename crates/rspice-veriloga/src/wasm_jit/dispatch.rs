@@ -1,11 +1,91 @@
 //! Synchronous bridge from the primary solver module to installed secondary modules.
 
+use super::WASM_JIT_STATUS_UNKNOWN_KERNEL;
 use std::cell::RefCell;
 
 type BrowserDispatcher = dyn Fn(&str, &str, u32) -> Result<i32, String>;
 
+/// The worker's synchronous install of a module of compiled expressions:
+/// its bytes, cache key, kernel count, ABI version and emitter version, to
+/// the handle its calls name.
+type KernelInstaller = dyn Fn(&[u8], &str, u32, u32, u32) -> Result<u32, String>;
+
+/// One call of kernel `index` of the module the worker's handle names, on
+/// the frame at the offset given, answering its status.
+pub type KernelDispatcher = fn(u32, u32, u32) -> i32;
+
+/// The worker's end of a run whose kernel call broke the contract: it throws
+/// the message to the worker, which answers it as the run's error.
+pub type KernelFailure = fn(&str) -> !;
+
 thread_local! {
     static BROWSER_DISPATCHER: RefCell<Option<Box<BrowserDispatcher>>> = const { RefCell::new(None) };
+    static KERNEL_INSTALLER: RefCell<Option<Box<KernelInstaller>>> = const { RefCell::new(None) };
+    static KERNEL_DISPATCHER: std::cell::Cell<Option<KernelDispatcher>> =
+        const { std::cell::Cell::new(None) };
+    static KERNEL_FAILURE: std::cell::Cell<Option<KernelFailure>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Install the worker's dispatch of compiled behavioural expressions.
+/// `install` compiles and instantiates a module synchronously, as a
+/// dedicated worker may, so kernels compile when the solver compiles them,
+/// at a circuit build or during an analysis, as they do natively; and
+/// `dispatch` calls one kernel by handle and index with numbers alone. An
+/// expression is evaluated far more often than a model entry, and cheaply,
+/// so its call carries no string. `fail` ends a run whose kernel call broke
+/// the contract, with the message.
+///
+/// Installation replaces any previous set after a worker package reload.
+pub fn install_browser_kernel_dispatcher(
+    install: impl Fn(&[u8], &str, u32, u32, u32) -> Result<u32, String> + 'static,
+    dispatch: KernelDispatcher,
+    fail: KernelFailure,
+) {
+    KERNEL_INSTALLER.with(|slot| *slot.borrow_mut() = Some(Box::new(install)));
+    KERNEL_DISPATCHER.with(|slot| slot.set(Some(dispatch)));
+    KERNEL_FAILURE.with(|slot| slot.set(Some(fail)));
+}
+
+/// End the run: a kernel call broke the contract, as `message` says.
+#[cold]
+pub(crate) fn fail_kernel_call(message: &str) -> ! {
+    match KERNEL_FAILURE.with(std::cell::Cell::get) {
+        Some(fail) => fail(message),
+        None => panic!("{message}"),
+    }
+}
+
+/// Install `module`, of `kernels` compiled expressions and identified by
+/// `cache_key`, in the worker now, and answer the handle its calls name.
+pub(crate) fn install_kernel_module(
+    module: &[u8],
+    cache_key: &str,
+    kernels: u32,
+) -> Result<u32, String> {
+    KERNEL_INSTALLER.with(|slot| {
+        let slot = slot.borrow();
+        let install = slot
+            .as_ref()
+            .ok_or_else(|| "the browser's kernel installer is not installed".to_owned())?;
+        install(
+            module,
+            cache_key,
+            kernels,
+            super::WASM_JIT_ABI_VERSION,
+            super::WASM_JIT_EMITTER_VERSION,
+        )
+    })
+}
+
+/// Call kernel `index` of the module `handle` names on the frame at
+/// `frame_offset`.
+#[inline]
+pub(crate) fn dispatch_kernel_entry(handle: u32, index: u32, frame_offset: u32) -> i32 {
+    match KERNEL_DISPATCHER.with(std::cell::Cell::get) {
+        Some(dispatch) => dispatch(handle, index, frame_offset),
+        None => WASM_JIT_STATUS_UNKNOWN_KERNEL,
+    }
 }
 
 /// Install the worker-owned synchronous secondary-module dispatcher.
