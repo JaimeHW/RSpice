@@ -1886,3 +1886,76 @@ fn a_translated_memristor_stops_at_its_bounds_within_newtons_tolerance() {
         fading
     );
 }
+
+/// ilimit becomes behavioural current sources, so a periodic steady state
+/// runs through it. Driven past both current limits into a 40 Ω load, its
+/// output current stays within them at every instant, and wherever the
+/// output's current is clear of the supplies' fades the supply it flows
+/// from carries all of it.
+#[test]
+fn a_translated_ilimit_holds_its_limits_through_a_periodic_steady_state() {
+    let deck = "\
+* ilimit driven past both current limits in a periodic steady state
+vpos pos 0 dc 5
+vneg neg 0 dc -5
+vin in 0 sin(0 1.5 1k)
+a1 in pos neg o lim
+rl o 0 40
+.model lim ilimit(in_offset=0 gain=1 r_out_source=100 r_out_sink=50
++ i_limit_source=10m i_limit_sink=10m v_pwr_range=0.1
++ i_source_range=1m i_sink_range=1m r_out_domain=0.1)
+hp hpos 0 vpos 1
+hn hneg 0 vneg 1
+.end
+";
+    let result = Engine::default()
+        .run_pss(&parse(deck), PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through ilimit: {error}"))
+        .result;
+    let wave = |name: &str| {
+        &result
+            .waveform(1 + node(&result.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+    };
+    let config = Engine::default().config().clone();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let (load, limit, fade) = (40.0, 10e-3, 2e-3);
+    let (mut sourced, mut sank, mut held) = (0, 0, 0);
+    for ((&v, &pos), &neg) in wave("o").iter().zip(wave("hpos")).zip(wave("hneg")) {
+        // V(o) is known to Newton's tolerance, so the load's current to that
+        // over the load.
+        let slack = (reltol * v.abs() + vntol) / load;
+        let current = v / load;
+        assert!(
+            current.abs() <= limit + slack,
+            "load current {current} beyond the 10 mA limits"
+        );
+        if (current.abs() - limit).abs() <= slack {
+            held += 1;
+        }
+        // Each supply source's current is minus what it delivers.
+        if current > fade + slack {
+            assert!(
+                (pos + current).abs() <= slack && neg.abs() <= slack,
+                "sourcing {current}: I(vpos) {pos}, I(vneg) {neg}"
+            );
+            sourced += 1;
+        } else if current < -fade - slack {
+            assert!(
+                (neg + current).abs() <= slack && pos.abs() <= slack,
+                "sinking {current}: I(vpos) {pos}, I(vneg) {neg}"
+            );
+            sank += 1;
+        }
+    }
+    assert!(
+        sourced > 0 && sank > 0 && held > 0,
+        "the swing sources ({sourced}), sinks ({sank}) and reaches a limit ({held})"
+    );
+}

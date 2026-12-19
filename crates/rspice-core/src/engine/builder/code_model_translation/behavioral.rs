@@ -421,29 +421,10 @@ fn limited(raw: f64, low: f64, high: f64, range: f64) -> f64 {
     }
 }
 
-/// `climit`: `limit` with its limits read from inputs, cntl_lower +
-/// lower_delta and cntl_upper − upper_delta, and its range a fraction of
-/// their span with `fraction`. Limits that leave no linear range give 0, as
-/// the code model does. The partials toward the controls are the tree's
-/// own; ngspice's inside the corners are a smoothed step instead.
-pub(super) fn translate_climit(
-    emitter: &mut Emitter<'_>,
-    ports: &Ports<'_>,
-    instance: &XspiceInstance,
-) -> Result<(), SimulationError> {
-    let owner = emitter.owner;
-    let input = ports.require(owner, "climit", "in", ports.input("in"))?;
-    let upper = ports.require(owner, "climit", "cntl_upper", ports.input("cntl_upper"))?;
-    let lower = ports.require(owner, "climit", "cntl_lower", ports.input("cntl_lower"))?;
-    let output = ports.require(owner, "climit", "out", ports.output("out"))?;
-    let input = emitter.read(&input);
-    let upper = emitter.read(&upper);
-    let lower = emitter.read(&lower);
-    let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + input);
-    let low = plus(lower, instance.param("lower_delta"));
-    let high = upper - constant(instance.param("upper_delta"));
-    let limit_range = instance.param("limit_range");
-    let fraction = instance.param("fraction") > 0.5;
+/// climit's law: `raw` held between `low` and `high`, rounded by ngspice's
+/// smooth corner within `limit_range` of each, or within that fraction of
+/// their span with `fraction`; limits that leave no linear range give 0.
+fn climit_law(raw: Expr, low: Expr, high: Expr, limit_range: f64, fraction: bool) -> Expr {
     let range = if fraction {
         constant(limit_range) * (high.clone() - low.clone())
     } else {
@@ -488,7 +469,7 @@ pub(super) fn translate_climit(
     } else {
         (low, high)
     };
-    let expression = choose(
+    choose(
         binary(
             BinaryOp::Lt,
             threshold_upper.clone(),
@@ -504,6 +485,36 @@ pub(super) fn translate_climit(
                 raw,
             ),
         ),
+    )
+}
+
+/// `climit`: `limit` with its limits read from inputs, cntl_lower +
+/// lower_delta and cntl_upper − upper_delta, and its range a fraction of
+/// their span with `fraction`. Limits that leave no linear range give 0, as
+/// the code model does. The partials toward the controls are the tree's
+/// own; ngspice's inside the corners are a smoothed step instead.
+pub(super) fn translate_climit(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "climit", "in", ports.input("in"))?;
+    let upper = ports.require(owner, "climit", "cntl_upper", ports.input("cntl_upper"))?;
+    let lower = ports.require(owner, "climit", "cntl_lower", ports.input("cntl_lower"))?;
+    let output = ports.require(owner, "climit", "out", ports.output("out"))?;
+    let input = emitter.read(&input);
+    let upper = emitter.read(&upper);
+    let lower = emitter.read(&lower);
+    let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + input);
+    let low = plus(lower, instance.param("lower_delta"));
+    let high = upper - constant(instance.param("upper_delta"));
+    let expression = climit_law(
+        raw,
+        low,
+        high,
+        instance.param("limit_range"),
+        instance.param("fraction") > 0.5,
     );
     emitter.drive_behavioral(&output, expression);
     Ok(())
@@ -1304,5 +1315,180 @@ pub(super) fn translate_memristor(
         small_signal(constant(0.0), charging),
     );
     emitter.drive_behavioral(&Drive::Current { pos, neg }, v / resistance);
+    Ok(())
+}
+
+/// ngspice's `cm_smooth_discontinuity`: `y_lower` below `x_lower`, `y_upper`
+/// above `x_upper`, and between them two parabolas that meet with the
+/// centre's slope halfway.
+fn discontinuity(x: Expr, x_lower: f64, y_lower: f64, x_upper: f64, y_upper: f64) -> Expr {
+    let x_center = (x_upper + x_lower) / 2.0;
+    let y_center = (y_upper + y_lower) / 2.0;
+    let center_slope = 2.0 * (y_upper - y_lower) / (x_upper - x_lower);
+    let parabola = |a: f64, b: f64, c: f64| {
+        constant(a) * x.clone() * x.clone() + constant(b) * x.clone() + constant(c)
+    };
+    let a = center_slope / (x_upper - x_lower);
+    let b = center_slope - 2.0 * a * x_center;
+    let rising = parabola(a, b, y_center - a * x_center * x_center - b * x_center);
+    let a = -center_slope / (x_upper - x_lower);
+    let b = -2.0 * a * x_upper;
+    let settling = parabola(a, b, y_upper - a * x_upper * x_upper - b * x_upper);
+    let below = |edge: f64| binary(BinaryOp::Lt, x.clone(), constant(edge));
+    choose(
+        below(x_lower),
+        constant(y_lower),
+        choose(
+            below(x_center),
+            rising,
+            choose(below(x_upper), settling, constant(y_upper)),
+        ),
+    )
+}
+
+/// `ilimit`: the voltage climit's law gives from its input between its
+/// supplies drives its output through r_out_source while it sources and
+/// r_out_sink while it sinks, blended across r_out_domain, and the current
+/// is held within i_limit_source and i_limit_sink, rounded across
+/// i_source_range and i_sink_range. The supply it draws on carries that
+/// current, fading to none across the same range as the output's current
+/// turns. An unconnected supply sits at ±1e6 V and carries nothing. Its
+/// parameters are clamped to the code model's limits. The partials toward
+/// the input and supplies are the law's own, where the code model's
+/// inside climit's corners are a smoothed step instead.
+pub(super) fn translate_ilimit(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "ilimit", "in", ports.input("in"))?;
+    let (out_pos, out_neg) = ports.require(owner, "ilimit", "out", ports.conductance("out"))?;
+    let supply = |port: &str| -> Result<Option<(String, String)>, SimulationError> {
+        match ports.connection(port) {
+            Some((_, PortConnection::Null)) | None => Ok(None),
+            Some(_) => ports
+                .require(owner, "ilimit", port, ports.conductance(port))
+                .map(Some),
+        }
+    };
+    let (pos_pwr, neg_pwr) = (supply("pos_pwr")?, supply("neg_pwr")?);
+    let r_out_source = instance.param("r_out_source").clamp(1.0e-9, 1.0e9);
+    let r_out_sink = instance.param("r_out_sink").clamp(1.0e-9, 1.0e9);
+    let i_limit_source = instance.param("i_limit_source").max(1.0e-12);
+    let i_limit_sink = instance.param("i_limit_sink").max(1.0e-12);
+    let v_pwr_range = instance.param("v_pwr_range").max(1.0e-15);
+    let i_source_range = instance.param("i_source_range").max(1.0e-15);
+    let i_sink_range = instance.param("i_sink_range").max(1.0e-15);
+    let r_out_domain = instance.param("r_out_domain").max(1.0e-15);
+    let input = emitter.read(&input);
+    let mut level = |pair: &Option<(String, String)>, unconnected: f64| match pair {
+        Some((pos, neg)) => emitter.read(&Signal::Voltage {
+            pos: pos.clone(),
+            neg: neg.clone(),
+        }),
+        None => constant(unconnected),
+    };
+    let upper = level(&pos_pwr, 1.0e6);
+    let lower = level(&neg_pwr, -1.0e6);
+    let vout = emitter.read(&Signal::Voltage {
+        pos: out_pos.clone(),
+        neg: out_neg.clone(),
+    });
+    let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + input);
+    let veq = climit_law(raw, lower, upper, v_pwr_range, false);
+    let drop = veq - vout;
+    let r_out = if r_out_source == r_out_sink {
+        constant(r_out_source)
+    } else {
+        discontinuity(
+            drop.clone(),
+            -r_out_domain,
+            r_out_sink,
+            r_out_domain,
+            r_out_source,
+        )
+    };
+    let current = drop / r_out;
+    let below = |edge: f64| binary(BinaryOp::Lt, current.clone(), constant(edge));
+    let above = |edge: f64| binary(BinaryOp::Gt, current.clone(), constant(edge));
+    let at = |x0: f64, y0: f64, d: f64, lower: f64, upper: f64| {
+        corner(
+            &current,
+            &constant(x0),
+            &constant(y0),
+            &constant(d),
+            lower,
+            upper,
+        )
+    };
+    // The output's current, held within its limits.
+    let limited = choose(
+        below(0.0),
+        choose(
+            below(-i_limit_sink + i_sink_range),
+            choose(
+                below(-i_limit_sink - i_sink_range),
+                constant(-i_limit_sink),
+                at(-i_limit_sink, -i_limit_sink, i_sink_range, 0.0, 1.0),
+            ),
+            current.clone(),
+        ),
+        choose(
+            above(i_limit_source - i_source_range),
+            choose(
+                above(i_limit_source + i_source_range),
+                constant(i_limit_source),
+                at(i_limit_source, i_limit_source, i_source_range, 1.0, 0.0),
+            ),
+            current.clone(),
+        ),
+    );
+    // What each supply carries: the output's current while it flows that
+    // supply's way, faded to none across the range as it turns.
+    let sinking = choose(
+        below(0.0),
+        choose(
+            below(-i_limit_sink + i_sink_range),
+            limited.clone(),
+            choose(
+                above(-2.0 * i_sink_range),
+                at(-i_sink_range, 0.0, i_sink_range, 1.0, 0.0),
+                current.clone(),
+            ),
+        ),
+        constant(0.0),
+    );
+    let sourcing = choose(
+        below(0.0),
+        constant(0.0),
+        choose(
+            above(i_limit_source - i_source_range),
+            limited.clone(),
+            choose(
+                below(2.0 * i_source_range),
+                at(i_source_range, 0.0, i_source_range, 0.0, 1.0),
+                current,
+            ),
+        ),
+    );
+    emitter.drive_behavioral(
+        &Drive::Current {
+            pos: out_pos,
+            neg: out_neg,
+        },
+        -limited,
+    );
+    for (pair, carried, role) in [(pos_pwr, sourcing, "source"), (neg_pwr, sinking, "sink")] {
+        if let Some((pos, neg)) = pair {
+            let name = emitter.hidden_name(role);
+            emitter.behavioral(
+                name,
+                CodeModelTranslationRole::Helper,
+                &Drive::Current { pos, neg },
+                carried,
+            );
+        }
+    }
     Ok(())
 }

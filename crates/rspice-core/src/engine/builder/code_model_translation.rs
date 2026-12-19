@@ -218,6 +218,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "int",
     "d_dt",
     "memristor",
+    "ilimit",
 ];
 
 fn translate_instance(
@@ -323,7 +324,7 @@ fn translate_instance(
             }
         }
         "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener"
-        | "pswitch" | "sidiode" | "spice2poly" | "int" | "d_dt" => {
+        | "pswitch" | "sidiode" | "spice2poly" | "int" | "d_dt" | "ilimit" => {
             let translate = match model_type {
                 "mult" => behavioral::translate_mult,
                 "divide" => behavioral::translate_divide,
@@ -337,7 +338,8 @@ fn translate_instance(
                 "sidiode" => behavioral::translate_sidiode,
                 "spice2poly" => behavioral::translate_spice2poly,
                 "int" => behavioral::translate_int,
-                _ => behavioral::translate_d_dt,
+                "d_dt" => behavioral::translate_d_dt,
+                _ => behavioral::translate_ilimit,
             };
             translate(&mut emitter, &ports, &instance)?;
         }
