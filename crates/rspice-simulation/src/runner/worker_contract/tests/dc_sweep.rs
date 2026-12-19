@@ -25,7 +25,10 @@ fn dc_worker_transfer_preserves_exact_coordinate_quantity_and_traversal_evidence
     let metadata = serde_json::to_value(&transport.response).unwrap();
     let dc = &metadata["outcome"]["Success"]["DcSweep"];
     assert_eq!(dc["waveforms"].as_array().unwrap().len(), 12);
-    let reference = &dc["evidence"]["family"]["values"]["Buffer"];
+    let axes = dc["evidence"]["family"]["axes"].as_array().unwrap();
+    assert_eq!(axes.len(), 1);
+    assert_eq!(axes[0]["source"], "V2");
+    let reference = &axes[0]["values"]["Buffer"];
     let index = reference["buffer"].as_u64().unwrap() as usize;
     assert_eq!(reference["len"], 3);
     assert_eq!(transport.buffers[index], vec![1e-7, 2e-7, 3e-7]);
@@ -42,14 +45,19 @@ fn dc_worker_refuses_missing_or_inconsistent_curve_evidence() {
     for (field, value) in [
         ("/evidence", serde_json::Value::Null),
         (
-            "/evidence/family/values",
+            "/evidence/family/axes/0/values",
             serde_json::json!({"Inline":[1e-7,2e-7,3e-7]}),
         ),
         (
-            "/evidence/family/values/Buffer/buffer",
+            "/evidence/family/axes/0/values/Buffer/buffer",
             serde_json::json!(u32::MAX),
         ),
-        ("/evidence/family/values/Buffer/len", serde_json::json!(2)),
+        (
+            "/evidence/family/axes/0/values/Buffer/len",
+            serde_json::json!(2),
+        ),
+        ("/evidence/family/axes/0/source", serde_json::json!("V1")),
+        ("/evidence/family/axes", serde_json::json!([])),
         ("/evidence/source", serde_json::json!("V9")),
         ("/evidence/quantities/0/name", serde_json::json!("renamed")),
         ("/waveforms/0/y_unit", serde_json::json!("invalid")),
@@ -84,7 +92,7 @@ fn dc_worker_rejects_coordinate_aliasing_before_copying_buffers() {
     let original = WorkerResponseTransport::from_response(response()).unwrap();
     let mut alias = serde_json::to_value(&original.response).unwrap();
     let dc = &mut alias["outcome"]["Success"]["DcSweep"];
-    dc["evidence"]["family"]["values"] = dc["sweep_values"].clone();
+    dc["evidence"]["family"]["axes"][0]["values"] = dc["sweep_values"].clone();
     let alias = with_metadata(&original, alias);
     assert!(alias.into_response().is_err());
 }

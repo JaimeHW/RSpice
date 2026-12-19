@@ -50,7 +50,7 @@ pub(super) struct ParsedAnalysisCard {
     /// The card's `ACTIMES=`/`CHECKPOINT=` state, with its line.
     small_signal_state: Option<(usize, SmallSignalStateSource)>,
     /// The card's line when the deck is read as Xyce, whose repeated
-    /// analysis cards of one kind make one analysis.
+    /// top-level analysis cards of one kind make one analysis.
     xyce_line: Option<usize>,
     diagnostics: Vec<ParseDiagnostic>,
 }
@@ -885,7 +885,13 @@ impl ParsedAnalysisCard {
 
     /// Publish the card's effects. A card that linearizes around a transient
     /// state returns that request, naming the card by the index it was given.
-    pub(super) fn publish(self, sink: AnalysisCardSink<'_>) -> Option<StagedSmallSignalState> {
+    /// `xyce_deck` is the deck's top-level Xyce analyses, for a card in the
+    /// deck's top-level scope.
+    pub(super) fn publish(
+        self,
+        sink: AnalysisCardSink<'_>,
+        xyce_deck: Option<&mut XyceDeckAnalyses>,
+    ) -> Option<StagedSmallSignalState> {
         let analysis_index = sink.analyses.len();
         let small_signal_state = self.small_signal_state.and_then(|(line, source)| {
             self.analysis.is_some().then_some(StagedSmallSignalState {
@@ -897,9 +903,8 @@ impl ParsedAnalysisCard {
             })
         });
         if let Some(analysis) = self.analysis {
-            let analysis = match self.xyce_line {
-                Some(_) => nest_xyce_dc_card(sink.analyses, analysis)
-                    .and_then(|card| replace_xyce_tran_card(sink.analyses, card)),
+            let analysis = match xyce_deck.filter(|_| self.xyce_line.is_some()) {
+                Some(deck) => deck.place(sink.analyses, analysis),
                 None => Some(analysis),
             };
             sink.analyses.extend(analysis);
@@ -930,85 +935,94 @@ impl ParsedAnalysisCard {
     }
 }
 
-/// Xyce makes one sweep of every `.DC` card in a deck: each card's sources
-/// sweep outside those of the cards before it, so the first card is
-/// innermost (N_ANP_DCSweep.C, DCSweepFactory: "Multiple DCSweep analysis
-/// options may be applied and each generates and additional dcsweep").
-/// A `.DC` card after the first is folded into it; any other card is
-/// handed back.
-fn nest_xyce_dc_card(
-    analyses: &mut [AnalysisCommand],
-    card: AnalysisCommand,
-) -> Option<AnalysisCommand> {
-    if !matches!(card, AnalysisCommand::Dc { .. }) {
-        return Some(card);
-    }
-    let Some(first) = analyses
-        .iter_mut()
-        .find(|analysis| matches!(analysis, AnalysisCommand::Dc { .. }))
-    else {
-        return Some(card);
-    };
-    match (first, card) {
-        (
-            AnalysisCommand::Dc {
-                sweep2,
-                further_sweeps,
-                restart,
-                ..
-            },
-            AnalysisCommand::Dc {
-                source,
-                start,
-                stop,
-                step,
-                mode,
-                sweep2: card_sweep2,
-                further_sweeps: card_further,
-                restart: card_restart,
-            },
-        ) => {
-            let mut added = std::iter::once(crate::netlist::DcSecondSweep {
-                source,
-                start,
-                stop,
-                step,
-                mode,
-            })
-            .chain(card_sweep2)
-            .chain(card_further);
-            if sweep2.is_none() {
-                *sweep2 = added.next();
-            }
-            further_sweeps.extend(added);
-            *restart |= card_restart;
-            None
-        }
-        (_, card) => Some(card),
-    }
+/// Where a deck read as Xyce published its first top-level `.DC` and
+/// `.TRAN` analyses, by index in its analysis list.
+///
+/// Xyce reads analysis cards only in the deck's top-level scope: of a
+/// subcircuit's dot-command blocks it keeps only `.IC` and `.NODESET`
+/// (N_IO_CircuitBlock.C, getICNodesetList). RSpice runs a subcircuit's
+/// analysis cards as analyses of their own, so such a card neither folds
+/// into a top-level card nor takes its place.
+#[derive(Debug, Default)]
+pub(in crate::netlist::parser) struct XyceDeckAnalyses {
+    dc: Option<usize>,
+    tran: Option<usize>,
 }
 
-/// Xyce keeps one transient analysis: a later `.TRAN` card's values
-/// overwrite an earlier one's (N_ANP_Transient.C, TransientFactory: "if more
-/// than one of the analysis and associated lines are parsed, the second
-/// options simply overwrite the previously parsed values"). The card takes
-/// the earlier one's place, which keeps every analysis index. Xyce says
-/// nothing of it, and neither does this.
-fn replace_xyce_tran_card(
-    analyses: &mut [AnalysisCommand],
-    card: AnalysisCommand,
-) -> Option<AnalysisCommand> {
-    if !matches!(card, AnalysisCommand::Tran { .. }) {
-        return Some(card);
+impl XyceDeckAnalyses {
+    /// Place a top-level card of a deck read as Xyce. The first `.DC` or
+    /// `.TRAN` card is handed back to be published, and its index noted.
+    ///
+    /// Xyce makes one sweep of every `.DC` card in a deck: each card's
+    /// sources sweep outside those of the cards before it, so the first card
+    /// is innermost (N_ANP_DCSweep.C, DCSweepFactory: "Multiple DCSweep
+    /// analysis options may be applied and each generates and additional
+    /// dcsweep"). A later `.DC` card is folded into the first.
+    ///
+    /// Xyce keeps one transient analysis: a later `.TRAN` card's values
+    /// overwrite an earlier one's (N_ANP_Transient.C, TransientFactory: "if
+    /// more than one of the analysis and associated lines are parsed, the
+    /// second options simply overwrite the previously parsed values"). The
+    /// card takes the earlier one's place, which keeps every analysis index.
+    /// Xyce says nothing of it, and neither does this.
+    ///
+    /// Any other card is handed back.
+    fn place(
+        &mut self,
+        analyses: &mut [AnalysisCommand],
+        card: AnalysisCommand,
+    ) -> Option<AnalysisCommand> {
+        let first = match card {
+            AnalysisCommand::Dc { .. } => &mut self.dc,
+            AnalysisCommand::Tran { .. } => &mut self.tran,
+            _ => return Some(card),
+        };
+        let Some(index) = *first else {
+            *first = Some(analyses.len());
+            return Some(card);
+        };
+        match (&mut analyses[index], card) {
+            (
+                AnalysisCommand::Dc {
+                    sweep2,
+                    further_sweeps,
+                    restart,
+                    ..
+                },
+                AnalysisCommand::Dc {
+                    source,
+                    start,
+                    stop,
+                    step,
+                    mode,
+                    sweep2: card_sweep2,
+                    further_sweeps: card_further,
+                    restart: card_restart,
+                },
+            ) => {
+                let mut added = std::iter::once(crate::netlist::DcSecondSweep {
+                    source,
+                    start,
+                    stop,
+                    step,
+                    mode,
+                })
+                .chain(card_sweep2)
+                .chain(card_further);
+                if sweep2.is_none() {
+                    *sweep2 = added.next();
+                }
+                further_sweeps.extend(added);
+                *restart |= card_restart;
+                None
+            }
+            (earlier @ AnalysisCommand::Tran { .. }, card @ AnalysisCommand::Tran { .. }) => {
+                *earlier = card;
+                None
+            }
+            (_, card) => Some(card),
+        }
     }
-    let Some(earlier) = analyses
-        .iter_mut()
-        .find(|analysis| matches!(analysis, AnalysisCommand::Tran { .. }))
-    else {
-        return Some(card);
-    };
-    *earlier = card;
-    None
 }
 
 impl AnalysisHead {
@@ -1120,6 +1134,46 @@ mod tests {
         assert_eq!(state.analyses.len(), 2);
     }
 
+    /// Xyce reads analysis cards only at the top level. A subcircuit's
+    /// `.DC` and `.TRAN` cards stay analyses of their own: the top-level
+    /// cards fold into the first top-level card of their kind.
+    #[test]
+    fn xyce_folds_only_top_level_dc_and_tran_cards() {
+        let deck = "Scopes\n.subckt cell p\n.DC V1 0 1 1\n.TRAN 1n 10n\n.ends\n\
+                    .DC V2 0 1 1\n.TRAN 1n 20n\n.DC V3 0 2 1\n.TRAN 1n 30n\n.end\n";
+        let netlist = crate::netlist::Netlist::parse_with_options(
+            deck,
+            crate::netlist::NetlistParseOptions {
+                expression_dialect: crate::config::ExpressionDialect::Xyce,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let shapes = netlist
+            .analyses
+            .iter()
+            .map(|analysis| match analysis {
+                AnalysisCommand::Dc {
+                    source,
+                    sweep2,
+                    further_sweeps,
+                    ..
+                } => format!(
+                    "DC {}{}",
+                    source.to_ascii_uppercase(),
+                    sweep2
+                        .iter()
+                        .chain(further_sweeps)
+                        .map(|sweep| format!(" {}", sweep.source.to_ascii_uppercase()))
+                        .collect::<String>()
+                ),
+                AnalysisCommand::Tran { stop, .. } => format!("TRAN {stop:e}"),
+                other => panic!("unexpected analysis {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shapes, ["DC V1", "TRAN 1e-8", "DC V2 V3", "TRAN 3e-8"]);
+    }
+
     /// Xyce nests each `.DC` card outside the ones before it; every other
     /// dialect keeps them as separate sweeps.
     #[test]
@@ -1210,15 +1264,18 @@ mod tests {
             },
         )?
         .unwrap();
-        card.publish(AnalysisCardSink {
-            analyses: &mut state.analyses,
-            monte_carlo_source_cards: &mut state.monte_carlo_source_cards,
-            lin_analysis: &mut state.lin_analysis,
-            fft_analyses: &mut state.fft_analyses,
-            output_requests: &mut state.output_requests,
-            diagnostics: &mut state.diagnostics,
-            options: &mut state.options,
-        });
+        card.publish(
+            AnalysisCardSink {
+                analyses: &mut state.analyses,
+                monte_carlo_source_cards: &mut state.monte_carlo_source_cards,
+                lin_analysis: &mut state.lin_analysis,
+                fft_analyses: &mut state.fft_analyses,
+                output_requests: &mut state.output_requests,
+                diagnostics: &mut state.diagnostics,
+                options: &mut state.options,
+            },
+            Some(state.analysis_cards.xyce_deck()),
+        );
         Ok(())
     }
 

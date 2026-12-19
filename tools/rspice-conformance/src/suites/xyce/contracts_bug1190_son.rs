@@ -1023,16 +1023,19 @@ mod tests {
                 columns: control.columns.clone(),
                 rows: vec![vec![owner_value]],
             };
+            // Release 7.10's file_compare.pl, as written, would pass this
+            // pair through its phase clause; the comparator applies that
+            // clause only to a phase column, so it sees the mutation too.
             assert!(
-                runner
+                !runner
                     .compare_release_7_10_file_compare_tables(
                         &control,
                         &owner,
                         XyceFileCompareTolerance::BUG1190_SON_PROCESS_PARAMETER,
                     )
-                    .expect("historical comparator accepts the preserved phase-clause case")
+                    .expect("both tables are well formed")
                     .is_empty(),
-                "fixture must expose the historical phase-clause weakness for {probe}"
+                "the file_compare comparator must report the mutated {probe} value"
             );
             assert!(
                 XyceTestRunner::validate_bug1190_son_phase_safe_equivalence(&control, &owner)

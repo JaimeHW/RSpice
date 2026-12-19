@@ -16,6 +16,8 @@ pub(in crate::netlist::parser) struct AnalysisCardPlan {
     /// Each published `.STEP` card's index in the deck's analysis list, with
     /// the line that authored it.
     step_card_lines: Vec<(usize, usize)>,
+    /// The top-level analyses a deck read as Xyce folds its later cards into.
+    xyce_deck: XyceDeckAnalyses,
 }
 
 #[derive(Debug)]
@@ -25,6 +27,9 @@ struct Entry {
     origin: NetlistSourceLocation,
     output_position: usize,
     diagnostic_position: usize,
+    /// Whether the card sits in the deck's top-level scope, not a
+    /// subcircuit's.
+    top_level: bool,
 }
 
 #[derive(Debug)]
@@ -70,6 +75,7 @@ impl AnalysisCardPlan {
             return Ok(false);
         }
         let queued = !self.entries.is_empty();
+        let top_level = scopes.current() == 0;
         let mut probe = stream.clone();
         let parsing = AnalysisCardContext {
             lin_exists: !queued && context.lin_exists,
@@ -82,7 +88,8 @@ impl AnalysisCardPlan {
                 self.record_step_card_line(&card, sink.analyses.len(), context.line_num);
                 self.frequency_tables
                     .extend(card.take_frequency_table(self.frequency_tables.len()));
-                self.small_signal_states.extend(card.publish(sink));
+                self.small_signal_states
+                    .extend(card.publish(sink, top_level.then_some(&mut self.xyce_deck)));
                 return Ok(true);
             }
             Ok(Some(card)) => Card::Ready(Box::new(card)),
@@ -107,6 +114,7 @@ impl AnalysisCardPlan {
             origin: context.origin.clone(),
             output_position: sink.output_requests.len(),
             diagnostic_position: sink.diagnostics.len(),
+            top_level,
         });
         stream.skip_to_eol();
         Ok(true)
@@ -234,6 +242,7 @@ impl AnalysisCardPlan {
                 entry.output_position,
                 entry.diagnostic_position,
                 entry.line,
+                entry.top_level,
                 card,
             ));
         }
@@ -248,7 +257,7 @@ impl AnalysisCardPlan {
         let mut diagnostics = std::mem::take(sink.diagnostics).into_iter();
         let mut output_cursor = 0;
         let mut diagnostic_cursor = 0;
-        for (output_position, diagnostic_position, line, mut card) in ready {
+        for (output_position, diagnostic_position, line, top_level, mut card) in ready {
             ensure_parse_not_aborted(abort)?;
             sink.output_requests
                 .extend(outputs.by_ref().take(output_position - output_cursor));
@@ -262,20 +271,30 @@ impl AnalysisCardPlan {
             self.record_step_card_line(&card, sink.analyses.len(), line);
             self.frequency_tables
                 .extend(card.take_frequency_table(self.frequency_tables.len()));
-            let staged = card.publish(AnalysisCardSink {
-                analyses: sink.analyses,
-                monte_carlo_source_cards: sink.monte_carlo_source_cards,
-                lin_analysis: sink.lin_analysis,
-                fft_analyses: sink.fft_analyses,
-                output_requests: sink.output_requests,
-                diagnostics: sink.diagnostics,
-                options: sink.options,
-            });
+            let staged = card.publish(
+                AnalysisCardSink {
+                    analyses: sink.analyses,
+                    monte_carlo_source_cards: sink.monte_carlo_source_cards,
+                    lin_analysis: sink.lin_analysis,
+                    fft_analyses: sink.fft_analyses,
+                    output_requests: sink.output_requests,
+                    diagnostics: sink.diagnostics,
+                    options: sink.options,
+                },
+                top_level.then_some(&mut self.xyce_deck),
+            );
             self.small_signal_states.extend(staged);
         }
         sink.output_requests.extend(outputs);
         sink.diagnostics.extend(diagnostics);
         Ok(())
+    }
+
+    /// The top-level analyses a deck read as Xyce folds its later cards
+    /// into.
+    #[cfg(test)]
+    pub(in crate::netlist::parser) fn xyce_deck(&mut self) -> &mut XyceDeckAnalyses {
+        &mut self.xyce_deck
     }
 
     fn record_step_card_line(&mut self, card: &ParsedAnalysisCard, index: usize, line: usize) {

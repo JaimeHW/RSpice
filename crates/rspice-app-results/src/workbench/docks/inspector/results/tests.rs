@@ -66,11 +66,17 @@ fn dc_inspector_names_its_sources_and_primary_traversal() {
         });
     });
     let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-    for expected in ["V1", "V2", "Descending", "3"] {
-        assert!(
-            nodes.iter().any(|(_, n)| n.value() == Some(expected)),
-            "Missing DC evidence: {expected}"
-        );
+    // One row per source: the primary with its points and traversal, then
+    // each outer source with its points.
+    for (label, expected) in [
+        ("Source 1", "V1 \u{b7} 3 points \u{b7} descending"),
+        ("Source 2", "V2 \u{b7} 3 points"),
+    ] {
+        let row = nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label))
+            .find_map(|(_, node)| node.value());
+        assert_eq!(row, Some(expected), "DC details row {label}");
     }
 }
 
