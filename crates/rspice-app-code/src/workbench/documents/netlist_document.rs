@@ -1182,6 +1182,10 @@ pub struct NetlistDocumentState {
     /// its missing state, in the order the tabs show them: none is tried
     /// again on every frame.
     pub unreadable_decks: Vec<crate::state::DeckId>,
+    /// The project decks whose file was not where the project says when the
+    /// disk was last looked at, or when the deck's read failed: the tab's
+    /// missing state and the list's mark read it, never the disk.
+    pub(crate) missing_decks: Vec<crate::state::DeckId>,
     /// The project decks being read away from the frame, which later frames
     /// take: each one's tab says it is reading meanwhile.
     pub reading_decks: Vec<super::deck_files::DeckRead>,

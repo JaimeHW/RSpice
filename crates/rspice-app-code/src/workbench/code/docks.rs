@@ -68,6 +68,15 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if let Some((id, _)) = asked.open_deck {
         open_project_deck(cx, id);
     }
+    if asked.open_generated {
+        crate::workbench::documents::netlist_document::front_generated(
+            cx.model,
+            &mut cx.state.netlist,
+        );
+    }
+    if let Some(command) = asked.command {
+        cx.execute(command.key());
+    }
     if let Some(rewrite) = asked.use_section {
         cx.wb.outbox.push(SourceRequest::UseLibSection {
             dependency: rewrite.dependency,

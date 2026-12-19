@@ -846,10 +846,11 @@ impl DiskLooks {
     }
 }
 
-/// What a look at the disk found: the open files that changed, and the
-/// decks one of whose files no tab holds moved since their check read it.
+/// What a look at the disk found: the open files that changed, the decks
+/// one of whose files no tab holds moved since their check read it, and the
+/// project's decks not open whose file is not there.
 #[cfg(not(target_arch = "wasm32"))]
-type Looked = (Vec<DiskLook>, Vec<DeckId>);
+type Looked = (Vec<DiskLook>, Vec<DeckId>, Vec<DeckId>);
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
@@ -904,13 +905,31 @@ fn look_at_disk(
         .filter(|deck| !deck.is_stored())
         .filter_map(|deck| netlist.decks.snapshot(deck.id))
         .collect::<Vec<_>>();
-    if decks.is_empty() || looks.checking.is_some() {
+    // The project's decks no tab holds are looked for too, by whether their
+    // file is there: the list marks one that is not.
+    let folder = model.workspace.content.project.data_root();
+    let unopened = model
+        .workspace
+        .content
+        .decks
+        .iter()
+        .filter(|deck| !netlist.decks.contains(deck.id))
+        .filter_map(|deck| Some((deck.id, deck.file_path(folder)?)))
+        .collect::<Vec<_>>();
+    if (decks.is_empty() && unopened.is_empty()) || looks.checking.is_some() {
         return Vec::new();
     }
     looks.failure = None;
     let job = jobs::Job::start(move |cancel| {
         let mut changes = Vec::new();
         let mut moved = Vec::new();
+        let mut missing = Vec::new();
+        for (id, path) in &unopened {
+            cancel.check()?;
+            if !path.exists() {
+                missing.push(*id);
+            }
+        }
         for deck in &decks {
             for (index, file) in std::iter::once(&deck.root)
                 .chain(&deck.includes)
@@ -940,7 +959,7 @@ fn look_at_disk(
                 }
             }
         }
-        Ok((changes, moved))
+        Ok((changes, moved, missing))
     });
     match job {
         Ok(job) => looks.checking = Some(job),
@@ -987,7 +1006,7 @@ pub fn land_disk_looks(
         return Vec::new();
     };
     looks.checking = None;
-    let (changes, moved) = match result {
+    let (changes, moved, missing) = match result {
         Ok(found) => found,
         Err(error) => {
             let error = error.text(messages);
@@ -995,6 +1014,7 @@ pub fn land_disk_looks(
             return vec![error];
         }
     };
+    netlist.missing_decks = missing;
     // The check reads the deck again, and with it the file that moved.
     if moved.iter().any(|id| netlist.decks.contains(*id)) {
         netlist.reads_changed = netlist.reads_changed.wrapping_add(1);
@@ -2563,7 +2583,7 @@ pub fn missing_deck_of(
         .find(|deck| deck.id == id)?;
     let path = deck.file_path(model.workspace.content.project.data_root())?;
     // In the browser a file deck is not missing: it is on the desktop.
-    if cfg!(target_arch = "wasm32") || path.exists() {
+    if cfg!(target_arch = "wasm32") || !netlist.missing_decks.contains(&id) {
         return None;
     }
     Some(MissingDeck {
@@ -3301,7 +3321,7 @@ fn open_project_deck_by_id(
             Ok(())
         }
         Err(error) => {
-            hold_unreadable(netlist, id);
+            hold_unreadable(model, netlist, id);
             show_missing_deck(model, netlist, id);
             Err(error)
         }
@@ -3397,7 +3417,7 @@ pub fn open_project_deck(
         if let Err(error) = start_reading(model, netlist, id, (false, None), messages, move || {
             read_project_deck(&deck, folder.as_deref(), messages)
         }) {
-            hold_unreadable(netlist, id);
+            hold_unreadable(model, netlist, id);
             model.record(
                 crate::diagnostics::LogSeverity::Error,
                 crate::diagnostics::LogSource::Netlist,
@@ -3409,7 +3429,7 @@ pub fn open_project_deck(
     match read_project_deck(deck, model.workspace.content.project.data_root(), messages) {
         Ok(open) => install_open_deck(model, netlist, open_documents, runs, open),
         Err(error) => {
-            hold_unreadable(netlist, id);
+            hold_unreadable(model, netlist, id);
             show_missing_deck(model, netlist, id);
             model.record(
                 crate::diagnostics::LogSeverity::Error,
@@ -3716,10 +3736,24 @@ fn hold_reading(netlist: &mut NetlistDocumentState, reading: DeckRead) {
 
 /// Keep the deck `id`, whose file could not be read, with a tab in its
 /// missing state: it is not tried again on every frame.
-fn hold_unreadable(netlist: &mut NetlistDocumentState, id: DeckId) {
+fn hold_unreadable(model: &Model, netlist: &mut NetlistDocumentState, id: DeckId) {
     netlist.reading_decks.retain(|reading| reading.id != id);
     if !netlist.unreadable_decks.contains(&id) {
         netlist.unreadable_decks.push(id);
+    }
+    // Whether its file is there is asked once, as its read fails: the tab
+    // and the list read the answer from here until the disk is looked at.
+    let missing = cfg!(not(target_arch = "wasm32"))
+        && model
+            .workspace
+            .content
+            .decks
+            .iter()
+            .find(|deck| deck.id == id)
+            .and_then(|deck| deck.file_path(model.workspace.content.project.data_root()))
+            .is_some_and(|path| !path.exists());
+    if missing && !netlist.missing_decks.contains(&id) {
+        netlist.missing_decks.push(id);
     }
 }
 
@@ -3848,7 +3882,7 @@ pub fn land_deck_read(
                 return Some(Err(error));
             }
             let in_front = netlist.front == NetlistTab::Deck(id);
-            hold_unreadable(netlist, id);
+            hold_unreadable(model, netlist, id);
             if in_front && !show_missing_deck(model, netlist, id) {
                 front_after_close(model, netlist, id, None);
             }
@@ -3902,6 +3936,7 @@ fn hold_open_deck(netlist: &mut NetlistDocumentState, deck: impl Into<DeckFiles>
     netlist
         .unreadable_decks
         .retain(|unreadable| *unreadable != id);
+    netlist.missing_decks.retain(|missing| *missing != id);
     netlist.decks.put(deck);
     super::deck_memory::weigh(&mut netlist.decks, id);
 }

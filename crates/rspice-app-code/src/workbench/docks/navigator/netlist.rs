@@ -85,6 +85,11 @@ pub(crate) struct NetlistNavigatorAsked {
     /// The deck a Decks row asks for, and its name: it opens once any
     /// unsaved work in the open deck is answered for.
     pub(crate) open_deck: Option<(crate::state::DeckId, String)>,
+    /// The list's Generated netlist row was pressed: its tab opens again
+    /// if it was closed, and comes to the front.
+    pub(crate) open_generated: bool,
+    /// A command the list's header asked for: New deck or Open deck.
+    pub(crate) command: Option<crate::workbench::code::commands::SourceCommand>,
     /// The cell view an include row opens in Design.
     pub(crate) open_in_design: Option<crate::state::CellViewRef>,
     /// The library section a card was rewritten to.

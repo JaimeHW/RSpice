@@ -299,12 +299,8 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
             .any(|(label, _, disabled, _)| label.starts_with("Run the deck long.cir") && *disabled),
         "Run names the missing deck and cannot run it: {nodes:?}"
     );
-    for gone in [
-        "New deck from netlist",
-        "Export netlist",
-        "New deck…",
-        "Open deck…",
-    ] {
+    // New deck and Open deck stay on the Netlists list's header.
+    for gone in ["New deck from netlist", "Export netlist"] {
         assert_eq!(disabled(gone), None, "{gone} belongs to another view");
     }
     for way_out in ["Locate…", "Remove from project"] {
@@ -356,8 +352,9 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         [1, 1, 1, 0, 0],
         "the body asks before it removes: {asking:?}"
     );
-    // The outline is the left dock's column, right of the rail: the missing
-    // file's heading, and no rows.
+    // The left dock's column, right of the rail: the Netlists list names
+    // the missing deck, and the outline under it is the missing file's
+    // heading, with no rows.
     let in_outline = |(_, _, _, rect): &&(String, bool, bool, egui::Rect)| {
         rect.min.x > 50.0 && rect.max.x < 320.0
     };
@@ -367,7 +364,7 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         .filter(|(_, row, ..)| *row)
         .map(|(label, ..)| label.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(rows, Vec::<&str>::new(), "the outline has no rows");
+    assert_eq!(rows, ["long.cir, not found"], "the outline has no rows");
     assert!(
         nodes
             .iter()

@@ -271,7 +271,7 @@ define_messages! {
     NetlistNavigatorTitle => "Netlist outline",
     NetlistNavigatorFilterHint => "Find a name or line…",
     NetlistNavigatorIncludes => "Includes",
-    NetlistNavigatorDecks => "Decks",
+    NetlistNavigatorNetlists => "Netlists",
     NetlistNavigatorDeckStored => "in project",
     NetlistNavigatorDeckMissing => "not found",
     NetlistReadingText => "Reading…",
@@ -1003,7 +1003,7 @@ define_messages! {
     NetlistNetlistFilter => "SPICE netlist",
     NetlistZipFilter => "ZIP archive",
     NetlistAllFilesFilter => "All files",
-    NetlistOpenDeckTitle => "Open deck",
+    NetlistOpenDeckTitle => "Open a deck to add to the project",
     NetlistNewDeckTitle => "New deck",
     NetlistAddFileTitle => "Add {name} to the deck",
     NetlistSaveDeckAsTitle => "Save deck as",
@@ -1577,6 +1577,11 @@ define_messages! {
     // in front, and how much is selected.
     StatusCaret => "Ln {line}, Col {column}",
     StatusCaretSelected => "Ln {line}, Col {column} ({selected} selected)",
+    // The Netlists list on the Netlist page's left panel: what a screen
+    // reader names a deck's row when the deck holds edits not yet saved or
+    // its file is not where the project says.
+    NetlistNavigatorDeckUnsavedSpoken => "{name}, unsaved",
+    NetlistNavigatorDeckMissingSpoken => "{name}, not found",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
