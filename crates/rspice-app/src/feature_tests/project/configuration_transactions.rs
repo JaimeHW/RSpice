@@ -327,8 +327,9 @@ fn a_check_lands_only_on_the_configurations_it_was_made_against() {
     );
 }
 
-/// An apply that leaves an instance without a view names the cell and
-/// the views it was searched for, in words, not the netlister's terms.
+/// An apply that leaves an instance without a view names the instance, its
+/// cell and the views it was searched for, in words, not the netlister's
+/// terms.
 #[test]
 fn an_apply_that_unbinds_an_instance_names_its_cell_and_views() {
     let (mut app, id) = reference_app();
@@ -349,7 +350,7 @@ fn an_apply_that_unbinds_an_instance_names_its_cell_and_views() {
 
     assert_eq!(
         refusal,
-        "Cannot apply Reference hierarchy: user/amp has no spice view."
+        "Cannot apply Reference hierarchy: X1 places user/amp, which has no spice view."
     );
     assert_eq!(
         app.state.model.workspace.content.configuration_sets,

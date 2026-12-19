@@ -343,13 +343,15 @@ fn voltage_nets(card: &str) -> Vec<&str> {
 /// `defects` for, on the directive note line of the first defect a note's
 /// line raised. `None` when nothing stops it.
 pub fn refusal_of(errors: &[String], defects: &[NetlistDefect]) -> Option<PreparationError> {
-    let mut said = errors.to_vec();
-    for defect in defects {
-        let text = defect.to_string();
-        if !said.contains(&text) {
-            said.push(text);
-        }
-    }
+    // Each cause once: the passes over a design each meet a cause they
+    // cannot get past, and say it in the same words.
+    let mut seen = std::collections::HashSet::new();
+    let said = errors
+        .iter()
+        .cloned()
+        .chain(defects.iter().map(ToString::to_string))
+        .filter(|text| seen.insert(text.clone()))
+        .collect::<Vec<_>>();
     if said.is_empty() {
         return None;
     }
@@ -396,6 +398,33 @@ pub fn directive_note_at_deck_line(deck: &str, line: usize) -> Option<DirectiveN
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An instance whose cell has no view to run is met by the includes,
+    /// the cell definitions and the instance lines alike; the refusal says
+    /// it once, with the instance, and the same cause met at another
+    /// occurrence adds nothing.
+    #[test]
+    fn a_cause_every_pass_meets_is_said_once() {
+        let cause = "X1 places work/absent, which has no schematic, extracted or spice view";
+        let unresolved = |path: &str| NetlistDefect::UnresolvedOccurrence {
+            occurrence: InstancePath::parse(path).unwrap(),
+            detail: cause.to_owned(),
+        };
+        let errors = [cause, &unresolved("/X1").to_string(), cause].map(str::to_owned);
+        let refusal = refusal_of(&errors, &[unresolved("/X1"), unresolved("/X2/X1")])
+            .expect("the design is refused");
+        assert_eq!(refusal.message(), cause);
+
+        let other = NetlistDefect::UnresolvedOccurrence {
+            occurrence: InstancePath::parse("/X3").unwrap(),
+            detail: "the binding is not supported here".to_owned(),
+        };
+        assert_eq!(
+            other.to_string(),
+            "at /X3: the binding is not supported here",
+            "a detail that does not name the instance is placed"
+        );
+    }
 
     #[test]
     fn a_param_card_names_each_parameter_and_function_it_defines() {

@@ -1061,11 +1061,16 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     Some(
                         self.nothing_to_simulate(instance, searched)
                             .unwrap_or_else(|| {
-                                format!(
-                                    "{} has no {} view",
-                                    hierarchy_display_path(searched),
-                                    view_alternatives(&search_order)
-                                )
+                                // The instance that asks for the view is
+                                // named with the cell, as the sentence above
+                                // names it, so a run's refusal reads from it.
+                                let cell = hierarchy_display_path(searched);
+                                let views = view_alternatives(&search_order);
+                                if instance.is_empty() {
+                                    format!("{cell} has no {views} view")
+                                } else {
+                                    format!("{instance} places {cell}, which has no {views} view")
+                                }
                             }),
                     )
                 }),

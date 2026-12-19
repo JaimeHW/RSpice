@@ -147,6 +147,16 @@ impl fmt::Display for NetlistDefect {
                 master.library, master.cell
             ),
             Self::WidthMismatch { detail, .. } => formatter.write_str(detail),
+            // A detail that opens with the instance it is about names it
+            // already, and says the cause as every other occurrence of it
+            // does, so the cause reads once however often it occurs.
+            Self::UnresolvedOccurrence { occurrence, detail }
+                if detail
+                    .strip_prefix(instance_label(occurrence).as_str())
+                    .is_some_and(|rest| rest.starts_with(' ')) =>
+            {
+                formatter.write_str(detail)
+            }
             Self::UnresolvedOccurrence { occurrence, detail } => {
                 write!(formatter, "at {occurrence}: {detail}")
             }
