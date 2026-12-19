@@ -8454,6 +8454,17 @@ impl Engine {
                                 ic,
                                 branch,
                             );
+                            // A translated code model's state is no
+                            // potential, as the Xyce memristor's is not.
+                            if matches!(
+                                element.provenance,
+                                crate::netlist::ElementProvenance::TranslatedCodeModel {
+                                    role: crate::netlist::CodeModelTranslationRole::HeldState,
+                                    ..
+                                }
+                            ) {
+                                circuit.non_electrical_state_nodes.insert(np);
+                            }
                         } else {
                             circuit.capacitors.add_with_ic(
                                 element.name.clone(),

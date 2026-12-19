@@ -1849,7 +1849,8 @@ fn a_translated_memristor_stops_at_its_bounds_within_newtons_tolerance() {
     let resistance = |index: usize| -input[index] / current[index];
     let mut fading = 0;
     for (window, bound) in [((0.4e-3, 1.0e-3), 2000.0), ((1.6e-3, 2.0e-3), 1000.0)] {
-        let width = reltol * f64::abs(bound) + vntol;
+        // Newton holds the state, R / rmax, to reltol·|x| + vntol.
+        let width = reltol * f64::abs(bound) + vntol * 2000.0;
         let mut seen = 0;
         for (index, &time) in railed.time.iter().enumerate() {
             if input[index].abs() != 1.0 {
@@ -1958,4 +1959,48 @@ hn hneg 0 vneg 1
         sourced > 0 && sank > 0 && held > 0,
         "the swing sources ({sourced}), sinks ({sank}) and reaches a limit ({held})"
     );
+}
+
+/// A dozen translated memristors, each driven past its threshold through
+/// its own resistor, run the transient their code models run, and every
+/// resistance stays within Newton's tolerance on the state of its bounds.
+#[test]
+fn a_dozen_translated_memristors_driven_past_threshold_run_their_transient() {
+    use rspice_core::engine::SimulationConfig;
+    let (rmin, rmax) = (1.0e3, 1.0e4);
+    let mut deck = String::from("* a dozen memristors past threshold\nvin in 0 sin(0 3 1k)\n");
+    for i in 1..=12 {
+        deck += &format!("r{i} in m{i} {}\na{i} m{i} 0 mem\n", 1000 + i);
+    }
+    deck += ".model mem memristor(rmin=1k rmax=10k rinit=7k alpha=0 beta=5e7 vt=1.6)\n.end\n";
+    let result = Engine::default()
+        .run_tran(&parse(&deck), 5e-3, 1e-6)
+        .unwrap_or_else(|error| panic!("transient: {error}"));
+    let config = SimulationConfig::default();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let input = &result.voltages[node(&result.node_names, "in")];
+    for i in 1..=12 {
+        let across = &result.voltages[node(&result.node_names, &format!("m{i}"))];
+        let series = f64::from(1000 + i);
+        for (index, &v) in across.iter().enumerate() {
+            let drawn = (input[index] - v) / series;
+            if v.abs() < 0.5 {
+                continue;
+            }
+            let r = v / drawn;
+            for bound in [rmin, rmax] {
+                let outside = if bound == rmin { bound - r } else { r - bound };
+                assert!(
+                    outside <= reltol * bound + vntol * rmax,
+                    "m{i}: R {r} at {:e} beyond its bound {bound}",
+                    result.time[index]
+                );
+            }
+        }
+    }
 }

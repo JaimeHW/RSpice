@@ -1271,6 +1271,9 @@ pub(super) fn translate_memristor(
         instance.param("beta"),
         instance.param("vt"),
     );
+    // The state is the resistance over |rmax|, a node quantity near one,
+    // so its charging current stays within the circuit's own scale.
+    let scale = if rmax != 0.0 { rmax.abs() } else { 1.0 };
     let state = emitter.hidden_name("state");
     let integrator = emitter.hidden_name("integrator");
     emitter.push(
@@ -1279,14 +1282,15 @@ pub(super) fn translate_memristor(
         ElementKind::Capacitor {
             value: 1.0,
             value_expr: None,
-            initial_voltage: Some(instance.param("rinit")),
+            initial_voltage: Some(instance.param("rinit") / scale),
             model: None,
             instance_params: Vec::new(),
             deferred_params: Vec::new(),
         },
         CodeModelTranslationRole::HeldState,
     );
-    let resistance = Expr::voltage(state.clone());
+    let held = Expr::voltage(state.clone());
+    let resistance = constant(scale) * held.clone();
     let v = emitter.read(&Signal::Voltage {
         pos: pos.clone(),
         neg: neg.clone(),
@@ -1301,8 +1305,11 @@ pub(super) fn translate_memristor(
     let charging = rate.clone()
         * choose(
             binary(BinaryOp::Gt, rate, constant(0.0)),
-            fade(constant(rmax) - resistance.clone(), newton.at(rmax)),
-            fade(resistance.clone() - constant(rmin), newton.at(rmin)),
+            fade(
+                constant(rmax / scale) - held.clone(),
+                newton.at(rmax / scale),
+            ),
+            fade(held - constant(rmin / scale), newton.at(rmin / scale)),
         );
     let feed = emitter.hidden_name("feed");
     emitter.behavioral(
@@ -1312,9 +1319,21 @@ pub(super) fn translate_memristor(
             pos: "0".to_string(),
             neg: state,
         },
-        small_signal(constant(0.0), charging),
+        small_signal(constant(0.0), charging / constant(scale)),
     );
-    emitter.drive_behavioral(&Drive::Current { pos, neg }, v / resistance);
+    // A step can carry the state a little past a bound before the charging
+    // has faded; the circuit sees the resistance stopped there, as the code
+    // model stops it.
+    let seen = choose(
+        binary(BinaryOp::Gt, resistance.clone(), constant(rmax)),
+        constant(rmax),
+        choose(
+            binary(BinaryOp::Lt, resistance.clone(), constant(rmin)),
+            constant(rmin),
+            resistance,
+        ),
+    );
+    emitter.drive_behavioral(&Drive::Current { pos, neg }, v / seen);
     Ok(())
 }
 
