@@ -406,8 +406,8 @@ pub fn removed_parts_message(placements: &[RemovedPlacement]) -> String {
     }
     let mut message = String::from(
         "This file was not opened because it uses parts RSpice no longer has, and it was not \
-         changed. To open it here, delete those parts in the RSpice that saved it, save it, \
-         and place their replacements once it opens.",
+         changed. To open it, delete those parts in the earlier version of RSpice that saved \
+         it and save the file, then open it here and place their replacements.",
     );
     for (part, references) in by_part {
         let (verb, place) = if references.len() == 1 {
@@ -575,8 +575,9 @@ mod tests {
             message,
             format!(
                 "This file was not opened because it uses parts RSpice no longer has, and it was \
-                 not changed. To open it here, delete those parts in the RSpice that saved it, \
-                 save it, and place their replacements once it opens. A1 and A3 were each the \
+                 not changed. To open it, delete those parts in the earlier version of RSpice that \
+                 saved it and save the file, then open it here and place their replacements. \
+                 A1 and A3 were each the \
                  {}; use {} in their place. A2 was the {}; use {} in its place.",
                 gate.name, gate.replacement, divider.name, divider.replacement
             )
