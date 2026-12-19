@@ -213,8 +213,8 @@ pub(in crate::workbench) fn netlist(
                                 let here = hit.location.root == front_root
                                     && hit.location.dependency_identity == front_include
                                     && hit.location.line == active_line;
-                                // Under its file's heading as the outline's
-                                // groups sit under the file in front.
+                                // Under its file's heading where a
+                                // declaration sits under its group.
                                 if netlist_outline_row(
                                     ui,
                                     OutlineRowVisual {
@@ -222,7 +222,7 @@ pub(in crate::workbench) fn netlist(
                                         meta: (!hit.meta.is_empty()).then_some(hit.meta.as_str()),
                                         meta_tone: None,
                                         icon: None,
-                                        shape: NetlistOutlineRowShape::Leaf,
+                                        shape: NetlistOutlineRowShape::Found,
                                         selected: here,
                                         enabled: true,
                                         height,
@@ -2454,6 +2454,9 @@ pub(super) enum NetlistOutlineRowShape {
     Group { expanded: bool },
     /// A declaration under a group, one level in: monospaced label.
     Child,
+    /// A search result under its file's heading: where a declaration sits,
+    /// its label in the interface face, as it may be words ("Line 2").
+    Found,
     /// A row that opens, or one beneath an opened row: a child's, `depth`
     /// levels further in, with a caret before its label when it opens
     /// (`open` says whether it is open).
@@ -2491,7 +2494,7 @@ impl NetlistOutlineRowShape {
             Self::Leaf | Self::Group { .. } => {
                 level_left(1) + NETLIST_OUTLINE_ICON_SIZE + NETLIST_OUTLINE_ICON_GAP
             }
-            Self::Child => level_left(2),
+            Self::Child | Self::Found => level_left(2),
             Self::Nested { depth, .. } => level_left(depth + 2),
         }
     }

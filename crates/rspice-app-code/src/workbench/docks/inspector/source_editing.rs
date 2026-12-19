@@ -468,7 +468,7 @@ fn file_section(ui: &mut Ui, facts: &FileFacts, label_width: f32) {
         rows.push(Fact::new(included, at));
     }
     if let Some(count) = &facts.lines {
-        rows.push(Fact::code(lines, count));
+        rows.push(Fact::new(lines, count));
     }
     rows.push(Fact::new(encoding, &facts.encoding_text));
     rows.push(Fact::new(line_endings, &facts.line_ending_text));
