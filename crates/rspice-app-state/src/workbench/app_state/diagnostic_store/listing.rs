@@ -179,13 +179,15 @@ pub enum Segment<'a> {
         batch: &'a DiagnosticBatch,
         standing: BatchStanding,
     },
-    /// The netlist editor's own canonical collection, read in place, the
-    /// revision of the buffer in the editor now, and the revision the
-    /// collection was validated against, where it holds a validation.
+    /// One open netlist document's canonical collection, read in place, the
+    /// revision of its text now, the revision the collection was validated
+    /// against, where it holds a validation, and whether what the document
+    /// reads still reads as it did then.
     Netlist {
         collection: &'a NetlistDiagnosticCollection,
         revision: u64,
         validated: Option<u64>,
+        current: bool,
     },
     /// One code editor's canonical collection, read in place, the source
     /// bundle whose editor opens it, and whether the validation behind it
@@ -219,11 +221,12 @@ impl Segment<'_> {
                 collection,
                 revision,
                 validated,
+                current,
             } => {
                 *validated != Some(*revision)
                     || collection
                         .iter()
-                        .any(|diagnostic| !netlist_current(diagnostic, *revision))
+                        .any(|diagnostic| !netlist_current(diagnostic, *revision, *current))
             }
             Self::Code {
                 collection,
@@ -249,16 +252,18 @@ impl Segment<'_> {
 fn netlist_current(
     diagnostic: &crate::state::netlist_diagnostics::Diagnostic,
     revision: u64,
+    current: bool,
 ) -> bool {
-    diagnostic.is_current() && diagnostic.canonical.revision == revision
+    current && diagnostic.is_current() && diagnostic.canonical.revision == revision
 }
 
 /// Where a netlist finding stands, by the same rule as [`netlist_current`].
 fn netlist_standing(
     diagnostic: &crate::state::netlist_diagnostics::Diagnostic,
     revision: u64,
+    current: bool,
 ) -> RowStanding {
-    if diagnostic.is_current() && diagnostic.canonical.revision != revision {
+    if diagnostic.is_current() && (!current || diagnostic.canonical.revision != revision) {
         return RowStanding::Stale(
             "the netlist has been edited since this was reported".to_owned(),
         );
@@ -485,16 +490,17 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
         Segment::Netlist {
             collection,
             revision,
+            current: reads_current,
             ..
         } => {
             let diagnostic = collection.get(index)?;
-            let current = netlist_current(diagnostic, *revision);
+            let current = netlist_current(diagnostic, *revision, *reads_current);
             Some(DiagnosticRow {
                 id: diagnostic.canonical.diagnostic_id,
                 code: diagnostic.canonical.code.as_ref(),
                 producer: diagnostic.canonical.source.as_ref(),
                 level: diagnostic.severity.into(),
-                standing: netlist_standing(diagnostic, *revision),
+                standing: netlist_standing(diagnostic, *revision, *reads_current),
                 subject: netlist_subject(diagnostic),
                 location: netlist_location(diagnostic),
                 message: diagnostic.message.as_str(),
@@ -573,6 +579,7 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
         Segment::Netlist {
             collection,
             revision,
+            current,
             ..
         } => {
             let diagnostic = collection.get(index)?;
@@ -581,7 +588,7 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
                 code: diagnostic.canonical.code.as_ref(),
                 producer: diagnostic.canonical.source.as_ref(),
                 level: diagnostic.severity.into(),
-                current: netlist_current(diagnostic, *revision),
+                current: netlist_current(diagnostic, *revision, *current),
                 waived: diagnostic.canonical.suppression.is_some(),
             })
         }
@@ -768,14 +775,15 @@ fn segments<'a>(
     // segment, so the page says "No findings" rather than "Nothing has been
     // checked" — or, once the buffer has moved past it, that the finding of
     // nothing is out of date.
-    let netlist = inputs.sources.netlist.as_ref();
-    let validated = inputs.sources.netlist_validated;
-    if !netlist.is_empty() || validated.is_some() {
-        segments.push(Segment::Netlist {
-            collection: netlist,
-            revision: inputs.sources.netlist_revision,
-            validated,
-        });
+    for document in &inputs.sources.netlist {
+        if !document.findings.is_empty() || document.validated.is_some() {
+            segments.push(Segment::Netlist {
+                collection: document.findings.as_ref(),
+                revision: document.revision,
+                validated: document.validated,
+                current: document.current,
+            });
+        }
     }
     for (bundle, collection, source_current) in code_collections(inputs.sources.veriloga) {
         segments.push(Segment::Code {
@@ -808,11 +816,12 @@ pub fn tally(segments: &[Segment<'_>]) -> (DiagnosticCounts, EmptyReason) {
             Segment::Netlist {
                 collection,
                 revision,
+                current,
                 ..
             } => {
                 for diagnostic in collection.iter() {
                     counts.tally(
-                        Tally::of_record(netlist_current(diagnostic, *revision)),
+                        Tally::of_record(netlist_current(diagnostic, *revision, *current)),
                         diagnostic.canonical.suppression.is_some(),
                         diagnostic.severity.into(),
                     );

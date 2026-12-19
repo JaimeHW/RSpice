@@ -40,7 +40,7 @@ use crate::product::{ContentDigest, ProjectId};
 use crate::state::PreflightRemediation;
 use crate::state::{CanonicalCellViewOwnerKey, CellViewRef};
 
-pub use current::{SourceCollections, VerilogACollection};
+pub use current::{NetlistCollection, SourceCollections, VerilogACollection};
 
 use super::design_checks;
 use super::model::{Model, SlotFacts};

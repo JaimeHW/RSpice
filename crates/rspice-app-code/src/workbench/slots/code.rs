@@ -77,9 +77,12 @@ impl SourceState {
         &self,
     ) -> crate::workbench::app_state::diagnostic_store::SourceCollections<'_> {
         crate::workbench::app_state::diagnostic_store::SourceCollections {
-            netlist: &self.netlist.diagnostics,
-            netlist_revision: self.netlist.revision,
-            netlist_validated: self.netlist.validated_revision(),
+            netlist: self
+                .netlist
+                .findings_in_front()
+                .into_iter()
+                .chain(self.netlist.findings_behind())
+                .collect(),
             veriloga: self.source_editing.veriloga.compiles.listed(),
         }
     }

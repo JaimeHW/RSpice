@@ -18,20 +18,31 @@ use crate::state::netlist_diagnostics::NetlistDiagnosticCollection;
 use crate::workbench::app_state::model::Model;
 
 /// The source editors' findings, as the store reads them where the editors
-/// keep them: the netlist editor's, and each Verilog-A module's.
+/// keep them: each open netlist document's, and each Verilog-A module's.
 ///
 /// Taken from the source feature's state by whoever holds it, since the model
 /// does not reach up into a feature for them.
 pub struct SourceCollections<'a> {
-    /// The netlist editor's findings.
-    pub netlist: &'a Arc<NetlistDiagnosticCollection>,
-    /// The netlist buffer's revision, which moves on every edit.
-    pub netlist_revision: u64,
-    /// The buffer revision the netlist editor last validated, if it did.
-    pub netlist_validated: Option<u64>,
+    /// Each open netlist document's findings: the file in front first, then
+    /// each deck behind it, by the deck's place among the open decks.
+    pub netlist: Vec<NetlistCollection<'a>>,
     /// What stands for each Verilog-A module: its compile's findings, or
     /// the check's made while its text is written.
     pub veriloga: &'a [VerilogACollection],
+}
+
+/// The findings of one open netlist document.
+#[derive(Debug, Clone, Copy)]
+pub struct NetlistCollection<'a> {
+    pub findings: &'a Arc<NetlistDiagnosticCollection>,
+    /// The revision of the document's text, which moves on every edit.
+    pub revision: u64,
+    /// The revision the document's text was last validated at, if it was.
+    pub validated: Option<u64>,
+    /// Whether what the document reads still reads as it did then: a deck
+    /// behind the tab in front is not checked again until it returns, so an
+    /// include another deck edited since stales its findings.
+    pub current: bool,
 }
 
 /// The findings that stand for one Verilog-A module.
@@ -48,13 +59,15 @@ pub struct VerilogACollection {
 /// Verilog-A module's by its place in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SourceSegment {
-    Netlist,
+    Netlist(usize),
     VerilogA(usize),
 }
 
 impl SourceSegment {
     fn all(sources: &SourceCollections<'_>) -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Netlist).chain((0..sources.veriloga.len()).map(Self::VerilogA))
+        (0..sources.netlist.len())
+            .map(Self::Netlist)
+            .chain((0..sources.veriloga.len()).map(Self::VerilogA))
     }
 }
 
@@ -72,13 +85,13 @@ pub(super) struct SourceAnchor {
 }
 
 /// Enough about the source collections to tell that one has changed: which
-/// allocation each is, and the netlist buffer's revision, which moves on
+/// allocation each is, and each netlist document's revision, which moves on
 /// every edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SourceFingerprint {
-    /// The netlist collection's allocation, then each module's, folded.
+    /// Each netlist collection's allocation and revision, then each
+    /// module's allocation, folded.
     collections: u64,
-    netlist_revision: u64,
 }
 
 /// One source editor's findings, as the reconciliation reads them.
@@ -154,7 +167,10 @@ impl Records<'_> {
 
 fn records<'a>(sources: &SourceCollections<'a>, segment: SourceSegment) -> Option<Records<'a>> {
     match segment {
-        SourceSegment::Netlist => Some(Records::Netlist(sources.netlist.as_ref())),
+        SourceSegment::Netlist(index) => sources
+            .netlist
+            .get(index)
+            .map(|document| Records::Netlist(document.findings.as_ref())),
         SourceSegment::VerilogA(index) => sources
             .veriloga
             .get(index)
@@ -166,14 +182,19 @@ fn fingerprint(sources: &SourceCollections<'_>) -> SourceFingerprint {
     // Folded the way FNV folds bytes: the identity of the allocations, not
     // their contents, so a frame pays one multiply a collection.
     let fold = |hash: u64, address: usize| (hash ^ address as u64).wrapping_mul(0x0100_0000_01b3);
-    let collections = sources.veriloga.iter().fold(
-        fold(0xcbf2_9ce4_8422_2325, Arc::as_ptr(sources.netlist) as usize),
-        |hash, module| fold(hash, Arc::as_ptr(&module.findings) as usize),
-    );
-    SourceFingerprint {
-        collections,
-        netlist_revision: sources.netlist_revision,
-    }
+    let netlist = sources
+        .netlist
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, document| {
+            fold(
+                fold(hash, Arc::as_ptr(document.findings) as usize),
+                document.revision as usize,
+            )
+        });
+    let collections = sources.veriloga.iter().fold(netlist, |hash, module| {
+        fold(hash, Arc::as_ptr(&module.findings) as usize)
+    });
+    SourceFingerprint { collections }
 }
 
 impl Model {

@@ -28,16 +28,27 @@ pub fn open_diagnostic_location(
     workbench: &mut WorkbenchSession,
     diagnostic_id: uuid::Uuid,
 ) -> Result<(), String> {
-    let diagnostic = netlist
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.canonical.diagnostic_id == diagnostic_id)
-        .cloned()
+    let (document, diagnostic, current) = netlist
+        .listed_finding(diagnostic_id)
+        .map(|(document, diagnostic, current)| (document, diagnostic.clone(), current))
         .ok_or_else(|| workbench.messages().text(MessageId::NetlistFindingGone))?;
-    if !diagnostic.is_current() {
+    if !current {
         return Err(workbench
             .messages()
             .text(MessageId::NetlistFindingOutOfDate));
+    }
+    // A finding of a document behind the tab in front brings it to the
+    // front first.
+    let in_front = document == netlist.front
+        || match document {
+            super::NetlistTab::Deck(id) => {
+                crate::workbench::documents::deck_files::show_deck(model, netlist, id)
+            }
+            super::NetlistTab::Generated => super::open_generated_primary_in(model, netlist),
+            _ => false,
+        };
+    if !in_front {
+        return Err(workbench.messages().text(MessageId::NetlistFindingGone));
     }
 
     let included_source = diagnostic

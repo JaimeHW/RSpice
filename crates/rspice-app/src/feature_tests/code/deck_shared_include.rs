@@ -9,10 +9,12 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
 use rspice_app_code::workbench::documents::deck_files;
 use rspice_app_code::workbench::documents::netlist_document::{
-    OwnedNetlistReplacement, edit_deck_file, replace_deck_files, undo_netlist_edit,
+    NetlistTab, OwnedNetlistReplacement, edit_deck_file, open_diagnostic_location,
+    replace_deck_files, undo_netlist_edit,
 };
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_state::state::DeckId;
+use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
 use rspice_app_state::workbench::workspace::Workspace;
 use std::fs;
 
@@ -109,6 +111,16 @@ fn models_held(app: &RSpiceApp, folder: &Folder) -> Vec<String> {
         .filter(|file| deck_files::same_file_path(&file.path, &path))
         .map(|file| file.text.as_str().to_owned())
         .collect()
+}
+
+/// The revision of the deck in front, and the one its check stands at.
+fn check_of_front(app: &RSpiceApp) -> (u64, Option<u64>) {
+    let sources = app.state.code.diagnostic_sources();
+    let front = sources
+        .netlist
+        .first()
+        .expect("the deck in front is listed");
+    (front.revision, front.validated)
 }
 
 /// What the check of the file in front found, in its words.
@@ -245,19 +257,14 @@ fn a_deck_back_in_front_keeps_its_last_check_unless_what_it_reads_changed() {
     let (folder, mut app, a, b) = two_decks();
     show(&mut app, a);
     checked(&mut app);
-    let checked_at = app.state.code.diagnostic_sources().netlist_revision;
-    assert_eq!(
-        app.state.code.diagnostic_sources().netlist_validated,
-        Some(checked_at)
-    );
+    let (checked_at, validated) = check_of_front(&app);
+    assert_eq!(validated, Some(checked_at));
 
     show(&mut app, b);
     show(&mut app, a);
-    let sources = app.state.code.diagnostic_sources();
-    assert_eq!(sources.netlist_revision, checked_at);
     assert_eq!(
-        sources.netlist_validated,
-        Some(checked_at),
+        check_of_front(&app),
+        (checked_at, Some(checked_at)),
         "no frame checked it"
     );
 
@@ -269,8 +276,74 @@ fn a_deck_back_in_front_keeps_its_last_check_unless_what_it_reads_changed() {
         MODELS.replace("dmod", "dfast")
     ));
     show(&mut app, a);
-    let sources = app.state.code.diagnostic_sources();
-    assert_ne!(sources.netlist_validated, Some(sources.netlist_revision));
+    let (revision, validated) = check_of_front(&app);
+    assert_ne!(validated, Some(revision));
     checked(&mut app);
     assert_eq!(findings(&app), ["Unknown model 'dmod' in this deck."]);
+}
+
+/// The errors Problems counts for the page, as the status bar reads them.
+fn counted(app: &RSpiceApp) -> (usize, usize) {
+    let counts = listing(&app.state).counts();
+    (counts.errors, counts.stale)
+}
+
+/// Problems lists the findings of every open deck, not only of the file in
+/// front: the count stays as the front moves between the decks and an
+/// include they read, a finding of a deck behind brings that deck to the
+/// front, and a deck behind whose include was edited since keeps its
+/// findings, stale.
+#[test]
+fn problems_lists_the_findings_of_every_open_deck() {
+    let (folder, mut app, a, b) = two_decks();
+    show_models(&mut app, &folder, b);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        MODELS.replace("dmod", "dfast")
+    ));
+    show(&mut app, b);
+    checked(&mut app);
+    show(&mut app, a);
+    checked(&mut app);
+    assert_eq!(findings(&app), ["Unknown model 'dmod' in this deck."]);
+    let in_a = app
+        .state
+        .code
+        .netlist
+        .diagnostics
+        .iter()
+        .find(|finding| finding.is_current())
+        .expect("the finding in a.cir")
+        .canonical
+        .diagnostic_id;
+    assert_eq!(counted(&app), (2, 0), "one error in each deck");
+    show(&mut app, b);
+    assert_eq!(counted(&app), (2, 0));
+    show_models(&mut app, &folder, b);
+    assert_eq!(counted(&app), (2, 0));
+
+    let state = &mut app.state;
+    open_diagnostic_location(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        &mut state.workbench,
+        in_a,
+    )
+    .expect("the finding opens");
+    assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(a));
+
+    show_models(&mut app, &folder, b);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        MODELS.to_owned()
+    ));
+    show(&mut app, b);
+    checked(&mut app);
+    assert_eq!(counted(&app), (0, 1), "a.cir's finding stays, stale");
 }

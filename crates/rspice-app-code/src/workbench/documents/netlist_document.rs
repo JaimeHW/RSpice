@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::state::netlist_diagnostics::NetlistDiagnosticCollection;
+use crate::workbench::app_state::diagnostic_store::NetlistCollection;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_app_state::workbench::app_state::model::Model;
 
@@ -781,15 +782,9 @@ pub fn diagnostic_location_refusal(
     diagnostic_id: uuid::Uuid,
     messages: MessageCatalog,
 ) -> Option<String> {
-    match netlist
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.canonical.diagnostic_id == diagnostic_id)
-    {
+    match netlist.listed_finding(diagnostic_id) {
         None => Some(messages.text(MessageId::NetlistFindingGone)),
-        Some(diagnostic) if !diagnostic.is_current() => {
-            Some(messages.text(MessageId::NetlistFindingOutOfDate))
-        }
+        Some((_, _, false)) => Some(messages.text(MessageId::NetlistFindingOutOfDate)),
         Some(_) => None,
     }
 }
@@ -1142,6 +1137,32 @@ struct ParkedIndexes {
     source_index: source_index::SourceIndexSlot,
 }
 
+/// The last findings of a netlist document whose tab left the front, kept
+/// for Problems: the generated netlist's, or an open deck's.
+#[derive(Debug, Clone)]
+struct FindingsBehind {
+    document: NetlistTab,
+    findings: Arc<NetlistDiagnosticCollection>,
+    /// The revision the page stood at as the document left the front.
+    revision: u64,
+    /// The revision its findings were checked at, if they were.
+    validated: Option<u64>,
+    /// What it read then ([`NetlistDocumentState::reads_stamp`]).
+    reads: u64,
+    /// The changes found on disk then.
+    reads_changed: u64,
+    /// Whether every edit since left what it reads as it was.
+    current: bool,
+}
+
+impl FindingsBehind {
+    /// Whether what the document reads reads as it did when it left the
+    /// front, with `reads_changed` changes found on disk now.
+    const fn stands(&self, reads_changed: u64) -> bool {
+        self.current && self.reads_changed == reads_changed
+    }
+}
+
 /// What a deck read as it parked, by revision: a deck whose files read
 /// otherwise when it returns is checked again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1227,6 +1248,9 @@ pub struct NetlistDocumentState {
     /// The tab whose check and indexes the page holds, and the revision of
     /// the text it showed then: what parks as that tab leaves the front.
     shown: (NetlistTab, u64),
+    /// The last findings of each document behind the tab in front, for
+    /// Problems.
+    behind: Vec<FindingsBehind>,
     /// Revision the diagnostics were parsed for.
     diag_revision: Option<u64>,
     /// The deck's lines that differ from the last manual run's, worked out
@@ -1436,14 +1460,156 @@ impl NetlistDocumentState {
     pub(crate) fn next_revision(&mut self, shown: &crate::state::RevisedText) {
         let moved = self.front != self.shown.0;
         if moved {
+            self.keep_findings_behind();
             self.park_shown();
         }
         self.revision_high = self.revision_high.max(self.revision).wrapping_add(1);
         self.revision = self.revision_high;
         if moved {
-            self.unpark_front(shown);
+            // The findings of the tab that left are kept behind it for
+            // Problems, not shown over the text now in front.
+            if !self.unpark_front(shown) {
+                self.diagnostics = Arc::default();
+            }
+            let front = &self.front;
+            self.behind.retain(|behind| behind.document != *front);
         }
+        self.restamp_behind();
         self.shown = (self.front.clone(), shown.revision());
+    }
+
+    /// Keep for Problems the findings of the document whose tab leaves the
+    /// front: the generated netlist's, or an open deck's. An include, a
+    /// comparison and a run's input keep none: an include's findings are its
+    /// deck's, found by the deck's check.
+    fn keep_findings_behind(&mut self) {
+        let document = self.shown.0.clone();
+        if !document.lists_findings() {
+            return;
+        }
+        let kept = FindingsBehind {
+            findings: Arc::clone(&self.diagnostics),
+            revision: self.revision,
+            validated: self.validated_revision(),
+            reads: self.reads_stamp(&document),
+            reads_changed: self.reads_changed,
+            current: true,
+            document,
+        };
+        self.behind
+            .retain(|behind| behind.document != kept.document);
+        self.behind.push(kept);
+    }
+
+    /// What the document `document` reads as it stands, folded by revision:
+    /// a deck's own file, the open files its check reads and the files its
+    /// include lines read that no tab holds. The changes found on disk are
+    /// counted apart ([`FindingsBehind::reads_changed`]).
+    fn reads_stamp(&self, document: &NetlistTab) -> u64 {
+        let fold = |hash: u64, value: u64| (hash ^ value).wrapping_mul(0x0100_0000_01b3);
+        let NetlistTab::Deck(id) = document else {
+            return 0;
+        };
+        let Some(deck) = self.decks.get(*id) else {
+            return 0;
+        };
+        let unopened = Arc::as_ptr(&deck.read_includes).cast::<()>() as usize as u64;
+        self.decks.checked_with(*id).fold(
+            fold(
+                fold(0xcbf2_9ce4_8422_2325, deck.root.text.revision()),
+                unopened,
+            ),
+            |hash, file| fold(hash, file.text.revision()),
+        )
+    }
+
+    /// Mark stale the findings behind of a document whose files read
+    /// otherwise now, and let go of those of a deck that closed. Asked as
+    /// the revision moves, which every edit and change of the front does.
+    fn restamp_behind(&mut self) {
+        let decks = &self.decks;
+        self.behind
+            .retain(|behind| Self::still_open(decks, &behind.document));
+        for index in 0..self.behind.len() {
+            let stamp = self.reads_stamp(&self.behind[index].document);
+            let behind = &mut self.behind[index];
+            behind.current &= stamp == behind.reads;
+        }
+    }
+
+    /// Whether the document `document` is still open among `decks`: the
+    /// generated netlist always is.
+    fn still_open(decks: &super::open_decks::OpenDecks, document: &NetlistTab) -> bool {
+        match document {
+            NetlistTab::Deck(id) => decks.contains(*id),
+            _ => true,
+        }
+    }
+
+    /// The findings kept behind of the documents still open: those of a
+    /// deck closed since the revision last moved are let go as it next does.
+    fn open_behind(&self) -> impl Iterator<Item = &FindingsBehind> + '_ {
+        self.behind
+            .iter()
+            .filter(|behind| Self::still_open(&self.decks, &behind.document))
+    }
+
+    /// The findings of the document in front as Problems lists them: the
+    /// generated netlist's or an open deck's, as the page holds them now.
+    #[must_use]
+    pub fn findings_in_front(&self) -> Option<NetlistCollection<'_>> {
+        self.front.lists_findings().then(|| NetlistCollection {
+            findings: &self.diagnostics,
+            revision: self.revision,
+            validated: self.validated_revision(),
+            current: true,
+        })
+    }
+
+    /// The last findings of each document behind the tab in front, as
+    /// Problems lists them: current while what the document reads reads as
+    /// it did when it left the front.
+    pub fn findings_behind(&self) -> impl Iterator<Item = NetlistCollection<'_>> + '_ {
+        self.open_behind().map(|behind| NetlistCollection {
+            findings: &behind.findings,
+            revision: behind.revision,
+            validated: behind.validated,
+            current: behind.stands(self.reads_changed),
+        })
+    }
+
+    /// The finding `diagnostic_id` among those the page holds: the document
+    /// it was found in, the finding, and whether it stands current. The
+    /// findings of the tab in front are looked through first, then those
+    /// kept behind.
+    pub(crate) fn listed_finding(
+        &self,
+        diagnostic_id: uuid::Uuid,
+    ) -> Option<(
+        NetlistTab,
+        &crate::state::netlist_diagnostics::Diagnostic,
+        bool,
+    )> {
+        fn find(
+            findings: &NetlistDiagnosticCollection,
+            diagnostic_id: uuid::Uuid,
+        ) -> Option<&crate::state::netlist_diagnostics::Diagnostic> {
+            findings
+                .iter()
+                .find(|diagnostic| diagnostic.canonical.diagnostic_id == diagnostic_id)
+        }
+        if let Some(found) = find(&self.diagnostics, diagnostic_id) {
+            return Some((self.front.clone(), found, found.is_current()));
+        }
+        self.open_behind().find_map(|behind| {
+            find(&behind.findings, diagnostic_id).map(|found| {
+                (
+                    behind.document.clone(),
+                    found,
+                    behind.stands(self.reads_changed) && found.is_current(),
+                )
+            })
+        })
     }
 
     /// What the deck `id` reads as it stands, by revision: its own file,
@@ -1500,17 +1666,18 @@ impl NetlistDocumentState {
     /// Take back what the deck's tab now in front parked, when its files,
     /// and the buffer's text `shown`, read as they did then; a parked check
     /// of files that changed since goes, and the deck is checked again.
-    fn unpark_front(&mut self, shown: &crate::state::RevisedText) {
+    /// Whether it took them back.
+    fn unpark_front(&mut self, shown: &crate::state::RevisedText) -> bool {
         let NetlistTab::Deck(id) = self.front else {
-            return;
+            return false;
         };
         let Some(parked) = self.decks.unpark(id) else {
-            return;
+            return false;
         };
         if self.reads_of(id).as_ref() != Some(&parked.reads)
             || parked.reads.root != shown.revision()
         {
-            return;
+            return false;
         }
         let ParkedCheck {
             revision,
@@ -1548,6 +1715,7 @@ impl NetlistDocumentState {
         self.value_index = value_index;
         self.value_maps = value_maps;
         self.source_index = source_index;
+        true
     }
 
     /// Whether the buffer stands where an edit typed in the editor left it,

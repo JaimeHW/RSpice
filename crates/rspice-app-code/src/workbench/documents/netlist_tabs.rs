@@ -63,6 +63,15 @@ pub enum CompareSide {
 }
 
 impl NetlistTab {
+    /// Whether Problems lists the findings of this tab's own check: the
+    /// generated netlist's and a deck's. An include's findings are its
+    /// deck's, found by the deck's check; a comparison and a run's input
+    /// list none.
+    #[must_use]
+    pub const fn lists_findings(&self) -> bool {
+        matches!(self, Self::Generated | Self::Deck(_))
+    }
+
     /// Whether the generated netlist, or a file it reads, is in front.
     #[must_use]
     pub fn shows_generated(&self) -> bool {
