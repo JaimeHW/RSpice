@@ -2381,3 +2381,133 @@ c1 c 0 159.15494309189535n
         );
     }
 }
+
+/// A `delay` deck: a fixed 100 us delay `a1` of `source`, and `a2` with no
+/// delay, which passes its input through.
+fn delay_deck(source: &str) -> String {
+    format!(
+        "\
+* fixed delay
+vin in 0 {source}
+a1 in o1 null dfix
+.model dfix delay (delay=100u buffer_size=1000)
+a2 in o2 null dnone
+.model dnone delay (delay=0)
+r1 o1 0 1k
+r2 o2 0 1k
+.end
+"
+    )
+}
+
+const DELAY: f64 = 100e-6;
+
+fn ac_node(engine: &Engine, netlist: &Netlist, frequency: f64, name: &str) -> Complex64 {
+    let point = engine
+        .run_ac(netlist, &[frequency])
+        .unwrap_or_else(|error| panic!("AC at {frequency:e} Hz solves: {error}"))
+        .remove(0);
+    point.voltages[node(&point.node_names, name)]
+}
+
+/// A translated fixed `delay` is a matched lossless line: its input at the
+/// operating point, and its input times e^{-jωτ} in AC, each to the
+/// rounding of a handful of unknowns and of the phase ωτ; with no delay it
+/// passes the input through.
+#[test]
+fn a_translated_delay_is_its_input_at_dc_and_its_delay_in_ac() {
+    let netlist = parse(&delay_deck("dc 0.75 ac 1"));
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&netlist).expect("operating point solves");
+    for name in ["o1", "o2"] {
+        let got = op.node_voltages[node(&op.node_names, name)];
+        assert!(
+            (got - 0.75).abs() <= TLINE_TOLERANCE,
+            "V({name}) {got} at the operating point"
+        );
+    }
+    for frequency in [100.0, 1e3, 1e4, 1e5] {
+        let omega = 2.0 * std::f64::consts::PI * frequency;
+        let want = Complex64::new(0.0, -omega * DELAY).exp();
+        let delayed = ac_node(&engine, &netlist, frequency, "o1");
+        assert!(
+            (delayed - want).norm() <= TLINE_TOLERANCE * (1.0 + omega * DELAY),
+            "AC V(o1) {delayed} at {frequency} Hz against {want}"
+        );
+        let through = ac_node(&engine, &netlist, frequency, "o2");
+        assert!(
+            (through - 1.0).norm() <= TLINE_TOLERANCE,
+            "AC V(o2) {through} at {frequency} Hz"
+        );
+    }
+}
+
+/// A translated fixed `delay` delays its input in a transient, holds the
+/// input's value at time zero until the delay has passed, and runs the
+/// periodic analyses its code model refuses. The line reads its history by
+/// quadratic interpolation, `A(ωh)³/3` for steps of at most h, away from the
+/// corner where the delayed sine starts; harmonic balance gives the
+/// fundamental `A·(-j)·e^{-jωτ}` to its tolerance, and the shooting PSS the
+/// waveform to its certificate, reltol (1e-3) of the amplitude plus vntol.
+#[test]
+fn a_translated_delay_delays_in_a_transient_and_a_periodic_steady_state() {
+    let netlist = parse(&delay_deck("sin(0.5 0.5 1k)"));
+    let engine = Engine::default();
+    let (offset, amplitude, frequency) = (0.5, 0.5, 1e3);
+    let omega = 2.0 * std::f64::consts::PI * frequency;
+    let exact = |time: f64| offset + amplitude * (omega * (time - DELAY).max(0.0)).sin();
+
+    let step = 1e-6;
+    let tran = engine
+        .run_tran(&netlist, 3e-3, step)
+        .expect("transient runs");
+    let delayed = &tran.voltages[node(&tran.node_names, "o1")];
+    let bound = amplitude * (omega * step).powi(3) / 3.0 + TLINE_TOLERANCE;
+    for (&time, &got) in tran.time.iter().zip(delayed) {
+        if (time - DELAY).abs() <= 3.0 * step {
+            continue;
+        }
+        assert!(
+            (got - exact(time)).abs() <= bound,
+            "transient V(o1) {got} at {time:e} against {}",
+            exact(time)
+        );
+    }
+
+    let config = HbConfig::new(frequency);
+    let hb = engine
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance runs: {error}"));
+    assert!(hb.converged);
+    let row = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|row| row.node_name.eq_ignore_ascii_case("o1"))
+        .expect("V(o1) solved");
+    let want = amplitude * Complex64::new(0.0, -1.0) * Complex64::new(0.0, -omega * DELAY).exp();
+    assert!(
+        (row.coefficients[0] - offset).norm() <= config.tolerance + config.abstol
+            && (row.coefficients[1] - want).norm() <= config.tolerance + config.abstol,
+        "HB V(o1) DC {} and fundamental {} against {want}",
+        row.coefficients[0],
+        row.coefficients[1]
+    );
+
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(frequency).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs: {error}"))
+        .result;
+    let wave = pss
+        .waveform(1 + node(&pss.node_names, "o1"))
+        .expect("V(o1)");
+    let periodic = |time: f64| offset + amplitude * (omega * (time - DELAY)).sin();
+    let pss_bound = 1e-3 * amplitude + 1e-6;
+    for (&time, &got) in pss.time.iter().zip(&wave.values) {
+        assert!(
+            (got - periodic(time)).abs() <= pss_bound,
+            "PSS V(o1) {got} at {time:e} against {}",
+            periodic(time)
+        );
+    }
+}

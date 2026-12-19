@@ -16,8 +16,10 @@
 //! the code model refuses is refused with the same words. An instance a
 //! translation cannot carry is refused with the reason. Only a `tline` whose
 //! attenuation is a gain, `capacitoric` and `inductoric` under `.option
-//! ramptime`, whose ramp no native element makes, and a `core` in its
-//! hysteresis mode, which has state, stay on the code-model host.
+//! ramptime`, whose ramp no native element makes, a `core` in its
+//! hysteresis mode, which has state, and a `delay` whose control input sets
+//! its delay, which only a variable-delay code model carries, stay on the
+//! code-model host.
 
 mod behavioral;
 
@@ -251,6 +253,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "memristor",
     "ilimit",
     "hyst",
+    "delay",
 ];
 
 fn translate_instance(
@@ -352,6 +355,11 @@ fn translate_instance(
         }
         "tline" => {
             if !translate_tline(&mut emitter, &ports, &instance)? {
+                return Ok(None);
+            }
+        }
+        "delay" => {
+            if !translate_delay(&mut emitter, &ports, &instance)? {
                 return Ok(None);
             }
         }
@@ -1284,6 +1292,95 @@ const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 /// flight and reads its history at or after t − τ without interpolating; the
 /// native line does neither. A line whose voltage-sense ports are not its
 /// own terminals is no line, and is refused.
+/// The impedance of the line a translated `delay` launches its input into,
+/// through a resistor of the same value: low, so a node shunt the deck sets
+/// draws next to nothing through it.
+const DELAY_LINE_IMPEDANCE: f64 = 1.0;
+
+/// A delay the code model takes as none: the input passes straight through.
+const DELAY_NONE: f64 = 1.0e-18;
+
+/// `delay` with a fixed delay is a matched lossless line: the input, driven
+/// through a resistor equal to the line's impedance, reaches the open far
+/// end whole after the delay, and the output follows the far end. Before the
+/// delay has passed the line holds the operating point, so the output is the
+/// input's value at time zero, as the code model's is. At the operating
+/// point the output is the input; in AC it is the input times e^{-jωτ}, the
+/// delay's own response, where ngspice's code model sets no gain and this
+/// one's passes the input with no phase. Its transient reads the input's
+/// history as the line does, not ngspice's samples held on the tstep grid,
+/// and it delays by any delay, where the code model takes one below the
+/// step as none; `buffer_size` sets nothing, as the line keeps the history
+/// it needs. A delay set by the control input stays on the code model
+/// (`false`).
+fn translate_delay(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<bool, SimulationError> {
+    if instance.param("has_delay_cnt") > 0.5 {
+        return Ok(false);
+    }
+    let owner = emitter.owner;
+    let input = ports.require(owner, "delay", "in", ports.input("in"))?;
+    let output = ports.require(owner, "delay", "out", ports.output("out"))?;
+    let delay = instance.param("delay").max(0.0);
+    let control = emitter.control(&input);
+    if delay <= DELAY_NONE {
+        emitter.drive_linear(&output, &[(control, 1.0)], 0.0);
+        return Ok(true);
+    }
+    let far = emitter.hidden_name("far");
+    emitter.drive_linear(
+        &output,
+        &[(Control::Voltage(far.clone(), "0".to_string()), 1.0)],
+        0.0,
+    );
+    let source = emitter.hidden_name("source");
+    let launch = emitter.hidden_name("launch");
+    let drive = emitter.hidden_name("drive");
+    let kind = match control {
+        Control::Voltage(pos, neg) => ElementKind::Vcvs {
+            gain: 1.0,
+            gain_expr: None,
+            control_nodes: (pos, neg),
+        },
+        Control::Branch(branch) => ElementKind::Ccvs {
+            transresistance: 1.0,
+            transresistance_expr: None,
+            control_element: branch,
+        },
+    };
+    emitter.push(
+        drive,
+        vec![source.clone(), "0".to_string()],
+        kind,
+        CodeModelTranslationRole::Helper,
+    );
+    let matching = emitter.hidden_name("match");
+    emitter.push(
+        matching,
+        vec![source, launch.clone()],
+        noiseless_resistor(DELAY_LINE_IMPEDANCE),
+        CodeModelTranslationRole::Helper,
+    );
+    let line = emitter.hidden_name("line");
+    emitter.push(
+        line,
+        vec![launch, "0".to_string(), far, "0".to_string()],
+        ElementKind::TransmissionLine {
+            z0: Some(DELAY_LINE_IMPEDANCE),
+            td: Some(delay),
+            freq: None,
+            nl: None,
+            model: None,
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::Helper,
+    );
+    Ok(true)
+}
+
 fn translate_tline(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
