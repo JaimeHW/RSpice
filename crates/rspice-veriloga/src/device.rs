@@ -5519,7 +5519,7 @@ impl VerilogADevice {
                 let wrap =
                     parameter_only_operands(&program.instructions[..at], 2).and_then(|operands| {
                         let mut values = operands.into_iter().map(|operand| {
-                            vm.execute(&BytecodeProgram {
+                            vm.execute(&crate::codegen::BytecodeProgram {
                                 instructions: operand.to_vec(),
                             })
                             .ok()
