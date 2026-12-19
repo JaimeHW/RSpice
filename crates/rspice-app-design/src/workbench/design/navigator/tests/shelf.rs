@@ -16,9 +16,9 @@ use super::*;
 use crate::schematic::{ComponentCategory, component_palette, supply_palette};
 #[cfg(test)]
 use crate::schematic::{PaletteRow, palette_rows};
-use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(test)]
-use crate::state::{ComponentType, engine_only_xspice_devices};
+use crate::state::ComponentType;
+use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(test)]
 use rspice_app_state::veriloga_library::BUILTIN_VERILOGA_MODELS;
 
@@ -76,81 +76,6 @@ fn every_built_in_part_is_filed_once_and_no_two_rows_share_a_label() {
         .filter(|row| matches!(row, PaletteRow::Primitive(_)))
         .count();
     assert_eq!(filed_primitives, entries);
-
-    // A code model is filed unless it duplicates a native part, which the
-    // shelf offers instead.
-    let filed_models = rows
-        .iter()
-        .filter(|row| matches!(row, PaletteRow::Xspice(_)))
-        .count();
-    let grouped = engine_only_xspice_devices()
-        .iter()
-        .filter(|descriptor| descriptor.category.is_some())
-        .count();
-    assert_eq!(filed_models, grouped);
-    for duplicate in [
-        "capacitor",
-        "capacitoric",
-        "inductor",
-        "inductoric",
-        "memristor",
-        "zener",
-        "tline",
-        "cpline",
-        "hyst",
-        "s_h",
-        "aswitch",
-        "pswitch",
-        "potentiometer",
-        "oneshot",
-    ] {
-        let descriptor = engine_only_xspice_devices()
-            .iter()
-            .find(|descriptor| descriptor.model_type == duplicate)
-            .expect("the duplicate is still a valid code model");
-        assert_eq!(
-            descriptor.category, None,
-            "{duplicate} duplicates a native part and stays off the shelf"
-        );
-    }
-}
-
-/// A listed code model never answers to a functional part's name: the shelf
-/// offers that part once. The event-driven digital models are the exception,
-/// as the event-driven twins of the analog-threshold gates and counter.
-#[test]
-fn no_listed_code_model_answers_to_a_functional_parts_name() {
-    let rows = ComponentCategory::ALL
-        .into_iter()
-        .flat_map(palette_rows)
-        .collect::<Vec<_>>();
-    let functional = rows
-        .iter()
-        .filter_map(|row| match row {
-            PaletteRow::Functional(descriptor) => Some(descriptor.display_name),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(!functional.is_empty());
-    for row in &rows {
-        let PaletteRow::Xspice(model) = row else {
-            continue;
-        };
-        if model.category == Some(ComponentCategory::DigitalEventDriven) {
-            continue;
-        }
-        for name in &functional {
-            assert!(
-                !model.display_name.eq_ignore_ascii_case(name)
-                    && !model
-                        .keywords
-                        .iter()
-                        .any(|keyword| keyword.eq_ignore_ascii_case(name)),
-                "the {} code model answers to the {name} part's name",
-                model.display_name
-            );
-        }
-    }
 }
 
 /// A list of ten thousand rows draws the rows in view and the first and
@@ -345,7 +270,7 @@ fn every_shelf_entry_kind_round_trips_through_its_stored_key() {
             library: "vendor diodes".to_owned(),
             part: "1N4148".to_owned(),
         },
-        ShelfEntry::BuiltinXspice("gain".to_owned()),
+        ShelfEntry::Functional("rspice.functional.potentiometer".to_owned()),
         ShelfEntry::Converter("rspice.converter.adc".to_owned()),
         ShelfEntry::GeneratedVerilogA("bsimcmg".to_owned()),
         ShelfEntry::Supply("VDD".to_owned()),

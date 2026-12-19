@@ -25,7 +25,7 @@ use rspice_design_model::{
 };
 use rspice_ui_kit::{palette::Palette, tokens::Tokens};
 
-use super::super::symbols::{PinLeads, SymbolLibrary, bake_polylines, draw_baked};
+use super::super::symbols::{PinLeads, SymbolLibrary, draw_baked};
 use super::lod::{self, Emphasis, StrokeRole, TextClass, TextLod};
 use super::resolved_symbol_render::{
     draw_resolved_symbol_with_visibility, resolved_symbol_world_bounds,
@@ -1057,7 +1057,7 @@ pub fn draw_component(
     // never silently change the circuit's visual semantics.
     let symbol_drew_its_own_labels = if component.is_drawn_from_a_symbol_document() {
         if symbol_library
-            .and_then(|library| compatible_builtin_xspice_asset(component, library))
+            .and_then(|library| compatible_builtin_asset(component, library))
             .and_then(|(library, filename, width, height)| {
                 library.baked_asset(
                     filename,
@@ -1069,8 +1069,7 @@ pub fn draw_component(
                 )
             })
             .is_some_and(|baked| {
-                let centre = artwork_centre(component, pos, scale);
-                draw_baked(painter, &baked, centre, scale, stroke, &leads);
+                draw_baked(painter, &baked, pos, scale, stroke, &leads);
                 draw_artwork_lead_extensions(painter, pos, scale, component, stroke, &leads);
                 true
             })
@@ -1283,7 +1282,7 @@ pub fn draw_symbol_resolution_error(painter: &Painter, pos: Pos2, scale: f32, na
 /// Resolve authored artwork only when every visible lead anchor is exactly
 /// the same point as the frozen executable terminal layout. A mismatch uses
 /// another authored cell symbol when available, otherwise an explicit error.
-pub fn compatible_builtin_xspice_asset<'a>(
+pub fn compatible_builtin_asset<'a>(
     component: &'a Component,
     library: &'a SymbolLibrary,
 ) -> Option<(&'a SymbolLibrary, &'a str, f32, f32)> {
@@ -1297,17 +1296,9 @@ pub fn compatible_builtin_xspice_asset<'a>(
         .then_some((library, asset, width as f32, height as f32))
 }
 
-/// Where the centre of a component's authored artwork lands on screen: its
-/// position, moved for the icon a code model's grown box centres in the box.
-pub(crate) fn artwork_centre(component: &Component, pos: Pos2, scale: f32) -> Pos2 {
-    let (x, y) = component.transform_offset(component.artwork_offset());
-    pos + Vec2::new(x, y) * scale
-}
-
 /// Carry artwork leads out to terminals the drawing itself does not reach,
 /// which happens when a long interface widens the block past the size the
-/// artwork was authored for, draw a device glyph's extras and the box, leads
-/// and marks a code model's grown box draws round its icon, and letter the
+/// artwork was authored for, draw a device glyph's extras, and letter the
 /// terminals the artwork names.
 pub fn draw_artwork_lead_extensions(
     painter: &Painter,
@@ -1329,26 +1320,6 @@ pub fn draw_artwork_lead_extensions(
         if leads.paint_leads(painter, &points, stroke).len() == 2 {
             painter.line_segment(points, stroke);
         }
-    }
-    let strokes = component.artwork_strokes();
-    if !strokes.is_empty() {
-        let baked = bake_polylines(strokes.into_iter().map(|line| {
-            let mut points = line
-                .points
-                .iter()
-                .map(|&point| {
-                    let (x, y) = component.transform_offset(point);
-                    Vec2::new(x, y)
-                })
-                .collect::<Vec<_>>();
-            if line.closed
-                && let Some(&first) = points.first()
-            {
-                points.push(first);
-            }
-            points
-        }));
-        draw_baked(painter, &baked, pos, scale, stroke, leads);
     }
     let Some(size) = lod::annotation_size(
         rspice_design::symbol_generation::GENERATED_PIN_LABEL_SIZE,
@@ -1967,139 +1938,6 @@ mod tests {
     use rspice_design::schematic::bus::BusTapOrientation;
     use rspice_design_model::bus::{BusDeclaration, BusSlice};
 
-    #[test]
-    fn catalog_svg_is_used_only_when_its_leads_match_every_electrical_terminal() {
-        let library = SymbolLibrary::load_embedded().expect("symbol library");
-        let binding = |model_type: &str| {
-            let descriptor = rspice_design::schematic::device_catalog::engine_only_xspice_devices()
-                .iter()
-                .find(|descriptor| descriptor.model_type == model_type)
-                .expect("catalog descriptor");
-            rspice_design::schematic::device_catalog::builtin_xspice_library_binding(descriptor)
-                .expect("catalog binding")
-        };
-        let component = |binding| {
-            Component::new(1, ComponentType::CellInstance, Point::origin())
-                .with_library_cell(binding)
-        };
-
-        assert!(compatible_builtin_xspice_asset(&component(binding("astate")), &library).is_some());
-        let nco = component(binding("nco"));
-        assert!(compatible_builtin_xspice_asset(&nco, &library).is_some());
-        assert_eq!(
-            nco.artwork_pin_offsets().len(),
-            8,
-            "the NCO draws a lead for each of its seven control bits and its output"
-        );
-        let mut mismatched = binding("astate");
-        mismatched
-            .builtin_xspice
-            .as_mut()
-            .expect("built-in contract")
-            .symbol_asset = "xspice_nco.svg".to_owned();
-        assert!(
-            compatible_builtin_xspice_asset(&component(mismatched), &library).is_none(),
-            "artwork whose leads miss the terminals must not impersonate them"
-        );
-    }
-
-    /// Every code model the Component shelf offers draws its own artwork at
-    /// every width it takes: each of its leads ends on a terminal, every
-    /// terminal is on the grid, and none is left without a lead. Past the
-    /// widths its artwork was drawn for, a part draws its icon in a box that
-    /// holds every terminal one lead length off its edge.
-    #[test]
-    fn every_shelf_code_model_draws_its_artwork_at_every_width_it_takes() {
-        use rspice_design::schematic::device_catalog::{
-            builtin_xspice_library_binding_with_vector_widths, builtin_xspice_vector_ports,
-            engine_only_xspice_devices,
-        };
-        use rspice_design_model::symbol_pin::SymbolPinSide;
-        use std::collections::BTreeMap;
-
-        let library = SymbolLibrary::load_embedded().expect("symbol library");
-        let mut shelf = 0;
-        for descriptor in engine_only_xspice_devices()
-            .iter()
-            .filter(|descriptor| descriptor.category.is_some())
-        {
-            shelf += 1;
-            let vectors = builtin_xspice_vector_ports(descriptor).expect("vector contract");
-            // The catalog's own widths, then each vector port alone at each
-            // width from its fewest past every lead its artwork draws, and at
-            // its most.
-            let mut placements = vec![BTreeMap::new()];
-            for port in &vectors {
-                let most = port.maximum.unwrap_or(port.default_width);
-                let widths = (port.minimum..=most.min(port.minimum + 8)).chain([most]);
-                placements.extend(widths.map(|width| BTreeMap::from([(port.name.clone(), width)])));
-            }
-            let grows = vectors
-                .iter()
-                .any(|port| port.maximum != Some(port.minimum));
-            for widths in placements {
-                let binding =
-                    builtin_xspice_library_binding_with_vector_widths(descriptor, &widths)
-                        .unwrap_or_else(|error| panic!("{}: {error}", descriptor.model_type));
-                let component = Component::new(1, ComponentType::CellInstance, Point::origin())
-                    .with_library_cell(binding);
-                let name = format!("{} at {widths:?}", descriptor.model_type);
-                assert!(
-                    compatible_builtin_xspice_asset(&component, &library).is_some(),
-                    "{name}: its artwork must end its leads on its terminals"
-                );
-                let pins = component.instance_block_pins();
-                assert_eq!(
-                    pins.len(),
-                    component
-                        .library_cell
-                        .as_ref()
-                        .map_or(0, |cell| cell.terminal_order.len())
-                );
-                for pin in &pins {
-                    assert_eq!(
-                        (pin.offset.x % 10, pin.offset.y % 10),
-                        (0, 0),
-                        "{name}: {pin:?} is off the grid"
-                    );
-                }
-                let grown = component
-                    .catalog_artwork()
-                    .and_then(|artwork| artwork.grown_box());
-                let at_catalog_widths = widths.iter().all(|(port, &width)| {
-                    vectors
-                        .iter()
-                        .any(|vector| vector.name == *port && vector.default_width == width)
-                });
-                assert!(
-                    grown.is_some() || !grows || at_catalog_widths,
-                    "{name}: past its drawn widths a part draws its icon in a box"
-                );
-                let Some(((low, high), [left, right, top, bottom])) = grown else {
-                    continue;
-                };
-                for pin in &pins {
-                    let (x, y) = (pin.offset.x, pin.offset.y);
-                    let on_box = match pin.side {
-                        SymbolPinSide::Left => x == low.x - left && (low.y..=high.y).contains(&y),
-                        SymbolPinSide::Right => {
-                            x == high.x + right && (low.y..=high.y).contains(&y)
-                        }
-                        SymbolPinSide::Top => y == low.y - top && (low.x..=high.x).contains(&x),
-                        SymbolPinSide::Bottom => {
-                            y == high.y + bottom && (low.x..=high.x).contains(&x)
-                        }
-                    };
-                    assert!(
-                        on_box,
-                        "{name}: {pin:?} must stand one lead off the box {low:?}-{high:?}"
-                    );
-                }
-            }
-        }
-        assert!(shelf > 0, "the shelf offers code models");
-    }
-
     /// Every functional part, drawn with each input count it takes, is drawn
     /// from its own artwork, undistorted, with each lead ending on a terminal.
     #[test]
@@ -2121,7 +1959,7 @@ mod tests {
                 }
                 let name = format!("{} with {inputs} inputs", descriptor.display_name);
                 assert!(
-                    compatible_builtin_xspice_asset(&component, &library).is_some(),
+                    compatible_builtin_asset(&component, &library).is_some(),
                     "{name}: its artwork must end its leads on the part's terminals"
                 );
                 let asset = component
@@ -2134,37 +1972,6 @@ mod tests {
                     "{name}: its artwork must be drawn in the box it was authored for"
                 );
             }
-        }
-    }
-
-    /// A block widened for its pin names still carries its artwork out to the
-    /// terminals, so nothing is left floating off the drawing.
-    #[test]
-    fn artwork_leads_extend_to_terminals_the_drawing_does_not_reach() {
-        let descriptor = rspice_design::schematic::device_catalog::engine_only_xspice_devices()
-            .iter()
-            .find(|descriptor| descriptor.model_type == "d_fdiv")
-            .expect("catalog descriptor");
-        let binding =
-            rspice_design::schematic::device_catalog::builtin_xspice_library_binding(descriptor)
-                .expect("catalog binding");
-        let component = Component::new(1, ComponentType::CellInstance, Point::origin())
-            .with_library_cell(binding);
-
-        let (width, _) = component.symbol_dimensions();
-        assert!(
-            width > rspice_design::symbol_generation::GENERATED_WIDTH,
-            "freq_in/freq_out do not fit the nominal body"
-        );
-        let extensions = component.artwork_lead_extensions();
-        assert_eq!(extensions.len(), 2, "{extensions:?}");
-        for (edge, terminal) in extensions {
-            assert_eq!(edge.y, terminal.y, "a lead extension must run straight");
-            assert_eq!(
-                edge.x.abs(),
-                rspice_design::symbol_generation::GENERATED_WIDTH / 2
-            );
-            assert_eq!(terminal.x.abs(), width / 2);
         }
     }
 

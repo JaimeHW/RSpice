@@ -997,7 +997,6 @@ fn extract_components(
                     .is_some_and(|bulk| bulk.eq_ignore_ascii_case(&terminal.pin)),
             });
         }
-        mark_optional_inputs(comp, &mut pins);
         // A pin marked no-connect and left open is what its mark says.
         for pin in pins
             .iter_mut()
@@ -1180,42 +1179,6 @@ fn live_interface(
         return Some(master.interface_ports());
     }
     binding.interface()
-}
-
-/// Mark the inputs a compiled XSPICE built-in may leave open.
-///
-/// The authority is the frozen port contract the netlister itself emits from:
-/// a port that allows `null` and that nothing meets is written as `null`, so
-/// such a port is not an undriven input. A port with any one of its terminals
-/// attached is written as nodes, and its open terminals stay open pins.
-fn mark_optional_inputs(component: &Component, pins: &mut [PinInfo]) {
-    let Some(binding) = component.library_cell.as_ref() else {
-        return;
-    };
-    let Some(contract) = binding.builtin_xspice.as_ref() else {
-        return;
-    };
-    for port in contract.ports.iter().filter(|port| port.null_allowed) {
-        let names = port
-            .terminals
-            .iter()
-            .filter_map(|terminal| binding.terminal_order.get(*terminal))
-            .map(|name| name.to_ascii_lowercase())
-            .collect::<HashSet<_>>();
-        let open = pins
-            .iter()
-            .filter(|pin| names.contains(&pin.name.to_ascii_lowercase()))
-            .all(|pin| !pin.attached);
-        if !open {
-            continue;
-        }
-        for pin in pins
-            .iter_mut()
-            .filter(|pin| names.contains(&pin.name.to_ascii_lowercase()))
-        {
-            pin.optional = true;
-        }
-    }
 }
 
 /// Every direction an interface declares, keyed by folded pin name.

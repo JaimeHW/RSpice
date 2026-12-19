@@ -2,9 +2,8 @@
 
 use super::super::{
     drawing::{
-        artwork_centre, compatible_builtin_xspice_asset, draw_artwork_lead_extensions,
-        draw_port_direction_overlay, draw_symbol_resolution_error, missing_symbol_name,
-        port_symbol_stroke,
+        compatible_builtin_asset, draw_artwork_lead_extensions, draw_port_direction_overlay,
+        draw_symbol_resolution_error, missing_symbol_name, port_symbol_stroke,
     },
     lod::{self, Emphasis, StrokeRole},
     resolved_symbol_render::{draw_resolved_symbol, resolved_symbol_world_bounds},
@@ -114,7 +113,7 @@ pub fn draw_component_preview(
             // Artwork first, exactly as the canvas resolves it: the ghost
             // must be the symbol that lands when the pointer is released.
             if let Some((library, filename, width, height)) = symbol_library
-                .and_then(|library| compatible_builtin_xspice_asset(&preview_component, library))
+                .and_then(|library| compatible_builtin_asset(&preview_component, library))
                 && let Some((symbol, adjusted_rotation)) =
                     library.get_asset_with_rotation(filename, preview_rotation_degrees)
             {
@@ -123,7 +122,7 @@ pub fn draw_component_preview(
                     symbol,
                     width,
                     height,
-                    artwork_centre(&preview_component, preview_pos, viewport.zoom),
+                    preview_pos,
                     viewport.zoom,
                     adjusted_rotation,
                     preview_component.mirror_h,
@@ -262,7 +261,7 @@ pub fn draw_shelf_drag_preview(
             .with_library_cell(binding.clone());
         // Artwork first, exactly as the canvas resolves it.
         if let Some((library, filename, width, height)) =
-            symbol_library.and_then(|library| compatible_builtin_xspice_asset(&component, library))
+            symbol_library.and_then(|library| compatible_builtin_asset(&component, library))
             && let Some((symbol, adjusted_rotation)) =
                 library.get_asset_with_rotation(filename, rotation_degrees)
         {
@@ -271,7 +270,7 @@ pub fn draw_shelf_drag_preview(
                 symbol,
                 width,
                 height,
-                artwork_centre(&component, preview_pos, viewport.zoom),
+                preview_pos,
                 viewport.zoom,
                 adjusted_rotation,
                 mirror_h,

@@ -109,12 +109,6 @@ pub(super) fn containing_occurrence_path(model: &Model) -> String {
 /// drawing ("Zener Diode").
 pub fn component_title_kind(component: &Component) -> String {
     let binding = component.library_cell.as_ref();
-    if let Some(descriptor) = binding
-        .filter(|binding| binding.is_builtin_xspice())
-        .and_then(|binding| crate::state::validate_builtin_xspice_binding(binding).ok())
-    {
-        return descriptor.display_name.to_owned();
-    }
     if let Some((descriptor, _)) = binding
         .filter(|binding| binding.is_builtin_converter())
         .and_then(|binding| {

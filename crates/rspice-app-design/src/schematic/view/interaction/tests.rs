@@ -49,11 +49,8 @@ fn library_cell_batch_preserves_binding_transform_and_undo_across_revisions() {
                 .bootstrap_for_cell_view(&document.key(), "Sheet 1", [])
                 .unwrap();
         }
-        let descriptor = crate::state::engine_only_xspice_devices()
-            .iter()
-            .find(|descriptor| descriptor.model_type == "d_lut")
-            .unwrap();
-        let binding = crate::state::builtin_xspice_library_binding(descriptor).unwrap();
+        let descriptor = crate::state::functional_part("rspice.functional.potentiometer").unwrap();
+        let binding = crate::state::functional_library_binding(descriptor);
         rspice_app_state::workbench::app::schematic::placement::arm_cell_instance(
             &mut state.model,
             binding.clone(),

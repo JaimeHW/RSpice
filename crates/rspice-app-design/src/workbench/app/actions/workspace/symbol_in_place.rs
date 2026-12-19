@@ -75,7 +75,6 @@ pub enum SymbolInPlaceRefusal {
     NotSchematic,
     NoInstance,
     BuiltInSymbol,
-    BuiltInXspiceSymbol,
     CellNotLoaded,
     ModuleWithoutSymbol,
     NoSymbolView,
@@ -91,7 +90,6 @@ impl SymbolInPlaceRefusal {
             Self::NotSchematic => "open the schematic that places the instance",
             Self::NoInstance => "select one instance",
             Self::BuiltInSymbol => "a primitive's symbol is built in",
-            Self::BuiltInXspiceSymbol => "the instance draws a built-in XSPICE symbol",
             Self::CellNotLoaded => "the instance's library cell is not loaded",
             Self::ModuleWithoutSymbol => "the Verilog-A module has no symbol view",
             Self::NoSymbolView => "the cell has no symbol view",
@@ -107,7 +105,6 @@ impl SymbolInPlaceRefusal {
             Self::NotSchematic => "Open the schematic that places the instance",
             Self::NoInstance => "Select one instance",
             Self::BuiltInSymbol => "A primitive's symbol is built in",
-            Self::BuiltInXspiceSymbol => "The instance draws a built-in XSPICE symbol",
             Self::CellNotLoaded => "The instance's library cell is not loaded",
             Self::ModuleWithoutSymbol => "The Verilog-A module has no symbol view",
             Self::NoSymbolView => "The cell has no symbol view",
@@ -160,9 +157,6 @@ fn symbol_in_place_target(
         .library_cell
         .as_ref()
         .ok_or(Refusal::CellNotLoaded)?;
-    if binding.builtin_xspice.is_some() {
-        return Err(Refusal::BuiltInXspiceSymbol);
-    }
     let library = model
         .library_manager
         .get_library(&binding.library)

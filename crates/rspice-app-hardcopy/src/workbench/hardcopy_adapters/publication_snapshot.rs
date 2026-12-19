@@ -452,12 +452,6 @@ fn model_reference(component: &crate::state::Component) -> Option<ModelReference
         .generated_veriloga
         .as_ref()
         .map(|generated| generated.model_name.as_str())
-        .or_else(|| {
-            binding
-                .builtin_xspice
-                .as_ref()
-                .map(|builtin| builtin.model_type.as_str())
-        })
         .or(binding.module_name.as_deref())
         .unwrap_or(binding.cell.as_str());
     Some(ModelReference {

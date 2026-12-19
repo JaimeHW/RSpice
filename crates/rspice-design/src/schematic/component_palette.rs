@@ -1,9 +1,9 @@
 //! The component palette: the one taxonomy of built-in placeable parts.
 //!
 //! Every native primitive is filed here under its functional group, with the
-//! words a reader searches it by. Code models carry their own group on their
-//! catalog descriptor; [`palette_rows`] merges the two, so the shelf, the
-//! instance catalog and the symbol audit all read one list. The supply rails
+//! words a reader searches it by. Functional parts and converters carry
+//! their own group in their catalogs; [`palette_rows`] merges them, so the
+//! shelf, the instance catalog and the symbol audit all read one list. The supply rails
 //! are filed with the connectivity objects: each places a global net label
 //! drawn with its rail symbol.
 
@@ -12,7 +12,6 @@ use std::borrow::Cow;
 use crate::schematic::component::Component;
 pub use crate::schematic::component_category::ComponentCategory;
 use crate::schematic::component_type::ComponentType;
-use crate::schematic::device_catalog::{CatalogXspiceDeviceDescriptor, engine_only_xspice_devices};
 use crate::schematic::functional_catalog::{FunctionalPartDescriptor, functional_parts};
 use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
 
@@ -61,7 +60,6 @@ impl SupplyPaletteEntry {
 pub enum PaletteRow {
     Primitive(&'static ComponentPaletteEntry),
     Functional(&'static FunctionalPartDescriptor),
-    Xspice(&'static CatalogXspiceDeviceDescriptor),
     Supply(&'static SupplyPaletteEntry),
     Converter(&'static super::converter_catalog::ConverterDescriptor),
 }
@@ -71,7 +69,6 @@ impl PaletteRow {
         match self {
             Self::Primitive(entry) => entry.label,
             Self::Functional(descriptor) => descriptor.display_name,
-            Self::Xspice(descriptor) => descriptor.display_name,
             Self::Supply(entry) => entry.name,
             Self::Converter(descriptor) => descriptor.display_name,
         }
@@ -996,10 +993,8 @@ fn palette_entries() -> impl Iterator<Item = &'static ComponentPaletteEntry> {
 }
 
 /// Every row filed under `category`: its native primitives in palette order,
-/// its functional parts in catalog order, then its code models by name, then
-/// (for the connectivity group) the supply rails. A code model that duplicates
-/// a native part carries no group and is never listed; it stays valid in
-/// netlists.
+/// its converters and functional parts in catalog order, then (for the
+/// connectivity group) the supply rails.
 pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
     let mut rows = PALETTE
         .iter()
@@ -1020,12 +1015,6 @@ pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
             .filter(|descriptor| descriptor.category == category)
             .map(PaletteRow::Functional),
     );
-    let mut models = engine_only_xspice_devices()
-        .iter()
-        .filter(|descriptor| descriptor.category == Some(category))
-        .collect::<Vec<_>>();
-    models.sort_by_key(|descriptor| descriptor.display_name);
-    rows.extend(models.into_iter().map(PaletteRow::Xspice));
     if category == ComponentCategory::HierarchyConnectivity {
         rows.extend(SUPPLIES.iter().map(PaletteRow::Supply));
     }

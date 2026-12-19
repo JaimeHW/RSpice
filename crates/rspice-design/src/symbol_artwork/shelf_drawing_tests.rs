@@ -146,14 +146,8 @@ fn shelf_parts() -> Vec<(String, Component)> {
 }
 
 /// One drawn element of `symbol` as an instance draws it at `width` x
-/// `height`, moved by `offset`.
-fn element_strokes(
-    symbol: &Symbol,
-    index: usize,
-    width: f32,
-    height: f32,
-    offset: Xy,
-) -> Vec<Vec<Xy>> {
+/// `height`.
+fn element_strokes(symbol: &Symbol, index: usize, width: f32, height: f32) -> Vec<Vec<Xy>> {
     let alone = Symbol {
         paths: vec![symbol.paths[index].clone()],
         ..symbol.clone()
@@ -161,12 +155,7 @@ fn element_strokes(
     alone
         .placed_runs(width, height, 0, false, false)
         .into_iter()
-        .map(|run| {
-            run.points
-                .into_iter()
-                .map(|(x, y)| (x + offset.0, y + offset.1))
-                .collect()
-        })
+        .map(|run| run.points)
         .collect()
 }
 
@@ -191,9 +180,8 @@ fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawin
             "{name}: its artwork must end its leads on its terminals"
         );
         let symbol = library.get_asset(asset).expect("embedded asset");
-        let offset = component.artwork_offset();
         for (index, path) in symbol.paths.iter().enumerate() {
-            let strokes = element_strokes(symbol, index, width, height, offset);
+            let strokes = element_strokes(symbol, index, width, height);
             if path.filled {
                 marks.push(strokes);
             } else {
@@ -202,15 +190,6 @@ fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawin
         }
         for (edge, terminal) in component.artwork_lead_extensions() {
             elements.push(vec![vec![xy(edge), xy(terminal)]]);
-        }
-        for stroke in component.artwork_strokes() {
-            let mut run = stroke.points.clone();
-            if stroke.closed
-                && let Some(&first) = run.first()
-            {
-                run.push(first);
-            }
-            elements.push(vec![run]);
         }
     } else if let Some(block) = component
         .library_cell
@@ -234,13 +213,7 @@ fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawin
             .unwrap_or_else(|| panic!("{name}: no symbol"));
         assert_eq!(rotation, 0, "{name}");
         for (index, path) in symbol.paths.iter().enumerate() {
-            let strokes = element_strokes(
-                symbol,
-                index,
-                symbol.target_width,
-                symbol.target_height,
-                (0.0, 0.0),
-            );
+            let strokes = element_strokes(symbol, index, symbol.target_width, symbol.target_height);
             if path.filled {
                 marks.push(strokes);
             } else {

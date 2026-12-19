@@ -111,16 +111,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.bus_tap")),
     },
     DialogSpec {
-        key: DialogKey("design.builtin_xspice_placement"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| {
-            features::dialog_open(state, DialogKey("design.builtin_xspice_placement"))
-        }),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("design.builtin_xspice_placement"))
-        },
-    },
-    DialogSpec {
         key: DialogKey("design.net_label"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.net_label"))),

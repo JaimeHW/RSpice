@@ -432,7 +432,7 @@ fn cell_names(component: &Component) -> Vec<String> {
 
 /// What `component` is placed from, by every name a reader may know it by:
 /// the cell it places, the model card or module its symbol letters, and the
-/// built-in code model or functional part it binds. Empty for a primitive,
+/// functional part it binds. Empty for a primitive,
 /// whose model is its value or a parameter.
 fn masters(component: &Component) -> Vec<String> {
     let Some(binding) = component.library_cell.as_ref() else {
@@ -440,12 +440,6 @@ fn masters(component: &Component) -> Vec<String> {
     };
     let mut names = vec![binding.cell.clone()];
     names.extend(instance_model_name(component));
-    names.extend(
-        binding
-            .builtin_xspice
-            .as_ref()
-            .map(|xspice| xspice.model_type.clone()),
-    );
     names.extend(
         binding
             .builtin_functional

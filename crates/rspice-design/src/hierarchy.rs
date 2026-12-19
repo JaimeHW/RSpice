@@ -29,7 +29,6 @@ use crate::project_sources::{ProjectSourceId, ProjectSourceOwner, ProjectSourceR
 use crate::schematic::component::LibraryCellInstance;
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::converter_catalog::validate_converter_binding;
-use crate::schematic::device_catalog::validate_builtin_xspice_binding;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::functional_catalog::validate_builtin_functional_binding;
 use crate::schematic::generated_veriloga_catalog::validate_generated_veriloga_binding;
@@ -930,14 +929,12 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             return node;
         }
 
-        // Compiled code models are executable leaves, not project library
-        // masters.  Resolve their frozen catalog contract directly so an
-        // active configuration cannot turn a valid placement into an
+        // Functional parts and converters are executable leaves, not project
+        // library masters. Resolve their frozen catalog contract directly so
+        // an active configuration cannot turn a valid placement into an
         // unresolved L/C/V reference or silently substitute another view.
         if let Some(binding) = binding
-            && (binding.is_builtin_xspice()
-                || binding.is_builtin_functional()
-                || binding.is_builtin_converter())
+            && (binding.is_builtin_functional() || binding.is_builtin_converter())
         {
             self.resolve_leaf(node, requested, binding, instance_path, depth, is_root);
             return node;
@@ -1298,9 +1295,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         node
     }
 
-    /// Resolve a placement no view search applies to, a leaf: a compiled
-    /// XSPICE code model, a functional part or a converter, which the engine
-    /// owns, or a part placed from a model file, which the run finds there.
+    /// Resolve a placement no view search applies to, a leaf: a functional
+    /// part or a converter, which the engine owns, or a part placed from a
+    /// model file, which the run finds there.
     fn resolve_leaf(
         &mut self,
         node: usize,
@@ -1313,9 +1310,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         let (purpose, view, invalid) = if binding.is_builtin_functional() {
             let invalid = validate_builtin_functional_binding(binding).err();
             ("built-in functional part", "functional", invalid)
-        } else if binding.is_builtin_xspice() {
-            let invalid = validate_builtin_xspice_binding(binding).err();
-            ("built-in XSPICE code model", "xspice", invalid)
         } else if binding.is_builtin_converter() {
             let invalid = validate_converter_binding(binding).err();
             ("built-in converter", "converter", invalid)

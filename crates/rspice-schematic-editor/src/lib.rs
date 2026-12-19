@@ -18,7 +18,6 @@ pub mod symbols;
 pub mod tones_table;
 pub mod vector_preview;
 pub mod view;
-pub mod xspice_placement;
 
 pub use rspice_design::schematic::component_palette::{
     ComponentCategory, ComponentPaletteEntry, ComponentPaletteSection, PaletteRow,

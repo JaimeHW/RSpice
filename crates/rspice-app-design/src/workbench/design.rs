@@ -65,7 +65,6 @@ use crate::workbench::app::dialogs::hierarchy::create::{
 };
 use crate::workbench::app::dialogs::hierarchy::descend::{self, DescendHierarchy};
 use crate::workbench::app::dialogs::hierarchy::subcircuit_source;
-use crate::workbench::app::dialogs::placement::builtin_xspice::BuiltinXspicePlacement;
 use crate::workbench::app::dialogs::placement::bus_tap::open_bus_tap;
 use crate::workbench::app::dialogs::placement::pin_port::open_create_pins;
 use crate::workbench::app::dialogs::property_dialog::PropertyDialog;
@@ -1626,11 +1625,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_bus_tap_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.builtin_xspice_placement"),
-        is_open: |design| design.builtin_xspice_placement.open,
-        render: DesignFeature::render_builtin_xspice_placement_dialog,
-    },
-    FeatureDialog {
         key: DialogKey("design.net_label"),
         is_open: |design| design.net_label_placement.open,
         render: DesignFeature::render_net_label_dialog,
@@ -2124,16 +2118,5 @@ impl DesignFeature {
             workbench: cx.wb,
         }
         .render_replace_instance_dialog(ctx);
-    }
-
-    /// The built-in XSPICE placement form, over its draft, the model it arms
-    /// the placement on and the session.
-    fn render_builtin_xspice_placement_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        BuiltinXspicePlacement {
-            dialog: &mut cx.state.builtin_xspice_placement,
-            model: cx.model,
-            workbench: cx.wb,
-        }
-        .render_builtin_xspice_placement_dialog(ctx);
     }
 }

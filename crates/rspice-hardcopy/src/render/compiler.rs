@@ -876,20 +876,9 @@ impl<'a> SemanticSceneCompiler<'a> {
             .library_cell
             .as_ref()
             .and_then(|binding| {
-                binding
-                    .builtin_xspice
-                    .as_ref()
-                    .map(|contract| {
-                        component
-                            .catalog_artwork()
-                            .and_then(|artwork| artwork.icon())
-                            .unwrap_or(contract.symbol_asset.as_str())
-                    })
-                    .or_else(|| {
-                        component
-                            .device_glyph()
-                            .map(|glyph| glyph.asset(binding, &component.params))
-                    })
+                component
+                    .device_glyph()
+                    .map(|glyph| glyph.asset(binding, &component.params))
             })
             .and_then(|asset| {
                 let (width, height) = component.artwork_dimensions();
@@ -944,12 +933,7 @@ impl<'a> SemanticSceneCompiler<'a> {
         // the schematic's whole units: a circle stays round and a curve
         // smooth instead of stepping a quarter millimetre at a time.
         let unit = SCHEMATIC_UNIT_UM as f64;
-        // A grown box's icon is drawn wherever centres its ink in the box.
-        let (offset_x, offset_y) = component.transform_offset(component.artwork_offset());
-        let (origin_x, origin_y) = (
-            f64::from(component.pos.x) + f64::from(offset_x),
-            f64::from(component.pos.y) + f64::from(offset_y),
-        );
+        let (origin_x, origin_y) = (f64::from(component.pos.x), f64::from(component.pos.y));
         let transform = |x: f32, y: f32| {
             let mut x = (f64::from(x) - f64::from(cx)) * scale_x;
             let mut y = (f64::from(y) - f64::from(cy)) * scale_y;
@@ -1127,9 +1111,8 @@ impl<'a> SemanticSceneCompiler<'a> {
     }
 
     /// Carry artwork leads out to terminals the drawing itself does not
-    /// reach, draw a device glyph's extras and the box, leads and marks a
-    /// code model's grown box draws round its icon, and letter the terminals
-    /// the artwork names.
+    /// reach, draw a device glyph's extras, and letter the terminals the
+    /// artwork names.
     fn artwork_lead_extensions(
         &mut self,
         component: &Component,
@@ -1149,30 +1132,10 @@ impl<'a> SemanticSceneCompiler<'a> {
                 stroke,
             });
         }
-        let unit = SCHEMATIC_UNIT_UM as f64;
-        for line in component.artwork_strokes() {
-            let points = line
-                .points
-                .iter()
-                .map(|&point| {
-                    let (x, y) = component.transform_offset(point);
-                    self.signed_micrometre_point(
-                        ((f64::from(component.pos.x) + f64::from(x)) * unit).round() as i64,
-                        ((f64::from(component.pos.y) + f64::from(y)) * unit).round() as i64,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            self.primitives.push(ScenePrimitive::Polyline {
-                points,
-                closed: line.closed,
-                stroke,
-                fill: None,
-            });
-        }
         for name in component.artwork_terminal_names() {
             if (name.reach.x == 0) != (name.reach.y == 0) {
-                // A grown box's names, hung off their anchors as the canvas
-                // hangs them.
+                // A name reaching along one axis, hung off its anchor as the
+                // canvas hangs it.
                 let (horizontal, vertical, upward) = component.artwork_name_setting(name.reach);
                 let at = world(name.at);
                 self.placed_lines(

@@ -10,9 +10,8 @@ use std::collections::HashMap;
 use crate::state::{
     Component, ComponentType, Point, PropertyValue, SchematicReplacementParameter,
     SchematicReplacementTargetSpec, SchematicReplacementTerminal, SymbolResolver,
-    builtin_xspice_library_binding, engine_only_xspice_devices, functional_library_binding,
-    functional_parts, generated_veriloga_devices, generated_veriloga_library_binding,
-    library_cell_placement_candidates,
+    functional_library_binding, functional_parts, generated_veriloga_devices,
+    generated_veriloga_library_binding, library_cell_placement_candidates,
 };
 
 use crate::properties::PropertyEditorSchema;
@@ -118,7 +117,6 @@ pub(crate) fn instance_catalog(
     model: &Model,
 ) -> Vec<InstanceCatalogEntry> {
     let mut entries = primitive_entries(registry);
-    entries.extend(builtin_xspice_entries());
     entries.extend(functional_entries());
     entries.extend(generated_veriloga_entries());
     entries.extend(library_entries(model));
@@ -203,52 +201,6 @@ fn functional_entries() -> Vec<InstanceCatalogEntry> {
                     descriptor.display_name.to_owned(),
                 ],
             }
-        })
-        .collect()
-}
-
-fn builtin_xspice_entries() -> Vec<InstanceCatalogEntry> {
-    let registry = rspice_core::xspice::CodeModelRegistry::with_builtins();
-    engine_only_xspice_devices()
-        .iter()
-        .filter_map(|descriptor| {
-            let binding = match builtin_xspice_library_binding(descriptor) {
-                Ok(binding) => binding,
-                Err(error) => {
-                    log::error!(
-                        "Cannot add {} to the replacement catalog: {error}",
-                        descriptor.stable_id
-                    );
-                    return None;
-                }
-            };
-            let model = registry.get(descriptor.model_type)?;
-            let parameters = model
-                .parameters()
-                .iter()
-                .map(|parameter| {
-                    let mut contract = SchematicReplacementParameter::new(parameter.name.clone());
-                    if parameter.required {
-                        contract = contract.required();
-                    }
-                    contract
-                })
-                .collect();
-            let terminal_names = binding.terminal_order.clone();
-            let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
-                .with_library_cell(binding);
-            template.value = descriptor.model_type.to_owned();
-            Some(InstanceCatalogEntry {
-                identity: descriptor.stable_id.to_owned(),
-                display: format!("{} · {} pin", descriptor.display_name, terminal_names.len()),
-                template,
-                terminal_names,
-                parameters,
-                aliases: std::iter::once(descriptor.model_type.to_owned())
-                    .chain(descriptor.aliases.iter().map(|alias| (*alias).to_owned()))
-                    .chain(std::iter::once(descriptor.display_name.to_owned()))
-                    .collect(),
-            })
         })
         .collect()
 }

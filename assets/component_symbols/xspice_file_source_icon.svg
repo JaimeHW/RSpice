@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- Waveform of xspice_file_source.svg (file_source past its one drawn
-     output), drawn at 60x40 as that artwork is, centred in a document body
-     whose outline, leads and output names are drawn in code
-     (device_catalog/artwork_layout.rs). No pins. -->
-<svg viewBox="0 0 40 20" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 11,12.5 C 13,8.5 15.5,8.5 17.5,12.5 C 19.5,16.5 22,16.5 24,12.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-</svg>

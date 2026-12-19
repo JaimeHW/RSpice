@@ -17,7 +17,6 @@ use crate::workbench::app_state::model::{
 };
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
-use rspice_core::xspice::{CodeModelRegistry, ParamSpec, ParamType};
 
 /// Resolve the exact persistent parameter contract owned by a placed cell's
 /// library master. Returning `None` is intentional for legacy and explicitly
@@ -33,9 +32,6 @@ fn authoritative_cell_instance_sheet(
     let Some(binding) = component.library_cell.as_ref() else {
         return Ok(None);
     };
-    if binding.is_builtin_xspice() {
-        return builtin_xspice_property_sheet(binding).map(Some);
-    }
     if binding.is_builtin_functional() {
         return functional_property_sheet(binding).map(Some);
     }
@@ -218,70 +214,6 @@ pub(crate) fn component_property_sheet<'a>(
     component: &Component,
 ) -> Option<&'a PropertySheet> {
     registry.get_modeled(component.kind, model.is_kit_transistor(component))
-}
-
-fn builtin_xspice_property_sheet(
-    binding: &crate::state::LibraryCellInstance,
-) -> Result<PropertySheet, String> {
-    let contract = binding
-        .builtin_xspice
-        .as_ref()
-        .ok_or_else(|| "built-in XSPICE binding is missing its executable contract".to_owned())?;
-    let descriptor = crate::state::validate_builtin_xspice_binding(binding)?;
-
-    let registry = CodeModelRegistry::with_builtins();
-    let model = registry
-        .get(&contract.model_type)
-        .ok_or_else(|| format!("XSPICE model '{}' is unavailable", contract.model_type))?;
-    let mut sheet = cell_instance_identity_sheet();
-    for (index, parameter) in model.parameters().iter().enumerate() {
-        let (property_type, mut default_value) = xspice_parameter_property(parameter);
-        if parameter.required {
-            default_value = match parameter.param_type {
-                ParamType::String | ParamType::StringVector => PropertyValue::string(""),
-                _ => PropertyValue::expression(""),
-            };
-        }
-        // The label is the model's exact parameter key: it is what the user
-        // writes on the `.MODEL` card, so a derived prose label would only
-        // introduce a second name for the same thing.
-        let mut definition = PropertyDefinition::new(&parameter.name)
-            .with_description(if parameter.description.trim().is_empty() {
-                format!(
-                    "{} model parameter ({}).",
-                    descriptor.display_name,
-                    match parameter.param_type {
-                        ParamType::Real => "real",
-                        ParamType::Integer => "integer",
-                        ParamType::Boolean => "boolean",
-                        ParamType::Complex => "complex",
-                        ParamType::String => "string",
-                        ParamType::StringVector => "string vector",
-                        ParamType::RealVector => "real vector",
-                        ParamType::IntegerVector => "integer vector",
-                        ParamType::ComplexVector => "complex vector",
-                    }
-                )
-            } else {
-                parameter.description.clone()
-            })
-            .with_type(property_type)
-            .with_default(default_value)
-            .with_max_length(512)
-            .with_order(index as i32)
-            .with_category("Model parameters");
-        if !parameter.min_is_soft {
-            definition.min_value = parameter.min;
-        }
-        if !parameter.max_is_soft {
-            definition.max_value = parameter.max;
-        }
-        if parameter.required {
-            definition = definition.required();
-        }
-        sheet.add(definition);
-    }
-    Ok(sheet)
 }
 
 /// A functional part's sheet: how many inputs it draws and its preset first,
@@ -543,100 +475,6 @@ const fn generated_veriloga_parameter_scope_label(
             "model/instance"
         }
     }
-}
-
-fn xspice_parameter_property(parameter: &ParamSpec) -> (PropertyType, PropertyValue) {
-    match parameter.param_type {
-        ParamType::Real => (
-            PropertyType::Expression,
-            PropertyValue::expression(parameter.default.to_string()),
-        ),
-        ParamType::Integer => (
-            PropertyType::Expression,
-            PropertyValue::expression((parameter.default as i64).to_string()),
-        ),
-        ParamType::Boolean => (
-            PropertyType::Boolean,
-            PropertyValue::boolean(parameter.default != 0.0),
-        ),
-        ParamType::Complex => {
-            let value = parameter.complex_default.unwrap_or_default();
-            (
-                PropertyType::Expression,
-                PropertyValue::expression(format!("<{} {}>", value.re, value.im)),
-            )
-        }
-        ParamType::String => (
-            PropertyType::String,
-            PropertyValue::string(parameter.string_default.clone().unwrap_or_default()),
-        ),
-        ParamType::StringVector => (
-            PropertyType::String,
-            PropertyValue::string(format_string_vector(
-                parameter
-                    .string_vector_default
-                    .as_deref()
-                    .unwrap_or_default(),
-            )),
-        ),
-        ParamType::RealVector => (
-            PropertyType::Expression,
-            PropertyValue::expression(format_numeric_vector(
-                parameter.real_vector_default.as_deref().unwrap_or_default(),
-            )),
-        ),
-        ParamType::IntegerVector => (
-            PropertyType::Expression,
-            PropertyValue::expression(format_numeric_vector(
-                parameter
-                    .integer_vector_default
-                    .as_deref()
-                    .unwrap_or_default(),
-            )),
-        ),
-        ParamType::ComplexVector => (
-            PropertyType::Expression,
-            PropertyValue::expression(format_complex_vector(
-                parameter
-                    .complex_vector_default
-                    .as_deref()
-                    .unwrap_or_default(),
-            )),
-        ),
-    }
-}
-
-fn format_numeric_vector<T: std::fmt::Display>(values: &[T]) -> String {
-    format!(
-        "[{}]",
-        values
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
-}
-
-fn format_string_vector(values: &[String]) -> String {
-    format!(
-        "[{}]",
-        values
-            .iter()
-            .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
-}
-
-fn format_complex_vector(values: &[rspice_core::Complex64]) -> String {
-    format!(
-        "[{}]",
-        values
-            .iter()
-            .map(|value| format!("<{} {}>", value.re, value.im))
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
 }
 
 /// Single authority for the schematic Object properties command, over the

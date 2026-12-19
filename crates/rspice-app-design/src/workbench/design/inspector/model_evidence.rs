@@ -127,16 +127,6 @@ fn uncompiled_module_problem(
 
 pub fn component_model_evidence(model: &Model, component: &Component) -> ComponentModelEvidence {
     if let Some(binding) = component.library_cell.as_ref() {
-        if binding.is_builtin_xspice() {
-            return match crate::state::validate_builtin_xspice_binding(binding) {
-                Ok(descriptor) => ComponentModelEvidence::resolved(descriptor.model_type),
-                Err(error) => ComponentModelEvidence::failed(
-                    binding.cell.clone(),
-                    Problem::Failure,
-                    format!("Model invalid: {error}"),
-                ),
-            };
-        }
         if binding.is_builtin_converter() {
             return match rspice_design::schematic::converter_catalog::validate_converter_binding(
                 binding,

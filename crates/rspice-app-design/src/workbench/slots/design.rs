@@ -34,10 +34,6 @@ pub struct DesignState {
     /// Validated configuration transaction for Place bus tap.
     pub bus_tap: crate::workbench::app::dialogs::placement::bus_tap::BusTapDialogState,
 
-    /// Exact vector-port widths for a built-in XSPICE placement.
-    pub builtin_xspice_placement:
-        crate::workbench::app::dialogs::placement::builtin_xspice::BuiltinXspicePlacementDialogState,
-
     /// Snapped, typed net-label placement transaction.
     pub net_label_placement:
         crate::workbench::app::dialogs::placement::net_label::NetLabelPlacementDialogState,
@@ -56,13 +52,11 @@ pub struct DesignState {
     pub descend_hierarchy:
         crate::workbench::app::dialogs::hierarchy::descend::DescendHierarchyDialogState,
 
-
     /// Typed interface-port placement transaction.
     pub pin_port: crate::workbench::app::dialogs::placement::pin_port::PinPortDialogState,
 
     /// Non-electrical typed design-note placement transaction.
-    pub design_note:
-        crate::workbench::app::dialogs::placement::design_note::DesignNoteDialogState,
+    pub design_note: crate::workbench::app::dialogs::placement::design_note::DesignNoteDialogState,
 
     /// Connectivity-aware selected-object movement transaction.
     pub move_selection:
@@ -94,8 +88,7 @@ pub struct DesignState {
     /// one instance, so they are one session with two modes rather than two
     /// dialogs that would each have to state the same instance and the same
     /// line.
-    pub stimulus_link:
-        crate::workbench::app::dialogs::stimulus_link::StimulusLinkDialogState,
+    pub stimulus_link: crate::workbench::app::dialogs::stimulus_link::StimulusLinkDialogState,
 
     /// Multi-document selected-instance extraction transaction.
     pub create_hierarchy:
@@ -129,8 +122,7 @@ pub struct DesignState {
 
     /// Stimuli imported, exported, copied from another project or brought
     /// by a paste, and the clash question they ask.
-    pub stimulus_exchange:
-        crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
+    pub stimulus_exchange: crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
 
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
@@ -200,9 +192,8 @@ pub struct DesignState {
     /// the copied set. Restored with the UI session; never project data.
     pub duplicate_external_nets: crate::state::DuplicateExternalNets,
     /// Last visibility-policy presentation snapshot for the active view.
-    pub(crate) schematic_visibility_recovery: Option<
-        crate::workbench::app::dialogs::visibility_options::SchematicVisibilityRecovery,
-    >,
+    pub(crate) schematic_visibility_recovery:
+        Option<crate::workbench::app::dialogs::visibility_options::SchematicVisibilityRecovery>,
     /// Device-local edge-triggered schematic selection synchronization.
     /// This is deliberately excluded from the session wire: source-map
     /// and retained-result highlights are presentation state, not project

@@ -1615,50 +1615,6 @@ fn an_open_voltage_source_terminal_is_an_open_pin() {
     );
 }
 
-/// The set and reset inputs of a built-in flip-flop may stay open: the
-/// netlister writes `null` for them. The clocked inputs may not.
-#[test]
-fn an_optional_xspice_input_left_open_is_not_undriven() {
-    let descriptor = crate::schematic::device_catalog::engine_only_xspice_devices()
-        .iter()
-        .find(|descriptor| descriptor.model_type == "d_srff")
-        .expect("the catalog carries the SR flip-flop");
-    let binding = crate::schematic::device_catalog::builtin_xspice_library_binding(descriptor)
-        .expect("the catalog binding materializes");
-    let mut top = SchematicDocument::default();
-    top.components.push(
-        Component::new(1, ComponentType::CellInstance, Point::new(0, 0))
-            .with_library_cell(binding)
-            .with_name_value("A1", "d_srff"),
-    );
-    // A library-bound source resolves the instance's symbol, which is what
-    // names its terminals after the ports.
-    let views = buffers([]);
-    let libraries = LibraryCatalog::default();
-    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
-
-    let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
-
-    let mut undriven = of_type(&result, DrcViolationType::UndrivenInput)
-        .into_iter()
-        .map(|finding| match &finding.location {
-            DrcLocation::Terminal { pin_name, .. } => pin_name.to_ascii_lowercase(),
-            other => panic!("{other:?}"),
-        })
-        .collect::<Vec<_>>();
-    undriven.sort();
-    assert_eq!(undriven, vec!["clk", "r", "s"], "{:?}", result.violations());
-    assert!(
-        result.violations().iter().all(|finding| !matches!(
-            &finding.location,
-            DrcLocation::Terminal { pin_name, .. }
-                if pin_name.eq_ignore_ascii_case("set") || pin_name.eq_ignore_ascii_case("reset")
-        )),
-        "{:?}",
-        result.violations()
-    );
-}
-
 /// A master port named `dir=` and spelled however the master spells it.
 fn port(id: u64, name: &str, direction: &str) -> Component {
     let mut port = Component::new(id, ComponentType::Port, Point::new(0, id as i32 * 40))

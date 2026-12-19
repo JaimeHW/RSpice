@@ -9,6 +9,29 @@ use rspice_design::schematic::converter_catalog::{
 use super::*;
 
 impl NetlistGenerator<'_> {
+    /// Whether anything meets the terminal of `component_id` at `point`: a
+    /// wire, a label, or another part's terminal.
+    pub(super) fn catalog_terminal_is_connected(&self, component_id: u64, point: Point) -> bool {
+        let Some(net_id) = self.point_to_net.get(&point).copied() else {
+            return false;
+        };
+        if self
+            .nets
+            .iter()
+            .find(|net| net.id == net_id)
+            .is_some_and(|net| net.points.len() > 1 || net.label.is_some())
+        {
+            return true;
+        }
+        self.schematic.components.iter().any(|candidate| {
+            candidate.id != component_id
+                && self
+                    .component_terminal_positions(candidate)
+                    .iter()
+                    .any(|(_, candidate_point)| *candidate_point == point)
+        })
+    }
+
     /// Emit a converter's A-card, its model card, and a DAC's output
     /// resistor. A bit with nothing on it gets a net of its own, so the
     /// word is always whole; an open OVR or RDY is `null`.

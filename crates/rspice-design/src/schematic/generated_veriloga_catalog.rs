@@ -246,7 +246,6 @@ pub fn validate_generated_veriloga_binding(
         || binding.terminal_order != expected.terminal_order
         || binding.terminal_dirs != expected.terminal_dirs
         || binding.interface_bound != expected.interface_bound
-        || binding.builtin_xspice.is_some()
     {
         return Err(format!(
             "generated Verilog-A device '{}' has modified binding metadata",

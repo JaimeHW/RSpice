@@ -8,7 +8,7 @@ use crate::hierarchy::HierarchySource;
 use crate::library::metadata::{
     VERILOGA_PORTS_KEY, decode_source_view_ports, module_interface_view,
 };
-use crate::schematic::component::{BuiltinXspicePortType, Component, LibraryCellInstance};
+use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::document::SchematicDocument;
 /// What a net carries at run, and which event side a converted net has.
 pub use rspice_core_base::event_net::{EventOnlyNetKind, NetDomain};
@@ -415,10 +415,6 @@ fn collect_design_nets(
         let pins = terminal_positions_with_hierarchy(component, hierarchy);
         let contract;
         let carriers = match component.library_cell.as_ref() {
-            Some(binding) if binding.builtin_xspice.is_some() => {
-                contract = code_model_carriers(binding);
-                &contract
-            }
             Some(binding) => master_pins
                 .entry(HierarchySource::placed_master(binding).key())
                 .or_insert_with(|| master_pin_carriers(binding, hierarchy, visiting)),
@@ -716,30 +712,6 @@ fn pin_bit_carriers(carriers: &PinCarriers, pin: &str) -> Vec<NetEndpoints> {
     (0..)
         .map_while(|position| carriers.get(&bit_key(pin, position)).copied())
         .collect()
-}
-
-/// A built-in code model's event pins, as its frozen contract types them.
-fn code_model_carriers(binding: &LibraryCellInstance) -> PinCarriers {
-    let mut carriers = PinCarriers::new();
-    for port in binding
-        .builtin_xspice
-        .iter()
-        .flat_map(|contract| &contract.ports)
-    {
-        let carrier = match port.port_type {
-            BuiltinXspicePortType::Digital => PortCarrier::Logic,
-            BuiltinXspicePortType::Real => PortCarrier::Real,
-            _ => continue,
-        };
-        for pin in port
-            .terminals
-            .iter()
-            .filter_map(|terminal| binding.terminal_order.get(*terminal))
-        {
-            carriers.insert(pin.to_ascii_lowercase(), one_conductor(carrier, false));
-        }
-    }
-    carriers
 }
 
 /// A module's pins, as the last clean compile of the HDL view it binds, or

@@ -13,10 +13,7 @@ use rspice_app_design::workbench::design::navigator::tests::shelf::{
 };
 use rspice_app_design::workbench::design::navigator::tests::*;
 use rspice_app_state::state::part_placement::PartPlacement;
-use rspice_app_state::state::{
-    ComponentType, Tool, builtin_xspice_library_binding, builtin_xspice_vector_ports,
-    engine_only_xspice_devices,
-};
+use rspice_app_state::state::{ComponentType, Tool, functional_part};
 use rspice_app_workbench::workbench::framework::requests::FocusPlacementSearch;
 use std::collections::HashSet;
 
@@ -457,89 +454,13 @@ fn a_fresh_shelf_opens_passives_and_folds_the_rest_until_the_reader_moves_one() 
     );
 }
 
-/// A code model whose port widths are not fixed cannot be armed until they are
-/// chosen, so its click raises the placement dialog and arms nothing. The
-/// decision is held in one place, so every row that offers the model asks the
-/// same question.
-#[test]
-fn a_code_model_with_open_port_widths_asks_before_it_arms() {
-    let (mut open, mut fixed) = (None, None);
-    for descriptor in engine_only_xspice_devices() {
-        if builtin_xspice_library_binding(descriptor).is_err() {
-            continue;
-        }
-        let Ok(ports) = builtin_xspice_vector_ports(descriptor) else {
-            continue;
-        };
-        if ports
-            .iter()
-            .any(|port| port.maximum.is_none_or(|maximum| maximum != port.minimum))
-        {
-            open.get_or_insert(descriptor);
-        } else {
-            fixed.get_or_insert(descriptor);
-        }
-    }
-    let open = open.expect("the registry carries a code model with an open port width");
-    let fixed = fixed.expect("the registry carries a code model whose ports are all fixed");
-
-    let mut app = RSpiceApp::test_instance();
-    assert!(
-        place_builtin_xspice(
-            &mut app.state.design,
-            &mut app.state.model,
-            &mut app.state.workbench,
-            fixed.stable_id
-        )
-        .is_some(),
-        "{} has nothing left to choose, so it arms straight away",
-        fixed.stable_id
-    );
-    assert!(
-        !app.state.design.builtin_xspice_placement.open,
-        "and asks nothing"
-    );
-
-    app.state.workbench.drawer =
-        Some(rspice_app_workbench::workbench::state::workbench_session::Drawer::Navigator);
-    assert!(
-        place_builtin_xspice(
-            &mut app.state.design,
-            &mut app.state.model,
-            &mut app.state.workbench,
-            open.stable_id
-        )
-        .is_none(),
-        "{} cannot be armed until its widths are chosen",
-        open.stable_id
-    );
-    assert!(
-        app.state.design.builtin_xspice_placement.open,
-        "so the click raises the placement dialog instead"
-    );
-    assert_eq!(
-        app.state.design.builtin_xspice_placement.stable_id, open.stable_id,
-        "for the model the row named"
-    );
-    assert_eq!(
-        app.state.workbench.drawer, None,
-        "the configuration dialog takes input from the shelf"
-    );
-    assert!(app.state.workbench.navigator_visible);
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn shelf_selection_returns_to_canvas_without_hiding_desktop_dock() {
     use rspice_app_workbench::workbench::state::workbench_session::Drawer;
 
-    let builtin = engine_only_xspice_devices()
-        .iter()
-        .find(|descriptor| {
-            builtin_xspice_library_binding(descriptor).is_ok()
-                && builtin_xspice_vector_ports(descriptor).is_ok_and(|ports| ports.is_empty())
-        })
-        .expect("a fixed-port built-in is available");
+    let builtin =
+        functional_part("rspice.functional.potentiometer").expect("the potentiometer is shelved");
     for (entry, label, tool) in [
         (
             ShelfEntry::Primitive(ComponentType::Resistor),
@@ -547,7 +468,7 @@ fn shelf_selection_returns_to_canvas_without_hiding_desktop_dock() {
             Tool::Place(ComponentType::Resistor),
         ),
         (
-            ShelfEntry::BuiltinXspice(builtin.stable_id.to_owned()),
+            ShelfEntry::Functional(builtin.stable_id.to_owned()),
             builtin.display_name,
             Tool::Place(ComponentType::CellInstance),
         ),

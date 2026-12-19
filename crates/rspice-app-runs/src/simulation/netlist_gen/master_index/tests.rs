@@ -1116,32 +1116,29 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
 }
 
 #[test]
-fn configured_builtin_xspice_is_a_valid_executable_leaf() {
+fn a_configured_functional_part_is_a_valid_executable_leaf() {
     let mut workspace = ProjectWorkspace::default();
     let mut libraries = LibraryManager::default();
     workspace.ensure_library_model(&mut libraries);
-    let descriptor = crate::state::engine_only_xspice_devices()
-        .iter()
-        .find(|descriptor| descriptor.model_type == "astate")
-        .expect("astate catalog descriptor");
-    let binding =
-        crate::state::builtin_xspice_library_binding(descriptor).expect("astate placement binding");
+    let descriptor = crate::state::functional_part("rspice.functional.potentiometer")
+        .expect("the potentiometer is on the shelf");
+    let binding = crate::state::functional_library_binding(descriptor);
     let mut stored_top = workspace
         .schematic_editor_mut(&CellViewRef::default_top().key())
         .expect("top schematic");
     let top = &mut stored_top.editor;
     top.document_mut_for_test().components.clear();
     top.add_library_cell_component(Point::new(100, 100), binding.clone());
-    assert_eq!(top.document().components[0].name, "A1");
+    assert_eq!(top.document().components[0].name, "X1");
     drop(stored_top);
 
     workspace
         .content
         .configuration_sets
         .create(ConfigurationSetDefinition {
-            name: "Built-in code model".to_owned(),
+            name: "Built-in part".to_owned(),
             root: CellViewRef::default_top(),
-            dut_path: "/A1".to_owned(),
+            dut_path: "/X1".to_owned(),
             executable_view_policy: vec!["schematic".to_owned(), "spice".to_owned()],
             stop_views: vec!["spice".to_owned()],
             unresolved_policy: UnresolvedBindingPolicy::BlockNetlist,
@@ -1163,7 +1160,7 @@ fn configured_builtin_xspice_is_a_valid_executable_leaf() {
         .expect("built-in resolves under configuration");
     let execution = projection
         .plan()
-        .binding(&instance_path("/A1"))
+        .binding(&instance_path("/X1"))
         .expect("exact built-in execution binding");
     assert_eq!(execution.resolved_view_type(), ViewType::Custom);
     assert_eq!(execution.materialized_binding(), Some(&binding));
@@ -1177,8 +1174,14 @@ fn configured_builtin_xspice_is_a_valid_executable_leaf() {
         &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    assert!(result.netlist.contains(".MODEL a1_model astate"));
-    assert!(result.netlist.lines().any(|line| line.starts_with("A1 ")));
+    assert!(
+        result
+            .netlist
+            .lines()
+            .any(|line| line.starts_with("X1 ") && line.contains("RSPICE_FN_POT")),
+        "{}",
+        result.netlist
+    );
     rspice_core::Netlist::parse(&result.netlist).expect("configured built-in deck parses");
 }
 

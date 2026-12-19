@@ -31,7 +31,6 @@ use egui::{Response, ScrollArea, Ui};
 use rspice_design::schematic::converter_catalog::{
     ConverterDescriptor, converter_library_binding, converter_part,
 };
-use rspice_design::schematic::device_catalog::CatalogXspiceDeviceDescriptor;
 
 use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
@@ -43,8 +42,7 @@ use crate::state::model_library::ModelLibraryManager;
 use crate::state::part_placement::{PartPlacement, refusal_sentence};
 use crate::state::{
     ComponentType, FunctionalPartDescriptor, LibraryCellInstance, LibraryCellPlacementCandidate,
-    Tool, builtin_xspice_library_binding, builtin_xspice_vector_ports, engine_only_xspice_devices,
-    functional_library_binding, functional_part, generated_veriloga_devices,
+    Tool, functional_library_binding, functional_part, generated_veriloga_devices,
     generated_veriloga_library_binding, library_cell_placement_candidates,
 };
 use crate::ui::theme::{self, FontWeight};
@@ -576,8 +574,6 @@ pub enum ShelfEntry {
         library: String,
         part: String,
     },
-    /// A built-in XSPICE code model, by its registry stable id.
-    BuiltinXspice(String),
     /// A functional part, by its catalog stable id.
     Functional(String),
     /// A multi-bit converter, by its catalog stable id.
@@ -597,13 +593,10 @@ pub enum ShelfEntry {
 impl ShelfEntry {
     /// The shelf identity of one bound library-cell instance.
     ///
-    /// The executable bindings are checked first: an XSPICE or generated
-    /// Verilog-A placement also carries a library/cell pair, but that pair
+    /// The executable bindings are checked first: a functional, converter or
+    /// generated Verilog-A placement also carries a library/cell pair, but that pair
     /// names a synthesized master, not a row a reader can find again.
     fn from_binding(binding: &LibraryCellInstance) -> Self {
-        if let Some(xspice) = binding.builtin_xspice.as_ref() {
-            return Self::BuiltinXspice(xspice.stable_id.clone());
-        }
         if let Some(functional) = binding.builtin_functional.as_ref() {
             return Self::Functional(functional.stable_id.clone());
         }
@@ -638,7 +631,6 @@ impl ShelfEntry {
             Self::LibraryPart { library, part } => {
                 format!("part{SHELF_ENTRY_FIELD}{library}{SHELF_ENTRY_FIELD}{part}")
             }
-            Self::BuiltinXspice(id) => format!("xspice{SHELF_ENTRY_FIELD}{id}"),
             Self::Functional(id) => format!("functional{SHELF_ENTRY_FIELD}{id}"),
             Self::Converter(id) => format!("converter{SHELF_ENTRY_FIELD}{id}"),
             Self::GeneratedVerilogA(model) => format!("veriloga{SHELF_ENTRY_FIELD}{model}"),
@@ -667,7 +659,6 @@ impl ShelfEntry {
                 library: fields.next()?.to_owned(),
                 part: fields.next()?.to_owned(),
             },
-            "xspice" => Self::BuiltinXspice(fields.next()?.to_owned()),
             "functional" => Self::Functional(fields.next()?.to_owned()),
             "converter" => Self::Converter(fields.next()?.to_owned()),
             "veriloga" => Self::GeneratedVerilogA(fields.next()?.to_owned()),
@@ -900,10 +891,6 @@ struct ShelfEntryRow {
 pub enum ShelfArm {
     Primitive(ComponentType),
     Variant(&'static ComponentPaletteEntry),
-    /// Held by stable id rather than by binding: a vector-port code model
-    /// opens the placement dialog instead of arming, and that fork belongs
-    /// with the catalog row's, not duplicated here.
-    BuiltinXspice(String),
     Cell(Box<LibraryCellInstance>),
     Part(Box<LibraryPartRow>),
     /// A project stimulus definition, by name.
@@ -971,23 +958,6 @@ fn resolve_shelf_entry(
                 meta: Some(row.meta.clone()),
                 selected: false,
                 arm: ShelfArm::Part(Box::new(row.clone())),
-            })
-        }
-        ShelfEntry::BuiltinXspice(id) => {
-            let descriptor = engine_only_xspice_devices()
-                .iter()
-                .find(|descriptor| descriptor.stable_id == *id)?;
-            builtin_xspice_library_binding(descriptor).ok()?;
-            Some(ShelfEntryRow {
-                entry: entry.clone(),
-                glyph: ShelfGlyph::Event,
-                label: descriptor.display_name.to_owned(),
-                meta: xspice_meta(descriptor).map(str::to_owned),
-                selected: placing_cell
-                    && pending
-                        .and_then(|binding| binding.builtin_xspice.as_ref())
-                        .is_some_and(|binding| binding.stable_id == *id),
-                arm: ShelfArm::BuiltinXspice(id.clone()),
             })
         }
         ShelfEntry::Functional(id) => {
@@ -1179,11 +1149,6 @@ fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
         ShelfArm::Cell(binding) => {
             Some(SchematicShelfDragPayload::library_cell((**binding).clone()))
         }
-        ShelfArm::BuiltinXspice(id) => engine_only_xspice_devices()
-            .iter()
-            .find(|descriptor| descriptor.stable_id == *id)
-            .and_then(|descriptor| builtin_xspice_library_binding(descriptor).ok())
-            .map(SchematicShelfDragPayload::library_cell),
         ShelfArm::Variant(entry) => Some(SchematicShelfDragPayload::NativeDevice {
             kind: entry.kind,
             variant: entry.variant.map(str::to_owned),
@@ -1224,11 +1189,6 @@ fn apply_shelf_arm(cx: &mut Cx<'_, DesignFeature>, arm: ShelfArm, ctx: &egui::Co
     match arm {
         ShelfArm::Primitive(kind) => arm_primitive(cx, kind, ctx),
         ShelfArm::Variant(entry) => arm_variant(cx.model, cx.wb, entry, ctx),
-        ShelfArm::BuiltinXspice(id) => {
-            if let Some(binding) = place_builtin_xspice(cx.state, cx.model, cx.wb, &id) {
-                arm_cell(cx.model, cx.wb, binding, ctx);
-            }
-        }
         ShelfArm::Cell(binding) => arm_cell(cx.model, cx.wb, *binding, ctx),
         ShelfArm::Part(row) => apply_library_part_row(cx.model, cx.wb, *row, ctx),
         ShelfArm::Stimulus(name) => arm_stimulus_definition(cx.model, cx.wb, &name, ctx),
@@ -1263,7 +1223,6 @@ pub fn component_catalog(
                     PaletteRow::Primitive(entry) => primitive_row(ui, model, entry, 2, symbols),
                     PaletteRow::Functional(descriptor) => functional_row(ui, model, descriptor, 2),
                     PaletteRow::Converter(descriptor) => converter_row(ui, model, descriptor, 2),
-                    PaletteRow::Xspice(descriptor) => xspice_row(ui, model, descriptor, 2),
                     PaletteRow::Supply(entry) => supply_row(ui, model, entry, 2),
                 };
                 armed = clicked.or(armed);
@@ -1788,19 +1747,6 @@ fn arm_stimulus_definition(
     }
 }
 
-/// A code model's meta column: its netlist model name, unless that name only
-/// repeats the label (`potentiometer`, `oneshot`).
-fn xspice_meta(descriptor: &CatalogXspiceDeviceDescriptor) -> Option<&'static str> {
-    let folded = |text: &str| {
-        text.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect::<String>()
-    };
-    (folded(descriptor.model_type) != folded(descriptor.display_name))
-        .then_some(descriptor.model_type)
-}
-
 /// Whether the place tool holds `descriptor`'s binding.
 fn functional_armed(
     pending: Option<&LibraryCellInstance>,
@@ -1894,89 +1840,6 @@ fn functional_row(
     response
         .clicked()
         .then(|| ShelfArm::Cell(Box::new(binding)))
-}
-
-fn xspice_row(
-    ui: &mut Ui,
-    model: &mut Model,
-    descriptor: &CatalogXspiceDeviceDescriptor,
-    level: usize,
-) -> Option<ShelfArm> {
-    let selected = model
-        .schematic
-        .session
-        .editor
-        .pending_library_cell
-        .as_ref()
-        .map(|pending| &pending.binding)
-        .and_then(|binding| binding.builtin_xspice.as_ref())
-        .is_some_and(|binding| binding.stable_id == descriptor.stable_id)
-        && model.schematic.session.editor.tool == Tool::Place(ComponentType::CellInstance);
-    let response = shelf_part_row(
-        ui,
-        ShelfGlyph::Event,
-        descriptor.display_name,
-        selected,
-        xspice_meta(descriptor),
-        level,
-    );
-    let stable_id = descriptor.stable_id;
-    match builtin_xspice_library_binding(descriptor) {
-        Ok(binding) => {
-            carry_to_canvas(&response, SchematicShelfDragPayload::library_cell(binding));
-            shelf_pin_context_menu(
-                &response,
-                model,
-                &ShelfEntry::BuiltinXspice(stable_id.to_owned()),
-            );
-            response
-                .clicked()
-                .then(|| ShelfArm::BuiltinXspice(stable_id.to_owned()))
-        }
-        Err(error) => {
-            log::error!("Cannot expose {stable_id} in the XSPICE catalog: {error}");
-            None
-        }
-    }
-}
-
-/// Decide what one built-in XSPICE click does.
-///
-/// A code model whose vector ports are not fixed cannot be armed until their
-/// widths are chosen, so the click raises the placement dialog and arms
-/// nothing. Shared by the catalog row and the pinned/recent rows so both forks
-/// stay one decision.
-pub fn place_builtin_xspice(
-    design: &mut DesignState,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-    stable_id: &str,
-) -> Option<LibraryCellInstance> {
-    let descriptor = engine_only_xspice_devices()
-        .iter()
-        .find(|descriptor| descriptor.stable_id == stable_id)?;
-    let binding = builtin_xspice_library_binding(descriptor).ok()?;
-    match builtin_xspice_vector_ports(descriptor) {
-        Ok(vector_ports)
-            if vector_ports
-                .iter()
-                .any(|port| port.maximum.is_none_or(|maximum| maximum != port.minimum)) =>
-        {
-            wb.close_drawer();
-            design.builtin_xspice_placement.open(
-                descriptor.stable_id,
-                descriptor.display_name,
-                vector_ports,
-                crate::workbench::app::schematic_editor_request_source(model),
-            );
-            None
-        }
-        Ok(_) => Some(binding),
-        Err(error) => {
-            log::error!("Cannot configure {stable_id} in the XSPICE catalog: {error}");
-            None
-        }
-    }
 }
 
 /// What the built-in library calls a model.
@@ -2484,20 +2347,6 @@ fn answers(
                     &mut others,
                     rank,
                     ShelfEntry::Converter(descriptor.stable_id.to_owned()),
-                );
-            }
-            PaletteRow::Xspice(descriptor) => {
-                let mut part_numbers = vec![descriptor.model_type];
-                part_numbers.extend_from_slice(descriptor.aliases);
-                let rank = query.rank(&SearchTerms {
-                    label: descriptor.display_name,
-                    keywords: descriptor.keywords,
-                    part_numbers: &part_numbers,
-                });
-                offer(
-                    &mut others,
-                    rank,
-                    ShelfEntry::BuiltinXspice(descriptor.stable_id.to_owned()),
                 );
             }
         }

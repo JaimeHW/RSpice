@@ -306,17 +306,14 @@ fn the_occurrences_band_counts_the_design_and_not_the_rows_on_screen() {
     );
 }
 
-/// A design that places one built-in XSPICE code model: the PWM oscillator,
-/// bound into the engine's own `rspice` namespace rather than into a library.
-fn design_placing_a_builtin_xspice_device() -> (RSpiceApp, InstancePath) {
-    use rspice_app_state::state::{builtin_xspice_library_binding, engine_only_xspice_devices};
+/// A design that places one built-in part: the potentiometer, bound into
+/// the engine's own `rspice` namespace rather than into a library.
+fn design_placing_a_built_in_part() -> (RSpiceApp, InstancePath) {
+    use rspice_app_state::state::{functional_library_binding, functional_part};
 
-    let descriptor = engine_only_xspice_devices()
-        .iter()
-        .find(|descriptor| descriptor.model_type == "d_pwm")
-        .expect("the PWM oscillator is an authoritative catalog entry");
-    let binding =
-        builtin_xspice_library_binding(descriptor).expect("the PWM oscillator places a binding");
+    let descriptor =
+        functional_part("rspice.functional.potentiometer").expect("the potentiometer is shelved");
+    let binding = functional_library_binding(descriptor);
 
     let mut app = RSpiceApp::test_instance();
     let mut component = rspice_app_state::state::Component::new(
@@ -325,7 +322,7 @@ fn design_placing_a_builtin_xspice_device() -> (RSpiceApp, InstancePath) {
         rspice_app_state::state::Point::new(40, 40),
     )
     .with_library_cell(binding);
-    component.name = "A1".to_owned();
+    component.name = "X1".to_owned();
     app.state
         .model
         .schematic
@@ -335,23 +332,23 @@ fn design_placing_a_builtin_xspice_device() -> (RSpiceApp, InstancePath) {
     app.state.sync_active_schematic_to_workspace();
 
     let occurrence = InstancePath::root()
-        .child("A1")
+        .child("X1")
         .expect("the fixture instance is nameable");
     (app, occurrence)
 }
 
 /// A master the engine implements is not a master either rail can open.
 ///
-/// A built-in XSPICE code model is staged under `rspice`, which is a binding
-/// label and not a library, so there is no cell view behind it. Both rails
+/// A built-in part is staged under `rspice`, which is a binding label and
+/// not a library, so there is no cell view behind it. Both rails
 /// used to offer the gesture anyway, and taking it re-rooted the session onto
 /// a blank schematic belonging to no cell — which read as the device having
 /// an empty schematic of its own.
 #[test]
 fn a_built_in_device_master_is_inert_in_both_hierarchy_rails() {
-    let (mut app, occurrence) = design_placing_a_builtin_xspice_device();
+    let (mut app, occurrence) = design_placing_a_built_in_part();
     let root_view = app.state.model.workspace.content.active_view.clone();
-    let device = CellViewRef::new("rspice", "d_pwm", "xspice");
+    let device = CellViewRef::new("rspice", "RSPICE_FN_POT", "functional");
 
     let mut tree = NavigatorTreeState::default();
     tree.expand(NavigatorTreeNode::Occurrence(
@@ -373,7 +370,7 @@ fn a_built_in_device_master_is_inert_in_both_hierarchy_rails() {
     // The predicate the Masters rail asks before it offers to open a row.
     assert!(
         !hierarchy_tree::authored_view(&app.state.model.library_manager, &device),
-        "no library holds the engine's own code model"
+        "no library holds the engine's own part"
     );
     assert!(
         hierarchy_tree::authored_view(&app.state.model.library_manager, &root_view),

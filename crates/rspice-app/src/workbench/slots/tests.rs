@@ -72,7 +72,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             String::new(),
         );
     });
-    assert_blocks_shortcuts(|dialogs| dialogs.design.builtin_xspice_placement.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.net_label_placement.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.schematic_visibility_dialog.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.sheets.drawing_sheet_overflow_open = true);
@@ -294,9 +293,6 @@ const DIALOG_GATE: &[DialogRow] = &[
             ),
             String::new(),
         );
-    }),
-    ("builtin_xspice_placement", |dialogs| {
-        dialogs.design.builtin_xspice_placement.open = true;
     }),
     ("net_label_placement", |dialogs| {
         dialogs.design.net_label_placement.open = true;

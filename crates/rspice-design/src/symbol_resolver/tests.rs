@@ -394,9 +394,6 @@ fn an_instance_that_states_pin_roles_draws_the_symbol_they_describe() {
 /// models join the walk when the catalog is compiled in.
 #[test]
 fn every_catalog_part_connects_where_it_is_drawn() {
-    use crate::schematic::device_catalog::{
-        builtin_xspice_library_binding, engine_only_xspice_devices,
-    };
     use crate::schematic::functional_catalog::{functional_library_binding, functional_parts};
     use crate::schematic::generated_veriloga_catalog::{
         generated_veriloga_devices, generated_veriloga_library_binding,
@@ -409,11 +406,6 @@ fn every_catalog_part_connects_where_it_is_drawn() {
         functional_parts()
             .iter()
             .map(functional_library_binding)
-            .chain(
-                engine_only_xspice_devices()
-                    .iter()
-                    .map(|device| builtin_xspice_library_binding(device).expect("xspice binding")),
-            )
             .chain(generated_veriloga_devices().iter().map(|device| {
                 generated_veriloga_library_binding(device).expect("generated binding")
             }));

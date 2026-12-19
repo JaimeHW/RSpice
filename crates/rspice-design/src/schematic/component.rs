@@ -106,11 +106,6 @@ pub struct LibraryCellInstance {
     /// fallback geometry.
     #[serde(default)]
     pub interface_bound: bool,
-    /// Executable built-in XSPICE binding. Unlike an ordinary L/C/V binding,
-    /// this is resolved from RSpice's compiled code-model registry and needs
-    /// no source file or project-cell master.
-    #[serde(default)]
-    pub builtin_xspice: Option<BuiltinXspiceInstance>,
     /// Executable functional-part binding: a subcircuit of the embedded
     /// functional library, resolved by the engine with no source file.
     #[serde(default)]
@@ -137,21 +132,6 @@ pub struct GeneratedVerilogAInstance {
     pub checkpoint_identity: String,
     pub accepted_state_shape_identity: String,
     pub descriptor_signature: String,
-}
-
-/// Frozen executable contract for one built-in XSPICE catalog placement.
-///
-/// The exact connection shaping is persisted with the instance. A future
-/// registry change therefore makes an old placement explicitly stale instead
-/// of silently changing its pin order or scalar/vector interpretation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BuiltinXspiceInstance {
-    pub schema_revision: u32,
-    pub stable_id: String,
-    pub model_type: String,
-    pub symbol_asset: String,
-    pub schema_signature: String,
-    pub ports: Vec<BuiltinXspicePortBinding>,
 }
 
 /// Frozen identity of one functional-part placement.
@@ -192,52 +172,6 @@ pub struct KeptPartText {
     pub version: String,
 }
 
-/// One code-model port and the schematic terminal indices that implement it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BuiltinXspicePortBinding {
-    pub name: String,
-    pub direction: BuiltinXspicePortDirection,
-    pub port_type: BuiltinXspicePortType,
-    pub is_vector: bool,
-    /// Number of logical elements materialized for this port. Scalar ports
-    /// always use one. A nullable vector may use zero, which emits a literal
-    /// null connection and deliberately owns no schematic terminals.
-    #[serde(default = "default_xspice_port_width")]
-    pub vector_width: usize,
-    pub null_allowed: bool,
-    pub terminals: Vec<usize>,
-}
-
-const fn default_xspice_port_width() -> usize {
-    1
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BuiltinXspicePortDirection {
-    In,
-    Out,
-    InOut,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BuiltinXspicePortType {
-    Voltage,
-    DifferentialVoltage,
-    Conductance,
-    DifferentialConductance,
-    Hybrid,
-    DifferentialHybrid,
-    Current,
-    DifferentialCurrent,
-    VoltageName,
-    Digital,
-    Real,
-    Integer,
-    UserDefined,
-}
-
 /// The one sentence every authoring surface shows for an iterated designator.
 pub const ITERATED_INSTANCE_REJECTION: &str =
     "Iterated instances are not supported — place N instances or use the array tool";
@@ -266,15 +200,10 @@ impl LibraryCellInstance {
             terminal_roles: Vec::new(),
             p_channel: false,
             interface_bound: false,
-            builtin_xspice: None,
             builtin_functional: None,
             generated_veriloga: None,
             builtin_converter: None,
         }
-    }
-
-    pub fn is_builtin_xspice(&self) -> bool {
-        self.builtin_xspice.is_some()
     }
 
     /// The module as its source declares it: `module_name` unless the deck
@@ -302,22 +231,14 @@ impl LibraryCellInstance {
     }
 
     pub fn is_executable_builtin(&self) -> bool {
-        self.is_builtin_xspice()
-            || self.is_builtin_functional()
-            || self.is_generated_veriloga()
-            || self.is_builtin_converter()
+        self.is_builtin_functional() || self.is_generated_veriloga() || self.is_builtin_converter()
     }
 
     /// The authored artwork a compiled built-in placement draws with.
     pub fn builtin_symbol_asset(&self) -> Option<&str> {
-        self.builtin_xspice
+        self.builtin_functional
             .as_ref()
             .map(|contract| contract.symbol_asset.as_str())
-            .or_else(|| {
-                self.builtin_functional
-                    .as_ref()
-                    .map(|contract| contract.symbol_asset.as_str())
-            })
     }
 
     /// Bind this instance to the parameters its master declares, in emission
@@ -358,10 +279,10 @@ impl LibraryCellInstance {
     }
 
     /// The block the catalog sets for this binding, for `ports`, its bound
-    /// interface: a functional part's own pin geometry; a shipped compact
-    /// model's device glyph; a code model's terminals as its artwork places
-    /// them; for other catalog artwork, the block the artwork's terminals
-    /// were drawn against. None for a binding the catalog does not draw.
+    /// interface: a converter's or functional part's own pin geometry; a
+    /// shipped compact model's device glyph; for other catalog artwork, the
+    /// block the artwork's terminals were drawn against. None for a binding
+    /// the catalog does not draw.
     pub fn catalog_block(
         &self,
         ports: &[super::port::PortSpec],
@@ -374,19 +295,8 @@ impl LibraryCellInstance {
             })
             .or_else(|| {
                 self.builtin_symbol_asset()?;
-                Some(self.catalog_artwork(ports.len()).map_or_else(
-                    || crate::symbol_generation::generate_artwork_block(ports),
-                    |artwork| artwork.block(ports),
-                ))
+                Some(crate::symbol_generation::generate_artwork_block(ports))
             })
-    }
-
-    /// The artwork a code model of the catalog draws, with its terminals
-    /// placed on it, when the catalog places them for an interface of
-    /// `terminals` terminals.
-    fn catalog_artwork(&self, terminals: usize) -> Option<super::device_catalog::CatalogArtwork> {
-        super::device_catalog::catalog_artwork(self)
-            .filter(|artwork| artwork.terminal_count() == terminals)
     }
 
     /// The block an instance of this binding draws for `ports`: the one the
@@ -1192,9 +1102,6 @@ impl Component {
         if let Some(glyph) = self.device_glyph() {
             return glyph.artwork_size();
         }
-        if let Some(artwork) = self.catalog_artwork() {
-            return artwork.artwork_size();
-        }
         if let Some(block) = self
             .library_cell
             .as_ref()
@@ -1212,50 +1119,23 @@ impl Component {
         super::generated_veriloga_catalog::compact_model_glyph(self.library_cell.as_ref()?)
     }
 
-    /// The artwork this instance draws, with its terminals placed on it,
-    /// when it places a code model whose terminals the catalog places.
-    pub fn catalog_artwork(&self) -> Option<super::device_catalog::CatalogArtwork> {
-        let binding = self.library_cell.as_ref()?;
-        binding.catalog_artwork(binding.interface()?.len())
-    }
-
     /// The authored artwork this instance of a compiled built-in draws: its
-    /// catalog artwork, the icon a code model's grown box holds, or a
-    /// compact model's device glyph in the polarity its parameters give it.
+    /// catalog artwork, or a compact model's device glyph in the polarity
+    /// its parameters give it.
     pub fn builtin_artwork(&self) -> Option<&str> {
         let binding = self.library_cell.as_ref()?;
-        if let Some(icon) = self.catalog_artwork().and_then(|artwork| artwork.icon()) {
-            return Some(icon);
-        }
         binding.builtin_symbol_asset().or_else(|| {
             self.device_glyph()
                 .map(|glyph| glyph.asset(binding, &self.params))
         })
     }
 
-    /// Where the centre of the artwork this instance draws sits, in
-    /// unrotated symbol coordinates: the origin, except for the icon of a
-    /// code model's grown box, drawn wherever centres its ink in the box.
-    pub fn artwork_offset(&self) -> (f32, f32) {
-        self.catalog_artwork()
-            .map_or((0.0, 0.0), |artwork| artwork.icon_offset())
-    }
-
-    /// The lines a code model's grown box draws in code round its icon:
-    /// the box, every lead and their marks, in unrotated symbol
-    /// coordinates.
-    pub fn artwork_strokes(&self) -> Vec<super::device_catalog::ArtworkStroke> {
-        self.catalog_artwork()
-            .map(|artwork| artwork.strokes().to_vec())
-            .unwrap_or_default()
-    }
-
     /// How a name the artwork letters, reaching `reach` from its anchor, is
     /// set once the instance is placed: the edge of its run at the anchor
     /// along its reading and across it, and whether it reads upward. A name
-    /// reaching along one axis only, as a grown box letters its terminals,
-    /// is set level in the symbol's own frame and turns a quarter with the
-    /// instance; any other stays level, reaching the way it was set.
+    /// reaching along one axis only is set level in the symbol's own frame
+    /// and turns a quarter with the instance; any other stays level,
+    /// reaching the way it was set.
     pub fn artwork_name_setting(&self, reach: Point) -> (TextEdge, TextEdge, bool) {
         let turned = self.transform_point(reach);
         let edge = |step: i32| match step.signum() {
@@ -1273,9 +1153,7 @@ impl Component {
     }
 
     /// The terminal names the artwork letters beside its terminals: a
-    /// device glyph's back gates, thermal nodes and extras; the terminals a
-    /// code model's artwork does not draw, and inside a grown box that
-    /// letters any, every terminal but a clock.
+    /// device glyph's back gates, thermal nodes and extras.
     pub fn artwork_terminal_names(&self) -> Vec<super::generated_veriloga_catalog::GlyphName> {
         let Some(ports) = self
             .library_cell
@@ -1284,24 +1162,16 @@ impl Component {
         else {
             return Vec::new();
         };
-        if let Some(glyph) = self.device_glyph() {
-            return glyph.names(&ports);
-        }
-        self.catalog_artwork()
-            .map(|artwork| artwork.names())
+        self.device_glyph()
+            .map(|glyph| glyph.names(&ports))
             .unwrap_or_default()
     }
 
     /// Terminal offsets as authored artwork draws them, in interface order;
-    /// for a device glyph, the terminals its core artwork reaches; for a code
-    /// model whose terminals the catalog places, the points its artwork's
-    /// leads reach, each once: none for the icon a grown box holds.
+    /// for a device glyph, the terminals its core artwork reaches.
     pub fn artwork_pin_offsets(&self) -> Vec<Point> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.core_offsets();
-        }
-        if let Some(artwork) = self.catalog_artwork() {
-            return artwork.lead_offsets();
         }
         let (artwork_width, _) = self.artwork_dimensions();
         self.instance_block_pins()
@@ -1321,15 +1191,10 @@ impl Component {
 
     /// Leads that carry authored artwork out to terminals it does not reach,
     /// as `(artwork edge, terminal)` pairs in unrotated symbol coordinates;
-    /// for a device glyph, the extras drawn beside its core artwork; for a
-    /// code model whose terminals the catalog places, the leads run to the
-    /// body for the terminals its artwork leaves out.
+    /// for a device glyph, the extras drawn beside its core artwork.
     pub fn artwork_lead_extensions(&self) -> Vec<(Point, Point)> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.extra_segments();
-        }
-        if let Some(artwork) = self.catalog_artwork() {
-            return artwork.extra_segments();
         }
         self.artwork_pin_offsets()
             .into_iter()

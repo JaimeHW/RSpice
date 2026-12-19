@@ -118,7 +118,6 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("project.examples", DocsTopic::GettingStarted),
     ("design.property", DocsTopic::SchematicEntry),
     ("design.bus_tap", DocsTopic::SchematicEntry),
-    ("design.builtin_xspice_placement", DocsTopic::SchematicEntry),
     ("design.net_label", DocsTopic::SchematicEntry),
     ("design.grid_snap_routing", DocsTopic::SchematicEntry),
     ("design.schematic_visibility", DocsTopic::SchematicEntry),
