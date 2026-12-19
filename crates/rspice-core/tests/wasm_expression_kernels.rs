@@ -13,12 +13,14 @@
 use std::sync::Arc;
 
 use js_sys::{Object, Reflect, Uint8Array, WebAssembly};
+use rspice_core::NoAbort;
 use rspice_core::config::ExpressionDialect;
 use rspice_core::engine::install_behavioral_source_kernels;
 use rspice_core::expr::{
-    AcceptedSdtState, CompiledExpr, Context, LogarithmDomain, Vm, compile_shared,
+    AcceptedSdtState, CompiledExpr, Context, LogarithmDomain, TimeDerivatives, Vm, compile_shared,
     parse_expression_strict,
 };
+use rspice_veriloga_runtime::spice_expr::{JetOp, JetTape};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::{console_log, wasm_bindgen_test};
 
@@ -191,6 +193,34 @@ fn expression(rng: &mut Rng, depth: usize) -> String {
     }
 }
 
+const TIME_LEAVES: [&str; 10] = [
+    "time", "time", "time", "0.5", "2", "-1.25", "3", "1e-3", "temper", "-0",
+];
+const TIME_UNARY: [&str; 20] = [
+    "-", "abs", "sqrt", "exp", "ln", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
+    "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "sqr",
+];
+const TIME_BINARY: [&str; 5] = ["+", "-", "*", "/", "**"];
+const TIME_CALLS: [&str; 4] = ["pow", "pwr", "pwrs", "atan2"];
+
+/// A random expression of time alone, `depth` levels deep at most, over
+/// every operator the Taylor jets take.
+fn time_expression(rng: &mut Rng, depth: usize) -> String {
+    if depth == 0 || rng.below(4) == 0 {
+        return rng.pick(&TIME_LEAVES).to_owned();
+    }
+    let mut operand = || time_expression(rng, depth - 1);
+    let (a, b) = (operand(), operand());
+    match rng.below(10) {
+        0..=3 => format!("({a}{}{b})", rng.pick(&TIME_BINARY)),
+        4..=8 => match rng.pick(&TIME_UNARY) {
+            "-" => format!("-({a})"),
+            function => format!("{function}({a})"),
+        },
+        _ => format!("{}({a},{b})", rng.pick(&TIME_CALLS)),
+    }
+}
+
 /// Node voltages at an edge of some function, or ordinary.
 const VOLTAGES: [f64; 12] = [
     0.0, -0.0, 1.0, -1.0, 0.5, 0.124, -1.7, 2.5, 1e-12, 1e12, 1e300, -3.0,
@@ -297,4 +327,87 @@ fn a_program_with_no_companion_call_compiles_no_companion() {
         installed + 1,
         "one companion module, of one kernel"
     );
+}
+
+/// A tape that applies nothing and counts the steps handed to it.
+struct CountSteps(usize);
+
+impl JetTape for CountSteps {
+    fn apply(&mut self, _: JetOp, operands: &[f64]) -> f64 {
+        self.0 += 1;
+        operands[0]
+    }
+}
+
+/// A time expression's derivatives from its kernel's compiled steps, each a
+/// call from the kernel module back into the engine's jets, are the bytecode
+/// walk's, bit for bit, failures included.
+#[wasm_bindgen_test]
+fn time_derivative_steps_match_the_bytecode_walk_in_webassembly() {
+    compile_kernels_here();
+    let mut rng = Rng(0x71de_5eed);
+    let mut programs = Vec::new();
+    let mut plain = Vec::new();
+    while programs.len() < 600 {
+        let text = time_expression(&mut rng, 4);
+        let Ok(tree) = parse_expression_strict(&text) else {
+            continue;
+        };
+        let program = Arc::new(compile_shared(&Arc::new(tree)));
+        if !TimeDerivatives::supports(&program) {
+            continue;
+        }
+        for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
+            for domain in [LogarithmDomain::Guarded, LogarithmDomain::Ieee] {
+                plain.push((Arc::clone(&program), text.clone()));
+                programs.push((Arc::new((*program).clone()), dialect, domain));
+            }
+        }
+    }
+    assert!(
+        install_behavioral_source_kernels(&mut programs),
+        "the kernels compiled"
+    );
+
+    let mut tally = [0_usize; 2];
+    for ((compiled, dialect, _), (plain, text)) in programs.iter().zip(&plain) {
+        for time in [0.0, 0.37, -1.3] {
+            for ieee in [false, true] {
+                let mut context = Context::transient(&[], &[], time)
+                    .with_expression_dialect(*dialect)
+                    .with_temperature(41.5);
+                if ieee {
+                    context = context.with_ieee_logarithm();
+                }
+                let kernel = compiled.kernel().expect("installed");
+                let mut steps = CountSteps(0);
+                let (status, raw) = kernel
+                    .time_jets(compiled, &context, &mut steps)
+                    .expect("the steps compile");
+                assert_eq!((status, steps.0), (0.0, plain.instructions.len()));
+                let walked = Vm::new().execute_raw(plain, &context);
+                assert!(
+                    raw.to_bits() == walked.to_bits() || (raw.is_nan() && walked.is_nan()),
+                    "`{text}` in {dialect:?} at t={time}: kernel {raw}, VM {walked}"
+                );
+                for order in [0, 1, 4] {
+                    let derivatives = |program: &CompiledExpr| {
+                        TimeDerivatives::new(program, order, 1 << 24, &NoAbort)
+                            .and_then(|plan| plan.evaluate(&context, &NoAbort))
+                            .map(|values| values.iter().map(|value| value.to_bits()).collect())
+                            .map_err(|error| format!("{error:?}"))
+                    };
+                    let stepped: Result<Vec<u64>, String> = derivatives(compiled);
+                    let walked = derivatives(plain);
+                    assert_eq!(
+                        stepped, walked,
+                        "`{text}` in {dialect:?} at t={time}, IEEE logarithm {ieee}, order {order}"
+                    );
+                    tally[usize::from(walked.is_err())] += 1;
+                }
+            }
+        }
+    }
+    console_log!("{} computed, {} refused", tally[0], tally[1]);
+    assert!(tally[0] > 0 && tally[1] > 0);
 }
