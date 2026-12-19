@@ -4,6 +4,8 @@ mod error;
 mod library;
 mod parser;
 mod placement;
+#[cfg(test)]
+mod shelf_drawing_tests;
 mod types;
 
 pub use error::SymbolError;
