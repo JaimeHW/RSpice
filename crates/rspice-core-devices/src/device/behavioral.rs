@@ -246,6 +246,8 @@ pub struct BehavioralVoltageSource {
     /// The expression value the most recent finite linearization formed
     /// that affine term from.
     linearized_value: Value,
+    /// The latest stamp's record, then the one before it.
+    stamps: [StampRecord; 2],
     /// Exact expression value and analysis time from the latest finite linearization.
     ///
     /// Transient correction-form solves may reconstruct an ideal voltage as
@@ -298,6 +300,7 @@ impl Clone for BehavioralVoltageSource {
             branch_partials,
             linearized_affine,
             linearized_value,
+            stamps,
             cached_exact_constraint,
             temperature,
             frequency,
@@ -326,6 +329,7 @@ impl Clone for BehavioralVoltageSource {
             branch_partials: branch_partials.clone(),
             linearized_affine: *linearized_affine,
             linearized_value: *linearized_value,
+            stamps: stamps.clone(),
             cached_exact_constraint: *cached_exact_constraint,
             temperature: *temperature,
             frequency: *frequency,
@@ -357,6 +361,7 @@ impl Clone for BehavioralVoltageSource {
             branch_partials,
             linearized_affine,
             linearized_value,
+            stamps,
             cached_exact_constraint,
             temperature,
             frequency,
@@ -384,6 +389,7 @@ impl Clone for BehavioralVoltageSource {
         self.branch_partials.clone_from(branch_partials);
         self.linearized_affine = *linearized_affine;
         self.linearized_value = *linearized_value;
+        self.stamps.clone_from(stamps);
         self.cached_exact_constraint = *cached_exact_constraint;
         self.temperature = *temperature;
         self.frequency = *frequency;
@@ -552,6 +558,7 @@ impl BehavioralVoltageSource {
             branch_partials: Vec::new(),
             linearized_affine: 0.0,
             linearized_value: 0.0,
+            stamps: Default::default(),
             cached_exact_constraint: None,
             temperature: crate::constants::kelvin_to_celsius(crate::constants::TEMP_REFERENCE),
             frequency: 0.0,
@@ -755,34 +762,39 @@ impl BehavioralVoltageSource {
         )
     }
 
-    /// The rounding, in units of the unit roundoff, of the value the latest
-    /// stamp at `solution` and `time` put on this source's branch row: the
-    /// expression's running bound ([`Vm::rounding_bound`]) plus the affine
-    /// term's own arithmetic ([`affine_rounding`]), with how many
-    /// instructions and further operations those took. `None` without a
-    /// finite bound.
+    /// The rounding, in units of the unit roundoff, of the values the two
+    /// latest stamps put on this source's branch row: for each, the
+    /// expression's running bound ([`Vm::rounding_bound`]) at the inputs and
+    /// time it was evaluated at, plus the affine term's own arithmetic
+    /// ([`affine_rounding`]); with how many instructions and further
+    /// operations those took. `None` without a finite bound for both.
     #[doc(hidden)]
-    pub fn stamp_rounding(&self, solution: &[Value], time: Value) -> Option<StampRounding> {
-        let ctx = Context::transient(&self.node_values, &self.branch_values, time)
-            .with_frequency(self.frequency)
-            .with_temperature(self.temperature)
-            .with_gmin(self.gmin)
-            .with_expression_dialect(self.expression_dialect)
-            .with_ieee_logarithm();
-        let expression = self.vm.rounding_bound(&self.program, &ctx)?;
-        let (affine, operations) = affine_rounding(
+    pub fn stamp_rounding(&self) -> Option<StampRounding> {
+        StampRecord::rounding(&self.stamps, &self.program, |record| {
+            let ctx = Context::transient(&record.node_values, &record.branch_values, record.time)
+                .with_frequency(self.frequency)
+                .with_temperature(self.temperature)
+                .with_gmin(self.gmin)
+                .with_expression_dialect(self.expression_dialect)
+                .with_ieee_logarithm();
+            self.vm.rounding_bound(&self.program, &ctx)
+        })
+    }
+
+    /// Keep what the rounding of this stamp's values depends on, the stamp
+    /// at `solution` and `time` whose linearization just finished, and the
+    /// previous stamp's beside it.
+    fn record_stamp(&mut self, solution: &[Value], time: Value) {
+        let affine = affine_rounding(
             self.linearized_value,
             self.node_partials
                 .iter()
                 .zip(&self.node_bindings)
                 .chain(self.branch_partials.iter().zip(&self.branch_bindings)),
             solution,
-        )?;
-        Some(StampRounding {
-            bound: expression + affine,
-            instructions: self.program.instructions.len(),
-            operations: operations + 1,
-        })
+        );
+        self.stamps.swap(0, 1);
+        self.stamps[0].record(&self.node_values, &self.branch_values, time, affine);
     }
 
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
@@ -1160,6 +1172,7 @@ impl BehavioralVoltageSource {
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
         let v_affine = self.linearize_expression(solution, time)?;
+        self.record_stamp(solution, time);
         let br = num_nodes + self.branch_ordinal;
         let np = self.node_pos;
         let nn = self.node_neg;
@@ -1734,9 +1747,8 @@ pub struct BehavioralCurrentSource {
     /// The expression value the most recent finite linearization formed
     /// that affine term from.
     linearized_value: Value,
-    /// The magnitude of the positive and the negative node's right-hand side
-    /// just after the latest stamp added this source's current to it.
-    stamped_rhs: [Value; 2],
+    /// The latest stamp's record, then the one before it.
+    stamps: [StampRecord; 2],
     /// Circuit temperature in degrees Celsius, surfaced as `temper`.
     temperature: Value,
     /// Active analysis frequency in hertz.
@@ -1779,7 +1791,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials,
             linearized_affine,
             linearized_value,
-            stamped_rhs,
+            stamps,
             temperature,
             frequency,
             frequency_dependent,
@@ -1806,7 +1818,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials: branch_partials.clone(),
             linearized_affine: *linearized_affine,
             linearized_value: *linearized_value,
-            stamped_rhs: *stamped_rhs,
+            stamps: stamps.clone(),
             temperature: *temperature,
             frequency: *frequency,
             frequency_dependent: *frequency_dependent,
@@ -1836,7 +1848,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials,
             linearized_affine,
             linearized_value,
-            stamped_rhs,
+            stamps,
             temperature,
             frequency,
             frequency_dependent,
@@ -1862,7 +1874,7 @@ impl Clone for BehavioralCurrentSource {
         self.branch_partials.clone_from(branch_partials);
         self.linearized_affine = *linearized_affine;
         self.linearized_value = *linearized_value;
-        self.stamped_rhs = *stamped_rhs;
+        self.stamps.clone_from(stamps);
         self.temperature = *temperature;
         self.frequency = *frequency;
         self.frequency_dependent = *frequency_dependent;
@@ -1976,7 +1988,7 @@ impl BehavioralCurrentSource {
             branch_partials: Vec::new(),
             linearized_affine: 0.0,
             linearized_value: 0.0,
-            stamped_rhs: [0.0; 2],
+            stamps: Default::default(),
             temperature: crate::constants::kelvin_to_celsius(crate::constants::TEMP_REFERENCE),
             frequency: 0.0,
             frequency_dependent,
@@ -2153,34 +2165,39 @@ impl BehavioralCurrentSource {
         )
     }
 
-    /// The rounding, in units of the unit roundoff, of the value the latest
-    /// stamp at `solution` and `time` put on this source's two node rows: the
-    /// expression's running bound ([`Vm::rounding_bound`]) plus the affine
-    /// term's own arithmetic ([`affine_rounding`]), with how many
-    /// instructions and further operations those took. `None` without a
-    /// finite bound.
+    /// The rounding, in units of the unit roundoff, of the values the two
+    /// latest stamps put on this source's two node rows: for each, the
+    /// expression's running bound ([`Vm::rounding_bound`]) at the inputs and
+    /// time it was evaluated at, plus the affine term's own arithmetic
+    /// ([`affine_rounding`]); with how many instructions and further
+    /// operations those took. `None` without a finite bound for both.
     #[doc(hidden)]
-    pub fn stamp_rounding(&self, solution: &[Value], time: Value) -> Option<StampRounding> {
-        let ctx = Context::transient(&self.node_values, &self.branch_values, time)
-            .with_frequency(self.frequency)
-            .with_temperature(self.temperature)
-            .with_gmin(self.gmin)
-            .with_expression_dialect(self.expression_dialect)
-            .with_ieee_logarithm();
-        let expression = self.vm.rounding_bound(&self.program, &ctx)?;
-        let (affine, operations) = affine_rounding(
+    pub fn stamp_rounding(&self) -> Option<StampRounding> {
+        StampRecord::rounding(&self.stamps, &self.program, |record| {
+            let ctx = Context::transient(&record.node_values, &record.branch_values, record.time)
+                .with_frequency(self.frequency)
+                .with_temperature(self.temperature)
+                .with_gmin(self.gmin)
+                .with_expression_dialect(self.expression_dialect)
+                .with_ieee_logarithm();
+            self.vm.rounding_bound(&self.program, &ctx)
+        })
+    }
+
+    /// Keep what the rounding of this stamp's values depends on, the stamp
+    /// at `solution` and `time` whose linearization just finished, and the
+    /// previous stamp's beside it.
+    fn record_stamp(&mut self, solution: &[Value], time: Value) {
+        let affine = affine_rounding(
             self.linearized_value,
             self.node_partials
                 .iter()
                 .zip(&self.node_bindings)
                 .chain(self.branch_partials.iter().zip(&self.branch_bindings)),
             solution,
-        )?;
-        Some(StampRounding {
-            bound: expression + affine,
-            instructions: self.program.instructions.len(),
-            operations: operations + 1,
-        })
+        );
+        self.stamps.swap(0, 1);
+        self.stamps[0].record(&self.node_values, &self.branch_values, time, affine);
     }
 
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
@@ -2561,6 +2578,7 @@ impl BehavioralCurrentSource {
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
         let i_affine = self.linearize_expression(solution, time)?;
+        self.record_stamp(solution, time);
         let np = self.node_pos;
         let nn = self.node_neg;
 
@@ -2640,7 +2658,6 @@ impl BehavioralCurrentSource {
             }
         }
 
-        self.stamped_rhs = [0.0; 2];
         if np > 0 {
             let rhs_slot = rhs.get_mut(np - 1).ok_or_else(|| {
                 self.stamp_error(
@@ -2653,7 +2670,7 @@ impl BehavioralCurrentSource {
                 return Err(self.nonfinite_error("positive-node RHS stamp", time, updated));
             }
             *rhs_slot = updated;
-            self.stamped_rhs[0] = updated.abs();
+            self.stamps[0].rows[0] = updated.abs();
         }
         if nn > 0 {
             let rhs_slot = rhs.get_mut(nn - 1).ok_or_else(|| {
@@ -2667,7 +2684,7 @@ impl BehavioralCurrentSource {
                 return Err(self.nonfinite_error("negative-node RHS stamp", time, updated));
             }
             *rhs_slot = updated;
-            self.stamped_rhs[1] = updated.abs();
+            self.stamps[0].rows[1] = updated.abs();
         }
         Ok(())
     }
@@ -2678,12 +2695,74 @@ impl BehavioralCurrentSource {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StampRounding {
-    /// The bound, in units of the unit roundoff.
+    /// The bound, in units of the unit roundoff, every row the source
+    /// stamps carries.
     pub bound: Value,
+    /// What each node row carries on top: the magnitude of its right-hand
+    /// side after the two stamps added the current to it.
+    pub rows: [Value; 2],
     /// The expression instructions the bound walked.
     pub instructions: usize,
     /// The further correctly rounded operations it summed.
     pub operations: usize,
+}
+
+/// What the rounding of one stamp's values depends on besides the
+/// expression's bytecode: the inputs and time the expression was evaluated
+/// at, the rounding of forming the affine term, and each node row's
+/// magnitude after the stamp added a current to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StampRecord {
+    node_values: Vec<Value>,
+    branch_values: Vec<Value>,
+    time: Value,
+    /// [`affine_rounding`]'s bound and operations; `None` before any stamp,
+    /// or where a product was not finite.
+    affine: Option<(Value, usize)>,
+    rows: [Value; 2],
+}
+
+impl StampRecord {
+    fn record(
+        &mut self,
+        node_values: &[Value],
+        branch_values: &[Value],
+        time: Value,
+        affine: Option<(Value, usize)>,
+    ) {
+        self.node_values.clear();
+        self.node_values.extend_from_slice(node_values);
+        self.branch_values.clear();
+        self.branch_values.extend_from_slice(branch_values);
+        self.time = time;
+        self.affine = affine;
+        self.rows = [0.0; 2];
+    }
+
+    /// The two records' rounding summed, `expression` giving a record's
+    /// running bound.
+    fn rounding(
+        records: &[StampRecord; 2],
+        program: &CompiledExpr,
+        expression: impl Fn(&StampRecord) -> Option<Value>,
+    ) -> Option<StampRounding> {
+        let mut bound = 0.0;
+        let mut rows = [0.0; 2];
+        let mut operations = 0;
+        for record in records {
+            let (affine, summed) = record.affine?;
+            bound += expression(record)? + affine;
+            rows[0] += record.rows[0];
+            rows[1] += record.rows[1];
+            operations = operations.max(summed);
+        }
+        Some(StampRounding {
+            bound,
+            rows,
+            instructions: program.instructions.len(),
+            operations: operations + 1,
+        })
+    }
 }
 
 /// The rounding, in units of the unit roundoff, of forming the affine term
@@ -2897,17 +2976,21 @@ impl BehavioralSources {
         }
     }
 
-    /// Add to `floors`, one entry per row of the system the latest stamp at
-    /// `solution` and `time` assembled, the rounding a residual test must
-    /// allow each row for the behavioral source values stamped into it.
+    /// Add to `floors`, one entry per row of the system, the rounding a
+    /// residual test must allow each row for the behavioral source values
+    /// the two latest stamps put into it.
     ///
-    /// A source's value moves into its rows through the affine term and,
-    /// for a current source, one addition to each node's right-hand side;
-    /// the stamp's multiplier is +1 or -1, exact. So a row's allowance is
-    /// `u * phi * (mu + a + r)` summed over the sources stamping it: `mu`
-    /// and `a` from [`BehavioralVoltageSource::stamp_rounding`], `r` the
-    /// right-hand side's magnitude after the addition (0 for a voltage
-    /// source, whose branch row is assigned), and `phi` the inflation
+    /// A Newton candidate solves the system stamped at the iterate before
+    /// it, so even its exact residual is that stamp's rounding, and the
+    /// residual computed at the candidate, after restamping there, adds the
+    /// new stamp's own. A source's value moves into its rows through the
+    /// affine term and, for a current source, one addition to each node's
+    /// right-hand side; the stamp's multiplier is +1 or -1, exact. So a
+    /// row's allowance is `u * phi * (mu + a + r)` over both stamps of the
+    /// sources stamping it: `mu` and `a` from
+    /// [`BehavioralVoltageSource::stamp_rounding`], `r` the right-hand
+    /// side's magnitude after the addition (0 for a voltage source, whose
+    /// branch row is assigned), and `phi` the inflation
     /// [`rounding_bound_inflation`] gives for the instructions and
     /// operations behind it, here also the addition, the two sums and one
     /// addition into the row for every source. The products `g * x` of the
@@ -2916,16 +2999,10 @@ impl BehavioralSources {
     /// A row one of whose sources has no finite bound gets no allowance at
     /// all: nothing bounds that source's rounding there.
     #[doc(hidden)]
-    pub fn add_rounding_floors(
-        &self,
-        solution: &[Value],
-        num_nodes: usize,
-        time: Value,
-        floors: &mut [Value],
-    ) {
+    pub fn add_rounding_floors(&self, num_nodes: usize, floors: &mut [Value]) {
         let unit_roundoff = Value::EPSILON / 2.0;
         let sources = self.len();
-        let mut add = |row: usize, rounding: Option<StampRounding>, stamped: Value| {
+        let mut add = |row: usize, rounding: Option<StampRounding>, side: usize| {
             let Some(floor) = floors.get_mut(row) else {
                 return;
             };
@@ -2934,24 +3011,21 @@ impl BehavioralSources {
                     rounding.instructions,
                     rounding.operations + 3 + sources,
                 )?;
+                let stamped = rounding.rows.get(side).copied().unwrap_or(0.0);
                 Some(unit_roundoff * (inflation * (rounding.bound + stamped)))
             });
             *floor += allowance.unwrap_or(Value::NAN);
         };
         for source in &self.voltage_sources {
-            let rounding = source.stamp_rounding(solution, time);
             if let Some(row) = (num_nodes + source.branch_ordinal).checked_sub(1) {
-                add(row, rounding, 0.0);
+                add(row, source.stamp_rounding(), usize::MAX);
             }
         }
         for source in &self.current_sources {
-            let rounding = source.stamp_rounding(solution, time);
-            for (node, stamped) in [source.node_pos, source.node_neg]
-                .into_iter()
-                .zip(source.stamped_rhs)
-            {
+            let rounding = source.stamp_rounding();
+            for (side, node) in [source.node_pos, source.node_neg].into_iter().enumerate() {
                 if let Some(row) = node.checked_sub(1) {
-                    add(row, rounding, stamped);
+                    add(row, rounding, side);
                 }
             }
         }
@@ -3237,13 +3311,15 @@ mod tests {
 
     /// The memristor rate `5e7*v - 2.5e7*(|v+1.6| - |v-1.6|)` is exactly 0
     /// below its threshold in exact arithmetic on its own constants, with
-    /// exactly zero partials, so what its stamp leaves on the integrating
-    /// node's row is pure rounding noise. The row's floor covers that noise
-    /// at every bias, is nowhere else, and stays the size of the cancelled
-    /// terms: for `|v| <= 1.6` the bound walk gives at most `|5e7 v| <= 8e7`
-    /// for the first product, `2.5e7 * 6.4 + 8e7 = 2.4e8` for the second
-    /// (its difference of magnitudes has bound `3.2 + 3.2`), so `3.2e8` in
-    /// all; `u * 3.2e8 < 3.6e-8`, with the inflation a few parts in 1e13.
+    /// exactly zero partials, so a Newton candidate solved from a stamp at
+    /// one bias and restamped at the next leaves on the integrating node's
+    /// row the difference of the two stamps' rounding noise. The row's floor
+    /// covers that residual at every pair of biases, is nowhere else, and
+    /// stays the size of the cancelled terms: for `|v| <= 1.6` the bound walk
+    /// gives at most `|5e7 v| <= 8e7` for the first product,
+    /// `2.5e7 * 6.4 + 8e7 = 2.4e8` for the second (its difference of
+    /// magnitudes has bound `3.2 + 3.2`), so `3.2e8` a stamp;
+    /// `u * 2 * 3.2e8 < 7.2e-8`, with the inflation a few parts in 1e13.
     #[test]
     fn the_rounding_floor_covers_a_cancelling_rate_and_nothing_more() {
         let expression = "5e7*v(m)-2.5e7*(abs(v(m)+1.6)-abs(v(m)-1.6))";
@@ -3257,35 +3333,40 @@ mod tests {
             )
             .expect("rate binds");
         sources.add_current(source);
-        let mut noisy = 0;
-        let mut largest_ratio: Value = 0.0;
-        for step in 0..=400 {
-            let v = -1.59 + 3.18 * Value::from(step) / 400.0;
-            let solution = [0.0, v];
+        let stamp = |sources: &mut BehavioralSources, v: Value| {
             let mut matrix = StaticMatrix::from_triplets(2, 2, &[(0, 0, 1.0), (1, 1, 1.0)])
                 .expect("matrix builds");
             let mut rhs = [0.0; 2];
             sources
-                .stamp_all(&mut matrix, &mut rhs, &solution, 2, 0.0)
+                .stamp_all(&mut matrix, &mut rhs, &[0.0, v], 2, 0.0)
                 .expect("rate stamps");
+            rhs
+        };
+        let mut noisy = 0;
+        let mut largest_ratio: Value = 0.0;
+        let bias = |step: u32| -1.59 + 3.18 * Value::from(step) / 400.0;
+        for step in 1..=400 {
+            let (before, v) = (bias(step - 1), bias(step));
+            let solved = stamp(&mut sources, before);
+            let restamped = stamp(&mut sources, v);
+            let residual = restamped[0] - solved[0];
             let mut floors = [0.0; 2];
-            sources.add_rounding_floors(&solution, 2, 0.0, &mut floors);
+            sources.add_rounding_floors(2, &mut floors);
             assert!(
-                floors[0] > 0.0 && floors[0] < 3.6e-8,
+                floors[0] > 0.0 && floors[0] < 7.2e-8,
                 "floor {:e} at {v}",
                 floors[0]
             );
             assert_eq!(floors[1], 0.0, "the control node's row carries no rate");
             assert!(
-                rhs[0].abs() <= floors[0],
-                "noise {:e} beyond the floor {:e} at {v}",
-                rhs[0],
+                residual.abs() <= floors[0],
+                "residual {residual:e} beyond the floor {:e} at {v}",
                 floors[0]
             );
-            noisy += usize::from(rhs[0] != 0.0);
-            largest_ratio = largest_ratio.max(rhs[0].abs() / floors[0]);
+            noisy += usize::from(residual != 0.0);
+            largest_ratio = largest_ratio.max(residual.abs() / floors[0]);
         }
-        assert!(noisy > 100, "only {noisy} biases left noise to cover");
+        assert!(noisy > 100, "only {noisy} pairs left noise to cover");
         assert!(
             largest_ratio > 0.01,
             "the floor is {largest_ratio:e} of its noise"

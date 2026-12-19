@@ -2883,7 +2883,8 @@ impl Engine {
 
     /// Whether a candidate the plain residual test refused passes once each
     /// row a behavioral source stamps also allows the rounding of the
-    /// source's value at `solution` and `time`
+    /// source's values in the stamp the candidate was solved from and in its
+    /// restamp at `solution`
     /// ([`BehavioralSources::add_rounding_floors`](crate::device::behavioral::BehavioralSources::add_rounding_floors)).
     /// A value computed from large terms that cancel carries their rounding,
     /// which the matrix's own floor does not count, into its rows. Only the
@@ -2896,7 +2897,6 @@ impl Engine {
         matrix: &mut crate::solver::StaticMatrix,
         solution: &[Value],
         rhs: &[Value],
-        time: Value,
         correction: Option<&[Value]>,
     ) -> bool {
         if !BEHAVIORAL_ROUNDING_FLOOR.get()
@@ -2906,12 +2906,9 @@ impl Engine {
             return false;
         }
         let mut floors = vec![0.0; rhs.len()];
-        circuit.behavioral_sources.add_rounding_floors(
-            solution,
-            circuit.num_nodes(),
-            time,
-            &mut floors,
-        );
+        circuit
+            .behavioral_sources
+            .add_rounding_floors(circuit.num_nodes(), &mut floors);
         if floors.iter().all(|&floor| floor == 0.0) {
             return false;
         }
@@ -3063,7 +3060,6 @@ impl Engine {
                 matrix,
                 solution,
                 rhs,
-                time,
                 direct.then_some(correction.as_slice()),
             ))
     }
