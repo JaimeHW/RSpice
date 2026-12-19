@@ -8,6 +8,7 @@
 
 use super::instance::{CompiledShape, InstalledKernel};
 use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower};
+use super::{Kernels, compile_kernels};
 use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
 use crate::circuit::CircuitData;
@@ -17,7 +18,7 @@ use crate::device::{GenericSwitch, SolutionDependentCapacitor};
 use crate::engine::Engine;
 use crate::expr::{CompiledExpr, ExprKernelRef, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
-use rspice_veriloga::spice_kernel::{JitError, Kernel, NativeKernels};
+use rspice_veriloga::spice_kernel::{JitError, Kernel};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -336,7 +337,7 @@ pub(super) enum Refusal {
 
 /// Shapes, by their positions among the lowered expressions, and the image
 /// that holds their kernels, in that order.
-type Image<'g> = (&'g [usize], Arc<NativeKernels>);
+type Image<'g> = (&'g [usize], Arc<Kernels>);
 
 /// Compile the shapes at `group`'s positions of `lowered` into images, one
 /// when they compile together. When they do not, each half compiles on its
@@ -352,7 +353,13 @@ fn compile_shapes<'g>(
         .iter()
         .flat_map(|&position| lowered[position].1.kernels.iter().flatten())
         .collect::<Vec<&Kernel>>();
-    match NativeKernels::compile(&batch) {
+    let owners = || {
+        group
+            .iter()
+            .map(|&position| sites[lowered[position].0].owner)
+            .collect()
+    };
+    match compile_kernels(&batch, owners) {
         Ok(kernels) => Ok(vec![(group, Arc::new(kernels))]),
         Err(JitError::OutOfMemory { bytes }) => Err(Refusal::Memory { bytes }),
         Err(error) if group.len() == 1 => {
@@ -541,7 +548,7 @@ pub(super) fn compile_physical(
         Some(shape) => shape,
         None => {
             let kernel = lowered.kernels[Entry::Physical as usize].as_ref()?;
-            let kernels = Arc::new(NativeKernels::compile(&[kernel]).ok()?);
+            let kernels = Arc::new(compile_kernels(&[kernel], || vec!["Physical event"]).ok()?);
             let mut entries = [None; Entry::ALL.len()];
             entries[Entry::Physical as usize] = Some(0);
             let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(

@@ -7138,7 +7138,7 @@ impl Engine {
             .circuit
             .configure_analog_hdl(&self.config.hdl, &self.hdl_run_files)
             .map_err(SimulationError::Circuit)?;
-        #[cfg(feature = "veriloga-native")]
+        #[cfg(behavioral_kernels)]
         self.install_behavioral_kernels(&mut built.circuit)?;
         if default_ports.is_empty()
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))

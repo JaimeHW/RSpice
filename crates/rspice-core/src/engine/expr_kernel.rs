@@ -10,6 +10,29 @@ mod install;
 mod instance;
 mod lower;
 
+/// Compiled kernels: machine code natively, and in the browser a
+/// WebAssembly module its worker installs when they compile.
+#[cfg(feature = "veriloga-native")]
+use rspice_veriloga::spice_kernel::NativeKernels as Kernels;
+#[cfg(not(feature = "veriloga-native"))]
+use rspice_veriloga::spice_kernel::WasmKernels as Kernels;
+
+/// Compile `kernels`, the expressions of the owners `owners` names, in order.
+fn compile_kernels(
+    kernels: &[&rspice_veriloga::spice_kernel::Kernel],
+    owners: impl FnOnce() -> Vec<&'static str>,
+) -> Result<Kernels, rspice_veriloga::spice_kernel::JitError> {
+    #[cfg(feature = "veriloga-native")]
+    {
+        let _ = owners;
+        Kernels::compile(kernels)
+    }
+    #[cfg(not(feature = "veriloga-native"))]
+    {
+        Kernels::compile(kernels, &owners())
+    }
+}
+
 #[doc(hidden)]
 pub use install::set_behavioral_kernels;
 

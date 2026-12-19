@@ -28,6 +28,15 @@ struct GeneratedFile {
 }
 
 fn main() {
+    // Behavioural expressions compile to machine code natively, and in the
+    // browser to WebAssembly its worker installs.
+    println!("cargo::rustc-check-cfg=cfg(behavioral_kernels)");
+    let native = env::var_os("CARGO_FEATURE_VERILOGA_NATIVE").is_some();
+    let browser = env::var_os("CARGO_FEATURE_VERILOGA_WASM_JIT").is_some()
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    if native || browser {
+        println!("cargo::rustc-cfg=behavioral_kernels");
+    }
     if env::var_os("CARGO_FEATURE_VERILOGA").is_some() {
         emit_veriloga_compiler_identity();
     }

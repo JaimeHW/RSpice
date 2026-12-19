@@ -80,7 +80,7 @@ impl Engine {
         .map_err(super::hb_kernel_error)?;
         // The lift rewrites the expressions that read the phases; they are
         // compiled before the solve evaluates them.
-        #[cfg(feature = "veriloga-native")]
+        #[cfg(behavioral_kernels)]
         if quasi_periodic {
             let (sources, capacitors) = solver.behavioral_expressions_mut();
             self.install_expression_kernels(sources, capacitors, [])?;

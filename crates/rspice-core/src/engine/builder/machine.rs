@@ -616,7 +616,7 @@ fn build(
     }
     // The rules and outputs evaluate at every accepted point, for their
     // values alone, without opting into IEEE logarithms.
-    #[cfg(feature = "veriloga-native")]
+    #[cfg(behavioral_kernels)]
     engine.install_value_kernels(
         "State machine",
         &element.name,
@@ -627,7 +627,7 @@ fn build(
         params.expression_dialect(),
         crate::expr::LogarithmDomain::Guarded,
     )?;
-    #[cfg(not(feature = "veriloga-native"))]
+    #[cfg(not(behavioral_kernels))]
     let _ = engine;
 
     if element.nodes.len() != 2 * outputs.len() {

@@ -1,5 +1,6 @@
 //! The kernel installed on one behavioural expression's program.
 
+use super::Kernels;
 use super::install::compile_physical;
 use super::lower::{Abandon, Entry, Layout, variable};
 use crate::Value;
@@ -9,14 +10,14 @@ use crate::expr::{
     CompiledExpr, Context, Derivative, ExpressionKernel, KernelDecline, Linearized,
     LogarithmDomain, LookupTable, Partials, SdtState, record_kernel_decline,
 };
-use rspice_veriloga::spice_kernel::{Arrays, KnotTable, NativeKernels, RunError, Tables};
+use rspice_veriloga::spice_kernel::{Arrays, KnotTable, RunError, Tables};
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
 /// One shape's compiled entries, shared by every expression of that shape.
 #[derive(Debug)]
 pub(super) struct CompiledShape {
-    pub(super) kernels: Arc<NativeKernels>,
+    pub(super) kernels: Arc<Kernels>,
     /// Each entry's index in `kernels`, by [`Entry`]; `None` for one the
     /// shape's owners do not call.
     pub(super) entries: [Option<usize>; 4],

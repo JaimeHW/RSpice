@@ -88,7 +88,7 @@ impl PeriodicCapacitor {
 impl HbSolver {
     /// The behavioural expressions the solve evaluates: its sources and
     /// its capacitance laws, as a quasi-periodic lift leaves them.
-    #[cfg(feature = "veriloga-native")]
+    #[cfg(behavioral_kernels)]
     pub(crate) fn behavioral_expressions_mut(
         &mut self,
     ) -> (
