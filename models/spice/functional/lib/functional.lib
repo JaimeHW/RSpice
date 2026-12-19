@@ -628,3 +628,51 @@ CGE G E {CIES-CRES}
 CGC G C {CRES}
 CCE C E {COES-CRES}
 .ends RSPICE_FN_IGBT
+
+* Microstrip line. Pins: P1 G1 P2 G2.
+* A strip of width W and length L on a substrate of thickness H and relative
+* permittivity ER over a ground plane, each port between its strip pin and
+* its reference pin. It runs on the mlin code model: the substrate model
+* MODEL (0 Hammerstad and Jensen, 2 Wheeler, 3 Schneider) gives its
+* characteristic impedance and effective permittivity, the dispersion model
+* DISP (0 Kirschning and Jansen, 1 Kobayashi, 2 Yamashita, 3 Hammerstad and
+* Jensen, 4 Getsinger, 5 Schneider, 6 Pramanick and Bhartia) their change
+* with frequency, the strip thickness T, metal resistivity RHO and surface
+* roughness D its conductor loss, and the loss tangent TAND its dielectric
+* loss. A transient run takes the line as its impedance with no delay
+* (TRANMODEL=0) or delays each wave by its travel time (TRANMODEL=1). The
+* defaults are the code model's.
+.subckt RSPICE_FN_MLIN P1 G1 P2 G2 L=10m W=1m ER=9.8 H=1m T=35u TAND=0.2m RHO=0.022u
++ D=0.15u SUBSTRATE=0 DISP=0 TRANMODEL=0
+A1 %hd(P1 G1) %hd(P2 G2) %vd(P1 G1) %vd(P2 G2) MLIN l={L} w={W} er={ER} h={H} t={T}
++ tand={TAND} rho={RHO} d={D} disp={DISP} tranmodel={TRANMODEL}
+.model MLIN mlin model={SUBSTRATE}
+.ends RSPICE_FN_MLIN
+
+* Coupled microstrip lines. Pins: P1 P2 P3 P4 G1 G2 G3 G4.
+* Two strips of width W and length L, S apart, on the substrate of the
+* microstrip line: line 1 from port 1 to port 2, line 2 from port 4 to
+* port 3, each port between its strip pin and its reference pin. It runs on
+* the cpmlin code model, whose substrate models are 0 Hammerstad and Jensen
+* and 1 Kirschning and Jansen and whose dispersion models are 0 Kirschning
+* and Jansen and 4 Getsinger. The defaults are the code model's.
+.subckt RSPICE_FN_CPMLIN P1 P2 P3 P4 G1 G2 G3 G4 L=1 W=1m S=1m ER=9.8 H=1m T=35u
++ TAND=0.2m RHO=0.022u D=0.15u SUBSTRATE=0 DISP=0 TRANMODEL=0
+A1 %hd(P1 G1) %hd(P2 G2) %hd(P3 G3) %hd(P4 G4) %vd(P1 G1) %vd(P2 G2) %vd(P3 G3)
++ %vd(P4 G4) CPMLIN l={L} w={W} s={S} er={ER} h={H} t={T} tand={TAND} rho={RHO} d={D}
++ disp={DISP} tranmodel={TRANMODEL}
+.model CPMLIN cpmlin model={SUBSTRATE}
+.ends RSPICE_FN_CPMLIN
+
+* Microstrip open end. Pins: P1 G1.
+* The fringing capacitance at the open end of a strip of width W on the
+* substrate of the microstrip line, between its strip pin and its reference
+* pin. It runs on the msopen code model, whose open-end models are
+* 0 Kirschning, 1 Hammerstad and 2 Alexopoulos. The defaults are the code
+* model's.
+.subckt RSPICE_FN_MSOPEN P1 G1 W=1m ER=9.8 H=1m T=35u TAND=0.2m RHO=0.022u D=0.15u
++ SUBSTRATE=0 DISP=0 OPEN=0
+A1 %gd(P1 G1) MSOPEN w={W} er={ER} h={H} t={T} tand={TAND} rho={RHO} d={D}
++ disp={DISP} msopen_model={OPEN}
+.model MSOPEN msopen model={SUBSTRATE}
+.ends RSPICE_FN_MSOPEN

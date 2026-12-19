@@ -22,6 +22,7 @@ use crate::symbol_generation::{GENERATED_WIDTH, GeneratedPin, GeneratedSymbol};
 
 mod discrete;
 mod logic;
+mod microstrip;
 mod oscillator;
 
 /// One pin of a functional part, in subcircuit port order.
@@ -1159,6 +1160,9 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     discrete::SCR,
     discrete::TRIAC,
     discrete::IGBT,
+    microstrip::MICROSTRIP_LINE,
+    microstrip::COUPLED_MICROSTRIP,
+    microstrip::MICROSTRIP_OPEN,
 ];
 
 /// Every functional part, in catalog order.

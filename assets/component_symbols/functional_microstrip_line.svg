@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Microstrip line: the strip conductor on its substrate over a hatched
+     ground plane, in cross-section. Each port's signal pin meets the strip
+     and its reference pin the plane.
+     Box 60x40, pins P1(0,10), G1(0,30), P2(60,10), G2(60,30). -->
+<svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 50,10 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 50,30 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,8 H 50 V 12 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 10,12 V 30 H 50 V 12" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 16,30 L 13,33.5 M 22,30 L 19,33.5 M 28,30 L 25,33.5 M 34,30 L 31,33.5 M 40,30 L 37,33.5 M 46,30 L 43,33.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+</svg>

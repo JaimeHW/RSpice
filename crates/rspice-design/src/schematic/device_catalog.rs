@@ -164,14 +164,6 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         None,
     ),
     xspice_device!(
-        "rspice.xspice.cpmlin",
-        "cpmlin",
-        "Coupled Microstrip Line",
-        "xspice_coupled_microstrip_line.svg",
-        ["microstrip", "pcb trace", "rf"],
-        Some(ComponentCategory::LinesRf),
-    ),
-    xspice_device!(
         "rspice.xspice.d_cosim",
         "d_cosim",
         "Digital Co-Simulation",
@@ -391,22 +383,6 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "memristor.svg",
         ["memristive"],
         None,
-    ),
-    xspice_device!(
-        "rspice.xspice.mlin",
-        "mlin",
-        "Microstrip Line",
-        "xspice_microstrip_line.svg",
-        ["microstrip", "pcb trace", "rf"],
-        Some(ComponentCategory::LinesRf),
-    ),
-    xspice_device!(
-        "rspice.xspice.msopen",
-        "msopen",
-        "Microstrip Open",
-        "xspice_microstrip_open.svg",
-        ["microstrip", "open stub", "open end", "rf"],
-        Some(ComponentCategory::LinesRf),
     ),
     xspice_device!(
         "rspice.xspice.multi_input_pwl",
@@ -1153,6 +1129,18 @@ mod tests {
         for (name, id) in [
             ("dinput", "non-device.pspice-interface.dinput"),
             ("doutput", "non-device.pspice-interface.doutput"),
+        ] {
+            assert!(registry.contains(name), "{name} is not registered");
+            assert!(
+                dispositions.insert(name, id).is_none(),
+                "duplicate disposition for {name}"
+            );
+        }
+        // The microstrips are functional parts over their code models.
+        for (name, id) in [
+            ("mlin", "rspice.functional.microstrip_line"),
+            ("cpmlin", "rspice.functional.coupled_microstrip"),
+            ("msopen", "rspice.functional.microstrip_open"),
         ] {
             assert!(registry.contains(name), "{name} is not registered");
             assert!(

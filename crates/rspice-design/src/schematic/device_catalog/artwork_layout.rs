@@ -141,22 +141,6 @@ const DRAWN: &[Drawn] = &[
         &[pair("mc", lead(Left, &[(0, 10)]), lead(Right, &[(40, 10)]))],
     ),
     drawn(
-        "rspice.xspice.cpmlin",
-        (60, 40),
-        (17, 8, 43, 32),
-        &[
-            pair("p1", lead(Left, &[(0, 10)]), lead(Bottom, &[(10, 40)])),
-            pair("p2", lead(Right, &[(60, 10)]), lead(Bottom, &[(50, 40)])),
-            pair("p3", lead(Right, &[(60, 30)]), lead(Bottom, &[(40, 40)])),
-            pair("p4", lead(Left, &[(0, 30)]), lead(Bottom, &[(20, 40)])),
-            // Each sense input reads its line's own port.
-            pair("p1s", lead(Left, &[(0, 10)]), lead(Bottom, &[(10, 40)])),
-            pair("p2s", lead(Right, &[(60, 10)]), lead(Bottom, &[(50, 40)])),
-            pair("p3s", lead(Right, &[(60, 30)]), lead(Bottom, &[(40, 40)])),
-            pair("p4s", lead(Left, &[(0, 30)]), lead(Bottom, &[(20, 40)])),
-        ],
-    ),
-    drawn(
         "rspice.xspice.d_dlatch",
         (40, 40),
         FLIP_FLOP_BODY,
@@ -241,28 +225,6 @@ const DRAWN: &[Drawn] = &[
                 lead(Right, &[(40, 30)]),
             ),
         ],
-    ),
-    drawn(
-        "rspice.xspice.mlin",
-        (60, 40),
-        (17, 8, 43, 30),
-        &[
-            pair("port1", lead(Left, &[(0, 10)]), lead(Left, &[(0, 30)])),
-            pair("port2", lead(Right, &[(60, 10)]), lead(Right, &[(60, 30)])),
-            // Each sense input reads its line's own port.
-            pair("V1sens", lead(Left, &[(0, 10)]), lead(Left, &[(0, 30)])),
-            pair("V2sens", lead(Right, &[(60, 10)]), lead(Right, &[(60, 30)])),
-        ],
-    ),
-    drawn(
-        "rspice.xspice.msopen",
-        (40, 20),
-        (8, 8, 26, 12),
-        &[pair(
-            "p1",
-            lead(Left, &[(0, 10)]),
-            lead(Bottom, &[(20, 20)]),
-        )],
     ),
     drawn(
         "rspice.xspice.nco",

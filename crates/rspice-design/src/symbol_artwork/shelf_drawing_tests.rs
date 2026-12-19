@@ -8,7 +8,6 @@ use crate::schematic::component_category::ComponentCategory;
 use crate::schematic::component_palette::{PaletteRow, palette_rows};
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::converter_catalog::{converter_block_symbol, converter_library_binding};
-use crate::schematic::device_catalog::builtin_xspice_library_binding;
 use crate::schematic::functional_catalog::{conform_functional_inputs, functional_library_binding};
 use crate::symbol::SYMBOL_PIN_LENGTH;
 use crate::symbol_generation::lead_inner;
@@ -78,9 +77,6 @@ const CUSTOMARY_LEADS: &[&str] = &[
     "Lossy Transmission Line",
     "Coupled Transmission Line",
     "RF Port",
-    "Coupled Microstrip Line",
-    "Microstrip Line",
-    "Microstrip Open",
     "Varistor",
     "Fuse",
     "Loop Probe",
@@ -108,8 +104,8 @@ struct Drawing {
 }
 
 /// Every part the shelf offers and keeps: each primitive, functional part
-/// at each input count it takes, converter and microstrip. The other code
-/// models are leaving the shelf, and a supply is a net flag, not a part.
+/// at each input count it takes, and converter. The other code models are
+/// leaving the shelf, and a supply is a net flag, not a part.
 fn shelf_parts() -> Vec<(String, Component)> {
     let mut parts = Vec::new();
     for category in ComponentCategory::ALL {
@@ -142,16 +138,6 @@ fn shelf_parts() -> Vec<(String, Component)> {
                     Component::new(1, ComponentType::CellInstance, at)
                         .with_library_cell(converter_library_binding(descriptor)),
                 )),
-                PaletteRow::Xspice(descriptor)
-                    if descriptor.symbol_asset.contains("microstrip") =>
-                {
-                    parts.push((
-                        descriptor.display_name.to_owned(),
-                        Component::new(1, ComponentType::CellInstance, at).with_library_cell(
-                            builtin_xspice_library_binding(descriptor).expect("binding"),
-                        ),
-                    ));
-                }
                 _ => {}
             }
         }

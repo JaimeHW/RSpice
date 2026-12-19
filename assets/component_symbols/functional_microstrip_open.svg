@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Microstrip open end: a strip stub ending open, its fringing field drawn
+     past the end, over a hatched ground plane its reference pin rises to.
+     Box 40x40, pins P1(0,20), G1(20,40). -->
+<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,20 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,18 H 26 V 22 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 28,15.5 C 30.5,17 30.5,23 28,24.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 27.5,17.5 C 29,18.5 29,21.5 27.5,22.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 6,30 H 34" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 20,30 V 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 13,30 L 10,33.5 M 18,30 L 15,33.5 M 27,30 L 24,33.5 M 32,30 L 29,33.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+</svg>

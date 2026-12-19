@@ -3408,3 +3408,96 @@ X2 c2 g2 0 RSPICE_FN_IGBT
     let tau = 0.3e-6 / (collector(2.2e-6) / collector(2.5e-6)).ln();
     assert_close("tail time constant", tau, 150e-9, 1.5e-9);
 }
+
+/// Each microstrip part beside its code model written straight on an A-card
+/// with the same settings, none of them a default: the part passes every
+/// setting through, so both solve to the same node voltages.
+const MICROSTRIP_PAIRS: &str = "\
+VS1 s1 0 AC 1 PULSE(0 1 1n 0.1n 0.1n 2n 10n)
+RS1 s1 a1 50
+X1 a1 0 b1 0 RSPICE_FN_MLIN L=25m W=0.6m ER=4.4 H=0.8m T=18u TAND=0.02 RHO=0.017u D=0.3u
++ SUBSTRATE=2 DISP=4 TRANMODEL=1
+RL1 b1 0 75
+VS2 s2 0 AC 1 PULSE(0 1 1n 0.1n 0.1n 2n 10n)
+RS2 s2 a2 50
+A2 %hd(a2 0) %hd(b2 0) %vd(a2 0) %vd(b2 0) ML2
+.model ML2 mlin (l=25m w=0.6m er=4.4 h=0.8m t=18u tand=0.02 rho=0.017u d=0.3u
++ model=2 disp=4 tranmodel=1)
+RL2 b2 0 75
+VS3 s3 0 AC 1
+RS3 s3 p13 50
+X3 p13 p23 p33 p43 0 0 0 0 RSPICE_FN_CPMLIN L=30m W=0.5m S=0.3m ER=3.5 H=0.5m T=17u
++ TAND=0.003 RHO=0.02u D=0.2u SUBSTRATE=1 DISP=4
+RA3 p23 0 50
+RB3 p33 0 50
+RC3 p43 0 50
+VS4 s4 0 AC 1
+RS4 s4 p14 50
+A4 %hd(p14 0) %hd(p24 0) %hd(p34 0) %hd(p44 0) %vd(p14 0) %vd(p24 0) %vd(p34 0)
++ %vd(p44 0) CP4
+.model CP4 cpmlin (l=30m w=0.5m s=0.3m er=3.5 h=0.5m t=17u tand=0.003 rho=0.02u
++ d=0.2u model=1 disp=4)
+RA4 p24 0 50
+RB4 p34 0 50
+RC4 p44 0 50
+VS5 s5 0 AC 1
+RS5 s5 o5 50
+X5 o5 0 RSPICE_FN_MSOPEN W=2m ER=6 H=0.6m T=30u TAND=0.01 RHO=0.03u D=0.1u SUBSTRATE=3
++ DISP=5 OPEN=2
+VS6 s6 0 AC 1
+RS6 s6 o6 50
+A6 %gd(o6 0) MO6
+.model MO6 msopen (w=2m er=6 h=0.6m t=30u tand=0.01 rho=0.03u d=0.1u model=3 disp=5
++ msopen_model=2)
+.end
+";
+
+#[test]
+fn microstrip_parts_are_their_code_models_with_every_setting_passed_through() {
+    let netlist = parse(&format!("* microstrip parts\n{MICROSTRIP_PAIRS}"));
+    let frequencies = [1e8, 1e9, 3e9];
+    let results = Engine::default()
+        .run_ac(&netlist, &frequencies)
+        .unwrap_or_else(|error| panic!("AC solves: {error}"));
+    for result in &results {
+        let voltage = |node: &str| {
+            let index = result
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(node))
+                .unwrap_or_else(|| panic!("no node {node}"));
+            result.voltages[index]
+        };
+        for (part, model) in [
+            ("b1", "b2"),
+            ("a1", "a2"),
+            ("p23", "p24"),
+            ("p33", "p34"),
+            ("p43", "p44"),
+            ("o5", "o6"),
+        ] {
+            let (part, model) = (voltage(part), voltage(model));
+            assert!(
+                (part - model).norm() <= 1e-12 * model.norm().max(1e-3),
+                "{} Hz: the part {part} against its code model {model}",
+                result.frequency
+            );
+        }
+        // The settings matter: the line does not pass its source through.
+        assert!((voltage("b1") - voltage("a1")).norm() > 1e-3);
+    }
+    // The delayed transient model, through the part and straight.
+    let tran = transient(
+        &format!("* microstrip delay\n{MICROSTRIP_PAIRS}"),
+        6e-9,
+        10e-12,
+    );
+    let (part, model) = (waveform(&tran, "b1"), waveform(&tran, "b2"));
+    for (index, (part, model)) in part.iter().zip(model).enumerate() {
+        assert!(
+            (part - model).abs() <= 1e-9,
+            "t = {:e}: the part {part} against its code model {model}",
+            tran.time[index]
+        );
+    }
+}
