@@ -373,3 +373,141 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         "the outline's heading names the missing file: {nodes:?}"
     );
 }
+
+/// `a.cir` and `b.cir` open in one project on the Netlist workspace, then
+/// launched again with the first deck's read held, reading: the folder, the
+/// reopened application, the hold, and each deck's id.
+#[cfg(not(target_arch = "wasm32"))]
+fn relaunched_while_the_first_deck_reads() -> (
+    super::netlist_workflow::Folder,
+    RSpiceApp,
+    std::sync::mpsc::Sender<()>,
+    rspice_app_state::state::DeckId,
+    rspice_app_state::state::DeckId,
+) {
+    use rspice_app_code::workbench::documents::deck_files;
+
+    let folder = super::netlist_workflow::Folder::new();
+    let deck = "* deck\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n";
+    let a = folder.write("a.cir", deck);
+    let b = folder.write("b.cir", deck);
+    let mut app = super::netlist_workflow::app_with_deck(&a);
+    assert!(app.state.open_deck_at(&b, false));
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("decks.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    let ids = app
+        .state
+        .code
+        .netlist
+        .decks
+        .iter()
+        .map(|deck| deck.id)
+        .collect::<Vec<_>>();
+    let [a, b] = ids[..] else {
+        panic!("two decks are open: {ids:?}");
+    };
+    deck_files::read_decks_away_here();
+    let held = deck_files::hold_next_deck_read();
+    let reopened = relaunch(&mut app);
+    assert!(
+        reopened
+            .state
+            .code
+            .netlist
+            .reading_decks
+            .iter()
+            .any(|reading| reading.id == a),
+        "a.cir is being read"
+    );
+    (folder, reopened, held, a, b)
+}
+
+/// Frames until the deck `last`, the launch's last, is open and no deck is
+/// being read.
+#[cfg(not(target_arch = "wasm32"))]
+fn until_reopened(app: &mut RSpiceApp, last: rspice_app_state::state::DeckId) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let ctx = themed_context();
+    loop {
+        frame(&ctx, app, DESKTOP);
+        let netlist = &app.state.code.netlist;
+        if netlist.decks.contains(last) && netlist.reading_decks.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the decks never reopened"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    for _ in 0..3 {
+        frame(&ctx, app, DESKTOP);
+    }
+}
+
+/// A deck tab the reader closes while the launch reopens its decks stays
+/// closed, and the decks after it still reopen.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_deck_tab_closed_while_the_launch_reopens_the_decks_stays_closed() {
+    use rspice_app_code::workbench::documents::deck_files;
+
+    let (_folder, mut app, held, a, b) = relaunched_while_the_first_deck_reads();
+    let state = &mut app.state;
+    deck_files::close_deck_tab(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        a,
+    );
+    drop(held);
+
+    until_reopened(&mut app, b);
+
+    let netlist = &app.state.code.netlist;
+    assert!(!netlist.decks.contains(a), "a.cir stays closed");
+    assert!(netlist.decks.contains(b), "b.cir reopens");
+}
+
+/// A deck the reader takes out of the project while the launch reopens its
+/// decks is not reopened, and nothing says it is not in the project.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_deck_removed_while_the_launch_reopens_the_decks_is_not_reported() {
+    use rspice_app_code::workbench::documents::deck_files;
+
+    let (_folder, mut app, held, a, b) = relaunched_while_the_first_deck_reads();
+    let state = &mut app.state;
+    let messages = state.workbench.messages();
+    deck_files::remove_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        a,
+        messages,
+    )
+    .expect("a.cir is removed");
+    drop(held);
+
+    until_reopened(&mut app, b);
+
+    let netlist = &app.state.code.netlist;
+    assert!(!netlist.decks.contains(a), "a.cir is not reopened");
+    assert!(netlist.decks.contains(b), "b.cir reopens");
+    let said: Vec<String> = app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect();
+    assert!(
+        !said
+            .iter()
+            .any(|line| line.contains("no longer in the project")),
+        "nothing says a.cir is not in the project: {said:?}"
+    );
+}

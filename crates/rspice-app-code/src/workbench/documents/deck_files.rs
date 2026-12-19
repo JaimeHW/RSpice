@@ -3575,6 +3575,9 @@ pub(crate) fn wake_deck_frame() {
 thread_local! {
     /// Whether the decks this thread opens are read away from the frame.
     static READS_AWAY_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What holds the next deck this thread reads away from the frame.
+    #[cfg(any(test, feature = "test-support"))]
+    static READ_HOLD: std::cell::Cell<Option<mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// Read the decks this thread opens from now on away from the frame, as the
@@ -3583,6 +3586,16 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn read_decks_away_here() {
     READS_AWAY_HERE.set(true);
+}
+
+/// Hold the next deck this thread reads away from the frame until the
+/// returned handle drops: what a test of the frames while a deck is read
+/// does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_next_deck_read() -> mpsc::Sender<()> {
+    let (send, receive) = mpsc::channel();
+    READ_HOLD.set(Some(receive));
+    send
 }
 
 /// Whether a deck opened now is read away from the frame, as the
@@ -3655,12 +3668,20 @@ impl<T: Send + 'static> ReadAway<T> {
     fn start(read: impl FnOnce() -> T + Send + 'static) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         #[cfg(any(test, feature = "test-support"))]
-        let memory = super::deck_memory::assumed_machine_memory();
+        let (memory, hold) = (
+            super::deck_memory::assumed_machine_memory(),
+            READ_HOLD.take(),
+        );
         std::thread::Builder::new()
             .name("deck-read".to_owned())
             .spawn(move || {
                 #[cfg(any(test, feature = "test-support"))]
-                super::deck_memory::assume_machine_memory_here(memory);
+                {
+                    super::deck_memory::assume_machine_memory_here(memory);
+                    if let Some(hold) = hold {
+                        let _ = hold.recv_timeout(std::time::Duration::from_secs(20));
+                    }
+                }
                 if sender.send(read()).is_ok()
                     && let Some(wake) = DECK_READ_WAKER.get()
                 {

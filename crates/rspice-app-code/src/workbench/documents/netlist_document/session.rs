@@ -66,6 +66,11 @@ pub struct NetlistSession {
     views: Vec<(NetlistTab, EditorView)>,
     /// The left panel's sections and the split between them.
     panel: NetlistPanelLayout,
+    /// How many of `decks`, in tab order, the reopening has taken up: each
+    /// deck is reopened once, so a tab the reader closes while the decks
+    /// after it are read stays closed.
+    #[serde(skip)]
+    reopened: usize,
 }
 
 impl NetlistSession {
@@ -80,7 +85,10 @@ impl NetlistSession {
         generated: Option<NetlistDocumentId>,
     ) -> Self {
         if let Some(pending) = &netlist.pending_session {
-            return pending.clone();
+            return Self {
+                reopened: 0,
+                ..pending.clone()
+            };
         }
         let mut decks = netlist.decks.iter().map(|deck| deck.id).collect::<Vec<_>>();
         for id in netlist
@@ -135,6 +143,7 @@ impl NetlistSession {
             },
             views: Vec::new(),
             panel: netlist.panel,
+            reopened: 0,
         };
         // The views of the documents drawn since launch, then those of the
         // documents still to be drawn as the last launch left them.
@@ -217,7 +226,7 @@ pub fn reopen(
     runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
-    let Some(session) = netlist.pending_session.take() else {
+    let Some(mut session) = netlist.pending_session.take() else {
         return;
     };
     // A deck the reader opened since the launch, before the page was shown,
@@ -234,10 +243,32 @@ pub fn reopen(
         return;
     }
     let mut refusals = Vec::new();
-    // Each deck is read, in its tab's order, before the includes reopen
+    // Each deck is read once, in its tab's order, before the includes reopen
     // over it; a deck read away from the frame holds the rest until it
-    // lands.
-    for deck in session.decks.clone() {
+    // lands, or until the reader closes its tab.
+    if let Some(&last) = session
+        .reopened
+        .checked_sub(1)
+        .and_then(|at| session.decks.get(at))
+        && !landed(model, netlist, open_documents, runs, last, messages)
+    {
+        netlist.pending_session = Some(session);
+        return;
+    }
+    // A deck the reader took out of the project while the decks before it
+    // were being read was removed on purpose, so nothing is said of it.
+    let first = session.reopened == 0;
+    while let Some(&deck) = session.decks.get(session.reopened) {
+        session.reopened += 1;
+        let listed = model
+            .workspace
+            .content
+            .decks
+            .iter()
+            .any(|listed| listed.id == deck);
+        if !first && !listed {
+            continue;
+        }
         if !reopen_deck(model, netlist, open_documents, runs, deck, messages) {
             netlist.pending_session = Some(session);
             return;
@@ -318,21 +349,30 @@ fn reopen_deck(
 ) -> bool {
     use crate::workbench::documents::deck_files;
 
-    let reading = |netlist: &NetlistDocumentState| {
-        netlist
-            .reading_decks
-            .iter()
-            .any(|reading| reading.id == deck)
-    };
     if netlist.decks.contains(deck) || netlist.unreadable_decks.contains(&deck) {
         return true;
     }
-    if !reading(netlist)
+    if !being_read(netlist, deck)
         && let Err(refusal) =
             deck_files::restore_deck(model, netlist, open_documents, runs, deck, messages)
     {
         model.record(LogSeverity::Error, LogSource::Netlist, refusal);
     }
+    landed(model, netlist, open_documents, runs, deck, messages)
+}
+
+/// Take in a deck read that has landed, saying on the log what it came to:
+/// whether the restored session's deck `deck` is no longer being read.
+fn landed(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    deck: DeckId,
+    messages: MessageCatalog,
+) -> bool {
+    use crate::workbench::documents::deck_files;
+
     match deck_files::land_deck_read(model, netlist, open_documents, runs, false, messages) {
         Some(Ok(said)) => {
             model.record(LogSeverity::Info, LogSource::Netlist, said);
@@ -342,7 +382,15 @@ fn reopen_deck(
         }
         None => {}
     }
-    !reading(netlist)
+    !being_read(netlist, deck)
+}
+
+/// Whether the deck `deck` is being read away from the frame.
+fn being_read(netlist: &NetlistDocumentState, deck: DeckId) -> bool {
+    netlist
+        .reading_decks
+        .iter()
+        .any(|reading| reading.id == deck)
 }
 
 /// Put `tab` in front as its own route does, when it opened.
