@@ -9,7 +9,6 @@ mod lookahead;
 pub(crate) use lookahead::RESTART_AHEAD_EVERY_POINT;
 mod observations;
 mod views;
-use views::{ViewReaders, ViewsSynced};
 use crate::xspice::event_scheduler::EventLattice;
 use crate::xspice::event_scheduler::EventTarget;
 use crate::xspice::event_scheduler::ForeignEventTick;
@@ -20,6 +19,7 @@ use rspice_veriloga::canonical_ir::digital_link::{
     DigitalLinkedInstance, link_digital_plans,
 };
 use rspice_veriloga_runtime::absdelta::AbsDeltaState;
+use views::{ViewReaders, ViewsSynced};
 
 /// An analog model observes resolved values; it owns no process, driver or queue.
 #[derive(Clone)]
@@ -766,9 +766,7 @@ impl MixedDigitalCoordinator {
         // again: `$strobe` and `$monitor` print once, when time leaves it.
         digital.hold_monitor_region();
         let view_readers = Arc::new(ViewReaders::new(digital.plan().signals.len(), &maps));
-        digital
-            .linked_changes_mut()
-            .watch(view_readers.watched());
+        digital.linked_changes_mut().watch(view_readers.watched());
         for (host, view) in hosts.iter_mut().zip(views) {
             if !event_nodes.is_empty() {
                 host.strip_event_boundaries(event_nodes);

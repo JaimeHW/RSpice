@@ -59,7 +59,10 @@ impl ViewReaders {
 
     /// Per store signal, whether any instance reads it: what the store logs.
     pub(super) fn watched(&self) -> Arc<[bool]> {
-        self.start.windows(2).map(|pair| pair[1] > pair[0]).collect()
+        self.start
+            .windows(2)
+            .map(|pair| pair[1] > pair[0])
+            .collect()
     }
 }
 
@@ -114,8 +117,7 @@ impl MixedDigitalCoordinator {
                 visit.dedup();
                 for &index in &visit {
                     let index = index as usize;
-                    if let (Some(host), Some(map)) = (hosts.get_mut(index), self.maps.get(index))
-                    {
+                    if let (Some(host), Some(map)) = (hosts.get_mut(index), self.maps.get(index)) {
                         changed |= refresh_view(&self.digital, host, map)?;
                     }
                 }
@@ -137,8 +139,8 @@ impl MixedDigitalCoordinator {
             }
         }
         let log = self.digital.linked_changes();
-        self.views_synced.0 = (log.is_watching() && !self.digital.analog_edges().is_raised())
-            .then(|| Synced {
+        self.views_synced.0 =
+            (log.is_watching() && !self.digital.analog_edges().is_raised()).then(|| Synced {
                 epoch: log.epoch(),
                 len: log.len(),
             });
