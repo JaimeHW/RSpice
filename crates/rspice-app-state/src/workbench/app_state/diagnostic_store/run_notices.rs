@@ -69,7 +69,7 @@ const DEFAULT_INTERFACES_CODE: &str = "RUN-PSPICE-DEFAULT-INTERFACES";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 14] = [
+const NOTICE_CODES: [&str; 15] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
