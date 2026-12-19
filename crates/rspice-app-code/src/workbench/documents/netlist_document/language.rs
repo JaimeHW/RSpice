@@ -851,12 +851,7 @@ impl NetlistProjectIndex {
             .filter(|(_, hits)| !hits.is_empty())
             .map(|(file, mut hits)| {
                 hits.sort_by_key(|hit| (hit.location.line, hit.location.column));
-                let name = match self.files.get(file) {
-                    Some(indexed) if file == 0 && indexed.root == NetlistRoot::Generated => {
-                        messages.text(MessageId::CodeGeneratedNetlist)
-                    }
-                    _ => file_name_of(&self.files, file).to_owned(),
-                };
+                let name = self.shown_file_name(file, messages).into_owned();
                 ProjectSearchFile { name, hits }
             })
             .collect()
@@ -871,6 +866,21 @@ impl NetlistProjectIndex {
     /// The name the reader knows file `file` of the index by.
     pub(crate) fn file_name(&self, file: usize) -> &str {
         file_name_of(&self.files, file)
+    }
+
+    /// File `file` as the page names it: the Generated netlist by that
+    /// name, every other file by its own.
+    pub(crate) fn shown_file_name(
+        &self,
+        file: usize,
+        messages: MessageCatalog,
+    ) -> std::borrow::Cow<'_, str> {
+        match self.files.get(file) {
+            Some(indexed) if file == 0 && indexed.root == NetlistRoot::Generated => {
+                std::borrow::Cow::Owned(messages.text(MessageId::CodeGeneratedNetlist))
+            }
+            _ => std::borrow::Cow::Borrowed(file_name_of(&self.files, file)),
+        }
     }
 
     /// The root the index was built for.

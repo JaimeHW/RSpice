@@ -104,7 +104,7 @@ impl KeptCard {
             MessageId::NetlistDetailsUser,
             &[
                 ("name", &card.head()),
-                ("file", self.index.file_name(location.file)),
+                ("file", &self.index.shown_file_name(location.file, messages)),
                 ("line", &location.line.to_string()),
             ],
         )
@@ -285,13 +285,14 @@ impl NetlistProjectIndex {
         }
     }
 
-    /// Where symbol `symbol` is defined: "models.inc, line 2".
+    /// Where symbol `symbol` is defined: "models.inc, line 2", or
+    /// "Generated netlist, line 7".
     fn place_of(&self, symbol: usize, messages: MessageCatalog) -> Option<String> {
         let location = self.deck.symbol(symbol)?.location();
         Some(messages.format(
             MessageId::NetlistDetailsPlace,
             &[
-                ("file", self.file_name(location.file)),
+                ("file", &self.shown_file_name(location.file, messages)),
                 ("line", &location.line.to_string()),
             ],
         ))
