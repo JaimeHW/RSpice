@@ -692,7 +692,14 @@ fn status_item_sized(
         );
     }
 
-    let mut text_x = rect.left() + padding_x;
+    // A cell after the first starts between pixels, where its mark smears
+    // across one more column and its words round on their own, closing the
+    // gap between them by a pixel or two. Snapped, every cell sets its mark
+    // and words apart as the first one does.
+    let mut text_x = {
+        use egui::emath::GuiRounding;
+        (rect.left() + padding_x).round_to_pixels(ui.pixels_per_point())
+    };
     if !matches!(item.mark, StatusMark::None) {
         let mark_rect = egui::Rect::from_center_size(
             egui::pos2(text_x + mark_size * 0.5, rect.center().y),
