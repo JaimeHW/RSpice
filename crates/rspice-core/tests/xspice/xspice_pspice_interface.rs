@@ -13,6 +13,7 @@
 
 use rspice_core::engine::{Engine, TransientResult};
 use rspice_core::netlist::Netlist;
+use rspice_core::notice::{EngineNotice, NoticeCollector};
 
 fn run(deck: &str, tstop: f64, max_step: f64) -> TransientResult {
     let netlist = Netlist::parse(deck).unwrap_or_else(|err| panic!("deck parses: {err}"));
@@ -181,4 +182,327 @@ fn a_state_the_dinput_card_does_not_model_stops_the_run() {
             .contains("its digital net sent state 1 at"),
         "{error}"
     );
+}
+
+//=============================================================================
+// Interfaces at analog nodes
+//=============================================================================
+
+/// The step the interface tests resolve their edges to.
+const FINE: f64 = 5e-12;
+
+fn voltage_at(result: &TransientResult, node: &str, time: f64) -> f64 {
+    let points = voltages(result, node);
+    let after = points
+        .iter()
+        .position(|(t, _)| *t >= time)
+        .unwrap_or_else(|| panic!("{node} ends before {time:e}"));
+    if after == 0 {
+        return points[0].1;
+    }
+    let ((t0, v0), (t1, v1)) = (points[after - 1], points[after]);
+    v0 + (v1 - v0) * (time - t0) / (t1 - t0)
+}
+
+fn assert_close(label: &str, got: f64, expected: f64, tolerance: f64) {
+    assert!(
+        (got - expected).abs() <= tolerance,
+        "{label}: {got} V, expected {expected} V within {tolerance} V"
+    );
+}
+
+/// When the net first goes to the state `token` names, at any strength.
+fn first_transition_to(result: &TransientResult, node: &str, token: &str) -> f64 {
+    let transitions = transitions(result, node);
+    transitions
+        .iter()
+        .find(|(_, value)| value.starts_with(token))
+        .map(|(time, _)| *time)
+        .unwrap_or_else(|| panic!("{node} never goes to {token}: {transitions:?}"))
+}
+
+/// An edge an interface reads at the first step after `expected`.
+fn assert_edge(label: &str, got: f64, expected: f64) {
+    assert!(
+        got >= expected - 1e-13 && got <= expected + 2.0 * FINE,
+        "{label} at {got:e} s, expected at {expected:e} s, at most two steps late"
+    );
+}
+
+const INVERTER_CARDS: &str = "\
+.model D0_GATE UGATE (TPLHTY=5n TPHLTY=5n)
+.model IO_STD UIO (DRVH=96.4 DRVL=104)
+";
+
+/// The middle node's share of a 5 V drive through 1 ohm against 1 Gohm,
+/// loaded by 10 kohm and an O device's 1 Tohm.
+const MID_HIGH: f64 = 4.999_500_044_991_000_5;
+
+/// PSpice gives each U pin an interface at its own device's supply: U1's
+/// output drives `mid` between ground and 5 V, and U2's input reads it
+/// against half of 3.3 V. The default per-pin DtoA's resistances move
+/// geometrically over 1 ns from 1 Gohm/1 ohm to 1 ohm/1 Gohm, so loaded by
+/// 10 kohm the node falls through 1.65 V 0.4709 ns into the switch; at 2.5 V,
+/// half U1's supply, it would be 0.4402 ns.
+#[test]
+fn u_devices_at_different_supplies_on_one_net_each_convert_at_their_own() {
+    let deck = format!(
+        "* Two U inverters with different supplies on one analog net\n\
+         VDD vdd 0 5\n\
+         VCC vcc 0 3.3\n\
+         VIN in 0 PULSE(0 5 10n 1n 1n 50n 100n)\n\
+         U1 INV vdd 0 in mid D0_GATE IO_STD\n\
+         U2 INV vcc 0 mid out D0_GATE IO_STD\n\
+         Rm mid 0 10k\n\
+         RL out 0 10k\n\
+         {INVERTER_CARDS}.end\n"
+    );
+    let result = run(&deck, 40e-9, FINE);
+    assert_close(
+        "V(mid) high",
+        voltage_at(&result, "mid", 5e-9),
+        MID_HIGH,
+        1e-6,
+    );
+    assert_close(
+        "V(mid) low",
+        voltage_at(&result, "mid", 40e-9),
+        MID_HIGH * 1e-9,
+        1e-6,
+    );
+    assert_close("V(out) low", voltage_at(&result, "out", 5e-9), 0.0, 1e-6);
+    assert_close("V(out) high", voltage_at(&result, "out", 40e-9), 3.3, 1e-6);
+
+    // U1's input converts through the net's adc_bridge, 1 ns late.
+    let driven = first_transition_to(&result, "MID$DTOA", "0");
+    assert_edge("U1's output", driven, 16.5e-9);
+    let read = first_transition_to(&result, "MID$ATOD", "0");
+    assert_edge("U2's input", read - driven, 0.470_915e-9);
+    let out = first_transition_to(&result, "OUT", "1");
+    assert!(
+        (out - read - 5e-9).abs() < 1e-13,
+        "U2 switches 5 ns after its input: {out:e}"
+    );
+}
+
+/// A device whose DGND a rail holds at 1 V reads its input 2 V above it,
+/// half of 5 V less 1 V, and drives its output between 1 V and 5 V.
+#[test]
+fn a_u_device_whose_dgnd_is_held_off_ground_converts_against_it() {
+    let deck = format!(
+        "* A U inverter whose DGND is held at 1 V\n\
+         VDD vdd 0 5\n\
+         VG vg 0 1\n\
+         VIN in 0 PULSE(0 5 10n 1n 1n 50n 100n)\n\
+         U1 INV vdd vg in out D0_GATE IO_STD\n\
+         RL out 0 10k\n\
+         {INVERTER_CARDS}.end\n"
+    );
+    let result = run(&deck, 40e-9, FINE);
+    let share = 1.0 / (1.0 + 1e-9 + 1e-4 + 1e-12);
+    assert_close(
+        "V(out) high",
+        voltage_at(&result, "out", 5e-9),
+        (5.0 + 1e-9) * share,
+        1e-6,
+    );
+    assert_close(
+        "V(out) low",
+        voltage_at(&result, "out", 40e-9),
+        (5e-9 + 1.0) * share,
+        1e-6,
+    );
+    let read = first_transition_to(&result, "IN$ATOD", "1");
+    assert_edge("U1's input", read, 10.6e-9);
+    let driven = first_transition_to(&result, "OUT$DTOA", "0");
+    assert!(
+        (driven - read - 5e-9).abs() < 1e-13,
+        "U1 switches 5 ns after its input: {driven:e}"
+    );
+}
+
+/// PSpice calls `DIGIFPWR` for the interfaces, which holds `$G_DPWR` at 5 V:
+/// a divider hung from it reads half.
+#[test]
+fn digifpwr_holds_an_undriven_global_supply_an_analog_element_uses() {
+    let deck = format!(
+        "* An analog divider on the undriven $G_DPWR\n\
+         VIN in 0 PULSE(0 5 10n 1n 1n 50n 100n)\n\
+         U1 INV $G_DPWR $G_DGND in out D0_GATE IO_STD\n\
+         RL out 0 10k\n\
+         RP pu $G_DPWR 10k\n\
+         RD pu 0 10k\n\
+         {INVERTER_CARDS}.end\n"
+    );
+    let result = run(&deck, 40e-9, 0.5e-9);
+    for time in [5e-9, 40e-9] {
+        assert_close(
+            "V($G_DPWR)",
+            voltage_at(&result, "$G_DPWR", time),
+            5.0,
+            1e-9,
+        );
+        assert_close("V(pu)", voltage_at(&result, "pu", time), 2.5, 1e-9);
+    }
+    assert_close("V(out) high", voltage_at(&result, "out", 5e-9), 5.0, 1e-6);
+}
+
+/// Where the deck defines the interface subcircuits and the power supply an
+/// I/O model names, PSpice calls them, passing the model's DRVH: here the
+/// DtoA loads its node with 1 kohm per ohm of DRVH, and the supply holds
+/// `$G_DPWR` at 3.3 V. The AtoD's O device reads the ramp up through 1.4 V
+/// and down through 1.2 V.
+#[test]
+fn a_deck_that_defines_its_interfaces_and_supply_converts_through_them() {
+    let deck = "\
+* PSpice interfaces the deck defines
+VIN in 0 PWL(0 0 10n 5 20n 0)
+U1 INV $G_DPWR $G_DGND in out D0_GATE IO_T
+RL out 0 10k
+.model D0_GATE UGATE (TPLHTY=5n TPHLTY=5n)
+.model IO_T UIO (ATOD1=\"ATOD_T\" DTOA1=\"DTOA_T\" DIGPOWER=\"PWR_T\" DRVH=10 DRVL=20)
+.subckt ATOD_T A D DPWR DGND PARAMS: CAPACITANCE=0
+O0 A DGND DO_T DGTLNET=D IO_T
+.ends
+.subckt DTOA_T D A DPWR DGND PARAMS: DRVL=0 DRVH=0 CAPACITANCE=0
+N0 A DGND DPWR DIN_T DGTLNET=D IO_T
+RD A DGND {1k*DRVH}
+.ends
+.subckt PWR_T AGND OPTIONAL: DPWR=$G_DPWR DGND=$G_DGND PARAMS: VOLTAGE=3.3
+VDPWR DPWR DGND {VOLTAGE}
+VDGND DGND AGND 0
+.ends
+.model DO_T DOUTPUT(S0NAME=\"0\" S0VLO=-1 S0VHI=1.4 S1NAME=\"1\" S1VLO=1.2 S1VHI=6)
+.model DIN_T DINPUT(S0NAME=\"0\" S0TSW=1n S0RLO=10 S0RHI=1meg
++ S1NAME=\"1\" S1TSW=1n S1RLO=1meg S1RHI=10)
+.end
+";
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let result = run(deck, 30e-9, FINE);
+    // 3.3 V through 10 ohm, against 1 Mohm, 10 kohm and DRVH's 10 kohm.
+    let high = 3.3 * 0.1 / (0.1 + 1e-6 + 2e-4);
+    assert_close(
+        "V($G_DPWR)",
+        voltage_at(&result, "$G_DPWR", 5e-9),
+        3.3,
+        1e-9,
+    );
+    assert_close("V(out) high", voltage_at(&result, "out", 5e-9), high, 1e-6);
+    assert_close(
+        "V(out) low",
+        voltage_at(&result, "out", 12e-9),
+        high * 1e-5,
+        1e-6,
+    );
+    assert_edge(
+        "the rising read",
+        first_transition_to(&result, "IN$ATOD", "1"),
+        2.8e-9,
+    );
+    assert_edge(
+        "the falling read",
+        first_transition_to(&result, "IN$ATOD", "0"),
+        17.6e-9,
+    );
+    assert_eq!(
+        transitions(&result, "OUT$DTOA")
+            .iter()
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
+        ["0s", "1s"]
+    );
+    let defaulted: Vec<_> = collector
+        .take()
+        .into_iter()
+        .filter(|recorded| matches!(recorded.notice, EngineNotice::DefaultInterfaces { .. }))
+        .collect();
+    assert!(defaulted.is_empty(), "{defaulted:#?}");
+}
+
+/// A device whose I/O model or interfaces the deck does not define converts
+/// through RSpice's default converters, and the run says so once, naming
+/// what is missing.
+#[test]
+fn u_devices_without_their_interfaces_say_so_once() {
+    let deck = format!(
+        "* PSpice U-devices whose interfaces the deck does not define\n\
+         VIN in 0 PULSE(0 5 10n 1n 1n 50n 100n)\n\
+         U1 INV $G_DPWR $G_DGND in o1 D0_GATE IO_STD\n\
+         U2 INV $G_DPWR $G_DGND in o2 D0_GATE\n\
+         U3 INV $G_DPWR $G_DGND in o3 D0_GATE IO_X\n\
+         R1 o1 0 10k\n\
+         R2 o2 0 10k\n\
+         R3 o3 0 10k\n\
+         {INVERTER_CARDS}.end\n"
+    );
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let result = run(&deck, 40e-9, 0.5e-9);
+    for node in ["o1", "o2", "o3"] {
+        assert_close(node, voltage_at(&result, node, 5e-9), 5.0, 1e-6);
+    }
+    let defaulted: Vec<_> = collector
+        .take()
+        .into_iter()
+        .filter_map(|recorded| match recorded.notice {
+            EngineNotice::DefaultInterfaces {
+                devices,
+                missing,
+                unnamed,
+            } => Some((devices, missing, unnamed)),
+            _ => None,
+        })
+        .collect();
+    let owned = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        defaulted,
+        [(
+            owned(&["U1", "U2", "U3"]),
+            owned(&["AtoDDefault", "DtoADefault", "IO_X"]),
+            owned(&["U2"]),
+        )]
+    );
+}
+
+/// Two tri-state buffers share a bus that 10 kohm pulls toward 2 V. PSpice
+/// gives each output a DtoA of its own, and a DtoA at Z drives through
+/// neither rail, so with both released the pull wins: 2 V, less what the
+/// four 1 Gohm legs take. Enabled in turn, U1 drives a 1 high and U2 a 0
+/// low through 1 ohm. (Converting the bus once, an ideal source would hold
+/// it at half the supply while both are released.)
+#[test]
+fn tri_state_outputs_on_one_bus_let_go_of_it_at_z() {
+    let deck = "\
+* Two tri-state U drivers on one analog bus
+VA a 0 5
+VB b 0 0
+VE1 e1 0 PWL(0 0 10n 0 10.1n 5 30n 5 30.1n 0)
+VE2 e2 0 PWL(0 0 40n 0 40.1n 5 60n 5 60.1n 0)
+U1 BUF3 $G_DPWR $G_DGND a e1 bus DLY IO_STD
+U2 BUF3 $G_DPWR $G_DGND b e2 bus DLY IO_STD
+RL bus vp 10k
+VP vp 0 2
+.model DLY UTGATE (TPLHTY=2n TPHLTY=2n TPZHTY=2n TPZLTY=2n TPHZTY=2n TPLZTY=2n)
+.model IO_STD UIO (DRVH=96.4 DRVL=104)
+.end
+";
+    let result = run(deck, 80e-9, 0.1e-9);
+    let released = (2.0 * 1e-4 + 5.0 * 2e-9) / (1e-4 + 4e-9);
+    let one = (5.0 + 5e-9 + 2.0 * 1e-4) / (1.0 + 3e-9 + 1e-4);
+    let zero = (1e-8 + 2.0 * 1e-4) / (1.0 + 3e-9 + 1e-4);
+    for (time, expected, label) in [
+        (5e-9, released, "both released"),
+        (20e-9, one, "U1 drives 1"),
+        (37e-9, released, "both released again"),
+        (50e-9, zero, "U2 drives 0"),
+        (75e-9, released, "both released at the end"),
+    ] {
+        assert_close(label, voltage_at(&result, "bus", time), expected, 1e-6);
+    }
 }

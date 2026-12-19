@@ -4100,11 +4100,6 @@ fn normalize_pspice_u_timing_aliases_with_abort(
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     ensure_parse_not_aborted(abort)?;
-    if let Some(note) =
-        elements::pspice_converter_io_model_note(&state.elements, &state.subcircuits)
-    {
-        state.diagnostics.push(note);
-    }
     let source_models = state.models.clone();
     let mut existing_names: HashSet<String> = state
         .models

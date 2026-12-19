@@ -75,6 +75,7 @@ mod boundary_supply;
 mod builtin_models;
 mod code_model_translation;
 mod electronic_load;
+mod pspice_interfaces;
 mod transmission_lines;
 mod vector_inputs;
 mod xspice_ports;
@@ -7410,20 +7411,34 @@ impl Engine {
         circuit.parameter_direction = parameter_direction;
         *instance_cards = flattened.external_instance_origins;
         let mut flat_elements = flattened.elements;
+        let mut scoped_models = flattened.scoped_models;
+        // Where a PSpice U-device's pin meets an analog node, PSpice puts an
+        // interface; so does RSpice, before any element is built.
+        pspice_interfaces::generate(
+            netlist,
+            &circuit.xspice_registry,
+            &mut flat_elements,
+            &mut scoped_models,
+            reference,
+            FlattenerConfig {
+                max_depth: self.config.resource_limits.max_hierarchy_depth,
+                max_elements: self.config.resource_limits.max_flattened_elements,
+                ..FlattenerConfig::default()
+            },
+            abort,
+        )?
+        .report();
         abort.observe_phase(crate::abort_signal::EnginePhase::Preparing {
             devices: flat_elements.len(),
         });
         let requires_statistical_materialization =
             !netlist.spectre_statistics.variations.is_empty();
         let mut effective_model_netlist;
-        let netlist = if flattened.scoped_models.is_empty() && !requires_statistical_materialization
-        {
+        let netlist = if scoped_models.is_empty() && !requires_statistical_materialization {
             netlist
         } else {
             effective_model_netlist = netlist.clone();
-            effective_model_netlist
-                .models
-                .extend(flattened.scoped_models);
+            effective_model_netlist.models.extend(scoped_models);
             if requires_statistical_materialization {
                 // A coordinate the deck stamps for its own sweep is solved at
                 // its temperature. A trial the deck names is drawn at one

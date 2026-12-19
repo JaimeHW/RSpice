@@ -3,8 +3,7 @@
 use super::*;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
-    DiagnosticSeverity, ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole,
-    XspicePort,
+    ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole, XspicePort,
 };
 
 /// Reads `Rname node node value` straight from its fields when the value is
@@ -2701,9 +2700,8 @@ const PSPICE_CONVERTER_BITS_MAX: usize = 52;
 /// a conversion is busy, is `~rdy`. `DAC(n) dpwr dgnd out ref gnd msb..lsb`
 /// drives `out` over the same span. The bits are listed least significant
 /// first, so PSpice's order is reversed. The builder takes the delays from
-/// the `UADC`/`UDAC` timing card. The digital pins convert at analog
-/// boundaries at the power pins' supply, as every other U-device's do; the
-/// I/O model is dropped, which [`pspice_converter_io_model_note`] states.
+/// the `UADC`/`UDAC` timing card. Where the digital pins meet analog nodes,
+/// the I/O model's interfaces convert them, as every other U-device's do.
 fn parse_pspice_u_converter(
     name: &str,
     fields: &[String],
@@ -2810,44 +2808,6 @@ fn parse_pspice_u_converter(
     };
     push_pspice_u_xspice_element_with_timing(elements, name.to_string(), model, ports, timing);
     Ok(())
-}
-
-/// The note a deck with PSpice `ADC`/`DAC` primitives gets once, naming
-/// each: their I/O models are dropped. Read before the timing cards are
-/// resolved, while the converters still carry them.
-pub(super) fn pspice_converter_io_model_note(
-    elements: &[Element],
-    subcircuits: &[SubcircuitDef],
-) -> Option<ParseDiagnostic> {
-    let mut every = elements.iter().collect();
-    subcircuit_elements(subcircuits, &mut every);
-    let converters: Vec<&str> = every
-        .into_iter()
-        .filter_map(|element| match &element.kind {
-            ElementKind::Xspice {
-                model,
-                pspice_u_timing: Some(_),
-                ..
-            } if model == "adc" || model == "dac" => Some(element.name.as_str()),
-            _ => None,
-        })
-        .collect();
-    let (last, others) = converters.split_last()?;
-    let names = if others.is_empty() {
-        (*last).to_owned()
-    } else {
-        format!("{} and {last}", others.join(", "))
-    };
-    let mut note = ParseDiagnostic::warning(
-        0,
-        "pspice-converter-io-model",
-        format!(
-            "RSpice converts the digital pins of {names} at analog boundaries at their DPWR \
-             supply, not through PSpice I/O models"
-        ),
-    );
-    note.severity = DiagnosticSeverity::Note;
-    Some(note)
 }
 
 fn parse_pspice_u_add(

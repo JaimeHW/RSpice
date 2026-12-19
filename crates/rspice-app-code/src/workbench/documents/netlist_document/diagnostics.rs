@@ -444,10 +444,6 @@ pub(super) const CONTROL_DROPPED_CODE: &str = "SPICE-CONTROL-DROPPED";
 /// declarative directive.
 pub(super) const CONTROL_PROMOTED_CODE: &str = "SPICE-CONTROL-PROMOTED";
 
-/// Canonical code for the note that a deck's PSpice `ADC`/`DAC` primitives
-/// dropped their power pins and I/O models.
-const PSPICE_IO_MODEL_CODE: &str = "SPICE-PSPICE-IO-MODEL";
-
 pub(super) fn parser_diagnostics(
     netlist: &rspice_core::Netlist,
     editor_source_path: Option<&std::path::Path>,
@@ -472,7 +468,6 @@ pub(super) fn parser_diagnostics(
                 "rspice.netlist.parser",
                 match diagnostic.code.as_str() {
                     "control-command-dropped" => CONTROL_DROPPED_CODE,
-                    "pspice-converter-io-model" => PSPICE_IO_MODEL_CODE,
                     _ => "SPICE-PARSER-WARNING",
                 },
                 match diagnostic.severity {

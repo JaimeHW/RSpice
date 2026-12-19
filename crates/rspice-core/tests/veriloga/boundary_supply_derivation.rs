@@ -606,34 +606,3 @@ fn a_library_part_converts_at_the_rail_its_optional_pins_reach() {
         );
     }
 }
-
-#[test]
-fn u_devices_at_different_supplies_on_one_net_are_refused() {
-    let deck = u_inverter_deck(
-        "VDD vdd 0 5\nVCC vcc 0 3.3\nRm mid 0 10k\n",
-        "U1 INV vdd 0 in mid D0_GATE IO_STD\nU2 INV vcc 0 mid out D0_GATE IO_STD",
-    );
-    let error = build_error(&deck);
-    println!("SUPPLY refusal={error}");
-    assert!(
-        error.contains(
-            "boundary net 'MID' connects U-device U1, whose DPWR net 'VDD' is at 5 V, \
-             and U-device U2, whose DPWR net 'VCC' is at 3.3 V"
-        ),
-        "the refusal names both devices and both levels, got: {error}"
-    );
-}
-
-#[test]
-fn a_u_device_whose_dgnd_is_off_ground_is_refused() {
-    let deck = u_inverter_deck(
-        "VDD vdd 0 5\nVG vg 0 1\n",
-        "U1 INV vdd vg in out D0_GATE IO_STD",
-    );
-    let error = build_error(&deck);
-    println!("SUPPLY refusal={error}");
-    assert!(
-        error.contains("U-device U1, whose DGND net 'VG' is held at 1 V by VG"),
-        "the refusal names the device, the net and its level, got: {error}"
-    );
-}

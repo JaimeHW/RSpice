@@ -59,9 +59,12 @@ const SUPPLY_LEVEL_TOLERANCE: crate::Value = 1e-9;
 /// supplies").
 const PSPICE_DEFAULT_DPWR: &str = "$G_DPWR";
 
-/// The level `DIGIFPWR` gives `$G_DPWR`, in volts. Its ground, `$G_DGND`, is
-/// at 0 V.
+/// The level `DIGIFPWR` gives `$G_DPWR`, in volts, above its ground,
+/// `$G_DGND`, which it holds at 0 V.
 const PSPICE_DEFAULT_DIGITAL_SUPPLY: crate::Value = 5.0;
+
+/// PSpice's global digital ground net.
+const PSPICE_DEFAULT_DGND: &str = "$G_DGND";
 
 /// A PSpice U-device's digital power and ground pins, which PSpice converts
 /// each of its analog boundaries against.
@@ -107,9 +110,30 @@ pub(super) enum SupplyDerivation {
         level: crate::Value,
         node: Option<String>,
     },
-    /// The U-devices on this net name supplies one converter per net cannot
-    /// follow: DPWR levels that differ, or a DGND above ground.
+    /// A U-device on this net has power pins that name no one supply, or a
+    /// pin the interface generator could not give converters of its own.
     DeviceRefused { reason: String },
+}
+
+/// What one PSpice U-device's power pins say of the supply its pins convert
+/// at.
+#[derive(Debug, Clone)]
+pub(super) enum DeviceSupply {
+    /// Its DGND is ground, as it is when no rail holds it off 0 V, and its
+    /// DPWR is at `level`: on the one rail that reaches it, for `live`, or
+    /// else PSpice's undriven `$G_DPWR`.
+    Grounded { level: crate::Value, live: bool },
+    /// A rail holds its DGND at `ground`, and its DPWR is at `level`, above
+    /// it.
+    Offset {
+        level: crate::Value,
+        ground: crate::Value,
+    },
+    /// No rail reaches its DPWR, and its DGND is ground: it names no supply.
+    Unnamed,
+    /// Its power pins name no one supply, for the reason given, said of the
+    /// device.
+    Refused(String),
 }
 
 #[cfg(feature = "veriloga")]
@@ -230,10 +254,12 @@ impl<'a> BoundarySupplies<'a> {
     /// A device's DPWR net converts at the one rail that reaches it, bound
     /// live; an undriven `$G_DPWR` at PSpice's default 5 V; a DPWR net no rail
     /// reaches names nothing, and the net falls back to the rails that reach
-    /// it. PSpice gives every device pin its own converter while RSpice
-    /// converts a net once, so devices whose supplies disagree are refused,
-    /// and so is a DGND a rail holds above ground, because the converters
-    /// are referenced to ground.
+    /// it. PSpice gives every device pin an interface at its own device's
+    /// supply, and the interface generator ([`super::pspice_interfaces`])
+    /// has given pins of their own every pin whose devices disagree, or whose
+    /// DGND is held off ground, so the devices left on one net share a
+    /// grounded supply. What can still be refused is a device whose power
+    /// pins name no one supply, and a pin the generator could not move.
     fn device_supply(&self, node_label: &str) -> Option<ResolvedSupply> {
         let devices = self.device_power.get(&node_label.to_ascii_uppercase())?;
         let refused = |reason: String| ResolvedSupply {
@@ -242,36 +268,24 @@ impl<'a> BoundarySupplies<'a> {
         };
         let mut supplies: Vec<(&DevicePowerPins, crate::Value, Option<&str>)> = Vec::new();
         for pins in devices {
-            if let Some(rail) = self.distinct_rails(&pins.dgnd).first() {
-                return Some(refused(format!(
-                    "boundary net '{node_label}' connects U-device {}, whose DGND net '{}' is \
-                     held at {} V by {}. PSpice converts the device's pins against that net, but \
-                     RSpice's boundary converters are referenced to ground, so it will not \
-                     convert them.",
-                    pins.device, pins.dgnd, rail.level, rail.source
-                )));
-            }
-            match self.distinct_rails(&pins.dpwr).as_slice() {
-                [] if pins.dpwr.eq_ignore_ascii_case(PSPICE_DEFAULT_DPWR) => {
-                    supplies.push((pins, PSPICE_DEFAULT_DIGITAL_SUPPLY, None));
-                }
-                [] => {}
-                [only] => supplies.push((pins, only.level, Some(pins.dpwr.as_str()))),
-                many => {
-                    let named = many
-                        .iter()
-                        .map(|rail| format!("{} = {} V", rail.source, rail.level))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+            match self.device_supply_of(&pins.dpwr, &pins.dgnd) {
+                DeviceSupply::Refused(reason) => {
                     return Some(refused(format!(
-                        "boundary net '{node_label}' connects U-device {}, whose DPWR net '{}' \
-                         is reached by {} supply rails at different levels ({named}); RSpice \
-                         will not choose one of them for you.",
-                        pins.device,
-                        pins.dpwr,
-                        many.len()
+                        "boundary net '{node_label}' connects U-device {}, {reason}",
+                        pins.device
                     )));
                 }
+                DeviceSupply::Offset { ground, .. } => {
+                    return Some(refused(format!(
+                        "boundary net '{node_label}' connects U-device {}, whose DGND net '{}' \
+                         is held at {ground} V, through {UNMOVED_PIN}",
+                        pins.device, pins.dgnd
+                    )));
+                }
+                DeviceSupply::Grounded { level, live } => {
+                    supplies.push((pins, level, live.then_some(pins.dpwr.as_str())));
+                }
+                DeviceSupply::Unnamed => {}
             }
         }
         let ((first, level, node), rest) = supplies.split_first()?;
@@ -281,9 +295,8 @@ impl<'a> BoundarySupplies<'a> {
         {
             return Some(refused(format!(
                 "boundary net '{node_label}' connects U-device {}, whose DPWR net '{}' is at {level} \
-                 V, and U-device {}, whose DPWR net '{}' is at {other_level} V. PSpice converts \
-                 each device's pins at its own supply, but RSpice converts a net once, so it will \
-                 not choose one of them.",
+                 V, and U-device {}, whose DPWR net '{}' is at {other_level} V, through \
+                 {UNMOVED_PIN}",
                 first.device, first.dpwr, other.device, other.dpwr
             )));
         }
@@ -299,6 +312,84 @@ impl<'a> BoundarySupplies<'a> {
                 node: shared_node.map(str::to_string),
             },
         })
+    }
+
+    /// What one U-device's power pins, `dpwr` and `dgnd`, say of its
+    /// supply.
+    ///
+    /// A DGND a 0 V rail holds is ground. PSpice's `DIGIFPWR` holds an
+    /// undriven `$G_DPWR` 5 V above `$G_DGND`.
+    pub(super) fn device_supply_of(&self, dpwr: &str, dgnd: &str) -> DeviceSupply {
+        let named = |rails: &[&crate::netlist::SupplyRail]| {
+            rails
+                .iter()
+                .map(|rail| format!("{} = {} V", rail.source, rail.level))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let ground = match self.distinct_rails(dgnd).as_slice() {
+            [] => None,
+            [only] if same_level(only.level, 0.0) => None,
+            [only] => Some(*only),
+            many => {
+                return DeviceSupply::Refused(format!(
+                    "whose DGND net '{dgnd}' is reached by {} supply rails at different levels \
+                     ({}); RSpice will not choose one of them for you.",
+                    many.len(),
+                    named(many)
+                ));
+            }
+        };
+        let (level, live) = match self.distinct_rails(dpwr).as_slice() {
+            [] if dpwr.eq_ignore_ascii_case(PSPICE_DEFAULT_DPWR) => (
+                PSPICE_DEFAULT_DIGITAL_SUPPLY + self.ground_level(PSPICE_DEFAULT_DGND),
+                false,
+            ),
+            [] => {
+                return match ground {
+                    None => DeviceSupply::Unnamed,
+                    Some(rail) => DeviceSupply::Refused(format!(
+                        "whose DGND net '{dgnd}' is held at {} V by {}, while no supply \
+                         reaches its DPWR net '{dpwr}'.",
+                        rail.level, rail.source
+                    )),
+                };
+            }
+            [only] => (only.level, true),
+            many => {
+                return DeviceSupply::Refused(format!(
+                    "whose DPWR net '{dpwr}' is reached by {} supply rails at different levels \
+                     ({}); RSpice will not choose one of them for you.",
+                    many.len(),
+                    named(many)
+                ));
+            }
+        };
+        match ground {
+            None => DeviceSupply::Grounded { level, live },
+            Some(rail) if level > rail.level => DeviceSupply::Offset {
+                level,
+                ground: rail.level,
+            },
+            Some(rail) => DeviceSupply::Refused(format!(
+                "whose DPWR net '{dpwr}', at {level} V, is not above its DGND net '{dgnd}', held \
+                 at {} V by {}.",
+                rail.level, rail.source
+            )),
+        }
+    }
+
+    /// The level of the one rail that holds `net`, or 0 V.
+    fn ground_level(&self, net: &str) -> crate::Value {
+        match self.distinct_rails(net).as_slice() {
+            [only] => only.level,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether any rail reaches `net`.
+    pub(super) fn is_reached(&self, net: &str) -> bool {
+        !self.reachability().rails_reaching(net).is_empty()
     }
 
     /// The rails that reach `node_label`, one per distinct level.
@@ -678,6 +769,13 @@ fn device_power_by_net(elements: &[Element]) -> BTreeMap<String, Vec<DevicePower
     by_net
 }
 
-fn same_level(left: crate::Value, right: crate::Value) -> bool {
+/// What a refusal says of a U-device pin that kept its net's converter where
+/// its supply needed one of its own. The interface generator gives one to
+/// every input and output pin on a node it finds analog, so this is a node
+/// the circuit made analog in a way the generator did not see.
+const UNMOVED_PIN: &str = "a pin that kept the net's one converter: RSpice did not find what makes \
+                           the net analog before it gave pins converters of their own";
+
+pub(super) fn same_level(left: crate::Value, right: crate::Value) -> bool {
     (left - right).abs() <= SUPPLY_LEVEL_TOLERANCE * left.abs().max(right.abs()).max(1.0)
 }

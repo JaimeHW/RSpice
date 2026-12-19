@@ -914,22 +914,20 @@ fn a_pspice_adc_rounds_its_sample_and_a_pspice_dac_rebuilds_it() {
     }
 }
 
+/// The converters' digital pins meet no analog node, so PSpice would put no
+/// interface on them, and the run says nothing of the I/O model the deck
+/// does not define.
 #[test]
-fn a_pspice_converter_import_says_once_that_its_io_models_are_dropped() {
-    let netlist = Netlist::parse(PSPICE_CONVERTERS).expect("the deck parses");
-    let notes: Vec<_> = netlist
-        .diagnostics
-        .iter()
-        .filter(|note| note.code == "pspice-converter-io-model")
-        .map(|note| note.message.as_str())
+fn a_pspice_converter_whose_pins_meet_no_analog_node_has_no_interfaces() {
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    run(PSPICE_CONVERTERS, 2e-6, 20e-9);
+    let interfaces: Vec<_> = collector
+        .take()
+        .into_iter()
+        .filter(|recorded| matches!(recorded.notice, EngineNotice::DefaultInterfaces { .. }))
         .collect();
-    assert_eq!(
-        notes,
-        [
-            "RSpice converts the digital pins of U1 and U2 at analog boundaries at their DPWR \
-             supply, not through PSpice I/O models"
-        ]
-    );
+    assert!(interfaces.is_empty(), "{interfaces:#?}");
 }
 
 #[test]
