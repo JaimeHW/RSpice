@@ -609,6 +609,123 @@ fn tab_nodes(nodes: &[egui::accesskit::Node]) -> Vec<&egui::accesskit::Node> {
         .collect()
 }
 
+/// The Netlist page with a tab of each kind: the generated netlist, a deck,
+/// the deck's include and the last manual run's input.
+#[cfg(not(target_arch = "wasm32"))]
+fn netlist_session_of_every_tab() -> RSpiceApp {
+    use rspice_app_code::workbench::documents::netlist_document::{
+        NetlistRoot, open_netlist_dependency_from_root_in, open_run_deck_snapshot_in,
+    };
+    let mut app = RSpiceApp::test_instance();
+    app.state = multi_document_netlist_state();
+    let state = &mut app.state;
+    open_netlist_dependency_from_root_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        NetlistRoot::Deck,
+        DECK_INCLUDE,
+        state.workbench.messages(),
+    )
+    .expect("the deck's include opens");
+    state.runs.manual_run.last_run_buffer = Some("ran\nR1 1 0 1k\n.op\n.end\n".into());
+    state.runs.manual_run.last_run_id = Some(3);
+    assert!(open_run_deck_snapshot_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &state.runs
+    ));
+    app
+}
+
+/// Results with a retained run, whose tab is pinned, and a saved result
+/// document.
+#[cfg(not(target_arch = "wasm32"))]
+fn results_session_of_runs_and_a_document() -> RSpiceApp {
+    use rspice_app_results::workbench::documents::result_document::create_document;
+    use rspice_app_state::state::{
+        AnalysisResult, AnalysisType, RetainedTrace, SimulationRunLifecycle,
+    };
+    let mut app = RSpiceApp::test_instance();
+    let runs = (1..=1)
+        .map(|id| {
+            let mut run = SimulationRun::new(id);
+            run.lifecycle = SimulationRunLifecycle::Completed;
+            run.add_analysis(
+                AnalysisResult::new(1, AnalysisType::Transient, "Transient").with_waveforms(vec![
+                    RetainedTrace::new("V(out)", vec![0.0, 1.0], vec![0.0, 1.0], "#fff"),
+                ]),
+            );
+            run
+        })
+        .collect::<Vec<_>>();
+    let dataset = runs[0].dataset_id;
+    app.state.model.simulation.retained.runs = runs.into();
+    assert!(app.state.model.simulation.select_run(0));
+    assert!(app.state.model.simulation.select_analysis(0));
+    app.state.results.create_result_document = create_document::draft_over(
+        app.state.results_reads(),
+        "Review".to_owned(),
+        Some(dataset),
+        "viewer-waveform".to_owned(),
+        rspice_results::document_creation::ResultDocumentLayout::SinglePane,
+    );
+    create_document::commit(&mut app.state.results_parts()).expect("the document is saved");
+    app.state.workbench.activate(Workspace::Results);
+    app
+}
+
+/// A tab that offers a close closes, and one that offers none does not:
+/// the strip's spoken "Press Delete to close." and the close answer one
+/// rule, on the Netlist page's tabs of every kind and on Results', whose
+/// run tab is pinned and offers no close.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_tab_offering_a_close_closes() {
+    let mut answers = Vec::new();
+    for session in [
+        netlist_session_of_every_tab as fn() -> RSpiceApp,
+        results_session_of_runs_and_a_document,
+    ] {
+        let count = visible_documents(&session().state).len();
+        for index in 0..count {
+            let ctx = egui::Context::default();
+            rspice_app_workbench::ui::Theme::default().apply(&ctx);
+            ctx.enable_accesskit();
+            let mut app = session();
+            let nodes = settled_strip(&ctx, &mut app);
+            let documents = visible_documents(&app.state);
+            let label = documents[index].label();
+            let read_only = format!("{label}, read-only");
+            let tab = tab_nodes(&nodes)
+                .into_iter()
+                .find(|tab| name(tab) == Some(label.as_str()) || name(tab) == Some(&read_only))
+                .unwrap_or_else(|| panic!("{label} has a tab"));
+            let offers = tab
+                .description()
+                .is_some_and(|said| said.ends_with("Press Delete to close."));
+            let closes = close_document(&mut app.state, &documents[index].id, &documents);
+            assert_eq!(
+                offers, closes,
+                "{label}: offers a close {offers}, closes {closes}"
+            );
+            answers.push((documents[index].id.clone(), closes));
+        }
+    }
+    let pinned = answers
+        .iter()
+        .filter(|(id, _)| matches!(id, WorkspaceDocumentId::ResultDataset(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(pinned.len(), 1, "{answers:?}");
+    assert!(pinned.iter().all(|(_, closes)| !closes), "{answers:?}");
+    assert_eq!(
+        answers.iter().filter(|(_, closes)| *closes).count(),
+        answers.len() - 1,
+        "every tab but the run's closes: {answers:?}"
+    );
+}
+
 /// Ten tabs too wide for the window together shrink until they fit, so
 /// every one stays in view and nothing is offered as hidden.
 #[cfg(not(target_arch = "wasm32"))]

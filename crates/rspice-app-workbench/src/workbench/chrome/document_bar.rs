@@ -813,6 +813,7 @@ pub struct WorkspaceDocumentDescriptor {
 pub fn document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocumentDescriptor> {
     let available = available_documents(state);
     let active = authoritative_active_document(state, &available);
+    let root = available.first().map(|root| root.id.clone());
     available
         .into_iter()
         .enumerate()
@@ -822,7 +823,7 @@ pub fn document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocume
                 || !state.workbench().documents.is_closed(&document.id)
                 || active.as_ref() == Some(&document.id),
             active: active.as_ref() == Some(&document.id),
-            closable: (index > 0 || document.id.closes_when_first()) && !document.id.is_pinned(),
+            closable: closable(&document.id, root.as_ref()),
             label: document.label(),
             id: document.id,
             dirty: document.dirty,
@@ -972,17 +973,28 @@ fn owned_documents(
     documents
 }
 
-fn document_is_closable(state: &impl DocumentSession, document: &WorkspaceDocumentId) -> bool {
+/// Whether `document` can be closed, its workspace's first document being
+/// `root`: never a pinned one, and otherwise any but the root, or the root
+/// too on a page that stands with none open. The strip's close mark, its
+/// spoken "Press Delete to close.", the descriptors and the close itself all
+/// ask this, so a tab that offers a close closes.
+fn closable(document: &WorkspaceDocumentId, root: Option<&WorkspaceDocumentId>) -> bool {
     !document.is_pinned()
-        && (document.closes_when_first()
-            || available_documents_for_workspace(state, document.workspace())
-                .first()
-                .is_some_and(|root| root.id != *document))
+        && (document.closes_when_first() || root.is_some_and(|root| root != document))
 }
 
-/// Whether each of `documents` can be closed, as [`document_is_closable`]
-/// answers it, with each workspace's documents listed once rather than once
-/// a tab: a strip can hold hundreds of retained runs.
+fn document_is_closable(state: &impl DocumentSession, document: &WorkspaceDocumentId) -> bool {
+    closable(
+        document,
+        available_documents_for_workspace(state, document.workspace())
+            .first()
+            .map(|root| &root.id),
+    )
+}
+
+/// Whether each of `documents` can be closed, as [`closable`] answers it,
+/// with each workspace's documents listed once rather than once a tab: a
+/// strip can hold hundreds of retained runs.
 fn closable_documents(state: &impl DocumentSession, documents: &[WorkspaceDocument]) -> Vec<bool> {
     let mut roots = Vec::<(Workspace, Option<WorkspaceDocumentId>)>::new();
     documents
@@ -1000,11 +1012,7 @@ fn closable_documents(state: &impl DocumentSession, documents: &[WorkspaceDocume
                     roots.push((workspace, root));
                     roots.len() - 1
                 });
-            document.id.closes_when_first()
-                || roots[at]
-                    .1
-                    .as_ref()
-                    .is_some_and(|root| *root != document.id)
+            closable(&document.id, roots[at].1.as_ref())
         })
         .collect()
 }
