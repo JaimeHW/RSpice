@@ -255,6 +255,18 @@ impl Orbit<'_> {
     }
 }
 
+/// A change whose instant noise reaches through rows that hold no charge
+/// ([`ForcedPeriod::unbounded_jitter`]).
+pub(super) struct UnboundedJitter<'a> {
+    /// The crossing's gradient: the nodes whose difference changes state.
+    pub(super) gradient: &'a [(usize, Value)],
+    /// Each noise source that reaches it, by its place at the instant's
+    /// point.
+    pub(super) sources: Vec<usize>,
+    /// The rows, holding no charge, at which those sources reach it.
+    pub(super) rows: Vec<usize>,
+}
+
 impl ForcedPeriod {
     /// One sweep of the recurrence for a block of inputs `u(t) = e^{jωt}`
     /// driving `excitation`, one per `omegas`, from `starts` (a state of
@@ -496,6 +508,68 @@ impl ForcedPeriod {
     /// How many unknowns a variation has.
     pub(super) fn dimension(&self) -> usize {
         self.recurrence.dimension()
+    }
+
+    /// Each change whose instant noise reaches through rows that hold no
+    /// charge ([`Recurrence::instantaneous_reach`]). Such noise moves the
+    /// instant by its own value there, a sample of white noise, whose spread
+    /// has no bound: a step of length `h` reads it as `1/h` times its
+    /// density. A reach within the rounding of the solve that finds it, 64ε
+    /// of the largest, is none.
+    ///
+    /// Holding the rows where the noise reaches can open another path that
+    /// cancelled while they moved together: a sense resistor's two nodes
+    /// riding on the same supply hide the switch above them until the lower
+    /// node is held. So the rows found are held and the instant read again
+    /// until no noise reaches it, and every source and row met is named:
+    /// charge at all of those rows cuts every path.
+    pub(super) fn unbounded_jitter(&self) -> Vec<UnboundedJitter<'_>> {
+        let mut found = Vec::new();
+        for index in 0..self.recurrence.len() {
+            let noise = self.point_noise(index);
+            let mut sources: Vec<usize> = Vec::new();
+            let mut rows: Vec<usize> = Vec::new();
+            let mut gradient = None;
+            while let Some((crossing, reach)) = self.recurrence.instantaneous_reach(index, &rows) {
+                gradient = Some(crossing);
+                let largest = reach
+                    .iter()
+                    .fold(0.0, |most: Value, value| most.max(value.abs()));
+                let floor = 64.0 * Value::EPSILON * largest;
+                let at = |node: usize| node.checked_sub(1).map_or(0.0, |row| reach[row]);
+                let mut more = Vec::new();
+                for (place, source) in noise.iter().enumerate() {
+                    if source.density == 0.0 || (at(source.pos) - at(source.neg)).abs() <= floor {
+                        continue;
+                    }
+                    if !sources.contains(&place) {
+                        sources.push(place);
+                    }
+                    for node in [source.pos, source.neg] {
+                        let reached = node.checked_sub(1).filter(|&row| reach[row].abs() > floor);
+                        if let Some(row) = reached.filter(|row| !more.contains(row)) {
+                            more.push(row);
+                        }
+                    }
+                }
+                // A held row reads zero, so each pass that finds noise holds
+                // a row more, and the passes end.
+                if more.is_empty() {
+                    break;
+                }
+                rows.extend(more);
+            }
+            if let (Some(gradient), false) = (gradient, sources.is_empty()) {
+                sources.sort_unstable();
+                rows.sort_unstable();
+                found.push(UnboundedJitter {
+                    gradient,
+                    sources,
+                    rows,
+                });
+            }
+        }
+        found
     }
 
     pub(super) fn period(&self) -> Value {

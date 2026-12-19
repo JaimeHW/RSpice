@@ -4344,3 +4344,69 @@ fn event_pstb_carries_a_current_mode_bucks_comparator_round_its_loop() {
         "margin {margin}° against {expected_margin}°"
     );
 }
+
+/// PNOISE refuses the unfiltered current-mode buck's noise and names its
+/// path. ECS copies the sense voltage V(s1) − V(sw) to the comparator at
+/// once, and neither node holds a charge (the diode has no junction
+/// capacitance), so white noise there moves the instant the comparator
+/// changes and its timing jitter has no finite value. Where the comparator
+/// changes, S1 is on and the inductor holds its current: the sense
+/// resistor's and the diode's noise moves sw alone and reaches the
+/// threshold, and S1's moves s1 and sw together, which reads none of it
+/// until sw is held. So charge at sw alone would leave S1's noise reaching
+/// through s1, and the refusal names all three devices and both nodes. It
+/// was refused before only once no mesh settled, with a remedy that could
+/// not help: more shooting points.
+#[test]
+fn pnoise_names_noise_that_reaches_a_comparators_threshold_through_nodes_without_charge() {
+    let netlist = Netlist::parse(PEAK_CURRENT_MODE_BUCK).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(200.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let refusal = engine
+        .run_pnoise_from_pss_with_abort(
+            &netlist,
+            &[1.0e3],
+            "out",
+            None,
+            Some("vctl"),
+            0,
+            &point,
+            &NoAbort,
+        )
+        .expect_err("the jitter has no finite value")
+        .to_string();
+    eprintln!("{refusal}");
+    let (named, rest) = refusal
+        .split_once(" reaches the threshold of X1.A1 through nodes ")
+        .expect("one cause, through more than one node");
+    let devices = named
+        .split_once("Noise from ")
+        .expect("the noise's devices")
+        .1
+        .replace(" and ", ", ");
+    let mut devices: Vec<&str> = devices.split(", ").collect();
+    devices.sort_unstable();
+    assert_eq!(devices, ["D1", "RSENSE", "S1"], "{refusal}");
+    let nodes = rest
+        .split_once(", which hold no charge")
+        .expect("the nodes")
+        .0
+        .replace(" and ", ", ");
+    let mut nodes: Vec<&str> = nodes.split(", ").collect();
+    nodes.sort_unstable();
+    assert_eq!(nodes, ["S1", "SW"], "{refusal}");
+    for part in [
+        "PNOISE cannot follow X1.A1.",
+        "has no finite value",
+        "Add capacitance at those nodes, or filter the signal X1.A1 compares",
+    ] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+    assert!(!refusal.contains("shooting points"), "{refusal}");
+}

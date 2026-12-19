@@ -90,6 +90,166 @@ fn refusal(token: &'static str, detail: String, instance: Option<&str>) -> Simul
     small_signal_refusal(AnalysisKind::PNoise, token, detail, instance)
 }
 
+/// `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Refuse noise that reaches a change's instant through nodes that hold no
+/// charge ([`ForcedPeriod::unbounded_jitter`]), in one sentence for each
+/// threshold it reaches, naming the noise's devices and the nodes.
+fn refuse_unbounded_jitter(
+    period: &ForcedPeriod,
+    circuit: &CircuitData,
+    catalog: &NoiseCatalog,
+) -> Result<(), SimulationError> {
+    let found = period.unbounded_jitter();
+    if found.is_empty() {
+        return Ok(());
+    }
+    let labels = catalog.labels();
+    let names = circuit.node_names_sorted();
+    // Each threshold, the devices whose noise reaches it and the nodes.
+    let mut causes: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    for jitter in found {
+        let threshold = threshold_name(circuit, jitter.gradient, &names);
+        let at = match causes.iter().position(|(name, ..)| *name == threshold) {
+            Some(at) => at,
+            None => {
+                causes.push((threshold, Vec::new(), Vec::new()));
+                causes.len() - 1
+            }
+        };
+        let (_, devices, nodes) = &mut causes[at];
+        for source in jitter.sources {
+            let Some(label) = labels.get(source) else {
+                continue;
+            };
+            let device = label.split(':').next().unwrap_or(label);
+            if !devices.iter().any(|known| known == device) {
+                devices.push(device.to_owned());
+            }
+        }
+        // A device's own internal node takes no capacitance a deck adds.
+        for name in jitter.rows.iter().filter_map(|&row| names.get(row)) {
+            if !name.contains("__") && !nodes.contains(name) {
+                nodes.push(name.clone());
+            }
+        }
+    }
+    // One entry per cause: thresholds the same noise reaches through the
+    // same nodes share it.
+    let same = |a: &[String], b: &[String]| {
+        let (mut a, mut b) = (a.to_vec(), b.to_vec());
+        a.sort();
+        b.sort();
+        a == b
+    };
+    let mut entries: Vec<(Vec<String>, Vec<String>, Vec<String>)> = Vec::new();
+    for (threshold, devices, nodes) in causes {
+        match entries
+            .iter_mut()
+            .find(|(_, known, through)| same(known, &devices) && same(through, &nodes))
+        {
+            Some((thresholds, ..)) => thresholds.push(threshold),
+            None => entries.push((vec![threshold], devices, nodes)),
+        }
+    }
+    let sentences: Vec<String> = entries
+        .iter()
+        .map(|(thresholds, devices, nodes)| {
+            let (through, those) = match nodes.as_slice() {
+                [] => ("nodes that hold no charge".to_owned(), "them"),
+                [node] => (format!("node {node}, which holds no charge"), "that node"),
+                _ => (
+                    format!("nodes {}, which hold no charge", listed(nodes)),
+                    "those nodes",
+                ),
+            };
+            let named = listed(thresholds);
+            let (reach, change, jitter, compare) = if thresholds.len() == 1 {
+                (
+                    format!("the threshold of {named}"),
+                    format!("the instant {named} changes state moves"),
+                    "its timing jitter has",
+                    format!("the signal {named} compares"),
+                )
+            } else {
+                (
+                    format!("the thresholds of {named}"),
+                    format!("the instants {named} change state move"),
+                    "their timing jitter has",
+                    format!("the signals {named} compare"),
+                )
+            };
+            format!(
+                "Noise from {} reaches {reach} through {through}, so {change} with white noise \
+                 and {jitter} no finite value. Add capacitance at {those}, or filter {compare}, \
+                 to run this PNOISE.",
+                listed(devices)
+            )
+        })
+        .collect();
+    let thresholds: Vec<String> = entries
+        .iter()
+        .flat_map(|(thresholds, ..)| thresholds.iter().cloned())
+        .collect();
+    Err(refusal(
+        EVENT_CARRIER,
+        format!(
+            "PNOISE cannot follow {}. {}",
+            listed(&thresholds),
+            sentences.join(" ")
+        ),
+        thresholds.first().map(String::as_str),
+    ))
+}
+
+/// The device whose threshold a crossing with `gradient` reads: a voltage
+/// switch's control or a code model's input across the same nodes, or a
+/// current switch's controlling branch; else the voltage across them.
+fn threshold_name(circuit: &CircuitData, gradient: &[(usize, Value)], names: &[String]) -> String {
+    let node = |sign: Value| {
+        gradient
+            .iter()
+            .find(|&&(_, weight)| weight * sign > 0.0)
+            .map_or(0, |&(row, _)| row + 1)
+    };
+    let nodes = (node(1.0), node(-1.0));
+    if let Some(switch) = circuit
+        .vswitches
+        .iter()
+        .find(|switch| (switch.ctrl_pos, switch.ctrl_neg) == nodes)
+    {
+        return switch.name.clone();
+    }
+    if let Some(switch) = circuit
+        .iswitches
+        .iter()
+        .find(|switch| nodes.1 == 0 && switch.ctrl_branch == Some(nodes.0))
+    {
+        return switch.name.clone();
+    }
+    if let Some(instance) = circuit.xspice_instances.iter().find(|instance| {
+        instance
+            .event_controls()
+            .iter()
+            .any(|&(pair, ..)| pair == nodes)
+    }) {
+        return instance.name.clone();
+    }
+    let name = |node: usize| {
+        node.checked_sub(1)
+            .and_then(|row| names.get(row))
+            .map_or("0", String::as_str)
+    };
+    super::plain_name(&format!("V({},{})", name(nodes.0), name(nodes.1)))
+}
+
 /// A slew in volts per second with an SI prefix, to four significant
 /// figures as the minimum slew is given: `2.5 kV/s`, `1 MV/s`.
 fn volts_per_second(value: Value) -> String {
@@ -1365,9 +1525,13 @@ impl Engine {
                          held: Option<HeldBecause>|
          -> Result<Option<NoisePeriod>, SimulationError> {
             let Some(held) = held else {
-                return Ok(orbit
-                    .forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
-                    .map(|period| NoisePeriod::Timed(Box::new(period))));
+                let Some(period) =
+                    orbit.forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
+                else {
+                    return Ok(None);
+                };
+                refuse_unbounded_jitter(&period, &start.circuit, &catalog)?;
+                return Ok(Some(NoisePeriod::Timed(Box::new(period))));
             };
             orbit
                 .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))

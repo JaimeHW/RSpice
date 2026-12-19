@@ -1309,6 +1309,10 @@ pub(super) struct Recurrence {
     working: RefCell<Working>,
 }
 
+/// A change's crossing gradient and how its crossing answers a unit current
+/// into each row at its instant ([`Recurrence::instantaneous_reach`]).
+pub(super) type InstantReach<'a> = (&'a [(usize, Value)], Vec<Value>);
+
 /// A block of `count` variations at an accepted point, `n` values apiece.
 pub(super) struct Variations {
     pub(super) count: usize,
@@ -1756,6 +1760,87 @@ impl Recurrence {
             }
         }
         dynamic
+    }
+
+    /// How the crossing of the change at step `index`'s start answers a unit
+    /// current into each row at its instant, in the limit of a step too short
+    /// for any charge to move: each unknown that holds a charge there is
+    /// held, and the crossing reads the others through the conductances
+    /// alone. A row that holds a charge reads zero, since a current into it
+    /// moves the crossing only as it integrates. Each of the rows `also` is
+    /// held as though it held a charge. Gives the crossing's gradient beside
+    /// it, or `None` where no change starts the step or the conductances
+    /// alone do not solve.
+    pub(super) fn instantaneous_reach(
+        &self,
+        index: usize,
+        also: &[usize],
+    ) -> Option<InstantReach<'_>> {
+        let saltation = self.steps.get(index)?.saltation.as_deref()?;
+        let into = &self.steps[index.checked_sub(1)?];
+        let n = self.n;
+        let mut held = vec![false; n];
+        for &row in also {
+            held[row] = true;
+        }
+        for (&(row, column), &charge) in self.positions.iter().zip(&into.c) {
+            if charge != 0.0 {
+                held[row] = true;
+                held[column] = true;
+            }
+        }
+        // A held unknown's row becomes `δx = 0`; the others keep `G`, which
+        // `A` is wherever no charge is.
+        let mut diagonal = vec![false; n];
+        let values: Vec<Value> = self
+            .positions
+            .iter()
+            .zip(&into.a)
+            .map(|(&(row, column), &value)| {
+                if !held[row] {
+                    value
+                } else if row == column {
+                    diagonal[row] = true;
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        if held
+            .iter()
+            .zip(&diagonal)
+            .any(|(&held, &diagonal)| held && !diagonal)
+        {
+            return None;
+        }
+        let mut gradient = vec![0.0; n];
+        for &(row, weight) in &saltation.gradient {
+            if !held[row] {
+                gradient[row] += weight;
+            }
+        }
+        let mut reach = Vec::with_capacity(n);
+        let mut working = self.working.borrow_mut();
+        working.step = None;
+        working.matrix.values_mut().copy_from_slice(&values);
+        let solved = working.matrix.solve_many_transpose_into_with_factorization(
+            &gradient,
+            1,
+            &mut reach,
+            FactorizationRequest::Automatic,
+        );
+        working.step = None;
+        solved.ok()?;
+        for (value, &held) in reach.iter_mut().zip(&held) {
+            if held {
+                *value = 0.0;
+            }
+        }
+        reach
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some((saltation.gradient.as_slice(), reach))
     }
 
     /// How much of step `index`'s balance, of length `h`, its start's
