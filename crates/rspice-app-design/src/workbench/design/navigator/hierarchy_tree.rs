@@ -93,8 +93,8 @@ pub enum OccurrenceState {
     Recursive,
     /// The design places the instance and the plan bound nothing there.
     Unbound,
-    /// Bound to a master the engine implements itself — a built-in XSPICE
-    /// code model or a generated Verilog-A device. These are staged under the
+    /// Bound to a master the engine implements itself — a built-in converter
+    /// or functional part, or a generated Verilog-A device. These are staged under the
     /// engine's own `rspice` namespace, which is a binding label and not a
     /// library, so there is no cell view behind the row to descend into.
     Device,
@@ -312,7 +312,7 @@ fn placed_instances(projection: &DesignProjection, master: &CellViewRef) -> Vec<
 ///
 /// The plan binds two kinds of master. One is a cell view somebody authored,
 /// which both rails can open. The other is a device the engine implements —
-/// a built-in XSPICE code model, a generated Verilog-A device — staged under
+/// a built-in converter or functional part, a generated Verilog-A device — staged under
 /// the `rspice` namespace, which no library carries and no document can be
 /// opened from. Offering to open the second kind hands the reader a blank
 /// schematic belonging to no cell, and re-roots every other rail onto it, so
@@ -1211,8 +1211,8 @@ fn reveal_canvas_selection(model: &Model, tree: &mut NavigatorTreeState) {
 /// Every master is read from the plan before anything moves, so a path the
 /// projection cannot spell end to end navigates nowhere rather than part of
 /// the way. A path ending on a master the engine implements itself is one of
-/// those: there is no cell view behind a built-in XSPICE code model or a
-/// generated Verilog-A device, and landing on one would re-root the session
+/// those: there is no cell view behind a built-in converter or functional
+/// part or a generated Verilog-A device, and landing on one would re-root the session
 /// onto a blank schematic belonging to no cell. Ascending to the shared prefix
 /// and descending only the rest is what keeps a click on a sibling from
 /// re-entering every level it already stands on.

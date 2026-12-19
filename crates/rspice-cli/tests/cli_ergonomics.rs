@@ -337,7 +337,7 @@ fn check_rejects_xspice_port_type_mismatch() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("XSPICE build validation failed")
+        stdout.contains("Code model build validation failed")
             && stdout.contains("does not allow explicit Digital"),
         "check should report the XSPICE port-type problem: {stdout}"
     );

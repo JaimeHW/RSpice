@@ -150,7 +150,7 @@ two-terminal element or drops unsupported parameters.
 | Transmission lines | Ideal, lossy (LTRA, TXL), coupled multi-conductor (CPL) |
 | Sources | Independent V/I with `PULSE`, `SIN`, `EXP`, `PWL`, `PAT`, `SFFM`, `AM`, and `TRNOISE` white + 1/f waveforms; E/F/G/H controlled sources; B behavioral sources; PWL-from-file sources |
 | Switches & macromodels | Voltage- and current-controlled switches, op-amp macromodel |
-| Mixed-signal | Verilog-AMS digital and real-number (`wreal`) modules and SystemVerilog real nettypes, with automatic connect-module insertion; XSPICE-style analog and digital code models, tri-state drivers, A/D–D/A bridges |
+| Mixed-signal | Verilog-AMS digital and real-number (`wreal`) modules and SystemVerilog real nettypes, with automatic connect-module insertion; ngspice's analog and event-driven code models on A-cards, with tri-state drivers and A/D–D/A bridges |
 | Verilog-A | Generated compact models and externally compiled modules; see [below](#generated-verilog-a-devices) |
 
 Unlisted `M` levels fail closed rather than falling through to the simplified
@@ -199,7 +199,7 @@ measurement and device semantics to match: `ngspice`, `xyce`, or `best` for
 RSpice's most accurate evaluator with ngspice-compatible expression syntax.
 
 Beyond plain SPICE, the parser ingests SPEF (IEEE 1481) parasitics as
-back-annotation onto a parsed netlist, XSPICE code-model cards, and
+back-annotation onto a parsed netlist, ngspice code-model (A) cards, and
 Laplace-defined sources. A fail-closed Spectre front end handles the statements
 foundry model libraries and macromodels use, lowering them to canonical SPICE
 with unsupported semantics raised as errors rather than guessed. LTspice `.raw`
@@ -388,7 +388,7 @@ use faer.
 
 | Crate | Purpose |
 | :--- | :--- |
-| [`rspice-core`](crates/rspice-core) | The simulation engine: circuits, analyses, XSPICE and the compiled Verilog-A device |
+| [`rspice-core`](crates/rspice-core) | The simulation engine: circuits, analyses, the event-driven code models and the compiled Verilog-A device |
 | [`rspice-core-base`](crates/rspice-core-base) | The engine's shared vocabulary: configuration, numerics, the sparse solver, the expression VM, waveform I/O and diagnostics |
 | [`rspice-core-netlist`](crates/rspice-core-netlist) | The netlist parser, model libraries and the control protocol |
 | [`rspice-core-devices`](crates/rspice-core-devices) | The built-in device models |

@@ -697,7 +697,7 @@ fn typed_transient_traces(
 ///
 /// This is the lossy direction. A `D(node)` column is what the tabular
 /// projection left of a twelve-state event history: one level per analysis
-/// time point, `0`, `1` or `0.5`, with the XSPICE drive strength already
+/// time point, `0`, `1` or `0.5`, with the drive strength already
 /// dropped and `z` already indistinguishable from `x`. It comes back as `0`,
 /// `1` and `x` at strong drive, one change per distinct value — a level that
 /// holds across ten grid points is one change, not ten, because that is what

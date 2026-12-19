@@ -266,7 +266,7 @@ pub enum Commands {
     /// carrying event plots and a typed JSON result document both hold the
     /// event timelines themselves, and convert exactly. Any other source is
     /// converted from its `D(node)` and `E(node)` grid columns: 0, 1 and 0.5
-    /// become 0, 1 and x, one change per distinct value, and the XSPICE drive
+    /// become 0, 1 and x, one change per distinct value, and the drive
     /// strength a grid column already dropped is not recovered.
     ///
     /// Converting from `vcd` builds a table whose rows are the dump's distinct

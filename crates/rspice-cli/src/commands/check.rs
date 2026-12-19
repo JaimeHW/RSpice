@@ -452,7 +452,7 @@ fn check_circuit_build(
         }
         Err(error) => {
             let model_kind = if has_xspice {
-                "XSPICE"
+                "Code model"
             } else if !netlist.veriloga_includes.is_empty() {
                 "Verilog-A"
             } else {

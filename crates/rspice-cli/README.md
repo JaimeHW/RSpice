@@ -436,8 +436,8 @@ column's quantity type.
 
 ### `vcd`
 
-A Value Change Dump of the transient's event timelines: one `wire` per XSPICE
-digital node and one `real` per real event node under `$scope module events`,
+A Value Change Dump of the transient's event timelines: one `wire` per
+digital event node and one `real` per real event node under `$scope module events`,
 at the times the events happened rather than on the analysis grid. Each event
 time is rounded to the nearest femtosecond, VCD's finest tick, so an A/D
 crossing the analog solution dated between two femtoseconds moves by less
@@ -453,7 +453,7 @@ last. Such a dump is written at that precision, the tick the HDL's own
 `$dumpvars` uses, so the two dumps line up; the result and the rawfile keep
 the physical instants, and the rawfile's event plots carry the precision, so
 `convert --to vcd` of a rawfile writes the same dump. VCD has
-four bit states and no drive strength, so the level survives and the XSPICE
+four bit states and no drive strength, so the level survives and the
 strength band does not.
 
 A declared digital bus, such as a vector discrete port of a mixed Verilog-AMS
@@ -634,7 +634,7 @@ of convergence.
   connected only to current sources as a warning;
 - builds the circuit with external runtimes stubbed out, under the selected
   dialect, the configured settings and the coordinate's own options and
-  temperature, so native, XSPICE and Verilog-A construction errors fail
+  temperature, so native, code-model and Verilog-A construction errors fail
   validation;
 - reports parser diagnostics and Verilog-A compiler warnings, with their
   original source locations, as warnings.

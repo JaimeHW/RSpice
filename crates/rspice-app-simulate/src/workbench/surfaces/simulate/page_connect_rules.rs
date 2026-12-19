@@ -502,9 +502,9 @@ fn statements(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, declared: &[Declare
             "Design default",
             "none declared",
             "Neither the design nor a bound library declares a connectrules block. An HDL port \
-             then converts with the rspice_builtin set and an XSPICE port with ngspice's \
-             bridges. Choose run_rules or a shipped set as the rule set to state the rules \
-             here.",
+             then converts with the rspice_builtin set, and a code model's digital port, such \
+             as a converter's word, with ngspice's bridges. Choose run_rules or a shipped set \
+             as the rule set to state the rules here.",
         ),
         Selected::Unknown(name) => section_header_explained(
             ui,

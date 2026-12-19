@@ -16,8 +16,8 @@
 //!
 //! # What a dump does not carry
 //!
-//! VCD has four bit states and no drive strength, so the twelve XSPICE
-//! resolved states collapse onto `0`, `1`, `x` and `z`: a resistive one and a
+//! VCD has four bit states and no drive strength, so the twelve resolved
+//! event states collapse onto `0`, `1`, `x` and `z`: a resistive one and a
 //! strong one are both `1`. That is a property of the format, not of this
 //! encoder, and it is stated to the reader on every successful publication.
 //! A reader who needs the strength band wants the RSpice Result Bundle.
@@ -80,7 +80,8 @@ pub(super) fn export_vcd(
             write_result_vcd(&analysis, out)
                 .map(|facts| {
                     format!(
-                        "{} event nodes, {} changes; four bit states, XSPICE drive strength                          dropped because VCD has no strength band",
+                        "{} event nodes and {} changes. VCD has four bit states and no drive \
+                         strength, so each change's strength is left out.",
                         facts.node_count, facts.change_count
                     )
                 })

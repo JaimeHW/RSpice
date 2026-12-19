@@ -78,7 +78,7 @@ ngspice Modified BSD license:
   POSSIBILITY OF SUCH DAMAGE.
 
 Beyond the components listed above, RSpice's compatibility with ngspice
-(netlist syntax, numparam expression semantics, XSPICE code-model behavior,
+(netlist syntax, numparam expression semantics, code-model (A-card) behavior,
 .TF/NUTMEG output formats, default tolerances) is implemented independently
 at the behavior/format level, validated against ngspice as an external test
 oracle, and does not incorporate ngspice source code.
