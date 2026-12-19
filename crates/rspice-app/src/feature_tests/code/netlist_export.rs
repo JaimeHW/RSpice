@@ -627,3 +627,148 @@ fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A save picker that answers with `.0`, and writes what it is given there.
+#[cfg(not(target_arch = "wasm32"))]
+struct WritesTo(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl rspice_app_services::workbench::workflows::export_workflow::ExportWorkflowIo for WritesTo {
+    fn show_save_dialog(
+        &self,
+        _config: rspice_app_services::workbench::workflows::export_workflow::SaveDialogConfig<'_>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        Ok(Some(self.0.clone()))
+    }
+
+    fn write_text_file(&self, path: &std::path::Path, contents: &str) -> Result<(), String> {
+        std::fs::write(path, contents).map_err(|error| error.to_string())
+    }
+
+    fn write_bytes_file_observed(
+        &self,
+        destination: &rspice_app_services::workbench::workflows::export_workflow::ObservedExportDestination,
+        contents: &[u8],
+        _mime_type: &str,
+    ) -> Result<(), String> {
+        std::fs::write(destination.path(), contents).map_err(|error| error.to_string())
+    }
+
+    fn write_waveform_csv(
+        &self,
+        _dataset: &rspice_app_services::io::WaveformDataset,
+        _path: &std::path::Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The members of the stored .zip `zip`, by name.
+#[cfg(not(target_arch = "wasm32"))]
+fn stored_members(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
+    let u32_at = |at: usize| {
+        usize::try_from(u32::from_le_bytes(
+            zip[at..at + 4].try_into().expect("four bytes"),
+        ))
+        .expect("a size")
+    };
+    let mut members = Vec::new();
+    let mut at = 0;
+    while u32_at(at) == 0x0403_4b50 {
+        let (size, name_len, extra_len) = (u32_at(at + 18), u16_at(at + 26), u16_at(at + 28));
+        let name = std::str::from_utf8(&zip[at + 30..at + 30 + name_len]).expect("a UTF-8 name");
+        let start = at + 30 + name_len + extra_len;
+        members.push((name.to_owned(), zip[start..start + size].to_vec()));
+        at = start + size;
+    }
+    members
+}
+
+/// Export deck… and Export deck and files (ZIP)… for a deck file: alone,
+/// the deck is its file as it was; with its files, the .zip unpacked
+/// anywhere runs what the deck runs, an include from the deck's folder at
+/// its path there and one from elsewhere beside the deck.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_deck_file_exports_alone_and_with_its_files() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+    let folder = super::netlist_workflow::Folder::new();
+    let elsewhere = super::netlist_workflow::Folder::new();
+    let load = elsewhere.write("load.inc", "R2 out 0 1k\n");
+    folder.write("models/res.inc", "R1 in out 1k\n");
+    let text = format!(
+        "* divider\nV1 in 0 1\n.include models/res.inc\n.include \"{}\"\n.tran 1u 10u\n.end\n",
+        load.display()
+    );
+    let deck = folder.write("divider.cir", &text);
+    let mut app = super::netlist_workflow::app_with_deck(&deck);
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    for command in [SourceCommand::ExportDeck, SourceCommand::ExportDeckFiles] {
+        assert!(
+            app.command_key_enabled(command.key()),
+            "{command:?} is offered for a deck file"
+        );
+    }
+
+    let out = super::netlist_workflow::Folder::new();
+    std::fs::create_dir_all(&out.0).expect("the folder");
+    app.export_workflow_io = Box::new(WritesTo(out.0.join("copy.cir")));
+    app.execute_command_key(SourceCommand::ExportDeck.key());
+    assert_eq!(
+        std::fs::read_to_string(out.0.join("copy.cir")).expect("the deck alone"),
+        text
+    );
+
+    app.export_workflow_io = Box::new(WritesTo(out.0.join("divider.zip")));
+    app.execute_command_key(SourceCommand::ExportDeckFiles.key());
+    let zip = std::fs::read(out.0.join("divider.zip")).expect("the .zip");
+    let unpacked = out.0.join("unpacked");
+    for (name, bytes) in stored_members(&zip) {
+        let path = unpacked.join(&name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        std::fs::write(path, bytes).expect("the member is unpacked");
+    }
+    let zipped_path = unpacked.join("divider.cir");
+    let zipped = std::fs::read_to_string(&zipped_path).expect("the deck in the .zip");
+    assert!(zipped.contains(".include models/res.inc"), "{zipped}");
+    assert!(zipped.contains(".include \"load.inc\""), "{zipped}");
+    assert_eq!(
+        std::fs::read_to_string(unpacked.join("models").join("res.inc")).expect("res.inc"),
+        "R1 in out 1k\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(unpacked.join("load.inc")).expect("load.inc"),
+        "R2 out 0 1k\n"
+    );
+
+    let waves = |text: &str, path: &std::path::Path| {
+        let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
+            text,
+            path,
+            rspice_results::run::SimulationRunLifecycle::Completed,
+        );
+        run.analyses
+            .iter()
+            .flat_map(|analysis| analysis.waveforms.iter())
+            .map(|wave| {
+                (
+                    wave.name.clone(),
+                    wave.y.read_whole().expect("the trace").to_vec(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = waves(&text, &deck);
+    assert!(original.len() > 1, "the deck runs: {original:?}");
+    assert_eq!(
+        waves(&zipped, &zipped_path),
+        original,
+        "the unpacked .zip runs what the deck runs"
+    );
+}

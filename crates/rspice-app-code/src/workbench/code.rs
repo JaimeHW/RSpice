@@ -401,15 +401,9 @@ impl CommandSet for SourceCommand {
                     "the netlist has not been generated",
                 ),
             },
-            Self::ExportDeck | Self::ExportDeckFiles => (
-                reads
-                    .state
-                    .netlist
-                    .open_deck
-                    .as_ref()
-                    .is_some_and(|deck| deck.is_stored()),
-                "no deck kept in the project is open",
-            ),
+            Self::ExportDeck | Self::ExportDeckFiles => {
+                (reads.state.netlist.open_deck.is_some(), "no deck is open")
+            }
             Self::ImportLtspiceSchematic
             | Self::ImportQspiceSchematic
             | Self::ImportKicadSchematic => {
@@ -665,8 +659,8 @@ impl CommandSet for SourceCommand {
             Self::NewDeck => cx.wb.outbox.push(SourceRequest::NewDeck),
             Self::SaveDeckAs => cx.wb.outbox.push(SourceRequest::SaveDeckAs),
             Self::SaveNetlistAsDeck => cx.wb.outbox.push(SourceRequest::SaveNetlistAsDeck),
-            Self::ExportDeck => cx.wb.outbox.push(SourceRequest::ExportDeck),
-            Self::ExportDeckFiles => cx.wb.outbox.push(SourceRequest::ExportDeckFiles),
+            Self::ExportDeck => export_deck(cx, false),
+            Self::ExportDeckFiles => export_deck(cx, true),
             Self::ImportVerilogA => cx.wb.outbox.push(SourceRequest::ImportVerilogA),
             Self::ImportLtspiceSchematic => {
                 cx.wb.outbox.push(SourceRequest::ImportLtspiceSchematic);
@@ -897,6 +891,31 @@ fn open_export_dialog(cx: &mut Cx<'_, SourceFeature>) {
         dialog.error = None;
     } else {
         cx.wb.outbox.push(SourceRequest::ExportNetlist);
+    }
+}
+
+/// Export deck… or, `with_files`, Export deck and files (ZIP)…. A deck file
+/// is written here, alone as it is or as one .zip with every file it reads;
+/// a deck the project keeps as text is the shell's to export, which in the
+/// browser downloads it.
+fn export_deck(cx: &mut Cx<'_, SourceFeature>, with_files: bool) {
+    use crate::workbench::menu_bar::netlist_actions::{
+        action_export_deck_files_with_io, action_export_deck_with_io,
+    };
+    match cx.state.netlist.open_deck.as_ref() {
+        Some(deck) if !deck.is_stored() => {
+            let export = if with_files {
+                action_export_deck_files_with_io
+            } else {
+                action_export_deck_with_io
+            };
+            export(cx.model, deck, cx.handles.export_io, cx.wb.messages());
+        }
+        _ => cx.wb.outbox.push(if with_files {
+            SourceRequest::ExportDeckFiles
+        } else {
+            SourceRequest::ExportDeck
+        }),
     }
 }
 

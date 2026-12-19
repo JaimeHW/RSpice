@@ -155,6 +155,62 @@ pub fn action_export_deck_with_io(
     }
 }
 
+/// Export deck and files (ZIP)… for the deck file `deck`: the deck and
+/// every file it reads as one .zip, written where the reader says, whose
+/// deck reads them wherever it is unpacked.
+pub fn action_export_deck_files_with_io(
+    model: &mut Model,
+    deck: &crate::workbench::documents::deck_files::OpenDeck,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    messages: MessageCatalog,
+) {
+    let failed = messages.text(MessageId::NetlistDeckExportFailed);
+    let bundle = match super::netlist_export::deck_file_bundle(model, deck) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            model.report_failure(failed, error);
+            return;
+        }
+    };
+    let name = deck.root.name();
+    let stem = std::path::Path::new(&name)
+        .file_stem()
+        .map_or_else(|| name.clone(), |stem| stem.to_string_lossy().into_owned());
+    let picked = io.show_save_dialog(SaveDialogConfig {
+        title: &messages.text(MessageId::NetlistExportDeckAndFilesTitle),
+        default_name: &format!("{stem}.zip"),
+        filter_name: &messages.text(MessageId::NetlistZipFilter),
+        filter_extensions: &["zip"],
+    });
+    let mut path = match picked {
+        Ok(Some(path)) => path,
+        Ok(None) => return,
+        Err(error) => {
+            model.report_failure(failed, error);
+            return;
+        }
+    };
+    crate::io::file_exchange::ensure_file_extension(&mut path, "zip");
+    let written = io.observe_destination(&path).and_then(|destination| {
+        io.write_bytes_file_observed(&destination, &bundle, "application/zip")
+    });
+    match written {
+        Ok(()) => {
+            model.record(
+                LogSeverity::Info,
+                LogSource::Studio,
+                crate::workbench::workflows::export_workflow::export_completion_message(
+                    &messages.text(MessageId::NetlistExportedDeck),
+                    &path,
+                    None,
+                    io,
+                ),
+            );
+        }
+        Err(error) => model.report_failure(failed, error),
+    }
+}
+
 pub fn action_export_netlist_with_io(
     model: &mut Model,
     wb: &mut WorkbenchSession,

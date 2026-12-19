@@ -180,6 +180,64 @@ pub fn generated_deck_file(
     )
 }
 
+/// The deck file `deck` and every file it reads, found as a run finds
+/// them, as one .zip whose deck reads them wherever it is unpacked: an
+/// include inside the deck's folder at its path there, any other beside
+/// the deck by its name, and each line that names one rewritten in the
+/// archived copy only.
+pub fn deck_file_bundle(
+    model: &Model,
+    deck: &crate::workbench::documents::deck_files::OpenDeck,
+) -> Result<Vec<u8>, String> {
+    use crate::workbench::documents::deck_files::file_identity;
+    let resolved = deck_file_includes(model, deck)?;
+    // One spelling of every path, so the deck's folder and the files its
+    // include lines name compare as the files they are.
+    let paths = resolved
+        .iter()
+        .map(|include| {
+            (
+                file_identity(include.owner_path()),
+                file_identity(include.resolved_path()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let includes = resolved
+        .iter()
+        .zip(&paths)
+        .map(|(include, (owner, path))| IncludedFile {
+            owner,
+            line: include.directive_line(),
+            path,
+            text: include.source(),
+        })
+        .collect::<Vec<_>>();
+    let root = &deck.root;
+    let folder = root.path.parent().map(file_identity);
+    let name = super::netlist_compat::portable_name(&root.name());
+    let text = root.line_ending.write(&root.text);
+    let (archived, files) = bundled_includes(&text, folder.as_deref(), &name, &[], &includes)?;
+    build_deck_bundle(&name, &archived, &files, None)
+}
+
+/// Every file the deck file `deck` reads, found as a run finds it.
+#[cfg(not(target_arch = "wasm32"))]
+fn deck_file_includes(
+    model: &Model,
+    deck: &crate::workbench::documents::deck_files::OpenDeck,
+) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
+    crate::workbench::documents::deck_files::dependencies(model, deck)
+}
+
+/// The browser keeps every deck as text, so no deck there reads a file.
+#[cfg(target_arch = "wasm32")]
+fn deck_file_includes(
+    _model: &Model,
+    _deck: &crate::workbench::documents::deck_files::OpenDeck,
+) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
+    Ok(Vec::new())
+}
+
 /// One Console line for a deck the reader asked for that could not be written:
 /// what was asked, and every reason the generator gave.
 pub fn netlist_failure_text(action: &str, reasons: &[String]) -> String {

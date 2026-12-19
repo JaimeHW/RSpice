@@ -353,7 +353,7 @@ const NETLIST: &[ToolbarEntry<SourceFeature>] = &[
                 )],
             ),
             labelled(
-                SourceCommand::ExportNetlist.key(),
+                SourceCommand::ExportDeck.key(),
                 WorkbenchIcon::Export,
                 "Export deck",
             ),
@@ -371,7 +371,7 @@ const NETLIST: &[ToolbarEntry<SourceFeature>] = &[
                 overflow: None,
             }),
             labelled(
-                SourceCommand::ExportNetlist.key(),
+                SourceCommand::ExportDeck.key(),
                 WorkbenchIcon::Export,
                 "Export deck",
             ),
