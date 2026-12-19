@@ -1396,7 +1396,28 @@ pub(super) fn translate_ilimit(
         neg: out_neg.clone(),
     });
     let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + input);
-    let veq = climit_law(raw, lower, upper, v_pwr_range, false);
+    // The voltage the input asks for, and below the output's unlimited
+    // current, each sit on a hidden node that every law after it reads, so
+    // no law is copied into each place it is read.
+    let node = |emitter: &mut Emitter<'_>, role: &'static str, expression: Expr| {
+        let node = emitter.hidden_name(role);
+        let name = emitter.hidden_name("set");
+        emitter.behavioral(
+            name,
+            CodeModelTranslationRole::Helper,
+            &Drive::Voltage {
+                pos: node.clone(),
+                neg: "0".to_string(),
+            },
+            expression,
+        );
+        Expr::voltage(node)
+    };
+    let veq = node(
+        emitter,
+        "level",
+        climit_law(raw, lower, upper, v_pwr_range, false),
+    );
     let drop = veq - vout;
     let r_out = if r_out_source == r_out_sink {
         constant(r_out_source)
@@ -1409,7 +1430,9 @@ pub(super) fn translate_ilimit(
             r_out_source,
         )
     };
-    let current = drop / r_out;
+    // The node holds the current times r_out_source, in volts.
+    let current =
+        node(emitter, "current", constant(r_out_source) * (drop / r_out)) / constant(r_out_source);
     let below = |edge: f64| binary(BinaryOp::Lt, current.clone(), constant(edge));
     let above = |edge: f64| binary(BinaryOp::Gt, current.clone(), constant(edge));
     let at = |x0: f64, y0: f64, d: f64, lower: f64, upper: f64| {
