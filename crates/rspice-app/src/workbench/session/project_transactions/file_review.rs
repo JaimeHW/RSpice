@@ -67,7 +67,11 @@ impl AppState {
                 self.poll_deck_save_as()
             }
             Err(error) => {
-                self.report_failure("Deck not saved", error);
+                let title = self
+                    .workbench
+                    .messages()
+                    .text(MessageId::NetlistDeckNotSavedTitle);
+                self.report_failure(title, error);
                 false
             }
         }
@@ -97,24 +101,26 @@ impl AppState {
                     &mut self.code.netlist_open_documents,
                     &mut self.runs,
                 );
-                let reviewed = self.code.save_as_form.take().is_some();
+                // The form was asked only of a deck that includes other
+                // files: the sentence says where those are read from now.
+                let saved = match self.code.save_as_form.take() {
+                    Some(form) if form.copy => MessageId::NetlistSavedDeckAsWithCopies,
+                    Some(_) => MessageId::NetlistSavedDeckAsWithOriginals,
+                    None => MessageId::NetlistSavedDeckAs,
+                };
                 self.code.source_editing.include_resolutions.clear();
-                if reviewed {
-                    self.prompt(format!("Saved {name}. Run now reads the reviewed paths."));
-                } else {
-                    self.prompt(
-                        self.workbench
-                            .messages()
-                            .format(MessageId::NetlistSavedDeckAs, &[("name", &name)]),
-                    );
-                }
+                self.prompt(self.workbench.messages().format(saved, &[("name", &name)]));
                 return true;
             }
             Err(why) => {
                 if let Some(form) = self.code.save_as_form.as_mut() {
                     form.error = Some(why);
                 } else {
-                    self.report_failure("Deck not saved", why);
+                    let title = self
+                        .workbench
+                        .messages()
+                        .text(MessageId::NetlistDeckNotSavedTitle);
+                    self.report_failure(title, why);
                 }
             }
         }
@@ -158,7 +164,11 @@ impl AppState {
             || self.code.save_as_task.is_some()
             || self.shell.project_save.is_some()
         {
-            self.prompt("Wait for the file save to finish.");
+            self.prompt(
+                self.workbench
+                    .messages()
+                    .text(MessageId::NetlistSaveInProgress),
+            );
             return true;
         }
         false
@@ -175,7 +185,11 @@ impl AppState {
         ) {
             self.workbench.activate(Workspace::Netlist);
         }
-        self.report_failure("Files not saved", why);
+        let title = self
+            .workbench
+            .messages()
+            .text(MessageId::NetlistFilesNotSavedTitle);
+        self.report_failure(title, why);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -254,7 +268,11 @@ impl AppState {
                     false
                 }
                 Some(_) => {
-                    self.prompt("Wait for the file save to finish.");
+                    self.prompt(
+                        self.workbench
+                            .messages()
+                            .text(MessageId::NetlistSaveInProgress),
+                    );
                     true
                 }
                 None => {
@@ -417,11 +435,12 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn log_saved_files(&mut self, paths: &[String]) {
+        let messages = self.workbench.messages();
         for path in paths {
             self.model.record(
                 LogSeverity::Info,
                 LogSource::Netlist,
-                format!("Saved {path}"),
+                messages.format(MessageId::NetlistSavedFile, &[("path", path)]),
             );
         }
     }
@@ -432,17 +451,21 @@ impl RSpiceApp {
     pub(crate) fn render_external_review(&mut self, _ctx: &egui::Context) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = &mut self.state.code.save_as_review {
+            let messages = self.state.workbench.messages();
             let files = plan
                 .replacements()
-                .map(|path| path.display().to_string())
+                .map(deck_files::save_as::path_text)
                 .collect::<Vec<_>>()
                 .join("\n");
             let allowed = !files.is_empty()
                 && matches!(
                     MessageDialog::new()
                         .set_level(MessageLevel::Warning)
-                        .set_title("Save deck as")
-                        .set_description(format!("Replace the following files?\n\n{files}"))
+                        .set_title(messages.text(MessageId::NetlistSaveDeckAsTitle))
+                        .set_description(format!(
+                            "{}\n\n{files}",
+                            messages.text(MessageId::NetlistSaveAsReplaceQuestion)
+                        ))
                         .set_buttons(MessageButtons::YesNo)
                         .show(),
                     MessageDialogResult::Yes
@@ -453,7 +476,7 @@ impl RSpiceApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(form) = &mut self.state.code.save_as_form {
-            match show_save_as(_ctx, form) {
+            match show_save_as(_ctx, form, self.state.workbench.messages()) {
                 DialogChoice::Primary => {
                     self.state.submit_deck_form();
                 }
@@ -469,18 +492,28 @@ impl RSpiceApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.state.code.deck_drafts.offering() {
+            let messages = self.state.workbench.messages();
             let files = self
                 .state
                 .code
                 .deck_drafts
                 .offered_paths()
-                .map(|path| path.display().to_string())
+                .map(|path| {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             let restore = match MessageDialog::new()
                 .set_level(MessageLevel::Warning)
-                .set_title("Recover unsaved deck edits?")
-                .set_description(format!("Restore these edits in the editor?\nChoose No to discard the draft or Cancel to keep it for later.\n\n{files}"))
+                .set_title(messages.text(MessageId::NetlistDraftOfferTitle))
+                .set_description(format!(
+                    "{}\n\n{files}\n\n{}",
+                    messages.text(MessageId::NetlistDraftOfferFiles),
+                    messages.text(MessageId::NetlistDraftOfferChoices)
+                ))
                 .set_buttons(MessageButtons::YesNoCancel)
                 .show()
             {
@@ -496,7 +529,8 @@ impl RSpiceApp {
                 &mut state.code.netlist_open_documents,
                 state.workbench.messages(),
             ) {
-                state.report_failure("Draft not restored", why);
+                let title = messages.text(MessageId::NetlistEditsNotRestoredTitle);
+                state.report_failure(title, why);
             }
             return true;
         }
@@ -578,32 +612,51 @@ fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn show_save_as(ctx: &egui::Context, form: &mut deck_files::save_as::SaveAsForm) -> DialogChoice {
+fn show_save_as(
+    ctx: &egui::Context,
+    form: &mut deck_files::save_as::SaveAsForm,
+    messages: rspice_app_workbench::workbench::localization::MessageCatalog,
+) -> DialogChoice {
     use rspice_ui_kit::panels::property_row_input_with_hint_labelled;
     use rspice_ui_kit::widgets::{Button, DialogHintTone, DialogInitialFocus};
-    let mut dialog = Dialog::new("Save deck as", "Save")
-        .description("Choose the destination and whether to copy included files.")
-        .size(DialogSize::CommandFormColumns)
-        .ghost("Cancel")
-        .initial_focus(DialogInitialFocus::BodyControl)
-        .primary_enabled(!form.name.trim().is_empty() && !form.folder.trim().is_empty());
+    let mut dialog = Dialog::new(
+        messages.text(MessageId::NetlistSaveDeckAsTitle),
+        messages.text(MessageId::NetlistSaveAsSave),
+    )
+    .description(messages.text(MessageId::NetlistSaveAsFormDescription))
+    .size(DialogSize::CommandFormColumns)
+    .ghost(messages.text(MessageId::CommonCancel))
+    .initial_focus(DialogInitialFocus::BodyControl)
+    .primary_enabled(!form.name.trim().is_empty() && !form.folder.trim().is_empty());
     if let Some(why) = &form.error {
         dialog = dialog.hint(why).hint_tone(DialogHintTone::Error);
     } else if !form.copy {
-        dialog = dialog.hint("Run saves edits to the original files.");
+        dialog = dialog.hint(messages.text(MessageId::NetlistSaveAsOriginalsHint));
     }
+    let browse_label = messages.text(MessageId::NetlistSaveAsBrowse);
+    let folder_label = messages.text(MessageId::NetlistSaveAsFolder);
+    let folder_hint = messages.text(MessageId::NetlistSaveAsFolderHint);
+    let name_label = messages.text(MessageId::NetlistSaveAsFileName);
+    let copy_label = messages.text(MessageId::NetlistSaveAsCopyIncludes);
     dialog.show_with_initial_body_focus(ctx, |ui| {
         let label_width = 62.0;
         let gap = 6.0;
         ui.spacing_mut().item_spacing.y = gap;
-        let browse = Button::new("Browse…").compact();
+        let browse = Button::new(&browse_label).compact();
         let width = browse.measured_width(ui);
-        let folder = ui.scope(|ui| {
-            ui.set_width((ui.available_width() - width - gap).max(100.0));
-            property_row_input_with_hint_labelled(
-                ui, "Folder", &mut form.folder, "Choose a folder", false, label_width,
-            )
-        }).inner;
+        let folder = ui
+            .scope(|ui| {
+                ui.set_width((ui.available_width() - width - gap).max(100.0));
+                property_row_input_with_hint_labelled(
+                    ui,
+                    &folder_label,
+                    &mut form.folder,
+                    &folder_hint,
+                    false,
+                    label_width,
+                )
+            })
+            .inner;
         if folder.changed() {
             form.error = None;
         }
@@ -621,7 +674,7 @@ fn show_save_as(ctx: &egui::Context, form: &mut deck_files::save_as::SaveAsForm)
         );
         if browse.min_height(bounds.height()).show(&mut slot).clicked() {
             let mut picker = rspice_app_services::io::native_window::FileDialog::new()
-                .set_title("Save deck in");
+                .set_title(messages.text(MessageId::NetlistSaveAsFolderPickerTitle));
             if Path::new(&form.folder).is_dir() {
                 picker = picker.set_directory(&form.folder);
             }
@@ -631,28 +684,38 @@ fn show_save_as(ctx: &egui::Context, form: &mut deck_files::save_as::SaveAsForm)
             }
         }
         let name = property_row_input_with_hint_labelled(
-            ui, "File name", &mut form.name, "circuit.cir", false, label_width,
+            ui,
+            &name_label,
+            &mut form.name,
+            "circuit.cir",
+            false,
+            label_width,
         );
         if name.changed() {
             form.error = None;
         }
         // Replacing the proposed name should keep the deck extension.
         if !name.has_focus() {
-            let stem = Path::new(&form.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+            let stem = Path::new(&form.name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
             let mut editor = egui::TextEdit::load_state(ctx, name.id).unwrap_or_default();
-            editor.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(stem.chars().count()),
-            )));
+            editor
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(stem.chars().count()),
+                )));
             egui::TextEdit::store_state(ctx, name.id, editor);
         }
         ui.horizontal(|ui| {
             ui.add_space((name.rect.left() - ui.next_widget_position().x).max(0.0));
-            let copy = ui.checkbox(&mut form.copy, "Copy included files");
+            let copy = ui.checkbox(&mut form.copy, copy_label.as_str());
             if copy.changed() {
                 form.error = None;
             }
-            copy.on_hover_text("Save copies with your edits beside the new deck. Clear to keep links to the original files.");
+            copy.on_hover_text(messages.text(MessageId::NetlistSaveAsCopyIncludesHelp));
         });
         Some(name.id)
     })
