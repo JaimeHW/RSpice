@@ -1173,6 +1173,35 @@ impl PspiceDelaySelect {
     }
 }
 
+/// A report of a module RSpice wrote for a PSpice device, with the names of
+/// the nets the instance binds, `nodes` in port order, where the module
+/// marks a port's net: the module names no net, so devices with the same
+/// specification share it wherever they are wired.
+pub fn pspice_report_text(text: &str, nodes: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("\u{1}p") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let net = after.find('\u{1}').and_then(|end| {
+            let port: usize = after[..end].parse().ok()?;
+            Some((nodes.get(port)?, end))
+        });
+        match net {
+            Some((net, end)) => {
+                out.push_str(net);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..start + 2]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A PSpice CONSTRAINT or PINDLY device, as the Verilog module RSpice writes
 /// for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1184,6 +1213,9 @@ pub struct PspiceHdlDevice {
     pub source: std::sync::Arc<str>,
     /// The device's card, where its reports point.
     pub card: NetlistSourceLocation,
+    /// The device's nodes as its card names them, in port order: its reports
+    /// name these, so a device in a subcircuit reports in its card's terms.
+    pub nodes: Vec<String>,
     /// Whether the module has a `MODE` parameter, which picks each DELAY's
     /// minimum, typical or maximum as the line's `MNTYMXDLY` or the circuit's
     /// `DIGMNTYMX` selects.

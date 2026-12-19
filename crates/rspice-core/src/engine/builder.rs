@@ -12888,7 +12888,7 @@ fn discrete_endpoint_weight(
 #[cfg(feature = "veriloga")]
 fn generated_hdl_cards(
     elements: &[crate::netlist::Element],
-) -> std::collections::HashMap<String, crate::config::HdlCard> {
+) -> std::collections::HashMap<String, crate::xspice::verilog::GeneratedHdlInstance> {
     elements
         .iter()
         .filter_map(|element| {
@@ -12896,23 +12896,27 @@ fn generated_hdl_cards(
             else {
                 return None;
             };
+            let card = crate::config::HdlCard {
+                // A device lowered to more than one element names the
+                // others `device#part`, as a RAM's write checks are.
+                device: element
+                    .name
+                    .split('#')
+                    .next()
+                    .unwrap_or(&element.name)
+                    .to_owned(),
+                path: device
+                    .card
+                    .path
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                line: u32::try_from(device.card.line).unwrap_or(u32::MAX),
+            };
             Some((
                 element.name.to_ascii_uppercase(),
-                crate::config::HdlCard {
-                    // A device lowered to more than one element names the
-                    // others `device#part`, as a RAM's write checks are.
-                    device: element
-                        .name
-                        .split('#')
-                        .next()
-                        .unwrap_or(&element.name)
-                        .to_owned(),
-                    path: device
-                        .card
-                        .path
-                        .as_ref()
-                        .map(|path| path.display().to_string()),
-                    line: u32::try_from(device.card.line).unwrap_or(u32::MAX),
+                crate::xspice::verilog::GeneratedHdlInstance {
+                    card,
+                    nodes: device.nodes.clone(),
                 },
             ))
         })

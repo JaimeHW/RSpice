@@ -3395,12 +3395,13 @@ fn pspice_u_generated_hdl(
             subckt_name: generated.module.clone(),
             params: Vec::new(),
         },
-        nodes: generated.ports,
+        nodes: generated.ports.clone(),
         provenance: ElementProvenance::GeneratedPspiceHdl(Box::new(PspiceHdlDevice {
             module: generated.module,
             source: generated.source.into(),
             // The line's file is set where the line is read.
             card: NetlistSourceLocation::in_memory(line_num),
+            nodes: generated.ports,
             takes_delay_mode: generated.takes_delay_mode,
             timing,
             ports: generated.directions,
@@ -5137,6 +5138,7 @@ fn parse_pspice_u_memory(
                         module: String::new(),
                         source: "".into(),
                         card: NetlistSourceLocation::in_memory(line_num),
+                        nodes: nodes.clone(),
                         takes_delay_mode: false,
                         timing,
                         ports: vec![crate::netlist::PspiceHdlPort::Input; nodes.len()],

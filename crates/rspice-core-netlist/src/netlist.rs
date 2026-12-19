@@ -15305,6 +15305,41 @@ mod tests {
         assert!(source.contains("$warning("), "{source}");
     }
 
+    /// Devices with the same specification share one module wherever they
+    /// are wired: the module names its ports, not the deck's nets, and its
+    /// reports name the nets when the run states them.
+    #[test]
+    fn devices_on_different_nets_share_one_module() {
+        let netlist = Netlist::parse(
+            "pspice u shared module on other nets\n\
+             U1 CONSTRAINT(2) $G_DPWR $G_DGND alpha beta IO_STD\n\
+             + SETUP_HOLD: CLOCK LH = alpha DATA(1) = beta SETUPTIME = 6ns\n\
+             U2 CONSTRAINT(2) $G_DPWR $G_DGND gamma delta IO_STD\n\
+             + SETUP_HOLD: CLOCK LH = gamma DATA(1) = delta SETUPTIME = 6ns\n\
+             .end\n",
+        )
+        .expect("the CONSTRAINTs lower to modules");
+        let (u1, first, _) = pspice_generated_device(&netlist, "U1");
+        let (u2, second, _) = pspice_generated_device(&netlist, "U2");
+        assert_eq!(first.module, second.module);
+        assert_eq!(netlist.veriloga_includes.len(), 1);
+        let source = first.source.to_ascii_uppercase();
+        assert!(
+            !source.contains("ALPHA") && !source.contains("BETA"),
+            "{source}"
+        );
+        assert_eq!(u1.nodes, ["ALPHA", "BETA"]);
+        assert_eq!(u2.nodes, ["GAMMA", "DELTA"]);
+        assert_eq!(second.nodes, u2.nodes);
+        assert_eq!(
+            pspice_report_text(
+                "\u{1}p1\u{1} changed before \u{1}p0\u{1} rose",
+                &second.nodes
+            ),
+            "DELTA changed before GAMMA rose"
+        );
+    }
+
     /// Devices whose modules read the same load one module.
     #[test]
     fn devices_whose_modules_read_the_same_share_one() {

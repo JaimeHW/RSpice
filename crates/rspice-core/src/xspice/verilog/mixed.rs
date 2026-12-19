@@ -155,6 +155,7 @@ use analog_samples::{AnalogModelParticipant, PreparedAnalogStamp};
 pub use drive_edges::DriveEdgeReport;
 #[cfg(test)]
 pub(crate) use shared::COPY_EVERY_ENDPOINT;
+pub(crate) use shared::GeneratedHdlInstance;
 use shared::MixedDigital;
 #[cfg(test)]
 pub(crate) use shared::RESTART_AHEAD_EVERY_POINT;

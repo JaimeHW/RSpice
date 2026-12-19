@@ -1414,7 +1414,9 @@ fn pretty(value: f64, unit: &str) -> String {
     format!("{scaled} {prefix}{unit}")
 }
 
-/// `text` inside a Verilog string literal that `$warning` formats.
+/// `text` inside a Verilog string literal that `$warning` formats. A
+/// control character, which no report means, reads as a space, so only
+/// [`node_mark`] puts one in a report.
 fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1422,11 +1424,19 @@ fn escape(text: &str) -> String {
             '\\' => escaped.push_str("\\\\"),
             '"' => escaped.push_str("\\\""),
             '%' => escaped.push_str("%%"),
-            '\n' | '\r' => escaped.push(' '),
+            c if c.is_control() => escaped.push(' '),
             c => escaped.push(c),
         }
     }
     escaped
+}
+
+/// Where a report names the net on port `port`, inside a Verilog string
+/// literal: the module names no net of the deck, so devices with the same
+/// specification share it wherever they are wired. The run puts the net's
+/// name in its place; see `pspice_report_text`.
+fn node_mark(port: usize) -> String {
+    format!("\\001p{port}\\001")
 }
 
 fn logic(level: char) -> &'static str {
@@ -1887,7 +1897,7 @@ impl Device {
 
     fn check_code(&self, body: &mut Body, index: usize, check: &Check) {
         let counter = format!("e{index}");
-        let name = |port: usize| escape(&self.ports[port]);
+        let name = node_mark;
         match check {
             Check::SetupHold(check) => self.setup_hold_code(body, index, check),
             Check::Width(check) => {
@@ -1990,8 +2000,8 @@ impl Device {
         let words = |data: usize| Words {
             check,
             counter: format!("e{index}"),
-            data: escape(&self.ports[data]),
-            clock: escape(&self.ports[clock]),
+            data: node_mark(data),
+            clock: node_mark(clock),
             edge: if check.rising { "rose" } else { "fell" },
         };
 

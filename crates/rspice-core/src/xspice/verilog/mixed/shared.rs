@@ -299,12 +299,20 @@ pub struct MixedDigitalCoordinator {
     /// Receives the HDL output each committed trial produced. Output of a
     /// trial the solver rejects never reaches it.
     hdl_output: Option<Arc<dyn crate::config::HdlOutputSink>>,
-    /// The deck card of each module instance RSpice wrote for a PSpice
-    /// device, by its scope in upper case: its records name the card.
-    hdl_cards: Arc<std::collections::HashMap<String, crate::config::HdlCard>>,
+    /// Each module instance RSpice wrote for a PSpice device, by its scope in
+    /// upper case: its records name the card, and their text the nets.
+    hdl_cards: Arc<std::collections::HashMap<String, GeneratedHdlInstance>>,
     /// The wheel run ahead of the accepted point, which decides the
     /// activations the analog stepper lands on; see `lookahead.rs`.
     lookahead: lookahead::Lookahead,
+}
+
+/// A module instance RSpice wrote for a PSpice device: the device's card,
+/// and the nets its ports bind, in port order, which its reports mark.
+#[derive(Debug, Clone)]
+pub(crate) struct GeneratedHdlInstance {
+    pub(crate) card: crate::config::HdlCard,
+    pub(crate) nodes: Vec<String>,
 }
 
 /// A design-requested end of run, with where it was requested.
@@ -787,10 +795,11 @@ impl MixedDigitalCoordinator {
     }
 
     /// Name in each record of a generated module's instance the deck card
-    /// it was written for; `cards` is by scope in upper case.
+    /// it was written for, and the nets its text marks; `cards` is by scope
+    /// in upper case.
     pub(crate) fn set_hdl_cards(
         &mut self,
-        cards: std::collections::HashMap<String, crate::config::HdlCard>,
+        cards: std::collections::HashMap<String, GeneratedHdlInstance>,
     ) {
         self.hdl_cards = Arc::new(cards);
     }
@@ -2362,11 +2371,13 @@ impl MixedDigitalCoordinator {
             if let Some(sink) = &self.hdl_output {
                 for mut record in records {
                     record.point = point;
-                    if !self.hdl_cards.is_empty() {
-                        record.origin.card = self
-                            .hdl_cards
-                            .get(&record.origin.scope.to_ascii_uppercase())
-                            .cloned();
+                    if let Some(instance) = self
+                        .hdl_cards
+                        .get(&record.origin.scope.to_ascii_uppercase())
+                    {
+                        record.origin.card = Some(instance.card.clone());
+                        record.text =
+                            crate::netlist::pspice_report_text(&record.text, &instance.nodes);
                     }
                     sink.emit(&record);
                 }

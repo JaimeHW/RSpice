@@ -1153,6 +1153,7 @@ pub(super) fn compile_generated_veriloga(
     {
         return Ok(entry);
     }
+    let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
     let refusal = |error: String| {
         cache_refusal(
             path,
@@ -1187,6 +1188,12 @@ pub(super) fn compile_generated_veriloga(
         diagnostics: Default::default(),
         artifact_fingerprint: Default::default(),
     };
+    if let Some(started) = started {
+        log::debug!(
+            "compiled the module '{module}' RSpice wrote for a PSpice device in {:.3} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+    }
     if let Err(error) =
         retain_veriloga_model(key, entry.clone(), limits.max_shared_cache_bytes, false)
     {
