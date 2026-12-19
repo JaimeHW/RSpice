@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::state::netlist_diagnostics::NetlistDiagnosticCollection;
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -443,7 +444,7 @@ fn replace_deck_files_impl(
     if let Some(file) = active_deck_file_in(netlist) {
         model.simulation.source.netlist_content = file.text.clone();
     }
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     if let Some(description) = described {
         let reverse = applied
@@ -652,7 +653,7 @@ fn keep_editor_text(model: &mut Model, netlist: &mut NetlistDocumentState, typed
         return false;
     }
     super::deck_files::keep_stored_edit(model, &mut netlist.decks, deck, include.as_deref());
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
 }
@@ -958,7 +959,7 @@ pub(crate) fn put_dependency_in_front(
     netlist.changed_lines_wanted = false;
     netlist.completion_open = false;
     netlist.completion_dismissed_at = None;
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     Ok(())
 }
@@ -984,7 +985,7 @@ pub(crate) fn close_active_dependency_in(
     netlist.requested_line = None;
     netlist.cursor_line = 0;
     netlist.completion_open = false;
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     refresh_diff_pips_from_baseline_in(model, netlist, runs);
     true
@@ -1048,7 +1049,7 @@ pub fn open_generated_primary_in(model: &mut Model, netlist: &mut NetlistDocumen
         .set(model.netlist_artifacts.generated_source.clone());
     netlist.completion_open = false;
     netlist.completion_dismissed_at = None;
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
 }
@@ -1089,6 +1090,68 @@ pub struct MemoryRefusal {
     pub shortfall: rspice_simulation::execution::run_memory::MemoryShortfall,
 }
 
+/// What a deck's own file was found to hold, parked with the deck while
+/// another tab is in front: its check's findings and the indexes behind its
+/// language features, as they stood at `revision`. The deck builds nothing
+/// while it is behind, and takes them back when it returns with its files
+/// as they were.
+#[derive(Debug, Clone)]
+pub(crate) struct ParkedCheck {
+    revision: u64,
+    reads: ParkedReads,
+    /// The bytes of the deck's files as it parked, which its indexes are
+    /// weighed at.
+    deck_bytes: u64,
+    diag_revision: Option<u64>,
+    diagnostics: Arc<NetlistDiagnosticCollection>,
+    checked_marks: Option<editor::HeldProblemMarks>,
+    missing_file_lines: Arc<[(usize, String)]>,
+    diag_basis: editor::CheckBasis<'static>,
+    dialect_hint: Option<dialect::DialectHint>,
+    symbols: Vec<completion::SymbolEntry>,
+    unread_source: Option<(u64, Arc<[rspice_core::netlist::UnreadSourceRegion]>)>,
+    /// What the memory guard lets go first, under pressure.
+    indexes: Option<ParkedIndexes>,
+}
+
+impl ParkedCheck {
+    /// The bytes of the deck's files as it parked.
+    pub(crate) const fn deck_bytes(&self) -> u64 {
+        self.deck_bytes
+    }
+
+    /// Whether it still holds the deck's indexes.
+    pub(crate) const fn holds_indexes(&self) -> bool {
+        self.indexes.is_some()
+    }
+
+    /// Let the deck's indexes go, keeping its findings: they are built
+    /// again as it returns.
+    pub(crate) fn drop_indexes(&mut self) {
+        self.indexes = None;
+    }
+}
+
+/// The indexes behind a parked deck's language features.
+#[derive(Debug, Clone, Default)]
+struct ParkedIndexes {
+    changed_lines: index_worker::BackgroundIndex<(u64, u64), HashSet<usize>>,
+    project_index: language::ProjectIndexSlot,
+    value_index: Option<language::CachedValueIndex>,
+    value_maps: language::ValueMapSlot,
+    source_index: source_index::SourceIndexSlot,
+}
+
+/// What a deck read as it parked, by revision: a deck whose files read
+/// otherwise when it returns is checked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParkedReads {
+    root: u64,
+    open: Vec<u64>,
+    unopened: usize,
+    reads_changed: u64,
+}
+
 /// Transient state for one netlist document.
 #[derive(Debug, Clone, Default)]
 pub struct NetlistDocumentState {
@@ -1106,13 +1169,6 @@ pub struct NetlistDocumentState {
     /// the project's decks: it does so once, so a deck whose tab closed
     /// stays closed.
     pub(crate) project_deck_opened: bool,
-    /// The open deck's language features, off when it opened with indexes
-    /// the machine had no memory free for, until the reader asks for them.
-    /// Read through [`NetlistDocumentState::language_off`].
-    pub(crate) language_off: Option<super::deck_memory::LanguageOff>,
-    /// The deck the reader asked to index anyway, as its band offers: the
-    /// files its include lines read are not weighed against it again.
-    pub(crate) indexed_anyway: Option<crate::state::DeckId>,
     /// How many times a file the open deck reads, and no tab holds, was
     /// found changed on disk: each time, the check reads the deck again.
     pub(crate) reads_changed: u64,
@@ -1162,8 +1218,15 @@ pub struct NetlistDocumentState {
     /// generated source map. Unlike the caret this can remain highlighted
     /// while another editor interaction has focus.
     pub cross_probe_line: Option<usize>,
-    /// Buffer revision, bumped on every edit.
+    /// Buffer revision, bumped on every edit and as the front changes, never
+    /// to one given before: a deck's tab back in front takes back the one
+    /// its parked check was made at ([`Self::next_revision`]).
     pub revision: u64,
+    /// The highest revision given yet, which the next is above.
+    revision_high: u64,
+    /// The tab whose check and indexes the page holds, and the revision of
+    /// the text it showed then: what parks as that tab leaves the front.
+    shown: (NetlistTab, u64),
     /// Revision the diagnostics were parsed for.
     diag_revision: Option<u64>,
     /// The deck's lines that differ from the last manual run's, worked out
@@ -1337,13 +1400,13 @@ impl NetlistDocumentState {
         self.run_target = super::netlist_tabs::RunTarget::Plan;
     }
 
-    /// The open deck's language features while they are off: the outline,
-    /// hover, go to definition, completion and the check of the deck and its
-    /// includes build no index until the reader asks for them.
+    /// The language features of the deck in front, or of the deck of the
+    /// include in front, while they are off: the outline, hover, go to
+    /// definition, completion and the check of the deck and its includes
+    /// build no index until the reader asks for them.
     #[must_use]
     pub(crate) fn language_off(&self) -> Option<super::deck_memory::LanguageOff> {
-        let off = self.language_off?;
-        (self.front_deck_id() == Some(off.deck) && self.decks.contains(off.deck)).then_some(off)
+        self.front_deck()?.language_off
     }
 
     /// Whether the language features of the text the editor shows are off:
@@ -1352,10 +1415,139 @@ impl NetlistDocumentState {
         self.front.root_kind() == NetlistRoot::Deck && self.language_off().is_some()
     }
 
-    /// Index the open deck anyway, its language features on again, as its
-    /// band offers.
+    /// Index the deck in front anyway, its language features on again, as
+    /// its band offers.
     pub fn index_anyway(&mut self) {
-        self.indexed_anyway = self.language_off.take().map(|off| off.deck);
+        if let Some(id) = self.front_deck_id()
+            && let Some(deck) = self.decks.get_mut(id)
+        {
+            deck.language_off = None;
+            deck.indexed_anyway = true;
+        }
+    }
+
+    /// Move the buffer, whose text is now `shown`, to a revision never given
+    /// before: what an edit and a change of the tab in front do. A deck's tab
+    /// that left the front parks what its check and indexes held with the
+    /// deck, which builds nothing while it is behind; a deck's tab back in
+    /// front whose files read as they did when it parked takes them back,
+    /// with the revision they were made at, so it is neither checked nor
+    /// indexed again.
+    pub(crate) fn next_revision(&mut self, shown: &crate::state::RevisedText) {
+        let moved = self.front != self.shown.0;
+        if moved {
+            self.park_shown();
+        }
+        self.revision_high = self.revision_high.max(self.revision).wrapping_add(1);
+        self.revision = self.revision_high;
+        if moved {
+            self.unpark_front(shown);
+        }
+        self.shown = (self.front.clone(), shown.revision());
+    }
+
+    /// What the deck `id` reads as it stands, by revision: its own file,
+    /// the files open that its check reads, the files its include lines
+    /// read that no tab holds, and the changes found on disk since.
+    fn reads_of(&self, id: crate::state::DeckId) -> Option<ParkedReads> {
+        let deck = self.decks.get(id)?;
+        Some(ParkedReads {
+            root: deck.root.text.revision(),
+            open: self
+                .decks
+                .checked_with(id)
+                .map(|file| file.text.revision())
+                .collect(),
+            unopened: Arc::as_ptr(&deck.read_includes).cast::<()>() as usize,
+            reads_changed: self.reads_changed,
+        })
+    }
+
+    /// Park with its deck what the check and the indexes of the deck's tab
+    /// that leaves the front hold, when they are of the deck's text as it
+    /// stands.
+    fn park_shown(&mut self) {
+        let NetlistTab::Deck(id) = self.shown.0 else {
+            return;
+        };
+        let Some(reads) = self.reads_of(id).filter(|reads| reads.root == self.shown.1) else {
+            return;
+        };
+        let deck_bytes = super::deck_memory::deck_bytes(&self.decks, id);
+        let parked = ParkedCheck {
+            revision: self.revision,
+            reads,
+            deck_bytes,
+            diag_revision: self.diag_revision,
+            diagnostics: Arc::clone(&self.diagnostics),
+            checked_marks: self.checked_marks.clone(),
+            missing_file_lines: Arc::clone(&self.missing_file_lines),
+            diag_basis: self.diag_basis.clone(),
+            dialect_hint: self.dialect_hint,
+            symbols: std::mem::take(&mut self.symbols),
+            unread_source: self.unread_source.clone(),
+            indexes: Some(ParkedIndexes {
+                changed_lines: std::mem::take(&mut self.changed_lines),
+                project_index: std::mem::take(&mut self.project_index),
+                value_index: self.value_index.take(),
+                value_maps: std::mem::take(&mut self.value_maps),
+                source_index: std::mem::take(&mut self.source_index),
+            }),
+        };
+        self.decks.park(id, Box::new(parked));
+    }
+
+    /// Take back what the deck's tab now in front parked, when its files,
+    /// and the buffer's text `shown`, read as they did then; a parked check
+    /// of files that changed since goes, and the deck is checked again.
+    fn unpark_front(&mut self, shown: &crate::state::RevisedText) {
+        let NetlistTab::Deck(id) = self.front else {
+            return;
+        };
+        let Some(parked) = self.decks.unpark(id) else {
+            return;
+        };
+        if self.reads_of(id).as_ref() != Some(&parked.reads)
+            || parked.reads.root != shown.revision()
+        {
+            return;
+        }
+        let ParkedCheck {
+            revision,
+            diag_revision,
+            diagnostics,
+            checked_marks,
+            missing_file_lines,
+            diag_basis,
+            dialect_hint,
+            symbols,
+            unread_source,
+            indexes,
+            ..
+        } = *parked;
+        self.revision = revision;
+        self.diag_revision = diag_revision;
+        self.diagnostics = diagnostics;
+        self.checked_marks = checked_marks;
+        self.missing_file_lines = missing_file_lines;
+        self.diag_basis = diag_basis;
+        self.dialect_hint = dialect_hint;
+        self.symbols = symbols;
+        self.unread_source = unread_source;
+        // Indexes the memory guard let go are built again, for the same
+        // revision.
+        let ParkedIndexes {
+            changed_lines,
+            project_index,
+            value_index,
+            value_maps,
+            source_index,
+        } = indexes.unwrap_or_default();
+        self.changed_lines = changed_lines;
+        self.project_index = project_index;
+        self.value_index = value_index;
+        self.value_maps = value_maps;
+        self.source_index = source_index;
     }
 
     /// Whether the buffer stands where an edit typed in the editor left it,

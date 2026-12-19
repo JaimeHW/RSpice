@@ -916,11 +916,9 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
         && !Arc::ptr_eq(&deck.read_includes, &read)
     {
         deck.read_includes = read;
-        if netlist.indexed_anyway != Some(id) {
-            netlist.language_off = crate::workbench::documents::deck_memory::LanguageOff::as_opened(
-                &netlist.decks,
-                id,
-            );
+        let weighed = !deck.indexed_anyway;
+        if weighed {
+            crate::workbench::documents::deck_memory::weigh(&mut netlist.decks, id);
         }
     }
     if let Some(symbols) = checked.symbols {

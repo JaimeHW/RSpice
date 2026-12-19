@@ -187,3 +187,76 @@ fn the_band_says_what_indexing_needs_and_what_was_free() {
     }));
     assert_eq!(LanguageOff::for_deck(DeckId::new(), 100 * MB), None);
 }
+
+/// The decks behind the one in front let the indexes they parked go, the
+/// largest first, before a deck that would not fit opens with its language
+/// features off; their findings stay. When letting them all go would not
+/// free enough, they are kept and the deck opens with its features off.
+#[test]
+fn parked_indexes_go_before_language_features_do() {
+    let folder = Folder::new("parked");
+    let small = folder.write("small.cir", DECK.as_bytes());
+    let large_text = DECK.replace("* memory", &format!("* memory {}", "x".repeat(400)));
+    let large = folder.write("large.cir", large_text.as_bytes());
+    let front_text = DECK.replace("* memory", "* front");
+    let front = folder.write("front.cir", front_text.as_bytes());
+    let mut harness = harness();
+    assume_machine_memory_here(Some(MachineMemory {
+        installed_bytes: 64 * GB,
+        free_bytes: 32 * GB,
+    }));
+    for path in [&small, &large, &front] {
+        open(&mut harness, path).expect("the deck opens");
+        assert_eq!(indexed(&mut harness), (true, true));
+    }
+    let id = |harness: &SourceHarness, name: &str| {
+        harness
+            .state
+            .netlist
+            .decks
+            .iter()
+            .find(|deck| deck.root.name() == name)
+            .expect("open")
+            .id
+    };
+    let (small_id, large_id) = (id(&harness, "small.cir"), id(&harness, "large.cir"));
+    let holds = |harness: &SourceHarness, deck| {
+        harness
+            .state
+            .netlist
+            .decks
+            .parked(deck)
+            .map(super::super::netlist_document::ParkedCheck::holds_indexes)
+    };
+    assert_eq!(holds(&harness, small_id), Some(true));
+    assert_eq!(holds(&harness, large_id), Some(true));
+
+    // A deck that needs a little more than is free: the large deck's
+    // indexes free enough, and the small deck keeps its own.
+    let next_text = DECK.replace("* memory", "* next");
+    let next = folder.write("next.cir", next_text.as_bytes());
+    let needed = cost(next_text.len() as u64, INDEX_BYTES_PER_DECK_BYTE);
+    assume_machine_memory_here(Some(MachineMemory {
+        installed_bytes: 64 * GB,
+        free_bytes: needed - 1,
+    }));
+    open(&mut harness, &next).expect("the deck opens");
+    assert_eq!(harness.state.netlist.language_off(), None);
+    assert_eq!(holds(&harness, large_id), Some(false));
+    assert_eq!(holds(&harness, small_id), Some(true));
+    assert!(
+        harness.state.netlist.decks.parked(large_id).is_some(),
+        "its findings stay"
+    );
+
+    // A deck no parked index would make room for opens with its features
+    // off, and the parked indexes stay.
+    let huge = folder.write("huge.cir", DECK.repeat(200).as_bytes());
+    assume_machine_memory_here(Some(MachineMemory {
+        installed_bytes: 64 * GB,
+        free_bytes: 100,
+    }));
+    open(&mut harness, &huge).expect("the deck opens");
+    assert!(harness.state.netlist.language_off().is_some());
+    assert_eq!(holds(&harness, small_id), Some(true));
+}

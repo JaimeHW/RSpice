@@ -379,6 +379,14 @@ pub struct OpenDeck {
     /// The files the deck's include lines read, as the last check of the
     /// deck read them, each once, whether open beside it or not.
     pub read_includes: Arc<[ReadInclude]>,
+    /// The deck's language features, off when it was weighed with indexes
+    /// the machine had no memory free for, until the reader asks for them.
+    /// Read through [`NetlistDocumentState::language_off`].
+    pub(crate) language_off: Option<super::deck_memory::LanguageOff>,
+    /// Whether the reader asked to index the deck anyway, as its band
+    /// offers: the files its include lines read are not weighed against it
+    /// again.
+    pub(crate) indexed_anyway: bool,
 }
 
 /// A file a deck's `.include` and `.lib` lines read, as a check of the deck
@@ -436,6 +444,8 @@ impl OpenDeck {
             },
             stored_files: Some(deck.files.clone()),
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         }
     }
 
@@ -460,6 +470,8 @@ impl OpenDeck {
             root: OpenFile::in_memory(path, text),
             stored_files: None,
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         }
     }
 }
@@ -1171,9 +1183,7 @@ fn take_disk_text(
     }
     // The deck read again is weighed as an open weighs it: its language
     // features are off when its indexes need more memory than is free.
-    if netlist.decks.contains(deck) {
-        netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, deck);
-    }
+    super::deck_memory::weigh(&mut netlist.decks, deck);
 }
 
 /// Reload: drop the edits on the tab of the file `include` names (the deck
@@ -1417,6 +1427,8 @@ fn save_stored_deck_as_files(
         root: read_file(path, messages)?,
         stored_files: None,
         read_includes: Arc::from([]),
+        language_off: None,
+        indexed_anyway: false,
     })
 }
 
@@ -1665,7 +1677,7 @@ pub fn add_file_to_deck(
         content.decks_dirty = true;
     }
     // The deck reads the file it now keeps.
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     Ok(said(if added {
         MessageId::NetlistAddFileAdded
@@ -2780,7 +2792,7 @@ fn front_after_close(
         .source
         .netlist_content
         .set(model.netlist_artifacts.generated_source.clone());
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
 }
 
@@ -2824,6 +2836,8 @@ pub fn locate_deck(
                     root,
                     stored_files: None,
                     read_includes: Arc::from([]),
+                    language_off: None,
+                    indexed_anyway: false,
                 })
             },
         )?;
@@ -2841,6 +2855,8 @@ pub fn locate_deck(
             root,
             stored_files: None,
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         },
     );
     Ok(true)
@@ -3176,6 +3192,8 @@ fn open_read_deck(
             root,
             stored_files: None,
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         },
     );
 }
@@ -3199,6 +3217,8 @@ fn read_project_deck(
             root,
             stored_files: None,
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -3624,6 +3644,8 @@ pub fn read_deck_file_away(
             root,
             stored_files: None,
             read_includes: Arc::from([]),
+            language_off: None,
+            indexed_anyway: false,
         })
     })
     .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
@@ -3884,7 +3906,7 @@ fn hold_open_deck(netlist: &mut NetlistDocumentState, deck: impl Into<DeckFiles>
         .unreadable_decks
         .retain(|unreadable| *unreadable != id);
     netlist.decks.put(deck);
-    netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
+    super::deck_memory::weigh(&mut netlist.decks, id);
 }
 
 /// Bring the open deck `id` to the front of the editor; whether it is open.
@@ -3906,7 +3928,7 @@ pub fn show_deck(model: &mut Model, netlist: &mut NetlistDocumentState, id: Deck
     netlist.active_document_initialized = true;
     netlist.completion_open = false;
     netlist.completion_dismissed_at = None;
-    netlist.revision = netlist.revision.wrapping_add(1);
+    netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
 }

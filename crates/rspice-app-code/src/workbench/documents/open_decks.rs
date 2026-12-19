@@ -5,6 +5,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::deck_files::{DeckFiles, OpenDeck, OpenFile, ReadInclude};
+use super::netlist_document::ParkedCheck;
 use crate::state::DeckId;
 
 /// What an include file open on the page is, whichever path names it: a
@@ -69,6 +70,9 @@ pub struct SharedFile {
 pub struct OpenDecks {
     decks: Vec<OpenDeck>,
     files: Vec<SharedFile>,
+    /// What each deck behind the tab in front parked as its tab left the
+    /// front, by deck.
+    parked: Vec<(DeckId, Box<ParkedCheck>)>,
 }
 
 impl OpenDecks {
@@ -152,6 +156,7 @@ impl OpenDecks {
     pub fn remove(&mut self, id: DeckId) -> Option<DeckFiles> {
         let at = self.decks.iter().position(|deck| deck.id == id)?;
         let deck = self.decks.remove(at);
+        self.parked.retain(|(parked, _)| *parked != id);
         let (with_it, others) = std::mem::take(&mut self.files)
             .into_iter()
             .partition::<Vec<_>, _>(|held| held.deck == id);
@@ -160,6 +165,48 @@ impl OpenDecks {
             deck,
             includes: with_it.into_iter().map(|held| held.file).collect(),
         })
+    }
+
+    /// Park `check` with the open deck `id`, in place of what it parked
+    /// before.
+    pub(crate) fn park(&mut self, id: DeckId, check: Box<ParkedCheck>) {
+        if !self.contains(id) {
+            return;
+        }
+        self.parked.retain(|(parked, _)| *parked != id);
+        self.parked.push((id, check));
+    }
+
+    /// Take back what the deck `id` parked.
+    pub(crate) fn unpark(&mut self, id: DeckId) -> Option<Box<ParkedCheck>> {
+        let at = self.parked.iter().position(|(parked, _)| *parked == id)?;
+        Some(self.parked.remove(at).1)
+    }
+
+    /// What the deck `id` parked.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn parked(&self, id: DeckId) -> Option<&ParkedCheck> {
+        self.parked
+            .iter()
+            .find(|(parked, _)| *parked == id)
+            .map(|(_, check)| &**check)
+    }
+
+    /// Each deck but `id` whose parked check holds its indexes, with the
+    /// bytes they were weighed at.
+    pub(crate) fn parked_indexes(&self, id: DeckId) -> impl Iterator<Item = (DeckId, u64)> + '_ {
+        self.parked
+            .iter()
+            .filter(move |(parked, check)| *parked != id && check.holds_indexes())
+            .map(|(parked, check)| (*parked, check.deck_bytes()))
+    }
+
+    /// Let go of the indexes the deck `id` parked, keeping its findings.
+    pub(crate) fn drop_parked_indexes(&mut self, id: DeckId) {
+        if let Some((_, check)) = self.parked.iter_mut().find(|(parked, _)| *parked == id) {
+            check.drop_indexes();
+        }
     }
 
     /// Move each include file on disk that shows with the deck `id` and that
@@ -452,6 +499,18 @@ impl OpenDecks {
                             super::deck_files::same_file_path(&held.file.path, &read.path)
                         })
             })
+            .map(|held| &held.file)
+    }
+
+    /// The files open that a check of the deck `id` reads as they stand: its
+    /// own includes, and every file on disk open on the page, which a check
+    /// of a deck on disk lays over what is on disk whichever deck the file
+    /// shows with. Wider than [`Self::read_by`]: a check that lays files
+    /// over the disk does not say which of them its include lines read.
+    pub fn checked_with(&self, id: DeckId) -> impl Iterator<Item = &OpenFile> + '_ {
+        self.files
+            .iter()
+            .filter(move |held| held.deck == id || matches!(held.key, FileKey::Disk(_)))
             .map(|held| &held.file)
     }
 

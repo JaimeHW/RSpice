@@ -239,7 +239,7 @@ pub fn drop_edits(
             .cloned()
             .collect::<Vec<_>>();
         crate::workbench::documents::netlist_document::forget_edits_to(netlist, id, &dropped);
-        netlist.revision = netlist.revision.wrapping_add(1);
+        netlist.next_revision(&model.simulation.source.netlist_content);
         model.invalidate_source_evidence();
     }
     if !reread_root {
@@ -402,11 +402,8 @@ impl Reread {
             self.deck,
             std::slice::from_ref(&self.include),
         );
-        netlist.revision = netlist.revision.wrapping_add(1);
+        netlist.next_revision(&model.simulation.source.netlist_content);
         model.invalidate_source_evidence();
-        if netlist.decks.contains(self.deck) {
-            netlist.language_off =
-                super::super::deck_memory::LanguageOff::as_opened(&netlist.decks, self.deck);
-        }
+        super::super::deck_memory::weigh(&mut netlist.decks, self.deck);
     }
 }

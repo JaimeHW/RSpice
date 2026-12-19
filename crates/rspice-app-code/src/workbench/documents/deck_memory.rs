@@ -91,6 +91,31 @@ pub(crate) fn refusal_before_reading(path: &Path, messages: MessageCatalog) -> O
     })
 }
 
+/// The bytes of the open deck `deck`'s files as it stands: its open files
+/// and the files its include lines read that no tab holds, as the last
+/// check of it read them.
+pub(crate) fn deck_bytes(decks: &super::open_decks::OpenDecks, deck: DeckId) -> u64 {
+    decks
+        .files_of(deck)
+        .map(|file| file.text.len() as u64)
+        .chain(
+            decks
+                .unopened_includes(deck)
+                .map(|read| read.text.len() as u64),
+        )
+        .sum()
+}
+
+/// Weigh the open deck `deck` as it stands ([`LanguageOff::as_opened`]):
+/// its language features are off when its indexes need more memory than is
+/// free.
+pub(crate) fn weigh(decks: &mut super::open_decks::OpenDecks, deck: DeckId) {
+    let off = LanguageOff::as_opened(decks, deck);
+    if let Some(open) = decks.get_mut(deck) {
+        open.language_off = off;
+    }
+}
+
 /// An open deck whose language features are off: its indexes need more
 /// memory than the machine had free when it opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,21 +148,31 @@ impl LanguageOff {
     /// The open deck `deck` as it stands, with its language features off
     /// when its indexes need more memory than the machine has free: those
     /// of its open files and of the files its include lines read that no
-    /// tab holds, as the last check of it read them.
+    /// tab holds, as the last check of it read them. The indexes the decks
+    /// behind it parked go first, the largest first, when letting them go
+    /// frees enough: what each frees is what it was weighed at.
     pub(crate) fn as_opened(
-        decks: &super::open_decks::OpenDecks,
+        decks: &mut super::open_decks::OpenDecks,
         deck: crate::state::DeckId,
     ) -> Option<Self> {
-        let deck_bytes = decks
-            .files_of(deck)
-            .map(|file| file.text.len() as u64)
-            .chain(
-                decks
-                    .unopened_includes(deck)
-                    .map(|read| read.text.len() as u64),
-            )
-            .sum();
-        Self::for_deck(deck, deck_bytes)
+        let deck_bytes = deck_bytes(decks, deck);
+        let off = Self::for_deck(deck, deck_bytes)?;
+        let mut parked = decks.parked_indexes(deck).collect::<Vec<_>>();
+        let freed = |bytes: u64| cost(bytes, INDEX_BYTES_PER_DECK_BYTE);
+        let freeable = parked.iter().map(|(_, bytes)| freed(*bytes)).sum::<u64>();
+        if off.needed > off.free.saturating_add(freeable) {
+            return Some(off);
+        }
+        parked.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+        let mut free = off.free;
+        for (id, bytes) in parked {
+            if off.needed <= free {
+                break;
+            }
+            decks.drop_parked_indexes(id);
+            free = free.saturating_add(freed(bytes));
+        }
+        None
     }
 
     /// What the deck's band says, of the deck named `name`.

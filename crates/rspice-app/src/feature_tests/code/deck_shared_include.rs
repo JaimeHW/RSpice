@@ -235,3 +235,42 @@ fn a_step_over_a_shared_include_is_taken_back_once() {
     );
     frame(&themed_context(), &mut app, DESKTOP);
 }
+
+/// A deck behind the tab in front keeps its last check and builds nothing:
+/// back in front with its files as they were, it stands at the revision its
+/// check was made at, checked before any frame. A shared include edited
+/// through the other deck since has it checked again.
+#[test]
+fn a_deck_back_in_front_keeps_its_last_check_unless_what_it_reads_changed() {
+    let (folder, mut app, a, b) = two_decks();
+    show(&mut app, a);
+    checked(&mut app);
+    let checked_at = app.state.code.diagnostic_sources().netlist_revision;
+    assert_eq!(
+        app.state.code.diagnostic_sources().netlist_validated,
+        Some(checked_at)
+    );
+
+    show(&mut app, b);
+    show(&mut app, a);
+    let sources = app.state.code.diagnostic_sources();
+    assert_eq!(sources.netlist_revision, checked_at);
+    assert_eq!(
+        sources.netlist_validated,
+        Some(checked_at),
+        "no frame checked it"
+    );
+
+    show_models(&mut app, &folder, b);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        MODELS.replace("dmod", "dfast")
+    ));
+    show(&mut app, a);
+    let sources = app.state.code.diagnostic_sources();
+    assert_ne!(sources.netlist_validated, Some(sources.netlist_revision));
+    checked(&mut app);
+    assert_eq!(findings(&app), ["Unknown model 'dmod' in this deck."]);
+}

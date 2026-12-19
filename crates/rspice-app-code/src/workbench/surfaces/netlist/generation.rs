@@ -93,7 +93,9 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
             let same = text.same_text(&cx.model.simulation.source.netlist_content);
             cx.model.simulation.source.netlist_content = text;
             if !same {
-                cx.state.netlist.revision = cx.state.netlist.revision.wrapping_add(1);
+                cx.state
+                    .netlist
+                    .next_revision(&cx.model.simulation.source.netlist_content);
                 cx.model.invalidate_source_evidence();
             }
         }
@@ -122,7 +124,9 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
         && cx.model.simulation.source.netlist_content != projected
     {
         cx.model.simulation.source.netlist_content.set(projected);
-        cx.state.netlist.revision = cx.state.netlist.revision.wrapping_add(1);
+        cx.state
+            .netlist
+            .next_revision(&cx.model.simulation.source.netlist_content);
         cx.model.invalidate_source_evidence();
     }
 }
