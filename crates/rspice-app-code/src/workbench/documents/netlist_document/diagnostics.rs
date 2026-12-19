@@ -434,18 +434,14 @@ pub(super) fn unknown_reference_diagnostics(
     diagnostics
 }
 
-/// Canonical code for a diagnostic the engine's parser produced.
-///
-/// A dropped `.control` command keeps its own code so the deck surface can
-/// count it without re-reading the buffer or knowing the engine's spelling.
-pub(super) const CONTROL_DROPPED_CODE: &str = "SPICE-CONTROL-DROPPED";
+/// Canonical code for the one note a `.control` block reaches Problems as.
+pub(super) const CONTROL_REGION_CODE: &str = "SPICE-CONTROL-REGION";
 
-/// Canonical code for a `.control` command the engine promoted into a
-/// declarative directive.
-pub(super) const CONTROL_PROMOTED_CODE: &str = "SPICE-CONTROL-PROMOTED";
-
+/// What the parse of `buffer` found to say, as the editor's findings: the
+/// engine's warnings, and one note for a `.control` block.
 pub(super) fn parser_diagnostics(
     netlist: &rspice_core::Netlist,
+    buffer: &str,
     editor_source_path: Option<&std::path::Path>,
     messages: MessageCatalog,
 ) -> Vec<Diagnostic> {
@@ -462,14 +458,14 @@ pub(super) fn parser_diagnostics(
     let mut diagnostics = netlist
         .diagnostics
         .iter()
+        // A `.control` command the engine ignored is told in its block's
+        // one note, not as a warning of its own.
+        .filter(|diagnostic| diagnostic.code != "control-command-dropped")
         .map(|diagnostic| {
             let origin = origin_of(diagnostic.line, diagnostic.origin.as_ref());
             Diagnostic::current(
                 "rspice.netlist.parser",
-                match diagnostic.code.as_str() {
-                    "control-command-dropped" => CONTROL_DROPPED_CODE,
-                    _ => "SPICE-PARSER-WARNING",
-                },
+                "SPICE-PARSER-WARNING",
                 match diagnostic.severity {
                     rspice_core::netlist::DiagnosticSeverity::Warning => {
                         DiagnosticSeverity::Warning
@@ -481,104 +477,57 @@ pub(super) fn parser_diagnostics(
             .with_source_location(&origin, editor_source_path)
         })
         .collect::<Vec<_>>();
-    // A promotion is not a warning, and the engine's diagnostic stream has no
-    // informational level to carry it. The editor reads the structured record
-    // instead, so the line that authored a promoted command still says what
-    // became of it.
-    diagnostics.extend(
-        netlist
-            .control_dispositions
-            .iter()
-            .filter_map(|record| match &record.disposition {
-                rspice_core::netlist::ControlCommandDisposition::Promoted { directives } => {
-                    Some((record, directives))
-                }
-                _ => None,
-            })
-            .map(|(record, directives)| {
-                let origin = origin_of(record.line, record.origin.as_ref());
-                Diagnostic::current(
-                    "rspice.netlist.parser",
-                    CONTROL_PROMOTED_CODE,
-                    DiagnosticSeverity::Info,
-                    messages.format(
-                        MessageId::NetlistControlBecame,
-                        &[
-                            ("command", &record.command),
-                            (
-                                "directives",
-                                &directives
-                                    .iter()
-                                    .map(|directive| format!("'{directive}'"))
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                            ),
-                        ],
-                    ),
-                )
-                .with_source_location(&origin, editor_source_path)
-            }),
-    );
-    diagnostics
-}
-
-/// How many `.control` commands the active parse promoted and how many it
-/// ignored, with the first few dispositions for the band's hover.
-///
-/// Derived from the published diagnostics rather than re-read from the buffer,
-/// so the band, the gutter pip and the Problems row all cite one parse.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ControlDispositionSummary {
-    /// Commands lifted out as declarative directives.
-    pub promoted: usize,
-    /// Commands the engine read and ignored.
-    pub dropped: usize,
-    /// Leading disposition messages, in buffer order.
-    pub examples: Vec<String>,
-}
-
-/// Longest hover list the band paints before it stops enumerating.
-const CONTROL_SUMMARY_EXAMPLES: usize = 4;
-
-/// Summarize the control-region dispositions in a published collection.
-///
-/// Returns `None` when the parse recorded no control region at all, which is
-/// the state in which the band must not be painted.
-#[must_use]
-pub fn control_disposition_summary(
-    diagnostics: &NetlistDiagnosticCollection,
-) -> Option<ControlDispositionSummary> {
-    let mut summary = ControlDispositionSummary::default();
-    let mut examples = Vec::new();
-    for diagnostic in diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.is_current())
-    {
-        match diagnostic.canonical.code.as_ref() {
-            CONTROL_PROMOTED_CODE => summary.promoted += 1,
-            CONTROL_DROPPED_CODE => summary.dropped += 1,
-            _ => continue,
+    // RSpice runs no `.control` script: the block is one note, at its
+    // `.control` line, saying so and what became of its commands. A note is
+    // not a warning; nothing was asked of the reader.
+    if let Some(first) = netlist.control_dispositions.first() {
+        let count = |promoted: bool| {
+            netlist
+                .control_dispositions
+                .iter()
+                .filter(|record| match record.disposition {
+                    rspice_core::netlist::ControlCommandDisposition::Promoted { .. } => promoted,
+                    rspice_core::netlist::ControlCommandDisposition::Dropped => !promoted,
+                    rspice_core::netlist::ControlCommandDisposition::ConsumedByPromotion {
+                        ..
+                    } => false,
+                })
+                .count()
+                .to_string()
+        };
+        let mut origin = origin_of(first.line, first.origin.as_ref());
+        if origin.path.is_none() || origin.path == netlist.source_path {
+            // The block opens at the last `.control` line before its first
+            // command, in the deck's own text.
+            if let Some(opens) = buffer
+                .lines()
+                .take(first.line.saturating_sub(1))
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.trim_start()
+                        .get(..8)
+                        .is_some_and(|word| word.eq_ignore_ascii_case(".control"))
+                })
+                .map(|(index, _)| index + 1)
+                .last()
+            {
+                origin.line = opens;
+            }
         }
-        // Promotions and drops arrive as two runs; the hover reads as a walk
-        // down the block, so order by the line that authored each command.
-        examples.push((
-            diagnostic.line.or(diagnostic.source_line),
-            match diagnostic.line.or(diagnostic.source_line) {
-                Some(line) => format!("line {} · {}", line + 1, diagnostic.message),
-                None => diagnostic.message.clone(),
-            },
-        ));
+        diagnostics.push(
+            Diagnostic::current(
+                "rspice.netlist.parser",
+                CONTROL_REGION_CODE,
+                DiagnosticSeverity::Info,
+                messages.format(
+                    MessageId::NetlistControlRegionNote,
+                    &[("promoted", &count(true)), ("dropped", &count(false))],
+                ),
+            )
+            .with_source_location(&origin, editor_source_path),
+        );
     }
-    if summary.promoted + summary.dropped == 0 {
-        return None;
-    }
-    examples.sort_by_key(|(line, _)| *line);
-    summary.examples = examples
-        .into_iter()
-        .take(CONTROL_SUMMARY_EXAMPLES)
-        .map(|(_, message)| message)
-        .collect();
-    Some(summary)
+    diagnostics
 }
 
 fn visible_definitions<'a>(
@@ -1065,6 +1014,7 @@ mod tests {
         let netlist = rspice_core::Netlist::parse(src).expect("deck parses with warning");
         let diagnostics = parser_diagnostics(
             &netlist,
+            src,
             None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,

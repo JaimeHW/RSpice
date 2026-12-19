@@ -2185,7 +2185,7 @@ fn parse_findings(
     match parsed {
         Ok(netlist) => {
             let unread = netlist.unread_root_source().cloned().collect::<Vec<_>>();
-            let mut diagnostics = parser_diagnostics(&netlist, parse_source, messages);
+            let mut diagnostics = parser_diagnostics(&netlist, buffer, parse_source, messages);
             if let Err(error) = rspice_core::netlist::validate_output_requests(&netlist) {
                 diagnostics.extend(parse_error_diagnostics_at(error, parse_source, messages));
             }

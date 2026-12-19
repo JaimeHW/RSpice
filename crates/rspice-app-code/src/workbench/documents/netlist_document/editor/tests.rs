@@ -885,11 +885,11 @@ fn parse_buffer_maps_syntax_error_to_structured_diagnostic() {
     assert!(!diagnostic.message.trim().is_empty());
 }
 
-/// The imported ngspice deck this wave exists for: the block's commands
-/// each reach the document with their own verdict, and the deck surface's
-/// band counts exactly those records instead of re-reading the buffer.
+/// The imported ngspice deck this wave exists for: the block reaches
+/// Problems as one note at its `.control` line, saying what became of its
+/// commands, and none of them is a warning.
 #[test]
-fn control_commands_reach_the_document_line_by_line_and_feed_the_band() {
+fn a_control_block_reaches_the_document_as_one_note_at_its_line() {
     let source = "control deck\n\
                   V1 in 0 1\n\
                   R1 in out 1k\n\
@@ -901,57 +901,39 @@ fn control_commands_reach_the_document_line_by_line_and_feed_the_band() {
 
     let (diagnostics, _) = parse_buffer(source);
 
-    let promoted = diagnostics
+    let control = diagnostics
         .iter()
-        .find(|diagnostic| {
-            diagnostic.canonical.code.as_ref() == super::super::diagnostics::CONTROL_PROMOTED_CODE
+        .filter(|diagnostic| {
+            diagnostic.canonical.code.as_ref() == super::super::diagnostics::CONTROL_REGION_CODE
         })
-        .expect("the promoted command reaches the document");
-    assert_eq!(promoted.severity, DiagnosticSeverity::Info);
-    assert_eq!(promoted.line, Some(4));
-    assert!(
-        promoted.message.contains(".tran 1n 100n"),
-        "{}",
-        promoted.message
-    );
-
-    let dropped = diagnostics
-        .iter()
-        .find(|diagnostic| {
-            diagnostic.canonical.code.as_ref() == super::super::diagnostics::CONTROL_DROPPED_CODE
-        })
-        .expect("the ignored command reaches the document");
-    assert_eq!(dropped.severity, DiagnosticSeverity::Warning);
-    assert_eq!(dropped.line, Some(5));
-    assert!(dropped.message.contains("'print'"), "{}", dropped.message);
-
-    let collection = NetlistDiagnosticCollection::try_new(diagnostics, source)
-        .expect("the collection publishes");
-    let summary = super::super::control_disposition_summary(&collection)
-        .expect("the band is painted for a deck with a control region");
-    assert_eq!((summary.promoted, summary.dropped), (1, 1));
+        .collect::<Vec<_>>();
+    assert_eq!(control.len(), 1, "{diagnostics:?}");
+    assert_eq!(control[0].severity, DiagnosticSeverity::Info);
     assert_eq!(
-        summary
-            .examples
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        vec![
-            "line 5 · Control command 'tran' became '.tran 1n 100n'.",
-            "line 6 · control command 'print' ignored; .control scripting is not executed, so whatever it requests (output, plotting, control flow) will not run",
-        ],
-        "the hover walks down the block rather than listing promotions and drops apart"
+        control[0].line,
+        Some(3),
+        "the note stands on the .control line"
+    );
+    assert_eq!(
+        control[0].message,
+        ".control not executed. RSpice runs SPICE cards and has no .control interpreter. \
+         Of this deck's .control commands, 1 became directives and 1 were read and ignored."
+    );
+    assert!(
+        !diagnostics.iter().any(
+            |diagnostic| diagnostic.severity == DiagnosticSeverity::Warning
+                && diagnostic.message.contains("'print'")
+        ),
+        "an ignored command is not a warning of its own: {diagnostics:?}"
     );
 }
 
 #[test]
-fn a_deck_without_a_control_region_paints_no_band() {
+fn a_deck_without_a_control_region_has_no_control_note() {
     let (diagnostics, _) = parse_buffer("plain deck\nR1 in 0 1k\n.op\n.end\n");
-    let collection =
-        NetlistDiagnosticCollection::try_new(diagnostics, "plain deck\nR1 in 0 1k\n.op\n.end\n")
-            .expect("the collection publishes");
-
-    assert!(super::super::control_disposition_summary(&collection).is_none());
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        diagnostic.canonical.code.as_ref() == super::super::diagnostics::CONTROL_REGION_CODE
+    }));
 }
 
 #[test]

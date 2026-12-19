@@ -654,19 +654,19 @@ fn run_and_check_leave_problems_current_after_an_edit() {
     let mut replay =
         crate::feature_tests::replay::Replay::of(netlist_session_with_deck(deck, "amp_tb.cir"));
     replay.frames(Vec::new());
-    // Where Problems lists the dropped `print`, and that nothing it lists
-    // is stale.
-    let dropped_at = |app: &RSpiceApp| {
+    // Where Problems lists the deck's `.control` block, and that nothing it
+    // lists is stale.
+    let control_at = |app: &RSpiceApp| {
         let rows = problems(app);
         assert!(rows.iter().all(|(_, _, current)| *current), "{rows:?}");
         rows.into_iter()
-            .filter(|(_, message, _)| message.starts_with("control command 'print' ignored"))
+            .filter(|(_, message, _)| message.starts_with(".control not executed."))
             .map(|(location, _, _)| location)
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        dropped_at(&replay.app),
-        ["line 6"],
+        control_at(&replay.app),
+        ["line 5"],
         "the opened deck's check"
     );
 
@@ -688,7 +688,7 @@ fn run_and_check_leave_problems_current_after_an_edit() {
 
     edit_deck(&mut replay.app, &deck.replacen('\n', "\n* edited\n", 1));
     replay.app.execute_command_key(ids::CHECK_AND_NETLIST);
-    assert_eq!(dropped_at(&replay.app), ["line 7"], "Check's check");
+    assert_eq!(control_at(&replay.app), ["line 6"], "Check's check");
 
     edit_deck(
         &mut replay.app,
@@ -696,7 +696,7 @@ fn run_and_check_leave_problems_current_after_an_edit() {
     );
     press_run(&mut replay.app);
     assert!(deck_run_started(&replay.app), "the edited deck runs");
-    assert_eq!(dropped_at(&replay.app), ["line 8"], "Run's check");
+    assert_eq!(control_at(&replay.app), ["line 7"], "Run's check");
     replay.frames(Vec::new());
-    assert_eq!(dropped_at(&replay.app), ["line 8"], "and Problems stays so");
+    assert_eq!(control_at(&replay.app), ["line 7"], "and Problems stays so");
 }

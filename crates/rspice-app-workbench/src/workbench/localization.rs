@@ -241,9 +241,9 @@ define_messages! {
     NetlistExportDescription => "Export the generated netlist as a deck, or as a .zip with its includes and a checksum list. The project does not change.",
     NetlistExportDependencyBundle => "Deck and its files (.zip)",
     NetlistExportSourceMap => "Source map",
-    NetlistControlRegionDisposition => ".control not executed",
-    NetlistControlRegionCounts => "{promoted} promoted · {dropped} dropped",
-    NetlistControlRegionDetail => "RSpice runs SPICE cards and has no .control interpreter. Of this deck's .control commands, {promoted} became directives and {dropped} were read and ignored.",
+    // The one note a deck's .control block reaches Problems as, at its
+    // .control line.
+    NetlistControlRegionNote => ".control not executed. RSpice runs SPICE cards and has no .control interpreter. Of this deck's .control commands, {promoted} became directives and {dropped} were read and ignored.",
     NetlistDialectRspice => "RSpice",
     NetlistDialectNgspice => "ngspice",
     NetlistDialectLtspice => "LTspice",
@@ -760,7 +760,6 @@ define_messages! {
     NetlistReplaceWith => "Replace with {name}",
     NetlistUnknownModel => "Unknown model '{name}' in this deck.",
     NetlistUnknownSubcircuit => "Unknown subcircuit '{name}' in this deck.",
-    NetlistControlBecame => "Control command '{command}' became {directives}.",
     NetlistImportedIncludesUnreadable => "The include files imported into the browser cannot be read: {error}",
     NetlistTooManyFindings => "There are too many errors and warnings to list.",
     NetlistDeckHasNoFolder => "The deck has no file, so its .include and .lib lines have no folder to be read from.",

@@ -50,7 +50,7 @@ pub use comparison::{
     run_deck_snapshot_run_id_in,
 };
 pub use comparison::{compare, compare_generated_revision, diff_line_counts};
-pub use diagnostics::{DiagnosticSeverity, control_disposition_summary};
+pub use diagnostics::DiagnosticSeverity;
 pub use editor::show as show_editor;
 pub(crate) use editor::{bring_findings_current, is_missing_file_finding, poll_findings};
 pub use editor::{

@@ -22,8 +22,7 @@ pub mod transfer;
 
 use egui::Ui;
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{HeldRunAnswer, advisory_band};
 use crate::workbench::MessageId;
 use crate::workbench::code::SourceFeature;
@@ -381,7 +380,6 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     }
     deck_bands::show(ui, cx);
     dialect_hint::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
-    control_disposition_band(ui, &cx.state.netlist, cx.wb.messages());
     if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
         ui,
         crate::workbench::documents::netlist_document::editor_id_in(cx.model, &cx.state.netlist),
@@ -980,51 +978,6 @@ fn band_button(ui: &mut Ui, label: &str, hint: Option<&str>) -> egui::Response {
     } else {
         response
     }
-}
-
-/// What became of the active document's `.control` region, stated once above
-/// the deck.
-///
-/// The per-command verdicts already reach the gutter and Problems through the
-/// parse; this band exists so the loss is visible without hunting for the
-/// block, and it counts the same published diagnostics those rows read rather
-/// than deriving a second tally from the buffer.
-fn control_disposition_band(
-    ui: &mut Ui,
-    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
-    messages: crate::workbench::MessageCatalog,
-) {
-    let Some(summary) = crate::workbench::documents::netlist_document::control_disposition_summary(
-        &netlist.diagnostics,
-    ) else {
-        return;
-    };
-    let promoted = summary.promoted.to_string();
-    let dropped = summary.dropped.to_string();
-    let arguments = [
-        ("promoted", promoted.as_str()),
-        ("dropped", dropped.as_str()),
-    ];
-    // Nothing was lost when every command was promoted, so the band reports
-    // rather than warns; the mark is reserved for the deck that gave something
-    // up.
-    let problem = (summary.dropped > 0).then_some(Problem::Warning);
-    let mut hover = messages.format(MessageId::NetlistControlRegionDetail, &arguments);
-    for example in &summary.examples {
-        hover.push('\n');
-        hover.push_str(example);
-    }
-    advisory_band(ui, problem, |ui| {
-        ui.label(
-            egui::RichText::new(messages.text(MessageId::NetlistControlRegionDisposition)).strong(),
-        )
-        .on_hover_text(&hover);
-        ui.label(
-            egui::RichText::new(messages.format(MessageId::NetlistControlRegionCounts, &arguments))
-                .font(theme::mono(tokens::FS_0, FontWeight::Regular)),
-        )
-        .on_hover_text(&hover);
-    });
 }
 
 /// The page the Generated netlist stands on while it has no deck to show:
