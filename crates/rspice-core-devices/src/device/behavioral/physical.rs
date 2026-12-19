@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::abort_signal::AbortSignal;
+use crate::expr::behavioral_derivative::physical_event_derivatives;
 use crate::expr::{TimeDerivativeError, TimeDerivatives, constant_over_time, constant_value};
 use crate::resource::{ResourceKind, ResourceLimitError};
 
@@ -160,24 +161,34 @@ macro_rules! physical_source {
                     .with_expression_dialect(self.expression_dialect)
                     .with_ieee_logarithm();
                 let value = Vm::new().execute(&self.program, &context);
-                let environment = BehavioralEnvironment {
-                    time,
-                    frequency: 0.0,
-                    temperature: self.temperature,
-                    gmin: self.gmin,
-                    expression_dialect: self.expression_dialect,
-                    logarithm_domain: LogarithmDomain::Ieee,
-                };
-                let derivative = |target| {
-                    analytic_expression_partial(
-                        &self.ast,
-                        &self.program,
-                        &nodes,
-                        &branches,
-                        environment,
-                        target,
-                    )
-                    .unwrap_or(Value::NAN)
+                // Every physical partial and the time partial in one call.
+                let mut derivatives = vec![None; nodes.len() + branches.len() + 1];
+                physical_event_derivatives(
+                    &self.ast,
+                    &BehavioralDerivativeContext {
+                        program: &self.program,
+                        node_values: &nodes,
+                        branch_values: &branches,
+                        time,
+                        frequency: 0.0,
+                        temperature: self.temperature,
+                        gmin: self.gmin,
+                        expression_dialect: self.expression_dialect,
+                        logarithm_domain: LogarithmDomain::Ieee,
+                        target: DerivativeTarget::Time,
+                    },
+                    &mut derivatives,
+                );
+                // As the boundary publishes it; NaN where it is abandoned or
+                // not finite there.
+                let dialect = self.expression_dialect;
+                let published = |derivative: Option<Derivative>| {
+                    derivative
+                        .map(|derivative| {
+                            normalize_expression_boundary(derivative.binary64(), dialect)
+                        })
+                        .filter(|derivative| derivative.is_finite())
+                        .unwrap_or(Value::NAN)
                 };
                 let mut partials = Vec::with_capacity(nodes.len().saturating_add(branches.len()));
                 for (local, binding) in self.node_bindings.iter().enumerate() {
@@ -185,7 +196,7 @@ macro_rules! physical_source {
                         return Err(TimeDerivativeError::Aborted);
                     }
                     if let Some(column) = binding {
-                        partials.push((*column, derivative(DerivativeTarget::PhysicalNode(local))));
+                        partials.push((*column, published(derivatives[local])));
                     }
                 }
                 for (local, binding) in self.branch_bindings.iter().enumerate() {
@@ -194,10 +205,10 @@ macro_rules! physical_source {
                     }
                     partials.push((
                         binding.expect("validated physical branch binding"),
-                        derivative(DerivativeTarget::PhysicalBranch(local)),
+                        published(derivatives[nodes.len() + local]),
                     ));
                 }
-                let time_partial = derivative(DerivativeTarget::Time);
+                let time_partial = published(derivatives[nodes.len() + branches.len()]);
                 if abort.is_aborted() {
                     return Err(TimeDerivativeError::Aborted);
                 }
