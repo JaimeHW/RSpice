@@ -1686,6 +1686,7 @@ impl Engine {
                     || value.eq_ignore_ascii_case("faer")
             });
         let configured_backend_is_explicit = self.config.matrix_solver.is_some();
+        Self::reserve_floating_startup_groups(circuit, size, &mut triplets);
         triplets.extend(extra_pattern.iter().map(|&(row, col)| (row, col, 0.0)));
         let mut solver_options = SolverOptions::from_env();
         if let Some(backend) = self.config.matrix_solver {
@@ -1701,6 +1702,47 @@ impl Engine {
         );
         StaticMatrix::from_triplets_with_options(size, size, &triplets, solver_options)
             .map_err(SimulationError::Solver)
+    }
+
+    /// An operating point that holds a floating `.IC` or `.NODESET` group
+    /// folds each held node's row into the one row that keeps the group's
+    /// current balance, and ties the held node to it
+    /// (`Engine::apply_node_voltage_constraints_at`). Which row keeps the sum
+    /// depends on where branch currents land, so every row of a group holds
+    /// every column any of them does.
+    fn reserve_floating_startup_groups(
+        circuit: &CircuitData,
+        size: usize,
+        triplets: &mut Vec<(usize, usize, Value)>,
+    ) {
+        if circuit.floating_startup_groups.is_empty() {
+            return;
+        }
+        let mut group_of_row = std::collections::HashMap::new();
+        let mut columns = Vec::with_capacity(circuit.floating_startup_groups.len());
+        for (group, nodes) in circuit.floating_startup_groups.iter().enumerate() {
+            let rows: Vec<usize> = nodes
+                .iter()
+                .filter(|&&node| node > 0 && node <= size)
+                .map(|&node| node - 1)
+                .collect();
+            for &row in &rows {
+                group_of_row.insert(row, group);
+            }
+            columns.push(rows);
+        }
+        for &(row, col, _) in triplets.iter() {
+            if let Some(&group) = group_of_row.get(&row) {
+                columns[group].push(col);
+            }
+        }
+        for (nodes, columns) in circuit.floating_startup_groups.iter().zip(&mut columns) {
+            columns.sort_unstable();
+            columns.dedup();
+            for row in nodes.iter().filter(|&&node| node > 0 && node <= size) {
+                triplets.extend(columns.iter().map(|&col| (row - 1, col, 0.0)));
+            }
+        }
     }
 
     #[inline]

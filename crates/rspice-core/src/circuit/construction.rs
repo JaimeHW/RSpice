@@ -83,6 +83,7 @@ impl CircuitData {
             settled_compact_model_terminal_nets: Vec::new(),
             settled_node_gmin: 0.0,
             dc_initial_condition_ties: Vec::new(),
+            floating_startup_groups: Vec::new(),
             compact_model_dc_driven_nodes: HashSet::new(),
             compact_model_read_nodes: HashSet::new(),
             xyce_memristor_operating_point_mode: false,

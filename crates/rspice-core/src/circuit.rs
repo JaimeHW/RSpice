@@ -750,6 +750,13 @@ pub struct CircuitData {
     /// from the node to a source at the `.IC` value. Empty outside that solve
     /// (`Engine::solve_nonlinear_holding_initial_conditions_and_abort`).
     pub(crate) dc_initial_condition_ties: Vec<(usize, Value, Value)>,
+    /// The node rows each floating `.IC` or `.NODESET` group holds together,
+    /// its first node the one the group's voltages are measured from. No
+    /// group touches ground. An operating point that holds a group keeps the
+    /// sum of its nodes' current balances in one row, so the matrix reserves
+    /// that sum's positions in each of the group's rows, and those that tie
+    /// the group's nodes to each other.
+    pub(crate) floating_startup_groups: Vec<Vec<NodeId>>,
     /// Of [`Self::compact_model_private_nodes`], those whose row some
     /// equation of the owning model can write a Jacobian entry into at DC,
     /// whatever its bias: the model's stamp pattern, not one evaluation.

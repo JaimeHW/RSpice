@@ -2843,6 +2843,41 @@ impl StaticMatrix {
         Ok(diagonal)
     }
 
+    /// Add every coefficient of row `source` into the same column of row
+    /// `target`, with its rounding remainder while the matrix keeps them.
+    /// `source` is left as it was.
+    ///
+    /// A temporary voltage constraint between two nodes keeps the sum of both
+    /// nodes' current balances in one row before the other row becomes the
+    /// constraint. The pattern stays frozen, so `target` must already hold
+    /// every column `source` does.
+    pub fn add_row_into(&mut self, source: usize, target: usize) -> Result<(), SolverError> {
+        if source >= self.nrows || target >= self.nrows {
+            return Err(SolverError::InvalidCircuit(format!(
+                "row fold {source} -> {target} outside {}x{} matrix",
+                self.nrows, self.ncols
+            )));
+        }
+        let positions =
+            self.residual_layout.row_ptr[source]..self.residual_layout.row_ptr[source + 1];
+        for position in positions {
+            let column = self.residual_layout.col_idx[position];
+            let from = self.residual_layout.csc_idx[position];
+            let Some(to) = find_csc_offset(&self.csc, target, column) else {
+                let missing = missing_matrix_position("StaticMatrix::add_row_into", target, column);
+                self.stamping_error
+                    .get_or_insert(MatrixStampError::MissingPosition(missing));
+                return Err(missing.into_solver_error());
+            };
+            let (value, remainder) = (self.values[from], self.values_lo[from]);
+            self.accumulate(to, value);
+            if self.tracks_remainders() {
+                self.values_lo[to] += remainder;
+            }
+        }
+        Ok(())
+    }
+
     /// Get mutable access to values slice (for advanced use)
     ///
     /// The caller may overwrite any value, so the stamps' rounding remainders

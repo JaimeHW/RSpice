@@ -1,4 +1,4 @@
-use rspice_core::engine::{Engine, SimulationConfig};
+use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::{Netlist, ParseError, StartupDirectiveKind};
 
 fn waveform_at_zero(result: &rspice_core::engine::TransientResult, node: &str) -> f64 {
@@ -131,6 +131,9 @@ fn ground_may_be_either_differential_terminal() {
     }
 }
 
+/// The held difference is a 1 V source between a and b: 0.5 mA enters
+/// through R1 and leaves through R3, so V(b) = 0.5 V and V(a) = 1.5 V, as
+/// QSPICE and LTspice start it.
 #[test]
 fn ordinary_transient_holds_the_difference_during_its_t0_bias_solve() {
     let netlist = Netlist::parse(
@@ -151,11 +154,88 @@ fn ordinary_transient_holds_the_difference_during_its_t0_bias_solve() {
     let a = waveform_at_zero(&result, "a");
     let b = waveform_at_zero(&result, "b");
     assert!(
-        (a - 1.0).abs() <= 5e-12,
+        (a - 1.5).abs() <= 5e-12,
         "unexpected constrained V(a)={a:e}"
     );
-    assert!(b.abs() <= 5e-12, "unexpected constrained V(b)={b:e}");
+    assert!(
+        (b - 0.5).abs() <= 5e-12,
+        "unexpected constrained V(b)={b:e}"
+    );
     assert_eq!((a - b).to_bits(), 1.0f64.to_bits());
+}
+
+/// A floating `.IC` between a and b holds the bias solve as a 0.25 V ideal
+/// source there would: both resistors carry (1 - 0.25) / 2k = 0.375 mA, so
+/// V(a) = 0.625 V and V(b) = 0.375 V in either polarity, in every dialect, as
+/// QSPICE and LTspice start it. Once released, C1 charges through R1 + R2
+/// toward 1 V with a 2 ms time constant.
+#[test]
+fn a_floating_difference_keeps_the_current_balance_of_both_nodes() {
+    let circuit = "V1 in 0 1\nR1 in a 1k\nR2 b 0 1k\n";
+    let held_by = |hold: &str, dialect: SpiceDialect| {
+        let netlist = Netlist::parse(&format!(
+            "floating differential bias\n{circuit}{hold}\n.TRAN 1u 20u 0 0.1u\n.END\n"
+        ))
+        .expect("floating differential bias parses");
+        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_tran(&netlist, 20e-6, 0.1e-6)
+            .expect("floating differential bias solves")
+    };
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let control = held_by("V2 a b 0.25", dialect);
+        let control_a = waveform_at_zero(&control, "a");
+        let control_b = waveform_at_zero(&control, "b");
+        assert!((control_a - 0.625).abs() < 1e-12 && (control_b - 0.375).abs() < 1e-12);
+        for card in [".IC V(a,b)=0.25", ".IC V(b,a)=-0.25"] {
+            let result = held_by(&format!("C1 a b 1u\n{card}"), dialect);
+            let case = format!("{dialect:?}, {card}");
+            let a = waveform_at_zero(&result, "a");
+            let b = waveform_at_zero(&result, "b");
+            assert!((a - control_a).abs() < 1e-12, "{case}: V(a)={a}");
+            assert!((b - control_b).abs() < 1e-12, "{case}: V(b)={b}");
+            let r1 = result.try_branch_current_waveform_named("r1").unwrap()[0];
+            let r2 = result.try_branch_current_waveform_named("r2").unwrap()[0];
+            assert!(
+                (r1 - 0.375e-3).abs() < 1e-15 && (r2 - 0.375e-3).abs() < 1e-15,
+                "{case}: I(R1)={r1}, I(R2)={r2}"
+            );
+            let end = result.time.len() - 1;
+            let difference = result.try_voltage_waveform_named("a").unwrap()[end]
+                - result.try_voltage_waveform_named("b").unwrap()[end];
+            let released = 1.0 - 0.75 * (-result.time[end] / 2e-3).exp();
+            assert!(
+                (difference - released).abs() < 1e-6,
+                "{case}: V(a,b) at {} is {difference}, charging gives {released}",
+                result.time[end]
+            );
+        }
+    }
+}
+
+/// The operating point holds a floating `.IC` the same way where the dialect
+/// holds `.IC` there at all; QSPICE and LTspice print 0.625 V and 0.375 V.
+#[test]
+fn a_held_operating_point_keeps_a_floating_difference_balanced() {
+    let netlist = Netlist::parse(
+        "floating differential operating point\n\
+         V1 in 0 1\nR1 in a 1k\nR2 b 0 1k\nC1 a b 1u\n\
+         .IC V(a,b)=0.25\n.OP\n.END\n",
+    )
+    .expect("floating differential operating point parses");
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+        let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&netlist)
+            .expect("floating differential operating point solves");
+        let (a, b) = (dc_voltage(&result, "a"), dc_voltage(&result, "b"));
+        assert!(
+            (a - 0.625).abs() < 1e-12 && (b - 0.375).abs() < 1e-12,
+            "{dialect:?}: V(a)={a}, V(b)={b}"
+        );
+    }
 }
 
 #[test]

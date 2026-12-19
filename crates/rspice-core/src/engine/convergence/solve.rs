@@ -746,47 +746,176 @@ impl Engine {
         reference_solution: &[Value],
         correction: bool,
     ) -> Result<(), SimulationError> {
-        let first_current_column = circuit.num_nodes();
-        for constraint in node_hints {
-            let (node_id, reference_id, voltage) =
-                Self::startup_constraint_clamp_orientation(circuit, matrix, constraint);
-            if !constraint.voltage.is_finite()
-                || node_id == 0
-                || node_id > circuit.num_nodes()
-                || reference_id > circuit.num_nodes()
-            {
-                continue;
-            }
-            let row = node_id - 1;
-            if row >= rhs.len() {
-                continue;
-            }
-            let diagonal = matrix
-                .force_voltage_clamp_row(
-                    row,
-                    first_current_column,
-                    Self::NODE_VOLTAGE_CLAMP_CONDUCTANCE,
-                )
-                .map_err(SimulationError::Solver)?;
-            let reference = if reference_id == 0 {
-                0.0
-            } else {
-                reference_solution
-                    .get(reference_id - 1)
-                    .copied()
-                    .unwrap_or(0.0)
-            };
-            rhs[row] = if correction {
-                diagonal * (reference + voltage - reference_solution[row])
-                    - matrix.row_product_from_column(
-                        row,
-                        first_current_column,
+        let node_count = circuit.num_nodes();
+        let rows = rhs.len();
+        let held = |node: usize| node > 0 && node <= node_count && node <= rows;
+        let usable = |constraint: &StartupVoltageConstraint| {
+            constraint.voltage.is_finite()
+                && held(constraint.positive)
+                && (constraint.negative == 0 || held(constraint.negative))
+        };
+        let floating: Vec<StartupVoltageConstraint> = node_hints
+            .iter()
+            .copied()
+            .filter(|constraint| {
+                constraint.negative != 0
+                    && constraint.negative != constraint.positive
+                    && usable(constraint)
+            })
+            .collect();
+        if !floating.is_empty() {
+            let grounded: std::collections::HashMap<usize, Value> = node_hints
+                .iter()
+                .filter(|constraint| constraint.negative == 0 && usable(constraint))
+                .map(|constraint| (constraint.positive, constraint.voltage))
+                .collect();
+            let mut held_groups = Ok(());
+            Self::visit_startup_components(&floating, |group| {
+                if held_groups.is_err() {
+                    return;
+                }
+                // Ground holding any node of a group holds all of them, as
+                // the reduced constraints do; only a group no ground touches
+                // keeps a current balance of its own.
+                let ground_offset = group.iter().find_map(|&(node, potential)| {
+                    grounded.get(&node).map(|&voltage| voltage - potential)
+                });
+                held_groups = match ground_offset {
+                    Some(offset) => group
+                        .iter()
+                        .filter(|(node, _)| !grounded.contains_key(node))
+                        .try_for_each(|&(node, potential)| {
+                            Self::clamp_node_row(
+                                circuit,
+                                matrix,
+                                rhs,
+                                (node, 0, offset + potential),
+                                reference_solution,
+                                correction,
+                            )
+                        }),
+                    None => Self::hold_floating_group(
+                        circuit,
+                        matrix,
+                        rhs,
+                        group,
                         reference_solution,
-                    )?
-            } else {
-                diagonal * (reference + voltage)
-            };
+                        correction,
+                    ),
+                };
+            });
+            held_groups?;
         }
+        // Ground takes the current of a node held against it, as it would an
+        // ideal source's, so the node's own row simply becomes the clamp.
+        for constraint in node_hints {
+            if constraint.negative == 0 && usable(constraint) {
+                Self::clamp_node_row(
+                    circuit,
+                    matrix,
+                    rhs,
+                    (constraint.positive, 0, constraint.voltage),
+                    reference_solution,
+                    correction,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hold a group of nodes no ground touches at their authored differences,
+    /// as ideal sources between them would. One node's row, the keeper's,
+    /// takes the sum of the group's current balances, and every other row
+    /// becomes that node's difference from the keeper. Replacing each row
+    /// alone dropped the current the held difference carries: `V1 in 0 1`,
+    /// `R1 in a 1k`, `R2 b 0 1k` with `.IC V(a,b)=0.25` started at 1 V and
+    /// 0.75 V, with 0.75 mA leaving through R2 and none arriving through R1.
+    /// QSPICE and LTspice start it at 0.625 V and 0.375 V, as a 0.25 V source
+    /// between a and b does.
+    ///
+    /// The keeper is the group's first node unless that row carries no ideal
+    /// branch current and another row does: that row keeps the sum, so its
+    /// branch equation still decides the branch current.
+    /// [`Self::reserve_floating_startup_groups`] reserved every position.
+    fn hold_floating_group(
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        group: &[(usize, Value)],
+        reference_solution: &[Value],
+        correction: bool,
+    ) -> Result<(), SimulationError> {
+        let first_current_column = circuit.num_nodes();
+        let carries_branch =
+            |node: usize| matrix.row_has_position_from(node - 1, first_current_column);
+        let (keeper, keeper_potential) = if carries_branch(group[0].0) {
+            group[0]
+        } else {
+            group
+                .iter()
+                .copied()
+                .find(|&(node, _)| carries_branch(node))
+                .unwrap_or(group[0])
+        };
+        for &(node, potential) in group {
+            if node == keeper {
+                continue;
+            }
+            matrix
+                .add_row_into(node - 1, keeper - 1)
+                .map_err(SimulationError::Solver)?;
+            rhs[keeper - 1] += rhs[node - 1];
+            Self::clamp_node_row(
+                circuit,
+                matrix,
+                rhs,
+                (node, keeper, potential - keeper_potential),
+                reference_solution,
+                correction,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Replace `node`'s row with `V(node) - V(reference) = voltage`, the
+    /// reference's own column carrying its part, so the solve meets the
+    /// difference exactly rather than from the reference's last value. See
+    /// [`StaticMatrix::force_voltage_clamp_row`] for a row that carries a
+    /// branch current.
+    fn clamp_node_row(
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        (node, reference, voltage): (usize, usize, Value),
+        reference_solution: &[Value],
+        correction: bool,
+    ) -> Result<(), SimulationError> {
+        let first_current_column = circuit.num_nodes();
+        let row = node - 1;
+        let diagonal = matrix
+            .force_voltage_clamp_row(
+                row,
+                first_current_column,
+                Self::NODE_VOLTAGE_CLAMP_CONDUCTANCE,
+            )
+            .map_err(SimulationError::Solver)?;
+        let reference_voltage = if reference == 0 {
+            0.0
+        } else {
+            matrix
+                .try_add(row, reference - 1, -diagonal)
+                .map_err(SimulationError::Solver)?;
+            reference_solution
+                .get(reference - 1)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        rhs[row] = if correction {
+            diagonal * (reference_voltage + voltage - reference_solution[row])
+                - matrix.row_product_from_column(row, first_current_column, reference_solution)?
+        } else {
+            diagonal * voltage
+        };
         Ok(())
     }
 
@@ -4164,6 +4293,61 @@ mod correction_constraint_tests {
                 .unwrap(),
             0.0
         );
+    }
+
+    /// Ground holding one node of a difference holds the other against
+    /// ground too, even when only the other row carries a branch current and
+    /// would otherwise keep the group's summed current balance.
+    #[test]
+    fn a_difference_from_a_grounded_node_is_held_against_ground() {
+        let mut circuit = CircuitData::new();
+        let a = circuit.get_or_create_node("a");
+        let b = circuit.get_or_create_node("b");
+        let mut matrix = StaticMatrix::from_triplets(
+            2,
+            4,
+            &[
+                (0, 0, 2.0),
+                (0, 1, -2.0),
+                (1, 0, -2.0),
+                (1, 1, 2.0),
+                (1, 2, 1.0),
+                (1, 3, -1.0),
+            ],
+        )
+        .unwrap();
+        let anchor = [0.7, 0.3, 1e-10, 2e-10];
+        let constraints = [
+            StartupVoltageConstraint {
+                positive: a,
+                negative: 0,
+                voltage: 0.7,
+            },
+            StartupVoltageConstraint {
+                positive: b,
+                negative: a,
+                voltage: -0.2,
+            },
+        ];
+        let mut rhs = [123.0, 456.0];
+        Engine::apply_node_voltage_correction_constraints(
+            &circuit,
+            &mut matrix,
+            &mut rhs,
+            &constraints,
+            &anchor,
+        )
+        .unwrap();
+        let entry = |row, column| {
+            let mut unit = [0.0; 4];
+            unit[column] = 1.0;
+            matrix.row_product_from_column(row, 0, &unit).unwrap()
+        };
+        assert_eq!([entry(0, 0), entry(0, 1)], [1.0, 0.0]);
+        assert_eq!(rhs[0], 0.0);
+        let stiff = Engine::NODE_VOLTAGE_CLAMP_CONDUCTANCE;
+        assert_eq!([entry(1, 0), entry(1, 1)], [0.0, stiff]);
+        assert!((rhs[1] - stiff * 0.2).abs() <= stiff * 1e-15, "{}", rhs[1]);
     }
 }
 

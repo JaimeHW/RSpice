@@ -1705,7 +1705,7 @@ impl Engine {
 
     /// Compute relative potentials once per connected component. A startup
     /// bias solve keeps one KCL row. UIC instead supplies the common mode.
-    fn visit_startup_components(
+    pub(in crate::engine) fn visit_startup_components(
         constraints: &[StartupVoltageConstraint],
         mut visit: impl FnMut(&[(usize, Value)]),
     ) {
@@ -1821,6 +1821,55 @@ impl Engine {
             circuit,
             directives.scoped_initial_conditions,
         ))
+    }
+
+    /// The node groups `netlist`'s floating `.IC` and `.NODESET` cards hold
+    /// together, each led by the node its voltages are measured from; see
+    /// [`crate::CircuitData::floating_startup_groups`]. Only a card that names
+    /// a reference node can float, so a deck without one returns at once.
+    pub(crate) fn floating_startup_groups(
+        &self,
+        netlist: &Netlist,
+        circuit: &crate::CircuitData,
+    ) -> Vec<Vec<usize>> {
+        if !Self::names_a_startup_reference(netlist) {
+            return Vec::new();
+        }
+        let mut groups = Vec::<Vec<usize>>::new();
+        let mut group_of = HashMap::<usize, usize>::new();
+        for constraint in self
+            .collect_node_voltage_hints(netlist, circuit)
+            .constraints
+        {
+            if constraint.negative == 0 {
+                continue;
+            }
+            let group = *group_of.entry(constraint.negative).or_insert_with(|| {
+                groups.push(vec![constraint.negative]);
+                groups.len() - 1
+            });
+            groups[group].push(constraint.positive);
+        }
+        groups
+    }
+
+    fn names_a_startup_reference(netlist: &Netlist) -> bool {
+        let names = |conditions: &[crate::netlist::InitialCondition],
+                     sets: &[crate::netlist::NodeSet]| {
+            conditions.iter().any(|entry| entry.reference.is_some())
+                || sets.iter().any(|entry| entry.reference.is_some())
+        };
+        if names(&netlist.initial_conditions, &netlist.node_sets) {
+            return true;
+        }
+        let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
+        while let Some(definition) = definitions.pop() {
+            if names(&definition.initial_conditions, &definition.node_sets) {
+                return true;
+            }
+            definitions.extend(&definition.nested_subcircuits);
+        }
+        false
     }
 
     /// Solve element voltages and authored node constraints together before

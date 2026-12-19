@@ -7131,6 +7131,8 @@ impl Engine {
         }
         let mut built = built;
         built.circuit.analog_task_output = self.config.hdl.output.clone();
+        built.circuit.floating_startup_groups =
+            self.floating_startup_groups(netlist, &built.circuit);
         #[cfg(feature = "veriloga")]
         built
             .circuit
