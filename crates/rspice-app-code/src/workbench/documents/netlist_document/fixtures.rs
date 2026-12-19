@@ -25,10 +25,20 @@ pub(crate) const ORIGINAL_INCLUDE: &str = ".param rmodel=1k\n";
 
 pub(crate) const INCLUDE_IDENTITY: &str = "models/resistor.inc";
 
+/// The include's file, an absolute path on every platform: Unix reads a
+/// drive path as relative, and the check would then look for it under
+/// the working directory.
+#[cfg(windows)]
 pub(crate) const INCLUDE_NATIVE_ORIGIN: &str = "C:/project/models/resistor.inc";
+#[cfg(not(windows))]
+pub(crate) const INCLUDE_NATIVE_ORIGIN: &str = "/project/models/resistor.inc";
 
-/// The open deck's file.
+/// The open deck's file, absolute on every platform.
+#[cfg(windows)]
 pub const DECK_PATH: &str = "C:/project/amp.cir";
+/// The open deck's file, absolute on every platform.
+#[cfg(not(windows))]
+pub const DECK_PATH: &str = "/project/amp.cir";
 
 /// The identity the open deck's include goes by: its file's path.
 pub const DECK_INCLUDE: &str = INCLUDE_NATIVE_ORIGIN;
