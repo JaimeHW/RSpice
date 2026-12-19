@@ -1051,6 +1051,18 @@ pub(crate) fn spice_call(opcode: i32, count: usize) -> Option<crate::jit::spice:
     crate::jit::spice::SpiceCall::new(crate::jit::spice::SpiceFunction::from_code(code)?, count)
 }
 
+/// The table operation `opcode` names, when it reads `arity` operands: the
+/// SPICE calls the emitter passes in registers, found with one lookup, so a
+/// compiled expression's `exp` or `tanh` pays no general call decoding.
+#[inline(always)]
+fn spice_op(opcode: i32, arity: usize) -> Option<rspice_veriloga_runtime::spice_expr::SpiceOp> {
+    let index = usize::try_from(opcode.checked_sub(super::codegen::SPICE_OPCODE_BASE)?).ok()?;
+    rspice_veriloga_runtime::spice_expr::SpiceOp::ALL
+        .get(index)
+        .copied()
+        .filter(|op| op.arity() == arity)
+}
+
 /// Frame-free unary transcendental capability imported by generated modules.
 ///
 /// Deliberately not `wasm32`-gated and deliberately not taking a frame: this
@@ -1060,6 +1072,9 @@ pub(crate) fn spice_call(opcode: i32, count: usize) -> Option<crate::jit::spice:
 /// emitter; returning NaN for one keeps the failure loud, because every
 /// consumer of a value entry rejects a non-finite result with a typed error.
 pub fn math1_v1(opcode: i32, value: f64) -> f64 {
+    if let Some(op) = spice_op(opcode, 1) {
+        return op.eval(&[value]);
+    }
     if let Some(call) = spice_call(opcode, 1) {
         return crate::jit::spice::evaluate(call, &[value]).unwrap_or(f64::NAN);
     }
@@ -1071,6 +1086,9 @@ pub fn math1_v1(opcode: i32, value: f64) -> f64 {
 
 /// Frame-free binary transcendental capability. See [`math1_v1`].
 pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
+    if let Some(op) = spice_op(opcode, 2) {
+        return op.eval(&[left, right]);
+    }
     if let Some(call) = spice_call(opcode, 2) {
         return crate::jit::spice::evaluate(call, &[left, right]).unwrap_or(f64::NAN);
     }
@@ -1293,6 +1311,35 @@ use std::mem::{align_of, size_of};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The register helpers find each table operation by its code alone and
+    /// answer what the general decoding answers, bit for bit.
+    #[test]
+    fn register_helpers_find_each_table_operation_by_its_code() {
+        use crate::jit::spice::{SpiceCall, evaluate};
+        use rspice_veriloga_runtime::spice_expr::SpiceOp;
+        let base = super::super::codegen::SPICE_OPCODE_BASE;
+        let mut seen = 0;
+        for &op in SpiceOp::ALL {
+            let opcode = base + op as i32;
+            assert_eq!(spice_op(opcode, op.arity()), Some(op), "{op:?}");
+            let wrong = if op.arity() == 1 { 2 } else { 1 };
+            assert_eq!(spice_op(opcode, wrong), None, "{op:?}");
+            for x in [-3.5, -1.0, -0.25, 0.0, 0.5, 1.0, 2.75, 40.0] {
+                let general = |operands: &[f64]| evaluate(SpiceCall::op(op), operands).unwrap();
+                let (direct, expected) = match op.arity() {
+                    1 => (math1_v1(opcode, x), general(&[x])),
+                    2 => (math2_v1(opcode, x, 0.75 - x), general(&[x, 0.75 - x])),
+                    _ => continue,
+                };
+                assert_eq!(direct.to_bits(), expected.to_bits(), "{op:?} at {x}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        assert_eq!(spice_op(base - 1, 1), None);
+        assert_eq!(spice_op(base + SpiceOp::ALL.len() as i32, 1), None);
+    }
 
     /// Every opcode `helper_descriptor` can address through the scalar
     /// capability, so the predicate deciding whether `eval_op_v1` lends the
