@@ -69,12 +69,14 @@ pub fn rspice_ui_wasm_jit_eval_op_slice_v1(
 /// The browser binds this to the secondary module's `math1_v1` import as a raw
 /// WebAssembly export, so the call is wasm-to-wasm with no JavaScript frame
 /// between a model's `exp()` and its implementation.
+#[inline(always)]
 pub fn rspice_ui_wasm_jit_math1_v1(opcode: i32, value: f64) -> f64 {
     rspice_veriloga::wasm_jit::math1_v1(opcode, value)
 }
 
 /// Frame-free binary transcendental capability. See
 /// [`rspice_ui_wasm_jit_math1_v1`].
+#[inline(always)]
 pub fn rspice_ui_wasm_jit_math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
     rspice_veriloga::wasm_jit::math2_v1(opcode, left, right)
 }

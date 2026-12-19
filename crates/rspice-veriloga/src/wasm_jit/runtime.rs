@@ -1057,10 +1057,8 @@ pub(crate) fn spice_call(opcode: i32, count: usize) -> Option<crate::jit::spice:
 #[inline(always)]
 fn spice_op(opcode: i32, arity: usize) -> Option<rspice_veriloga_runtime::spice_expr::SpiceOp> {
     let index = usize::try_from(opcode.checked_sub(super::codegen::SPICE_OPCODE_BASE)?).ok()?;
-    rspice_veriloga_runtime::spice_expr::SpiceOp::ALL
-        .get(index)
-        .copied()
-        .filter(|op| op.arity() == arity)
+    let op = *rspice_veriloga_runtime::spice_expr::SpiceOp::ALL.get(index)?;
+    if op.arity() == arity { Some(op) } else { None }
 }
 
 /// Frame-free unary transcendental capability imported by generated modules.
@@ -1071,6 +1069,10 @@ fn spice_op(opcode: i32, arity: usize) -> Option<rspice_veriloga_runtime::spice_
 /// call. An opcode outside the emitted range cannot be produced by the
 /// emitter; returning NaN for one keeps the failure loud, because every
 /// consumer of a value entry rejects a non-finite result with a typed error.
+///
+/// Always inlined into the worker's export, so a kernel's call reaches the
+/// operation in one step even in the size-optimised browser build.
+#[inline(always)]
 pub fn math1_v1(opcode: i32, value: f64) -> f64 {
     if let Some(op) = spice_op(opcode, 1) {
         return op.eval(&[value]);
@@ -1085,6 +1087,7 @@ pub fn math1_v1(opcode: i32, value: f64) -> f64 {
 }
 
 /// Frame-free binary transcendental capability. See [`math1_v1`].
+#[inline(always)]
 pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
     if let Some(op) = spice_op(opcode, 2) {
         return op.eval(&[left, right]);

@@ -1316,7 +1316,7 @@ mod wasm {
         /// installed again, or the worker answers a status no kernel
         /// returns.
         #[cfg(target_arch = "wasm32")]
-        #[inline]
+        #[inline(always)]
         pub fn run(&self, index: usize, arrays: Arrays<'_>) -> Result<(), RunError> {
             let extents = self.extents[index];
             let Arrays {
@@ -1380,12 +1380,20 @@ mod wasm {
         use crate::wasm_jit::{
             WASM_JIT_STATUS_OK, WASM_JIT_STATUS_SPICE_WIDE, WASM_JIT_STATUS_UNKNOWN_KERNEL,
         };
-        let mut answered = call(handle.load(Ordering::Relaxed));
-        if answered.0 == WASM_JIT_STATUS_UNKNOWN_KERNEL {
-            let reinstalled = reinstall()?;
-            handle.store(reinstalled, Ordering::Relaxed);
-            answered = call(reinstalled);
-        }
+        // One call site, so the size-optimised browser build still inlines
+        // the call into the kernel's dispatch.
+        let mut reinstall = Some(reinstall);
+        let mut installed = handle.load(Ordering::Relaxed);
+        let answered = loop {
+            let answered = call(installed);
+            match reinstall.take() {
+                Some(reinstall) if answered.0 == WASM_JIT_STATUS_UNKNOWN_KERNEL => {
+                    installed = reinstall()?;
+                    handle.store(installed, Ordering::Relaxed);
+                }
+                _ => break answered,
+            }
+        };
         match answered {
             (WASM_JIT_STATUS_OK, WASM_JIT_STATUS_OK) => Ok(Ok(())),
             (WASM_JIT_STATUS_SPICE_WIDE, _) | (WASM_JIT_STATUS_OK, WASM_JIT_STATUS_SPICE_WIDE) => {
@@ -1512,6 +1520,7 @@ mod wasm {
 
         /// `dispatch` on the thread's frame, lending it the arrays; the
         /// status it answers, and the status the kernel recorded.
+        #[inline(always)]
         pub(super) fn call(
             nodes: &[f64],
             branches: &[f64],
