@@ -37,7 +37,7 @@ pub fn format_owned_netlist(cx: &mut Cx<'_, SourceFeature>) {
                 == crate::workbench::documents::netlist_document::DiagnosticSeverity::Error
     });
     if has_errors {
-        cx.wb.prompt(
+        cx.wb.prompt_warning(
             cx.wb
                 .messages()
                 .text(crate::workbench::MessageId::NetlistFormatHasErrors),

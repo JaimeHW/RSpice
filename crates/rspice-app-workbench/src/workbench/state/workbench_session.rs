@@ -560,26 +560,50 @@ impl SourceReferences {
 
 /// The status bar's answer to the gesture just made.
 ///
-/// Feedback, not a record: it is never logged and never notified, the next
-/// prompt replaces it, and it is gone [`StatusPrompt::LIFETIME`] after it was
-/// given.
+/// Feedback, not a record: it is never logged and never notified, and the
+/// next prompt replaces it. Information is gone [`StatusPrompt::LIFETIME`]
+/// after it was given. A refusal or a failure stays until the reader's next
+/// key or pointer press, so it is not gone before it is read.
 #[derive(Debug, Clone)]
 pub struct StatusPrompt {
     pub text: String,
     pub issued: crate::time_compat::Instant,
+    /// What the message reports: `None` for information; a warning for a
+    /// refusal, a failure for something that went wrong.
+    pub problem: Option<crate::ui::widgets::Problem>,
+    /// The frame pass the bar first showed it in. A press in that pass is
+    /// the one that raised it, not the next.
+    shown_in: Option<u64>,
+}
+
+/// How long a prompt stays on the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptStay {
+    /// Information, for what is left of its lifetime.
+    For(std::time::Duration),
+    /// A refusal or a failure, until the reader's next key or pointer press.
+    UntilNextPress,
 }
 
 impl StatusPrompt {
+    /// How long information stays on the bar.
     pub const LIFETIME: std::time::Duration = std::time::Duration::from_secs(6);
     /// How soon the same words count as a new answer rather than the same
     /// one restated from a frame loop.
     const REPEAT_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
-    /// How long the prompt has left on the bar, or `None` once it has expired.
-    pub fn remaining(&self) -> Option<std::time::Duration> {
-        Self::LIFETIME
-            .checked_sub(self.issued.elapsed())
-            .filter(|remaining| !remaining.is_zero())
+    /// How long the prompt stays on the bar as of frame pass `pass`, in
+    /// which the reader pressed a key or a pointer button when `pressed`; `None`
+    /// once it has gone.
+    pub fn stay(&mut self, pass: u64, pressed: bool) -> Option<PromptStay> {
+        if self.problem.is_none() {
+            return Self::LIFETIME
+                .checked_sub(self.issued.elapsed())
+                .filter(|remaining| !remaining.is_zero())
+                .map(PromptStay::For);
+        }
+        let shown_in = *self.shown_in.get_or_insert(pass);
+        (!pressed || pass == shown_in).then_some(PromptStay::UntilNextPress)
     }
 }
 
@@ -886,7 +910,24 @@ impl WorkbenchSession {
     /// [`AppState::prompt`](crate::workbench::app_state::AppState::prompt)
     /// states it.
     pub fn prompt(&mut self, text: impl Into<String>) {
-        let mut text = text.into();
+        self.say(text.into(), None);
+    }
+
+    /// [`Self::prompt`] a refusal: what the gesture asked for was not done.
+    /// It stays on the bar, marked as a warning, until the reader's next key
+    /// or pointer press.
+    pub fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.say(text.into(), Some(crate::ui::widgets::Problem::Warning));
+    }
+
+    /// [`Self::prompt`] a failure: what the gesture asked for went wrong. It
+    /// stays on the bar, marked as a failure, until the reader's next key or
+    /// pointer press.
+    pub fn prompt_error(&mut self, text: impl Into<String>) {
+        self.say(text.into(), Some(crate::ui::widgets::Problem::Failure));
+    }
+
+    fn say(&mut self, mut text: String, problem: Option<crate::ui::widgets::Problem>) {
         // The status line is a live region, and a live region only speaks
         // when its words change. The same words given again later are a new
         // answer, so they carry a no-break space the eye cannot see.
@@ -899,6 +940,8 @@ impl WorkbenchSession {
         self.prompt = Some(StatusPrompt {
             text,
             issued: crate::time_compat::Instant::now(),
+            problem,
+            shown_in: None,
         });
     }
 
@@ -913,10 +956,12 @@ impl WorkbenchSession {
     }
 
     /// [`Self::prompt`] what an operation that answers either way said,
-    /// whether it was done or refused, and hand the outcome on.
+    /// whether it was done or refused, and hand the outcome on. A refusal
+    /// stays until the next press, as [`Self::prompt_warning`] says.
     pub fn report(&mut self, outcome: Result<String, String>) -> Result<String, String> {
         match &outcome {
-            Ok(message) | Err(message) => self.prompt(message.clone()),
+            Ok(message) => self.prompt(message.clone()),
+            Err(message) => self.prompt_warning(message.clone()),
         }
         outcome
     }

@@ -198,9 +198,14 @@ fn paint_status_cell<H: Host>(
         }
     };
     if cell.key == StatusKey::Prompt {
+        // A refusal or a failure is heard as one, the way its mark reads.
+        let label = match mark {
+            StatusMark::Problem(problem) => problem.announce(&text),
+            StatusMark::None | StatusMark::Live | StatusMark::Processor => text.to_string(),
+        };
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Status);
-            node.set_label(&*text);
+            node.set_label(label);
             node.set_live(egui::accesskit::Live::Polite);
         });
     }
@@ -218,18 +223,34 @@ fn paint_status_cell<H: Host>(
     }
 }
 
-/// The prompt the bar shows this frame. One that has expired is dropped here;
-/// one that has not asks for the frame that will drop it, because an idle
-/// window paints no frame of its own.
+/// The prompt the bar shows this frame, and the problem it reports, if any.
+/// One that has gone is dropped here. Information that has not asks for the
+/// frame that will drop it, because an idle window paints no frame of its
+/// own; a refusal or a failure goes with the reader's next key or pointer
+/// press, which paints one.
 pub fn current_prompt(
     ctx: &egui::Context,
     slot: &mut Option<crate::workbench::state::StatusPrompt>,
-) -> Option<String> {
-    let prompt = slot.as_ref()?;
-    match prompt.remaining() {
-        Some(remaining) => {
-            ctx.request_repaint_after(remaining);
-            Some(prompt.text.clone())
+) -> Option<(String, Option<Problem>)> {
+    let prompt = slot.as_mut()?;
+    let pressed = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } | egui::Event::PointerButton { pressed: true, .. }
+            )
+        })
+    });
+    match prompt.stay(ctx.cumulative_pass_nr(), pressed) {
+        Some(stay) => {
+            if let crate::workbench::state::PromptStay::For(remaining) = stay {
+                ctx.request_repaint_after(remaining);
+            }
+            Some((prompt.text.clone(), prompt.problem))
         }
         None => {
             *slot = None;

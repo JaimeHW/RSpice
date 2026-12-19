@@ -86,6 +86,87 @@ fn the_bar_draws_the_prompt_and_drops_it_once_it_expires() {
     }
 }
 
+/// What the bar's live region says on one frame of `ctx` that carries
+/// `events`, drawn at 1440 by 900.
+fn prompt_spoken(
+    ctx: &egui::Context,
+    app: &mut RSpiceApp,
+    events: Vec<egui::Event>,
+) -> Vec<String> {
+    let size = egui::vec2(1440.0, 900.0);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let layout = LayoutSpec::resolve(size.x, size.y, &app.state.workbench);
+            show(ui, app, layout);
+        },
+    );
+    output
+        .platform_output
+        .accesskit_update
+        .expect("status bar accessibility tree")
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Status)
+        .filter_map(|(_, node)| node.label().map(str::to_owned))
+        .collect()
+}
+
+/// A refusal outlasts the lifetime information has: it is heard as a
+/// warning and stays until the reader's next key or pointer press. The press
+/// in the frame that first shows it is the one that raised it, so it does
+/// not take it away.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refusal_stays_until_the_next_press() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Netlist);
+    app.state.workbench.prompt_warning(
+        "Run cancelled. Check the deck and its include paths before running again.",
+    );
+    app.state
+        .workbench
+        .prompt
+        .as_mut()
+        .expect("the refusal is held")
+        .issued = rspice_app_state::time_compat::Instant::now()
+        .checked_sub(
+            rspice_app_workbench::workbench::state::workbench_session::StatusPrompt::LIFETIME,
+        )
+        .expect("the session clock reaches back one prompt lifetime");
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(700.0, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let spoken = vec![
+        "Warning: Run cancelled. Check the deck and its include paths before running again."
+            .to_owned(),
+    ];
+
+    assert_eq!(prompt_spoken(&ctx, &mut app, vec![press(true)]), spoken);
+    assert_eq!(prompt_spoken(&ctx, &mut app, vec![press(false)]), spoken);
+    assert_eq!(prompt_spoken(&ctx, &mut app, Vec::new()), spoken);
+    let key = egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(prompt_spoken(&ctx, &mut app, vec![key]).is_empty());
+    assert!(app.state.workbench.prompt.is_none());
+}
+
 /// The segment states the same count wherever the reader is standing.
 ///
 /// It used to swap between the netlist summary and the schematic result

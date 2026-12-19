@@ -776,7 +776,7 @@ pub(crate) fn show_line_in_schematic(
                 MessageId::NetlistCannotShowInSchematic,
                 &[("reason", reason)],
             );
-            cx.wb.prompt(text);
+            cx.wb.prompt_warning(text);
         }
     }
 }
@@ -847,7 +847,7 @@ fn plot_from_source(cx: &mut Cx<'_, SourceFeature>, quantity: cross_probe::PlotQ
                 .wb
                 .messages()
                 .format(MessageId::NetlistCannotPlot, &[("reason", reason)]);
-            cx.wb.prompt(text);
+            cx.wb.prompt_warning(text);
             return;
         }
     };

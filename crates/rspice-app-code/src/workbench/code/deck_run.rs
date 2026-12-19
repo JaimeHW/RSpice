@@ -82,7 +82,7 @@ fn take_deck(
         && (cx.state.file_save.is_some() || cx.state.save_as_task.is_some())
     {
         cx.wb
-            .prompt(cx.wb.messages().text(MessageId::NetlistRunWaitsForSave));
+            .prompt_warning(cx.wb.messages().text(MessageId::NetlistRunWaitsForSave));
         return None;
     }
     // A deck still being read is the deck Run runs once it is read.
@@ -107,7 +107,7 @@ fn take_deck(
             .format(MessageId::NetlistDeckEmpty, &[("name", &deck.name)]);
         cx.model
             .record(LogSeverity::Error, LogSource::Netlist, notice.clone());
-        cx.wb.prompt(notice);
+        cx.wb.prompt_error(notice);
         bring_findings_current(cx);
         return None;
     }
@@ -139,7 +139,7 @@ fn take_deck(
             edited
         }
         Err(why) => {
-            cx.wb.prompt(why);
+            cx.wb.prompt_warning(why);
             return None;
         }
     };
@@ -192,7 +192,7 @@ fn wait_on_disk(
         deck_files::WaitsOnDisk::Reading => DiskWait::Reading(id),
         deck_files::WaitsOnDisk::Answer(why, path) => {
             reveal_conflict(cx, Some(&path));
-            cx.wb.prompt(why);
+            cx.wb.prompt_warning(why);
             DiskWait::Answer(id, path.into())
         }
     };
@@ -808,7 +808,7 @@ fn refuse(
         );
         cx.model
             .record(LogSeverity::Error, LogSource::Netlist, whole);
-        cx.wb.prompt(short);
+        cx.wb.prompt_error(short);
         cx.state.netlist.memory_refusal = Some(MemoryRefusal {
             revision: text.revision(),
             shortfall,
@@ -980,7 +980,7 @@ fn queue(cx: &mut Cx<'_, SourceFeature>) {
     }
     if cx.runs.waiting.deck_run.is_none() {
         cx.wb
-            .prompt(cx.wb.messages().text(MessageId::NetlistRunCheckIncludes));
+            .prompt_warning(cx.wb.messages().text(MessageId::NetlistRunCheckIncludes));
     }
 }
 
@@ -1014,7 +1014,7 @@ pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
             .text(MessageId::NetlistRunChangedWhileCompiling);
         cx.model
             .record(LogSeverity::Warning, LogSource::Netlist, why.clone());
-        cx.wb.prompt(why);
+        cx.wb.prompt_warning(why);
         return;
     }
     request_deck_run(cx);

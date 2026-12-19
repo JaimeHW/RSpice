@@ -201,7 +201,10 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 cx.model,
                 &mut cx.state.netlist, cx.wb.messages(),
             );
-            cx.wb.prompt(answer.unwrap_or_else(|refusal| refusal));
+            match answer {
+                Ok(said) => cx.wb.prompt(said),
+                Err(refusal) => cx.wb.prompt_warning(refusal),
+            }
         }
         SourceRequest::FormatNetlistDocument => {
             crate::workbench::code::netlist_format::format_owned_netlist(cx);
@@ -343,7 +346,7 @@ pub(crate) fn say_caret_refusal(
     no_index: Option<&str>,
 ) {
     if no_index == Some(refusal.as_str()) {
-        workbench.prompt(refusal);
+        workbench.prompt_warning(refusal);
     } else {
         crate::workbench::documents::netlist_document::say_at_caret(workbench, refusal);
     }
