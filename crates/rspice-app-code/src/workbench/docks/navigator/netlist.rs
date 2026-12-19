@@ -129,7 +129,6 @@ pub(in crate::workbench) fn netlist(
         ui.ctx(),
         &index,
         ProjectionInputs {
-            source_mapped: parts.netlist.front.shows_generated(),
             collapsed: parts.outline_collapsed.clone(),
             includes: retained_include_facts(
                 parts.model,
@@ -497,15 +496,6 @@ pub(in crate::workbench) fn netlist(
                     });
                 }
             }
-
-            if projection.show_source_mapping {
-                section_header(
-                    ui,
-                    &messages.text(MessageId::NetlistNavigatorSourceMapping),
-                    None,
-                );
-                netlist_source_mapping(ui, parts.model, parts.messages, active_line);
-            }
         });
 
     if let Some(section) = toggled {
@@ -691,7 +681,6 @@ fn reading_outline(
 /// What the outline's rows are worked out from, besides the index.
 #[derive(Clone, PartialEq)]
 struct ProjectionInputs {
-    source_mapped: bool,
     collapsed: BTreeSet<OutlineSectionKind>,
     includes: Vec<IncludeRowFacts>,
     messages: MessageCatalog,
@@ -719,7 +708,6 @@ fn kept_projection(
     }
     let projection = std::sync::Arc::new(NetlistNavigatorProjection::from_index(
         index,
-        inputs.source_mapped,
         &inputs.collapsed,
         &inputs.includes,
         inputs.messages,
@@ -2126,13 +2114,11 @@ pub(super) struct NetlistNavigatorProjection {
     pub(super) line_count: usize,
     pub(super) groups: Vec<NetlistOutlineGroup>,
     pub(super) include_rows: Vec<NetlistNavigatorRow>,
-    pub(super) show_source_mapping: bool,
 }
 
 impl NetlistNavigatorProjection {
     pub(super) fn from_index(
         index: &crate::state::NetlistSourceIndex,
-        source_mapped: bool,
         collapsed: &BTreeSet<OutlineSectionKind>,
         include_states: &[IncludeRowFacts],
         messages: MessageCatalog,
@@ -2290,7 +2276,6 @@ impl NetlistNavigatorProjection {
             line_count: index.line_count(),
             groups,
             include_rows,
-            show_source_mapping: source_mapped,
         }
     }
 }
@@ -2726,68 +2711,6 @@ pub(super) fn netlist_outline_icon(kind: NetlistNavigatorRowKind) -> WorkbenchIc
         NetlistNavigatorRowKind::OtherCards => WorkbenchIcon::More,
         NetlistNavigatorRowKind::Include => WorkbenchIcon::File,
     }
-}
-
-/// The active line's provenance over the model and the message catalogue.
-/// Going to what the line was written from is the editor's: Show in
-/// schematic on the line itself.
-pub(super) fn netlist_source_mapping(
-    ui: &mut Ui,
-    model: &Model,
-    messages: MessageCatalog,
-    active_line: usize,
-) {
-    let t = Tokens::get(ui.ctx());
-    let mapping = model
-        .netlist_artifacts
-        .generated_document
-        .as_ref()
-        .and_then(|document| document.generated_artifact())
-        .and_then(|artifact| artifact.source_map_entry(active_line))
-        .map(|entry| {
-            (
-                entry.cell_identity().to_owned(),
-                entry.view_identity().to_owned(),
-                entry.instance_identity().map(str::to_owned),
-            )
-        });
-    let Some((cell, view, instance)) = mapping else {
-        muted(ui, &messages.text(MessageId::NetlistNavigatorNoProvenance));
-        return;
-    };
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 10,
-            right: 10,
-            top: 8,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width().max(1.0));
-            ui.label(
-                egui::RichText::new(messages.format(
-                    MessageId::NetlistNavigatorMappedLine,
-                    &[("line", &active_line.to_string()), ("cell", &cell)],
-                ))
-                .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                .color(t.color.text_dim),
-            );
-            ui.label(
-                egui::RichText::new(view.as_str())
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text_faint),
-            );
-            if let Some(instance) = instance.as_deref() {
-                ui.label(
-                    egui::RichText::new(messages.format(
-                        MessageId::NetlistNavigatorInstance,
-                        &[("instance", instance)],
-                    ))
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text_faint),
-                );
-            }
-        });
 }
 
 #[cfg(test)]

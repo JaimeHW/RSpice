@@ -37,7 +37,6 @@ fn english() -> MessageCatalog {
 fn netlist_projection(source: &str) -> NetlistNavigatorProjection {
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        true,
         &std::collections::BTreeSet::new(),
         &[],
         english(),
@@ -89,7 +88,6 @@ fn netlist_navigator_projects_exact_live_counts_and_include_lines() {
     assert_eq!(projection.include_rows[0].target_line, Some(2));
     assert_eq!(projection.include_rows[1].label, "corners/process.lib");
     assert_eq!(projection.include_rows[1].target_line, Some(3));
-    assert!(projection.show_source_mapping);
 }
 
 #[test]
@@ -120,7 +118,6 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
     ];
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(OUTLINE_DECK),
-        true,
         &std::collections::BTreeSet::new(),
         &states,
         english(),
@@ -193,8 +190,7 @@ fn every_outline_group_discloses_the_declarations_it_counts() {
 fn a_collapsed_group_keeps_its_count_and_stands_in_for_its_declarations() {
     let index = netlist_index(OUTLINE_DECK);
     let collapsed = std::collections::BTreeSet::from([crate::state::OutlineSectionKind::Devices]);
-    let projection =
-        NetlistNavigatorProjection::from_index(&index, true, &collapsed, &[], english());
+    let projection = NetlistNavigatorProjection::from_index(&index, &collapsed, &[], english());
 
     let instances = projection
         .groups
@@ -512,7 +508,6 @@ fn a_hundred_thousand_card_deck_projects_within_a_frame() {
     let started = crate::time_compat::Instant::now();
     let projection = NetlistNavigatorProjection::from_index(
         &index,
-        false,
         &std::collections::BTreeSet::new(),
         &[],
         english(),
@@ -573,7 +568,6 @@ fn an_include_row_states_the_chain_stage_it_resolved_through() {
         };
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(source),
-            true,
             &std::collections::BTreeSet::new(),
             std::slice::from_ref(&facts),
             messages,
@@ -646,7 +640,6 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
         messages,
@@ -740,7 +733,6 @@ fn library_facts(locator: &str) -> IncludeRowFacts {
 fn library_projection(source: &str, locator: &str) -> NetlistNavigatorProjection {
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&library_facts(locator)),
         english(),
@@ -828,7 +820,6 @@ fn an_include_of_a_file_without_sections_gains_nothing() {
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index("plain deck\n.include models.lib\n.end\n"),
-        true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
         english(),
@@ -933,7 +924,6 @@ fn an_include_row_opens_into_what_its_file_defines() {
     let index = netlist_index(deck);
     let projection = NetlistNavigatorProjection::from_index(
         &index,
-        true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
         english(),
