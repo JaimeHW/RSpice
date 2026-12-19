@@ -2568,7 +2568,7 @@ c2 x 0 300p
         crate::identity::AnalysisKind::Pac,
     )
     .expect("PAC reproduces the orbit");
-    let finer = super::mesh::halved(&mesh, &[], start.time, 0.0);
+    let finer = super::mesh::halved(&mesh, &[], start.time);
     for (label, mesh, same) in [("certified", mesh, true), ("finer", finer, false)] {
         let linearized = orbit
             .linearize(&start, &event.state, &mesh)

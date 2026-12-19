@@ -38,6 +38,7 @@
 use super::TRAVERSAL_RELTOL;
 use super::newton::{Accepted, Orbit, StepOrder, Traversal};
 use crate::Value;
+use crate::engine::transient::switch_crossing::least_resolution;
 
 /// The longest mesh interval that resolves the circuit over one accepted
 /// step.
@@ -291,8 +292,8 @@ pub(super) fn longest(mesh: &[Value], t0: Value) -> Value {
 }
 
 /// `mesh` with every interval, including the first from `t0` and cut at the
-/// `landings` inside it, halved where its halves are no shorter than `floor`,
-/// as [`refine`] halves one.
+/// `landings` inside it, halved where each half is at least two of the
+/// crossing search's resolutions long ([`least_resolution`]).
 ///
 /// Two landings may lie a search's resolution apart, where a change carries
 /// a control across its threshold just after the crossing it follows. A
@@ -300,12 +301,20 @@ pub(super) fn longest(mesh: &[Value], t0: Value) -> Value {
 /// the search takes as dated at the point it leaves, though no landing dates
 /// it there: a buck's clock edge and the flip-flop it sets went undated on
 /// the finer mesh, and its recurrence gave way to differences.
-pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value, floor: Value) -> Vec<Value> {
+///
+/// Every longer stretch is halved, however short. A stretch shorter than a
+/// millionth of the period can lie where the circuit still moves fast after
+/// a switch changes, and a halving that skips it compares two answers that
+/// share its error: a body-diode buck's response to its control settled
+/// 0.8% from its transient's, and came within 3.3e-4 of it once the
+/// picoseconds at its switch's opening were halved too.
+pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value) -> Vec<Value> {
     let mut refined = Vec::with_capacity(2 * (mesh.len() + landings.len()));
     let mut previous = t0;
     for (time, laid) in stretches(mesh, landings) {
-        let middle = previous + 0.5 * (time - previous);
-        if 0.5 * (time - previous) >= floor && middle > previous && middle < time {
+        let half = 0.5 * (time - previous);
+        let middle = previous + half;
+        if half >= 2.0 * least_resolution(time) && middle > previous && middle < time {
             refined.push(middle);
         }
         if laid {
@@ -385,16 +394,33 @@ mod tests {
 
     #[test]
     fn halving_halves_every_interval_from_the_boundary() {
-        assert_eq!(halved(&[1.0, 2.0], &[], 0.0, 0.0), vec![0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(halved(&[1.0, 2.0], &[], 0.0), vec![0.5, 1.0, 1.5, 2.0]);
         assert_eq!(
-            halved(&[1.0, 2.0], &[1.5], 0.0, 0.0),
+            halved(&[1.0, 2.0], &[1.5], 0.0),
             vec![0.5, 1.0, 1.25, 1.75, 2.0],
             "a landing is an end of the stretches beside it, and no mesh point"
         );
+        // Two landings a resolution apart, and two a few more apart.
+        let (close, apart) = (
+            1.5 + least_resolution(1.5),
+            1.5 + 8.0 * least_resolution(1.5),
+        );
         assert_eq!(
-            halved(&[1.0, 2.0], &[1.5, 1.75], 0.0, 0.2),
-            vec![0.5, 1.0, 1.25, 2.0],
-            "no stretch is halved below the floor, as between two landings close together"
+            halved(&[1.0, 2.0], &[1.5, close], 0.0),
+            vec![0.5, 1.0, 1.25, close + 0.5 * (2.0 - close), 2.0],
+            "no point is laid within two resolutions of a landing"
+        );
+        assert_eq!(
+            halved(&[1.0, 2.0], &[1.5, apart], 0.0),
+            vec![
+                0.5,
+                1.0,
+                1.25,
+                1.5 + 0.5 * (apart - 1.5),
+                apart + 0.5 * (2.0 - apart),
+                2.0
+            ],
+            "a stretch however short is halved where its halves clear them"
         );
     }
 

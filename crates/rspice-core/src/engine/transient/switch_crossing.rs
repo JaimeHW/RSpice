@@ -74,6 +74,13 @@ const SHORTEST_RESTART: Value = 1.0e-3;
 /// The least time a segment tells apart, as a share of its span.
 pub(in crate::engine) const RESOLVED_SHARE: Value = 1.0e-6;
 
+/// The least time a crossing search tells apart at `time`, but for the
+/// resolution its step asks for: sixteen of the last places of `time`. A
+/// search whose two sides lie within two of these has met.
+pub(in crate::engine) fn least_resolution(time: Value) -> Value {
+    16.0 * Value::EPSILON * time.abs()
+}
+
 /// The `index`th ideal switch's control, voltage switches first, in circuit
 /// order: at a candidate as the crossing reads it, else as the solution
 /// holds it. A switch that is not ideal reads NaN, which crosses nothing.
@@ -551,10 +558,11 @@ impl SwitchCrossings {
         }
         let before = current.as_ref().and_then(|search| search.before.as_ref());
         let lower = before.map_or(t, |end| end.time);
-        let (resolution, ends) = current.as_ref().map_or(
-            (resolution.max(16.0 * Value::EPSILON * step_time.abs()), 0),
-            |search| (search.resolution, search.ends),
-        );
+        let (resolution, ends) = current
+            .as_ref()
+            .map_or((resolution.max(least_resolution(step_time)), 0), |search| {
+                (search.resolution, search.ends)
+            });
         if ends >= SEARCH_ENDS || step_time - lower < 2.0 * resolution {
             return false;
         }
@@ -629,11 +637,7 @@ impl SwitchCrossings {
                 controls_of.dating(start, &end.controls, &controls())
             });
             let (resolution, ends, repeated) = current.as_ref().map_or(
-                (
-                    resolution.max(16.0 * Value::EPSILON * step_time.abs()),
-                    0,
-                    false,
-                ),
+                (resolution.max(least_resolution(step_time)), 0, false),
                 |search| (search.resolution, search.ends, search.kept_after),
             );
             // The sides have met, or the search has tried every end it may:

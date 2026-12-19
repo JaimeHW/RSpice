@@ -1440,7 +1440,7 @@ impl Orbit<'_> {
     ) -> Vec<Value> {
         let limits = self.step_limits(traversal, mesh, halved_length(halvings));
         let landings = mesh::landings(traversal, mesh);
-        let halved = mesh::halved(mesh, &landings, t0, self.guard);
+        let halved = mesh::halved(mesh, &landings, t0);
         mesh::refine(&halved, &landings, t0, &limits, self.guard)
     }
 

@@ -255,7 +255,7 @@ impl Orbit<'_> {
         let mut refinements = 0;
         loop {
             refinements += 1;
-            mesh = super::mesh::halved(&mesh, landings, t0, self.guard);
+            mesh = super::mesh::halved(&mesh, landings, t0);
             let Some((period, fine)) = solve(&mesh)? else {
                 return Ok(None);
             };
