@@ -1,4 +1,4 @@
-//! Deck and include folders through the whole application: which pages
+//! Include folders through the whole application: which pages
 //! have it, the tail line that says where the search goes past the rows,
 //! and the include folders it adds, reorders and removes.
 
@@ -9,15 +9,15 @@ use crate::workbench::app::veriloga_design_tests::{
 };
 use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_code::workbench::app::dialogs::source_document::{
-    netlist_lifecycle_facts, open_source_document_dialog_in, source_document_dialog_refusal,
+    open_source_document_dialog_in, source_document_dialog_refusal,
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::localization::MessageId;
 use std::path::PathBuf;
 
-/// Bring the dialog up for the page that is showing, as Deck and include
-/// folders… does.
+/// Bring the dialog up for the page that is showing, as Include folders…
+/// does.
 fn open_source_document_dialog(state: &mut AppState) -> Result<(), String> {
     open_source_document_dialog_in(
         state.workbench.workspace,
@@ -58,7 +58,6 @@ fn a_generated_netlist_page_refuses_the_dialog_until_a_deck_is_open() {
     assert!(available(&app.state));
     open_source_document_dialog(&mut app.state).unwrap();
     assert!(app.state.code.source_editing.source_document_dialog);
-    assert!(netlist_lifecycle_facts(&app.state.model, &app.state.code.netlist).is_some());
 }
 
 /// Only a deck has the dialog. A Verilog-A file's operations are its row's
@@ -102,7 +101,7 @@ fn deck_dialog(folders: &[&str]) -> User {
         .state
         .workbench
         .messages()
-        .text(MessageId::NetlistManageDeckTitle);
+        .text(MessageId::NetlistIncludeSearchPaths);
     user.expect(&title);
     user
 }

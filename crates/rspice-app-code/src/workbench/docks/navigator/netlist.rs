@@ -197,6 +197,7 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
     let mut goto = None;
     let mut goto_project_location = None;
     let mut toggled = None;
+    let mut include_folders = false;
     let mut open_include = None;
     let mut open_in_design = None;
     let mut use_section = None;
@@ -378,6 +379,26 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                 if response.clicked() {
                     toggled = Some(OutlineSectionKind::Dependencies);
                 }
+                // The folders the includes are searched in are set from
+                // their heading's menu, as from the File menu, on a deck.
+                if crate::workbench::app::dialogs::source_document::generated_deck_refusal(
+                    parts.model,
+                    parts.netlist,
+                )
+                .is_none()
+                {
+                    let (popup, _) =
+                        crate::workbench::docks::navigator::row_context_menu(&response);
+                    popup.show(|ui| {
+                        if ui
+                            .button(messages.text(MessageId::NetlistIncludeFoldersAction))
+                            .clicked()
+                        {
+                            include_folders = true;
+                            ui.close();
+                        }
+                    });
+                }
                 for (position, row) in projection
                     .include_rows
                     .iter()
@@ -554,6 +575,9 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
         }
     }
     asked.open_in_design = open_in_design;
+    if include_folders {
+        asked.command = Some(crate::workbench::code::commands::SourceCommand::ManageSourceDocument);
+    }
     let messages = parts.messages;
     let include_failed = |error| {
         Some((

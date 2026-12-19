@@ -1,8 +1,9 @@
-//! Deck and include folders tests: where the include folders resolve, the
-//! engine entry point the chain decides, and the deck's line endings.
+//! Include folders tests: where the include folders resolve, the engine
+//! entry point the chain decides, and the deck's line endings.
 
 use super::*;
 use crate::state::ProjectDescriptor;
+use crate::workbench::documents::deck_files::LineEnding;
 use rspice_simulation::netlist_preparation::IncludeSearchChain;
 use std::path::{Path, PathBuf};
 

@@ -66,8 +66,8 @@ pub enum SourceCommand {
     ReplaceInCodeDocument,
     /// The deck Run runs on the Netlist workspace, brought to the front.
     ShowRunDeck,
-    /// Deck and include folders: where the deck in front is and the
-    /// folders its includes are searched in.
+    /// Include folders: the folders the project's decks search for the
+    /// files they include.
     ManageSourceDocument,
     /// The source editor's line, navigation and folding commands. Each acts
     /// on the source editor the page on screen shows as its document, and
@@ -785,7 +785,7 @@ impl SourceCommand {
             Self::FindCodeDocument => ("Find in document\u{2026}", "Code", palette),
             Self::ReplaceInCodeDocument => ("Replace in document\u{2026}", "Code", palette),
             Self::ShowRunDeck => ("Show deck", "Simulate", navigates),
-            Self::ManageSourceDocument => ("Deck and include folders\u{2026}", "Netlist", palette),
+            Self::ManageSourceDocument => ("Include folders\u{2026}", "Netlist", palette),
             Self::ToggleLineComment => ("Toggle line comment", "Edit", palette),
             Self::ToggleBlockComment => ("Toggle block comment", "Edit", palette),
             Self::IndentLines => ("Indent lines", "Edit", palette),

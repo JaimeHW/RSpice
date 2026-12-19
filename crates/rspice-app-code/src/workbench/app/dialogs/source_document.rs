@@ -1,4 +1,4 @@
-//! The source document dialogs: Deck and include folders over a deck, and
+//! The source document dialogs: Include folders over a deck, and
 //! the file forms a Verilog-A file's menu on the Files rail opens.
 //!
 //! A Verilog-A file's operations are its row's on the Files rail; each opens
@@ -15,17 +15,16 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
     Button, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogInitialFocus, DialogSize, IconButton,
-    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, band_header, control_height, name_control,
+    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, control_height, name_control,
     paint_problem_mark,
 };
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::code::commands::SourceDocumentRequest;
 use crate::workbench::design_system::inspector::muted_inspector_copy;
 use crate::workbench::design_system::{
-    Fact, PANEL_INSET, fact_rows, panel_body, property_row_height, section_block_gap,
+    PANEL_INSET, panel_body, property_row_height, section_block_gap,
 };
-use crate::workbench::documents::deck_files::LineEnding;
-use crate::workbench::documents::netlist_document::{self, NetlistDocumentState};
+use crate::workbench::documents::netlist_document::NetlistDocumentState;
 use crate::workbench::documents::source_editing::{self, SourceEditingParts, SourceEditingState};
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::{MessageCatalog, MessageId};
@@ -55,7 +54,7 @@ pub fn open_source_document_dialog_in(
     Ok(())
 }
 
-/// Why Deck and include folders cannot open, as its greyed controls say it
+/// Why Include folders cannot open, as its greyed controls say it
 /// and its press would: it is the Netlist workspace's, a project's, and a
 /// deck's. `None` when it can.
 pub fn source_document_dialog_refusal(
@@ -86,51 +85,6 @@ pub(crate) fn generated_deck_refusal(
         .then_some(MessageId::NetlistManageGenerated)
 }
 
-pub struct NetlistLifecycleFacts {
-    /// The file's name.
-    logical_path: String,
-    /// Where the file is in the project's folder, or on disk when it is
-    /// outside it.
-    project_path: String,
-    line_endings: LineEnding,
-    /// Where the file is on disk.
-    native_path: String,
-    /// Whether the file is an include the deck reads.
-    include: bool,
-}
-
-/// What the dialog states of the file in front: the open deck, or an
-/// include open beside it.
-pub fn netlist_lifecycle_facts(
-    model: &Model,
-    netlist: &NetlistDocumentState,
-) -> Option<NetlistLifecycleFacts> {
-    let file = netlist_document::active_deck_file_in(netlist)?;
-    let native_path = file.path.display().to_string();
-    let project_path = model
-        .workspace
-        .content
-        .project
-        .data_root()
-        .and_then(|root| file.path.strip_prefix(root).ok())
-        .map(|relative| {
-            relative
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/")
-        })
-        .filter(|relative| !relative.is_empty())
-        .unwrap_or_else(|| native_path.clone());
-    Some(NetlistLifecycleFacts {
-        logical_path: file.name(),
-        project_path,
-        line_endings: file.line_ending,
-        native_path,
-        include: netlist.front.include().is_some(),
-    })
-}
-
 pub(in crate::workbench) fn leaf_name(logical_path: &str) -> String {
     logical_path
         .rsplit('/')
@@ -147,7 +101,7 @@ pub fn close_netlist_lifecycle(code: &mut SourceEditingState) {
 
 /// Draw the source document dialogs over the source editing state,
 /// the netlist editor's state, the model, the workbench session and the
-/// platform's state: an open file form, else Deck and include folders. What a choice still needs of the whole
+/// platform's state: an open file form, else Include folders. What a choice still needs of the whole
 /// application is returned for the shell to carry out.
 pub(in crate::workbench) fn render_source_document_dialog(
     code: &mut SourceEditingState,
@@ -194,18 +148,15 @@ fn render_netlist_source_document_dialog(
     ctx: &Context,
 ) {
     let messages = wb.messages();
-    let Some(facts) = netlist_lifecycle_facts(model, netlist) else {
+    if generated_deck_refusal(model, netlist).is_some() {
         close_netlist_lifecycle(code);
         return;
-    };
+    }
     let dialog = Dialog::new(
-        messages.text(MessageId::NetlistManageDeckTitle),
+        messages.text(MessageId::NetlistIncludeSearchPaths),
         messages.text(MessageId::CommonClose),
     )
-    .description(messages.format(
-        MessageId::NetlistManageDeckDescription,
-        &[("document", &facts.logical_path)],
-    ))
+    .description(messages.text(MessageId::NetlistIncludeFoldersDescription))
     .size(DialogSize::SimulationWorkflow)
     .flush_body()
     // The rows fit at every desktop size; a bar would only reserve a
@@ -226,7 +177,7 @@ fn render_netlist_source_document_dialog(
 
     let mut search_paths = None;
     let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
-        search_paths = netlist_lifecycle_body(ui, code, model, &facts, messages);
+        search_paths = include_folders_body(ui, code, model, messages);
         None
     });
     if let Some(paths) = search_paths {
@@ -275,13 +226,6 @@ pub(super) fn sections<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// One section of a source dialog: the dialog's band across its flush
-/// body, then `body` on the dialog's inset.
-fn dialog_section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    band_header(ui, title, None);
-    dialog_inset(ui, body);
-}
-
 /// `body` on the panel rhythm with every row on the left edge of the
 /// dialog's title and footer.
 pub(super) fn dialog_inset(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -298,36 +242,17 @@ pub(super) fn dialog_inset(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// The file in front, then the include search chain; the chain as its rows
-/// now read it, when one of them changed it.
-fn netlist_lifecycle_body(
+/// The include search chain; the chain as its rows now read it, when one
+/// of them changed it.
+fn include_folders_body(
     ui: &mut Ui,
     code: &mut SourceEditingState,
     model: &Model,
-    facts: &NetlistLifecycleFacts,
     messages: MessageCatalog,
 ) -> Option<Vec<std::path::PathBuf>> {
     // The dialog's body scrolls when the rows outgrow it; a scroll area of
     // its own here only withheld a gutter on the right.
-    sections(ui, |ui| {
-        dialog_section(ui, &messages.text(MessageId::SourceCurrentDocument), |ui| {
-            let file = messages.text(if facts.include {
-                MessageId::NetlistLogicalIdentity
-            } else {
-                MessageId::NetlistTopDeck
-            });
-            let line_endings = messages.text(MessageId::SourceLineEndings);
-            let line_ending = facts.line_endings.label(messages);
-            fact_rows(
-                ui,
-                &[
-                    Fact::path(&file, &facts.project_path).whole(&facts.native_path),
-                    Fact::new(&line_endings, &line_ending),
-                ],
-            );
-        });
-        include_search_paths(ui, code, model, messages)
-    })
+    sections(ui, |ui| include_search_paths(ui, code, model, messages))
 }
 
 /// What a press on an include folder's row asked for.
@@ -367,13 +292,7 @@ fn include_search_paths(
         .include_search_selected
         .filter(|index| *index < authored.len());
     let mut action = None;
-    band_header(
-        ui,
-        &messages.text(MessageId::NetlistIncludeSearchPaths),
-        None,
-    );
-    // The rows run edge to edge, as the band over them does; their words
-    // keep the dialog's inset.
+    // The rows run edge to edge; their words keep the dialog's inset.
     for (index, entry) in chain.entries().iter().enumerate() {
         let Some(pressed) = include_folder_row(
             ui,

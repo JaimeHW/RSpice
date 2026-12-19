@@ -188,7 +188,9 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
     };
     asked.open_deck = listed.open_deck;
     asked.open_generated = listed.open_generated;
-    asked.command = listed.command;
+    // The list's header and the outline's Includes heading each ask for a
+    // command; one press asks at a time.
+    asked.command = listed.command.or(asked.command);
     asked.remove_deck = listed.remove_deck;
     asked.show_in_folder = listed.show_in_folder;
     if listed.prompt.is_some() {
