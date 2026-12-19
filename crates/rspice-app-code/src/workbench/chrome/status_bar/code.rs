@@ -1,7 +1,7 @@
 //! The status bar's Netlist cells: how the file in front is read, and the
 //! menu that declares another dialect in a deck.
 
-use egui::Ui;
+use egui::{Response, Ui};
 
 use crate::workbench::MessageCatalog;
 use crate::workbench::app_state::Model;
@@ -43,11 +43,13 @@ pub fn dialect_cell(
     })
 }
 
-/// The dialects a deck can declare, the one it reads as chosen. A dialect
-/// picked is declared in the deck as one edit of the editor's own, saved
-/// like any edit, as the editor's dialect chip declares it.
+/// The menu the dialect cell (`response`) opens: the dialects a deck can
+/// declare, the one it reads as chosen. A dialect picked is declared in the
+/// deck as one edit of the editor's own, saved like any edit, as the
+/// editor's dialect chip declares it.
 pub fn dialect_menu(
-    ui: &mut Ui,
+    ui: &Ui,
+    response: &Response,
     model: &Model,
     netlist: &NetlistDocumentState,
     messages: MessageCatalog,
@@ -57,15 +59,23 @@ pub fn dialect_menu(
     };
     let names = Dialect::CHOICES.map(|dialect| messages.text(dialect_name(dialect)));
     let names = names.each_ref().map(String::as_str);
+    // As wide as its widest row, and never narrower than the cell.
+    let width = names
+        .iter()
+        .map(|name| crate::ui::widgets::MenuRow::radio(name, false).width(ui))
+        .fold(response.rect.width(), f32::max);
     // A reading no choice names, as Xyce's devices, fills no row.
     let chosen = Dialect::CHOICES
         .iter()
         .position(|dialect| reading == DeckReading::Declared(*dialect))
         .unwrap_or(usize::MAX);
-    let Some(picked) = crate::ui::widgets::menu_radio_rows(ui, &names, chosen, false)
+    let picked = crate::ui::widgets::menu_popup(response)
+        .width(width)
+        .show(|ui| crate::ui::widgets::menu_radio_rows(ui, &names, chosen, false))
+        .and_then(|shown| shown.inner)
         .and_then(|index| Dialect::CHOICES.get(index).copied())
-        .filter(|dialect| reading != DeckReading::Declared(*dialect))
-    else {
+        .filter(|dialect| reading != DeckReading::Declared(*dialect));
+    let Some(picked) = picked else {
         return;
     };
     let deck = &model.simulation.source.netlist_content;

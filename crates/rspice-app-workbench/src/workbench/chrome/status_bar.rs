@@ -355,7 +355,7 @@ fn paint_status_cell<H: Host>(
     if control == StatusControl::Menu
         && let Some(menu) = cell.menu
     {
-        crate::ui::widgets::menu_popup(&response).show(|ui| menu(app, frame, ui));
+        menu(app, frame, ui, &response);
     }
 }
 

@@ -240,6 +240,11 @@ impl<'a> StatusText<'a> {
     }
 }
 
+/// What shows the menu a status cell opens: given the host, the frame's
+/// readings, the bar's `Ui` and the cell's response, it opens its own popup
+/// under the cell.
+pub type StatusMenu<H> = fn(&mut H, &<H as Host>::StatusFrame, &mut Ui, &egui::Response);
+
 /// A status cell, as the host lists it.
 pub struct StatusCell<H: Host + ?Sized> {
     /// What the cell reports.
@@ -256,9 +261,10 @@ pub struct StatusCell<H: Host + ?Sized> {
     pub content: for<'a> fn(&H, &'a H::StatusFrame) -> Option<StatusText<'a>>,
     /// What pressing it does.
     pub activate: Option<fn(&mut H, &H::StatusFrame)>,
-    /// The menu pressing it opens, drawn in the menu's `Ui`, while what it
-    /// shows is a [`StatusControl::Menu`].
-    pub menu: Option<fn(&mut H, &H::StatusFrame, &mut Ui)>,
+    /// Show the menu pressing it opens, under the cell's response, while
+    /// what it shows is a [`StatusControl::Menu`]. The cell opens its own
+    /// popup, so it sizes the menu to its rows; the `Ui` is the bar's.
+    pub menu: Option<StatusMenu<H>>,
 }
 
 /// The shell's side of the contribution points.

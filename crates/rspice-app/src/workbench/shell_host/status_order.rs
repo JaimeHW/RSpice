@@ -255,9 +255,10 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         workspace: Some(Workspace::Netlist),
         content: dialect_cell,
         activate: None,
-        menu: Some(|app, _, ui| {
+        menu: Some(|app, _, ui, response| {
             rspice_app_code::workbench::chrome::status_bar::code::dialect_menu(
                 ui,
+                response,
                 &app.state.model,
                 &app.state.code.netlist,
                 app.state.workbench.messages(),
