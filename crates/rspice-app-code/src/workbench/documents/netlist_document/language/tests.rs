@@ -48,12 +48,7 @@ fn project_index_resolves_cross_file_definitions_and_references_case_insensitive
         2,
         "the X instance and matching .ends card are both semantic references"
     );
-    assert_eq!(index.hierarchy().len(), 2);
-    assert_eq!(index.hierarchy()[0].path, "X1");
-    assert_eq!(index.hierarchy()[0].target, "cell");
-    assert_eq!(index.hierarchy()[1].path, "X1/XBUF");
-    assert_eq!(index.hierarchy()[1].target, "leaf");
-    assert_eq!(index.source_count(), 2);
+    assert_eq!(index.deck().files().len(), 2);
 }
 
 #[test]
@@ -120,21 +115,25 @@ fn verilog_a_sources_stay_out_of_the_spice_project_index() {
 
     let index = NetlistProjectIndex::build(NetlistRoot::Generated, &document_texts(&document));
 
-    let hierarchy = index.hierarchy();
-    let instances = hierarchy
-        .iter()
-        .map(|instance| instance.path.as_str())
+    let instances = index
+        .deck()
+        .symbols()
+        .filter(|symbol| {
+            symbol.kind() == DeckSymbolKind::Instance && symbol.name().starts_with(['X', 'x'])
+        })
+        .map(|symbol| symbol.name().into_owned())
         .collect::<Vec<_>>();
     assert_eq!(
         instances,
         ["X1", "X2"],
-        "only the deck's own instances elaborate"
+        "only the deck's own subcircuit instances"
     );
     assert!(index.definitions_named("hidden").is_empty());
     assert!(
         index
-            .symbols()
-            .all(|symbol| !symbol.definition.display_name.ends_with(".va")),
+            .deck()
+            .definitions()
+            .all(|symbol| !index.file_name(symbol.file()).ends_with(".va")),
         "find-symbol must not reach Verilog-A text"
     );
     assert_eq!(index.definitions_named("cell").len(), 1);
@@ -143,7 +142,7 @@ fn verilog_a_sources_stay_out_of_the_spice_project_index() {
         1,
         "a SPICE include of a SPICE include is still SPICE"
     );
-    assert_eq!(index.source_count(), 3);
+    assert_eq!(index.deck().files().len(), 3);
     assert_eq!(
         document.dependencies().len(),
         4,
@@ -200,48 +199,6 @@ S1 a b c d smod\n\
 }
 
 #[test]
-fn expanded_hierarchy_stops_at_recursive_subcircuit_edges() {
-    let source = "recursive\n\
-XTOP n A\n\
-.subckt A p\n\
-XB p B\n\
-.ends A\n\
-.subckt B p\n\
-XA p A\n\
-.ends B\n\
-.end\n";
-    let provenance = crate::state::GeneratedProvenance::try_new(
-        "language-recursive-hierarchy-test",
-        crate::state::GenerationInput::new(
-            crate::product::ObjectRevision::INITIAL,
-            crate::state::content_digest("language-recursive-hierarchy-input"),
-        ),
-    )
-    .unwrap();
-    let artifact = crate::state::GeneratedArtifact::try_from_utf8(
-        provenance,
-        source.as_bytes().to_vec(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .unwrap();
-    let document = crate::state::NetlistDocument::from_generated(
-        crate::state::NetlistDocumentId::new(),
-        artifact,
-    )
-    .unwrap();
-
-    let index = NetlistProjectIndex::build(NetlistRoot::Generated, &document_texts(&document));
-
-    let hierarchy = index.hierarchy();
-    assert_eq!(hierarchy.len(), 3);
-    assert_eq!(hierarchy[2].path, "XTOP/XB/XA");
-    assert_eq!(hierarchy[2].location.line, 7);
-    assert!(hierarchy[2].recursive);
-    assert!(!index.tables().hierarchy_truncated());
-}
-
-#[test]
 fn project_index_tracks_parameter_and_function_expression_references() {
     let source = "expressions\n\
 .param base=1k gain = {base*2}\n\
@@ -279,7 +236,7 @@ B1 y 0 V={shape(V(out))*gain}\n\
         index.references_named("base").len(),
         1,
         "indexed references were {:?}",
-        index.references().collect::<Vec<_>>()
+        index.references_named("base")
     );
     assert_eq!(index.references_named("gain").len(), 3);
     assert_eq!(index.references_named("shape").len(), 1);

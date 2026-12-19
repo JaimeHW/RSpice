@@ -69,7 +69,7 @@ impl NameAtCaret {
 
 /// What a definition of `kind` is, in a word, and the same word heading a
 /// row.
-const fn kind_words(kind: DeckSymbolKind) -> (MessageId, MessageId) {
+pub(crate) const fn kind_words(kind: DeckSymbolKind) -> (MessageId, MessageId) {
     match kind {
         DeckSymbolKind::Parameter => (
             MessageId::NetlistKindParameter,

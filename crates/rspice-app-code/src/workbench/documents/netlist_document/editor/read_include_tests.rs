@@ -211,3 +211,122 @@ fn the_files_a_deck_reads_are_weighed_with_it_unless_it_was_indexed_anyway() {
     );
     assert_eq!(harness.state.netlist.language_off(), None);
 }
+
+/// A deck whose two includes each define a subcircuit `amp`, neither open.
+const TWO_AMPS: &str =
+    "two amps\n.include a.inc\n.include b.inc\n* which amp\nX1 in out amp\n.op\n.end\n";
+
+/// Each file's name, then its rows as label, meta and line.
+type Searched = Vec<(String, Vec<(String, String, usize)>)>;
+
+/// What the outline's search lists for `query`.
+fn searched(harness: &mut SourceHarness, query: &str, line: Option<usize>) -> Searched {
+    let index =
+        super::super::language::project_index_now(&harness.model, &mut harness.state.netlist)
+            .expect("the deck is indexed");
+    index
+        .search(
+            query,
+            line,
+            MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+        )
+        .into_iter()
+        .map(|file| {
+            (
+                file.name,
+                file.hits
+                    .into_iter()
+                    .map(|hit| (hit.label, hit.meta, hit.location.line))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// A name two files define is found in both: the outline's search lists
+/// each file's, Go to definition from a place that binds neither opens that
+/// list, and Find references reads the files no tab holds.
+#[test]
+fn a_name_two_files_define_is_found_in_both() {
+    let folder = Folder::new("two-amps");
+    folder.write("a.inc", ".subckt amp in out\nR1 in out 1k\n.ends amp\n");
+    folder.write(
+        "b.inc",
+        "* the fast one\n.subckt amp in out\nR1 in out 2k\n.ends amp\n",
+    );
+    let path = folder.write("top.cir", TWO_AMPS);
+    let mut harness = opened(&path, TWO_AMPS);
+
+    assert_eq!(
+        searched(&mut harness, "amp", None),
+        [
+            (
+                "top.cir".to_owned(),
+                vec![("amp".to_owned(), "used in X1 \u{b7} line 5".to_owned(), 5)]
+            ),
+            (
+                "a.inc".to_owned(),
+                vec![("amp".to_owned(), "subcircuit \u{b7} line 1".to_owned(), 1)]
+            ),
+            (
+                "b.inc".to_owned(),
+                vec![("amp".to_owned(), "subcircuit \u{b7} line 2".to_owned(), 2)]
+            ),
+        ]
+    );
+    assert_eq!(
+        searched(&mut harness, "2", Some(2)),
+        [
+            (
+                "top.cir".to_owned(),
+                vec![("Line 2".to_owned(), ".include".to_owned(), 2)]
+            ),
+            (
+                "a.inc".to_owned(),
+                vec![("Line 2".to_owned(), "R1".to_owned(), 2)]
+            ),
+            (
+                "b.inc".to_owned(),
+                vec![("Line 2".to_owned(), ".subckt".to_owned(), 2)]
+            ),
+        ],
+        "a number is each file's line, and no name holds it"
+    );
+
+    caret_on(&mut harness, "* which", "amp");
+    let said = go_to_definition(&mut harness).expect("the definitions are listed");
+    assert_eq!(
+        said,
+        "Found 2 definitions of amp; the navigator lists where each one is."
+    );
+    assert_eq!(harness.wb.navigator_filter(), "amp");
+    assert!(harness.wb.navigator_visible);
+    assert_eq!(harness.state.netlist.front.include(), None, "nothing opens");
+
+    caret_on(&mut harness, "X1", "amp");
+    super::super::references::find_references(
+        &harness.model,
+        &mut harness.state.netlist,
+        &mut harness.wb,
+    )
+    .expect("the subcircuit has places");
+    let files = harness
+        .wb
+        .source_references
+        .as_ref()
+        .expect("the References page holds a list")
+        .rows
+        .iter()
+        .map(|row| (row.logical_path.clone(), row.line))
+        .collect::<Vec<_>>();
+    assert!(
+        files.contains(&("top.cir".to_owned(), 5)),
+        "the use in the deck: {files:?}"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(file, _)| file == "a.inc" || file == "b.inc"),
+        "a definition in a file no tab holds: {files:?}"
+    );
+}

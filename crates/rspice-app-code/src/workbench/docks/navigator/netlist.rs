@@ -23,6 +23,9 @@ use crate::state::{OutlineSection, OutlineSectionKind};
 use crate::ui::panels::{WorkbenchIcon, section_header, section_header_words};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::documents::netlist_document::language::{
+    NetlistProjectIndex, ProjectSearchFile,
+};
 use crate::workbench::documents::netlist_document::{NetlistDocumentState, NetlistRoot};
 use crate::workbench::documents::source_editing::SourceEditingState;
 use crate::workbench::{MessageCatalog, MessageId};
@@ -123,7 +126,6 @@ pub(in crate::workbench) fn netlist(
         ui.ctx(),
         &index,
         ProjectionInputs {
-            query: parts.filter.to_owned(),
             source_mapped: parts.netlist.front.shows_generated(),
             collapsed: parts.outline_collapsed.clone(),
             includes: retained_include_facts(
@@ -140,62 +142,16 @@ pub(in crate::workbench) fn netlist(
         parts.model,
         parts.netlist,
     );
-    let symbol_query = parts.filter.trim().to_ascii_lowercase();
-    let matching_symbol_indices = project_index.as_ref().map(|index| {
-        if symbol_query.is_empty() {
-            Vec::new()
-        } else {
-            index
-                .symbols()
-                .enumerate()
-                .filter_map(|(position, symbol)| {
-                    (symbol.name.to_ascii_lowercase().contains(&symbol_query)
-                        || symbol.detail.to_ascii_lowercase().contains(&symbol_query)
-                        || symbol
-                            .definition
-                            .display_name
-                            .to_ascii_lowercase()
-                            .contains(&symbol_query))
-                    .then_some(position)
-                })
-                .collect::<Vec<_>>()
-        }
+    // A query finds names and lines in every file of the deck in place of
+    // the outline, worked out once for each query and index.
+    let query = NetlistNavigatorQuery::new(parts.filter);
+    let search = (!query.is_empty()).then(|| {
+        project_index
+            .as_ref()
+            .map(|index| kept_search(ui.ctx(), index, &query, messages))
     });
-    let matching_reference_indices = project_index.as_ref().map(|index| {
-        if symbol_query.is_empty() {
-            Vec::new()
-        } else {
-            index
-                .references()
-                .filter_map(|(position, reference)| {
-                    reference
-                        .name
-                        .to_ascii_lowercase()
-                        .contains(&symbol_query)
-                        .then_some(position)
-                })
-                .collect::<Vec<_>>()
-        }
-    });
-    let tables = project_index.as_ref().map(|index| index.tables());
-    let matching_hierarchy_indices = tables.as_ref().map(|tables| {
-        tables
-            .hierarchy()
-            .iter()
-            .enumerate()
-            .filter_map(|(position, instance)| {
-                (symbol_query.is_empty()
-                    || instance.path.to_ascii_lowercase().contains(&symbol_query)
-                    || instance.target.to_ascii_lowercase().contains(&symbol_query)
-                    || instance
-                        .location
-                        .display_name
-                        .to_ascii_lowercase()
-                        .contains(&symbol_query))
-                .then_some(position)
-            })
-            .collect::<Vec<_>>()
-    });
+    let front_root = parts.netlist.front.root_kind();
+    let front_include = parts.netlist.front.include().map(str::to_owned);
     let active_line = parts.netlist.cursor_line.saturating_add(1);
     let height = outline_row_height(ui);
 
@@ -220,6 +176,47 @@ pub(in crate::workbench) fn netlist(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             decks::list(ui, parts, height, &mut asked);
+
+            // A search lists what it finds, file by file, the deck's first.
+            if let Some(search) = &search {
+                match search.as_deref().map(Vec::as_slice) {
+                    None => muted(ui, &messages.text(MessageId::NetlistReadingText)),
+                    Some([]) => muted(ui, &messages.text(MessageId::NetlistNavigatorNoMatches)),
+                    Some(files) => {
+                        for file in files {
+                            section_header(ui, &file.name, Some(&file.hits.len().to_string()));
+                            uniform_rows(ui, height, file.hits.len(), |ui, position| {
+                                let Some(hit) = file.hits.get(position) else {
+                                    return;
+                                };
+                                let here = hit.location.root == front_root
+                                    && hit.location.dependency_identity == front_include
+                                    && hit.location.line == active_line;
+                                if netlist_outline_row(
+                                    ui,
+                                    OutlineRowVisual {
+                                        label: &hit.label,
+                                        meta: (!hit.meta.is_empty()).then_some(hit.meta.as_str()),
+                                        meta_tone: None,
+                                        icon: None,
+                                        shape: NetlistOutlineRowShape::Index,
+                                        selected: here,
+                                        enabled: true,
+                                        height,
+                                        hover: None,
+                                        path: false,
+                                    },
+                                )
+                                .clicked()
+                                {
+                                    goto_project_location = Some(hit.location.clone());
+                                }
+                            });
+                        }
+                    }
+                }
+                return;
+            }
 
             // The file in front heads what it declares. No line count: the
             // editor's own gutter numbers every line of it.
@@ -358,192 +355,6 @@ pub(in crate::workbench) fn netlist(
                 }
             }
 
-            if let Some(project_index) = project_index.as_ref() {
-                let hierarchy_count = matching_hierarchy_indices.as_ref().map_or(0, Vec::len);
-                if hierarchy_count > 0 {
-                    let count_text = messages.format(
-                        if hierarchy_count == 1 {
-                            MessageId::NetlistNavigatorHierarchyInstanceSingular
-                        } else {
-                            MessageId::NetlistNavigatorHierarchyInstances
-                        },
-                        &[("count", &hierarchy_count.to_string())],
-                    );
-                    let hierarchy_meta = if tables
-                        .as_ref()
-                        .is_some_and(|tables| tables.hierarchy_truncated())
-                    {
-                        format!(
-                            "{} · {}",
-                            count_text,
-                            messages.text(MessageId::NetlistNavigatorHierarchyBounded)
-                        )
-                    } else {
-                        count_text
-                    };
-                    section_header(
-                        ui,
-                        &messages.text(MessageId::NetlistNavigatorHierarchy),
-                        Some(&hierarchy_meta),
-                    );
-                    uniform_rows(ui, height, hierarchy_count, |ui, position| {
-                        let Some(instance) = matching_hierarchy_indices
-                            .as_ref()
-                            .and_then(|matching| matching.get(position))
-                            .and_then(|index| tables.as_ref()?.hierarchy().get(*index))
-                        else {
-                            return;
-                        };
-                        let label = format!("{} → {}", instance.path, instance.target);
-                        let mut meta = format!(
-                            "{}:{}",
-                            instance.location.display_name, instance.location.line
-                        );
-                        if instance.recursive {
-                            meta.push_str(" · ");
-                            meta.push_str(
-                                &messages.text(MessageId::NetlistNavigatorHierarchyRecursive),
-                            );
-                        }
-                        if netlist_outline_row(
-                            ui,
-                            OutlineRowVisual {
-                                label: &label,
-                                meta: Some(&meta),
-                                meta_tone: None,
-                                icon: None,
-                                shape: NetlistOutlineRowShape::Index,
-                                selected: false,
-                                enabled: true,
-                                height,
-                                hover: None,
-                                path: false,
-                            },
-                        )
-                        .clicked()
-                        {
-                            goto_project_location = Some(instance.location.clone());
-                        }
-                    });
-                }
-                let symbol_count = matching_symbol_indices.as_ref().map_or(0, |matching| {
-                    if symbol_query.is_empty() {
-                        project_index.symbol_count()
-                    } else {
-                        matching.len()
-                    }
-                });
-                if symbol_count > 0 {
-                    // The count, and the files it spans when the deck reads
-                    // more than its own.
-                    let files = project_index.source_count();
-                    let symbols_meta = if files > 1 {
-                        messages.format(
-                            MessageId::NetlistNavigatorSymbolsInFiles,
-                            &[
-                                ("count", &symbol_count.to_string()),
-                                ("files", &files.to_string()),
-                            ],
-                        )
-                    } else {
-                        symbol_count.to_string()
-                    };
-                    section_header(
-                        ui,
-                        &messages.text(MessageId::NetlistNavigatorProjectSymbols),
-                        Some(&symbols_meta),
-                    );
-                    uniform_rows(ui, height, symbol_count, |ui, position| {
-                        let symbol_index = if symbol_query.is_empty() {
-                            position
-                        } else {
-                            matching_symbol_indices
-                                .as_ref()
-                                .and_then(|matching| matching.get(position))
-                                .copied()
-                                .unwrap_or(position)
-                        };
-                        let Some(symbol) = project_index.symbol(symbol_index) else {
-                            return;
-                        };
-                        let meta = format!(
-                            "{} · {}:{}",
-                            symbol.kind.label(),
-                            symbol.definition.display_name,
-                            symbol.definition.line
-                        );
-                        if netlist_outline_row(
-                            ui,
-                            OutlineRowVisual {
-                                label: &symbol.name,
-                                meta: Some(&meta),
-                                meta_tone: None,
-                                icon: None,
-                                shape: NetlistOutlineRowShape::Index,
-                                selected: false,
-                                enabled: true,
-                                height,
-                                hover: None,
-                                path: false,
-                            },
-                        )
-                        .clicked()
-                        {
-                            goto_project_location = Some(symbol.definition.clone());
-                        }
-                    });
-                }
-                let reference_count = matching_reference_indices.as_ref().map_or(0, Vec::len);
-                if reference_count > 0 {
-                    section_header(
-                        ui,
-                        &messages.text(MessageId::NetlistNavigatorProjectReferences),
-                        Some(&messages.format(
-                            if reference_count == 1 {
-                                MessageId::NetlistNavigatorReferenceSingular
-                            } else {
-                                MessageId::NetlistNavigatorReferences
-                            },
-                            &[("count", &reference_count.to_string())],
-                        )),
-                    );
-                    uniform_rows(ui, height, reference_count, |ui, position| {
-                        let Some(reference) = matching_reference_indices
-                            .as_ref()
-                            .and_then(|matching| matching.get(position))
-                            .and_then(|index| project_index.reference(*index))
-                        else {
-                            return;
-                        };
-                        let meta = format!(
-                            "{} · {}:{}",
-                            reference.kind.label(),
-                            reference.location.display_name,
-                            reference.location.line
-                        );
-                        if netlist_outline_row(
-                            ui,
-                            OutlineRowVisual {
-                                label: &reference.name,
-                                meta: Some(&meta),
-                                meta_tone: None,
-                                icon: None,
-                                shape: NetlistOutlineRowShape::Index,
-                                selected: false,
-                                enabled: true,
-                                height,
-                                hover: None,
-                                path: false,
-                            },
-                        )
-                        .clicked()
-                        {
-                            goto_project_location = Some(reference.location.clone());
-                        }
-                    });
-                }
-            }
-
             if projection.show_source_mapping {
                 section_header(
                     ui,
@@ -551,10 +362,6 @@ pub(in crate::workbench) fn netlist(
                     None,
                 );
                 netlist_source_mapping(ui, parts.model, parts.messages, active_line);
-            }
-
-            if projection.is_empty() {
-                muted(ui, &messages.text(MessageId::NetlistNavigatorNoMatches));
             }
         });
 
@@ -721,7 +528,6 @@ fn reading_outline(
 /// What the outline's rows are worked out from, besides the index.
 #[derive(Clone, PartialEq)]
 struct ProjectionInputs {
-    query: String,
     source_mapped: bool,
     collapsed: BTreeSet<OutlineSectionKind>,
     includes: Vec<IncludeRowFacts>,
@@ -750,7 +556,6 @@ fn kept_projection(
     }
     let projection = std::sync::Arc::new(NetlistNavigatorProjection::from_index(
         index,
-        &inputs.query,
         inputs.source_mapped,
         &inputs.collapsed,
         &inputs.includes,
@@ -763,6 +568,41 @@ fn kept_projection(
     );
     ctx.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(kept)));
     projection
+}
+
+/// What the outline's search finds of `query` in `index`, worked out once
+/// for each query and index: an idle frame reads the rows rather than every
+/// name of the deck again. The index is told by identity and not kept
+/// alive by the rows.
+fn kept_search(
+    ctx: &egui::Context,
+    index: &std::sync::Arc<NetlistProjectIndex>,
+    query: &NetlistNavigatorQuery,
+    messages: MessageCatalog,
+) -> std::sync::Arc<Vec<ProjectSearchFile>> {
+    type Kept = (
+        std::sync::Weak<NetlistProjectIndex>,
+        NetlistNavigatorQuery,
+        MessageCatalog,
+        std::sync::Arc<Vec<ProjectSearchFile>>,
+    );
+    let id = egui::Id::new("workbench.netlist.navigator.search");
+    if let Some(kept) = ctx.data(|data| data.get_temp::<std::sync::Arc<Kept>>(id))
+        && std::ptr::eq(kept.0.as_ptr(), std::sync::Arc::as_ptr(index))
+        && kept.1 == *query
+        && kept.2 == messages
+    {
+        return std::sync::Arc::clone(&kept.3);
+    }
+    let found = std::sync::Arc::new(index.search(&query.text, query.line, messages));
+    let kept = (
+        std::sync::Arc::downgrade(index),
+        query.clone(),
+        messages,
+        std::sync::Arc::clone(&found),
+    );
+    ctx.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(kept)));
+    found
 }
 
 /// A row of the outline: a finger's in a narrow window, as the rest of its
@@ -1793,14 +1633,12 @@ pub(super) struct NetlistNavigatorProjection {
 impl NetlistNavigatorProjection {
     pub(super) fn from_index(
         index: &crate::state::NetlistSourceIndex,
-        query: &str,
         source_mapped: bool,
         collapsed: &BTreeSet<OutlineSectionKind>,
         include_states: &[IncludeRowFacts],
         messages: MessageCatalog,
     ) -> Self {
         let outline = index.outline();
-        let query = NetlistNavigatorQuery::new(query);
         let entries = outline.entries();
         let section = |kind: OutlineSectionKind| {
             outline
@@ -1821,20 +1659,12 @@ impl NetlistNavigatorProjection {
         let groups = STRUCTURE_GROUPS
             .iter()
             .filter_map(|spec| {
-                outline_group(
-                    spec,
-                    section(spec.section)?,
-                    entries,
-                    &query,
-                    collapsed,
-                    messages,
-                )
+                outline_group(spec, section(spec.section)?, entries, collapsed, messages)
             })
             .collect::<Vec<_>>();
 
         let include_rows = resolved(section_of(OutlineSectionKind::Dependencies))
             .into_iter()
-            .filter(|entry| query.matches_entry(entry))
             .map(|entry| {
                 let label = include_entry_label(&entry.label());
                 let facts = include_states.iter().find(|facts| {
@@ -1958,15 +1788,8 @@ impl NetlistNavigatorProjection {
             line_count: index.line_count(),
             groups,
             include_rows,
-            show_source_mapping: source_mapped
-                && (query.matches_text(&messages.text(MessageId::NetlistNavigatorSourceMapping))
-                    || query.matches_text(&messages.text(MessageId::NetlistNavigatorProvenance))
-                    || query.is_empty()),
+            show_source_mapping: source_mapped,
         }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.include_rows.is_empty() && !self.show_source_mapping
     }
 }
 
@@ -1974,55 +1797,26 @@ fn outline_group(
     spec: &GroupSpec,
     section: &OutlineSection,
     entries: crate::state::OutlineEntries<'_>,
-    query: &NetlistNavigatorQuery,
     collapsed: &BTreeSet<OutlineSectionKind>,
     messages: MessageCatalog,
 ) -> Option<NetlistOutlineGroup> {
-    let entry_of = |position: &usize| entries.get(*position);
     // Both ends of a subcircuit share its section; the definition is the row.
     // The section's declarations and the rows they fall in were listed with
-    // the outline, away from the frame: a group the filter does not narrow
-    // shares them, so the frame the outline lands in reads the deck's count
-    // of devices rather than walking them.
+    // the outline, away from the frame, and the group shares them, so the
+    // frame the outline lands in reads the deck's count of devices rather
+    // than walking them.
     let declared = section.declarations();
     // A group the deck declares nothing in is a row spent on nothing.
     let &first = declared.first()?;
-    let declarations = declared.len();
-    // The filter is matched against the label the reader can see. Matching the
-    // English behind it would leave a translated navigator unsearchable by the
-    // names it displays.
-    let label = messages.text(spec.label);
-    if !query.matches_group(&label, declared.iter().filter_map(entry_of)) {
-        return None;
-    }
-    // A filter names the declarations it kept, so the group discloses them
-    // whatever the stored preference says.
-    let filtering = !query.is_empty() && !query.matches_text(&label);
-    let expanded = filtering || !collapsed.contains(&spec.section);
-    let selected = if filtering {
-        declared
-            .iter()
-            .copied()
-            .filter(|position| entry_of(position).is_some_and(|entry| query.matches_entry(&entry)))
-            .collect()
-    } else {
-        std::sync::Arc::clone(declared)
-    };
-    let meta = if filtering {
-        format!("{} of {declarations}", selected.len())
-    } else {
-        declarations.to_string()
-    };
-    let target = entry_of(&selected.first().copied().unwrap_or(first));
     Some(NetlistOutlineGroup {
         row: NetlistNavigatorRow {
             kind: spec.kind,
-            label,
-            meta: Some(meta),
+            label: messages.text(spec.label),
+            meta: Some(declared.len().to_string()),
             tooltip: None,
             shadowed: false,
             sections: None,
-            target_line: target.map(|entry| entry.line()),
+            target_line: entries.get(first).map(|entry| entry.line()),
             // Containment is answered by the group from its own entries. A
             // span per declaration here would allocate the whole deck once a
             // frame to settle one question about one line.
@@ -2030,8 +1824,8 @@ fn outline_group(
             refusal: None,
         },
         section: spec.section,
-        entries: selected,
-        expanded,
+        entries: std::sync::Arc::clone(declared),
+        expanded: !collapsed.contains(&spec.section),
     })
 }
 
@@ -2079,22 +1873,6 @@ impl NetlistNavigatorQuery {
 
     fn matches_text(&self, text: &str) -> bool {
         self.is_empty() || contains_folded(text, &self.text)
-    }
-
-    fn matches_entry(&self, entry: &OutlineEntry) -> bool {
-        self.is_empty()
-            || self
-                .line
-                .is_some_and(|line| (entry.line()..=entry.end_line()).contains(&line))
-            || contains_folded(&entry.label(), &self.text)
-    }
-
-    fn matches_group<'a>(
-        &self,
-        label: &str,
-        entries: impl IntoIterator<Item = OutlineEntry<'a>>,
-    ) -> bool {
-        self.matches_text(label) || entries.into_iter().any(|entry| self.matches_entry(&entry))
     }
 
     fn matches_diff_hunk(&self, hunk: &DiffHunk) -> bool {

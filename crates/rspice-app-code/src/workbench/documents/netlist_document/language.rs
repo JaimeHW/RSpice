@@ -69,21 +69,25 @@ pub(crate) struct ProjectSymbol {
     pub(crate) definition: ProjectSourceLocation,
 }
 
-/// A read as the navigator lists it, read from the index when it is asked
-/// for.
+/// One row of the outline's search: a name a file of the deck defines or
+/// reads, or a line found by its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectReference {
-    pub(crate) name: String,
-    pub(crate) kind: ProjectSymbolKind,
+pub(crate) struct ProjectSearchHit {
+    /// The name as written, or the line's number in words.
+    pub(crate) label: String,
+    /// What the name is there, or the card on the line, and on which line.
+    pub(crate) meta: String,
+    /// Where it is written.
     pub(crate) location: ProjectSourceLocation,
 }
 
+/// What the outline's search finds in one file of the deck.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectHierarchyInstance {
-    pub(crate) path: String,
-    pub(crate) target: String,
-    pub(crate) location: ProjectSourceLocation,
-    pub(crate) recursive: bool,
+pub(crate) struct ProjectSearchFile {
+    /// The file's name, as its tab shows it.
+    pub(crate) name: String,
+    /// The hits, in the order of the file's lines.
+    pub(crate) hits: Vec<ProjectSearchHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +101,8 @@ pub(crate) struct ProjectSymbolHover {
 ///
 /// It holds the engine's index, which shares the texts, and tables of
 /// positions into it; a name, a detail or a place is read from the index
-/// when it is asked for. What it lists of the whole deck, the instance
-/// hierarchy and the node names each scope sees, is its [`ProjectTables`],
+/// when it is asked for. What it lists of the whole deck, the node names
+/// each scope sees, is its [`ProjectTables`],
 /// worked out apart and kept up to date behind the index as the deck is
 /// edited.
 #[derive(Debug, Clone, Default)]
@@ -141,9 +145,6 @@ struct IndexedFile {
 #[derive(Debug, Default)]
 pub(crate) struct ProjectTables {
     deck: DeckIndex,
-    files: Vec<IndexedFile>,
-    hierarchy: Vec<ProjectHierarchyInstance>,
-    hierarchy_truncated: bool,
     /// The node names each scope sees, by the scope: the positions in the
     /// deck's nodes of the first written of each name, in the order of the
     /// names ignoring case, so the names a prefix starts are found by a
@@ -174,9 +175,9 @@ struct TablesCell {
 struct TablesState {
     latest: Option<Arc<ProjectTables>>,
     building: bool,
-    /// The deck and files of the newest revision, when it came while
-    /// another's tables were being worked out.
-    pending: Option<(DeckIndex, Vec<IndexedFile>)>,
+    /// The deck of the newest revision, when it came while another's
+    /// tables were being worked out.
+    pending: Option<DeckIndex>,
     /// What wakes the frame once the tables are worked out: the last wake a
     /// frame gave, kept for an edit an action follows, which has none.
     wake: Option<TablesWake>,
@@ -200,10 +201,10 @@ impl std::fmt::Debug for TablesWake {
 
 impl TablesCell {
     /// A cell holding the tables of `deck`, worked out here.
-    fn worked_out(deck: &DeckIndex, files: &[IndexedFile]) -> Self {
+    fn worked_out(deck: &DeckIndex) -> Self {
         Self {
             state: Mutex::new(TablesState {
-                latest: Some(Arc::new(ProjectTables::of(deck.clone(), files.to_vec()))),
+                latest: Some(Arc::new(ProjectTables::of(deck.clone()))),
                 building: false,
                 pending: None,
                 wake: None,
@@ -218,12 +219,7 @@ impl TablesCell {
     /// Work out the tables of `deck` away from this thread, after those
     /// being worked out; `wake` once they are, or without one, the last
     /// wake given.
-    fn refresh(
-        self: &Arc<Self>,
-        deck: DeckIndex,
-        files: Vec<IndexedFile>,
-        wake: Option<TablesWake>,
-    ) {
+    fn refresh(self: &Arc<Self>, deck: DeckIndex, wake: Option<TablesWake>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -231,19 +227,19 @@ impl TablesCell {
             state.wake = wake;
         }
         if state.building {
-            state.pending = Some((deck, files));
+            state.pending = Some(deck);
             return;
         }
         state.building = true;
         drop(state);
         let cell = Arc::clone(self);
-        let mut next = Some((deck, files));
+        let mut next = Some(deck);
         let spawned = std::thread::Builder::new()
             .name("netlist-tables".to_owned())
             .spawn(move || {
                 let mut wake = None;
-                while let Some((deck, files)) = next.take() {
-                    let tables = Arc::new(ProjectTables::of(deck, files));
+                while let Some(deck) = next.take() {
+                    let tables = Arc::new(ProjectTables::of(deck));
                     let Ok(mut state) = cell.state.lock() else {
                         return;
                     };
@@ -274,84 +270,11 @@ impl TablesCell {
 }
 
 impl ProjectTables {
-    fn of(deck: DeckIndex, files: Vec<IndexedFile>) -> Self {
-        let mut tables = Self {
+    fn of(deck: DeckIndex) -> Self {
+        Self {
             nodes_by_name: nodes_by_name(&deck),
             deck,
-            files,
-            hierarchy: Vec::new(),
-            hierarchy_truncated: false,
-        };
-        tables.expand_hierarchy();
-        tables
-    }
-
-    fn expand_hierarchy(&mut self) {
-        let deck = &self.deck;
-        let mut children = std::collections::HashMap::<String, Vec<usize>>::new();
-        let mut top = Vec::new();
-        for instance in deck.symbols() {
-            if instance.kind() != DeckSymbolKind::Instance
-                || !instance.name().starts_with(['X', 'x'])
-                || instance.detail().is_empty()
-            {
-                continue;
-            }
-            let parent = deck.scope(instance.scope()).and_then(|scope| scope.name());
-            match parent {
-                Some(parent) => children
-                    .entry(parent.to_ascii_lowercase())
-                    .or_default()
-                    .push(instance.id()),
-                None => top.push(instance.id()),
-            }
         }
-        let mut pending = top
-            .into_iter()
-            .rev()
-            .filter_map(|instance| {
-                let path = deck.symbol(instance)?.name().into_owned();
-                Some((instance, path, Vec::<String>::new()))
-            })
-            .collect::<Vec<_>>();
-        let mut hierarchy = Vec::new();
-        while let Some((instance, path, mut ancestors)) = pending.pop() {
-            if hierarchy.len() >= MAX_EXPANDED_HIERARCHY_INSTANCES {
-                self.hierarchy_truncated = true;
-                break;
-            }
-            let Some(symbol) = deck.symbol(instance) else {
-                continue;
-            };
-            let target = symbol.detail().into_owned();
-            let target_key = target.to_ascii_lowercase();
-            let recursive = ancestors.iter().any(|ancestor| ancestor == &target_key);
-            hierarchy.push(ProjectHierarchyInstance {
-                path: path.clone(),
-                target,
-                location: location_in(&self.files, &symbol.location()),
-                recursive,
-            });
-            if recursive {
-                continue;
-            }
-            ancestors.push(target_key.clone());
-            if let Some(nested) = children.get(&target_key) {
-                pending.extend(nested.iter().rev().filter_map(|child| {
-                    let child_path = format!("{path}/{}", deck.symbol(*child)?.name());
-                    Some((*child, child_path, ancestors.clone()))
-                }));
-            }
-        }
-        self.hierarchy = hierarchy;
-    }
-
-    pub(crate) fn hierarchy(&self) -> &[ProjectHierarchyInstance] {
-        &self.hierarchy
-    }
-
-    pub(crate) const fn hierarchy_truncated(&self) -> bool {
-        self.hierarchy_truncated
     }
 
     /// The node name at `position` of those a reader in `scope` sees: the
@@ -393,8 +316,6 @@ impl ProjectTables {
             .ok()
     }
 }
-
-const MAX_EXPANDED_HIERARCHY_INSTANCES: usize = 100_000;
 
 impl ProjectSymbolKind {
     /// The project's kind of a name the index records; an instance is none.
@@ -535,7 +456,7 @@ impl NetlistProjectIndex {
             })
             .collect::<Vec<_>>();
         let deck = DeckIndex::build(&sources);
-        let tables = Arc::new(TablesCell::worked_out(&deck, &files));
+        let tables = Arc::new(TablesCell::worked_out(&deck));
         Self::of(deck, files, tables)
     }
 
@@ -604,7 +525,7 @@ impl NetlistProjectIndex {
                 }
             }
         };
-        self.tables.refresh(deck.clone(), files.clone(), wake);
+        self.tables.refresh(deck.clone(), wake);
         Self {
             deck,
             files,
@@ -619,10 +540,6 @@ impl NetlistProjectIndex {
     /// they are, an earlier one's.
     pub(crate) fn tables(&self) -> Arc<ProjectTables> {
         self.tables.latest().unwrap_or_default()
-    }
-
-    pub(crate) fn symbol_count(&self) -> usize {
-        self.symbols.len()
     }
 
     /// The definition at `position` of the order the navigator lists them
@@ -646,41 +563,6 @@ impl NetlistProjectIndex {
         })
     }
 
-    /// The definitions, in the order the navigator lists them.
-    pub(crate) fn symbols(&self) -> impl Iterator<Item = ProjectSymbol> + '_ {
-        (0..self.symbols.len()).filter_map(|position| self.symbol(position))
-    }
-
-    /// The read at `position` among the deck's, as the navigator lists it:
-    /// one bound to a definition, or a name that can only be a subcircuit or
-    /// a model. Elsewhere a name nothing defines may be a node or a keyword,
-    /// and is no read.
-    pub(crate) fn reference(&self, position: usize) -> Option<ProjectReference> {
-        let reference = self.deck.reference(position)?;
-        let kind = ProjectSymbolKind::of(reference.kind())?;
-        (reference.target().is_some()
-            || matches!(
-                kind,
-                ProjectSymbolKind::Subcircuit | ProjectSymbolKind::Model
-            ))
-        .then(|| ProjectReference {
-            name: reference.name().into_owned(),
-            kind,
-            location: location_in(&self.files, &reference.location()),
-        })
-    }
-
-    /// The reads the navigator lists, each with its position among the
-    /// deck's.
-    pub(crate) fn references(&self) -> impl Iterator<Item = (usize, ProjectReference)> + '_ {
-        (0..self.deck.reference_count())
-            .filter_map(|position| Some((position, self.reference(position)?)))
-    }
-
-    pub(crate) fn source_count(&self) -> usize {
-        self.files.len()
-    }
-
     /// The definitions named `name`, ignoring case, found by a search of
     /// the order the navigator lists them in.
     pub(crate) fn definitions_named(&self, name: &str) -> Vec<ProjectSymbol> {
@@ -700,22 +582,127 @@ impl NetlistProjectIndex {
             .collect()
     }
 
+    /// The reads of `name`, ignoring case: each bound to a definition, or a
+    /// name that can only be a subcircuit or a model. Elsewhere a name
+    /// nothing defines may be a node or a keyword, and is no read.
     #[cfg(test)]
-    pub(crate) fn references_named(&self, name: &str) -> Vec<ProjectReference> {
-        self.references()
-            .map(|(_, reference)| reference)
-            .filter(|reference| reference.name.eq_ignore_ascii_case(name))
+    pub(crate) fn references_named(&self, name: &str) -> Vec<DeckLocation> {
+        self.deck
+            .references()
+            .filter(|read| {
+                read.name().eq_ignore_ascii_case(name)
+                    && (read.target().is_some()
+                        || matches!(
+                            read.kind(),
+                            DeckSymbolKind::Subcircuit | DeckSymbolKind::Model
+                        ))
+            })
+            .map(|read| read.location())
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hierarchy(&self) -> Vec<ProjectHierarchyInstance> {
-        self.tables().hierarchy().to_vec()
     }
 
     /// The engine's index of the deck and its SPICE includes.
     pub(crate) const fn deck(&self) -> &DeckIndex {
         &self.deck
+    }
+
+    /// What the outline's search finds in every file the index reads, the
+    /// root's first, each file's in the order of its lines: the names it
+    /// defines, its devices' among them, or reads that hold `query`,
+    /// ignoring case, and with a `line` number, that line, where the file is
+    /// long enough to have it. A subcircuit's `.ends` is its definition's
+    /// end, not a use of it.
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        line: Option<usize>,
+        messages: MessageCatalog,
+    ) -> Vec<ProjectSearchFile> {
+        let mut found = vec![Vec::<ProjectSearchHit>::new(); self.files.len()];
+        let mut hit = |file: usize, label: String, meta: String, location: &DeckLocation| {
+            if let Some(hits) = found.get_mut(file) {
+                hits.push(ProjectSearchHit {
+                    label,
+                    meta,
+                    location: location_in(&self.files, location),
+                });
+            }
+        };
+        let numbered = |id: MessageId, words: &str, line: usize| {
+            messages.format(id, &[("words", words), ("line", &line.to_string())])
+        };
+        if !query.is_empty() {
+            for symbol in self.deck.symbols() {
+                let name = symbol.name();
+                if holds_folded(&name, query) {
+                    let kind = messages.text(super::references::kind_words(symbol.kind()).0);
+                    hit(
+                        symbol.file(),
+                        name.into_owned(),
+                        numbered(MessageId::NetlistSearchDefined, &kind, symbol.line()),
+                        &symbol.location(),
+                    );
+                }
+            }
+            for read in self.deck.references() {
+                let name = read.name();
+                if read.kind() != DeckSymbolKind::Instance && holds_folded(&name, query) {
+                    let card = self
+                        .deck
+                        .card(read.card())
+                        .map(|card| card.head())
+                        .unwrap_or_default();
+                    if card.eq_ignore_ascii_case(".ends") {
+                        continue;
+                    }
+                    hit(
+                        read.file(),
+                        name.into_owned(),
+                        numbered(MessageId::NetlistSearchUsed, &card, read.line()),
+                        &read.location(),
+                    );
+                }
+            }
+        }
+        if let Some(line) = line.filter(|line| *line > 0) {
+            for file in 0..self.files.len() {
+                if line > self.deck.line_count(file) {
+                    continue;
+                }
+                let card = self
+                    .deck
+                    .card_on_line(file, line)
+                    .and_then(|card| self.deck.card(card))
+                    .map(|card| card.head().into_owned())
+                    .unwrap_or_default();
+                hit(
+                    file,
+                    messages.format(MessageId::NetlistSearchLine, &[("line", &line.to_string())]),
+                    card,
+                    &DeckLocation {
+                        file,
+                        span: 0..0,
+                        line,
+                        column: 1,
+                    },
+                );
+            }
+        }
+        found
+            .into_iter()
+            .enumerate()
+            .filter(|(_, hits)| !hits.is_empty())
+            .map(|(file, mut hits)| {
+                hits.sort_by_key(|hit| (hit.location.line, hit.location.column));
+                let name = match self.files.get(file) {
+                    Some(indexed) if file == 0 && indexed.root == NetlistRoot::Generated => {
+                        messages.text(MessageId::CodeGeneratedNetlist)
+                    }
+                    _ => file_name_of(&self.files, file).to_owned(),
+                };
+                ProjectSearchFile { name, hits }
+            })
+            .collect()
     }
 
     /// The include file `file` of the index is, by its identity in the deck;
@@ -1095,6 +1082,19 @@ fn file_name_of(files: &[IndexedFile], file: usize) -> &str {
     files
         .get(file)
         .map_or("", |file| file.display_name.as_str())
+}
+
+/// Whether `text` holds `needle`, ignoring case: ASCII text is compared in
+/// place, as a search reads every name of the deck.
+fn holds_folded(text: &str, needle: &str) -> bool {
+    if !text.is_ascii() || !needle.is_ascii() {
+        return text.to_lowercase().contains(&needle.to_lowercase());
+    }
+    text.len() >= needle.len()
+        && text
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// `left` against `right`, ignoring ASCII case.
@@ -1873,21 +1873,25 @@ pub fn show_signature_help_at_cursor(
     Ok(messages.format(MessageId::NetlistSignatureShowing, &[("name", &title)]))
 }
 
+/// Find symbol: the outline's search, shown and focused, which finds a
+/// name or a line in every file of the deck. Refused while the deck's
+/// language features are off or there is no text to search.
 pub(crate) fn open_workspace_symbols(
     model: &Model,
     netlist: &mut NetlistDocumentState,
     workbench: &mut rspice_app_workbench::workbench::state::WorkbenchSession,
 ) -> Result<String, String> {
     let messages = workbench.messages();
-    let index = project_index_now(model, netlist).ok_or_else(|| no_index(netlist, messages))?;
-    let count = index.symbol_count();
+    if let Some(refusal) =
+        index_refusal(model, netlist, messages, MessageId::NetlistSignatureNoIndex)
+    {
+        return Err(refusal);
+    }
     workbench.navigator_visible = true;
-    workbench.clear_navigator_filter();
-    Ok(messages.counted(
-        count,
-        MessageId::NetlistShowingSymbolSingular,
-        MessageId::NetlistShowingSymbols,
-    ))
+    workbench
+        .outbox
+        .push(crate::workbench::framework::requests::FocusNavigatorSearch);
+    Ok(messages.text(MessageId::NetlistSearchPrompt))
 }
 
 pub(crate) fn preferred_quick_fix_available(netlist: &NetlistDocumentState) -> bool {

@@ -34,10 +34,9 @@ fn english() -> MessageCatalog {
     MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates)
 }
 
-fn netlist_projection(source: &str, query: &str) -> NetlistNavigatorProjection {
+fn netlist_projection(source: &str) -> NetlistNavigatorProjection {
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        query,
         true,
         &std::collections::BTreeSet::new(),
         &[],
@@ -60,7 +59,7 @@ const OUTLINE_DECK: &str = "Precision amplifier\n.include models/base.lib\n.lib 
 #[test]
 fn netlist_navigator_projects_exact_live_counts_and_include_lines() {
     let index = netlist_index(OUTLINE_DECK);
-    let projection = netlist_projection(OUTLINE_DECK, "");
+    let projection = netlist_projection(OUTLINE_DECK);
 
     assert_eq!(projection.line_count, 10);
     let count = |kind| {
@@ -119,7 +118,6 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
     ];
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(OUTLINE_DECK),
-        "",
         true,
         &std::collections::BTreeSet::new(),
         &states,
@@ -135,14 +133,14 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
     );
 
     // A locator the closure never retained claims no fate at all.
-    let unknown = netlist_projection(OUTLINE_DECK, "");
+    let unknown = netlist_projection(OUTLINE_DECK);
     assert_eq!(unknown.include_rows[0].meta.as_deref(), Some("line 2"));
 }
 
 #[test]
 fn every_outline_group_discloses_the_declarations_it_counts() {
     let index = netlist_index(OUTLINE_DECK);
-    let projection = netlist_projection(OUTLINE_DECK, "");
+    let projection = netlist_projection(OUTLINE_DECK);
 
     let children = |kind| {
         projection
@@ -194,7 +192,7 @@ fn a_collapsed_group_keeps_its_count_and_stands_in_for_its_declarations() {
     let index = netlist_index(OUTLINE_DECK);
     let collapsed = std::collections::BTreeSet::from([crate::state::OutlineSectionKind::Devices]);
     let projection =
-        NetlistNavigatorProjection::from_index(&index, "", true, &collapsed, &[], english());
+        NetlistNavigatorProjection::from_index(&index, true, &collapsed, &[], english());
 
     let instances = projection
         .groups
@@ -213,7 +211,7 @@ fn a_collapsed_group_keeps_its_count_and_stands_in_for_its_declarations() {
 fn every_category_the_deck_declares_is_a_group_of_its_declarations() {
     let source = "deck\n.global vdd\n.func square(x) {x*x}\n.options reltol=1e-5\n.subckt amp in out\nM1 out in 0 0 nch\n.ends amp\n.if corner\n.save v(out)\n.endif\n.temp 85\n.end\n";
     let index = netlist_index(source);
-    let projection = netlist_projection(source, "");
+    let projection = netlist_projection(source);
 
     let groups = projection
         .groups
@@ -267,7 +265,7 @@ fn every_category_the_deck_declares_is_a_group_of_its_declarations() {
 
 #[test]
 fn a_category_the_deck_does_not_declare_is_left_out_of_the_index() {
-    let projection = netlist_projection("deck\nR1 in out 1k\n.end\n", "");
+    let projection = netlist_projection("deck\nR1 in out 1k\n.end\n");
 
     // A group the deck declares nothing in is left out: a row reading zero
     // is a row spent on nothing.
@@ -305,7 +303,7 @@ R2 b 0 1k
 .end
 ";
     let index = netlist_index(source);
-    let projection = netlist_projection(source, "");
+    let projection = netlist_projection(source);
     let rows = |kind| {
         disclosed(
             projection
@@ -353,93 +351,12 @@ R2 b 0 1k
     assert!(instances.contains_line(&index, 5));
 }
 
-/// The filter used to be compared against the English label behind a
-/// section rather than the label the section draws, so a translated
-/// navigator could not be searched by the names on its own rows.
-#[test]
-fn a_section_is_found_by_the_name_it_draws_in_the_locale_that_drew_it() {
-    for locale in crate::workbench::UiTextLocale::ALL {
-        let messages = MessageCatalog::new(locale);
-        let drawn = messages.text(MessageId::NetlistNavigatorParameters);
-        let projection = NetlistNavigatorProjection::from_index(
-            &netlist_index(OUTLINE_DECK),
-            &drawn,
-            true,
-            &std::collections::BTreeSet::new(),
-            &[],
-            messages,
-        );
-        assert!(
-            projection
-                .groups
-                .iter()
-                .any(|group| group.row.label == drawn),
-            "filtering by {drawn:?} found no group in {locale:?}"
-        );
-
-        // The provenance panel is disclosed by typing its own heading, and
-        // that heading was two English keywords compared against the query.
-        let heading = messages.text(MessageId::NetlistNavigatorSourceMapping);
-        let projection = NetlistNavigatorProjection::from_index(
-            &netlist_index(OUTLINE_DECK),
-            &heading,
-            true,
-            &std::collections::BTreeSet::new(),
-            &[],
-            messages,
-        );
-        assert!(
-            projection.show_source_mapping,
-            "filtering by {heading:?} hid the section it names in {locale:?}"
-        );
-    }
-}
-
-#[test]
-fn netlist_navigator_filter_matches_symbols_and_exact_source_lines() {
-    let source = "deck\n.param gain=10\nR1 in out 1k\nR2 out 0 2k\n.end\n";
-    let index = netlist_index(source);
-
-    let symbol = netlist_projection(source, "r2");
-    assert_eq!(symbol.groups.len(), 1);
-    assert_eq!(
-        symbol.groups[0].row.kind,
-        NetlistNavigatorRowKind::Instances
-    );
-    // A filtered count that showed the total would read as "this is
-    // everything the deck declares".
-    assert_eq!(symbol.groups[0].row.meta.as_deref(), Some("1 of 2"));
-    assert_eq!(symbol.groups[0].row.target_line, Some(4));
-    assert!(!symbol.groups[0].contains_line(&index, 3));
-    assert!(symbol.groups[0].contains_line(&index, 4));
-    assert!(!symbol.show_source_mapping);
-
-    let line = netlist_projection(source, "line 2");
-    assert_eq!(line.groups.len(), 1);
-    assert_eq!(line.groups[0].row.kind, NetlistNavigatorRowKind::Parameters);
-    assert_eq!(line.groups[0].row.target_line, Some(2));
-}
-
-#[test]
-fn a_filter_discloses_what_it_kept_even_where_the_group_was_collapsed() {
-    let index = netlist_index("deck\nR1 in out 1k\nR2 out 0 2k\n.end\n");
-    let collapsed = std::collections::BTreeSet::from([crate::state::OutlineSectionKind::Devices]);
-    let projection =
-        NetlistNavigatorProjection::from_index(&index, "r2", true, &collapsed, &[], english());
-
-    assert_eq!(projection.groups.len(), 1);
-    assert!(projection.groups[0].expanded);
-    let kept = disclosed(&projection.groups[0], &index);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].label, "R2");
-}
-
 #[test]
 fn an_instance_binding_is_named_only_where_the_element_letter_fixes_it() {
     let source =
         "deck\nM1 d g s b nch W=1u\nD1 a k dmod\nQ1 c b e qmod\nV1 in 0 DC 1.8\nD2 a k\n.end\n";
     let index = netlist_index(source);
-    let projection = netlist_projection(source, "");
+    let projection = netlist_projection(source);
 
     let instances = disclosed(
         projection
@@ -468,7 +385,7 @@ fn an_instance_binding_is_named_only_where_the_element_letter_fixes_it() {
 fn a_spaced_assignment_is_not_read_as_one_more_positional_field() {
     let source = "deck\nM1 d g s b nch W = 1u\n.param gain = 10\n.end\n";
     let index = netlist_index(source);
-    let projection = netlist_projection(source, "");
+    let projection = netlist_projection(source);
 
     let child = |kind| {
         projection
@@ -491,7 +408,7 @@ fn a_spaced_assignment_is_not_read_as_one_more_positional_field() {
 fn an_expression_written_with_spaces_is_quoted_whole() {
     let source = "deck\n.param gain = {2 * k}\n.param trim={2*k}\nR9 a b {1 * k}\n.end\n";
     let index = netlist_index(source);
-    let projection = netlist_projection(source, "");
+    let projection = netlist_projection(source);
 
     let parameters = disclosed(
         projection
@@ -597,7 +514,6 @@ fn a_hundred_thousand_card_deck_projects_within_a_frame() {
     let started = crate::time_compat::Instant::now();
     let projection = NetlistNavigatorProjection::from_index(
         &index,
-        "",
         false,
         &std::collections::BTreeSet::new(),
         &[],
@@ -658,7 +574,6 @@ fn an_include_row_states_the_chain_stage_it_resolved_through() {
         };
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(source),
-            "",
             true,
             &std::collections::BTreeSet::new(),
             std::slice::from_ref(&facts),
@@ -731,7 +646,6 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        "",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
@@ -764,7 +678,7 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
 /// row may show only the end of.
 #[test]
 fn an_untraced_include_row_says_no_chain_was_walked() {
-    let projection = netlist_projection("untraced deck\n.include models.lib\n.end\n", "");
+    let projection = netlist_projection("untraced deck\n.include models.lib\n.end\n");
     let row = projection
         .include_rows
         .first()
@@ -825,7 +739,6 @@ fn library_facts(locator: &str) -> IncludeRowFacts {
 fn library_projection(source: &str, locator: &str) -> NetlistNavigatorProjection {
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
-        "",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&library_facts(locator)),
@@ -914,7 +827,6 @@ fn an_include_of_a_file_without_sections_gains_nothing() {
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index("plain deck\n.include models.lib\n.end\n"),
-        "",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
