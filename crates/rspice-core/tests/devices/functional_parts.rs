@@ -1949,6 +1949,637 @@ X1 s r q qb RSPICE_FN_SRLATCH
     assert_states(&tran, &[("q", states), ("qb", &complement)]);
 }
 
+/// A logic family a flip-flop or one-shot transient runs in: the card
+/// parameters that set it and the levels, threshold, timing and pulse width
+/// they give.
+#[derive(Clone, Copy)]
+struct Family {
+    name: &'static str,
+    card: &'static str,
+    vhigh: f64,
+    vlow: f64,
+    vth: f64,
+    td: f64,
+    trise: f64,
+    tfall: f64,
+    /// Whether preset and clear act while high.
+    active_high: bool,
+    /// The one-shot's pulse width, and the card that sets it.
+    pw: f64,
+    pw_card: &'static str,
+}
+
+/// The two families each flip-flop and one-shot transient runs in, as the
+/// 555's run in both its processes: the parts' own defaults, and a 3.3 V
+/// family with its low level off ground, its threshold off the midpoint,
+/// faster and unequal edges, active-low preset and clear and a shorter pulse.
+const FAMILIES: [Family; 2] = [
+    Family {
+        name: "defaults",
+        card: "",
+        vhigh: 5.0,
+        vlow: 0.0,
+        vth: 2.5,
+        td: 10e-9,
+        trise: 5e-9,
+        tfall: 5e-9,
+        active_high: true,
+        pw: 1e-6,
+        pw_card: "",
+    },
+    Family {
+        name: "3.3 V",
+        card: "VHIGH=3.3 VLOW=0.1 VTH=1.2 TD=4n TRISE=2n TFALL=3n",
+        vhigh: 3.3,
+        vlow: 0.1,
+        vth: 1.2,
+        td: 4e-9,
+        trise: 2e-9,
+        tfall: 3e-9,
+        active_high: false,
+        pw: 0.7e-6,
+        pw_card: "PW=0.7u",
+    },
+];
+
+impl Family {
+    fn level(&self, high: bool) -> f64 {
+        if high { self.vhigh } else { self.vlow }
+    }
+
+    /// The level of a preset or clear pin that is active or not.
+    fn pin(&self, active: bool) -> f64 {
+        self.level(active == self.active_high)
+    }
+
+    /// The card setting the active level of a part's preset and clear, or
+    /// its clear, named `name`.
+    fn level_card(&self, name: &str) -> String {
+        format!("{} {name}={}", self.card, u8::from(self.active_high))
+    }
+
+    /// Half way between the output levels, where an edge is timed.
+    fn middle(&self) -> f64 {
+        0.5 * (self.vhigh + self.vlow)
+    }
+
+    /// When a source rising from the low level to the high one over `ramp`
+    /// from `start` reaches the threshold.
+    fn rising_to_threshold(&self, start: f64, ramp: f64) -> f64 {
+        start + ramp * (self.vth - self.vlow) / (self.vhigh - self.vlow)
+    }
+
+    /// When a source falling from the high level to the low one over `ramp`
+    /// from `start` reaches the threshold.
+    fn falling_to_threshold(&self, start: f64, ramp: f64) -> f64 {
+        start + ramp * (self.vhigh - self.vth) / (self.vhigh - self.vlow)
+    }
+
+    /// When a preset or clear source turning active over `ramp` from `start`
+    /// reaches the threshold: an active-low pin is read reflected about it.
+    fn active_from(&self, start: f64, ramp: f64) -> f64 {
+        if self.active_high {
+            self.rising_to_threshold(start, ramp)
+        } else {
+            self.falling_to_threshold(start, ramp)
+        }
+    }
+
+    /// A PWL source at the level `first` names from time zero, stepping to
+    /// each later level over 1 ns from its time.
+    fn steps(&self, first: bool, changes: &[(f64, bool)]) -> String {
+        let mut text = format!("PWL(0 {}", self.level(first));
+        let mut level = first;
+        for &(at, high) in changes {
+            text.push_str(&format!(
+                " {at:e} {} {:e} {}",
+                self.level(level),
+                at + 1e-9,
+                self.level(high)
+            ));
+            level = high;
+        }
+        text.push(')');
+        text
+    }
+}
+
+/// `node` at each time, settled to the voltage `level` gives its state:
+/// within the solver's 1 uV of it once the edge's exponential tail is gone.
+fn assert_levels(
+    tran: &TransientResult,
+    family: &Family,
+    node: &str,
+    states: &[(f64, bool)],
+    level: impl Fn(bool) -> f64,
+) {
+    let wave = waveform(tran, node);
+    for &(at, high) in states {
+        assert_close(
+            &format!("{}: {node} at {at:e} s", family.name),
+            value_at(&tran.time, wave, at),
+            level(high),
+            1e-6,
+        );
+    }
+}
+
+fn complement(states: &[(f64, bool)]) -> Vec<(f64, bool)> {
+    states.iter().map(|&(at, high)| (at, !high)).collect()
+}
+
+/// The JK flip-flop's next state: J and K both high toggle Q, J alone sets
+/// it, K alone resets it, and both low hold it.
+fn jk_next(j: bool, k: bool, q: bool) -> bool {
+    match (j, k) {
+        (false, false) => q,
+        (true, false) => true,
+        (false, true) => false,
+        (true, true) => !q,
+    }
+}
+
+/// Rising clock edges at 1, 2, ... us, the inputs changing a quarter of a
+/// period before each edge from the first's: the levels each instance in
+/// `starts` holds half a period after each edge, by `next`, and before the
+/// first.
+fn clocked_states<T: Copy>(
+    inputs: &[T],
+    starts: &[bool],
+    next: impl Fn(T, bool) -> bool,
+) -> Vec<Vec<(f64, bool)>> {
+    starts
+        .iter()
+        .map(|&start| {
+            let mut q = start;
+            let mut states = vec![(0.5e-6, q)];
+            for (edge, &input) in inputs.iter().enumerate() {
+                q = next(input, q);
+                states.push((edge as f64 * 1e-6 + 1.5e-6, q));
+            }
+            states
+        })
+        .collect()
+}
+
+/// The changes of one input over [`clocked_states`]' edges.
+fn clocked_changes<T: Copy>(inputs: &[T], pick: impl Fn(T) -> bool) -> Vec<(f64, bool)> {
+    inputs
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(edge, &input)| (edge as f64 * 1e-6 + 0.75e-6, pick(input)))
+        .collect()
+}
+
+#[test]
+fn jk_flip_flop_takes_every_row_of_its_next_state_table_in_both_families() {
+    // Rising clock edges at 1 to 8 us. The J and K pairs at the eight edges
+    // take a flip-flop that starts low through every row of the table, each
+    // J and K from each state; X2 starts high and runs the same inputs. X3 is
+    // X1 with 10 Ohm on each output, which divides its levels by six: a load
+    // on Q or QB never reaches the state the flip-flop reads, so it keeps
+    // X1's states.
+    let inputs = [
+        (false, false),
+        (true, false),
+        (false, false),
+        (true, false),
+        (true, true),
+        (false, true),
+        (true, true),
+        (false, true),
+    ];
+    let mut rows = std::collections::BTreeSet::new();
+    let mut q = false;
+    for &(j, k) in &inputs {
+        rows.insert((j, k, q));
+        q = jk_next(j, k, q);
+    }
+    assert_eq!(rows.len(), 8, "X1 meets every row of the table");
+    for family in FAMILIES {
+        let card = family.level_card("PCLEVEL");
+        let deck = format!(
+            "* jk flip-flop table
+VC clk 0 PULSE({vl} {vh} 1u 1n 1n 0.5u 1u)
+VJ j 0 {j}
+VK k 0 {k}
+VI idle 0 {idle}
+X1 j clk k idle idle q1 qb1 RSPICE_FN_JKFF {card}
+X2 j clk k idle idle q2 qb2 RSPICE_FN_JKFF {card} IC=1
+X3 j clk k idle idle q3 qb3 RSPICE_FN_JKFF {card}
+RQ3 q3 0 10
+RQB3 qb3 0 10
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            j = family.steps(false, &clocked_changes(&inputs, |(j, _)| j)),
+            k = family.steps(false, &clocked_changes(&inputs, |(_, k)| k)),
+            idle = family.pin(false),
+        );
+        let tran = transient(&deck, 9e-6, 10e-9);
+        let states = clocked_states(&inputs, &[false, true], |(j, k), q| jk_next(j, k, q));
+        let level = |high| family.level(high);
+        let divided = |high| family.level(high) / 6.0;
+        assert_levels(&tran, &family, "q1", &states[0], level);
+        assert_levels(&tran, &family, "qb1", &complement(&states[0]), level);
+        assert_levels(&tran, &family, "q2", &states[1], level);
+        assert_levels(&tran, &family, "qb2", &complement(&states[1]), level);
+        assert_levels(&tran, &family, "q3", &states[0], divided);
+        assert_levels(&tran, &family, "qb3", &complement(&states[0]), divided);
+    }
+}
+
+#[test]
+fn t_flip_flop_takes_every_row_of_its_next_state_table_in_both_families() {
+    // Rising clock edges at 1 to 6 us. T at the edges takes a flip-flop that
+    // starts low through every row, T low and high from each state; X2
+    // starts high, and X3 is X1 loaded with 10 Ohm on each output.
+    let inputs = [false, true, false, true, true, false];
+    let mut rows = std::collections::BTreeSet::new();
+    let mut q = false;
+    for &t in &inputs {
+        rows.insert((t, q));
+        q ^= t;
+    }
+    assert_eq!(rows.len(), 4, "X1 meets every row of the table");
+    for family in FAMILIES {
+        let card = family.level_card("PCLEVEL");
+        let deck = format!(
+            "* t flip-flop table
+VC clk 0 PULSE({vl} {vh} 1u 1n 1n 0.5u 1u)
+VT t 0 {t}
+VI idle 0 {idle}
+X1 t clk idle idle q1 qb1 RSPICE_FN_TFF {card}
+X2 t clk idle idle q2 qb2 RSPICE_FN_TFF {card} IC=1
+X3 t clk idle idle q3 qb3 RSPICE_FN_TFF {card}
+RQ3 q3 0 10
+RQB3 qb3 0 10
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            t = family.steps(false, &clocked_changes(&inputs, |t| t)),
+            idle = family.pin(false),
+        );
+        let tran = transient(&deck, 7e-6, 10e-9);
+        let states = clocked_states(&inputs, &[false, true], |t, q| q ^ t);
+        let level = |high| family.level(high);
+        let divided = |high| family.level(high) / 6.0;
+        assert_levels(&tran, &family, "q1", &states[0], level);
+        assert_levels(&tran, &family, "qb1", &complement(&states[0]), level);
+        assert_levels(&tran, &family, "q2", &states[1], level);
+        assert_levels(&tran, &family, "qb2", &complement(&states[1]), level);
+        assert_levels(&tran, &family, "q3", &states[0], divided);
+        assert_levels(&tran, &family, "qb3", &complement(&states[0]), divided);
+    }
+}
+
+#[test]
+fn jk_and_t_flip_flops_preset_and_clear_over_the_clock_as_the_d_flip_flop_does() {
+    // Rising clock edges at 1, 2 and 3 us; the pins marked act are active
+    // from 1.8 to 2.4 us, across the edge at 2 us. X1 (JK, set) and X4 (T,
+    // toggling) are cleared, and stay low through that edge. X2 (JK, reset)
+    // and X5 (T, toggling) are preset and stay high. X3 (JK, toggling) and
+    // X6 (T, holding) have both pins active, which drives Q and QB both
+    // high, and released together the pins leave Q low. Each takes the edge
+    // at 3 us as its inputs say. Every sample is at least 85 ns past a cause.
+    let at = [0.5e-6, 1.5e-6, 1.9e-6, 2.1e-6, 2.3e-6, 2.6e-6, 3.5e-6];
+    let states = |levels: [bool; 7]| at.into_iter().zip(levels).collect::<Vec<_>>();
+    for family in FAMILIES {
+        let card = family.level_card("PCLEVEL");
+        let deck = format!(
+            "* jk and t flip-flop preset and clear
+VC clk 0 PULSE({vl} {vh} 1u 1n 1n 0.5u 1u)
+VH hi 0 {vh}
+VL lo 0 {vl}
+VI idle 0 {idle}
+VA act 0 PULSE({idle} {active} 1.8u 1n 1n 0.6u 10u)
+X1 hi clk lo idle act q1 qb1 RSPICE_FN_JKFF {card}
+X2 lo clk hi act idle q2 qb2 RSPICE_FN_JKFF {card}
+X3 hi clk hi act act q3 qb3 RSPICE_FN_JKFF {card}
+X4 hi clk idle act q4 qb4 RSPICE_FN_TFF {card}
+X5 hi clk act idle q5 qb5 RSPICE_FN_TFF {card}
+X6 lo clk act act q6 qb6 RSPICE_FN_TFF {card}
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            idle = family.pin(false),
+            active = family.pin(true),
+        );
+        let tran = transient(&deck, 4e-6, 10e-9);
+        let level = |high| family.level(high);
+        let cleared = states([false, true, false, false, false, false, true]);
+        let preset = states([false, false, true, true, true, true, false]);
+        let toggled_preset = states([false, true, true, true, true, true, false]);
+        for (q, qb, expected) in [
+            ("q1", "qb1", &cleared),
+            ("q2", "qb2", &preset),
+            ("q4", "qb4", &cleared),
+            ("q5", "qb5", &toggled_preset),
+        ] {
+            assert_levels(&tran, &family, q, expected, level);
+            assert_levels(&tran, &family, qb, &complement(expected), level);
+        }
+        let both = [
+            ("q3", states([false, true, true, true, true, false, true])),
+            ("qb3", states([true, false, true, true, true, true, false])),
+            ("q6", states([false, false, true, true, true, false, false])),
+            ("qb6", states([true, true, true, true, true, true, true])),
+        ];
+        for (node, expected) in &both {
+            assert_levels(&tran, &family, node, expected, level);
+        }
+    }
+}
+
+/// The most rounding moves a time the run reaches: each accepted step adds
+/// at most half an ulp of the time it lands on, under `EPSILON * t`, and
+/// the run takes one step per time point after the first.
+fn clock_rounding(time: &[f64]) -> f64 {
+    time.len() as f64 * f64::EPSILON * time.last().copied().unwrap_or(0.0)
+}
+
+#[test]
+fn jk_and_t_flip_flop_edges_come_their_delay_and_half_their_edge_after_the_cause() {
+    // Clock edges at 1 and 2 us cross the threshold at t1 and t2. X1 (JK)
+    // and X2 (T) toggle at both: Q crosses half way TD+TRISE/2 after t1 and
+    // TD+TFALL/2 after t2, and QB the other way. X3 (JK, toggling) is
+    // cleared and X4 (T, holding low) preset at 1.3 us, between the edges,
+    // and moves TD and half its edge after that pin crosses the threshold.
+    //
+    // Every cause is a source's ramp whose corners are breakpoints, so it is
+    // linear across the step that crosses the threshold, and the flip-flop
+    // dates the crossing exactly by interpolating across that step. The
+    // edge then starts TD later, at a breakpoint, and ramps linearly through
+    // the middle and through 10% and 90% of the swing: the ramp settles over
+    // only its last 0.1*TRISE*TFALL/(TRISE+TFALL) of slope, under 6% of
+    // either family's swing. So every time is exact up to the clock's
+    // rounding.
+    for family in FAMILIES {
+        let card = family.level_card("PCLEVEL");
+        let deck = format!(
+            "* jk and t flip-flop edges
+VC clk 0 PULSE({vl} {vh} 1u 1n 1n 0.5u 1u)
+VH hi 0 {vh}
+VL lo 0 {vl}
+VI idle 0 {idle}
+VA act 0 PULSE({idle} {active} 1.3u 1n 1n 0.4u 10u)
+X1 hi clk hi idle idle q1 qb1 RSPICE_FN_JKFF {card}
+X2 hi clk idle idle q2 qb2 RSPICE_FN_TFF {card}
+X3 hi clk hi idle act q3 qb3 RSPICE_FN_JKFF {card}
+X4 lo clk act idle q4 qb4 RSPICE_FN_TFF {card}
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            idle = family.pin(false),
+            active = family.pin(true),
+        );
+        let tran = transient(&deck, 2.5e-6, 1e-9);
+        let time = &tran.time;
+        let t1 = family.rising_to_threshold(1e-6, 1e-9);
+        let t2 = family.rising_to_threshold(2e-6, 1e-9);
+        let pin = family.active_from(1.3e-6, 1e-9);
+        let rise = family.td + 0.5 * family.trise;
+        let fall = family.td + 0.5 * family.tfall;
+        let middle = family.middle();
+        let rounding = clock_rounding(time);
+        let check = |what: &str, measured: f64, cause: f64, delay: f64| {
+            let label = format!("{}: {what}", family.name);
+            assert_close(&label, measured, cause + delay, rounding);
+        };
+        for (q, qb) in [("q1", "qb1"), ("q2", "qb2")] {
+            let (q, qb) = (waveform(&tran, q), waveform(&tran, qb));
+            check("Q rises", rising_crossing(time, q, middle), t1, rise);
+            check("QB falls", falling_crossing(time, qb, middle), t1, fall);
+            check("Q falls", falling_crossing(time, q, middle), t2, fall);
+            check("QB rises", rising_crossing(time, qb, middle), t2, rise);
+        }
+        let q3 = waveform(&tran, "q3");
+        check("Q clears", falling_crossing(time, q3, middle), pin, fall);
+        let q4 = waveform(&tran, "q4");
+        check("Q presets", rising_crossing(time, q4, middle), pin, rise);
+        // 10% and 90% of the swing, on one ramp.
+        let swing = family.vhigh - family.vlow;
+        let (low, high) = (family.vlow + 0.1 * swing, family.vlow + 0.9 * swing);
+        let q1 = waveform(&tran, "q1");
+        let label = format!("{}: 10-90% rise", family.name);
+        let measured = rising_crossing(time, q1, high) - rising_crossing(time, q1, low);
+        assert_close(&label, measured, 0.8 * family.trise, rounding);
+        let label = format!("{}: 90-10% fall", family.name);
+        let measured = falling_crossing(time, q1, low) - falling_crossing(time, q1, high);
+        assert_close(&label, measured, 0.8 * family.tfall, rounding);
+    }
+}
+
+/// The times `wave` falls through `level`, interpolated.
+fn falling_crossings(time: &[f64], wave: &[f64], level: f64) -> Vec<f64> {
+    let inverted = wave.iter().map(|value| -value).collect::<Vec<_>>();
+    rising_crossings(time, &inverted, -level)
+}
+
+/// Each of `pulses`, a pulse's start and end, against the crossings of
+/// `node` through the middle of the swing: Q rises at each start and falls
+/// at each end, QB the other way, and neither moves otherwise, each within
+/// the one-shot's rounding.
+fn assert_pulses(
+    tran: &TransientResult,
+    family: &Family,
+    (q, qb): (&str, &str),
+    pulses: &[(f64, f64)],
+) {
+    let middle = family.middle();
+    let tolerance = one_shot_rounding(&tran.time, family);
+    let starts = pulses.iter().map(|pulse| pulse.0).collect::<Vec<_>>();
+    let ends = pulses.iter().map(|pulse| pulse.1).collect::<Vec<_>>();
+    for (node, rises, falls) in [(q, &starts, &ends), (qb, &ends, &starts)] {
+        let wave = waveform(tran, node);
+        for (what, measured, expected) in [
+            ("rises", rising_crossings(&tran.time, wave, middle), rises),
+            ("falls", falling_crossings(&tran.time, wave, middle), falls),
+        ] {
+            assert_eq!(
+                measured.len(),
+                expected.len(),
+                "{}: {node} {what} at {measured:?}, not {expected:?}",
+                family.name
+            );
+            for (measured, expected) in measured.iter().zip(expected.iter()) {
+                assert_close(
+                    &format!("{}: {node} {what}", family.name),
+                    *measured,
+                    *expected,
+                    tolerance,
+                );
+            }
+        }
+    }
+}
+
+/// How far rounding moves a one-shot's edges. The one-shot dates a trigger
+/// by interpolating across the step that crosses the threshold, along a
+/// trigger that ramps linearly over that step, and its edges are
+/// breakpoints of their own, so its pulses are exact up to rounding: the
+/// clock's, and that of the trigger, read 1 MV off its node, where a value
+/// carries an ulp of 2^-33 V. One ulp at each end of the step, over the
+/// trigger's slope, `(VHIGH-VLOW)/1 ns`, is under 1e-19 s.
+fn one_shot_rounding(time: &[f64], family: &Family) -> f64 {
+    let slope = (family.vhigh - family.vlow) / 1e-9;
+    clock_rounding(time) + 2.0 * 2f64.powi(-33) / slope
+}
+
+#[test]
+fn one_shot_pulses_pw_wide_its_delay_after_either_trigger_edge_in_both_families() {
+    // Q crosses half way up TD+TRISE/2 after its trigger crosses the
+    // threshold and half way down PW after that, however long the trigger
+    // lasts: X1's rising trigger is shorter than the pulse and X2's longer,
+    // and X3's and X4's falling triggers are a low pulse and the end of a
+    // high one. X5 rests high and X6 below the threshold from the start, so
+    // neither ever sees the edge it fires on.
+    for family in FAMILIES {
+        let card = format!("{} {}", family.level_card("CLRLEVEL"), family.pw_card);
+        let deck = format!(
+            "* one-shot pulse
+VT1 t1 0 PULSE({vl} {vh} 1u 1n 1n 0.1u 10u)
+VT2 t2 0 PULSE({vl} {vh} 1u 1n 1n 3u 10u)
+VT3 t3 0 PULSE({vh} {vl} 1u 1n 1n 0.1u 10u)
+VT4 t4 0 PULSE({vl} {vh} 0.5u 1n 1n 0.5u 10u)
+VH hi 0 {vh}
+VB below 0 {below}
+VI idle 0 {idle}
+X1 t1 idle q1 qb1 RSPICE_FN_ONESHOT {card}
+X2 t2 idle q2 qb2 RSPICE_FN_ONESHOT {card}
+X3 t3 idle q3 qb3 RSPICE_FN_ONESHOT {card} EDGE=0
+X4 t4 idle q4 qb4 RSPICE_FN_ONESHOT {card} EDGE=0
+X5 hi idle q5 qb5 RSPICE_FN_ONESHOT {card}
+X6 below idle q6 qb6 RSPICE_FN_ONESHOT {card} EDGE=0
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            below = family.vlow - 1.0,
+            idle = family.pin(false),
+        );
+        let tran = transient(&deck, 5e-6, 10e-9);
+        let delay = family.td + 0.5 * family.trise;
+        let pulse = |trigger: f64| [(trigger + delay, trigger + delay + family.pw)];
+        let rising = family.rising_to_threshold(1e-6, 1e-9);
+        let falling = family.falling_to_threshold(1e-6, 1e-9);
+        let high_ended = family.falling_to_threshold(1.001e-6, 1e-9);
+        for (outputs, trigger) in [
+            (("q1", "qb1"), rising),
+            (("q2", "qb2"), rising),
+            (("q3", "qb3"), falling),
+            (("q4", "qb4"), high_ended),
+        ] {
+            assert_pulses(&tran, &family, outputs, &pulse(trigger));
+        }
+        for outputs in [("q5", "qb5"), ("q6", "qb6")] {
+            assert_pulses(&tran, &family, outputs, &[]);
+            let at = [(0.1e-6, false), (1.5e-6, false), (4.5e-6, false)];
+            assert_levels(&tran, &family, outputs.0, &at, |high| family.level(high));
+        }
+    }
+}
+
+#[test]
+fn a_retriggered_one_shot_ends_pw_after_the_last_trigger_and_one_that_is_not_ignores_it() {
+    // Triggers at 1, 1.6 and 4 us, the second inside the first pulse. X1 is
+    // retriggerable: its first pulse ends PW after the second trigger's
+    // half-way point, as a pulse that trigger started would. X2 is not: it
+    // ignores the second trigger, and its first pulse ends PW after the
+    // first. Both fire again at 4 us.
+    for family in FAMILIES {
+        let card = format!("{} {}", family.level_card("CLRLEVEL"), family.pw_card);
+        let trigger = family.steps(
+            false,
+            &[
+                (1e-6, true),
+                (1.1e-6, false),
+                (1.6e-6, true),
+                (1.7e-6, false),
+                (4e-6, true),
+                (4.1e-6, false),
+            ],
+        );
+        let deck = format!(
+            "* one-shot retriggered
+VT t 0 {trigger}
+VI idle 0 {idle}
+X1 t idle q1 qb1 RSPICE_FN_ONESHOT {card} RETRIG=1
+X2 t idle q2 qb2 RSPICE_FN_ONESHOT {card}
+.end
+",
+            idle = family.pin(false),
+        );
+        let tran = transient(&deck, 6e-6, 10e-9);
+        let delay = family.td + 0.5 * family.trise;
+        let [first, second, third] =
+            [1e-6, 1.6e-6, 4e-6].map(|start| family.rising_to_threshold(start, 1e-9) + delay);
+        assert!(
+            second < first + family.pw,
+            "the second trigger is inside the pulse"
+        );
+        let retriggered = [(first, second + family.pw), (third, third + family.pw)];
+        let ignored = [(first, first + family.pw), (third, third + family.pw)];
+        assert_pulses(&tran, &family, ("q1", "qb1"), &retriggered);
+        assert_pulses(&tran, &family, ("q2", "qb2"), &ignored);
+    }
+}
+
+#[test]
+fn one_shot_clear_ends_a_pulse_and_holds_off_triggers_at_either_level() {
+    // A trigger at 1 us starts a pulse; CLR is active from 1.5 to 1.7 us and
+    // ends it at once. The trigger at 1.55 us comes while CLR is active and
+    // is ignored, and the pulse does not resume once CLR lets go. The
+    // trigger at 3 us fires as usual. Retriggerable or not, the same.
+    for family in FAMILIES {
+        let card = format!("{} {}", family.level_card("CLRLEVEL"), family.pw_card);
+        let trigger = family.steps(
+            false,
+            &[
+                (1e-6, true),
+                (1.1e-6, false),
+                (1.55e-6, true),
+                (1.6e-6, false),
+                (3e-6, true),
+                (3.1e-6, false),
+            ],
+        );
+        let deck = format!(
+            "* one-shot clear
+VT t 0 {trigger}
+VC clr 0 PULSE({idle} {active} 1.5u 1n 1n 0.2u 10u)
+X1 t clr q1 qb1 RSPICE_FN_ONESHOT {card} RETRIG=1
+X2 t clr q2 qb2 RSPICE_FN_ONESHOT {card}
+.end
+",
+            idle = family.pin(false),
+            active = family.pin(true),
+        );
+        let tran = transient(&deck, 5e-6, 10e-9);
+        let delay = family.td + 0.5 * family.trise;
+        let fired = family.rising_to_threshold(3e-6, 1e-9) + delay;
+        let states = [
+            (0.9e-6, false),
+            (1.4e-6, true),
+            (1.6e-6, false),
+            (1.8e-6, false),
+            (2.9e-6, false),
+            (fired + 0.5 * family.pw, true),
+            (fired + family.pw + 0.3e-6, false),
+        ];
+        for (q, qb) in [("q1", "qb1"), ("q2", "qb2")] {
+            let level = |high| family.level(high);
+            assert_levels(&tran, &family, q, &states, level);
+            assert_levels(&tran, &family, qb, &complement(&states), level);
+        }
+    }
+}
+
 #[test]
 fn vco_runs_at_its_linear_law_and_starts_at_its_phase() {
     // F0=1 kHz, KV=1 kHz/V: 1.5 kHz at 0.5 V and 0.5 kHz at -0.5 V. Each

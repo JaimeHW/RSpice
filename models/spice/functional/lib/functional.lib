@@ -2,8 +2,9 @@
 *
 * Each subcircuit here is a part placed from the Component shelf. They are
 * written on the native special-function devices (OTA, BUF, AND, OR, XOR,
-* SCHMITT, DFLOP, SRFLOP, COUNTER, PHASEDET, SAMPLEHOLD, MODULATOR) and
-* resolve by name with no include. Pin order and parameter names are the
+* SCHMITT, DFLOP, SRFLOP, COUNTER, PHASEDET, SAMPLEHOLD, MODULATOR), the
+* One-Shot on the oneshot code model, and resolve by name with no include.
+* Some are built from the others. Pin order and parameter names are the
 * placement contract the schematic binds: change them only together with the
 * part's descriptor.
 *
@@ -235,6 +236,84 @@ A4 NQB NB 0 0 0 0 QB 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRI
 A1 S R 0 0 0 QB Q 0 SRFLOP VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
 + TFALL={TFALL} ROUT={ROUT} IC={IC}
 .ends RSPICE_FN_SRLATCH
+
+* JK flip-flop. Pins: J CLK K PRE CLR Q QB.
+* On each rising CLK edge Q toggles with J and K both high, is set with J
+* alone high, is reset with K alone high and holds with both low. It is the D
+* flip-flop with D high while J is high and Q low or K is low and Q high, so
+* PRE, CLR, PCLEVEL, IC and the timing act as the D flip-flop's do: while PRE
+* and CLR are both active Q and QB are both high. The gates switch between
+* VTH-1 and VTH+1 at once and read the state behind the flip-flop's delay, so
+* a clock edge takes the state from before it; with TD, TRISE and TFALL all 0
+* the new state reaches the gates as the edge reads them. Controlled sources
+* copy the flip-flop's edges out to VHIGH and VLOW behind ROUT, so a load on Q
+* or QB never reaches the state the gates read.
+.subckt RSPICE_FN_JKFF J CLK K PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n
++ TRISE=5n TFALL=5n ROUT=50 IC=0 PCLEVEL=1
+X1 J NQB 0 0 0 NS RSPICE_FN_AND VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X2 K NQB 0 0 0 NR RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X3 NS NR 0 0 0 ND RSPICE_FN_OR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X4 ND CLK PRE CLR NQ NQB RSPICE_FN_DFF VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD={TD}
++ TRISE={TRISE} TFALL={TFALL} IC={IC} PCLEVEL={PCLEVEL}
+EQ NQ1 0 NQ 0 {(VHIGH-VLOW)/2}
+VQ NQ2 NQ1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
+RQ NQ2 Q {ROUT} NOISY=0
+EQB NQB1 0 NQB 0 {(VHIGH-VLOW)/2}
+VQB NQB2 NQB1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
+RQB NQB2 QB {ROUT} NOISY=0
+.ends RSPICE_FN_JKFF
+
+* T flip-flop. Pins: T CLK PRE CLR Q QB.
+* On each rising CLK edge Q toggles with T high and holds with T low. It is
+* the D flip-flop with D driven by T exclusive-or its own state, built and
+* timed as the JK flip-flop is, with PRE, CLR, PCLEVEL and IC acting as the D
+* flip-flop's do.
+.subckt RSPICE_FN_TFF T CLK PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50 IC=0 PCLEVEL=1
+X1 T NQ 0 0 0 ND RSPICE_FN_XOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X2 ND CLK PRE CLR NQ NQB RSPICE_FN_DFF VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD={TD}
++ TRISE={TRISE} TFALL={TFALL} IC={IC} PCLEVEL={PCLEVEL}
+EQ NQ1 0 NQ 0 {(VHIGH-VLOW)/2}
+VQ NQ2 NQ1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
+RQ NQ2 Q {ROUT} NOISY=0
+EQB NQB1 0 NQB 0 {(VHIGH-VLOW)/2}
+VQB NQB2 NQB1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
+RQB NQB2 QB {ROUT} NOISY=0
+.ends RSPICE_FN_TFF
+
+* One-shot. Pins: TRIG CLR Q QB.
+* A trigger, TRIG rising to VTH with EDGE=1 or falling to it with EDGE=0,
+* starts a pulse on Q: TD later Q starts to rise to VHIGH over TRISE, and it
+* falls back to VLOW over TFALL, high for PW from the middle of its rising
+* edge to the middle of its falling one, however long the trigger lasts. A
+* PW shorter than half of TRISE and TFALL together gives a pulse that long.
+* With RETRIG=0 a trigger during a pulse is ignored; with RETRIG=1 it starts
+* the pulse's time again, so the pulse ends as one that trigger started
+* would. While CLR is active Q is held low and triggers are ignored. CLR is
+* active high with CLRLEVEL=1 and active low with CLRLEVEL=0: an active-low
+* CLR is read reflected about VTH, so it is active below VTH. QB is Q's
+* complement, and both drive behind ROUT. It runs on the oneshot code model,
+* whose pulse width is a flat table of PW less half of each edge. That model
+* takes its trigger input to have been at 0 V before a run starts, so a TRIG
+* resting past VTH would fire it at the first step: TRIG and CLR reach it
+* 1 MV below their own levels for a rising trigger and 1 MV above them for a
+* falling one, which no input reaches from 0 V the way a trigger does.
+.subckt RSPICE_FN_ONESHOT TRIG CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} PW=1u TD=10n
++ TRISE=5n TFALL=5n ROUT=50 EDGE=1 RETRIG=0 CLRLEVEL=1
+VTR NTR TRIG {(1-2*EDGE)*1Meg}
+ECL NCL 0 CLR 0 {2*CLRLEVEL-1}
+VCL NCLR NCL {2*VTH*(1-CLRLEVEL)+(1-2*EDGE)*1Meg}
+A1 NTR NULL NCLR NQ ONESHOT cntl_array=[0 1]
++ pw_array=[{max(PW-(TRISE+TFALL)/2, 0)} {max(PW-(TRISE+TFALL)/2, 0)}]
++ clk_trig={VTH+(1-2*EDGE)*1Meg}
++ pos_edge_trig={EDGE} retrig={RETRIG} out_low={VLOW} out_high={VHIGH} rise_delay={TD}
++ rise_time={TRISE} fall_delay=0 fall_time={TFALL}
+.model ONESHOT oneshot
+RQ NQ Q {ROUT} NOISY=0
+EQB NQB1 0 NQ 0 -1
+VQB NQB NQB1 {VHIGH+VLOW}
+RQB NQB QB {ROUT} NOISY=0
+.ends RSPICE_FN_ONESHOT
 
 * Schmitt triggers: the input rises through VT+HYST/2 to switch and falls
 * through VT-HYST/2 to switch back.
