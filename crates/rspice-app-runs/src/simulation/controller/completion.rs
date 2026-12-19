@@ -1325,7 +1325,7 @@ mod tests {
                     DiagnosticLevel::Error,
                     "tb".to_owned(),
                     Some("tb.v:9".to_owned()),
-                    "$error at t = 2ns: out stuck low".to_owned(),
+                    "$error at t = 2 ns: out stuck low".to_owned(),
                     None,
                 ),
                 (
@@ -1333,7 +1333,7 @@ mod tests {
                     DiagnosticLevel::Warning,
                     "tb".to_owned(),
                     Some("tb.v:11".to_owned()),
-                    "$warning at t = 3ns: slow edge".to_owned(),
+                    "$warning at t = 3 ns: slow edge".to_owned(),
                     None,
                 ),
                 (
@@ -1341,7 +1341,7 @@ mod tests {
                     DiagnosticLevel::Error,
                     "tb".to_owned(),
                     Some("tb.v:14".to_owned()),
-                    "$fatal at t = 5ns: giving up".to_owned(),
+                    "$fatal at t = 5 ns: giving up".to_owned(),
                     None,
                 ),
                 (
@@ -1349,7 +1349,7 @@ mod tests {
                     DiagnosticLevel::Error,
                     "a".to_owned(),
                     Some("line 5".to_owned()),
-                    "1 violation, first [1ns, open), extreme 1 at 1ns".to_owned(),
+                    "1 violation, first [1 ns, open), extreme 1 at 1 ns".to_owned(),
                     deck_line,
                 ),
             ]
@@ -1417,7 +1417,7 @@ mod tests {
                     DiagnosticLevel::Warning,
                     "tb".to_owned(),
                     Some("tb.v:11".to_owned()),
-                    "$warning at t = 2ns, the first of 3 times: slow edge".to_owned(),
+                    "$warning at t = 2 ns, the first of 3 times: slow edge".to_owned(),
                     None,
                 ),
                 (
@@ -1425,7 +1425,7 @@ mod tests {
                     DiagnosticLevel::Warning,
                     "U2".to_owned(),
                     Some("line 7".to_owned()),
-                    format!("Setup time violated at t = 20ns, the first of 2 times: {setup}"),
+                    format!("Setup time violated at t = 20 ns, the first of 2 times: {setup}"),
                     Some(DiagnosticRoute::Repair(
                         crate::state::PreflightRemediation::NetlistSource { line: Some(7) },
                     )),

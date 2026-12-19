@@ -324,9 +324,9 @@ fn corpus_c12_fail_files_one_row_for_the_testbench_s_error_call_as_the_cli_print
         let line = record.subject.source_line.as_deref().unwrap_or_default();
         assert!(line.ends_with("tb_ldo_fail.vams:40"), "{line}");
         let time = format!(
-            "{}s",
+            "{} µs",
             crate::quantity::engineering::format_engineering_display_with(
-                f64::from(100 * code + 99) * 1e-6,
+                f64::from(100 * code + 99),
                 crate::quantity::engineering::EngineeringPrecision::Adaptive,
             )
         );

@@ -431,11 +431,11 @@ fn source_line(file: &str, line: u32) -> Option<String> {
     (!file.is_empty() && line > 0).then(|| format!("{file}:{line}"))
 }
 
+/// A time as SI writes it, the number apart from its prefixed unit: `20 ns`.
 fn seconds(value: f64) -> String {
-    format!(
-        "{}s",
-        format_engineering_display_with(value, EngineeringPrecision::Adaptive)
-    )
+    let text = format_engineering_display_with(value, EngineeringPrecision::Adaptive);
+    let number = text.trim_end_matches(char::is_alphabetic);
+    format!("{number} {}s", &text[number.len()..])
 }
 
 fn hdl_point(point: &HdlPoint) -> String {
