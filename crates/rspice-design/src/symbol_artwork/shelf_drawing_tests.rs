@@ -112,7 +112,7 @@ fn shelf_parts() -> Vec<(String, Component)> {
         for row in palette_rows(category) {
             let at = Point::origin();
             match row {
-                PaletteRow::Primitive(entry) if !entry.kind.is_xspice() => {
+                PaletteRow::Primitive(entry) => {
                     let mut component = Component::new(1, entry.kind, at);
                     component.symbol_variant = entry.variant.map(str::to_owned);
                     parts.push((entry.label.to_owned(), component));

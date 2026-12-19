@@ -629,119 +629,25 @@ const CONTROLLED: &[ComponentPaletteEntry] = &[
     ),
 ];
 
-const DIGITAL: &[ComponentPaletteEntry] = &[
-    entry(
-        T::XspiceBuffer,
-        "Buffer (event-driven)",
-        &["logic", "digital buffer"],
-    ),
-    entry(
-        T::XspiceInverter,
-        "Inverter (event-driven)",
-        &["not", "not gate", "logic"],
-    ),
-    entry(
-        T::XspiceTristate,
-        "Tri-State Buffer (event-driven)",
-        &["tristate", "three state", "logic"],
-    ),
-    entry(
-        T::XspiceAndGate,
-        "AND Gate (event-driven)",
-        &["and", "logic"],
-    ),
-    entry(T::XspiceOrGate, "OR Gate (event-driven)", &["or", "logic"]),
-    entry(
-        T::XspiceNandGate,
-        "NAND Gate (event-driven)",
-        &["nand", "logic"],
-    ),
-    entry(
-        T::XspiceNorGate,
-        "NOR Gate (event-driven)",
-        &["nor", "logic"],
-    ),
-    entry(
-        T::XspiceXorGate,
-        "XOR Gate (event-driven)",
-        &["xor", "exclusive or", "logic"],
-    ),
-    entry(
-        T::XspiceDFlipFlop,
-        "D Flip-Flop (event-driven)",
-        &["dff", "flip flop", "flop", "register"],
-    ),
-    entry(
-        T::XspiceJkFlipFlop,
-        "JK Flip-Flop (event-driven)",
-        &["jkff", "flip flop", "flop"],
-    ),
-    entry(
-        T::XspiceSrLatch,
-        "SR Latch (event-driven)",
-        &["latch", "set reset"],
-    ),
-    entry(
-        T::XspiceAdcBridge,
-        "ADC Bridge",
-        &["adc", "analog to digital", "bridge"],
-    ),
-    entry(
-        T::XspiceDacBridge,
-        "DAC Bridge",
-        &["dac", "digital to analog", "bridge"],
-    ),
-];
-
-const BEHAVIORAL: &[ComponentPaletteEntry] = &[
-    entry(
-        T::BehavioralSource,
-        "Behavioral Source",
-        &[
-            "b",
-            "bsource",
-            "expression",
-            "arbitrary source",
-            "behavioral voltage",
-            "behavioral current",
-            "integrator",
-            "multiplier",
-            "summer",
-            "limiter",
-            "delay",
-        ],
-    ),
-    entry(
-        T::XspiceSummer,
-        "Summer",
-        &["sum", "adder", "summing junction"],
-    ),
-    entry(
-        T::XspiceMultiplier,
-        "Multiplier",
-        &["multiply", "product", "mixer"],
-    ),
-    entry(
-        T::XspiceDivider,
-        "Divider",
-        &["divide", "quotient", "ratio"],
-    ),
-    entry(
-        T::XspiceLimiter,
-        "Limiter",
-        &["clamp", "clip", "saturation"],
-    ),
-    entry(
-        T::XspiceIntegrator,
-        "Integrator",
-        &["integral", "integrate"],
-    ),
-    entry(
-        T::XspiceDifferentiator,
-        "Differentiator",
-        &["derivative", "differentiate"],
-    ),
-];
+const BEHAVIORAL: &[ComponentPaletteEntry] = &[entry(
+    T::BehavioralSource,
+    "Behavioral Source",
+    &[
+        "b",
+        "bsource",
+        "expression",
+        "arbitrary source",
+        "behavioral voltage",
+        "behavioral current",
+        "integrator",
+        "differentiator",
+        "multiplier",
+        "divider",
+        "summer",
+        "limiter",
+        "delay",
+    ],
+)];
 
 const MAGNETICS: &[ComponentPaletteEntry] = &[
     entry(
@@ -840,10 +746,6 @@ const PALETTE: &[ComponentPaletteSection] = &[
     ComponentPaletteSection {
         category: ComponentCategory::ControlledSourcesSwitches,
         entries: CONTROLLED,
-    },
-    ComponentPaletteSection {
-        category: ComponentCategory::DigitalEventDriven,
-        entries: DIGITAL,
     },
     ComponentPaletteSection {
         category: ComponentCategory::BehavioralMath,

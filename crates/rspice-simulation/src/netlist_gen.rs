@@ -62,7 +62,6 @@ mod sheet_geometry;
 mod source_tables;
 mod subcircuits;
 mod vector_nets;
-mod xspice;
 
 use directive_notes::DirectiveScope;
 pub use directive_notes::{
@@ -2088,68 +2087,6 @@ mod tests {
             .expect("core card");
         assert!(card.contains("MS=1.6"), "{netlist}");
         assert!(card.contains("N=50"), "{netlist}");
-    }
-
-    /// XSPICE blocks emit shaped ports plus a .MODEL card whose type is the
-    /// registered code-model name (the cards used to be missing entirely).
-    #[test]
-    fn xspice_gate_emits_vector_ports_and_model_card() {
-        let netlist = netlist_for(vec![
-            Component::new(1, ComponentType::XspiceAndGate, Point::origin())
-                .with_name_value("A1", ""),
-        ]);
-        let line = netlist
-            .lines()
-            .find(|l| l.starts_with("A1 "))
-            .expect("gate line");
-        assert!(line.starts_with("A1 ["), "{netlist}");
-        assert!(line.contains("] ["), "{netlist}");
-        assert!(line.ends_with(" a1_model"), "{netlist}");
-        // The gate declares no required parameters, so an untouched block
-        // restates none of the code model's defaults back at it.
-        assert!(netlist.contains(".MODEL a1_model d_and\n"), "{netlist}");
-    }
-
-    /// The limiter's required output limits always reach its card, carrying the
-    /// code model's own defaults rather than a value invented by the emitter —
-    /// the property sheet shows the same two numbers.
-    #[test]
-    fn xspice_limiter_card_carries_required_limits() {
-        let mut limiter = Component::new(1, ComponentType::XspiceLimiter, Point::origin())
-            .with_name_value("A1", "");
-        limiter.params = "out_upper_limit=5".to_owned();
-        let netlist = netlist_for(vec![limiter]);
-        assert!(
-            netlist.contains(
-                ".MODEL a1_model limit (out_lower_limit=-1000000000000 out_upper_limit=5)"
-            ),
-            "{netlist}"
-        );
-    }
-
-    /// Sequential blocks null their unconnected optional set/reset ports and
-    /// the SR latch carries its mandatory enable terminal.
-    #[test]
-    fn xspice_sequential_blocks_null_optional_ports() {
-        let netlist = netlist_for(vec![
-            Component::new(1, ComponentType::XspiceDFlipFlop, Point::origin())
-                .with_name_value("A1", ""),
-            Component::new(2, ComponentType::XspiceSrLatch, Point::new(200, 0))
-                .with_name_value("A2", ""),
-        ]);
-        let dff = netlist
-            .lines()
-            .find(|l| l.starts_with("A1 "))
-            .expect("dff line");
-        assert!(dff.contains(" null null "), "{netlist}");
-        assert!(netlist.contains(".MODEL a1_model d_dff"), "{netlist}");
-        let latch = netlist
-            .lines()
-            .find(|l| l.starts_with("A2 "))
-            .expect("latch line");
-        // s r en null null q qbar model = 8 tokens + name
-        assert_eq!(latch.split_whitespace().count(), 9, "{netlist}");
-        assert!(netlist.contains(".MODEL a2_model d_srlatch"), "{netlist}");
     }
 
     /// MESFETs emit the Z element naming the generic NMF/PMF card.

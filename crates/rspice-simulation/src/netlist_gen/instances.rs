@@ -1023,33 +1023,6 @@ impl<'a> NetlistGenerator<'a> {
                     indexed_master,
                 )
             }
-
-            // Legacy enum-backed XSPICE components: A name <shaped ports>
-            // model, plus the code-model .MODEL card.  This list is
-            // deliberately exhaustive so a new enum variant cannot fall into
-            // guessed generic-card emission.
-            ComponentType::XspiceGain
-            | ComponentType::XspiceSummer
-            | ComponentType::XspiceMultiplier
-            | ComponentType::XspiceDivider
-            | ComponentType::XspiceLimiter
-            | ComponentType::XspiceIntegrator
-            | ComponentType::XspiceDifferentiator
-            | ComponentType::XspiceInverter
-            | ComponentType::XspiceBuffer
-            | ComponentType::XspiceAndGate
-            | ComponentType::XspiceOrGate
-            | ComponentType::XspiceNandGate
-            | ComponentType::XspiceNorGate
-            | ComponentType::XspiceXorGate
-            | ComponentType::XspiceTristate
-            | ComponentType::XspiceDFlipFlop
-            | ComponentType::XspiceJkFlipFlop
-            | ComponentType::XspiceSrLatch
-            | ComponentType::XspiceAdcBridge
-            | ComponentType::XspiceDacBridge => {
-                self.generate_xspice_instance(component, &node_names, &instance_name)
-            }
         }
     }
 

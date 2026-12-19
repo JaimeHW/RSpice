@@ -50,7 +50,15 @@ static CONVERTERS: [ConverterDescriptor; 2] = [
         display_name: "Analog-to-Digital Converter",
         model_type: "adc",
         label: "ADC",
-        keywords: &["adc", "a/d", "converter", "quantizer", "sar", "flash"],
+        keywords: &[
+            "adc",
+            "a/d",
+            "converter",
+            "quantizer",
+            "sar",
+            "flash",
+            "adc bridge",
+        ],
     },
     ConverterDescriptor {
         stable_id: "rspice.converter.dac",
@@ -58,7 +66,7 @@ static CONVERTERS: [ConverterDescriptor; 2] = [
         display_name: "Digital-to-Analog Converter",
         model_type: "dac",
         label: "DAC",
-        keywords: &["dac", "d/a", "converter", "r-2r"],
+        keywords: &["dac", "d/a", "converter", "r-2r", "dac bridge"],
     },
 ];
 

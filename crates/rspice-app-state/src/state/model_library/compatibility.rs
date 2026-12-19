@@ -250,27 +250,7 @@ fn component_accepts_family(component: ComponentType, family: ModelDeviceFamily)
         | Component::DiffLoopProbe
         | Component::Ground
         | Component::Port
-        | Component::CellInstance
-        | Component::XspiceGain
-        | Component::XspiceSummer
-        | Component::XspiceMultiplier
-        | Component::XspiceDivider
-        | Component::XspiceLimiter
-        | Component::XspiceIntegrator
-        | Component::XspiceDifferentiator
-        | Component::XspiceInverter
-        | Component::XspiceBuffer
-        | Component::XspiceAndGate
-        | Component::XspiceOrGate
-        | Component::XspiceNandGate
-        | Component::XspiceNorGate
-        | Component::XspiceXorGate
-        | Component::XspiceTristate
-        | Component::XspiceDFlipFlop
-        | Component::XspiceJkFlipFlop
-        | Component::XspiceSrLatch
-        | Component::XspiceAdcBridge
-        | Component::XspiceDacBridge => false,
+        | Component::CellInstance => false,
     }
 }
 

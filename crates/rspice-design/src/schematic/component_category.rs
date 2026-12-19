@@ -15,7 +15,6 @@ pub enum ComponentCategory {
     ControlledSourcesSwitches,
     LogicTiming,
     MixedSignal,
-    DigitalEventDriven,
     BehavioralMath,
     Magnetics,
     LinesRf,
@@ -25,7 +24,7 @@ pub enum ComponentCategory {
 
 impl ComponentCategory {
     /// Every group, in the order the shelf lists them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::HierarchyConnectivity,
         Self::Passives,
         Self::Sources,
@@ -34,7 +33,6 @@ impl ComponentCategory {
         Self::ControlledSourcesSwitches,
         Self::LogicTiming,
         Self::MixedSignal,
-        Self::DigitalEventDriven,
         Self::BehavioralMath,
         Self::Magnetics,
         Self::LinesRf,
@@ -52,7 +50,6 @@ impl ComponentCategory {
             Self::ControlledSourcesSwitches => "Controlled sources & switches",
             Self::LogicTiming => "Logic & timing",
             Self::MixedSignal => "Mixed-signal",
-            Self::DigitalEventDriven => "Digital (event-driven)",
             Self::BehavioralMath => "Behavioral & math",
             Self::Magnetics => "Magnetics",
             Self::LinesRf => "Lines & RF",

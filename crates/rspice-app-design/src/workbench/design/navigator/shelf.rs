@@ -82,7 +82,6 @@ pub(super) fn category_glyph(category: ComponentCategory) -> ShelfGlyph {
         ComponentCategory::ControlledSourcesSwitches => ShelfGlyph::Text("E"),
         ComponentCategory::LogicTiming => ShelfGlyph::Gate,
         ComponentCategory::MixedSignal => ShelfGlyph::Staircase,
-        ComponentCategory::DigitalEventDriven => ShelfGlyph::Event,
         ComponentCategory::BehavioralMath => ShelfGlyph::Text("B"),
         ComponentCategory::Magnetics => ShelfGlyph::Text("K"),
         ComponentCategory::LinesRf => ShelfGlyph::Text("T"),
@@ -107,8 +106,8 @@ fn category_open_by_default(category: ComponentCategory) -> bool {
 /// symbol tint, exactly the mockup's `PART_CATALOG` glyph column. Identities a
 /// card letter cannot state take a mark instead: the op-amp triangle (its `E`
 /// card would file it as a plain VCVS), ground and the interface pin
-/// (structural objects with no card of their own), the event-driven ⊞ for
-/// every A-card XSPICE row, and `VA` for generated Verilog-A models.
+/// (structural objects with no card of their own), and `VA` for generated
+/// Verilog-A models.
 ///
 /// The bundled faces do not hold every candidate in the mockup vocabulary
 /// (◯ ▷ ⊳ among them), and a character they lack rasterizes as a tofu box,
@@ -130,8 +129,6 @@ pub(super) enum ShelfGlyph {
     /// An AND gate with its inputs and output: the Logic & timing group and
     /// its parts.
     Gate,
-    /// The event-driven squared plus — the mockup's ⊞.
-    Event,
     /// A converter's staircase: the Mixed-signal group and its converters.
     Staircase,
     /// A supply rail's symbol, drawn from the strokes the canvas paints.
@@ -205,33 +202,9 @@ impl ShelfGlyph {
                     stroke,
                 );
             }
-            Self::Event => {
-                let half = 7.0 * scale;
-                let cross = 3.5 * scale;
-                painter.rect_stroke(
-                    egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(2.0 * half)),
-                    0.0,
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
-                painter.line_segment(
-                    [
-                        rect.center() - egui::vec2(cross, 0.0),
-                        rect.center() + egui::vec2(cross, 0.0),
-                    ],
-                    stroke,
-                );
-                painter.line_segment(
-                    [
-                        rect.center() - egui::vec2(0.0, cross),
-                        rect.center() + egui::vec2(0.0, cross),
-                    ],
-                    stroke,
-                );
-            }
             Self::Staircase => {
-                // Three equal treads rising left to right over the slot
-                // the squared plus fills.
+                // Three equal treads rising left to right across the
+                // glyph's slot.
                 let step = 14.0 / 3.0 * scale;
                 let start = rect.center() + egui::vec2(-7.0 * scale, 7.0 * scale);
                 let mut points = vec![start];
@@ -305,7 +278,6 @@ pub(super) fn primitive_shelf_glyph(kind: ComponentType) -> ShelfGlyph {
         ComponentType::Ground => ShelfGlyph::Icon(WorkbenchIcon::Supply),
         ComponentType::Port => ShelfGlyph::Icon(WorkbenchIcon::Pin),
         ComponentType::OpAmp => ShelfGlyph::Amp,
-        kind if kind.spice_prefix() == "A" => ShelfGlyph::Event,
         kind => ShelfGlyph::Text(kind.spice_prefix()),
     }
 }
@@ -2226,7 +2198,7 @@ struct Answers {
     /// The shelf's primitives and supplies, best first, in catalog order
     /// within a rank.
     devices: Vec<(MatchRank, ShelfHit)>,
-    /// Its event-driven code models and the project's stimuli, likewise.
+    /// Its converters and the project's stimuli, likewise.
     others: Vec<(MatchRank, ShelfHit)>,
     /// The parts of the RSpice library, by their place in the parts index.
     library: BTreeMap<usize, ShelfHit>,
@@ -2237,8 +2209,7 @@ struct Answers {
 impl Answers {
     /// Every answer, best first: within a rank the shelf's own devices, then
     /// the parts in the order every list of parts has them, then the
-    /// event-driven code models and the stimuli, then the project's cells:
-    /// `nand` is the gate with supply pins before the event-driven one.
+    /// converters and the stimuli, then the project's cells.
     fn in_rank_order<'a>(&'a self, parts: &'a LibraryParts) -> Vec<&'a ShelfHit> {
         let ranked = |hits: &'a [(MatchRank, ShelfHit)]| {
             hits.iter().map(|(rank, hit)| (*rank, hit)).collect()

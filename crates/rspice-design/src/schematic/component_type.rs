@@ -180,53 +180,13 @@ pub enum ComponentType {
     Port,
     /// Generic hierarchical/library cell instance (SPICE prefix: X)
     CellInstance,
-    /// Gain block
-    XspiceGain,
-    /// Summing amplifier
-    XspiceSummer,
-    /// Analog multiplier
-    XspiceMultiplier,
-    /// Analog divider
-    XspiceDivider,
-    /// Hard limiter
-    XspiceLimiter,
-    /// Integrator
-    XspiceIntegrator,
-    /// Differentiator
-    XspiceDifferentiator,
-    /// NOT gate (inverter)
-    XspiceInverter,
-    /// Digital buffer
-    XspiceBuffer,
-    /// AND gate
-    XspiceAndGate,
-    /// OR gate
-    XspiceOrGate,
-    /// NAND gate
-    XspiceNandGate,
-    /// NOR gate
-    XspiceNorGate,
-    /// XOR gate
-    XspiceXorGate,
-    /// Tri-state buffer
-    XspiceTristate,
-    /// D Flip-Flop
-    XspiceDFlipFlop,
-    /// JK Flip-Flop
-    XspiceJkFlipFlop,
-    /// SR Latch
-    XspiceSrLatch,
-    /// Analog-to-Digital converter bridge
-    XspiceAdcBridge,
-    /// Digital-to-Analog converter bridge
-    XspiceDacBridge,
 }
 
 impl ComponentType {
     /// Exhaustive component-family inventory used by schema, editor, and
     /// netlist contract tests. Adding a new enum variant must update this
     /// list, making missing commercial editor coverage visible immediately.
-    pub const ALL: [Self; 91] = [
+    pub const ALL: [Self; 71] = [
         Self::Resistor,
         Self::Capacitor,
         Self::Inductor,
@@ -298,26 +258,6 @@ impl ComponentType {
         Self::Ground,
         Self::Port,
         Self::CellInstance,
-        Self::XspiceGain,
-        Self::XspiceSummer,
-        Self::XspiceMultiplier,
-        Self::XspiceDivider,
-        Self::XspiceLimiter,
-        Self::XspiceIntegrator,
-        Self::XspiceDifferentiator,
-        Self::XspiceInverter,
-        Self::XspiceBuffer,
-        Self::XspiceAndGate,
-        Self::XspiceOrGate,
-        Self::XspiceNandGate,
-        Self::XspiceNorGate,
-        Self::XspiceXorGate,
-        Self::XspiceTristate,
-        Self::XspiceDFlipFlop,
-        Self::XspiceJkFlipFlop,
-        Self::XspiceSrLatch,
-        Self::XspiceAdcBridge,
-        Self::XspiceDacBridge,
     ];
 }
 

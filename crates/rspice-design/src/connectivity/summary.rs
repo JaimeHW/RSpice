@@ -13,12 +13,11 @@ use crate::schematic::document::SchematicDocument;
 /// What a net carries at run, and which event side a converted net has.
 pub use rspice_core_base::event_net::{EventOnlyNetKind, NetDomain};
 use rspice_core_base::event_net::{NetEndpoints, PortCarrier};
-use rspice_design_model::Point;
 use rspice_design_model::port::PortDirection;
 use rspice_vocabulary::natural_order::natural_cmp;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Electrical class of a design net.
 ///
@@ -413,15 +412,11 @@ fn collect_design_nets(
         // conductor on it.
         let conductor = !component.kind.spice_prefix().is_empty();
         let pins = terminal_positions_with_hierarchy(component, hierarchy);
-        let contract;
         let carriers = match component.library_cell.as_ref() {
             Some(binding) => master_pins
                 .entry(HierarchySource::placed_master(binding).key())
                 .or_insert_with(|| master_pin_carriers(binding, hierarchy, visiting)),
-            None => {
-                contract = legacy_code_model_carriers(component, &pins);
-                &contract
-            }
+            None => &no_carriers,
         };
         let carriers = if conductor { carriers } else { &no_carriers };
         // A placement with no symbol to name its pins numbers them; its
@@ -565,74 +560,6 @@ fn join(net: &mut NetEndpoints, more: NetEndpoints) {
     net.logic += more.logic;
     net.real += more.real;
     net.module_ports += more.module_ports;
-}
-
-/// The carrier of a code-model port of `port_type`: logic and real ports are
-/// event endpoints, every other type is an electrical terminal.
-fn code_model_port_carrier(port_type: rspice_core::xspice::PortType) -> PortCarrier {
-    match port_type {
-        rspice_core::xspice::PortType::Digital => PortCarrier::Logic,
-        rspice_core::xspice::PortType::Real => PortCarrier::Real,
-        _ => PortCarrier::Electrical,
-    }
-}
-
-/// The pins of a code-model device placed by its own kind (an XSPICE gate
-/// from the shelf, with no frozen contract), typed by the engine's code-model
-/// table. The terminals are the model's ports in the order the deck writes
-/// them; a gate's input terminals all meet its one vector input, so a model
-/// whose ports all carry one thing types every terminal so. A device that is
-/// not a code model has none.
-fn legacy_code_model_carriers(component: &Component, pins: &[(String, Point)]) -> PinCarriers {
-    let crate::schematic::device_descriptor::DeviceImplementation::Xspice { model_type } =
-        component.kind.descriptor().implementation
-    else {
-        return PinCarriers::new();
-    };
-    let Some(ports) = code_model_port_carriers(model_type) else {
-        return PinCarriers::new();
-    };
-    let carrier_of = |index: usize| match ports {
-        [first, rest @ ..] if rest.iter().all(|carrier| carrier == first) => Some(*first),
-        _ if ports.len() == pins.len() => Some(ports[index]),
-        _ => None,
-    };
-    pins.iter()
-        .enumerate()
-        .filter_map(|(index, (pin, _))| {
-            carrier_of(index)
-                .map(|carrier| (pin.to_ascii_lowercase(), one_conductor(carrier, false)))
-        })
-        .collect()
-}
-
-/// The carrier of each port of the code model `model_type`, in port order,
-/// read once from the engine's built-in code-model table.
-fn code_model_port_carriers(model_type: &str) -> Option<&'static [PortCarrier]> {
-    static TABLE: OnceLock<HashMap<&'static str, Vec<PortCarrier>>> = OnceLock::new();
-    TABLE
-        .get_or_init(|| {
-            let registry = rspice_core::xspice::CodeModelRegistry::with_builtins();
-            crate::schematic::component_type::ComponentType::ALL
-                .iter()
-                .filter_map(|kind| match kind.descriptor().implementation {
-                    crate::schematic::device_descriptor::DeviceImplementation::Xspice {
-                        model_type,
-                    } => {
-                        let model = registry.get(model_type)?;
-                        let carriers = model
-                            .ports()
-                            .iter()
-                            .map(|port| code_model_port_carrier(port.default_type))
-                            .collect();
-                        Some((model_type, carriers))
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
-        .get(model_type)
-        .map(Vec::as_slice)
 }
 
 /// The pins of a placed master: what meets on each pin's net inside a

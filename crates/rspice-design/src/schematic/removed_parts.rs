@@ -28,6 +28,52 @@ const fn removed(
 const VERILOG_VIEW: &str = "a cell with a Verilog view";
 const HDL_PORT: &str = "a direct wire to the HDL port, which converts the signal itself";
 
+const BEHAVIORAL_SOURCE: &str = "a Behavioral Source";
+
+/// The parts that were kinds of their own, by the kind's stored name.
+pub const REMOVED_KINDS: &[RemovedPart] = &[
+    removed("XspiceGain", "Gain", "a VCVS (E)"),
+    removed("XspiceSummer", "Summer", BEHAVIORAL_SOURCE),
+    removed("XspiceMultiplier", "Multiplier", BEHAVIORAL_SOURCE),
+    removed("XspiceDivider", "Divider", BEHAVIORAL_SOURCE),
+    removed("XspiceLimiter", "Limiter", BEHAVIORAL_SOURCE),
+    removed("XspiceIntegrator", "Integrator", BEHAVIORAL_SOURCE),
+    removed("XspiceDifferentiator", "Differentiator", BEHAVIORAL_SOURCE),
+    removed("XspiceInverter", "Inverter (event-driven)", "an Inverter"),
+    removed("XspiceBuffer", "Buffer (event-driven)", "a Buffer"),
+    removed("XspiceAndGate", "AND Gate (event-driven)", "an AND Gate"),
+    removed("XspiceOrGate", "OR Gate (event-driven)", "an OR Gate"),
+    removed("XspiceNandGate", "NAND Gate (event-driven)", "a NAND Gate"),
+    removed("XspiceNorGate", "NOR Gate (event-driven)", "a NOR Gate"),
+    removed("XspiceXorGate", "XOR Gate (event-driven)", "an XOR Gate"),
+    removed(
+        "XspiceTristate",
+        "Tri-State Buffer (event-driven)",
+        "a Tri-State Buffer",
+    ),
+    removed(
+        "XspiceDFlipFlop",
+        "D Flip-Flop (event-driven)",
+        "a D Flip-Flop",
+    ),
+    removed(
+        "XspiceJkFlipFlop",
+        "JK Flip-Flop (event-driven)",
+        "a JK Flip-Flop",
+    ),
+    removed("XspiceSrLatch", "SR Latch (event-driven)", "an SR Latch"),
+    removed(
+        "XspiceAdcBridge",
+        "ADC Bridge",
+        "an Analog-to-Digital Converter, or a direct wire to the HDL port, which converts the signal itself",
+    ),
+    removed(
+        "XspiceDacBridge",
+        "DAC Bridge",
+        "a Digital-to-Analog Converter, or a direct wire to the HDL port, which converts the signal itself",
+    ),
+];
+
 /// The parts placed from the code-model catalog, by model type: the cell of
 /// a binding to view `xspice` of library `rspice`.
 pub const REMOVED_CODE_MODELS: &[RemovedPart] = &[
@@ -231,6 +277,11 @@ pub const REMOVED_CODE_MODELS: &[RemovedPart] = &[
     removed("zener", "XSPICE Zener", "a Zener Diode"),
 ];
 
+/// The removed part a placement of `kind` was.
+pub fn removed_kind(kind: &str) -> Option<&'static RemovedPart> {
+    REMOVED_KINDS.iter().find(|part| part.stored == kind)
+}
+
 /// The removed part a binding to `cell` in view `xspice` of library
 /// `rspice` was.
 pub fn removed_code_model(library: &str, cell: &str, view: &str) -> Option<&'static RemovedPart> {
@@ -247,7 +298,43 @@ mod tests {
 
     use super::*;
     use crate::schematic::component_type::ComponentType;
-    use crate::schematic::device_descriptor::DeviceImplementation;
+
+    /// The code models the removed kinds wrote, and the other names the
+    /// engine registers them by.
+    const REMOVED_KIND_MODELS: &[&str] = &[
+        "gain",
+        "summer",
+        "mult",
+        "divide",
+        "divider",
+        "limit",
+        "int",
+        "integrator",
+        "d_dt",
+        "differentiator",
+        "d_inverter",
+        "xyce_d_inverter",
+        "d_buffer",
+        "xyce_d_buffer",
+        "d_and",
+        "xyce_d_and",
+        "d_or",
+        "xyce_d_or",
+        "d_nand",
+        "xyce_d_nand",
+        "d_nor",
+        "xyce_d_nor",
+        "d_xor",
+        "xyce_d_xor",
+        "d_tristate",
+        "d_dff",
+        "xyce_d_dff",
+        "d_jkff",
+        "xyce_d_jkff",
+        "d_srlatch",
+        "adc_bridge",
+        "dac_bridge",
+    ];
 
     /// The other names the engine registers a removed code model by.
     const REMOVED_ALIASES: &[&str] = &[
@@ -261,24 +348,6 @@ mod tests {
         "icm_spice2poly",
     ];
 
-    const fn legacy_xspice_aliases(kind: ComponentType) -> &'static [&'static str] {
-        match kind {
-            ComponentType::XspiceDivider => &["divider"],
-            ComponentType::XspiceIntegrator => &["integrator"],
-            ComponentType::XspiceDifferentiator => &["differentiator"],
-            ComponentType::XspiceBuffer => &["xyce_d_buffer"],
-            ComponentType::XspiceAndGate => &["xyce_d_and"],
-            ComponentType::XspiceInverter => &["xyce_d_inverter"],
-            ComponentType::XspiceNandGate => &["xyce_d_nand"],
-            ComponentType::XspiceNorGate => &["xyce_d_nor"],
-            ComponentType::XspiceOrGate => &["xyce_d_or"],
-            ComponentType::XspiceXorGate => &["xyce_d_xor"],
-            ComponentType::XspiceDFlipFlop => &["xyce_d_dff"],
-            ComponentType::XspiceJkFlipFlop => &["xyce_d_jkff"],
-            _ => &[],
-        }
-    }
-
     #[test]
     fn every_registered_code_model_has_one_reviewed_disposition() {
         let registry = CodeModelRegistry::with_builtins();
@@ -291,13 +360,9 @@ mod tests {
             );
         };
 
-        for kind in ComponentType::ALL {
-            if let DeviceImplementation::Xspice { model_type } = kind.descriptor().implementation {
-                classify(model_type, kind.descriptor().stable_id);
-                for alias in legacy_xspice_aliases(kind) {
-                    classify(alias, kind.descriptor().stable_id);
-                }
-            }
+        // The removed kinds' code models run on a deck's A-cards.
+        for name in REMOVED_KIND_MODELS {
+            classify(name, "removed.kind");
         }
         // Diagnostic conformance model; useful in decks/tests, not a circuit
         // device and therefore deliberately absent from the placement UI.
@@ -347,6 +412,23 @@ mod tests {
             "unclassified XSPICE registry names: {missing:?}"
         );
         assert_eq!(dispositions.len(), registry.len());
+    }
+
+    /// No kind this build has is listed as removed, so a file is refused
+    /// only for a part this build cannot open.
+    #[test]
+    fn no_kind_this_build_has_is_listed_as_removed() {
+        for kind in ComponentType::ALL {
+            let stored = serde_json::to_value(kind).expect("a kind is stored by name");
+            let stored = stored.as_str().expect("a kind is stored as a string");
+            assert!(
+                removed_kind(stored).is_none(),
+                "{stored} is listed as removed"
+            );
+        }
+        let part = removed_kind("XspiceAndGate").expect("the event-driven AND gate");
+        assert_eq!(part.name, "AND Gate (event-driven)");
+        assert_eq!(part.replacement, "an AND Gate");
     }
 
     #[test]

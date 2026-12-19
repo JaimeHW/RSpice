@@ -457,17 +457,6 @@ fn validate_component_contract(
         ComponentType::Vccs | ComponentType::Cccs => {
             ordered("imin", "imax", "output-current limit")?;
         }
-        ComponentType::XspiceLimiter
-        | ComponentType::XspiceIntegrator
-        | ComponentType::XspiceDifferentiator => {
-            ordered("out_lower_limit", "out_upper_limit", "output limit")?;
-        }
-        ComponentType::XspiceAdcBridge => {
-            ordered("in_low", "in_high", "ADC input threshold")?;
-        }
-        ComponentType::XspiceDacBridge => {
-            ordered("out_low", "out_high", "DAC output level")?;
-        }
         _ => {}
     }
     Ok(())

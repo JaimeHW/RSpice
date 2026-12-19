@@ -128,7 +128,6 @@ impl Component {
                     | ComponentType::CoupledInductor
                     | ComponentType::CellInstance
             )
-            && !self.kind.is_xspice()
     }
 }
 

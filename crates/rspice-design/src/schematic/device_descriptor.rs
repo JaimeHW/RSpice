@@ -2,8 +2,7 @@
 //!
 //! `ComponentType` remains the persisted legacy discriminator.  The stable id
 //! in this descriptor is the migration target for a catalog that can also hold
-//! generated Verilog-A and registry-provided XSPICE devices without growing a
-//! second hard-coded enum.
+//! generated Verilog-A devices without growing a second hard-coded enum.
 
 use super::component_type::ComponentType;
 
@@ -14,8 +13,6 @@ pub enum DeviceImplementation {
     Native,
     /// A higher-level schematic object lowered into one or more native cards.
     Synthesized,
-    /// A registered XSPICE code model, identified by its canonical model type.
-    Xspice { model_type: &'static str },
     /// A connectivity or hierarchy object that is not itself a primitive card.
     Structural,
     /// A model/library-bound hierarchical instance.
@@ -322,48 +319,6 @@ impl ComponentType {
             ),
             Port => ("rspice.structural.port", Some("port.svg"), Structural),
             CellInstance => ("rspice.library.cell_instance", None, LibraryCell),
-            XspiceGain => xspice("rspice.xspice.gain", "gain", "xspice_gain.svg"),
-            XspiceSummer => xspice("rspice.xspice.summer", "summer", "xspice_summer.svg"),
-            XspiceMultiplier => xspice("rspice.xspice.mult", "mult", "xspice_multiplier.svg"),
-            XspiceDivider => xspice("rspice.xspice.divide", "divide", "xspice_divider.svg"),
-            XspiceLimiter => xspice("rspice.xspice.limit", "limit", "xspice_limiter.svg"),
-            XspiceIntegrator => xspice("rspice.xspice.int", "int", "xspice_integrator.svg"),
-            XspiceDifferentiator => {
-                xspice("rspice.xspice.d_dt", "d_dt", "xspice_differentiator.svg")
-            }
-            XspiceInverter => xspice(
-                "rspice.xspice.d_inverter",
-                "d_inverter",
-                "xspice_inverter.svg",
-            ),
-            XspiceBuffer => xspice("rspice.xspice.d_buffer", "d_buffer", "xspice_buffer.svg"),
-            XspiceAndGate => xspice("rspice.xspice.d_and", "d_and", "xspice_and.svg"),
-            XspiceOrGate => xspice("rspice.xspice.d_or", "d_or", "xspice_or.svg"),
-            XspiceNandGate => xspice("rspice.xspice.d_nand", "d_nand", "xspice_nand.svg"),
-            XspiceNorGate => xspice("rspice.xspice.d_nor", "d_nor", "xspice_nor.svg"),
-            XspiceXorGate => xspice("rspice.xspice.d_xor", "d_xor", "xspice_xor.svg"),
-            XspiceTristate => xspice(
-                "rspice.xspice.d_tristate",
-                "d_tristate",
-                "xspice_tristate.svg",
-            ),
-            XspiceDFlipFlop => xspice("rspice.xspice.d_dff", "d_dff", "xspice_dff.svg"),
-            XspiceJkFlipFlop => xspice("rspice.xspice.d_jkff", "d_jkff", "xspice_jkff.svg"),
-            XspiceSrLatch => xspice(
-                "rspice.xspice.d_srlatch",
-                "d_srlatch",
-                "xspice_sr_latch.svg",
-            ),
-            XspiceAdcBridge => xspice(
-                "rspice.xspice.adc_bridge",
-                "adc_bridge",
-                "xspice_adc_bridge.svg",
-            ),
-            XspiceDacBridge => xspice(
-                "rspice.xspice.dac_bridge",
-                "dac_bridge",
-                "xspice_dac_bridge.svg",
-            ),
         };
 
         DeviceDescriptor {
@@ -372,18 +327,6 @@ impl ComponentType {
             implementation,
         }
     }
-}
-
-const fn xspice(
-    stable_id: &'static str,
-    model_type: &'static str,
-    symbol: &'static str,
-) -> (&'static str, Option<&'static str>, DeviceImplementation) {
-    (
-        stable_id,
-        Some(symbol),
-        DeviceImplementation::Xspice { model_type },
-    )
 }
 
 #[cfg(test)]
@@ -446,19 +389,5 @@ mod tests {
             shared.is_empty(),
             "a symbol is shared by devices the reader must tell apart: {shared:?}"
         );
-    }
-
-    #[test]
-    fn xspice_descriptors_have_unique_canonical_model_types() {
-        let mut model_types = HashSet::new();
-        for kind in ComponentType::ALL {
-            if let DeviceImplementation::Xspice { model_type } = kind.descriptor().implementation {
-                assert!(
-                    model_types.insert(model_type),
-                    "duplicate XSPICE model type: {model_type}"
-                );
-            }
-        }
-        assert_eq!(model_types.len(), 20);
     }
 }

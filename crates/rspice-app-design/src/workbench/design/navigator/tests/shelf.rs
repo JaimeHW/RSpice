@@ -172,7 +172,6 @@ pub fn retained_model_library(name: &str) -> ModelLibrary {
 fn every_shelf_glyph() -> Vec<ShelfGlyph> {
     let mut glyphs = vec![
         // Built-in XSPICE rows and their band.
-        ShelfGlyph::Event,
         // Generated Verilog-A rows and their band.
         ShelfGlyph::Text("VA"),
         // Library parts and project-library bands.

@@ -36,17 +36,6 @@ impl ComponentType {
             | ComponentType::LossyTransmissionLine => 4,
             ComponentType::CoupledTransmissionLine => 6,
             ComponentType::CoupledInductor => 0,
-            ComponentType::XspiceSummer
-            | ComponentType::XspiceMultiplier
-            | ComponentType::XspiceDivider => 3,
-            ComponentType::XspiceAndGate
-            | ComponentType::XspiceOrGate
-            | ComponentType::XspiceNandGate
-            | ComponentType::XspiceNorGate
-            | ComponentType::XspiceXorGate
-            | ComponentType::XspiceTristate => 3,
-            ComponentType::XspiceDFlipFlop => 4,
-            ComponentType::XspiceJkFlipFlop | ComponentType::XspiceSrLatch => 5,
             _ => 2,
         }
     }
@@ -257,63 +246,6 @@ impl ComponentType {
             // (20, 20): hw 10 — single attachment point on the left, the
             // flag body extends to the right of it
             ComponentType::Port => &[("P", Point { x: -10, y: 0 })],
-            // (40, 20): hw 20
-            ComponentType::XspiceGain
-            | ComponentType::XspiceLimiter
-            | ComponentType::XspiceIntegrator
-            | ComponentType::XspiceDifferentiator
-            | ComponentType::XspiceInverter
-            | ComponentType::XspiceBuffer
-            | ComponentType::XspiceAdcBridge
-            | ComponentType::XspiceDacBridge => &[
-                ("in", Point { x: -20, y: 0 }),
-                ("out", Point { x: 20, y: 0 }),
-            ],
-            // (40, 20): hw 20, hh/2 5
-            ComponentType::XspiceSummer
-            | ComponentType::XspiceMultiplier
-            | ComponentType::XspiceDivider => &[
-                ("in1", Point { x: -20, y: -5 }),
-                ("in2", Point { x: -20, y: 5 }),
-                ("out", Point { x: 20, y: 0 }),
-            ],
-            ComponentType::XspiceAndGate
-            | ComponentType::XspiceOrGate
-            | ComponentType::XspiceNandGate
-            | ComponentType::XspiceNorGate
-            | ComponentType::XspiceXorGate => &[
-                ("a", Point { x: -20, y: -5 }),
-                ("b", Point { x: -20, y: 5 }),
-                ("out", Point { x: 20, y: 0 }),
-            ],
-            ComponentType::XspiceTristate => &[
-                ("in", Point { x: -20, y: 0 }),
-                ("en", Point { x: 0, y: -10 }),
-                ("out", Point { x: 20, y: 0 }),
-            ],
-            // (40, 40): hw 20, hh/2 10
-            ComponentType::XspiceDFlipFlop => &[
-                ("d", Point { x: -20, y: -10 }),
-                ("clk", Point { x: -20, y: 10 }),
-                ("q", Point { x: 20, y: -10 }),
-                ("qbar", Point { x: 20, y: 10 }),
-            ],
-            ComponentType::XspiceJkFlipFlop => &[
-                ("j", Point { x: -20, y: -10 }),
-                ("k", Point { x: -20, y: 10 }),
-                ("clk", Point { x: -20, y: 0 }),
-                ("q", Point { x: 20, y: -10 }),
-                ("qbar", Point { x: 20, y: 10 }),
-            ],
-            // The d_srlatch code model has a mandatory enable port; it
-            // enters at the top edge like the tri-state enable.
-            ComponentType::XspiceSrLatch => &[
-                ("s", Point { x: -20, y: -10 }),
-                ("r", Point { x: -20, y: 10 }),
-                ("en", Point { x: 0, y: -20 }),
-                ("q", Point { x: 20, y: -10 }),
-                ("qbar", Point { x: 20, y: 10 }),
-            ],
         }
     }
 
@@ -421,25 +353,6 @@ impl ComponentType {
             ComponentType::TransmissionLine | ComponentType::LossyTransmissionLine => (60, 40),
             ComponentType::CoupledTransmissionLine => (60, 60),
             ComponentType::CoupledInductor => (40, 20),
-            ComponentType::XspiceGain
-            | ComponentType::XspiceSummer
-            | ComponentType::XspiceMultiplier
-            | ComponentType::XspiceDivider
-            | ComponentType::XspiceLimiter
-            | ComponentType::XspiceIntegrator
-            | ComponentType::XspiceDifferentiator => (40, 20),
-            ComponentType::XspiceInverter
-            | ComponentType::XspiceBuffer
-            | ComponentType::XspiceAndGate
-            | ComponentType::XspiceOrGate
-            | ComponentType::XspiceNandGate
-            | ComponentType::XspiceNorGate
-            | ComponentType::XspiceXorGate
-            | ComponentType::XspiceTristate => (40, 20),
-            ComponentType::XspiceDFlipFlop
-            | ComponentType::XspiceJkFlipFlop
-            | ComponentType::XspiceSrLatch => (40, 40),
-            ComponentType::XspiceAdcBridge | ComponentType::XspiceDacBridge => (40, 20),
         }
     }
 }
@@ -516,26 +429,6 @@ mod tests {
         ComponentType::CellInstance,
         ComponentType::Ground,
         ComponentType::Port,
-        ComponentType::XspiceGain,
-        ComponentType::XspiceLimiter,
-        ComponentType::XspiceIntegrator,
-        ComponentType::XspiceDifferentiator,
-        ComponentType::XspiceInverter,
-        ComponentType::XspiceBuffer,
-        ComponentType::XspiceAndGate,
-        ComponentType::XspiceOrGate,
-        ComponentType::XspiceNandGate,
-        ComponentType::XspiceNorGate,
-        ComponentType::XspiceXorGate,
-        ComponentType::XspiceTristate,
-        ComponentType::XspiceSummer,
-        ComponentType::XspiceMultiplier,
-        ComponentType::XspiceDivider,
-        ComponentType::XspiceDFlipFlop,
-        ComponentType::XspiceJkFlipFlop,
-        ComponentType::XspiceSrLatch,
-        ComponentType::XspiceAdcBridge,
-        ComponentType::XspiceDacBridge,
     ];
 
     /// The static terminal tables must stay consistent with the declared

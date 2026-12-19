@@ -80,26 +80,6 @@ impl ComponentType {
             ComponentType::Ground => "",
             ComponentType::Port => "",
             ComponentType::CellInstance => "X",
-            ComponentType::XspiceGain
-            | ComponentType::XspiceSummer
-            | ComponentType::XspiceMultiplier
-            | ComponentType::XspiceDivider
-            | ComponentType::XspiceLimiter
-            | ComponentType::XspiceIntegrator
-            | ComponentType::XspiceDifferentiator
-            | ComponentType::XspiceInverter
-            | ComponentType::XspiceBuffer
-            | ComponentType::XspiceAndGate
-            | ComponentType::XspiceOrGate
-            | ComponentType::XspiceNandGate
-            | ComponentType::XspiceNorGate
-            | ComponentType::XspiceXorGate
-            | ComponentType::XspiceTristate
-            | ComponentType::XspiceDFlipFlop
-            | ComponentType::XspiceJkFlipFlop
-            | ComponentType::XspiceSrLatch
-            | ComponentType::XspiceAdcBridge
-            | ComponentType::XspiceDacBridge => "A",
         }
     }
 
@@ -224,26 +204,6 @@ impl ComponentType {
             ComponentType::Ground => "Ground",
             ComponentType::Port => "Port",
             ComponentType::CellInstance => "Cell Instance",
-            ComponentType::XspiceGain => "Gain",
-            ComponentType::XspiceSummer => "Summer",
-            ComponentType::XspiceMultiplier => "Multiplier",
-            ComponentType::XspiceDivider => "Divider",
-            ComponentType::XspiceLimiter => "Limiter",
-            ComponentType::XspiceIntegrator => "Integrator",
-            ComponentType::XspiceDifferentiator => "Differentiator",
-            ComponentType::XspiceInverter => "Inverter (event-driven)",
-            ComponentType::XspiceBuffer => "Buffer (event-driven)",
-            ComponentType::XspiceAndGate => "AND Gate (event-driven)",
-            ComponentType::XspiceOrGate => "OR Gate (event-driven)",
-            ComponentType::XspiceNandGate => "NAND Gate (event-driven)",
-            ComponentType::XspiceNorGate => "NOR Gate (event-driven)",
-            ComponentType::XspiceXorGate => "XOR Gate (event-driven)",
-            ComponentType::XspiceTristate => "Tri-State Buffer (event-driven)",
-            ComponentType::XspiceDFlipFlop => "D Flip-Flop (event-driven)",
-            ComponentType::XspiceJkFlipFlop => "JK Flip-Flop (event-driven)",
-            ComponentType::XspiceSrLatch => "SR Latch (event-driven)",
-            ComponentType::XspiceAdcBridge => "ADC Bridge",
-            ComponentType::XspiceDacBridge => "DAC Bridge",
         }
     }
 

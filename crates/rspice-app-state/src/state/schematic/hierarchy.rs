@@ -351,12 +351,41 @@ mod tests {
             .expect("global node zero remains exact");
     }
 
+    /// A converter's pins take their own disciplines: a bit of an ADC's
+    /// word, carried out to a resistor, leaves the extracted block as a
+    /// logic output.
     #[test]
-    fn mixed_signal_bridge_infers_terminal_specific_disciplines() {
+    fn a_converter_infers_terminal_specific_disciplines() {
+        use rspice_design::schematic::converter_catalog::{
+            converter_library_binding, converter_part,
+        };
         let mut schematic = SchematicState::default();
-        let adc = schematic.add_component(ComponentType::XspiceAdcBridge, Point::origin());
-        schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
-        schematic.add_wire(vec![Point::new(20, 0), Point::new(60, 0)]);
+        let descriptor = converter_part("rspice.converter.adc").expect("the ADC is shelved");
+        let adc = schematic
+            .add_library_cell_component(Point::origin(), converter_library_binding(descriptor));
+        let bit = schematic
+            .design
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == adc)
+            .expect("the ADC is placed")
+            .terminal_positions_resolved(None)
+            .into_iter()
+            .find(|(name, _)| name == "D0")
+            .expect("the ADC has a bit D0")
+            .1;
+        let resistor = schematic.add_component(ComponentType::Resistor, Point::new(200, 200));
+        let lead = schematic
+            .design
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == resistor)
+            .expect("the resistor is placed")
+            .terminal_positions_resolved(None)[0]
+            .1;
+        schematic.add_wire(vec![bit, Point::new(lead.x, bit.y), lead]);
         schematic.session.editor.selection.select_component(adc);
 
         let plan = schematic

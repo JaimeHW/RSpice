@@ -427,7 +427,6 @@ fn synthesized_and_multi_port_component_bodies_fail_closed() {
         ComponentType::Port,
         ComponentType::Transformer,
         ComponentType::CoupledInductor,
-        ComponentType::XspiceGain,
     ]
     .into_iter()
     .enumerate()

@@ -1317,24 +1317,7 @@ pub fn hierarchy_terminal_discipline(component: &Component, terminal_name: &str)
             _ => PortDiscipline::Electrical,
         };
     }
-    match component.kind {
-        ComponentType::XspiceAdcBridge => {
-            if terminal_name.eq_ignore_ascii_case("out") {
-                PortDiscipline::Logic
-            } else {
-                PortDiscipline::Electrical
-            }
-        }
-        ComponentType::XspiceDacBridge => {
-            if terminal_name.eq_ignore_ascii_case("in") {
-                PortDiscipline::Logic
-            } else {
-                PortDiscipline::Electrical
-            }
-        }
-        kind if kind.is_digital() => PortDiscipline::Logic,
-        _ => PortDiscipline::Electrical,
-    }
+    PortDiscipline::Electrical
 }
 
 /// Best available terminal direction. Bound LCV contracts are authoritative;
@@ -1367,25 +1350,6 @@ pub fn hierarchy_terminal_direction(
                 Some(PortDirection::Out)
             } else {
                 None
-            }
-        }
-        ComponentType::XspiceGain
-        | ComponentType::XspiceLimiter
-        | ComponentType::XspiceIntegrator
-        | ComponentType::XspiceDifferentiator
-        | ComponentType::XspiceInverter
-        | ComponentType::XspiceBuffer
-        | ComponentType::XspiceAndGate
-        | ComponentType::XspiceOrGate
-        | ComponentType::XspiceNandGate
-        | ComponentType::XspiceNorGate
-        | ComponentType::XspiceXorGate
-        | ComponentType::XspiceAdcBridge
-        | ComponentType::XspiceDacBridge => {
-            if terminal == "out" || terminal == "q" || terminal == "qn" {
-                Some(PortDirection::Out)
-            } else {
-                Some(PortDirection::In)
             }
         }
         _ => None,

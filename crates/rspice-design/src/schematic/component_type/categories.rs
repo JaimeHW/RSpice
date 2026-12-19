@@ -69,31 +69,6 @@ impl ComponentType {
         )
     }
 
-    /// Check if this is an XSPICE component.
-    pub fn is_xspice(&self) -> bool {
-        self.spice_prefix() == "A"
-    }
-
-    /// Check if this is a digital component.
-    pub fn is_digital(&self) -> bool {
-        matches!(
-            self,
-            ComponentType::XspiceInverter
-                | ComponentType::XspiceBuffer
-                | ComponentType::XspiceAndGate
-                | ComponentType::XspiceOrGate
-                | ComponentType::XspiceNandGate
-                | ComponentType::XspiceNorGate
-                | ComponentType::XspiceXorGate
-                | ComponentType::XspiceTristate
-                | ComponentType::XspiceDFlipFlop
-                | ComponentType::XspiceJkFlipFlop
-                | ComponentType::XspiceSrLatch
-                | ComponentType::XspiceAdcBridge
-                | ComponentType::XspiceDacBridge
-        )
-    }
-
     /// Check if this source carries an inline table of PWL points.
     ///
     /// The file-backed PWL sources are deliberately absent: their breakpoints
