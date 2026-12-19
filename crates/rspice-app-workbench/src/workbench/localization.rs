@@ -1506,7 +1506,7 @@ define_messages! {
     NetlistDetailsUsedByNothing => "No card",
     // The file in front, under the card.
     NetlistDetailsPath => "Path",
-    NetlistDetailsIncluded => "Included",
+    NetlistDetailsIncluded => "Included by",
     // An analysis card's fields, in the order the card writes them.
     NetlistDetailsFieldStep => "Step",
     NetlistDetailsFieldStop => "Stop",

@@ -245,7 +245,7 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             messages,
         )
     });
-    let show_in_schematic = source_editing_inspector(
+    let asked = source_editing_inspector(
         ui,
         &SourceInspector {
             model: cx.model,
@@ -259,8 +259,16 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         },
     );
     // What wrote the line, whatever name the caret is on.
-    if show_in_schematic {
+    if asked.show_in_schematic {
         super::show_line_in_schematic(cx, None);
+    }
+    // The include in front is read in the context of the deck picked.
+    if let Some(deck) = asked.include_deck {
+        crate::workbench::documents::deck_files::switch_include_deck(
+            cx.model,
+            &mut cx.state.netlist,
+            deck,
+        );
     }
 }
 

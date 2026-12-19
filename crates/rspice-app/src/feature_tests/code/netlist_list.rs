@@ -402,3 +402,48 @@ fn the_page_reopens_every_decks_tab_and_its_includes_with_the_project() {
         netlist_document::NetlistTab::Deck(second)
     );
 }
+
+#[test]
+fn an_include_two_decks_read_switches_between_them_on_its_included_by_row() {
+    let folder = Folder::new();
+    folder.write("models.inc", ".model dmod d\n");
+    let deck = |name: &str| {
+        folder.write(
+            name,
+            format!("* {name}\n.include models.inc\nV1 in 0 1\nD1 in 0 dmod\n.op\n.end\n"),
+        )
+    };
+    let (a, b) = (deck("a.cir"), deck("b.cir"));
+    let mut app = app_with_deck(&a);
+    app.state.workbench.activate(Workspace::Netlist);
+    let mut replay = Replay::of(app);
+    // Each deck is checked in front, which finds the file it includes.
+    for _ in 0..10 {
+        replay.frames(Vec::new());
+    }
+    assert!(replay.app.state.open_deck_at(&b, false));
+    for _ in 0..10 {
+        replay.frames(Vec::new());
+    }
+    let (first, second) = (open_deck(&replay, "a.cir"), open_deck(&replay, "b.cir"));
+    let state = &mut replay.app.state;
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        first,
+        &folder.0.join("models.inc"),
+        state.workbench.messages(),
+    )
+    .expect("the include opens");
+
+    let controls = replay.frames(Vec::new());
+    only(&controls, "Included by", Role::ComboBox);
+    replay.click("Included by", Role::ComboBox);
+    replay.click("b.cir", Role::ListBoxOption);
+    assert!(matches!(
+        &replay.app.state.code.netlist.front,
+        netlist_document::NetlistTab::Include { deck: Some(deck), .. } if *deck == second
+    ));
+}
