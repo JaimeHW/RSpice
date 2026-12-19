@@ -104,11 +104,21 @@ fn models_draws_no_strip_for_its_one_page() {
     assert!(!descriptors[0].closable);
 }
 
+/// Every other workspace that opens documents draws its strip from the
+/// first one.
 #[test]
-fn non_design_strips_remain_reserved_for_multiple_open_documents() {
-    assert!(!document_strip_visible(Workspace::Project, 0));
-    assert!(!document_strip_visible(Workspace::Project, 1));
-    assert!(document_strip_visible(Workspace::Project, 2));
+fn a_workspace_draws_its_strip_from_its_first_document() {
+    for workspace in [
+        Workspace::Project,
+        Workspace::Simulate,
+        Workspace::Stimulus,
+        Workspace::Verify,
+        Workspace::Netlist,
+    ] {
+        assert!(!document_strip_visible(workspace, 0), "{workspace:?}");
+        assert!(document_strip_visible(workspace, 1), "{workspace:?}");
+        assert!(document_strip_visible(workspace, 2), "{workspace:?}");
+    }
 }
 
 #[test]

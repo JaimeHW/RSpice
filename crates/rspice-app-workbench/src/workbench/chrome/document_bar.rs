@@ -1095,12 +1095,14 @@ fn reconcile_document_registry(state: &mut impl DocumentSession) {
 }
 
 /// Whether `workspace`'s strip shows with `document_count` documents open.
-/// Results' shows from its first tab, the run the data browser picked: its
-/// "+" is where a new result document is made.
+/// A workspace that opens documents shows its strip from the first, so the
+/// tab says what is open and the strip does not appear and vanish as a
+/// second document opens and closes. Models is one fixed page, with nothing
+/// to switch to or close, and draws none.
 pub fn document_strip_visible(workspace: Workspace, document_count: usize) -> bool {
     match workspace {
-        Workspace::Design | Workspace::Results => document_count > 0,
-        _ => document_count > 1,
+        Workspace::Models => false,
+        _ => document_count > 0,
     }
 }
 
