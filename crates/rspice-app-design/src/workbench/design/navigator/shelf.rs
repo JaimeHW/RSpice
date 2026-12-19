@@ -129,7 +129,8 @@ pub(super) enum ShelfGlyph {
     Source,
     /// The amplifier triangle — the mockup's ▷ / △.
     Amp,
-    /// An AND gate's outline: the Logic & timing group and its parts.
+    /// An AND gate with its inputs and output: the Logic & timing group and
+    /// its parts.
     Gate,
     /// The event-driven squared plus — the mockup's ⊞.
     Event,
@@ -173,19 +174,38 @@ impl ShelfGlyph {
                 ));
             }
             Self::Gate => {
-                // A flat back and a half-round front, as wide as it is tall,
-                // over the slot the triangle fills.
-                let radius = 6.5 * scale;
+                // Two inputs into a flat back, a half-round front and the
+                // output, over the slot the triangle fills: without its
+                // leads the outline would read as the diode's letter D.
+                let radius = 5.0 * scale;
                 let centre = rect.center();
+                let back = -3.0 * scale;
+                let reach = 8.0 * scale;
                 let mut points = vec![
-                    centre + egui::vec2(-radius, radius),
-                    centre + egui::vec2(-radius, -radius),
+                    centre + egui::vec2(back, radius),
+                    centre + egui::vec2(back, -radius),
                 ];
                 points.extend((0..=12).map(|step| {
                     let angle = std::f32::consts::PI * (step as f32 / 12.0 - 0.5);
                     centre + egui::vec2(angle.cos(), angle.sin()) * radius
                 }));
                 painter.add(egui::Shape::closed_line(points, stroke));
+                for input in [-2.5 * scale, 2.5 * scale] {
+                    painter.line_segment(
+                        [
+                            centre + egui::vec2(-reach, input),
+                            centre + egui::vec2(back, input),
+                        ],
+                        stroke,
+                    );
+                }
+                painter.line_segment(
+                    [
+                        centre + egui::vec2(radius, 0.0),
+                        centre + egui::vec2(reach, 0.0),
+                    ],
+                    stroke,
+                );
             }
             Self::Event => {
                 let half = 7.0 * scale;
