@@ -321,6 +321,10 @@ pub enum ElementProvenance {
         model_type: String,
         role: CodeModelTranslationRole,
     },
+    /// The Verilog instance RSpice writes for a PSpice CONSTRAINT or PINDLY
+    /// U device: the module the device's sections describe, instanced on its
+    /// nodes under its name.
+    GeneratedPspiceHdl(Box<PspiceHdlDevice>),
 }
 
 /// What one native element does inside a translated XSPICE code model.
@@ -1167,6 +1171,44 @@ impl PspiceDelaySelect {
             Self::Circuit => circuit.map_or(PspiceUTimingMode::Typ, |circuit| circuit.mode(None)),
         }
     }
+}
+
+/// A PSpice CONSTRAINT or PINDLY device, as the Verilog module RSpice writes
+/// for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PspiceHdlDevice {
+    /// The module's name, which its text decides: devices whose modules read
+    /// the same share one.
+    pub module: String,
+    /// The module's Verilog text.
+    pub source: std::sync::Arc<str>,
+    /// The device's card, where its reports point.
+    pub card: NetlistSourceLocation,
+    /// Whether the module has a `MODE` parameter, which picks each DELAY's
+    /// minimum, typical or maximum as the line's `MNTYMXDLY` or the circuit's
+    /// `DIGMNTYMX` selects.
+    pub takes_delay_mode: bool,
+    /// The line's delay selection, I/O model, `IO_LEVEL` and power pins: a
+    /// node of the device at an analog node converts as any U device's pin
+    /// does.
+    pub timing: PspiceUTiming,
+    /// How each of the instance's nodes faces the module, in their order.
+    pub ports: Vec<PspiceHdlPort>,
+    /// For a PSpice RAM's write checks, how many of the instance's nodes
+    /// after the write enable are write data; the rest are address. The
+    /// checks are the RAM's timing card's, so the module is written once the
+    /// card is read, and the instance is dropped when the card checks
+    /// nothing.
+    pub ram_write_checks: Option<usize>,
+}
+
+/// How a node of a generated PSpice module's instance faces the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PspiceHdlPort {
+    Input,
+    Output,
+    /// A TRISTATE output, which releases its node while not enabled.
+    TristateOutput,
 }
 
 /// Switch initial state

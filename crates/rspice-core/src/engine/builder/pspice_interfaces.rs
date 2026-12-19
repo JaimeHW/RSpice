@@ -54,7 +54,7 @@ use crate::abort_signal::AbortSignal;
 use crate::expr::Expr;
 use crate::netlist::{
     Element, ElementKind, ElementProvenance, FlattenerConfig, ModelDef, Netlist, ParametricValue,
-    SourceSpec, XspicePort,
+    PspiceHdlPort, PspiceUTiming, SourceSpec, XspicePort,
 };
 use crate::xspice::{CodeModelRegistry, PortDirection};
 use crate::{SimulationError, Value};
@@ -301,12 +301,10 @@ fn interfaces(
     abort: &dyn AbortSignal,
 ) -> Result<InterfaceGeneration, SimulationError> {
     let mut generation = InterfaceGeneration::default();
-    if !elements.iter().any(|element| {
-        matches!(
-            &element.kind,
-            ElementKind::Xspice { pspice_u_timing: Some(timing), .. } if timing.power_pins.is_some()
-        )
-    }) {
+    if !elements
+        .iter()
+        .any(|element| u_device_timing(element).is_some_and(|timing| timing.power_pins.is_some()))
+    {
         return Ok(generation);
     }
     let defined = |name: &str| {
@@ -326,28 +324,69 @@ fn interfaces(
         let card = |name: &str| find_card(netlist, scoped, name);
         let analog = analog_nodes(elements, registry, &card);
         for (index, element) in elements.iter().enumerate() {
-            let ElementKind::Xspice {
-                model,
-                ports,
-                pspice_u_timing: Some(timing),
-                ..
-            } = &element.kind
-            else {
-                continue;
+            // The device's digital pins: port, slot, node, direction and
+            // whether the pin releases its node.
+            let mut device_pins = Vec::new();
+            let timing = match (&element.kind, &element.provenance) {
+                (_, ElementProvenance::GeneratedPspiceHdl(device)) => {
+                    for (port, (node, kind)) in element.nodes.iter().zip(&device.ports).enumerate()
+                    {
+                        let (direction, releases) = match kind {
+                            PspiceHdlPort::Input => (Direction::In, false),
+                            PspiceHdlPort::Output => (Direction::Out, false),
+                            PspiceHdlPort::TristateOutput => (Direction::Out, true),
+                        };
+                        device_pins.push((port, 0, node.as_str(), direction, releases));
+                    }
+                    &device.timing
+                }
+                (
+                    ElementKind::Xspice {
+                        model,
+                        ports,
+                        pspice_u_timing: Some(timing),
+                        ..
+                    },
+                    _,
+                ) => {
+                    if timing
+                        .timing_model
+                        .as_deref()
+                        .and_then(card)
+                        .is_some_and(|card| card.model_type.eq_ignore_ascii_case("DIG"))
+                    {
+                        continue;
+                    }
+                    let Some(code_model) =
+                        registry.get(card(model).map_or(model, |card| &card.model_type))
+                    else {
+                        continue;
+                    };
+                    let tristate = code_model.name().eq_ignore_ascii_case(TRISTATE_MODEL);
+                    for (port_index, (port, spec)) in
+                        ports.iter().zip(code_model.ports()).enumerate()
+                    {
+                        let direction = match spec.direction {
+                            _ if !port.is_digital() => continue,
+                            PortDirection::In => Direction::In,
+                            PortDirection::Out => Direction::Out,
+                            PortDirection::InOut => continue,
+                        };
+                        for (slot, node) in port.node_names().into_iter().enumerate() {
+                            device_pins.push((
+                                port_index,
+                                slot,
+                                node,
+                                direction,
+                                tristate && direction == Direction::Out,
+                            ));
+                        }
+                    }
+                    timing
+                }
+                _ => continue,
             };
             let Some((dpwr, dgnd)) = &timing.power_pins else {
-                continue;
-            };
-            if timing
-                .timing_model
-                .as_deref()
-                .and_then(card)
-                .is_some_and(|card| card.model_type.eq_ignore_ascii_case("DIG"))
-            {
-                continue;
-            }
-            let Some(code_model) = registry.get(card(model).map_or(model, |card| &card.model_type))
-            else {
                 continue;
             };
             let io = timing
@@ -357,57 +396,48 @@ fn interfaces(
                 .filter(|card| card.model_type.eq_ignore_ascii_case("UIO"))
                 .map(IoModel::read);
             let level = timing.io_level.unwrap_or(default_level);
-            let tristate = code_model.name().eq_ignore_ascii_case(TRISTATE_MODEL);
-            for (port_index, (port, spec)) in ports.iter().zip(code_model.ports()).enumerate() {
-                let direction = match spec.direction {
-                    _ if !port.is_digital() => continue,
-                    PortDirection::In => Direction::In,
-                    PortDirection::Out => Direction::Out,
-                    PortDirection::InOut => continue,
-                };
-                for (slot, node) in port.node_names().into_iter().enumerate() {
-                    if !analog.contains(&node.to_ascii_uppercase()) {
-                        continue;
-                    }
-                    let route = match &io {
-                        Some(io) => {
-                            digpowers.insert(io.power_supply().to_ascii_uppercase());
-                            let subcircuit = io.subcircuit(direction, level);
-                            if defined(&subcircuit) {
-                                Route::Deck {
-                                    io: Box::new(io.clone()),
-                                    subcircuit,
-                                    level,
-                                }
-                            } else {
-                                generation.missing.insert(subcircuit);
-                                Route::Net
+            for (port_index, slot, node, direction, releases) in device_pins {
+                if !analog.contains(&node.to_ascii_uppercase()) {
+                    continue;
+                }
+                let route = match &io {
+                    Some(io) => {
+                        digpowers.insert(io.power_supply().to_ascii_uppercase());
+                        let subcircuit = io.subcircuit(direction, level);
+                        if defined(&subcircuit) {
+                            Route::Deck {
+                                io: Box::new(io.clone()),
+                                subcircuit,
+                                level,
                             }
-                        }
-                        None => {
-                            digpowers.insert(DEFAULT_DIGPOWER.to_string());
-                            match &timing.io_model {
-                                Some(name) => generation.missing.insert(name.clone()),
-                                None => generation.unnamed.insert(element.name.clone()),
-                            };
+                        } else {
+                            generation.missing.insert(subcircuit);
                             Route::Net
                         }
-                    };
-                    if matches!(route, Route::Net) {
-                        generation.defaulted.insert(element.name.clone());
                     }
-                    pins.push(Pin {
-                        element: index,
-                        port: port_index,
-                        slot,
-                        node: node.to_string(),
-                        direction,
-                        releases: tristate && direction == Direction::Out,
-                        dpwr: dpwr.clone(),
-                        dgnd: dgnd.clone(),
-                        route,
-                    });
+                    None => {
+                        digpowers.insert(DEFAULT_DIGPOWER.to_string());
+                        match &timing.io_model {
+                            Some(name) => generation.missing.insert(name.clone()),
+                            None => generation.unnamed.insert(element.name.clone()),
+                        };
+                        Route::Net
+                    }
+                };
+                if matches!(route, Route::Net) {
+                    generation.defaulted.insert(element.name.clone());
                 }
+                pins.push(Pin {
+                    element: index,
+                    port: port_index,
+                    slot,
+                    node: node.to_string(),
+                    direction,
+                    releases,
+                    dpwr: dpwr.clone(),
+                    dgnd: dgnd.clone(),
+                    route,
+                });
             }
         }
     }
@@ -537,7 +567,11 @@ fn interfaces(
                 },
                 direction,
             ) => {
-                if direction == Direction::Out {
+                // Only a code model's output delay is shortened by its
+                // interface's switching time.
+                if direction == Direction::Out
+                    && matches!(elements[pin.element].kind, ElementKind::Xspice { .. })
+                {
                     generation.deck_outputs.push(output_delays::DeckOutput {
                         element: pin.element,
                         port: pin.port,
@@ -609,8 +643,11 @@ fn interfaces(
                 ));
             }
         }
-        if let ElementKind::Xspice { ports, .. } = &mut elements[pin.element].kind {
-            move_pin(&mut ports[pin.port], pin.slot, digital);
+        let element = &mut elements[pin.element];
+        match &mut element.kind {
+            ElementKind::Xspice { ports, .. } => move_pin(&mut ports[pin.port], pin.slot, digital),
+            // A generated module's instance: its port is its node.
+            _ => element.nodes[pin.port] = digital,
         }
     }
     flatten_calls(netlist, calls, elements, scoped_models, config, abort)?;
@@ -702,6 +739,11 @@ fn analog_nodes<'a>(
         }
     };
     for element in elements {
+        // A generated module's instance is a digital device: its pins at
+        // analog nodes are converted as a code model's are.
+        if matches!(element.provenance, ElementProvenance::GeneratedPspiceHdl(_)) {
+            continue;
+        }
         match &element.kind {
             ElementKind::Xspice { model, ports, .. } => {
                 let model = card(model).map_or(model.as_str(), |card| card.model_type.as_str());
@@ -787,6 +829,21 @@ fn read_voltages(expression: &str, add: &mut dyn FnMut(&str)) {
 }
 
 /// Whether a voltage source of the deck's has `net` for a terminal.
+/// The U-device record of a code model lowered from a U line, or of a
+/// module RSpice wrote for one.
+fn u_device_timing(element: &Element) -> Option<&PspiceUTiming> {
+    match (&element.kind, &element.provenance) {
+        (_, ElementProvenance::GeneratedPspiceHdl(device)) => Some(&device.timing),
+        (
+            ElementKind::Xspice {
+                pspice_u_timing, ..
+            },
+            _,
+        ) => pspice_u_timing.as_ref(),
+        _ => None,
+    }
+}
+
 fn sourced(elements: &[Element], net: &str) -> bool {
     elements.iter().any(|element| {
         matches!(element.kind, ElementKind::VoltageSource(_))

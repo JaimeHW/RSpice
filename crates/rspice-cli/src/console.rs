@@ -338,6 +338,16 @@ impl HdlOutputSink for HdlConsole {
 /// carry is left out.
 fn place(record: &HdlOutputRecord) -> String {
     let origin = &record.origin;
+    // A module RSpice wrote is placed at the card it was written for.
+    if let Some(card) = &origin.card {
+        return match card.path.as_deref() {
+            Some(path) => {
+                let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                format!(" ({file}:{}, {})", card.line, card.device)
+            }
+            None => format!(" (line {}, {})", card.line, card.device),
+        };
+    }
     let file = origin.file.rsplit(['/', '\\']).next().unwrap_or_default();
     match (file.is_empty() || origin.line == 0, origin.scope.is_empty()) {
         (true, true) => String::new(),

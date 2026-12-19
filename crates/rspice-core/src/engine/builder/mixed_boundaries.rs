@@ -27,9 +27,11 @@ pub(super) fn plan_conversions(
     let mut physical = BTreeSet::new();
     collect_flat_analog_nodes(&mut physical, circuit, flat_elements);
     let mut endpoints = BTreeMap::new();
+    let primitives = pspice_primitive_instances(flat_elements);
     for host in &circuit.mixed_signal_hosts {
+        let weight = discrete_endpoint_weight(host, &primitives);
         for node in host.boundary_port_nodes() {
-            *endpoints.entry(node).or_insert(0usize) += 1;
+            *endpoints.entry(node).or_insert(0usize) += weight;
         }
     }
     for instance in &circuit.xspice_instances {

@@ -924,7 +924,12 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
             }
         }
     }
-    for include in &netlist.veriloga_includes {
+    // A generated module is no file; its text is hashed with the includes.
+    for include in netlist
+        .veriloga_includes
+        .iter()
+        .filter(|include| include.generated_source.is_none())
+    {
         hash_dependency(
             hasher,
             &include.file_path.to_string_lossy(),

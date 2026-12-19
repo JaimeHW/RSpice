@@ -35,7 +35,8 @@ impl Engine {
         for include in &netlist.veriloga_includes {
             check_build_abort(abort)?;
             let path = &include.file_path;
-            if veriloga_cache::is_sealed_veriloga_virtual_path(path)
+            if include.generated_source.is_some()
+                || veriloga_cache::is_sealed_veriloga_virtual_path(path)
                 || !roots.insert((
                     veriloga_cache::canonicalize_for_cache(path),
                     &include.defines,

@@ -511,7 +511,11 @@ impl DeckContext {
         let sites = netlist
             .veriloga_includes
             .iter()
-            .filter(|include| !names_sealed_runtime(&include.file_path))
+            // A module RSpice wrote for a PSpice device is compiled from
+            // memory, not sealed as a source of the project.
+            .filter(|include| {
+                include.generated_source.is_none() && !names_sealed_runtime(&include.file_path)
+            })
             .map(|include| {
                 let owner = include
                     .origin

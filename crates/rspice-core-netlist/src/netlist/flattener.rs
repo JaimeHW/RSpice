@@ -1262,6 +1262,12 @@ impl<'a> Flattener<'a> {
     /// power pins and an RF port's reference plane, which expansion remaps the
     /// same way.
     fn visit_element_node_names_mut(element: &mut Element, visit: &mut impl FnMut(&mut String)) {
+        if let super::ElementProvenance::GeneratedPspiceHdl(device) = &mut element.provenance
+            && let Some((dpwr, dgnd)) = device.timing.power_pins.as_mut()
+        {
+            visit(dpwr);
+            visit(dgnd);
+        }
         use super::XspicePort;
 
         for node in &mut element.nodes {
@@ -2323,6 +2329,14 @@ impl<'a> Flattener<'a> {
                     model_type: model_type.clone(),
                     role: *role,
                 },
+                super::ElementProvenance::GeneratedPspiceHdl(device) => {
+                    let mut device = device.clone();
+                    if let Some((dpwr, dgnd)) = device.timing.power_pins.as_mut() {
+                        *dpwr = self.remap_node(dpwr, prefix, node_map);
+                        *dgnd = self.remap_node(dgnd, prefix, node_map);
+                    }
+                    super::ElementProvenance::GeneratedPspiceHdl(device)
+                }
             },
         }
     }

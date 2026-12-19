@@ -10,7 +10,7 @@ use crate::config::ExpressionDialect;
 use super::data_table::data_table_parameter_name_is_valid;
 use super::expr::{behavioral_expression_references_runtime_quantity, eval_expression};
 use super::include::{ExpandedSource, ExpandedSourceItem};
-use super::lexer::{LexError, TokenKind, parse_spice_value, tokenize};
+use super::lexer::{LexError, TokenKind, parse_spice_value, parse_spice_value_complete, tokenize};
 use super::mutual_inductor::{
     MutualInductorSemanticRecord, validate_mutual_inductor_semantic_records_with_abort,
 };
@@ -181,6 +181,7 @@ mod model_references;
 pub mod monte_carlo_identity;
 mod periodic_cards;
 mod psp_card;
+mod pspice_hdl;
 mod pspice_interface;
 mod pspice_stim;
 mod qpac_card;
@@ -1159,6 +1160,7 @@ fn parse_netlist_impl(
             )?;
         }
         normalize_pspice_u_timing_aliases_with_abort(&mut state, abort)?;
+        load_pspice_generated_hdl(&mut state)?;
         validate_timeint_option_aggregate(&mut state.options, lines.len())?;
         if let Some(error) = state.temperature_options.take_error() {
             return Err(error.into());
@@ -4095,6 +4097,170 @@ fn top_level_source_resolution_error(
     ))
 }
 
+/// Load the module each CONSTRAINT and PINDLY device was lowered to, once for
+/// every device that shares it, and give a module with a delay selection the
+/// one its device's `MNTYMXDLY`, or the circuit's `DIGMNTYMX`, makes: 1, 2 or
+/// 3 for the minimum, typical or maximum delays.
+fn load_pspice_generated_hdl(state: &mut ParseState) -> Result<(), ParseError> {
+    let circuit = state.options.digital_delay_select;
+    let models = state.models.clone();
+    let mut loaded = HashSet::new();
+    let mut includes = Vec::new();
+    let mut load = |elements: &mut Vec<Element>| -> Result<(), ParseError> {
+        let mut unchecked = HashSet::new();
+        for element in elements.iter_mut() {
+            if !write_pspice_ram_checks(element, &models, circuit)? {
+                unchecked.insert(element.name.clone());
+                continue;
+            }
+            let crate::netlist::ElementProvenance::GeneratedPspiceHdl(device) = &element.provenance
+            else {
+                continue;
+            };
+            if device.takes_delay_mode
+                && let ElementKind::Subcircuit { params, .. } = &mut element.kind
+            {
+                let mode = match device.timing.delay_select.mode(circuit) {
+                    PspiceUTimingMode::Min => 1.0,
+                    PspiceUTimingMode::Typ => 2.0,
+                    PspiceUTimingMode::Max => 3.0,
+                };
+                params.push(("MODE".to_owned(), ParametricValue::Resolved(mode)));
+            }
+            if loaded.insert(device.module.clone()) {
+                includes.push(VerilogAInclude::generated(
+                    &device.module,
+                    device.source.clone(),
+                    device.card.clone(),
+                ));
+            }
+        }
+        elements.retain(|element| !unchecked.contains(&element.name));
+        Ok(())
+    };
+    load(&mut state.elements)?;
+    let mut subcircuits: Vec<&mut SubcircuitDef> = state.subcircuits.iter_mut().collect();
+    while let Some(subcircuit) = subcircuits.pop() {
+        load(&mut subcircuit.elements)?;
+        subcircuits.extend(subcircuit.nested_subcircuits.iter_mut());
+    }
+    state.veriloga_includes.extend(includes);
+    Ok(())
+}
+
+/// Write the module of a PSpice RAM's write checks from its URAM card:
+/// TSUDEW and TSUAEW, the data's and the address's setup before the write
+/// enable rises; THDEW and THAEW, their hold after it falls; TWEWH and
+/// TWEWL, its least high and low widths. Each is the minimum, typical or
+/// maximum the device's delay selection picks, estimated as a delay is.
+/// `false` when the card checks nothing, and the instance goes; `true` for
+/// any other element.
+fn write_pspice_ram_checks(
+    element: &mut Element,
+    models: &[ModelDef],
+    circuit: Option<PspiceDelaySelect>,
+) -> Result<bool, ParseError> {
+    let crate::netlist::ElementProvenance::GeneratedPspiceHdl(device) = &mut element.provenance
+    else {
+        return Ok(true);
+    };
+    let Some(data) = device.ram_write_checks else {
+        return Ok(true);
+    };
+    let line = device.card.line;
+    let Some(card) = device.timing.timing_model.as_deref().and_then(|name| {
+        models
+            .iter()
+            .find(|model| model.name.eq_ignore_ascii_case(name))
+            .filter(|model| model.model_type.eq_ignore_ascii_case("URAM"))
+    }) else {
+        return Ok(false);
+    };
+    let ram = element
+        .name
+        .strip_suffix(elements::PSPICE_RAM_WRITE_CHECKS)
+        .unwrap_or(&element.name)
+        .to_owned();
+    let mode = device.timing.delay_select.mode(circuit);
+    let time = |stem: &str| -> Result<Value, ParseError> {
+        let [typical, minimum, maximum] = ["TY", "MN", "MX"].map(|level| format!("{stem}{level}"));
+        match pspice_timing_delay_estimate(card, &[&typical, &minimum, &maximum], mode) {
+            None => Ok(0.0),
+            Some(PspiceTimingDelay::Numeric(value)) => Ok(value),
+            Some(PspiceTimingDelay::Expr(text)) => Err(ParseError::Syntax {
+                line,
+                message: format!(
+                    "PSpice RAM U-device '{ram}' has {stem} {{{text}}} on its timing card '{}'; \
+                     RSpice reads a RAM's setup, hold and width times as numbers",
+                    card.name
+                ),
+            }),
+        }
+    };
+    let enable = &element.nodes[0];
+    let data_nodes = element.nodes[1..=data].join(" ");
+    let address_nodes = element.nodes[1 + data..].join(" ");
+    let address = element.nodes.len() - 1 - data;
+    let mut sections = String::new();
+    for (stem, edge, nodes, count, field) in [
+        ("TSUDEW", "LH", &data_nodes, data, "SETUPTIME"),
+        ("TSUAEW", "LH", &address_nodes, address, "SETUPTIME"),
+        ("THDEW", "HL", &data_nodes, data, "HOLDTIME"),
+        ("THAEW", "HL", &address_nodes, address, "HOLDTIME"),
+    ] {
+        let value = time(stem)?;
+        if value > 0.0 && count > 0 {
+            sections.push_str(&format!(
+                "SETUP_HOLD: CLOCK {edge} = {enable} DATA({count}) = {nodes} {field} = {value:e}\n"
+            ));
+        }
+    }
+    let (high, low) = (time("TWEWH")?, time("TWEWL")?);
+    if high > 0.0 || low > 0.0 {
+        sections.push_str(&format!("WIDTH: NODE = {enable}"));
+        if high > 0.0 {
+            sections.push_str(&format!(" MIN_HI = {high:e}"));
+        }
+        if low > 0.0 {
+            sections.push_str(&format!(" MIN_LO = {low:e}"));
+        }
+        sections.push('\n');
+    }
+    if sections.is_empty() {
+        return Ok(false);
+    }
+    let names: Vec<String> = element
+        .nodes
+        .iter()
+        .map(|node| node.to_ascii_uppercase())
+        .collect();
+    let evaluate = |text: &str| {
+        parse_spice_value_complete(text).map_err(|_| format!("reads '{text}' as no time"))
+    };
+    let resolve = |[minimum, typical, maximum]: [Option<Value>; 3]| {
+        [minimum, typical, maximum].map(|value| value.unwrap_or(0.0))
+    };
+    let generated = pspice_hdl::generate(
+        pspice_hdl::Pins::Constraint { inputs: &names },
+        &sections,
+        &evaluate,
+        &resolve,
+    )
+    .map_err(|message| ParseError::Syntax {
+        line,
+        message: format!("PSpice RAM U-device '{ram}''s write checks {message}"),
+    })?;
+    device.module = generated.module.clone();
+    device.source = generated.source.into();
+    device.ports = generated.directions;
+    element.kind = ElementKind::Subcircuit {
+        subckt_name: generated.module,
+        params: Vec::new(),
+    };
+    element.nodes = generated.ports;
+    Ok(true)
+}
+
 fn normalize_pspice_u_timing_aliases_with_abort(
     state: &mut ParseState,
     abort: &dyn AbortSignal,
@@ -4814,13 +4980,36 @@ enum PspiceTimingDelay {
     Expr(String),
 }
 
+/// Which of a delay's typical, minimum and maximum values `delay_mode`
+/// takes, as ngspice-46 estimates it (frontend/udevices.c:2972
+/// estimate_delay): MNTYMXDLY 1 takes the minimum and 3 the maximum when
+/// given; otherwise, and for 2, the typical value, else the mean of the
+/// minimum and the maximum, which `mean` makes, else the maximum, else the
+/// minimum (:2911 estimate_typ).
+pub(super) fn pspice_delay_choice<T>(
+    typical: Option<T>,
+    minimum: Option<T>,
+    maximum: Option<T>,
+    delay_mode: PspiceUTimingMode,
+    mean: impl FnOnce(T, T) -> T,
+) -> Option<T> {
+    match delay_mode {
+        PspiceUTimingMode::Min if minimum.is_some() => return minimum,
+        PspiceUTimingMode::Max if maximum.is_some() => return maximum,
+        _ => {}
+    }
+    if typical.is_some() {
+        return typical;
+    }
+    match (minimum, maximum) {
+        (Some(low), Some(high)) => Some(mean(low, high)),
+        (minimum, maximum) => maximum.or(minimum),
+    }
+}
+
 /// The delay a timing model gives by its typical, minimum and maximum
-/// parameters (`source_names`, in that order), as ngspice-46 estimates it
-/// (frontend/udevices.c:2972 estimate_delay): MNTYMXDLY 1 takes the minimum
-/// and 3 the maximum when the model gives it; otherwise, and for 2, the
-/// typical value, else the mean of the minimum and the maximum, else the
-/// maximum, else the minimum (:2911 estimate_typ). A value written with a
-/// leading `-` counts as not given.
+/// parameters (`source_names`, in that order), as [`pspice_delay_choice`]
+/// picks it. A value written with a leading `-` counts as not given.
 fn pspice_timing_delay_estimate(
     timing_model: &ModelDef,
     source_names: &[&str],
@@ -4842,30 +5031,22 @@ fn pspice_timing_delay_estimate(
             .filter(|(_, expr)| !expr.trim_start().starts_with('-'))
             .map(|(_, expr)| PspiceTimingDelay::Expr(expr.clone()))
     };
-    let (typical, minimum, maximum) = (given(0), given(1), given(2));
-    match delay_mode {
-        PspiceUTimingMode::Min if minimum.is_some() => return minimum,
-        PspiceUTimingMode::Max if maximum.is_some() => return maximum,
-        _ => {}
-    }
-    if typical.is_some() {
-        return typical;
-    }
     let text = |delay: PspiceTimingDelay| match delay {
         PspiceTimingDelay::Numeric(value) => format!("{value:e}"),
         PspiceTimingDelay::Expr(expr) => expr,
     };
-    match (minimum, maximum) {
-        (Some(PspiceTimingDelay::Numeric(low)), Some(PspiceTimingDelay::Numeric(high))) => {
-            Some(PspiceTimingDelay::Numeric((low + high) / 2.0))
-        }
-        (Some(low), Some(high)) => Some(PspiceTimingDelay::Expr(format!(
-            "(({})+({}))/2",
-            text(low),
-            text(high)
-        ))),
-        (minimum, maximum) => maximum.or(minimum),
-    }
+    pspice_delay_choice(
+        given(0),
+        given(1),
+        given(2),
+        delay_mode,
+        |low, high| match (low, high) {
+            (PspiceTimingDelay::Numeric(low), PspiceTimingDelay::Numeric(high)) => {
+                PspiceTimingDelay::Numeric((low + high) / 2.0)
+            }
+            (low, high) => PspiceTimingDelay::Expr(format!("(({})+({}))/2", text(low), text(high))),
+        },
+    )
 }
 
 /// The one delay a code model takes for a rising and a falling one: the

@@ -92,6 +92,7 @@ fn a_testbench_error_crosses_the_worker_and_its_other_output_does_not() {
             scope: "tb".to_owned(),
             file: "tb.sv".to_owned(),
             line: 14,
+            card: None,
         },
     };
     let error = record(HdlSeverity::Error, "out stuck low at 2 ns\n");
@@ -137,6 +138,7 @@ fn checks_cross_the_worker_field_for_field() {
                 scope: "tb_ldo".to_owned(),
                 file: "tb_ldo.vams".to_owned(),
                 line: 40,
+                card: None,
             },
         }],
         assertions: vec![

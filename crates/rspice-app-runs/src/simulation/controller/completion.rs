@@ -1221,6 +1221,7 @@ mod tests {
                 scope: "tb".to_owned(),
                 file: "tb.v".to_owned(),
                 line,
+                card: None,
             },
         }
     }

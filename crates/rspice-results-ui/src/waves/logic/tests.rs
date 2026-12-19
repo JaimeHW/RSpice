@@ -618,6 +618,7 @@ fn hdl_diagnostic(
             scope: "tb".to_owned(),
             file: "tb_ldo_full.vams".to_owned(),
             line: 40,
+            card: None,
         },
     }
 }

@@ -1961,6 +1961,11 @@ impl PreparedRunSnapshot {
             .collect::<HashSet<_>>();
         let mut observed_veriloga_bindings = HashSet::new();
         for include in &parsed_netlist.veriloga_includes {
+            // A module RSpice wrote for a PSpice device is compiled from
+            // memory; it is no sealed runtime.
+            if include.generated_source.is_some() {
+                continue;
+            }
             if include.selected_module.is_some() {
                 return Err(PreparationError::new(
                     PreparationStage::ModelBindings,

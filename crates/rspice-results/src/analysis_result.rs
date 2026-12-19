@@ -742,6 +742,7 @@ mod verdict_tests {
                 scope: "xtb".into(),
                 file: "tb.v".into(),
                 line: 3,
+                card: None,
             },
         }
     }

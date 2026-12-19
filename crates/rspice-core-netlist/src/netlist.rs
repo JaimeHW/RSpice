@@ -2044,9 +2044,32 @@ pub struct VerilogAInclude {
     /// The file and line that wrote the directive, which is also the directory
     /// a relative source path resolves against.
     pub origin: NetlistSourceLocation,
+    /// The text of a module RSpice wrote for a PSpice CONSTRAINT or PINDLY
+    /// device, compiled from memory; `file_path` is then only its name.
+    pub generated_source: Option<std::sync::Arc<str>>,
 }
 
 impl VerilogAInclude {
+    /// The include of `module`, which RSpice wrote as `source` for the card
+    /// at `origin`.
+    pub fn generated(
+        module: &str,
+        source: std::sync::Arc<str>,
+        origin: NetlistSourceLocation,
+    ) -> Self {
+        Self {
+            file_path: PathBuf::from(format!("{module}.v")),
+            model_name: None,
+            selected_module: Some(module.to_owned()),
+            discipline_resolution: None,
+            defines: Vec::new(),
+            undefines: Vec::new(),
+            include_paths: Vec::new(),
+            origin,
+            generated_source: Some(source),
+        }
+    }
+
     /// A card with its own compilation settings compiles separately.
     pub fn standalone(&self) -> bool {
         self.standalone_option().is_some()
@@ -3559,6 +3582,10 @@ impl Netlist {
         }
         for (index, include) in self.veriloga_includes.iter_mut().enumerate() {
             poll_parse_abort(abort, index)?;
+            // A generated module is not a file.
+            if include.generated_source.is_some() {
+                continue;
+            }
             let Some(spelling) = include.file_path.to_str().map(str::to_owned) else {
                 continue;
             };
@@ -15067,185 +15094,190 @@ mod tests {
         }
     }
 
+    /// A generated PSpice device's instance, its record, and the text of the
+    /// module it instances, which the netlist loads from memory.
+    fn pspice_generated_device<'a>(
+        netlist: &'a Netlist,
+        name: &str,
+    ) -> (&'a Element, &'a PspiceHdlDevice, &'a str) {
+        let element = netlist
+            .elements
+            .iter()
+            .find(|element| element.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} exists"));
+        let ElementProvenance::GeneratedPspiceHdl(device) = &element.provenance else {
+            panic!("{name} instances a generated module: {element:?}");
+        };
+        let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+            panic!("{name} is a module instance: {element:?}");
+        };
+        assert_eq!(subckt_name, &device.module);
+        let include = netlist
+            .veriloga_includes
+            .iter()
+            .find(|include| include.selected_module.as_deref() == Some(device.module.as_str()))
+            .expect("the module is loaded");
+        let source = include
+            .generated_source
+            .as_deref()
+            .expect("the module is compiled from memory");
+        assert_eq!(source, &*device.source);
+        (element, device, source)
+    }
+
+    /// The delay selection a generated instance was given, if any.
+    fn pspice_generated_mode(element: &Element) -> Option<f64> {
+        let ElementKind::Subcircuit { params, .. } = &element.kind else {
+            return None;
+        };
+        params
+            .iter()
+            .find(|(name, _)| name == "MODE")
+            .map(|(_, value)| match value {
+                ParametricValue::Resolved(value) => *value,
+                other => panic!("MODE is a number: {other:?}"),
+            })
+    }
+
+    fn nodes(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// A PINDLY is one module on its nodes, inputs first, under its own name.
+    /// A DELAY's unspecified typical value is the mean of its minimum and
+    /// maximum, as a timing model's is.
     #[test]
-    fn pspice_u_pindly_lowers_outputs_to_delayed_buffers() {
+    fn a_pindly_device_is_one_generated_module_on_its_nodes() {
         let netlist = Netlist::parse(
-            "pspice u pindly buffers\n\
+            "pspice u pindly\n\
              U20 PINDLY(2,0,1) $G_DPWR $G_DGND int1 int2 ref out1 out2 IO_STD\n\
              + PINDLY:\n\
              +   out1 out2 = {CASE(DELAY(2ns,-1,6ns))}\n\
              .end\n",
         )
-        .expect("PSpice PINDLY should lower delayed outputs to d_buffer instances");
+        .expect("the PINDLY lowers to a module");
 
-        assert_eq!(netlist.elements.len(), 2);
-        assert_eq!(netlist.elements[0].name, "U20_0");
-        assert_eq!(netlist.elements[1].name, "U20_1");
-
-        match &netlist.elements[1].kind {
-            ElementKind::Xspice {
-                model,
-                ports,
-                params,
-                ..
-            } => {
-                assert_eq!(model, "d_buffer");
-                assert_eq!(
-                    ports,
-                    &[
-                        XspicePort::Digital("INT2".to_string()),
-                        XspicePort::Digital("OUT2".to_string())
-                    ]
-                );
-                assert!(params.iter().any(|(name, value)| {
-                    name == "rise_delay" && (*value - 4.0e-9).abs() < 1.0e-21
-                }));
-                assert!(params.iter().any(|(name, value)| {
-                    name == "fall_delay" && (*value - 4.0e-9).abs() < 1.0e-21
-                }));
-            }
-            other => panic!("expected PINDLY buffer lowering, got {other:?}"),
-        }
+        assert_eq!(netlist.elements.len(), 1);
+        assert_eq!(netlist.veriloga_includes.len(), 1);
+        let (element, device, source) = pspice_generated_device(&netlist, "U20");
+        assert_eq!(
+            element.nodes,
+            nodes(&["INT1", "INT2", "REF", "OUT1", "OUT2"])
+        );
+        use PspiceHdlPort::{Input, Output};
+        assert_eq!(device.ports, [Input, Input, Input, Output, Output]);
+        assert_eq!(device.timing.io_model.as_deref(), Some("IO_STD"));
+        assert!(device.takes_delay_mode);
+        assert_eq!(pspice_generated_mode(element), Some(2.0));
+        assert!(
+            source.contains("(MODE == 1 ? 64'd2000000 : (MODE == 3 ? 64'd6000000 : 64'd4000000))"),
+            "{source}"
+        );
     }
 
     #[test]
-    fn pspice_u_pindly_tristate_lowers_active_low_enable() {
+    fn a_pindly_tristate_output_releases_its_node_while_disabled() {
         let netlist = Netlist::parse(
             "pspice u pindly tristate\n\
              U21 PINDLY(1,1,0) $G_DPWR $G_DGND internal oebar output IO_HCT\n\
              + TRISTATE:\n\
              +   ENABLE LO = oebar\n\
-             +   output = {CASE(TRN_Z$, DELAY(-1,15ns,25ns))}\n\
+             +   output = {CASE(TRN_Z$, DELAY(-1,15ns,25ns), DELAY(-1,15ns,25ns))}\n\
              .end\n",
         )
-        .expect("PSpice PINDLY TRISTATE should lower to d_tristate");
+        .expect("the PINDLY lowers to a module");
 
-        assert_eq!(netlist.elements.len(), 1);
-        match &netlist.elements[0].kind {
-            ElementKind::Xspice {
-                model,
-                ports,
-                params,
-                ..
-            } => {
-                assert_eq!(model, "d_tristate");
-                assert_eq!(
-                    ports,
-                    &[
-                        XspicePort::Digital("INTERNAL".to_string()),
-                        XspicePort::DigitalInverted("OEBAR".to_string()),
-                        XspicePort::Digital("OUTPUT".to_string())
-                    ]
-                );
-                assert!(params.iter().any(|(name, value)| {
-                    name == "delay" && (*value - 15.0e-9).abs() < 1.0e-21
-                }));
-            }
-            other => panic!("expected PINDLY tristate lowering, got {other:?}"),
-        }
+        let (element, device, source) = pspice_generated_device(&netlist, "U21");
+        assert_eq!(element.nodes, nodes(&["INTERNAL", "OEBAR", "OUTPUT"]));
+        use PspiceHdlPort::{Input, TristateOutput};
+        assert_eq!(device.ports, [Input, Input, TristateOutput]);
+        // Active low: 0 passes the input, 1 releases the node, X is X.
+        assert!(
+            source.contains(
+                "on = p1 === 1'b0 ? (p0 === 1'bz ? 1'bx : p0) : (p1 === 1'b1 ? 1'bz : 1'bx);"
+            ),
+            "{source}"
+        );
     }
 
-    /// ngspice-46 lowers a PINDLY output to the shortest of its CASE's
-    /// delays (frontend/udevices.c:955, logicexp.c:1754 extract_delay): the
-    /// 74HCT125 of behav-tristate.cir, DELAY(-1,15NS,28NS) among
-    /// DELAY(-1,16NS,29NS), drives its output 15 ns after the input changes.
+    /// Each CASE branch keeps its own delay, chosen by the transition it
+    /// matches. ngspice-46 lowers the output to the shortest of them
+    /// (frontend/udevices.c:955), which made the 74HCT125 of
+    /// behav-tristate.cir drive every transition after 15 ns.
     #[test]
-    fn pspice_u_pindly_takes_the_shortest_case_delay() {
+    fn a_pindly_case_keeps_each_branch_delay() {
         let netlist = Netlist::parse(
-            "pspice u pindly shortest delay\n\
+            "pspice u pindly case\n\
              U24 PINDLY(1,1,0) $G_DPWR $G_DGND internal oebar output IO_HCT\n\
              + TRISTATE:\n\
              +   ENABLE LO = oebar\n\
              +   output = {CASE(TRN_Z$, DELAY(-1,16NS,28NS), (TRN_LH | TRN_HL), DELAY(-1,15NS,25NS), DELAY(-1,17NS,29NS))}\n\
              .end\n",
         )
-        .expect("PSpice PINDLY TRISTATE should lower to d_tristate");
+        .expect("the PINDLY lowers to a module");
 
-        match &netlist.elements[0].kind {
-            ElementKind::Xspice { params, .. } => {
-                assert!(
-                    params
-                        .iter()
-                        .any(|(name, value)| name == "delay" && (*value - 15.0e-9).abs() < 1.0e-21),
-                    "{params:?}"
-                );
-            }
-            other => panic!("expected PINDLY tristate lowering, got {other:?}"),
+        let (_, _, source) = pspice_generated_device(&netlist, "U24");
+        for typical in ["64'd16000000", "64'd15000000", "64'd17000000"] {
+            assert!(source.contains(typical), "{typical} in {source}");
         }
     }
 
     #[test]
-    fn pspice_u_pindly_reads_mntymxdly_two_as_typical() {
+    fn mntymxdly_selects_a_generated_modules_delays() {
+        for (selector, mode) in [("2", 2.0), ("3", 3.0), ("{dlymode}", 1.0)] {
+            let netlist = Netlist::parse(&format!(
+                "pspice u pindly delay selection\n\
+                 .param dlymode=1\n\
+                 U22 PINDLY(1,0,0) $G_DPWR $G_DGND internal output IO_STD MNTYMXDLY={selector}\n\
+                 + PINDLY:\n\
+                 +   output = {{CASE(DELAY(2ns,4ns,8ns))}}\n\
+                 .end\n",
+            ))
+            .expect("the PINDLY lowers to a module");
+            let (element, _, _) = pspice_generated_device(&netlist, "U22");
+            assert_eq!(pspice_generated_mode(element), Some(mode), "{selector}");
+        }
+    }
+
+    /// A device whose selector is 0 or unset takes the circuit's DIGMNTYMX,
+    /// read after the device's line.
+    #[test]
+    fn digmntymx_selects_a_generated_modules_delays() {
         let netlist = Netlist::parse(
-            "pspice u pindly typical delay mode\n\
-             U22 PINDLY(1,0,0) $G_DPWR $G_DGND internal output IO_STD MNTYMXDLY=2\n\
+            "pspice u pindly circuit delay selection\n\
+             U22 PINDLY(1,0,0) $G_DPWR $G_DGND internal output IO_STD\n\
              + PINDLY:\n\
              +   output = {CASE(DELAY(2ns,4ns,8ns))}\n\
+             .options digmntymx=1\n\
              .end\n",
         )
-        .expect("PSpice PINDLY should read MNTYMXDLY=2 as typical delay");
-
-        match &netlist.elements[0].kind {
-            ElementKind::Xspice { params, .. } => {
-                assert!(params.iter().any(|(name, value)| {
-                    name == "rise_delay" && (*value - 4.0e-9).abs() < 1.0e-21
-                }));
-            }
-            other => panic!("expected PINDLY buffer lowering, got {other:?}"),
-        }
+        .expect("the PINDLY lowers to a module");
+        let (element, _, _) = pspice_generated_device(&netlist, "U22");
+        assert_eq!(pspice_generated_mode(element), Some(1.0));
     }
 
     #[test]
-    fn pspice_u_pindly_honors_mntymxdly_max_mode() {
-        let netlist = Netlist::parse(
-            "pspice u pindly max delay mode\n\
-             U22 PINDLY(1,0,0) $G_DPWR $G_DGND internal output IO_STD MNTYMXDLY=3\n\
+    fn a_pindly_output_without_a_delay_rule_is_refused() {
+        let error = Netlist::parse(
+            "pspice u pindly missing rule\n\
+             U25 PINDLY(2,0,0) $G_DPWR $G_DGND a b y z IO_STD\n\
              + PINDLY:\n\
-             +   output = {CASE(DELAY(2ns,4ns,8ns))}\n\
+             +   y = {DELAY(1ns,2ns,3ns)}\n\
              .end\n",
         )
-        .expect("PSpice PINDLY should honor MNTYMXDLY=3 as max delay");
-
-        match &netlist.elements[0].kind {
-            ElementKind::Xspice { params, .. } => {
-                assert!(params.iter().any(|(name, value)| {
-                    name == "rise_delay" && (*value - 8.0e-9).abs() < 1.0e-21
-                }));
-                assert!(params.iter().any(|(name, value)| {
-                    name == "fall_delay" && (*value - 8.0e-9).abs() < 1.0e-21
-                }));
-            }
-            other => panic!("expected PINDLY buffer lowering, got {other:?}"),
-        }
+        .expect_err("z has no rule");
+        assert!(
+            error.to_string().contains(
+                "PSpice PINDLY U-device 'U25' gives its output Z no delay rule in a PINDLY or TRISTATE section"
+            ),
+            "{error}"
+        );
     }
 
+    /// A CONSTRAINT's checks are a module that drives nothing: every node is
+    /// one of its inputs, and it has no delays to select.
     #[test]
-    fn pspice_u_pindly_honors_parametric_mntymxdly_min_mode() {
-        let netlist = Netlist::parse(
-            "pspice u pindly parametric min delay mode\n\
-             .param dlymode=1\n\
-             U23 PINDLY(1,0,0) $G_DPWR $G_DGND internal output IO_STD MNTYMXDLY={dlymode}\n\
-             + PINDLY:\n\
-             +   output = {CASE(DELAY(2ns,4ns,8ns))}\n\
-             .end\n",
-        )
-        .expect("PSpice PINDLY should resolve parametric MNTYMXDLY");
-
-        match &netlist.elements[0].kind {
-            ElementKind::Xspice { params, .. } => {
-                assert!(params.iter().any(|(name, value)| {
-                    name == "rise_delay" && (*value - 2.0e-9).abs() < 1.0e-21
-                }));
-                assert!(params.iter().any(|(name, value)| {
-                    name == "fall_delay" && (*value - 2.0e-9).abs() < 1.0e-21
-                }));
-            }
-            other => panic!("expected PINDLY buffer lowering, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pspice_u_constraint_accepts_timing_check_sections_without_outputs() {
+    fn a_constraint_device_is_one_generated_module_that_drives_nothing() {
         let netlist = Netlist::parse(
             "pspice u constraint timing checks\n\
              U24 CONSTRAINT(3) $G_DPWR $G_DGND clk data en IO_STD IO_LEVEL=0\n\
@@ -15262,12 +15294,49 @@ mod tests {
              +   SETUPTIME = 6ns\n\
              .end\n",
         )
-        .expect("PSpice CONSTRAINT timing checks should parse as non-driving metadata");
+        .expect("the CONSTRAINT lowers to a module");
 
-        assert!(
-            netlist.elements.is_empty(),
-            "CONSTRAINT should not emit circuit-driving elements"
-        );
+        assert_eq!(netlist.elements.len(), 1);
+        let (element, device, source) = pspice_generated_device(&netlist, "U24");
+        assert_eq!(element.nodes, nodes(&["CLK", "DATA", "EN"]));
+        assert_eq!(device.ports, [PspiceHdlPort::Input; 3]);
+        assert!(!device.takes_delay_mode);
+        assert_eq!(pspice_generated_mode(element), None);
+        assert!(source.contains("$warning("), "{source}");
+    }
+
+    /// Devices whose modules read the same load one module.
+    #[test]
+    fn devices_whose_modules_read_the_same_share_one() {
+        let netlist = Netlist::parse(
+            "pspice u shared module\n\
+             U1 CONSTRAINT(2) $G_DPWR $G_DGND clk data IO_STD\n\
+             + SETUP_HOLD: CLOCK LH = clk DATA(1) = data SETUPTIME = 6ns\n\
+             U2 CONSTRAINT(2) $G_DPWR $G_DGND clk data IO_STD\n\
+             + SETUP_HOLD: CLOCK LH = clk DATA(1) = data SETUPTIME = 6ns\n\
+             U3 CONSTRAINT(2) $G_DPWR $G_DGND clk data IO_STD\n\
+             + SETUP_HOLD: CLOCK LH = clk DATA(1) = data SETUPTIME = 7ns\n\
+             .end\n",
+        )
+        .expect("the CONSTRAINTs lower to modules");
+
+        let module = |name| pspice_generated_device(&netlist, name).1.module.clone();
+        assert_eq!(module("U1"), module("U2"));
+        assert_ne!(module("U1"), module("U3"));
+        assert_eq!(netlist.veriloga_includes.len(), 2);
+    }
+
+    /// A CONSTRAINT with nothing to check is nothing.
+    #[test]
+    fn a_constraint_without_sections_is_nothing() {
+        let netlist = Netlist::parse(
+            "pspice u constraint without checks\n\
+             U1 CONSTRAINT(1) $G_DPWR $G_DGND clk IO_STD\n\
+             .end\n",
+        )
+        .expect("the CONSTRAINT parses");
+        assert!(netlist.elements.is_empty());
+        assert!(netlist.veriloga_includes.is_empty());
     }
 
     /// The compiled stimulus program attached to a lowered STIM instance.
@@ -15303,17 +15372,24 @@ mod tests {
         netlist
             .elements
             .iter()
-            .filter_map(|element| match &element.kind {
-                ElementKind::Xspice {
-                    pspice_u_timing: Some(timing),
-                    ..
-                } => Some((
+            .filter_map(|element| {
+                let timing = match (&element.kind, &element.provenance) {
+                    (
+                        ElementKind::Xspice {
+                            pspice_u_timing: Some(timing),
+                            ..
+                        },
+                        _,
+                    ) => timing,
+                    (_, ElementProvenance::GeneratedPspiceHdl(device)) => &device.timing,
+                    _ => return None,
+                };
+                Some((
                     element.name.as_str(),
                     timing.timing_model.as_deref(),
                     timing.io_model.as_deref(),
                     timing.io_level,
-                )),
-                _ => None,
+                ))
             })
             .collect()
     }

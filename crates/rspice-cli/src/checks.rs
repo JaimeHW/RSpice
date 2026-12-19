@@ -216,5 +216,10 @@ pub(crate) fn hdl_json(record: &HdlOutputRecord) -> Option<serde_json::Value> {
         "scope": record.origin.scope,
         "file": record.origin.file,
         "line": record.origin.line,
+        "card": record.origin.card.as_ref().map(|card| serde_json::json!({
+            "device": card.device,
+            "path": card.path,
+            "line": card.line,
+        })),
     }))
 }

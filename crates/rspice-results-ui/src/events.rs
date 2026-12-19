@@ -1586,6 +1586,7 @@ mod tests {
                 scope: "tb.dut".to_owned(),
                 file: "dut.va".to_owned(),
                 line: 12,
+                card: None,
             },
         }
     }

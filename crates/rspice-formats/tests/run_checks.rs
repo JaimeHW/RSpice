@@ -23,6 +23,7 @@ fn checks() -> RunChecks {
                 scope: "xtb".into(),
                 file: "tb_ldo_fail.vams".into(),
                 line: 40,
+                card: None,
             },
         }],
         assertions: vec![

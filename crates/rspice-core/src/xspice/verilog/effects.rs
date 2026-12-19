@@ -416,6 +416,7 @@ impl HdlEffects {
                         scope: String::new(),
                         file: String::new(),
                         line: 0,
+                        card: None,
                     },
                 });
             }
@@ -572,11 +573,13 @@ impl HdlEffects {
                 scope,
                 file: line.file.to_string(),
                 line: line.line,
+                card: None,
             },
             None => HdlOrigin {
                 scope,
                 file: String::new(),
                 line: 0,
+                card: None,
             },
         }
     }
@@ -614,6 +617,7 @@ impl HdlEffects {
                 scope: String::new(),
                 file: String::new(),
                 line: 0,
+                card: None,
             },
         });
     }
@@ -645,6 +649,7 @@ impl HdlEffects {
                 scope: String::new(),
                 file: origin.map_or_else(String::new, |origin| origin.file.to_string()),
                 line: origin.map_or(0, |origin| origin.line),
+                card: None,
             },
         });
     }

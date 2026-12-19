@@ -197,6 +197,23 @@ pub struct HdlOrigin {
     pub file: String,
     /// Its line, one-based; zero when unknown.
     pub line: u32,
+    /// The deck card the call's module was written for, where RSpice wrote
+    /// the module itself: a PSpice CONSTRAINT or PINDLY device. `file` and
+    /// `line` are then the generated module's.
+    #[serde(default)]
+    pub card: Option<HdlCard>,
+}
+
+/// The deck card of a PSpice device whose checks or delays RSpice runs as a
+/// module it wrote.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HdlCard {
+    /// The device's name in the flattened deck, as `%m` prints it.
+    pub device: String,
+    /// The file that wrote the card; `None` for a deck read from memory.
+    pub path: Option<String>,
+    /// The card's line, one-based.
+    pub line: u32,
 }
 
 /// One accepted unit of HDL output.
@@ -1586,6 +1603,7 @@ mod timeint_config_tests {
                 scope: "tb".into(),
                 file: "tb.v".into(),
                 line: 3,
+                card: None,
             },
         }
     }

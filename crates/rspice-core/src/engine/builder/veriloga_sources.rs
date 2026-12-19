@@ -95,6 +95,9 @@ pub(super) fn selections_for_instances<'a>(
     use std::collections::HashSet;
     let includes = &netlist.veriloga_includes;
     let may_need_expanding = |include: &VerilogAInclude| {
+        if include.generated_source.is_some() {
+            return false;
+        }
         let units = lexical_design_units(&include.file_path);
         !declares_connect_items(&include.file_path)
             && if include.selected_module.is_some() {
@@ -317,6 +320,10 @@ fn resolve_include_units(
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (index, include) in includes.iter().enumerate() {
         super::check_build_abort(abort)?;
+        // A module RSpice wrote is compiled from memory, on its own, below.
+        if include.generated_source.is_some() {
+            continue;
+        }
         // A sealed runtime and a registered library were compiled before the
         // deck was read; no deck macro can reach their preprocessing.
         if let Some(option) = include.preprocessing_option()
@@ -370,6 +377,23 @@ fn resolve_include_units(
             (Vec::new(), groups)
         };
     let mut models = vec![None; includes.len()];
+    for (index, include) in includes.iter().enumerate() {
+        let (Some(source), Some(module)) = (&include.generated_source, &include.selected_module)
+        else {
+            continue;
+        };
+        let entry = super::veriloga_cache::compile_generated_veriloga(
+            module,
+            source,
+            &deck.with_source(include),
+            limits,
+            abort,
+        )?;
+        if let Some(artifact) = entry.canonical_ir.as_deref() {
+            rules.register_artifact(&include.file_path, artifact)?;
+        }
+        models[index] = Some(entry);
+    }
     let mut dependency_versions = DependencyVersions::default();
     let mut frozen = Vec::new();
     let mut retained_source_bytes = 0usize;

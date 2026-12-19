@@ -1135,6 +1135,7 @@ fn a_run_with_only_check_messages_has_the_events_sheet_as_its_messages() {
             scope: "tb.dut".to_owned(),
             file: "dut.va".to_owned(),
             line: 12,
+            card: None,
         },
     };
     let analysis = |severity| {

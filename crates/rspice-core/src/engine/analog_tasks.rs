@@ -124,6 +124,7 @@ fn analog_output_record(
                 .source
                 .map_or_else(|| event.model.into(), |source| source.file.into()),
             line: event.source.map_or(0, |source| source.line),
+            card: None,
         },
     })
 }
@@ -170,6 +171,7 @@ fn analog_file_records(
             .source
             .map_or_else(|| event.model.into(), |source| source.file.into()),
         line: event.source.map_or(0, |source| source.line),
+        card: None,
     };
     let record = |stream: HdlStream, text: String| HdlOutputRecord {
         point,
@@ -283,6 +285,7 @@ fn analog_finish_record(
                 .source
                 .map_or_else(|| event.model.into(), |source| source.file.into()),
             line: event.source.map_or(0, |source| source.line),
+            card: None,
         },
     }
 }
@@ -582,6 +585,7 @@ impl Engine {
                         scope: instance,
                         file: model,
                         line: 0,
+                        card: None,
                     },
                 });
             }

@@ -1131,6 +1131,70 @@ fn retain_veriloga_model_sized(
     Ok(retained)
 }
 
+/// Compile `module`, which RSpice wrote as `source` for a PSpice CONSTRAINT
+/// or PINDLY device, from memory. Its text is its identity, so every device
+/// and run whose module reads the same shares one compilation while the
+/// memory cache keeps it.
+#[cfg(feature = "veriloga")]
+pub(super) fn compile_generated_veriloga(
+    module: &str,
+    source: &str,
+    deck: &DeckHdl,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<CachedVerilogAModel, SimulationError> {
+    check_build_abort(abort)?;
+    let name = format!("{module}.v");
+    let path = Path::new(&name);
+    let mut key = VerilogASourceKey::new(path, Some(module)).under(deck);
+    key.configuration = Some(*blake3::hash(source.as_bytes()).as_bytes());
+    if let Ok(cache) = veriloga_source_cache().read()
+        && let Some(CachedVerilogASource::Runtime(entry)) = cache.get_cloned(&key)
+    {
+        return Ok(entry);
+    }
+    let refusal = |error: String| {
+        cache_refusal(
+            path,
+            crate::ElaborationErrorKind::CompileRefusal,
+            format!("RSpice could not compile the module it wrote for this device: {error}"),
+        )
+    };
+    let bundle = rspice_veriloga::VirtualSourceBundle::new(
+        name.as_str(),
+        [rspice_veriloga::VirtualSourceFile::new(
+            name.as_str(),
+            source,
+        )],
+    )
+    .map_err(|error| refusal(error.to_string()))?;
+    let report = rspice_veriloga::VerilogACompiler::new(deck_include_compiler_options(deck))
+        .compile_virtual_runtime(
+            &bundle,
+            module,
+            rspice_veriloga::VirtualCompileLimits::default(),
+        )
+        .map_err(|error| refusal(error.to_string()))?
+        .runtime;
+    check_build_abort(abort)?;
+    validate_runtime_artifact_pair(&report.model, Some(&report.canonical_ir)).map_err(refusal)?;
+    let entry = CachedVerilogAModel {
+        dependencies: Vec::new(),
+        missing_headers: Default::default(),
+        model: std::sync::Arc::new(report.model),
+        canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
+        // A finding in text RSpice wrote is not the deck's to act on.
+        diagnostics: Default::default(),
+        artifact_fingerprint: Default::default(),
+    };
+    if let Err(error) =
+        retain_veriloga_model(key, entry.clone(), limits.max_shared_cache_bytes, false)
+    {
+        log::warn!("failed to retain the generated module '{module}': {error}");
+    }
+    Ok(entry)
+}
+
 /// Verify that cached bytecode and canonical IR can safely be paired at runtime.
 ///
 /// A persisted entry is an optimization, never an authority. In particular,

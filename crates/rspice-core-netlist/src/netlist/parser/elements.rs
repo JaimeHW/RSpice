@@ -1,9 +1,10 @@
 //! Device and subcircuit element parsers.
 
+use super::pspice_hdl;
 use super::*;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
-    ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole, XspicePort,
+    ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole, PspiceHdlDevice, XspicePort,
 };
 
 /// Reads `Rname node node value` straight from its fields when the value is
@@ -2357,7 +2358,9 @@ pub(super) fn parse_pspice_u_device(
             elements,
             params,
         ),
-        "CONSTRAINT" => parse_pspice_u_constraint(&name, &fields, count, line_num),
+        "CONSTRAINT" => parse_pspice_u_constraint(
+            &name, &fields, count, line, line_num, elements, params,
+        ),
         "DFF" => parse_pspice_u_dff(
             &name,
             &fields,
@@ -3252,7 +3255,10 @@ fn parse_pspice_u_constraint(
     name: &str,
     fields: &[String],
     count: Option<usize>,
+    line: &str,
     line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
 ) -> Result<(), ParseError> {
     let Some(input_count) = count else {
         return Err(ParseError::Syntax {
@@ -3302,7 +3308,8 @@ fn parse_pspice_u_constraint(
             });
         }
     }
-    if pspice_u_timing_model_token(&pins[input_count]).is_none() {
+    let io_model = pspice_u_timing_model_token(&pins[input_count]);
+    if io_model.is_none() {
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
@@ -3312,7 +3319,118 @@ fn parse_pspice_u_constraint(
         });
     }
 
+    let mut inputs = Vec::with_capacity(input_count);
+    for pin in &pins[..input_count] {
+        inputs.push(pspice_u_required_digital_node(
+            pin,
+            "CONSTRAINT input",
+            fields,
+            line_num,
+            elements,
+        )?);
+    }
+    let timing = pspice_u_device_record(io_model, &fields[..section_index], params, line_num);
+    let device = pspice_u_generated_hdl(
+        name,
+        "CONSTRAINT",
+        pspice_hdl::Pins::Constraint { inputs: &inputs },
+        line,
+        line_num,
+        timing,
+        params,
+    )?;
+    elements.extend(device);
     Ok(())
+}
+
+/// The Verilog module a CONSTRAINT or PINDLY device's sections describe,
+/// instanced on the device's nodes under its name, so `%m` names the device;
+/// `None` for a CONSTRAINT with nothing to check. The parse's last pass
+/// loads each module once and gives a module with a delay selection its
+/// `MODE`.
+fn pspice_u_generated_hdl(
+    name: &str,
+    kind: &str,
+    pins: pspice_hdl::Pins<'_>,
+    line: &str,
+    line_num: usize,
+    timing: PspiceUTiming,
+    params: &ParamContext,
+) -> Result<Option<Element>, ParseError> {
+    let sections = pspice_u_sections_text(line);
+    if sections.trim().is_empty() && matches!(pins, pspice_hdl::Pins::Constraint { .. }) {
+        return Ok(None);
+    }
+    let evaluate = |text: &str| {
+        parse_numeric_field_value(text, params, line_num).map_err(|error| match error {
+            ParseError::Syntax { message, .. } => message,
+            other => other.to_string(),
+        })
+    };
+    // A DELAY's unspecified values are estimated as a timing model's are; one
+    // with none given is no delay.
+    let resolve = |[minimum, typical, maximum]: [Option<Value>; 3]| {
+        [
+            PspiceUTimingMode::Min,
+            PspiceUTimingMode::Typ,
+            PspiceUTimingMode::Max,
+        ]
+        .map(|mode| {
+            pspice_delay_choice(typical, minimum, maximum, mode, |low, high| {
+                (low + high) / 2.0
+            })
+            .unwrap_or(0.0)
+        })
+    };
+    let generated =
+        pspice_hdl::generate(pins, sections, &evaluate, &resolve).map_err(|message| {
+            ParseError::Syntax {
+                line: line_num,
+                message: format!("PSpice {kind} U-device '{name}' {message}"),
+            }
+        })?;
+    Ok(Some(Element {
+        name: name.to_string(),
+        kind: ElementKind::Subcircuit {
+            subckt_name: generated.module.clone(),
+            params: Vec::new(),
+        },
+        nodes: generated.ports,
+        provenance: ElementProvenance::GeneratedPspiceHdl(Box::new(PspiceHdlDevice {
+            module: generated.module,
+            source: generated.source.into(),
+            // The line's file is set where the line is read.
+            card: NetlistSourceLocation::in_memory(line_num),
+            takes_delay_mode: generated.takes_delay_mode,
+            timing,
+            ports: generated.directions,
+            ram_write_checks: None,
+        })),
+    }))
+}
+
+/// A U line's text from its first section marker on.
+fn pspice_u_sections_text(line: &str) -> &str {
+    const MARKERS: [&str; 7] = [
+        "BOOLEAN:",
+        "FREQ:",
+        "GENERAL:",
+        "PINDLY:",
+        "SETUP_HOLD:",
+        "TRISTATE:",
+        "WIDTH:",
+    ];
+    let upper = line.to_ascii_uppercase();
+    MARKERS
+        .iter()
+        .filter_map(|marker| {
+            upper
+                .match_indices(marker)
+                .map(|(at, _)| at)
+                .find(|&at| at == 0 || upper.as_bytes()[at - 1].is_ascii_whitespace())
+        })
+        .min()
+        .map_or("", |start| &line[start..])
 }
 
 fn parse_pspice_u_dff(
@@ -4115,14 +4233,6 @@ fn parse_pspice_u_tristate_vector_gate_array(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-struct PspicePindlyEntry {
-    input: String,
-    output: String,
-    enable: Option<XspicePort>,
-    delay: Option<Value>,
-}
-
 fn parse_pspice_u_pindly(
     name: &str,
     fields: &[String],
@@ -4172,90 +4282,50 @@ fn parse_pspice_u_pindly(
         });
     }
 
-    let input_offset = 0;
-    let enable_offset = input_offset + io_count;
+    let enable_offset = io_count;
     let reference_offset = enable_offset + enable_count;
     let output_offset = reference_offset + reference_count;
-    let mut entries = Vec::with_capacity(io_count);
-    for index in 0..io_count {
-        let input = pspice_u_required_digital_node(
-            &pins[input_offset + index],
-            "PINDLY input",
-            fields,
-            line_num,
-            elements,
-        )?;
-        let output = pspice_u_required_digital_node(
-            &pins[output_offset + index],
-            "PINDLY output",
-            fields,
-            line_num,
-            elements,
-        )?;
-        entries.push(PspicePindlyEntry {
-            input,
-            output,
-            enable: None,
-            delay: None,
-        });
+    let mut nodes = Vec::with_capacity(output_offset + io_count);
+    for (index, pin) in pins[..output_offset + io_count].iter().enumerate() {
+        let role = if index < enable_offset {
+            "PINDLY input"
+        } else if index < reference_offset {
+            "PINDLY enable"
+        } else if index < output_offset {
+            "PINDLY reference"
+        } else {
+            "PINDLY output"
+        };
+        nodes.push(pspice_u_required_digital_node(
+            pin, role, fields, line_num, elements,
+        )?);
     }
-
-    for pin in &pins[enable_offset..reference_offset] {
-        pspice_u_required_digital_node(pin, "PINDLY enable", fields, line_num, elements)?;
-    }
-    for pin in &pins[reference_offset..output_offset] {
-        pspice_u_required_digital_node(pin, "PINDLY reference", fields, line_num, elements)?;
-    }
-
-    // PINDLY is lowered as it is read, before the deck's `.OPTIONS`, so a
-    // selector of 0 takes typical delays here, not `DIGMNTYMX`'s.
-    let delay_mode = pspice_u_delay_select(fields, section_index, params, line_num).mode(None);
+    let (inputs, rest) = nodes.split_at(io_count);
+    let (enables, rest) = rest.split_at(enable_count);
+    let (references, outputs) = rest.split_at(reference_count);
     // PINDLY names no timing model: the field before its sections is its I/O
     // model.
-    let record = pspice_u_device_record(
+    let timing = pspice_u_device_record(
         pspice_u_timing_model_token(&pins[required - 1]),
         &fields[..section_index],
         params,
         line_num,
     );
-    if let Some(section) = pspice_u_behavior_section(line, "PINDLY:") {
-        apply_pspice_u_pindly_delay_section(section, &mut entries, delay_mode, false);
-    }
-    if let Some(section) = pspice_u_behavior_section(line, "TRISTATE:") {
-        apply_pspice_u_pindly_tristate_section(section, &mut entries, delay_mode);
-    }
-
-    for (index, entry) in entries.into_iter().enumerate() {
-        let instance_name = pspice_u_lowered_instance_name(name, io_count, index);
-        let delay = entry.delay.unwrap_or(10.0e-9);
-        if let Some(enable) = entry.enable {
-            push_pspice_u_xspice_element_with_params(
-                elements,
-                instance_name,
-                "d_tristate",
-                vec![
-                    XspicePort::Digital(entry.input),
-                    enable,
-                    XspicePort::Digital(entry.output),
-                ],
-                pspice_u_pindly_tristate_delay_params(delay),
-                Some(record.clone()),
-            );
-        } else {
-            push_pspice_u_xspice_element_with_params(
-                elements,
-                instance_name,
-                "d_buffer",
-                vec![
-                    XspicePort::Digital(entry.input),
-                    XspicePort::Digital(entry.output),
-                ],
-                pspice_u_pindly_buffer_delay_params(delay),
-                Some(record.clone()),
-            );
-        }
-    }
-
+    let device = pspice_u_generated_hdl(
+        name,
+        "PINDLY",
+        pspice_hdl::Pins::Pindly {
+            inputs,
+            enables,
+            references,
+            outputs,
+        },
+        line,
+        line_num,
+        timing,
+        params,
+    )?;
+    elements.extend(device);
     Ok(())
 }
 
@@ -4266,78 +4336,6 @@ fn pspice_u_first_behavior_section_field(fields: &[String]) -> Option<usize> {
             "BOOLEAN:" | "FREQ:" | "GENERAL:" | "PINDLY:" | "SETUP_HOLD:" | "TRISTATE:" | "WIDTH:"
         )
     })
-}
-
-fn pspice_u_behavior_section<'a>(line: &'a str, section: &str) -> Option<&'a str> {
-    const SECTION_MARKERS: [&str; 7] = [
-        "BOOLEAN:",
-        "FREQ:",
-        "GENERAL:",
-        "PINDLY:",
-        "SETUP_HOLD:",
-        "TRISTATE:",
-        "WIDTH:",
-    ];
-
-    let upper = line.to_ascii_uppercase();
-    let start = upper.find(section)?;
-    let body_start = start + section.len();
-    let rest = &line[body_start..];
-    let upper_rest = &upper[body_start..];
-    let end = SECTION_MARKERS
-        .iter()
-        .filter(|marker| !marker.eq_ignore_ascii_case(section))
-        .filter_map(|marker| upper_rest.find(marker))
-        .min()
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
-}
-
-fn apply_pspice_u_pindly_delay_section(
-    section: &str,
-    entries: &mut [PspicePindlyEntry],
-    delay_mode: PspiceUTimingMode,
-    tristate: bool,
-) {
-    let mut parser = PspicePindlySectionParser::new(section);
-    while let Some((outputs, block)) = parser.next_assignment() {
-        let delay = pspice_u_pindly_delay_from_block(block, delay_mode).unwrap_or(10.0e-9);
-        for output in outputs {
-            if let Some(entry) = entries
-                .iter_mut()
-                .find(|entry| entry.output.eq_ignore_ascii_case(&output))
-            {
-                entry.delay = Some(delay);
-                if !tristate {
-                    entry.enable = None;
-                }
-            }
-        }
-    }
-}
-
-fn apply_pspice_u_pindly_tristate_section(
-    section: &str,
-    entries: &mut [PspicePindlyEntry],
-    delay_mode: PspiceUTimingMode,
-) {
-    let (body, enable) = pspice_u_pindly_tristate_enable(section);
-    let Some(enable) = enable else {
-        return;
-    };
-    let mut parser = PspicePindlySectionParser::new(body);
-    while let Some((outputs, block)) = parser.next_assignment() {
-        let delay = pspice_u_pindly_delay_from_block(block, delay_mode).unwrap_or(10.0e-9);
-        for output in outputs {
-            if let Some(entry) = entries
-                .iter_mut()
-                .find(|entry| entry.output.eq_ignore_ascii_case(&output))
-            {
-                entry.delay = Some(delay);
-                entry.enable = Some(enable.clone());
-            }
-        }
-    }
 }
 
 fn pspice_u_delay_select(
@@ -4373,16 +4371,21 @@ pub(in crate::netlist::parser) const PSPICE_WORST_CASE_TIMING_CODE: &str =
 /// timing.
 pub(super) fn pspice_u_asks_worst_case(elements: &[Element]) -> bool {
     elements.iter().any(|element| {
-        matches!(
-            &element.kind,
-            ElementKind::Xspice {
-                pspice_u_timing: Some(PspiceUTiming {
-                    delay_select: PspiceDelaySelect::WorstCase,
+        let timing = match (&element.kind, &element.provenance) {
+            (
+                ElementKind::Xspice {
+                    pspice_u_timing: Some(timing),
                     ..
-                }),
-                ..
+                },
+                _,
+            ) => timing,
+            // A module without delays has no timing to select.
+            (_, ElementProvenance::GeneratedPspiceHdl(device)) if device.takes_delay_mode => {
+                &device.timing
             }
-        )
+            _ => return false,
+        };
+        timing.delay_select == PspiceDelaySelect::WorstCase
     })
 }
 
@@ -4411,231 +4414,6 @@ fn pspice_u_assignment_value<'a>(
         index += 1;
     }
     None
-}
-
-fn pspice_u_pindly_tristate_enable(section: &str) -> (&str, Option<XspicePort>) {
-    let upper = section.to_ascii_uppercase();
-    let Some(enable_start) = upper.find("ENABLE") else {
-        return (section, None);
-    };
-    let mut parser = PspicePindlySectionParser::new(&section[enable_start..]);
-    let Some(keyword) = parser.next_ident() else {
-        return (section, None);
-    };
-    if !keyword.eq_ignore_ascii_case("ENABLE") {
-        return (section, None);
-    }
-    let Some(polarity) = parser.next_ident() else {
-        return (section, None);
-    };
-    if !polarity.eq_ignore_ascii_case("HI") && !polarity.eq_ignore_ascii_case("LO") {
-        return (section, None);
-    }
-    parser.skip_ws();
-    parser.consume_char('=');
-    let Some(node) = parser.next_ident() else {
-        return (section, None);
-    };
-    let port = if polarity.eq_ignore_ascii_case("LO") {
-        XspicePort::DigitalInverted(normalize_pspice_u_node(&node))
-    } else {
-        XspicePort::Digital(normalize_pspice_u_node(&node))
-    };
-    (&section[enable_start + parser.pos..], Some(port))
-}
-
-struct PspicePindlySectionParser<'a> {
-    input: &'a str,
-    pos: usize,
-}
-
-impl<'a> PspicePindlySectionParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
-    }
-
-    fn next_assignment(&mut self) -> Option<(Vec<String>, &'a str)> {
-        loop {
-            self.skip_ws();
-            if self.is_eof() {
-                return None;
-            }
-
-            let mut outputs = Vec::new();
-            while let Some(output) = self.next_ident() {
-                if output.eq_ignore_ascii_case("ENABLE") {
-                    outputs.clear();
-                    break;
-                }
-                outputs.push(normalize_pspice_u_node(&output));
-                self.skip_ws();
-                self.consume_char(',');
-                self.skip_ws();
-                if self.peek_char() == Some('=') {
-                    break;
-                }
-            }
-            self.skip_ws();
-            if outputs.is_empty() || !self.consume_char('=') {
-                self.advance_one_char();
-                continue;
-            }
-            self.skip_ws();
-            if !self.consume_char('{') {
-                continue;
-            }
-            let block_start = self.pos;
-            let mut depth = 1usize;
-            while let Some(ch) = self.peek_char() {
-                self.pos += ch.len_utf8();
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            let end = self.pos - ch.len_utf8();
-                            return Some((outputs, &self.input[block_start..end]));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return None;
-        }
-    }
-
-    fn next_ident(&mut self) -> Option<String> {
-        self.skip_ws();
-        let start = self.pos;
-        let ch = self.peek_char()?;
-        if !pspice_logicexp_ident_start(ch) {
-            return None;
-        }
-        self.pos += ch.len_utf8();
-        while let Some(ch) = self.peek_char() {
-            if !pspice_logicexp_ident_continue(ch) {
-                break;
-            }
-            self.pos += ch.len_utf8();
-        }
-        Some(self.input[start..self.pos].to_string())
-    }
-
-    fn consume_char(&mut self, expected: char) -> bool {
-        if self.peek_char() == Some(expected) {
-            self.pos += expected.len_utf8();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(ch) = self.peek_char() {
-            if !ch.is_whitespace() {
-                break;
-            }
-            self.pos += ch.len_utf8();
-        }
-    }
-
-    fn advance_one_char(&mut self) {
-        if let Some(ch) = self.peek_char() {
-            self.pos += ch.len_utf8();
-        }
-    }
-
-    fn peek_char(&self) -> Option<char> {
-        self.input[self.pos..].chars().next()
-    }
-
-    fn is_eof(&self) -> bool {
-        self.pos >= self.input.len()
-    }
-}
-
-/// The one delay an output's PINDLY block lowers to: the shortest of its
-/// CASE's `DELAY(min, typ, max)` estimates, as ngspice-46 chooses by default
-/// (frontend/udevices.c:955 ps_use_mntymx 4, "typ + shorter delays";
-/// logicexp.c:1754 extract_delay).
-fn pspice_u_pindly_delay_from_block(block: &str, delay_mode: PspiceUTimingMode) -> Option<Value> {
-    let upper = block.to_ascii_uppercase();
-    let mut search_start = 0usize;
-    let mut selected = None;
-    while let Some(relative) = upper[search_start..].find("DELAY(") {
-        let args_start = search_start + relative + "DELAY(".len();
-        let rest = &block[args_start..];
-        let Some(args_end) = rest.find(')') else {
-            break;
-        };
-        if let Some(delay) = pspice_u_pindly_delay_args(&rest[..args_end], delay_mode)
-            && selected.is_none_or(|current| delay < current)
-        {
-            selected = Some(delay);
-        }
-        search_start = args_start + args_end + 1;
-    }
-    selected
-}
-
-fn pspice_u_pindly_delay_args(args: &str, delay_mode: PspiceUTimingMode) -> Option<Value> {
-    let mut values = args
-        .split(',')
-        .take(3)
-        .map(|part| pspice_u_parse_delay_literal(part.trim()))
-        .collect::<Vec<_>>();
-    while values.len() < 3 {
-        values.push(None);
-    }
-
-    match delay_mode {
-        PspiceUTimingMode::Min => {
-            values[0].or_else(|| pspice_u_pindly_typ_delay(values[0], values[1], values[2]))
-        }
-        PspiceUTimingMode::Typ => pspice_u_pindly_typ_delay(values[0], values[1], values[2]),
-        PspiceUTimingMode::Max => {
-            values[2].or_else(|| pspice_u_pindly_typ_delay(values[0], values[1], values[2]))
-        }
-    }
-}
-
-fn pspice_u_pindly_typ_delay(
-    min: Option<Value>,
-    typ: Option<Value>,
-    max: Option<Value>,
-) -> Option<Value> {
-    if let Some(typ) = typ {
-        return Some(typ);
-    }
-    match (min, max) {
-        (Some(min), Some(max)) => Some((min + max) * 0.5),
-        (Some(min), None) => Some(min),
-        (None, Some(max)) => Some(max),
-        (None, None) => None,
-    }
-}
-
-fn pspice_u_parse_delay_literal(raw: &str) -> Option<Value> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('-') {
-        return None;
-    }
-    crate::netlist::lexer::parse_spice_value(trimmed).ok()
-}
-
-fn pspice_u_pindly_buffer_delay_params(delay: Value) -> Vec<(String, Value)> {
-    vec![
-        ("inertial_delay".to_string(), 1.0),
-        ("rise_delay".to_string(), delay),
-        ("fall_delay".to_string(), delay),
-    ]
-}
-
-fn pspice_u_pindly_tristate_delay_params(delay: Value) -> Vec<(String, Value)> {
-    vec![
-        ("inertial_delay".to_string(), 1.0),
-        ("delay".to_string(), delay),
-    ]
 }
 
 fn parse_pspice_u_compound_gate(
@@ -5325,8 +5103,56 @@ fn parse_pspice_u_memory(
         nodes: Vec::new(),
         provenance: crate::netlist::ElementProvenance::Authored,
     });
+    if writable {
+        // The write checks of the RAM's timing card: setup and hold of the
+        // data and the address about the write enable's edges, and its
+        // widths. The card may follow the line, so the module is written
+        // once every card is read.
+        let timing = pspice_u_timing_from_token(&pins[timing_index], fields, params, line_num);
+        if let Some(timing) = timing.filter(|timing| timing.timing_model.is_some()) {
+            let data = match &elements.last().map(|ram| &ram.kind) {
+                Some(ElementKind::Xspice { ports, .. }) => match ports.as_slice() {
+                    [
+                        XspicePort::DigitalVector(data),
+                        _,
+                        XspicePort::DigitalVector(address),
+                        XspicePort::Digital(enable),
+                        ..,
+                    ] => Some((enable.clone(), data.clone(), address.clone())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((enable, data, address)) = data {
+                let count = data.len();
+                let nodes: Vec<String> =
+                    std::iter::once(enable).chain(data).chain(address).collect();
+                elements.push(Element {
+                    name: format!("{name}{PSPICE_RAM_WRITE_CHECKS}"),
+                    kind: ElementKind::Subcircuit {
+                        subckt_name: String::new(),
+                        params: Vec::new(),
+                    },
+                    provenance: ElementProvenance::GeneratedPspiceHdl(Box::new(PspiceHdlDevice {
+                        module: String::new(),
+                        source: "".into(),
+                        card: NetlistSourceLocation::in_memory(line_num),
+                        takes_delay_mode: false,
+                        timing,
+                        ports: vec![crate::netlist::PspiceHdlPort::Input; nodes.len()],
+                        ram_write_checks: Some(count),
+                    })),
+                    nodes,
+                });
+            }
+        }
+    }
     Ok(())
 }
+
+/// What the instance of a PSpice RAM's write checks adds to the RAM's name.
+/// Its reports name the RAM.
+pub(crate) const PSPICE_RAM_WRITE_CHECKS: &str = "#write";
 
 /// The bits a memory line's `DATA=<radix>$<data>$` gives, from address
 /// zero's first output bit on: a binary digit is one bit, an octal digit

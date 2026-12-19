@@ -104,8 +104,15 @@ fn hdl_line(record: &HdlOutputRecord) -> Option<EngineLogLine> {
     };
     let text = text.trim_end_matches(['\r', '\n']);
     let origin = &record.origin;
-    let location = (!origin.file.is_empty() && origin.line > 0)
-        .then(|| format!("{}:{}", origin.file, origin.line));
+    // A module RSpice wrote is located at the card it was written for.
+    let location = match &origin.card {
+        Some(card) => Some(match card.path.as_deref() {
+            Some(path) => format!("{path}:{}", card.line),
+            None => format!("line {}", card.line),
+        }),
+        None => (!origin.file.is_empty() && origin.line > 0)
+            .then(|| format!("{}:{}", origin.file, origin.line)),
+    };
     let message = match (origin.scope.as_str(), location) {
         ("", None) => text.to_owned(),
         ("", Some(location)) => format!("{text} \u{2014} {location}"),
@@ -117,9 +124,11 @@ fn hdl_line(record: &HdlOutputRecord) -> Option<EngineLogLine> {
         message,
         origin: EngineLogOrigin::Hdl,
         ordinal: None,
-        source: (!origin.file.is_empty() && origin.line > 0).then(|| RunLogSource {
-            file: origin.file.clone(),
-            line: origin.line,
+        source: (origin.card.is_none() && !origin.file.is_empty() && origin.line > 0).then(|| {
+            RunLogSource {
+                file: origin.file.clone(),
+                line: origin.line,
+            }
         }),
     })
 }
@@ -162,6 +171,7 @@ mod tests {
                 scope: scope.to_owned(),
                 file: file.to_owned(),
                 line,
+                card: None,
             },
         }
     }

@@ -72,6 +72,7 @@ fn record(severity: HdlSeverity, text: &str) -> HdlDiagnostic {
             scope: "xtb".into(),
             file: "tb.v".into(),
             line: 12,
+            card: None,
         },
     }
 }

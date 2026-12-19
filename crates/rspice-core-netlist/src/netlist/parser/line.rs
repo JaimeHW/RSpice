@@ -306,6 +306,7 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
         // the directive, which is the directory a relative path resolves
         // against.
         origin: NetlistSourceLocation::in_memory(0),
+        generated_source: None,
     })
 }
 
@@ -1190,6 +1191,14 @@ pub(super) fn parse_line(
             let first = elements.len();
             let parsed =
                 parse_pspice_u_device(line, line_num, elements, params, defer_simple_param_refs);
+            // A generated module's reports point at the line that wrote it.
+            for element in &mut elements[first..] {
+                if let crate::netlist::ElementProvenance::GeneratedPspiceHdl(device) =
+                    &mut element.provenance
+                {
+                    device.card = origin.clone();
+                }
+            }
             if parsed.is_ok() && pspice_u_asks_worst_case(&elements[first..]) {
                 let name = line.split_whitespace().next().unwrap_or_default();
                 diagnostics.push(ParseDiagnostic::warning_at(

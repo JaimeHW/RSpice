@@ -299,6 +299,9 @@ pub struct MixedDigitalCoordinator {
     /// Receives the HDL output each committed trial produced. Output of a
     /// trial the solver rejects never reaches it.
     hdl_output: Option<Arc<dyn crate::config::HdlOutputSink>>,
+    /// The deck card of each module instance RSpice wrote for a PSpice
+    /// device, by its scope in upper case: its records name the card.
+    hdl_cards: Arc<std::collections::HashMap<String, crate::config::HdlCard>>,
     /// The wheel run ahead of the accepted point, which decides the
     /// activations the analog stepper lands on; see `lookahead.rs`.
     lookahead: lookahead::Lookahead,
@@ -778,8 +781,18 @@ impl MixedDigitalCoordinator {
             drives: Vec::new(),
             publications: Vec::new(),
             hdl_output: None,
+            hdl_cards: Default::default(),
             lookahead: Default::default(),
         })
+    }
+
+    /// Name in each record of a generated module's instance the deck card
+    /// it was written for; `cards` is by scope in upper case.
+    pub(crate) fn set_hdl_cards(
+        &mut self,
+        cards: std::collections::HashMap<String, crate::config::HdlCard>,
+    ) {
+        self.hdl_cards = Arc::new(cards);
     }
 
     /// Install the run's HDL options and output receiver before execution
@@ -875,6 +888,7 @@ impl MixedDigitalCoordinator {
             drives: Vec::new(),
             publications: Vec::new(),
             hdl_output: self.hdl_output.clone(),
+            hdl_cards: self.hdl_cards.clone(),
             lookahead: Default::default(),
         }
     }
@@ -2348,6 +2362,12 @@ impl MixedDigitalCoordinator {
             if let Some(sink) = &self.hdl_output {
                 for mut record in records {
                     record.point = point;
+                    if !self.hdl_cards.is_empty() {
+                        record.origin.card = self
+                            .hdl_cards
+                            .get(&record.origin.scope.to_ascii_uppercase())
+                            .cloned();
+                    }
                     sink.emit(&record);
                 }
             }

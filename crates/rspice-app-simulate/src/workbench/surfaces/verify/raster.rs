@@ -984,6 +984,7 @@ fn checked_transient() -> AnalysisResult {
             scope: "xtb.ubias".to_owned(),
             file: "tb.v".to_owned(),
             line: 41,
+            card: None,
         },
     }];
     analysis

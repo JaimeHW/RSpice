@@ -54,7 +54,8 @@ pub(crate) fn filter_elements_with_abort(
         let rejected = match &element.provenance {
             ElementProvenance::Authored
             | ElementProvenance::MultipliedCurrentSource(_)
-            | ElementProvenance::ImportedSpef { .. } => {
+            | ElementProvenance::ImportedSpef { .. }
+            | ElementProvenance::GeneratedPspiceHdl(_) => {
                 rejected_owners.contains(&element.name.to_ascii_uppercase())
             }
             // A realization's states are meaningless without the source they

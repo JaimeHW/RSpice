@@ -12413,10 +12413,12 @@ impl Engine {
             // boundary exists at all.
             let mut discrete_endpoints: BTreeMap<usize, usize> = BTreeMap::new();
             let mut boundary_nodes = BTreeSet::new();
+            let primitives = pspice_primitive_instances(&flat_elements);
             for host in &circuit.mixed_signal_hosts {
+                let weight = discrete_endpoint_weight(host, &primitives);
                 for node in host.boundary_port_nodes() {
                     boundary_nodes.insert(node);
-                    *discrete_endpoints.entry(node).or_insert(0) += 1;
+                    *discrete_endpoints.entry(node).or_insert(0) += weight;
                 }
             }
             for instance in &circuit.xspice_instances {
@@ -12454,6 +12456,7 @@ impl Engine {
                     self.config.resource_limits.max_mixed_interval_events,
                 );
                 coordinator.configure_hdl(&self.config.hdl, &self.hdl_run_files);
+                coordinator.set_hdl_cards(generated_hdl_cards(&flat_elements));
             }
             if circuit.has_coupled_event_nets() {
                 // Explicit and generated converters share the same physical
@@ -12843,6 +12846,77 @@ pub(super) struct BuiltRfCircuit {
     pub(super) circuit: CircuitData,
     pub(super) rf_ports: Vec<crate::analysis::s_param::MaterializedRfPort>,
     pub(super) rf_port_origin: crate::analysis::s_param::RfPortOrigin,
+}
+
+/// The module instances RSpice wrote for PSpice digital primitives, by name.
+#[cfg(feature = "veriloga")]
+fn pspice_primitive_instances(elements: &[crate::netlist::Element]) -> BTreeSet<&str> {
+    elements
+        .iter()
+        .filter(|element| {
+            matches!(
+                element.provenance,
+                crate::netlist::ElementProvenance::GeneratedPspiceHdl(_)
+            )
+        })
+        .map(|element| element.name.as_str())
+        .collect()
+}
+
+/// How many discrete endpoints a mixed host's port counts for on its net.
+///
+/// A pin of a PSpice digital primitive RSpice runs as a module it wrote is a
+/// digital node by itself, as it is in PSpice: it counts for two, so an
+/// output nothing else reads, such as a flip-flop's unused QBAR, stays on
+/// the event kernel with no converter, and a TRISTATE output that releases
+/// it leaves no analog node floating. Any other module's port counts once.
+#[cfg(feature = "veriloga")]
+fn discrete_endpoint_weight(
+    host: &crate::xspice::verilog::MixedSignalHost,
+    primitives: &BTreeSet<&str>,
+) -> usize {
+    if primitives.contains(host.instance_name()) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The deck card of each module instance RSpice wrote for a PSpice CONSTRAINT
+/// or PINDLY device, by the instance's scope in upper case, which is the
+/// flattened device name its HDL records carry.
+#[cfg(feature = "veriloga")]
+fn generated_hdl_cards(
+    elements: &[crate::netlist::Element],
+) -> std::collections::HashMap<String, crate::config::HdlCard> {
+    elements
+        .iter()
+        .filter_map(|element| {
+            let crate::netlist::ElementProvenance::GeneratedPspiceHdl(device) = &element.provenance
+            else {
+                return None;
+            };
+            Some((
+                element.name.to_ascii_uppercase(),
+                crate::config::HdlCard {
+                    // A device lowered to more than one element names the
+                    // others `device#part`, as a RAM's write checks are.
+                    device: element
+                        .name
+                        .split('#')
+                        .next()
+                        .unwrap_or(&element.name)
+                        .to_owned(),
+                    path: device
+                        .card
+                        .path
+                        .as_ref()
+                        .map(|path| path.display().to_string()),
+                    line: u32::try_from(device.card.line).unwrap_or(u32::MAX),
+                },
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
