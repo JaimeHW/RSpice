@@ -22,11 +22,9 @@ use crate::workbench::text_editor::virtual_text_editor::EditorView;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetlistSession {
-    /// The project's deck open in the workspace, or the one that could not
-    /// be read.
+    /// The project's deck open in front in the workspace, or the one that
+    /// could not be read.
     deck: Option<DeckId>,
-    /// Whether the reader had closed the deck's tab.
-    deck_tab_closed: bool,
     /// The files open beside the deck, by the path the deck reads them by.
     deck_includes: Vec<String>,
     /// The files open beside the generated netlist, by the name it reads
@@ -61,7 +59,15 @@ impl NetlistSession {
         if let Some(pending) = &netlist.pending_session {
             return pending.clone();
         }
-        let deck_root = netlist.decks.first().map(|deck| deck.tab_id());
+        let deck = netlist
+            .front_deck_id()
+            .filter(|id| netlist.decks.contains(*id))
+            .or_else(|| netlist.decks.first().map(|deck| deck.id))
+            .or_else(|| netlist.unreadable_decks.first().copied())
+            .or_else(|| netlist.reading_decks.first().map(|reading| reading.id));
+        let deck_root = deck
+            .filter(|id| netlist.decks.contains(*id))
+            .map(crate::workbench::documents::deck_files::deck_tab_id);
         let includes_of = |owner: Option<NetlistDocumentId>| {
             let mut paths = open_documents
                 .iter()
@@ -77,13 +83,7 @@ impl NetlistSession {
             paths
         };
         let mut session = Self {
-            deck: netlist
-                .decks
-                .first()
-                .map(|deck| deck.id)
-                .or(netlist.unreadable_deck)
-                .or_else(|| netlist.reading_deck.as_ref().map(|reading| reading.id)),
-            deck_tab_closed: netlist.deck_tab_closed,
+            deck,
             deck_includes: includes_of(deck_root),
             generated_includes: includes_of(generated),
             run_input: netlist.open_run_input,
@@ -186,9 +186,9 @@ pub fn reopen(
     // So is a deck the reader opened from the list while it was read.
     if session.deck.is_some_and(|deck| {
         netlist
-            .reading_deck
-            .as_ref()
-            .is_some_and(|reading| reading.id != deck)
+            .reading_decks
+            .iter()
+            .any(|reading| reading.id != deck)
     }) {
         return;
     }
@@ -248,15 +248,9 @@ pub fn reopen(
     }
     // The deck is the open one, or the one whose file is missing, which
     // stands on its tab as it would and which Run names.
-    let deck = netlist
-        .decks
-        .first()
-        .map(|deck| deck.id)
-        .or(netlist.unreadable_deck);
-    netlist.deck_tab_closed =
-        session.deck_tab_closed && deck.is_some() && !netlist.front.shows_deck();
+    let deck = |id: DeckId| netlist.decks.contains(id) || netlist.unreadable_decks.contains(&id);
     netlist.run_target = match session.run_deck {
-        Some(run) if deck == Some(run) => RunTarget::Deck(run),
+        Some(run) if deck(run) => RunTarget::Deck(run),
         _ => RunTarget::Plan,
     };
     netlist.comparison_return = session.comparison_return;
@@ -282,11 +276,11 @@ fn reopen_deck(
 
     let reading = |netlist: &NetlistDocumentState| {
         netlist
-            .reading_deck
-            .as_ref()
-            .is_some_and(|reading| reading.id == deck)
+            .reading_decks
+            .iter()
+            .any(|reading| reading.id == deck)
     };
-    if !netlist.decks.is_empty() || netlist.unreadable_deck == Some(deck) {
+    if !netlist.decks.is_empty() || netlist.unreadable_decks.contains(&deck) {
         return true;
     }
     if !reading(netlist)

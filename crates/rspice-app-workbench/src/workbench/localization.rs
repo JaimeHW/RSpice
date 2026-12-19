@@ -992,8 +992,6 @@ define_messages! {
     NetlistChangesLostUnlessSaved => "Your changes to {name} are lost if you don't save them.",
     NetlistChangesToFilesLostUnlessSaved => "Your changes to these files are lost if you don't save them:",
     NetlistFileNotReadAgainTitle => "File not read again",
-    NetlistOneDeckAtATime => "Only one deck is open at a time.",
-    NetlistOneDeckAtATimeNext => "Only one deck is open at a time, and {next} takes its place.",
     NetlistRevertFileTitle => "Revert {name} to the file on disk?",
     NetlistRevertFileBody => "Your changes since {name} was last saved are replaced by the file on disk. Undo brings them back.",
     NetlistRevertProjectWithEditedFiles => "Save the deck's files, or revert them from their tabs, before reverting the project.",

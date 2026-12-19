@@ -288,14 +288,21 @@ fn bring_project_deck(cx: &mut Cx<'_, SourceFeature>, action: DeckAction) -> boo
             ],
         )
     };
-    let notice = deck_files::missing_deck(cx.model, netlist)
+    let notice = deck_files::missing_deck_in_front(cx.model, netlist)
         .map(|deck| said(MessageId::NetlistDeckMissing, deck))
         .or_else(|| {
-            deck_files::desktop_deck(cx.model, netlist)
+            deck_files::desktop_deck_in_front(cx.model, netlist)
                 .map(|deck| said(MessageId::NetlistDeckOnTheDesktop, deck))
         })
         .or_else(|| {
-            let id = netlist.unreadable_deck?;
+            let id = match netlist.front {
+                crate::workbench::documents::netlist_document::NetlistTab::Deck(id)
+                    if netlist.unreadable_decks.contains(&id) =>
+                {
+                    id
+                }
+                _ => return None,
+            };
             let deck = cx
                 .model
                 .workspace
@@ -320,7 +327,7 @@ fn report_unread_deck(cx: &mut Cx<'_, SourceFeature>, refusal: String) {
 
 /// Keep the press cancellable without blocking the frame on a slow open.
 fn awaiting_open(cx: &mut Cx<'_, SourceFeature>, action: DeckAction) -> bool {
-    let Some((id, name)) = deck_files::deck_being_read(cx.model, &cx.state.netlist) else {
+    let Some((id, name)) = deck_files::deck_being_read_in_front(cx.model, &cx.state.netlist) else {
         return false;
     };
     cx.runs.preparing_deck = Some(Box::new(PreparingDeck {
@@ -667,9 +674,9 @@ fn answer_disk_wait(cx: &mut Cx<'_, SourceFeature>, disk: DiskWait) {
             if cx
                 .state
                 .netlist
-                .reading_deck
-                .as_ref()
-                .is_some_and(|read| read.id == id)
+                .reading_decks
+                .iter()
+                .any(|read| read.id == id)
             {
                 return;
             }

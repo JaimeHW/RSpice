@@ -40,7 +40,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     {
         return;
     }
-    if let Some(deck) = deck_files::desktop_deck(cx.model, &cx.state.netlist) {
+    if let Some(deck) = deck_files::desktop_deck_in_front(cx.model, &cx.state.netlist) {
         super::advisory_band(ui, None, |ui| {
             band_row::<MissingAnswer>(
                 ui,

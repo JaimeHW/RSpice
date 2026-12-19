@@ -279,17 +279,9 @@ fn record_netlist_edit(state: &mut NetlistDocumentState, entry: NetlistEditJourn
     }
 }
 
-/// Forget the page's whole history: the deck whose files it changed was
-/// replaced by another.
-pub(crate) fn clear_netlist_edit_journal(state: &mut NetlistDocumentState) {
-    state.edit_undo.clear();
-    state.edit_redo.clear();
-}
-
 /// Forget the Undo and Redo steps that change any of the files the deck
 /// `deck` names among `files` (an include by its key, the deck itself as
 /// `None`), whose edits were let go: the text they were made on is gone.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn forget_edits_to(
     state: &mut NetlistDocumentState,
     deck: crate::state::DeckId,
@@ -958,10 +950,6 @@ pub(crate) fn put_dependency_in_front(
         path: logical_identity.to_owned(),
     };
     open_documents.insert(tab);
-    if root == NetlistRoot::Deck {
-        // A deck's include shows with the deck's tab beside it.
-        netlist.deck_tab_closed = false;
-    }
     netlist.active_document_initialized = true;
     model.simulation.source.netlist_content = source;
     netlist.requested_line = None;
@@ -1107,12 +1095,17 @@ pub struct NetlistDocumentState {
     /// The decks open in the workspace, each with the includes opened
     /// beside it, in the order their tabs show them.
     pub decks: super::open_decks::OpenDecks,
-    /// The project deck whose file could not be read, so it is not tried
+    /// The project decks whose files could not be read, each with a tab in
+    /// its missing state, in the order the tabs show them: none is tried
     /// again on every frame.
-    pub unreadable_deck: Option<crate::state::DeckId>,
-    /// The project deck being read away from the frame, which a later frame
-    /// takes: its tab stands in front meanwhile, saying it is reading.
-    pub reading_deck: Option<super::deck_files::DeckRead>,
+    pub unreadable_decks: Vec<crate::state::DeckId>,
+    /// The project decks being read away from the frame, which later frames
+    /// take: each one's tab says it is reading meanwhile.
+    pub reading_decks: Vec<super::deck_files::DeckRead>,
+    /// Whether the page opened the project's first deck as it first showed
+    /// the project's decks: it does so once, so a deck whose tab closed
+    /// stays closed.
+    pub(crate) project_deck_opened: bool,
     /// The open deck's language features, off when it opened with indexes
     /// the machine had no memory free for, until the reader asks for them.
     /// Read through [`NetlistDocumentState::language_off`].
@@ -1131,9 +1124,6 @@ pub struct NetlistDocumentState {
     /// than the machine has installed: the band above the deck says so
     /// until the deck is edited or run again.
     pub memory_refusal: Option<MemoryRefusal>,
-    /// Whether the reader closed the open deck's tab: the deck stays open,
-    /// with any edit not yet saved, until it is shown again.
-    pub deck_tab_closed: bool,
     /// What Run runs on this workspace: read through
     /// [`NetlistDocumentState::run_target`], which answers the plan for a
     /// deck that is no longer open.
@@ -1332,11 +1322,8 @@ impl NetlistDocumentState {
         match self.run_target {
             RunTarget::Deck(id)
                 if self.decks.contains(id)
-                    || self
-                        .reading_deck
-                        .as_ref()
-                        .is_some_and(|reading| reading.id == id)
-                    || self.unreadable_deck == Some(id) =>
+                    || self.reading_decks.iter().any(|reading| reading.id == id)
+                    || self.unreadable_decks.contains(&id) =>
             {
                 RunTarget::Deck(id)
             }
@@ -1356,7 +1343,7 @@ impl NetlistDocumentState {
     #[must_use]
     pub(crate) fn language_off(&self) -> Option<super::deck_memory::LanguageOff> {
         let off = self.language_off?;
-        self.decks.contains(off.deck).then_some(off)
+        (self.front_deck_id() == Some(off.deck) && self.decks.contains(off.deck)).then_some(off)
     }
 
     /// Whether the language features of the text the editor shows are off:

@@ -22,7 +22,9 @@ const KEPT_DECK: &str = "* kept\nV1 in 0 1\nR1 in 0 2k\n.op\n.end\n";
 /// Frames until the deck being read is open.
 fn until_open(ctx: &egui::Context, app: &mut RSpiceApp) {
     let deadline = Instant::now() + Duration::from_secs(60);
-    while app.state.code.netlist.decks.is_empty() {
+    while app.state.code.netlist.decks.is_empty()
+        || !app.state.code.netlist.reading_decks.is_empty()
+    {
         assert!(Instant::now() < deadline, "the deck never opened");
         frame(ctx, app, DESKTOP);
         std::thread::sleep(Duration::from_millis(2));
@@ -74,7 +76,7 @@ fn a_deck_read_away_from_the_frame_opens_on_a_later_frame() {
         FILE_DECK
     );
     assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(id));
-    assert!(app.state.code.netlist.reading_deck.is_none());
+    assert!(app.state.code.netlist.reading_decks.is_empty());
 
     let deck = ProjectDeck::stored(StoredDeck {
         name: "kept.cir".to_owned(),
@@ -96,7 +98,10 @@ fn a_deck_read_away_from_the_frame_opens_on_a_later_frame() {
     )
     .expect("the kept deck opens");
     app.state.workbench.activate(Workspace::Netlist);
-    assert!(app.state.code.netlist.decks.is_empty(), "read on the frame");
+    assert!(
+        !app.state.code.netlist.decks.contains(kept),
+        "read on the frame"
+    );
     assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(kept));
     until_open(&ctx, &mut app);
     frame(&ctx, &mut app, DESKTOP);
@@ -137,7 +142,7 @@ fn a_deck_that_does_not_decode_leaves_no_tab_and_no_project() {
     );
     assert!(app.state.model.workspace.content.decks.is_empty());
     assert!(
-        app.state.code.netlist.reading_deck.is_none(),
+        app.state.code.netlist.reading_decks.is_empty(),
         "its tab goes"
     );
     let raised = app.state.raised_notices();

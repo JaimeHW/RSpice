@@ -19,8 +19,8 @@ const CHANGED: &str = ".model dmod d is=3e-14\n";
 const OTHER: &str = "* filter\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.tran 1u\n.end\n";
 
 /// A project with a design, so the deck's tab sits beside the generated
-/// netlist's and can close, and two decks: `other.cir`, and `main.cir`,
-/// which reads `models.inc`, open in front.
+/// netlist's and can close, and two decks open at once: `other.cir`, and
+/// `main.cir`, which reads `models.inc`, in front.
 fn setup() -> (RSpiceApp, Folder) {
     let folder = Folder::new();
     let other = folder.write("other.cir", OTHER);
@@ -47,7 +47,7 @@ fn setup() -> (RSpiceApp, Folder) {
 /// Bring `models.inc` to the front on its tab.
 fn show_models(app: &mut RSpiceApp, folder: &Folder) {
     let state = &mut app.state;
-    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
+    let deck_id = main_deck(&state.code.netlist);
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
@@ -74,7 +74,7 @@ fn edit_include(app: &mut RSpiceApp, folder: &Folder, text: &str) {
 /// Bring the deck to the front and type `text` into it.
 fn edit_deck(app: &mut RSpiceApp, text: &str) {
     let state = &mut app.state;
-    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
+    let deck_id = main_deck(&state.code.netlist);
     assert!(deck_files::show_deck(
         &mut state.model,
         &mut state.code.netlist,
@@ -107,8 +107,21 @@ fn close(app: &mut RSpiceApp, name: &str) -> bool {
     close_document(&mut app.state, &tab, &documents)
 }
 
+/// The id of `main.cir`, open beside `other.cir`.
+fn main_deck(
+    netlist: &rspice_app_code::workbench::documents::netlist_document::NetlistDocumentState,
+) -> rspice_app_state::state::DeckId {
+    netlist
+        .decks
+        .iter()
+        .find(|deck| deck.root.name() == "main.cir")
+        .expect("main.cir is open")
+        .id
+}
+
 fn deck(app: &RSpiceApp) -> deck_files::DeckFiles {
-    app.state.code.netlist.decks.first_snapshot().unwrap()
+    let netlist = &app.state.code.netlist;
+    netlist.decks.snapshot(main_deck(netlist)).unwrap()
 }
 
 /// The question's title, as the dialog shows it.
@@ -184,9 +197,21 @@ fn closing_the_deck_tab_asks_for_every_edited_file_of_the_deck() {
         !names.contains(&"main.cir".to_owned()) && !names.contains(&"models.inc".to_owned()),
         "{names:?}"
     );
-    let deck = deck(&app);
-    assert_eq!(deck.root.text, DECK, "the deck is read again from disk");
-    assert!(!deck.root.dirty && deck.includes.is_empty());
+    assert_eq!(
+        open_decks(&app),
+        ["other.cir"],
+        "the deck closed with its tab"
+    );
+    assert!(
+        app.state
+            .model
+            .workspace
+            .content
+            .decks
+            .iter()
+            .any(|deck| deck.name() == "main.cir"),
+        "the project keeps the deck"
+    );
     assert_eq!(fs::read_to_string(folder.0.join("main.cir")).unwrap(), DECK);
     assert_eq!(
         fs::read_to_string(folder.0.join("models.inc")).unwrap(),
@@ -344,7 +369,7 @@ fn after_dont_save_on_an_include_undo_touches_nothing_of_it() {
     let edited = DECK.replace("1k", "2k");
     let messages = app.state.workbench.messages();
     let state = &mut app.state;
-    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
+    let deck_id = main_deck(&state.code.netlist);
     assert!(deck_files::show_deck(
         &mut state.model,
         &mut state.code.netlist,
@@ -393,136 +418,67 @@ fn after_dont_save_on_an_include_undo_touches_nothing_of_it() {
     );
 }
 
-/// The name of the open deck's file.
-fn open_deck_name(app: &RSpiceApp) -> String {
-    deck(app).root.name()
-}
-
-/// The question's title and sentence.
-fn said(app: &RSpiceApp) -> (String, String) {
-    let (title, sentence, _) = app
-        .state
+/// The names of the decks open, in their order.
+fn open_decks(app: &RSpiceApp) -> Vec<String> {
+    app.state
         .code
-        .deck_choice
-        .as_deref()
-        .expect("a question")
-        .words(&app.state.code.netlist, app.state.workbench.messages());
-    (title, sentence)
+        .netlist
+        .decks
+        .iter()
+        .map(|deck| deck.root.name())
+        .collect()
 }
 
-/// `main.cir` edited, and `other.cir` asked to open over it; the edited
-/// text.
-fn another_deck_asked_for(app: &mut RSpiceApp, folder: &Folder) -> String {
+/// The name of the deck in front.
+fn front_deck_name(app: &RSpiceApp) -> Option<String> {
+    let netlist = &app.state.code.netlist;
+    let id = netlist.front_deck_id()?;
+    netlist.decks.get(id).map(|deck| deck.root.name())
+}
+
+/// Opening another deck asks nothing: it opens beside the edited one,
+/// which keeps its edits, unsaved.
+#[test]
+fn opening_another_deck_keeps_the_edited_one_open_beside_it() {
+    let (mut app, folder) = setup();
     let edited = DECK.replace("1k", "2k");
-    edit_deck(app, &edited);
-    assert!(!app.state.open_deck_at(&folder.0.join("other.cir"), false));
-    assert_eq!(open_deck_name(app), "main.cir", "nothing opens yet");
-    assert_eq!(
-        said(app),
-        (
-            "Save changes to main.cir?".to_owned(),
-            "Only one deck is open at a time, and other.cir takes its place. \
-             Your changes to main.cir are lost if you don't save them."
-                .to_owned()
-        )
+    edit_deck(&mut app, &edited);
+    let netlist = &mut app.state.code.netlist;
+    let other = netlist
+        .decks
+        .iter()
+        .find(|deck| deck.root.name() == "other.cir")
+        .expect("other.cir is open")
+        .id;
+    rspice_app_code::workbench::documents::deck_files::close_deck_tab(
+        &mut app.state.model,
+        netlist,
+        &mut app.state.code.netlist_open_documents,
+        other,
     );
-    edited
-}
+    assert_eq!(open_decks(&app), ["main.cir"]);
 
-#[test]
-fn opening_another_deck_asks_and_save_then_opens_it() {
-    let (mut app, folder) = setup();
-    let edited = another_deck_asked_for(&mut app, &folder);
+    assert!(app.state.open_deck_at(&folder.0.join("other.cir"), false));
+    frame(&themed_context(), &mut app, DESKTOP);
 
-    let ctx = themed_context();
-    click(&ctx, &mut app, "Save");
-    frame(&ctx, &mut app, DESKTOP);
-
-    assert_eq!(
-        fs::read_to_string(folder.0.join("main.cir")).unwrap(),
-        edited
-    );
-    assert_eq!(open_deck_name(&app), "other.cir");
-    assert!(app.state.code.deck_choice.is_none());
-}
-
-#[test]
-fn dont_save_opens_the_other_deck_and_leaves_the_first_file_as_it_was() {
-    let (mut app, folder) = setup();
-    another_deck_asked_for(&mut app, &folder);
-
-    click(&themed_context(), &mut app, "Don't save");
-
-    assert_eq!(open_deck_name(&app), "other.cir");
-    assert!(app.state.code.deck_choice.is_none());
-    assert_eq!(fs::read_to_string(folder.0.join("main.cir")).unwrap(), DECK);
-}
-
-#[test]
-fn cancel_keeps_the_first_deck() {
-    let (mut app, folder) = setup();
-    let edited = another_deck_asked_for(&mut app, &folder);
-
-    click(&themed_context(), &mut app, "Cancel");
-
-    assert_eq!(open_deck_name(&app), "main.cir");
+    assert!(app.state.code.deck_choice.is_none(), "nothing is asked");
+    assert_eq!(open_decks(&app), ["main.cir", "other.cir"]);
+    assert_eq!(front_deck_name(&app).as_deref(), Some("other.cir"));
     assert!(deck(&app).root.dirty && deck(&app).root.text == edited);
     assert_eq!(fs::read_to_string(folder.0.join("main.cir")).unwrap(), DECK);
 }
 
+/// The navigator's row of another deck brings it to the front, and the
+/// edited deck keeps its edits.
 #[test]
-fn dropping_a_deck_on_an_edited_one_asks() {
-    let (mut app, folder) = setup();
-    edit_deck(&mut app, &DECK.replace("1k", "2k"));
-    let dropped = egui::DroppedFile {
-        path: Some(folder.0.join("other.cir")),
-        ..Default::default()
-    };
-
-    assert!(!app.state.open_dropped_deck(&[dropped], false));
-
-    assert_eq!(open_deck_name(&app), "main.cir");
-    assert_eq!(said(&app).0, "Save changes to main.cir?");
-}
-
-/// The navigator's row of another deck is no longer greyed while the open
-/// deck holds edits: its press asks, and Don't save opens it.
-#[test]
-fn pressing_another_decks_row_asks() {
+fn pressing_another_decks_row_brings_it_to_the_front() {
     let (mut app, _folder) = setup();
-    edit_deck(&mut app, &DECK.replace("1k", "2k"));
-    let ctx = themed_context();
+    let edited = DECK.replace("1k", "2k");
+    edit_deck(&mut app, &edited);
 
-    click(&ctx, &mut app, "other.cir");
+    click(&themed_context(), &mut app, "other.cir");
 
-    assert_eq!(open_deck_name(&app), "main.cir");
-    assert_eq!(
-        said(&app).1,
-        "Only one deck is open at a time, and other.cir takes its place. \
-         Your changes to main.cir are lost if you don't save them."
-    );
-    click(&ctx, &mut app, "Don't save");
-    assert_eq!(open_deck_name(&app), "other.cir");
-}
-
-/// Open deck… stays available while the open deck holds edits, since it
-/// asks about them before any file is asked for, and the question then
-/// names no next deck.
-#[test]
-fn open_deck_stays_available_and_asks_without_naming_a_next_deck() {
-    use rspice_app_code::workbench::documents::deck_files::discard::{AfterDeckChoice, DeckChoice};
-    use rspice_app_workbench::workbench::framework::command_registry::ids;
-    let (mut app, _folder) = setup();
-    edit_deck(&mut app, &DECK.replace("1k", "2k"));
-
-    assert!(app.command_key_enabled(ids::OPEN_NETLIST));
-    let question =
-        DeckChoice::replacing(&app.state.code.netlist, AfterDeckChoice::OpenDeckPicker).unwrap();
-    assert_eq!(
-        question
-            .words(&app.state.code.netlist, app.state.workbench.messages())
-            .1,
-        "Only one deck is open at a time. \
-         Your changes to main.cir are lost if you don't save them."
-    );
+    assert!(app.state.code.deck_choice.is_none(), "nothing is asked");
+    assert_eq!(front_deck_name(&app).as_deref(), Some("other.cir"));
+    assert!(deck(&app).root.dirty && deck(&app).root.text == edited);
 }

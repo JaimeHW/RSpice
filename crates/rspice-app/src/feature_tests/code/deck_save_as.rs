@@ -113,34 +113,3 @@ fn the_generated_netlist_saved_as_a_deck_names_the_design_and_opens_as_a_deck() 
             .any(|deck| deck.is_file(&path, content.project.data_root()))
     );
 }
-
-/// A deck open with edits makes New deck from netlist… ask about them before
-/// any file is written: the new deck would put the edited one away.
-#[test]
-fn a_deck_holding_edits_asks_before_new_deck_from_netlist_writes_a_file() {
-    let folder = Folder::new();
-    let open = folder.write("amp.cir", "* amp\nR1 a 0 1k\n.op\n.end\n");
-    let mut app = app_with_deck(&open);
-    assert!(edit_deck_file(
-        &mut app.state.model,
-        &mut app.state.code.netlist,
-        "* amp\nR1 a 0 2k\n.op\n.end\n".to_owned()
-    ));
-    app.state.model.netlist_artifacts.generated_source = "* g\nR1 a 0 1k\n.op\n.end\n".to_owned();
-    let path = folder.0.join("generated.cir");
-
-    assert!(!app.state.save_generated_as_deck_at(&path));
-
-    assert!(!path.exists());
-    let choice = app.state.code.deck_choice.as_deref().expect("a question");
-    assert_eq!(
-        choice.words(&app.state.code.netlist, app.state.workbench.messages()),
-        (
-            "Save changes to amp.cir?".to_owned(),
-            "Only one deck is open at a time, and generated.cir takes its place. \
-             Your changes to amp.cir are lost if you don't save them."
-                .to_owned(),
-            Vec::new()
-        )
-    );
-}

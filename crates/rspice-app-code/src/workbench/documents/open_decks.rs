@@ -162,6 +162,52 @@ impl OpenDecks {
         })
     }
 
+    /// Move each include file on disk that shows with the deck `id` and that
+    /// another open deck's last check read to that deck, to show with it
+    /// from now on: the files moved, by name, each with the deck it moved to.
+    pub fn hand_over(&mut self, id: DeckId) -> Vec<(String, DeckId)> {
+        let mut moved = Vec::new();
+        for at in 0..self.files.len() {
+            let held = &self.files[at];
+            if held.deck != id {
+                continue;
+            }
+            if let Some(reader) = self.reader_besides(id, held) {
+                self.files[at].deck = reader;
+                moved.push((self.files[at].file.key(), reader));
+            }
+        }
+        moved
+    }
+
+    /// Whether the include file on disk the deck `id` names `key` is read
+    /// by another open deck too, as that deck's last check read it.
+    #[must_use]
+    pub fn read_elsewhere(&self, id: DeckId, key: &str) -> bool {
+        self.files
+            .iter()
+            .find(|held| Self::names(held, id, key))
+            .is_some_and(|held| self.reader_besides(id, held).is_some())
+    }
+
+    /// Another open deck than `id` whose last check read `held`, a file on
+    /// disk.
+    fn reader_besides(&self, id: DeckId, held: &SharedFile) -> Option<DeckId> {
+        if !matches!(held.key, FileKey::Disk(_)) {
+            return None;
+        }
+        self.decks
+            .iter()
+            .find(|deck| {
+                deck.id != id
+                    && deck
+                        .read_includes
+                        .iter()
+                        .any(|read| super::deck_files::same_file_path(&read.path, &held.file.path))
+            })
+            .map(|deck| deck.id)
+    }
+
     /// Let go of every open deck, which are returned with their files.
     pub fn take_all(&mut self) -> Vec<DeckFiles> {
         let ids = self.decks.iter().map(|deck| deck.id).collect::<Vec<_>>();

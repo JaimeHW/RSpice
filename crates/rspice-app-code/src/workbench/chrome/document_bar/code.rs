@@ -38,10 +38,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         messages,
     } = reads;
     let mut documents = Vec::new();
-    let deck_has_tab = !netlist.deck_tab_closed
-        && (!netlist.decks.is_empty()
-            || netlist.reading_deck.is_some()
-            || crate::workbench::documents::deck_files::missing_deck(model, netlist).is_some());
+    let deck_has_tab = !netlist.decks.is_empty()
+        || !netlist.reading_decks.is_empty()
+        || crate::workbench::documents::deck_files::missing_deck(model, netlist).is_some();
     let nothing_to_netlist = matches!(
         model.netlist_artifacts.generation_refusal,
         Some(crate::state::GenerationRefusal::NothingToNetlist { .. })
@@ -80,57 +79,51 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         }));
     }
 
-    if !netlist.decks.is_empty() {
-        for deck in netlist.decks.iter().filter(|_| !netlist.deck_tab_closed) {
-            let root = deck.tab_id();
-            documents.push(WorkspaceDocument {
-                id: WorkspaceDocumentId::NetlistOwned(root),
-                library: None,
-                name: deck_file_label(&deck.root, messages),
-                kind: None,
-                dirty: deck.root.dirty,
-            });
-            documents.extend(netlist.decks.includes_of(deck.id).filter_map(|file| {
-                let id = WorkspaceDocumentId::NetlistDependency {
-                    root,
-                    logical_identity: file.key(),
-                };
-                open_documents.contains(&id).then(|| WorkspaceDocument {
-                    id,
-                    library: None,
-                    name: deck_file_label(file, messages),
-                    kind: None,
-                    dirty: file.dirty,
-                })
-            }));
-        }
-    } else if let Some(missing) =
-        crate::workbench::documents::deck_files::missing_deck(model, netlist)
-            .filter(|_| !netlist.deck_tab_closed)
-    {
-        // A deck whose file is missing keeps its tab, which stands in its
-        // missing state until the file is found or the deck removed.
+    for deck in &netlist.decks {
+        let root = deck.tab_id();
         documents.push(WorkspaceDocument {
-            id: WorkspaceDocumentId::NetlistOwned(
-                crate::workbench::documents::deck_files::deck_tab_id(missing.id),
-            ),
+            id: WorkspaceDocumentId::NetlistOwned(root),
             library: None,
-            name: missing.name,
+            name: deck_file_label(&deck.root, messages),
             kind: None,
-            dirty: false,
+            dirty: deck.root.dirty,
         });
-    } else if let Some((id, name)) =
-        crate::workbench::documents::deck_files::deck_being_read(model, netlist)
-            .filter(|_| !netlist.deck_tab_closed)
-    {
-        // A deck being read has its tab at once, which says it is reading
-        // until its text is there.
+        documents.extend(netlist.decks.includes_of(deck.id).filter_map(|file| {
+            let id = WorkspaceDocumentId::NetlistDependency {
+                root,
+                logical_identity: file.key(),
+            };
+            open_documents.contains(&id).then(|| WorkspaceDocument {
+                id,
+                library: None,
+                name: deck_file_label(file, messages),
+                kind: None,
+                dirty: file.dirty,
+            })
+        }));
+    }
+    // A deck being read has its tab at once, which says it is reading until
+    // its text is there.
+    for (id, name) in crate::workbench::documents::deck_files::decks_being_read(model, netlist) {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistOwned(
                 crate::workbench::documents::deck_files::deck_tab_id(id),
             ),
             library: None,
             name,
+            kind: None,
+            dirty: false,
+        });
+    }
+    // A deck whose file is missing keeps its tab, which stands in its
+    // missing state until the file is found or the deck removed.
+    for missing in crate::workbench::documents::deck_files::missing_decks(model, netlist) {
+        documents.push(WorkspaceDocument {
+            id: WorkspaceDocumentId::NetlistOwned(
+                crate::workbench::documents::deck_files::deck_tab_id(missing.id),
+            ),
+            library: None,
+            name: missing.name,
             kind: None,
             dirty: false,
         });
@@ -286,12 +279,8 @@ pub fn active_netlist_document_id(
     };
     let deck = |id: crate::state::DeckId| {
         netlist.decks.get(id).map(|deck| deck.tab_id()).or_else(|| {
-            (netlist.decks.is_empty()
-                && (netlist.unreadable_deck == Some(id)
-                    || netlist
-                        .reading_deck
-                        .as_ref()
-                        .is_some_and(|reading| reading.id == id)))
+            (netlist.unreadable_decks.contains(&id)
+                || netlist.reading_decks.iter().any(|reading| reading.id == id))
             .then(|| crate::workbench::documents::deck_files::deck_tab_id(id))
         })
     };
@@ -342,25 +331,28 @@ pub fn activate_owned_netlist(
     document_id: &crate::state::NetlistDocumentId,
 ) -> bool {
     use crate::workbench::documents::deck_files;
-    if !netlist.decks.is_empty() {
-        let named = netlist
-            .decks
-            .iter()
-            .find(|deck| deck.tab_id() == *document_id)
-            .map(|deck| deck.id);
-        return named.is_some_and(|id| deck_files::show_deck(model, netlist, id));
-    }
-    if netlist
-        .reading_deck
-        .as_ref()
-        .is_some_and(|reading| deck_files::deck_tab_id(reading.id) == *document_id)
-    {
-        return deck_files::show_deck_being_read(netlist);
-    }
+    let Some(id) = netlist_deck_of_tab(netlist, document_id) else {
+        return false;
+    };
+    deck_files::show_deck(model, netlist, id)
+        || deck_files::show_deck_being_read(netlist, id)
+        || deck_files::show_missing_deck(model, netlist, id)
+}
+
+/// The deck whose tab is `document_id`: open, being read, or missing.
+#[must_use]
+pub fn netlist_deck_of_tab(
+    netlist: &NetlistDocumentState,
+    document_id: &crate::state::NetlistDocumentId,
+) -> Option<crate::state::DeckId> {
+    use crate::workbench::documents::deck_files::deck_tab_id;
     netlist
-        .unreadable_deck
-        .filter(|id| deck_files::deck_tab_id(*id) == *document_id)
-        .is_some_and(|id| deck_files::show_missing_deck(model, netlist, id))
+        .decks
+        .iter()
+        .map(|deck| deck.id)
+        .chain(netlist.reading_decks.iter().map(|reading| reading.id))
+        .chain(netlist.unreadable_decks.iter().copied())
+        .find(|id| deck_tab_id(*id) == *document_id)
 }
 
 /// Show an include of the generated netlist or of the open deck, as a tab
@@ -384,8 +376,7 @@ pub fn activate_netlist_dependency(
             .decks
             .iter()
             .find(|deck| deck.tab_id() == *root)
-            .map(|deck| deck.id)
-            .filter(|_| !netlist.deck_tab_closed);
+            .map(|deck| deck.id);
         return deck.is_some_and(|deck| {
             crate::workbench::documents::deck_files::show_include(
                 model,
@@ -435,43 +426,18 @@ pub fn activate_netlist_run_input(
     }
 }
 
-/// Close the deck's tab and its includes' tabs, and put the generated
-/// netlist in front when the deck or one of its includes was: the plan is
-/// what Run runs again. The deck stays open, with any edit not yet saved,
-/// until it is shown again.
+/// Close the deck tab `document_id`: an open deck closes with its include
+/// tabs, keeping an include another open deck reads; a deck being read is
+/// read no further; a missing deck's tab goes, the deck staying in the
+/// project. The tab beside it comes to the front when it was in front.
 pub fn close_netlist_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
+    document_id: &crate::state::NetlistDocumentId,
 ) {
-    let Some(deck) = netlist.decks.first() else {
-        // The missing deck's tab closes as an open deck's does; the deck
-        // stays in the project, missing. A deck being read is read on, and
-        // opens with its tab closed.
-        if netlist.unreadable_deck.is_some() || netlist.reading_deck.is_some() {
-            netlist.deck_tab_closed = true;
-            netlist.run_the_plan();
-            if matches!(netlist.front, NetlistTab::Deck(_))
-                && !crate::workbench::documents::netlist_document::open_generated_primary_in(
-                    model, netlist,
-                )
-            {
-                netlist.front = NetlistTab::Generated;
-            }
-        }
-        return;
-    };
-    let root = deck.tab_id();
-    open_documents.retain(|tab| {
-        !matches!(tab, WorkspaceDocumentId::NetlistDependency { root: of, .. } if *of == root)
-    });
-    netlist.deck_tab_closed = true;
-    netlist.run_the_plan();
-    if matches!(
-        netlist.front,
-        NetlistTab::Deck(_) | NetlistTab::Include { deck: Some(_), .. }
-    ) {
-        crate::workbench::documents::netlist_document::open_generated_primary_in(model, netlist);
+    if let Some(id) = netlist_deck_of_tab(netlist, document_id) {
+        crate::workbench::documents::deck_files::close_deck_tab(model, netlist, open_documents, id);
     }
 }
 

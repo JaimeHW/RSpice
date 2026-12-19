@@ -1426,11 +1426,12 @@ impl DocumentHost for AppState {
                 );
                 None
             }
-            WorkspaceDocumentId::NetlistOwned(_) => {
+            WorkspaceDocumentId::NetlistOwned(tab) => {
                 rspice_app_code::workbench::chrome::document_bar::code::close_netlist_deck(
                     &mut state.model,
                     &mut state.code.netlist,
                     &mut state.code.netlist_open_documents,
+                    tab,
                 );
                 None
             }

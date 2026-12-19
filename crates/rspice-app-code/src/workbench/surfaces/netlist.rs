@@ -209,9 +209,12 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
         editor_id_in, session,
     };
 
-    // A project with decks opens its first one, which the page then shows,
-    // unless the session the application was restored with opens another.
-    if !session::restores_a_deck(&cx.state.netlist) {
+    // A project with decks opens its first one as the page first shows it,
+    // which the page then shows, unless the session the application was
+    // restored with opens another. It does so once: a deck whose tab closed
+    // stays closed.
+    if !session::restores_a_deck(&cx.state.netlist) && !cx.state.netlist.project_deck_opened {
+        cx.state.netlist.project_deck_opened = !cx.model.workspace.content.decks.is_empty();
         crate::workbench::documents::deck_files::open_project_deck(
             cx.model,
             &mut cx.state.netlist,

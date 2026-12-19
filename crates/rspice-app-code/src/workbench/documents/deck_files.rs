@@ -2514,14 +2514,35 @@ pub struct MissingDeck {
     pub path: PathBuf,
 }
 
-/// The deck the page could not open because its file is not where the
-/// project says, when that is why no deck is open.
+/// The first deck whose tab stands in its missing state: the page could not
+/// open it because its file is not where the project says.
 #[must_use]
 pub fn missing_deck(model: &Model, netlist: &NetlistDocumentState) -> Option<MissingDeck> {
-    if !netlist.decks.is_empty() {
+    missing_decks(model, netlist).next()
+}
+
+/// Every deck whose tab stands in its missing state, in tab order.
+pub fn missing_decks<'a>(
+    model: &'a Model,
+    netlist: &'a NetlistDocumentState,
+) -> impl Iterator<Item = MissingDeck> + 'a {
+    netlist
+        .unreadable_decks
+        .iter()
+        .filter_map(|id| missing_deck_of(model, netlist, *id))
+}
+
+/// The deck `id` when the page could not open it because its file is not
+/// where the project says.
+#[must_use]
+pub fn missing_deck_of(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    id: DeckId,
+) -> Option<MissingDeck> {
+    if netlist.decks.contains(id) || !netlist.unreadable_decks.contains(&id) {
         return None;
     }
-    let id = netlist.unreadable_deck?;
     let deck = model
         .workspace
         .content
@@ -2550,41 +2571,62 @@ pub fn deck_tab_id(id: DeckId) -> NetlistDocumentId {
 /// and the page stands in its missing state.
 #[must_use]
 pub fn missing_deck_in_front(model: &Model, netlist: &NetlistDocumentState) -> Option<MissingDeck> {
-    missing_deck(model, netlist).filter(|missing| netlist.front == NetlistTab::Deck(missing.id))
+    match netlist.front {
+        NetlistTab::Deck(id) => missing_deck_of(model, netlist, id),
+        _ => None,
+    }
 }
 
 /// Bring the deck `id`, which could not be read, to the front when its file
 /// is missing: the page stands on its tab in its missing state, and Run
 /// names it, unavailable until the file is found. Whether it did.
 pub fn show_missing_deck(model: &Model, netlist: &mut NetlistDocumentState, id: DeckId) -> bool {
-    if missing_deck(model, netlist).is_none_or(|missing| missing.id != id) {
+    if missing_deck_of(model, netlist, id).is_none() {
         return false;
     }
     netlist.front = NetlistTab::Deck(id);
     netlist.run_target = super::netlist_tabs::RunTarget::Deck(id);
-    netlist.deck_tab_closed = false;
     netlist.active_document_initialized = true;
     true
 }
 
 /// The deck of the project the browser could not open because it is a
-/// file on the desktop, when that is why no deck is open.
+/// file on the desktop, when it is the one in front.
 #[must_use]
-pub fn desktop_deck(model: &Model, netlist: &NetlistDocumentState) -> Option<MissingDeck> {
-    desktop_deck_in(model, netlist, cfg!(target_arch = "wasm32"))
+pub fn desktop_deck_in_front(model: &Model, netlist: &NetlistDocumentState) -> Option<MissingDeck> {
+    match netlist.front {
+        NetlistTab::Deck(id) => desktop_deck_of(model, netlist, id, cfg!(target_arch = "wasm32")),
+        _ => None,
+    }
 }
 
-/// [`desktop_deck`], where `browser` says whether there is no file system.
+/// The first deck of the project the browser could not open because it is
+/// a file on the desktop, where `browser` says whether there is no file
+/// system.
 #[must_use]
 pub fn desktop_deck_in(
     model: &Model,
     netlist: &NetlistDocumentState,
     browser: bool,
 ) -> Option<MissingDeck> {
-    if !browser || !netlist.decks.is_empty() {
+    netlist
+        .unreadable_decks
+        .iter()
+        .find_map(|id| desktop_deck_of(model, netlist, *id, browser))
+}
+
+/// The deck `id` when the browser could not open it because it is a file on
+/// the desktop, where `browser` says whether there is no file system.
+#[must_use]
+pub fn desktop_deck_of(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    id: DeckId,
+    browser: bool,
+) -> Option<MissingDeck> {
+    if !browser || netlist.decks.contains(id) || !netlist.unreadable_decks.contains(&id) {
         return None;
     }
-    let id = netlist.unreadable_deck?;
     let deck = model
         .workspace
         .content
@@ -2616,64 +2658,121 @@ pub fn remove_deck(
         .find(|deck| deck.id == id)
         .map(crate::state::ProjectDeck::name)
         .ok_or_else(|| messages.text(MessageId::NetlistDeckNotInProject))?;
-    if netlist.decks.contains(id) {
-        if let Some(unsaved) = netlist.decks.unsaved(id) {
-            return Err(messages.format(
-                MessageId::NetlistSaveBeforeRemoving,
-                &[("file", &unsaved.name()), ("name", &name)],
-            ));
-        }
-        let _ = close_deck(model, netlist, open_documents, id);
+    if let Some(unsaved) = netlist.decks.unsaved(id) {
+        return Err(messages.format(
+            MessageId::NetlistSaveBeforeRemoving,
+            &[("file", &unsaved.name()), ("name", &name)],
+        ));
     }
+    close_deck_tab(model, netlist, open_documents, id);
     let content = &mut *model.workspace.content;
     content.decks.retain(|deck| deck.id != id);
     content.decks_dirty = true;
-    let reading = netlist
-        .reading_deck
-        .take_if(|reading| reading.id == id)
-        .is_some();
-    if reading || netlist.unreadable_deck == Some(id) {
-        netlist
-            .unreadable_deck
-            .take_if(|unreadable| *unreadable == id);
-        netlist.run_the_plan();
-        if netlist.front == NetlistTab::Deck(id)
-            && !super::netlist_document::open_generated_primary_in(model, netlist)
-        {
-            netlist.front = NetlistTab::Generated;
-        }
-    }
     Ok(name)
 }
 
-/// Close every open deck and its tabs, as [`close_deck`] closes one: the
-/// deck that was open, when one was.
-fn close_open_deck(
+/// Close the tab of the deck `id`, whichever state it stands in: an open
+/// deck closes with its tabs, a deck being read is read no further, and a
+/// missing deck's tab goes while the deck stays in the project. The tab
+/// beside it comes to the front when it was in front.
+pub fn close_deck_tab(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-) -> Option<DeckFiles> {
-    let open = netlist.decks.iter().map(|deck| deck.id).collect::<Vec<_>>();
-    open.into_iter()
-        .filter_map(|id| close_deck(model, netlist, open_documents, id))
-        .last()
+    id: DeckId,
+) {
+    if netlist.decks.contains(id) {
+        let _ = close_deck(model, netlist, open_documents, id);
+        return;
+    }
+    netlist.reading_decks.retain(|reading| reading.id != id);
+    netlist
+        .unreadable_decks
+        .retain(|unreadable| *unreadable != id);
+    front_after_close(model, netlist, id, None);
 }
 
-/// Close the open deck `id` and its tabs; the generated netlist comes to
-/// the front when there is one. The deck closed.
+/// Close the open deck `id` and its tabs. An include file another open deck
+/// reads moves to that deck with its tab rather than closing, and the Undo
+/// steps of the files that close go. The tab beside it comes to the front
+/// when the deck or one of its includes was in front. The deck closed, with
+/// the files that closed with it.
 fn close_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     id: DeckId,
 ) -> Option<DeckFiles> {
+    let at = netlist.decks.iter().position(|deck| deck.id == id)?;
+    let tab = deck_tab_id(id);
+    for (key, to) in netlist.decks.hand_over(id) {
+        let from = WorkspaceDocumentId::NetlistDependency {
+            root: tab,
+            logical_identity: key.clone(),
+        };
+        if open_documents.remove(&from) {
+            open_documents.insert(WorkspaceDocumentId::NetlistDependency {
+                root: deck_tab_id(to),
+                logical_identity: key.clone(),
+            });
+        }
+        if let NetlistTab::Include { deck, path } = &mut netlist.front
+            && *deck == Some(id)
+            && *path == key
+        {
+            *deck = Some(to);
+        }
+    }
     let previous = netlist.decks.remove(id)?;
-    let tab = previous.tab_id();
     open_documents.retain(|open| match open {
         WorkspaceDocumentId::NetlistOwned(id) => *id != tab,
         WorkspaceDocumentId::NetlistDependency { root, .. } => *root != tab,
         _ => true,
     });
+    let closed = std::iter::once(None)
+        .chain(previous.includes.iter().map(|file| Some(file.key())))
+        .collect::<Vec<_>>();
+    super::netlist_document::forget_edits_to(netlist, id, &closed);
+    let beside = netlist
+        .decks
+        .iter()
+        .nth(at)
+        .or_else(|| netlist.decks.iter().nth(at.wrapping_sub(1)))
+        .map(|deck| deck.id);
+    front_after_close(model, netlist, id, beside);
+    Some(previous)
+}
+
+/// Bring the tab beside the closed deck `closed` to the front when the deck
+/// or one of its includes was in front: the open deck `beside` when there
+/// is one, else another deck's tab, else the generated netlist, which Run
+/// runs.
+fn front_after_close(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    closed: DeckId,
+    beside: Option<DeckId>,
+) {
+    let in_front = match &netlist.front {
+        NetlistTab::Deck(id) | NetlistTab::Include { deck: Some(id), .. } => *id == closed,
+        _ => false,
+    };
+    if !in_front {
+        return;
+    }
+    let open = beside.or_else(|| netlist.decks.first().map(|deck| deck.id));
+    if open.is_some_and(|id| show_deck(model, netlist, id)) {
+        return;
+    }
+    if let Some(id) = netlist.reading_decks.first().map(|reading| reading.id) {
+        show_deck_being_read(netlist, id);
+        return;
+    }
+    if let Some(id) = netlist.unreadable_decks.first().copied()
+        && show_missing_deck(model, netlist, id)
+    {
+        return;
+    }
     netlist.front = NetlistTab::Generated;
     netlist.run_the_plan();
     model
@@ -2683,7 +2782,6 @@ fn close_deck(
         .set(model.netlist_artifacts.generated_source.clone());
     netlist.revision = netlist.revision.wrapping_add(1);
     model.invalidate_source_evidence();
-    Some(previous)
 }
 
 /// Locate: the deck `id` is read from `path` from now on, and opens;
@@ -2717,7 +2815,6 @@ pub fn locate_deck(
         start_reading(
             model,
             netlist,
-            open_documents,
             id,
             (true, Some(path)),
             messages,
@@ -3158,12 +3255,7 @@ fn open_project_deck_by_id(
         return Ok(());
     }
     // The deck being read comes to the front, still reading.
-    if netlist
-        .reading_deck
-        .as_ref()
-        .is_some_and(|reading| reading.id == id)
-    {
-        show_deck_being_read(netlist);
+    if show_deck_being_read(netlist, id) {
         return Ok(());
     }
     let deck = model
@@ -3181,15 +3273,9 @@ fn open_project_deck_by_id(
             .project
             .data_root()
             .map(Path::to_path_buf);
-        return start_reading(
-            model,
-            netlist,
-            open_documents,
-            id,
-            (prompt, None),
-            messages,
-            move || read_project_deck(&deck, folder.as_deref(), messages),
-        );
+        return start_reading(model, netlist, id, (prompt, None), messages, move || {
+            read_project_deck(&deck, folder.as_deref(), messages)
+        });
     }
     match read_project_deck(deck, model.workspace.content.project.data_root(), messages) {
         Ok(open) => {
@@ -3197,8 +3283,7 @@ fn open_project_deck_by_id(
             Ok(())
         }
         Err(error) => {
-            let _ = close_open_deck(model, netlist, open_documents);
-            netlist.unreadable_deck = Some(id);
+            hold_unreadable(netlist, id);
             show_missing_deck(model, netlist, id);
             Err(error)
         }
@@ -3215,11 +3300,14 @@ pub fn show_project_deck(
     runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
-    let open = netlist.decks.iter().next().map(|deck| deck.id);
-    if open.is_some_and(|id| show_deck(model, netlist, id)) || show_deck_being_read(netlist) {
+    let open = netlist.decks.first().map(|deck| deck.id);
+    let reading = netlist.reading_decks.first().map(|reading| reading.id);
+    if open.is_some_and(|id| show_deck(model, netlist, id))
+        || reading.is_some_and(|id| show_deck_being_read(netlist, id))
+    {
         return;
     }
-    if let Some(id) = netlist.unreadable_deck {
+    if let Some(id) = netlist.unreadable_decks.first().copied() {
         show_missing_deck(model, netlist, id);
         return;
     }
@@ -3247,7 +3335,7 @@ pub fn project_run_deck(
             missing: false,
         });
     }
-    if let Some(id) = netlist.unreadable_deck {
+    if let Some(id) = netlist.unreadable_decks.first().copied() {
         return Some(ProjectRunDeck { id, missing: true });
     }
     model
@@ -3270,13 +3358,13 @@ pub fn open_project_deck(
     runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
-    if !netlist.decks.is_empty() || netlist.reading_deck.is_some() {
+    if !netlist.decks.is_empty() || !netlist.reading_decks.is_empty() {
         return;
     }
     let Some(deck) = model.workspace.content.decks.first() else {
         return;
     };
-    if netlist.unreadable_deck == Some(deck.id) {
+    if netlist.unreadable_decks.contains(&deck.id) {
         return;
     }
     let id = deck.id;
@@ -3288,16 +3376,10 @@ pub fn open_project_deck(
             .project
             .data_root()
             .map(Path::to_path_buf);
-        if let Err(error) = start_reading(
-            model,
-            netlist,
-            open_documents,
-            id,
-            (false, None),
-            messages,
-            move || read_project_deck(&deck, folder.as_deref(), messages),
-        ) {
-            netlist.unreadable_deck = Some(id);
+        if let Err(error) = start_reading(model, netlist, id, (false, None), messages, move || {
+            read_project_deck(&deck, folder.as_deref(), messages)
+        }) {
+            hold_unreadable(netlist, id);
             model.record(
                 crate::diagnostics::LogSeverity::Error,
                 crate::diagnostics::LogSource::Netlist,
@@ -3309,7 +3391,7 @@ pub fn open_project_deck(
     match read_project_deck(deck, model.workspace.content.project.data_root(), messages) {
         Ok(open) => install_open_deck(model, netlist, open_documents, runs, open),
         Err(error) => {
-            netlist.unreadable_deck = Some(id);
+            hold_unreadable(netlist, id);
             show_missing_deck(model, netlist, id);
             model.record(
                 crate::diagnostics::LogSeverity::Error,
@@ -3397,12 +3479,6 @@ struct FromDisk {
     listed: bool,
     /// Whether the project's decks held unsaved changes before it did.
     decks_dirty: bool,
-    /// The deck open before, with the files opened beside it, which comes
-    /// back.
-    previous: Option<Box<DeckFiles>>,
-    /// The deck whose file could not be read, open before, which comes
-    /// back.
-    unreadable: Option<DeckId>,
 }
 
 /// What a thread of its own reads, until a frame takes it.
@@ -3495,19 +3571,18 @@ pub fn deck_file_refusal(path: &Path, messages: MessageCatalog) -> Option<String
         .map(|error| unreadable(messages, &path.display().to_string(), &error))
 }
 
-/// Open the deck file at `path` as the application opens one: it is read
-/// away from the frame, and its tab is in front at once, saying it is
-/// reading, as a deck opened from the project's list is. The project lists
-/// it while it is read. Should the file not read as text, the frame its read
-/// lands in undoes the open: the project lists it no longer, the deck open
-/// before comes back, and why is kept for the page to say
-/// ([`land_deck_read`]). The deck's identity; a file that does not open is
-/// refused at once, before anything changes.
+/// Open the deck file at `path` as the application opens one, beside the
+/// decks open: it is read away from the frame, and its tab is in front at
+/// once, saying it is reading, as a deck opened from the project's list is.
+/// The project lists it while it is read. Should the file not read as text,
+/// the frame its read lands in undoes the open: the project lists it no
+/// longer, the tab beside it comes to the front, and why is kept for the
+/// page to say ([`land_deck_read`]). The deck's identity; a file that does
+/// not open is refused at once, before anything changes.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_deck_file_away(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
     path: &Path,
     messages: MessageCatalog,
 ) -> Result<DeckId, String> {
@@ -3528,14 +3603,11 @@ pub fn read_deck_file_away(
         .iter()
         .find(|deck| deck.is_file(&path, folder.as_deref()))
         .map(|deck| deck.id);
-    // The deck being read comes to the front, still reading.
+    // A deck open already comes to the front; the deck being read comes to
+    // the front still reading.
     if let Some(id) = listed
-        && netlist
-            .reading_deck
-            .as_ref()
-            .is_some_and(|reading| reading.id == id)
+        && (show_deck(model, netlist, id) || show_deck_being_read(netlist, id))
     {
-        show_deck_being_read(netlist);
         return Ok(id);
     }
     let (id, added) = match listed {
@@ -3562,28 +3634,21 @@ pub fn read_deck_file_away(
         content.decks.push(deck);
         content.decks_dirty = true;
     }
-    let unreadable = netlist.unreadable_deck.take();
-    let previous = close_open_deck(model, netlist, open_documents).map(Box::new);
     reading.from_disk = Some(FromDisk {
         listed,
         decks_dirty,
-        previous,
-        unreadable,
     });
-    netlist.reading_deck = Some(reading);
-    show_deck_being_read(netlist);
+    hold_reading(netlist, reading);
+    show_deck_being_read(netlist, id);
     Ok(id)
 }
 
 /// Undo what opening the deck file `id` from disk changed, its file not
 /// read as text: the project lists it no longer, unless it did before, and
-/// the deck open before comes back, or the deck whose file could not be
-/// read, as it stood.
+/// the tab beside its tab comes to the front when it was in front.
 fn undo_disk_open(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     id: DeckId,
     from_disk: FromDisk,
 ) {
@@ -3592,38 +3657,17 @@ fn undo_disk_open(
         content.decks.retain(|deck| deck.id != id);
         content.decks_dirty = from_disk.decks_dirty;
     }
-    netlist.run_the_plan();
-    if let Some(previous) = from_disk.previous {
-        // The deck comes back with its language features as they were: on,
-        // should the reader have asked for them, though it opened with
-        // them off.
-        let language_off = netlist.language_off.take();
-        install_open_deck(model, netlist, open_documents, runs, *previous);
-        netlist.language_off = language_off;
-        return;
-    }
-    netlist.unreadable_deck = from_disk.unreadable;
-    let missing = from_disk
-        .unreadable
-        .is_some_and(|missing| show_missing_deck(model, netlist, missing));
-    if !missing
-        && netlist.front == NetlistTab::Deck(id)
-        && !super::netlist_document::open_generated_primary_in(model, netlist)
-    {
-        netlist.front = NetlistTab::Generated;
-    }
+    front_after_close(model, netlist, id, None);
 }
 
-/// Read the project's deck `id` away from the frame with `read`. The deck
-/// open before goes, as it does when a deck opens; the deck's tab comes to
-/// the front at once, saying it is reading, and the frame after the read
-/// takes it. Why it was not read, when no thread could read it. `said` is
-/// whether the page says why the deck did not read, and the file a located
-/// deck is read from once it reads.
+/// Read the project's deck `id` away from the frame with `read`, beside
+/// the decks open: the deck's tab comes to the front at once, saying it is
+/// reading, and a frame after the read takes it. Why it was not read, when
+/// no thread could read it. `said` is whether the page says why the deck
+/// did not read, and the file a located deck is read from once it reads.
 fn start_reading(
-    model: &mut Model,
+    model: &Model,
     netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
     id: DeckId,
     said: (bool, Option<PathBuf>),
     messages: MessageCatalog,
@@ -3631,11 +3675,32 @@ fn start_reading(
 ) -> Result<(), String> {
     let reading = DeckRead::start(id, said, read)
         .map_err(|error| unreadable(messages, &deck_name(model, id), &error))?;
-    let _ = close_open_deck(model, netlist, open_documents);
-    netlist.unreadable_deck = None;
-    netlist.reading_deck = Some(reading);
-    show_deck_being_read(netlist);
+    hold_reading(netlist, reading);
+    show_deck_being_read(netlist, id);
     Ok(())
+}
+
+/// Keep `reading` as the read of its deck, in the place of the deck's tab
+/// when it had one: a read of the same deck started before is let go, and
+/// the deck no longer stands missing.
+fn hold_reading(netlist: &mut NetlistDocumentState, reading: DeckRead) {
+    let id = reading.id;
+    netlist
+        .unreadable_decks
+        .retain(|unreadable| *unreadable != id);
+    match netlist.reading_decks.iter().position(|held| held.id == id) {
+        Some(at) => netlist.reading_decks[at] = reading,
+        None => netlist.reading_decks.push(reading),
+    }
+}
+
+/// Keep the deck `id`, whose file could not be read, with a tab in its
+/// missing state: it is not tried again on every frame.
+fn hold_unreadable(netlist: &mut NetlistDocumentState, id: DeckId) {
+    netlist.reading_decks.retain(|reading| reading.id != id);
+    if !netlist.unreadable_decks.contains(&id) {
+        netlist.unreadable_decks.push(id);
+    }
 }
 
 /// The name of the project's deck `id`.
@@ -3650,23 +3715,41 @@ fn deck_name(model: &Model, id: DeckId) -> String {
         .unwrap_or_default()
 }
 
-/// The deck being read away from the frame, by its id and its name: what
-/// its tab names.
-#[must_use]
-pub fn deck_being_read(model: &Model, netlist: &NetlistDocumentState) -> Option<(DeckId, String)> {
-    let id = netlist.reading_deck.as_ref()?.id;
-    Some((id, deck_name(model, id)))
+/// The decks being read away from the frame, by their ids and names: what
+/// their tabs name.
+pub fn decks_being_read<'a>(
+    model: &'a Model,
+    netlist: &'a NetlistDocumentState,
+) -> impl Iterator<Item = (DeckId, String)> + 'a {
+    netlist
+        .reading_decks
+        .iter()
+        .map(|reading| (reading.id, deck_name(model, reading.id)))
 }
 
-/// Bring the deck being read to the front, on its tab, which says it is
-/// reading; whether there is one.
-pub fn show_deck_being_read(netlist: &mut NetlistDocumentState) -> bool {
-    let Some(id) = netlist.reading_deck.as_ref().map(|reading| reading.id) else {
+/// The deck in front while it is being read away from the frame, by its id
+/// and name.
+#[must_use]
+pub fn deck_being_read_in_front(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+) -> Option<(DeckId, String)> {
+    match netlist.front {
+        NetlistTab::Deck(id) if netlist.reading_decks.iter().any(|reading| reading.id == id) => {
+            Some((id, deck_name(model, id)))
+        }
+        _ => None,
+    }
+}
+
+/// Bring the deck `id`, being read, to the front on its tab, which says it
+/// is reading; whether it is being read.
+pub fn show_deck_being_read(netlist: &mut NetlistDocumentState, id: DeckId) -> bool {
+    if !netlist.reading_decks.iter().any(|reading| reading.id == id) {
         return false;
-    };
+    }
     netlist.front = NetlistTab::Deck(id);
     netlist.run_target = super::netlist_tabs::RunTarget::Deck(id);
-    netlist.deck_tab_closed = false;
     netlist.active_document_initialized = true;
     true
 }
@@ -3676,9 +3759,9 @@ pub fn show_deck_being_read(netlist: &mut NetlistDocumentState) -> bool {
 #[must_use]
 pub fn reading_deck_in_front(netlist: &NetlistDocumentState) -> bool {
     netlist
-        .reading_deck
-        .as_ref()
-        .is_some_and(|reading| netlist.front == NetlistTab::Deck(reading.id))
+        .reading_decks
+        .iter()
+        .any(|reading| netlist.front == NetlistTab::Deck(reading.id))
 }
 
 /// Take the deck read away from the frame once its read is done, waiting
@@ -3699,19 +3782,23 @@ pub fn land_deck_read(
     wait: bool,
     messages: MessageCatalog,
 ) -> Option<Result<String, String>> {
-    let read = match netlist.reading_deck.as_ref()?.read.landed(wait) {
-        Landed::Reading => return None,
-        Landed::Read(read) => read,
-        Landed::Lost => {
-            let id = netlist.reading_deck.as_ref()?.id;
-            Err(unreadable(
-                messages,
-                &deck_name(model, id),
-                &std::io::Error::from(std::io::ErrorKind::Interrupted),
-            ))
-        }
-    };
-    let reading = netlist.reading_deck.take()?;
+    let (at, read) = netlist
+        .reading_decks
+        .iter()
+        .enumerate()
+        .find_map(|(at, reading)| match reading.read.landed(wait) {
+            Landed::Reading => None,
+            Landed::Read(read) => Some((at, read)),
+            Landed::Lost => Some((
+                at,
+                Err(unreadable(
+                    messages,
+                    &deck_name(model, reading.id),
+                    &std::io::Error::from(std::io::ErrorKind::Interrupted),
+                )),
+            )),
+        })?;
+    let reading = netlist.reading_decks.remove(at);
     match read {
         Ok(deck) => {
             let located = reading.located.as_deref().map(|path| {
@@ -3725,31 +3812,26 @@ pub fn land_deck_read(
                 relocate(model, reading.id, path);
                 said
             });
-            if netlist.deck_tab_closed {
-                // Its tab closed while it was read: the deck is open, as a
-                // deck whose tab was closed is, until it is shown again.
-                let id = deck.id;
-                netlist.decks.put(deck);
-                netlist.language_off =
-                    super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
-                runs.manual_run.edited_lines.clear();
-            } else {
+            // The deck opens in its tab's place; it comes to the front only
+            // when its tab was in front as it read.
+            if netlist.front == NetlistTab::Deck(deck.id) {
                 install_open_deck(model, netlist, open_documents, runs, deck);
+            } else {
+                hold_open_deck(netlist, deck);
             }
             located.map(Ok)
         }
         Err(error) => {
             let id = reading.id;
             if let Some(from_disk) = reading.from_disk {
-                undo_disk_open(model, netlist, open_documents, runs, id, from_disk);
+                undo_disk_open(model, netlist, id, from_disk);
                 netlist.refused_open = Some((id, error.clone()));
                 return Some(Err(error));
             }
             let in_front = netlist.front == NetlistTab::Deck(id);
-            netlist.unreadable_deck = Some(id);
-            netlist.run_the_plan();
+            hold_unreadable(netlist, id);
             if in_front && !show_missing_deck(model, netlist, id) {
-                netlist.front = NetlistTab::Generated;
+                front_after_close(model, netlist, id, None);
             }
             if reading.prompt {
                 Some(Err(error))
@@ -3765,9 +3847,9 @@ pub fn land_deck_read(
     }
 }
 
-/// Make `deck` the open deck, with the files opened beside it, and put it
-/// in front: the tabs of the deck it replaces close with it, the page's
-/// history of that deck's edits goes, and a deck being read is let go.
+/// Open `deck`, with the files opened beside it, beside the decks open, and
+/// put it in front. A deck of its id open already gives way to it, with
+/// the include tabs and Undo steps of the files it held.
 pub fn install_open_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -3776,22 +3858,33 @@ pub fn install_open_deck(
     deck: impl Into<DeckFiles>,
 ) {
     let deck = deck.into();
-    for previous in netlist.decks.take_all() {
-        let previous = previous.tab_id();
-        open_documents.retain(|tab| match tab {
-            WorkspaceDocumentId::NetlistOwned(id) => *id != previous,
-            WorkspaceDocumentId::NetlistDependency { root, .. } => *root != previous,
-            _ => true,
-        });
-    }
-    netlist.unreadable_deck = None;
-    netlist.reading_deck = None;
     let id = deck.id;
-    netlist.decks.put(deck);
-    netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
-    super::netlist_document::clear_netlist_edit_journal(netlist);
+    if netlist.decks.contains(id) {
+        let tab = deck_tab_id(id);
+        open_documents.retain(|open| {
+            !matches!(open, WorkspaceDocumentId::NetlistDependency { root, .. } if *root == tab)
+        });
+        let held = std::iter::once(None)
+            .chain(netlist.decks.includes_of(id).map(|file| Some(file.key())))
+            .collect::<Vec<_>>();
+        super::netlist_document::forget_edits_to(netlist, id, &held);
+    }
+    hold_open_deck(netlist, deck);
     show_deck(model, netlist, id);
     runs.manual_run.edited_lines.clear();
+}
+
+/// Hold `deck` open beside the decks open, in the place of its tab: it is
+/// read no more and stands missing no longer. Nothing comes to the front.
+fn hold_open_deck(netlist: &mut NetlistDocumentState, deck: impl Into<DeckFiles>) {
+    let deck = deck.into();
+    let id = deck.id;
+    netlist.reading_decks.retain(|reading| reading.id != id);
+    netlist
+        .unreadable_decks
+        .retain(|unreadable| *unreadable != id);
+    netlist.decks.put(deck);
+    netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
 }
 
 /// Bring the open deck `id` to the front of the editor; whether it is open.
@@ -3801,7 +3894,6 @@ pub fn show_deck(model: &mut Model, netlist: &mut NetlistDocumentState, id: Deck
     };
     // The deck in front is the deck Run runs, on its tab again.
     netlist.run_target = super::netlist_tabs::RunTarget::Deck(deck.id);
-    netlist.deck_tab_closed = false;
     // Asking again for the deck already in front changes nothing: a fresh
     // revision would throw away the deck's settled check.
     if netlist.front == NetlistTab::Deck(deck.id)

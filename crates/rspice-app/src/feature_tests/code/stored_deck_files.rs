@@ -490,7 +490,7 @@ fn a_deck_that_is_a_file_is_named_with_its_path_in_the_browser() {
     let deck = rspice_app_state::state::ProjectDeck::for_file(&path, None);
     let id = deck.id;
     state.model.workspace.content.decks.push(deck);
-    state.code.netlist.unreadable_deck = Some(id);
+    state.code.netlist.unreadable_decks = vec![id];
 
     let shown = deck_files::desktop_deck_in(&state.model, &state.code.netlist, true)
         .expect("the browser names it");

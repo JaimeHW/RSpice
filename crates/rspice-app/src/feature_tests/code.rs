@@ -19,6 +19,7 @@ mod deck_run_memory;
 mod deck_run_preparing;
 mod deck_save_as;
 mod deck_setup;
+mod deck_shared_include;
 mod generated_netlist_jumps;
 mod generated_netlist_models;
 mod netlist_cross_probe;

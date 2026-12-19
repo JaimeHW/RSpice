@@ -37,7 +37,7 @@ pub(super) fn list(
         });
     // The deck being read is on disk, since its read is reading it: a look
     // at its file on the frame would wait as long as that read holds it.
-    let reading = parts.netlist.reading_deck.as_ref().map(|read| read.id);
+    let reading = |id| parts.netlist.reading_decks.iter().any(|read| read.id == id);
     let rows = decks
         .iter()
         .map(|deck| {
@@ -45,9 +45,7 @@ pub(super) fn list(
             let meta = match &path {
                 None => Some(messages.text(MessageId::NetlistNavigatorDeckStored)),
                 Some(path)
-                    if cfg!(not(target_arch = "wasm32"))
-                        && reading != Some(deck.id)
-                        && !path.exists() =>
+                    if cfg!(not(target_arch = "wasm32")) && !reading(deck.id) && !path.exists() =>
                 {
                     Some(messages.text(MessageId::NetlistNavigatorDeckMissing))
                 }

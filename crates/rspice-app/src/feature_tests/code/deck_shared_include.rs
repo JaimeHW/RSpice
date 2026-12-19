@@ -1,0 +1,237 @@
+//! Two decks open at once that read the same include file: the file is
+//! held once, so an edit made through one deck is what the other reads,
+//! a save writes it once, and a step over it is taken back once.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use super::netlist_workflow::{Folder, app_with_deck};
+use crate::workbench::RSpiceApp;
+use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+use rspice_app_code::workbench::documents::deck_files;
+use rspice_app_code::workbench::documents::netlist_document::{
+    OwnedNetlistReplacement, edit_deck_file, replace_deck_files, undo_netlist_edit,
+};
+use rspice_app_project::workbench::project::commands::ProjectCommand;
+use rspice_app_state::state::DeckId;
+use rspice_app_state::workbench::workspace::Workspace;
+use std::fs;
+
+const A: &str = "* a\n.lib models.inc tt\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n";
+const B: &str = "* b\n.lib models.inc tt\nV1 in 0 2\nR1 in a 2k\nD1 a 0 dmod\n.op\n.end\n";
+const MODELS: &str = ".lib tt\n.model dmod d\n.endl tt\n";
+const MORE: &str = ".lib tt\n.model dmod d\n.endl tt\n.lib ff\n.model dmod d is=1e-12\n.endl ff\n";
+
+/// `a.cir` and `b.cir`, which both read `models.inc`, open at once, each
+/// checked once; their ids.
+fn two_decks() -> (Folder, RSpiceApp, DeckId, DeckId) {
+    let folder = Folder::new();
+    folder.write("models.inc", MODELS);
+    let a = folder.write("a.cir", A);
+    let b = folder.write("b.cir", B);
+    let mut app = app_with_deck(&a);
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("shared.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    checked(&mut app);
+    assert!(app.state.open_deck_at(&b, false));
+    checked(&mut app);
+    let id = |name: &str| {
+        app.state
+            .code
+            .netlist
+            .decks
+            .iter()
+            .find(|deck| deck.root.name() == name)
+            .unwrap_or_else(|| panic!("{name} is open"))
+            .id
+    };
+    let (a, b) = (id("a.cir"), id("b.cir"));
+    (folder, app, a, b)
+}
+
+/// Frames well after the last edit, so the file in front is checked as it
+/// stands.
+fn checked(app: &mut RSpiceApp) {
+    let ctx = themed_context();
+    frame(&ctx, app, DESKTOP);
+    for time in [100.0, 100.5, 101.0] {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                app.prepare_frame(ui.ctx());
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(ui.ctx());
+            },
+        );
+    }
+}
+
+/// `models.inc` brought to the front on its tab, as the deck `deck` reads
+/// it.
+fn show_models(app: &mut RSpiceApp, folder: &Folder, deck: DeckId) {
+    let state = &mut app.state;
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        deck,
+        &folder.0.join("models.inc"),
+        state.workbench.messages(),
+    )
+    .expect("the include opens");
+}
+
+/// The deck `deck` brought to the front.
+fn show(app: &mut RSpiceApp, deck: DeckId) {
+    let state = &mut app.state;
+    assert!(deck_files::show_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        deck
+    ));
+}
+
+/// Every copy of `models.inc` the page holds, by its text.
+fn models_held(app: &RSpiceApp, folder: &Folder) -> Vec<String> {
+    let path = std::path::absolute(folder.0.join("models.inc")).unwrap();
+    app.state
+        .code
+        .netlist
+        .decks
+        .all_files()
+        .filter(|file| deck_files::same_file_path(&file.path, &path))
+        .map(|file| file.text.as_str().to_owned())
+        .collect()
+}
+
+/// What the check of the file in front found, in its words.
+fn findings(app: &RSpiceApp) -> Vec<String> {
+    app.state
+        .code
+        .netlist
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.is_current())
+        .map(|finding| finding.message.clone())
+        .collect()
+}
+
+#[test]
+fn an_include_edited_through_one_deck_is_what_the_other_decks_check_reads() {
+    let (folder, mut app, a, b) = two_decks();
+    assert_eq!(findings(&app), Vec::<String>::new());
+    let renamed = MODELS.replace("dmod", "dfast");
+
+    show_models(&mut app, &folder, a);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        renamed.clone()
+    ));
+    show(&mut app, b);
+    checked(&mut app);
+
+    assert_eq!(findings(&app), ["Unknown model 'dmod' in this deck."]);
+    assert_eq!(models_held(&app, &folder), [renamed]);
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MODELS
+    );
+}
+
+#[test]
+fn a_shared_include_is_saved_once_and_neither_deck_finds_it_changed_on_disk() {
+    let (folder, mut app, a, b) = two_decks();
+    show_models(&mut app, &folder, a);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        MORE.to_owned()
+    ));
+    show_models(&mut app, &folder, b);
+    assert_eq!(models_held(&app, &folder), [MORE], "one copy, edited");
+
+    app.execute_command_key(ProjectCommand::SaveAll.key());
+    checked(&mut app);
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MORE
+    );
+    let decks = &app.state.code.netlist.decks;
+    for deck in [a, b] {
+        assert!(decks.unsaved(deck).is_none(), "{deck:?}");
+    }
+    assert!(
+        decks
+            .all_files()
+            .all(|file| !file.dirty && file.disk_change.is_none()),
+        "nothing is unsaved or changed on disk"
+    );
+}
+
+#[test]
+fn a_step_over_a_shared_include_is_taken_back_once() {
+    let (folder, mut app, a, b) = two_decks();
+    show_models(&mut app, &folder, a);
+    let key = app
+        .state
+        .code
+        .netlist
+        .decks
+        .includes_of(a)
+        .next()
+        .expect("models.inc is open")
+        .key();
+    show(&mut app, a);
+    let messages = app.state.workbench.messages();
+    let state = &mut app.state;
+    replace_deck_files(
+        &mut state.model,
+        &mut state.code.netlist,
+        vec![
+            OwnedNetlistReplacement::root(A, A.replace("dmod", "dfast"), 1),
+            OwnedNetlistReplacement::dependency(key, MODELS, MODELS.replace("dmod", "dfast"), 1),
+        ],
+        messages,
+    )
+    .unwrap();
+    assert_eq!(
+        models_held(&app, &folder),
+        [MODELS.replace("dmod", "dfast")]
+    );
+
+    show(&mut app, b);
+    let state = &mut app.state;
+    assert_eq!(
+        undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages),
+        Ok(None),
+        "b.cir's own file holds no step"
+    );
+    show(&mut app, a);
+    let state = &mut app.state;
+    assert!(
+        undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(models_held(&app, &folder), [MODELS]);
+    let netlist = &app.state.code.netlist;
+    assert_eq!(netlist.decks.get(a).unwrap().root.text.as_str(), A);
+    let state = &mut app.state;
+    assert_eq!(
+        undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages),
+        Ok(None),
+        "the step was taken back once, in both files"
+    );
+    frame(&themed_context(), &mut app, DESKTOP);
+}

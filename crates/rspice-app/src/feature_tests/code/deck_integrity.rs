@@ -236,21 +236,14 @@ fn exit_checks_dirty_includes_and_a_failed_save_stays_open() {
 }
 
 #[test]
-fn hidden_edited_tabs_still_guard_navigation_and_window_close() {
-    use rspice_app_code::workbench::chrome::document_bar::code::close_netlist_deck;
+fn edited_deck_files_guard_navigation_and_window_close() {
     use rspice_app_state::workbench::examples::EXAMPLES;
     use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
     let (mut app, folder) = setup(LIB);
     edit(&mut app, &LIB.replace("1k", "2k"));
     include(&mut app, &folder, "A/models.inc", CHANGED);
-    let state = &mut app.state;
-    close_netlist_deck(
-        &mut state.model,
-        &mut state.code.netlist,
-        &mut state.code.netlist_open_documents,
-    );
-    assert!(state.code.netlist.deck_tab_closed && state.external_work());
+    assert!(app.state.external_work());
     for (command, action) in [
         (ProjectCommand::NewProject, ConfirmationAction::ProjectNew),
         (ProjectCommand::OpenProject, ConfirmationAction::ProjectOpen),

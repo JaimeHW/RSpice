@@ -280,12 +280,10 @@ fn a_deck_typed_back_to_its_saved_text_reads_as_saved() {
     frame(&ctx, &mut app, DESKTOP);
     type_and_take_back(&ctx, &mut app);
     let unsaved = |app: &RSpiceApp| {
-        app.state
-            .code
-            .netlist
-            .decks
-            .first()
-            .and_then(|deck| app.state.code.netlist.decks.unsaved(deck.id))
+        let netlist = &app.state.code.netlist;
+        netlist
+            .front_deck_id()
+            .and_then(|deck| netlist.decks.unsaved(deck))
             .is_some()
     };
     assert!(unsaved(&app), "the edits read as unsaved");

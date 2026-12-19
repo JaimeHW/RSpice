@@ -97,8 +97,113 @@ struct Recovery {
     tabs: Vec<WorkspaceDocumentId>,
 }
 
+/// The drafts of the unsaved work in every open deck on disk, one for each
+/// deck, each kept and offered back on its own.
 #[derive(Debug, Default, Clone)]
 pub struct DeckDrafts {
+    drafts: Vec<DeckDraft>,
+}
+
+impl DeckDrafts {
+    /// Whether a deck's draft is offered back.
+    pub fn offering(&self) -> bool {
+        self.drafts.iter().any(DeckDraft::offering)
+    }
+
+    /// The files of the draft offered back.
+    pub fn offered_paths(&self) -> impl Iterator<Item = &Path> {
+        self.drafts
+            .iter()
+            .find(|draft| draft.offering())
+            .into_iter()
+            .flat_map(DeckDraft::offered_paths)
+    }
+
+    /// Retire every generation for which this editor holds the writer lock.
+    pub fn discard_owned(&mut self) {
+        for draft in &mut self.drafts {
+            draft.discard_owned();
+        }
+    }
+
+    /// Keep a draft of each open deck on disk holding unsaved work every
+    /// `interval`, and look once for a draft a deck left behind as it opens.
+    /// A deck closed, or kept as text by the project, keeps no draft.
+    pub fn tick(
+        &mut self,
+        decks: &crate::workbench::documents::open_decks::OpenDecks,
+        interval: Duration,
+        now: Instant,
+        ctx: &egui::Context,
+        messages: MessageCatalog,
+    ) -> Result<(), String> {
+        let drafted = |id: DeckId| {
+            decks
+                .get(id)
+                .is_some_and(|deck| !deck.is_stored() && deck.root.disk.is_some())
+        };
+        self.drafts.retain_mut(|draft| {
+            let kept = draft.root.as_ref().is_some_and(|(id, _)| drafted(*id));
+            if !kept {
+                draft.discard_owned();
+            }
+            kept
+        });
+        for draft in &mut self.drafts {
+            if let Some(id) = draft.root.as_ref().map(|(id, _)| *id) {
+                draft.tick(decks, id, interval, now, ctx, messages)?;
+            }
+        }
+        // A deck opened since takes a draft of its own, which looks first for
+        // one the deck left behind.
+        for deck in decks.iter() {
+            let held = self
+                .drafts
+                .iter()
+                .any(|draft| draft.root.as_ref().is_some_and(|(id, _)| *id == deck.id));
+            if drafted(deck.id) && !held {
+                let mut draft = DeckDraft::default();
+                draft.tick(decks, deck.id, interval, now, ctx, messages)?;
+                self.drafts.push(draft);
+            }
+        }
+        Ok(())
+    }
+
+    /// The reader's answer to the draft offered back: restore its edits,
+    /// let it go, or decide later.
+    pub fn answer(
+        &mut self,
+        restore: Option<bool>,
+        model: &mut Model,
+        netlist: &mut NetlistDocumentState,
+        documents: &mut HashSet<WorkspaceDocumentId>,
+        messages: MessageCatalog,
+    ) -> Result<(), String> {
+        match self.drafts.iter_mut().find(|draft| draft.offering()) {
+            Some(draft) => draft.answer(restore, model, netlist, documents, messages),
+            None => Ok(()),
+        }
+    }
+
+    /// Take each draft read back once its read is done.
+    pub fn poll_recovery(
+        &mut self,
+        model: &mut Model,
+        netlist: &mut NetlistDocumentState,
+        documents: &mut HashSet<WorkspaceDocumentId>,
+        messages: MessageCatalog,
+    ) -> Result<(), String> {
+        for draft in &mut self.drafts {
+            draft.poll_recovery(model, netlist, documents, messages)?;
+        }
+        Ok(())
+    }
+}
+
+/// The draft of one open deck's unsaved work.
+#[derive(Debug, Default, Clone)]
+struct DeckDraft {
     root: Option<(DeckId, PathBuf)>,
     armed: Option<Instant>,
     saved: Vec<(PathBuf, u64)>,
@@ -118,19 +223,19 @@ fn folder(root: &Path) -> Option<PathBuf> {
         .map(|home| home.join("deck-drafts").join(format!("{digest:x}")))
 }
 
-impl DeckDrafts {
-    pub fn offering(&self) -> bool {
+impl DeckDraft {
+    fn offering(&self) -> bool {
         self.offer.is_some()
     }
 
-    pub fn offered_paths(&self) -> impl Iterator<Item = &Path> {
+    fn offered_paths(&self) -> impl Iterator<Item = &Path> {
         self.offer
             .iter()
             .flat_map(|(_, draft)| draft.edits.iter().map(|edit| edit.path.as_path()))
     }
 
     /// Retire only a generation for which this editor holds the writer lock.
-    pub fn discard_owned(&mut self) {
+    fn discard_owned(&mut self) {
         if let Some(lease) = self.own.take() {
             lease.retire();
         }
@@ -264,16 +369,17 @@ impl DeckDrafts {
         Ok(())
     }
 
-    pub fn tick(
+    fn tick(
         &mut self,
         decks: &crate::workbench::documents::open_decks::OpenDecks,
+        id: DeckId,
         interval: Duration,
         now: Instant,
         ctx: &egui::Context,
         messages: MessageCatalog,
     ) -> Result<(), String> {
         let Some(deck) = decks
-            .first()
+            .get(id)
             .filter(|d| !d.is_stored() && d.root.disk.is_some())
         else {
             self.discard_owned();
@@ -347,7 +453,7 @@ impl DeckDrafts {
         self.poll_checkpoint(unsaved, messages)
     }
 
-    pub fn answer(
+    fn answer(
         &mut self,
         restore: Option<bool>,
         model: &mut Model,
@@ -433,7 +539,7 @@ impl DeckDrafts {
         })
     }
 
-    pub fn poll_recovery(
+    fn poll_recovery(
         &mut self,
         model: &mut Model,
         netlist: &mut NetlistDocumentState,
