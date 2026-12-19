@@ -1,5 +1,6 @@
 //! The kernel installed on one behavioural expression's program.
 
+use super::install::compile_physical;
 use super::lower::{Abandon, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
@@ -10,7 +11,7 @@ use crate::expr::{
 };
 use rspice_veriloga::spice_kernel::{Arrays, KnotTable, NativeKernels, RunError, Tables};
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// One shape's compiled entries, shared by every expression of that shape.
 #[derive(Debug)]
@@ -18,7 +19,7 @@ pub(super) struct CompiledShape {
     pub(super) kernels: Arc<NativeKernels>,
     /// Each entry's index in `kernels`, by [`Entry`]; `None` for one the
     /// shape's owners do not call.
-    pub(super) entries: [Option<usize>; 3],
+    pub(super) entries: [Option<usize>; 4],
     pub(super) layout: Layout,
     /// The `sdt` occurrences whose trial state the entries write.
     pub(super) sdt: Box<[usize]>,
@@ -32,6 +33,12 @@ pub(super) struct InstalledKernel {
     pub(super) knots: Box<[KnotTable]>,
     pub(super) dialect: ExpressionDialect,
     pub(super) domain: LogarithmDomain,
+    /// The kernel of the physical event derivatives, compiled when an event
+    /// solve first asks for them: few circuits take one. `None` where the
+    /// expression has none.
+    pub(super) physical: OnceLock<Option<Box<InstalledKernel>>>,
+    /// The shared cache budget that kernel compiles within.
+    pub(super) cache_bytes: usize,
 }
 
 /// The most variables a call keeps on its own stack: a value call with no
@@ -318,6 +325,42 @@ impl InstalledKernel {
         )?
     }
 
+    /// [`ExpressionKernel::physical`] on the kernel that compiles it.
+    fn physical_derivatives(
+        &self,
+        context: &BehavioralDerivativeContext<'_>,
+        derivatives: &mut [Option<Derivative>],
+    ) -> Option<()> {
+        let entry = self.entry(Entry::Physical)?;
+        let layout = *self.layout();
+        if derivatives.len() != layout.nodes + layout.branches + 1 {
+            record_kernel_decline(KernelDecline::Inputs);
+            return None;
+        }
+        if !self.accepts(context.expression_dialect, context.logarithm_domain) {
+            return None;
+        }
+        self.run(
+            entry,
+            layout.physical_variables(),
+            &Self::derivative_point(context),
+            &mut [],
+            &[],
+            |outputs, wide| {
+                if wide {
+                    record_kernel_decline(KernelDecline::Wide);
+                    return None;
+                }
+                for (index, derivative) in derivatives.iter_mut().enumerate() {
+                    let slot = layout.physical(index);
+                    *derivative =
+                        (outputs[slot] == 0.0).then(|| Derivative::from(outputs[slot + 1]));
+                }
+                Some(())
+            },
+        )?
+    }
+
     fn derivative_point<'a>(context: &'a BehavioralDerivativeContext<'_>) -> Point<'a> {
         Point {
             nodes: context.node_values,
@@ -417,6 +460,22 @@ impl ExpressionKernel for InstalledKernel {
                 )))
             },
         )?
+    }
+
+    fn physical(
+        &self,
+        context: &BehavioralDerivativeContext<'_>,
+        derivatives: &mut [Option<Derivative>],
+    ) -> Option<()> {
+        let kernel = self.physical.get_or_init(|| {
+            compile_physical(context.program, self.dialect, self.domain, self.cache_bytes)
+                .map(Box::new)
+        });
+        let Some(kernel) = kernel else {
+            record_kernel_decline(KernelDecline::Family);
+            return None;
+        };
+        kernel.physical_derivatives(context, derivatives)
     }
 
     fn linearize(

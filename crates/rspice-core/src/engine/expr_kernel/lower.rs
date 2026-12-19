@@ -8,7 +8,9 @@
 //! abandons the derivative, and one derivative per input, each built from
 //! the same rule the evaluator applies to the same operands. The direction
 //! kernel is the derivative evaluator along a direction the caller gives,
-//! one derivative for every node input's rate.
+//! one derivative for every node input's rate. The physical kernel is the
+//! evaluator toward each input as a physical event coordinate, and toward
+//! time, each derivative abandoned on its own.
 //!
 //! Every literal of the program is a parameter, so expressions that differ
 //! only in their numbers share one kernel. Everything the evaluators read
@@ -18,7 +20,7 @@ use crate::config::ExpressionDialect;
 use crate::expr::{
     BinaryOp, CompiledExpr, EXPR_ZERO_TOLERANCE, Expr, Function, Instruction,
     LOGARITHM_MIN_ARGUMENT, LogarithmDomain, LookupTable, UnaryOp, XYCE_ATANH_EPSILON,
-    XYCE_TANH_SATURATION_THRESHOLD,
+    XYCE_TANH_SATURATION_THRESHOLD, constant_over_time,
 };
 use rspice_veriloga::spice_kernel::{
     Comparison, Input, Kernel, KernelBuilder, KnotTable, Knots, LocalFunction, LookupFunction,
@@ -52,10 +54,18 @@ pub(super) enum Entry {
     Linearize,
     /// The derivative evaluator's along a direction.
     Direction,
+    /// The derivative evaluator's toward each input as a physical event
+    /// coordinate, then toward time, each with its own abandonment.
+    Physical,
 }
 
 impl Entry {
-    pub(super) const ALL: [Self; 3] = [Self::Value, Self::Linearize, Self::Direction];
+    pub(super) const ALL: [Self; 4] = [
+        Self::Value,
+        Self::Linearize,
+        Self::Direction,
+        Self::Physical,
+    ];
 }
 
 /// The kernels an expression's owner calls.
@@ -69,6 +79,8 @@ impl Entries {
     pub(super) const VALUE: Self = Self(1 << Entry::Value as u8);
     /// A derivative along a direction alone.
     pub(super) const DIRECTION: Self = Self(1 << Entry::Direction as u8);
+    /// The physical event derivatives alone.
+    pub(super) const PHYSICAL: Self = Self(1 << Entry::Physical as u8);
 
     pub(super) fn has(self, entry: Entry) -> bool {
         self.0 & 1 << entry as u8 != 0
@@ -99,7 +111,7 @@ pub(super) struct Layout {
     pub(super) environment: u8,
     /// The variables each kernel, by [`Entry`], uses past its outputs and
     /// inputs: where a table of many computed knots keeps them.
-    pub(super) scratch: [usize; 3],
+    pub(super) scratch: [usize; 4],
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -164,12 +176,25 @@ impl Layout {
         self.seed(self.nodes) + self.scratch[2]
     }
 
+    /// The physical kernel's abandon flag, 1 or 0, toward input `index`,
+    /// the node inputs first, or toward time at the index past the inputs;
+    /// the derivative follows it.
+    pub(super) fn physical(&self, index: usize) -> usize {
+        self.partials() + 2 * index
+    }
+
+    /// How many variables the physical kernel needs.
+    pub(super) fn physical_variables(&self) -> usize {
+        self.physical(self.nodes + self.branches + 1) + self.scratch[3]
+    }
+
     /// How many variables `entry`'s kernel needs.
     fn variables(&self, entry: Entry) -> usize {
         match entry {
             Entry::Value => self.value_variables(),
             Entry::Linearize => self.linearize_variables(),
             Entry::Direction => self.direction_variables(),
+            Entry::Physical => self.physical_variables(),
         }
     }
 }
@@ -177,7 +202,7 @@ impl Layout {
 /// An expression lowered into the kernels its owner calls.
 pub(super) struct Lowered {
     /// The kernels, by [`Entry`]; `None` for one the owner does not call.
-    pub(super) kernels: [Option<Kernel>; 3],
+    pub(super) kernels: [Option<Kernel>; 4],
     /// The literals, by parameter slot.
     pub(super) pool: Vec<f64>,
     /// The inline tables of literal knots, by index.
@@ -230,7 +255,7 @@ pub(super) fn lower(
         abandon: Abandon::Never,
         direction_abandon: Abandon::Never,
         environment: 0,
-        scratch: [0; 3],
+        scratch: [0; 4],
     };
     if entries.has(Entry::Direction) && layout.branches != 0 {
         return Err(Unsupported(
@@ -239,7 +264,7 @@ pub(super) fn lower(
     }
     let mut pool = Pool::default();
     let mut knots = KnotPool::default();
-    let mut kernels: [Option<Kernel>; 3] = [None, None, None];
+    let mut kernels: [Option<Kernel>; 4] = [None, None, None, None];
     let mut sdt = Vec::new();
 
     for entry in Entry::ALL {
@@ -248,11 +273,19 @@ pub(super) fn lower(
         }
         let family = match entry {
             Entry::Direction => Family::Direction,
+            // Each walk sets its own.
+            Entry::Physical => Family::Time,
             Entry::Value | Entry::Linearize => Family::Newton,
         };
         let mut lowering = Lowering::new(
             program, dialect, domain, &mut pool, &mut knots, layout, &tables, family,
         );
+        if entry == Entry::Physical {
+            lowering.physical(source)?;
+            layout.environment |= lowering.environment;
+            kernels[entry as usize] = Some(lowering.finish()?);
+            continue;
+        }
         if entry != Entry::Direction {
             let value = lowering.vm()?;
             lowering.builder.output(layout.value(), value);
@@ -294,7 +327,7 @@ pub(super) fn lower(
             };
             match entry {
                 Entry::Direction => layout.direction_abandon = abandon,
-                Entry::Value | Entry::Linearize => layout.abandon = abandon,
+                Entry::Value | Entry::Linearize | Entry::Physical => layout.abandon = abandon,
             }
         }
         layout.environment |= lowering.environment;
@@ -411,6 +444,11 @@ enum Family {
     Newton,
     /// The direction the caller writes, one rate per node input.
     Direction,
+    /// The input of this lane, the node inputs first, as a physical event
+    /// coordinate: Newton's rules but for the power of a variable base.
+    Physical(usize),
+    /// Time, by the rules that keep a displacement current physical.
+    Time,
 }
 
 type Walk = Result<Walked, Abandoned>;
@@ -955,7 +993,7 @@ impl<'a> Lowering<'a> {
     fn lanes(&self) -> usize {
         match self.family {
             Family::Newton => self.layout.nodes + self.layout.branches,
-            Family::Direction => 1,
+            Family::Direction | Family::Physical(_) | Family::Time => 1,
         }
     }
 
@@ -1099,6 +1137,9 @@ impl<'a> Lowering<'a> {
     /// The derivative evaluator at `expr`, for every Newton input at once:
     /// what it computes, or that it abandons whatever the inputs.
     fn walk(&mut self, expr: &Expr) -> Result<Walk, Unsupported> {
+        if self.family == Family::Time && !constant_over_time(expr) && !time_qualified(expr) {
+            return Ok(Err(Abandoned));
+        }
         Ok(match expr {
             Expr::Const(value) => {
                 let value = self.literal(*value);
@@ -1106,7 +1147,16 @@ impl<'a> Lowering<'a> {
             }
             Expr::Time => {
                 let value = self.variable(variable::TIME);
-                self.leaf(value)
+                if self.family == Family::Time {
+                    let lanes = vec![self.dconst(1.0)];
+                    Ok(Walked {
+                        value,
+                        abandon: None,
+                        lanes,
+                    })
+                } else {
+                    self.leaf(value)
+                }
             }
             Expr::Frequency => {
                 let value = self.variable(variable::FREQUENCY);
@@ -1191,13 +1241,32 @@ impl<'a> Lowering<'a> {
                     }
                 })
             }
-            Expr::Binary { op, left, right } => {
-                let Ok(left) = self.walk(left)? else {
+            Expr::Binary {
+                op,
+                left: left_expr,
+                right: right_expr,
+            } => {
+                let Ok(left) = self.walk(left_expr)? else {
                     return Ok(Err(Abandoned));
                 };
-                let Ok(right) = self.walk(right)? else {
+                let Ok(right) = self.walk(right_expr)? else {
                     return Ok(Err(Abandoned));
                 };
+                if self.family == Family::Time
+                    && matches!(
+                        op,
+                        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    )
+                    && !(constant_over_time(left_expr) && constant_over_time(right_expr))
+                {
+                    return Ok(Ok(self.timed_comparison(*op, left, right)));
+                }
+                if matches!(self.family, Family::Physical(_) | Family::Time)
+                    && *op == BinaryOp::Pow
+                    && !constant_over_time(expr)
+                {
+                    return Ok(Ok(self.physical_power(left, right)));
+                }
                 Ok(self.binary(*op, left, right))
             }
             Expr::Function { func, args } => self.function(*func, args)?,
@@ -1225,6 +1294,8 @@ impl<'a> Lowering<'a> {
                     zero: false,
                 };
             }
+            Family::Physical(target) if target == lane => lanes[0] = self.dconst(1.0),
+            Family::Physical(_) | Family::Time => {}
         }
         Walked {
             value,
@@ -1410,6 +1481,17 @@ impl<'a> Lowering<'a> {
                 let value = self.op_of(SpiceOp::Abs, &[x.value]);
                 let sign = self.call(SpiceFunction::Local(LocalFunction::Signum), &[x.value])?;
                 let lanes = self.map_lanes(&x.lanes, |this, lane| Ok(this.dmul(lane, sign)))?;
+                // Over time, |x| at zero leaves at the rate |x'|.
+                let lanes = if self.family == Family::Time {
+                    let at_zero = self.compare_constant(Comparison::Equal, x.value, 0.0);
+                    let magnitude = Lane {
+                        node: self.builder.abs(x.lanes[0].node),
+                        zero: x.lanes[0].zero,
+                    };
+                    vec![self.dselect(at_zero, magnitude, lanes[0])]
+                } else {
+                    lanes
+                };
                 Walked {
                     value,
                     abandon: x.abandon,
@@ -1773,7 +1855,17 @@ impl<'a> Lowering<'a> {
                 };
                 for index in 1..args.len() {
                     let candidate = arg!(index);
-                    let better = self.compare(comparison, candidate.value, best.value);
+                    let mut better = self.compare(comparison, candidate.value, best.value);
+                    if self.family == Family::Time {
+                        // Over time, a tie goes to the argument that leads.
+                        let tie = self.compare(Comparison::Equal, candidate.value, best.value);
+                        let leads =
+                            self.compare(comparison, candidate.lanes[0].node, best.lanes[0].node);
+                        let zero = self.constant(0.0);
+                        let tied = self.builder.select(tie, leads, zero);
+                        let one = self.constant(1.0);
+                        better = self.builder.select(better, one, tied);
+                    }
                     let abandon = self.or(best.abandon, candidate.abandon);
                     let value = self.builder.select(better, candidate.value, best.value);
                     let lanes = best
@@ -1811,12 +1903,23 @@ impl<'a> Lowering<'a> {
             }
             Function::Uramp => {
                 let x = arg!(0);
-                let value = self.op_of(SpiceOp::Uramp, &[x.value]);
+                let mut value = self.op_of(SpiceOp::Uramp, &[x.value]);
                 let rising = self.compare_constant(Comparison::Greater, x.value, 0.0);
-                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                let mut lanes = self.map_lanes(&x.lanes, |this, lane| {
                     let zero = this.dconst(0.0);
                     Ok(this.dselect(rising, lane, zero))
                 })?;
+                if self.family == Family::Time {
+                    // Over time, uramp at zero is +0 leaving at max(x', 0).
+                    let at_zero = self.compare_constant(Comparison::Equal, x.value, 0.0);
+                    let positive_zero = self.constant(0.0);
+                    value = self.builder.select(at_zero, positive_zero, value);
+                    let lane = x.lanes[0];
+                    let onward = self.compare_constant(Comparison::GreaterEqual, lane.node, 0.0);
+                    let zero = self.dconst(0.0);
+                    let leaving = self.dselect(onward, lane, zero);
+                    lanes = vec![self.dselect(at_zero, leaving, lanes[0])];
+                }
                 Walked {
                     value,
                     abandon: x.abandon,
@@ -1905,6 +2008,16 @@ impl<'a> Lowering<'a> {
                 let value = self.constant(0.0);
                 return Ok(self.leaf(value));
             }
+            Function::SpicePulse
+            | Function::SpiceSin
+            | Function::SpiceExp
+            | Function::SpiceSffm
+                if self.family == Family::Time =>
+            {
+                return Err(Unsupported(
+                    "a source waveform's derivative over time".into(),
+                ));
+            }
             Function::Sdt
             | Function::SpicePulse
             | Function::SpiceSin
@@ -1938,6 +2051,37 @@ impl<'a> Lowering<'a> {
             }
             Function::If => {
                 let condition = arg!(0);
+                if self.family == Family::Time
+                    && !constant_over_time(&args[0])
+                    && !matches!(
+                        &args[0],
+                        Expr::Binary {
+                            op: BinaryOp::Lt
+                                | BinaryOp::Le
+                                | BinaryOp::Gt
+                                | BinaryOp::Ge
+                                | BinaryOp::Eq
+                                | BinaryOp::Ne
+                                | BinaryOp::And
+                                | BinaryOp::Or,
+                            ..
+                        }
+                    )
+                {
+                    // Over time, a condition passing through zero takes the
+                    // first arm while it moves, and abandons where it is
+                    // still; the second arm is never walked.
+                    let then = self.argument(args, 1)?;
+                    let then = self.arm(then);
+                    let at_zero = self.compare_constant(Comparison::Equal, condition.value, 0.0);
+                    let still =
+                        self.compare_constant(Comparison::Equal, condition.lanes[0].node, 0.0);
+                    let zero = self.constant(0.0);
+                    let stalled = self.builder.select(at_zero, still, zero);
+                    let abandon = self.or(condition.abandon, then.abandon);
+                    let abandon = self.or(abandon, Some(stalled));
+                    return Ok(Ok(Walked { abandon, ..then }));
+                }
                 let then = self.argument(args, 1)?;
                 let otherwise = self.argument(args, 2)?;
                 let (then, otherwise) = (self.arm(then), self.arm(otherwise));
@@ -1987,6 +2131,90 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The physical kernel: toward each input as a physical event coordinate,
+    /// then toward time, the abandon flag and the derivative of each, one
+    /// walk apiece.
+    fn physical(&mut self, source: &Expr) -> Result<(), Unsupported> {
+        let inputs = self.layout.nodes + self.layout.branches;
+        for index in 0..=inputs {
+            self.family = if index < inputs {
+                Family::Physical(index)
+            } else {
+                Family::Time
+            };
+            let (flag, derivative) = match self.walk(source)? {
+                Ok(walked) => {
+                    let flag = walked.abandon.unwrap_or_else(|| self.constant(0.0));
+                    (flag, walked.lanes[0].node)
+                }
+                Err(Abandoned) => (self.constant(1.0), self.constant(f64::NAN)),
+            };
+            let slot = self.layout.physical(index);
+            self.builder.output(slot, flag);
+            self.builder.output(slot + 1, derivative);
+        }
+        Ok(())
+    }
+
+    /// An order comparison over time: where its operands tie, the one that
+    /// moves up wins and the derivative is abandoned if neither does.
+    fn timed_comparison(&mut self, op: BinaryOp, left: Walked, right: Walked) -> Walked {
+        let (l, r) = (left.value, right.value);
+        let (dl, dr) = (left.lanes[0].node, right.lanes[0].node);
+        let plain = self.binary(op, left, right);
+        let tie = self.compare(Comparison::Equal, l, r);
+        let level = self.compare(Comparison::Equal, dl, dr);
+        let zero = self.constant(0.0);
+        let stalled = self.builder.select(tie, level, zero);
+        let rising = self.compare(Comparison::Greater, dl, dr);
+        let truth = match op {
+            BinaryOp::Gt | BinaryOp::Ge => self.select_constants(rising, 1.0, 0.0),
+            _ => self.select_constants(rising, 0.0, 1.0),
+        };
+        let value = self.builder.select(tie, truth, plain.value);
+        let abandon = self.or(plain.abandon, Some(stalled));
+        Walked {
+            value,
+            abandon,
+            lanes: plain.lanes,
+        }
+    }
+
+    /// `left ** right` with a base that varies: the polynomial rule, which
+    /// abandons unless the exponent is a fixed whole number of at least
+    /// zero, and has slope 0 at the exponent 0.
+    fn physical_power(&mut self, left: Walked, right: Walked) -> Walked {
+        let abandon = self.or(left.abandon, right.abandon);
+        let (base, exponent) = (left.value, right.value);
+        let (d_base, d_exponent) = (left.lanes[0], right.lanes[0]);
+        let magnitude = self.builder.abs(exponent);
+        let finite = self.compare_constant(Comparison::Less, magnitude, f64::INFINITY);
+        let negative = self.compare_constant(Comparison::Less, exponent, 0.0);
+        let whole = self.op_of(SpiceOp::Trunc, &[exponent]);
+        let fraction = self.op_of(SpiceOp::Subtract, &[exponent, whole]);
+        let fractional = self.compare_constant(Comparison::NotEqual, fraction, 0.0);
+        let moving = self.compare_constant(Comparison::NotEqual, d_exponent.node, 0.0);
+        let one = self.constant(1.0);
+        let unfit = self.builder.select(fractional, one, moving);
+        let unfit = self.builder.select(negative, one, unfit);
+        let unfit = self.builder.select(finite, unfit, one);
+        let abandon = self.or(abandon, Some(unfit));
+        // A whole exponent of at least zero, where the plain power is the
+        // table's.
+        let value = self.op_of(SpiceOp::Pow, &[base, exponent]);
+        let lowered = self.op_of(SpiceOp::Subtract, &[exponent, one]);
+        let power = self.op_of(SpiceOp::Pow, &[base, lowered]);
+        let scaled = self.dmul(d_base, exponent);
+        let slope = self.dmul(scaled, power);
+        let at_zero = self.compare_constant(Comparison::Equal, exponent, 0.0);
+        let zero = self.dconst(0.0);
+        Walked {
+            value,
+            abandon,
+            lanes: vec![self.dselect(at_zero, zero, slope)],
+        }
+    }
+
     /// The argument a logarithm takes of `x` in the lowering's domain: `x`
     /// raised to the smallest argument (NaN included), and NaN below zero in
     /// the IEEE domain.
@@ -2012,6 +2240,61 @@ impl<'a> Lowering<'a> {
             abandon: x.abandon,
             lanes,
         }
+    }
+}
+
+/// Whether the derivative evaluator differentiates `expr` over time, one of
+/// its operands at least varying in time.
+fn time_qualified(expr: &Expr) -> bool {
+    match expr {
+        Expr::Time
+        | Expr::NodeVoltage(_)
+        | Expr::BranchCurrent(_)
+        | Expr::Unary {
+            op: UnaryOp::Neg, ..
+        } => true,
+        Expr::Binary {
+            op:
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge,
+            ..
+        } => true,
+        Expr::Binary {
+            op: BinaryOp::Pow,
+            right,
+            ..
+        } => constant_over_time(right),
+        Expr::Function {
+            func:
+                Function::Abs
+                | Function::Exp
+                | Function::Sin
+                | Function::Cos
+                | Function::Tan
+                | Function::Atan
+                | Function::Sinh
+                | Function::Cosh
+                | Function::Tanh
+                | Function::Asinh
+                | Function::Sqr
+                | Function::Min
+                | Function::Max
+                | Function::Uramp
+                | Function::If,
+            ..
+        } => true,
+        Expr::Function {
+            func:
+                Function::SpicePulse | Function::SpiceSin | Function::SpiceExp | Function::SpiceSffm,
+            args,
+        } => args.iter().all(constant_over_time),
+        _ => false,
     }
 }
 

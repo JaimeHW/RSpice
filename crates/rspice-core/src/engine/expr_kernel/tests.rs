@@ -711,7 +711,7 @@ fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
             Entries::SOURCE.with(Entries::DIRECTION),
         )
         .expect("lowers");
-        assert_eq!(lowered.layout.scratch != [0; 3], wide);
+        assert_eq!(lowered.layout.scratch != [0; 4], wide);
     }
     let cases = cases(trees);
     let mut rng = Rng(0x007a_b1e5);

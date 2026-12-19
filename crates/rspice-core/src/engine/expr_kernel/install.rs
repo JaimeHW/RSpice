@@ -20,13 +20,13 @@ use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
 use rspice_veriloga::spice_kernel::{JitError, Kernel, NativeKernels};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// A shape: its kernels' operations, by [`Entry`], and the layout they
 /// share.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ShapeKey {
-    kernels: [Option<Box<[u64]>>; 3],
+    kernels: [Option<Box<[u64]>>; 4],
     layout: Layout,
 }
 
@@ -514,7 +514,65 @@ pub(super) fn install(
             knots: shape.knots.into_boxed_slice(),
             dialect: site.dialect,
             domain: site.domain,
+            physical: OnceLock::new(),
+            cache_bytes,
         }));
     }
     Ok(())
+}
+
+/// The kernel of `program`'s physical event derivatives in `dialect` and
+/// `domain`, from the compiled shapes or compiled now within `cache_bytes`;
+/// `None` where it has none.
+pub(super) fn compile_physical(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    cache_bytes: usize,
+) -> Option<InstalledKernel> {
+    let source = program.source()?;
+    let lowered = lower(program, source, dialect, domain, Entries::PHYSICAL).ok()?;
+    let key = ShapeKey::of(&lowered);
+    let cached = SHAPES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_cloned(&key);
+    let shape = match cached {
+        Some(shape) => shape,
+        None => {
+            let kernel = lowered.kernels[Entry::Physical as usize].as_ref()?;
+            let kernels = Arc::new(NativeKernels::compile(&[kernel]).ok()?);
+            let mut entries = [None; Entry::ALL.len()];
+            entries[Entry::Physical as usize] = Some(0);
+            let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
+                8 * key.words(),
+                kernels.code_bytes() + std::mem::size_of::<CompiledShape>(),
+            );
+            let shape = Arc::new(CompiledShape {
+                kernels,
+                entries,
+                layout: lowered.layout,
+                sdt: lowered.sdt.into_boxed_slice(),
+            });
+            SHAPES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert_or_get(key, shape, bytes, cache_bytes)
+        }
+    };
+    #[cfg(test)]
+    INSTALLED.with(|installed| {
+        installed
+            .borrow_mut()
+            .push(("Physical event", Entries::PHYSICAL))
+    });
+    Some(InstalledKernel {
+        shape,
+        pool: lowered.pool.into_boxed_slice(),
+        knots: lowered.knots.into_boxed_slice(),
+        dialect,
+        domain,
+        physical: OnceLock::new(),
+        cache_bytes,
+    })
 }
