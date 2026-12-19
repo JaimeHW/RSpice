@@ -979,3 +979,89 @@ R3 BIAS OUT 1meg
         );
     }
 }
+
+/// An FSTIM replays a PSpice stimulus file: TIMESCALE scales its times, a
+/// `+` time follows the one before, a HEX column holds four signals msb
+/// first (F is fifteen there), and an output takes the signal SIGNAMES
+/// names, or its own node's name where SIGNAMES stops short.
+#[test]
+fn an_fstim_replays_the_signals_it_names_from_a_stimulus_file() {
+    let path = "rspice-test-fstim-replays.stm";
+    rspice_core::xspice::register_data_file(
+        path,
+        "* a stimulus file\n\
+         TIMESCALE=10ns\n\
+         Clock, Reset\n\
+         HEX(A3 A2 A1 A0)\n\
+         \n\
+         * transitions\n\
+         0 0 1 5\n\
+         1 1 1 5 ; at 10 ns\n\
+         +1 0 0 A\n\
+         4 1 0 F\n",
+    )
+    .expect("the stimulus file registers");
+    let deck = format!(
+        "pspice fstim\n\
+         U1 FSTIM(3) $G_DPWR $G_DGND clk a1 a0 IO_STM FILE=\"{path}\" SIGNAMES=CLOCK A1\n\
+         .tran 1n 60n\n\
+         .end\n"
+    );
+    let result = run(&deck, 60e-9, 1e-9);
+    rspice_core::xspice::unregister_data_file(path).expect("the stimulus file unregisters");
+
+    assert_transitions(
+        &driven_tokens(&result, "CLK"),
+        &[(0.0, "0s"), (10e-9, "1s"), (20e-9, "0s"), (40e-9, "1s")],
+    );
+    assert_transitions(&driven_tokens(&result, "A1"), &[(0.0, "0s"), (20e-9, "1s")]);
+    assert_transitions(
+        &driven_tokens(&result, "A0"),
+        &[(0.0, "1s"), (20e-9, "0s"), (40e-9, "1s")],
+    );
+}
+
+/// The transition states and a signal the file lacks are refused with the
+/// file line that holds them.
+#[test]
+fn an_fstim_refuses_transition_states_and_missing_signals() {
+    let path = "rspice-test-fstim-refuses.stm";
+    rspice_core::xspice::register_data_file(path, "IN1 IN2\n\n0 00\n10n R1\n")
+        .expect("the stimulus file registers");
+    let refusal = |signals: &str| {
+        let deck = format!(
+            "pspice fstim refusal\n\
+             U1 FSTIM(1) $G_DPWR $G_DGND x IO_STM FILE=\"{path}\" SIGNAMES={signals}\n\
+             .tran 1n 20n\n\
+             .end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("deck parses");
+        Engine::default()
+            .run_tran(&netlist, 20e-9, 1e-9)
+            .expect_err("the stimulus is refused")
+            .to_string()
+    };
+    let transition = refusal("IN1");
+    let missing = refusal("IN3");
+    rspice_core::xspice::unregister_data_file(path).expect("the stimulus file unregisters");
+    assert!(
+        transition.contains(&format!(
+            "'{path}' line 4: has the transition state 'R'; RSpice's digital states are 0, 1, X \
+             and Z, so write the settled level instead"
+        )),
+        "{transition}"
+    );
+    assert!(
+        missing.contains(&format!("'{path}' has no signal named IN3")),
+        "{missing}"
+    );
+
+    let error = Netlist::parse("no file\nU1 FSTIM(1) $G_DPWR $G_DGND x IO_STM\n.end\n")
+        .expect_err("FILE is not optional");
+    assert!(
+        error
+            .to_string()
+            .contains("PSpice FSTIM U-device 'U1' names no stimulus file; FILE= is not optional"),
+        "{error}"
+    );
+}

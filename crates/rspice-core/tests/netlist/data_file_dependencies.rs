@@ -244,3 +244,22 @@ fn discovery_preserves_statistical_stream_and_cancellation_and_hierarchy_bounds(
         matches!(Engine::new(config).data_file_candidates_with_abort(&netlist, &NoAbort), Err(SimulationError::ResourceLimit(error)) if error.resource == ResourceKind::FlattenedElements)
     );
 }
+
+/// A PSpice ROM's Intel hex file and an FSTIM's stimulus file are files the
+/// run reads, found against the deck's folder.
+#[test]
+fn pspice_memory_and_file_stimulus_name_their_files() {
+    let root = std::env::temp_dir().join("rspice-pspice-u-data-files");
+    let netlist = Netlist::parse_with_path(
+        "pspice files\n\
+         UROM ROM(1,1) $G_DPWR $G_DGND $D_HI a d ROMT IO_STD FILE=\"rom.hex\"\n\
+         USTM FSTIM(1) $G_DPWR $G_DGND a IO_STM FILE=\"pattern.stm\"\n\
+         .end\n",
+        &root.join("deck.cir"),
+    )
+    .unwrap();
+    assert_eq!(
+        candidates(&netlist),
+        vec![root.join("pattern.stm"), root.join("rom.hex")]
+    );
+}

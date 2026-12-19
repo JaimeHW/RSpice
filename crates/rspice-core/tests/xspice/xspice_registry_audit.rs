@@ -160,17 +160,26 @@ fn validate_pinned_contract(model: &dyn CodeModel, errors: &mut Vec<String>) {
                 }],
                 errors,
             );
-            expect_parameters(model, &[("stim_program", ParamType::String)], errors);
-            if let [parameter] = model.parameters()
-                && (parameter.string_default.as_deref() != Some("")
+            expect_parameters(
+                model,
+                &[
+                    ("stim_program", ParamType::String),
+                    ("stim_file", ParamType::String),
+                    ("stim_signals", ParamType::String),
+                ],
+                errors,
+            );
+            for parameter in model.parameters() {
+                if parameter.string_default.as_deref() != Some("")
                     || parameter.required
                     || parameter.min.is_some()
-                    || parameter.max.is_some())
-            {
-                errors.push(
-                    "interface 'pspice_d_stim' parameter 'stim_program' must remain an optional, unbounded string with an empty default"
-                        .to_owned(),
-                );
+                    || parameter.max.is_some()
+                {
+                    errors.push(format!(
+                        "interface 'pspice_d_stim' parameter '{}' must remain an optional, unbounded string with an empty default",
+                        parameter.name
+                    ));
+                }
             }
         }
         "v_to_real" => {

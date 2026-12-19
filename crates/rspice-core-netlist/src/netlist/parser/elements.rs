@@ -2679,21 +2679,11 @@ pub(super) fn parse_pspice_u_device(
             elements,
             params,
         ),
-        "FSTIM" => Err(ParseError::UnsupportedCapability {
-            origin: NetlistSourceLocation::in_memory(line_num),
-            capability: "netlist.pspice.u.fstim",
-            detail: format!(
-                "the PSpice U-device '{name}' is an FSTIM, which replays a PSpice stimulus \
-                 file, a format RSpice does not read; write the waveform as a VCD file and \
-                 replay it with a d_vcd code model (.model <name> d_vcd (file=\"...\" \
-                 signals=\"...\")), write it as an HSPICE vector file and drive it with a \
-                 .VEC card (.vec '<file>'), or inline it as a STIM U-device"
-            ),
-        }),
+        "FSTIM" => parse_pspice_u_fstim(&name, &fields, count, line_num, elements, params),
         _ => Err(urc::unbound_line(&fields, line_num).unwrap_or_else(|| ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, ADC, DAC, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, RAM, ROM, SRFF, STIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
+                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, ADC, DAC, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, RAM, ROM, SRFF, STIM, FSTIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
                 fields[1]
             ),
         })),

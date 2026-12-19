@@ -33,7 +33,7 @@
 
 use super::*;
 use crate::Value;
-use crate::xspice::{CmError, EvaluationPhase};
+use crate::xspice::{CmError, EvaluationPhase, InputDataFileParameter, data_file};
 use std::sync::{Arc, OnceLock};
 
 /// PSpice `STIM` digital stimulus playback.
@@ -289,6 +289,237 @@ fn decode_bits(bits: &str, width: usize) -> CmResult<Vec<StimBit>> {
 }
 
 //=============================================================================
+// FSTIM: a PSpice stimulus file
+//=============================================================================
+
+/// Instance parameter naming the PSpice stimulus file an FSTIM replays.
+///
+/// Spelled literally by the netlist front end, as `stim_program` is.
+const STIM_FILE_PARAM: &str = "stim_file";
+
+/// Instance parameter naming, in output order, the file's signal each output
+/// replays, separated by spaces.
+const STIM_SIGNALS_PARAM: &str = "stim_signals";
+
+/// A stimulus file the deck wrote wrong: unlike a program, which the front
+/// end generates, a file is the user's own.
+fn stim_file_error(message: impl Into<String>) -> CmError {
+    CmError::InvalidParameter {
+        name: STIM_FILE_PARAM.to_string(),
+        message: message.into(),
+    }
+}
+
+/// The program a PSpice stimulus file drives `signals` with, in order.
+///
+/// The file's header names its signals, binary ones alone and `OCT(...)` or
+/// `HEX(...)` groups of three or four, msb first, with an optional
+/// `TIMESCALE=` line; a blank line ends it. Each transition after it is a
+/// time, absolute or `+` relative to the one before and scaled by the
+/// timescale, then one value character per column, spaces between them
+/// ignored. `*` starts a comment line and `;` a comment.
+fn decode_stimulus_file(text: &str, path: &str, signals: &[&str]) -> CmResult<StimProgram> {
+    let error =
+        |line: usize, message: String| stim_file_error(format!("'{path}' line {line}: {message}"));
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, stimulus_line(line)));
+
+    let mut timescale = 1.0;
+    let mut columns: Vec<Vec<String>> = Vec::new();
+    let mut header_started = false;
+    for (number, line) in lines.by_ref() {
+        let Some(line) = line else {
+            continue;
+        };
+        if line.is_empty() {
+            if header_started {
+                break;
+            }
+            continue;
+        }
+        header_started = true;
+        if let Some(value) = line
+            .split_once('=')
+            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("TIMESCALE"))
+            .map(|(_, value)| value.trim())
+        {
+            timescale = stimulus_time(value)
+                .filter(|scale| *scale > 0.0)
+                .ok_or_else(|| {
+                    error(
+                        number,
+                        format!("TIMESCALE '{value}' is not a positive time"),
+                    )
+                })?;
+            continue;
+        }
+        stimulus_header(line, &mut columns).map_err(|message| error(number, message))?;
+    }
+    if columns.is_empty() {
+        return Err(stim_file_error(format!("'{path}' names no signals")));
+    }
+
+    let mut picks = Vec::with_capacity(signals.len());
+    for signal in signals {
+        let pick = columns.iter().enumerate().find_map(|(column, names)| {
+            names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(signal))
+                .map(|bit| (column, bit))
+        });
+        picks.push(
+            pick.ok_or_else(|| stim_file_error(format!("'{path}' has no signal named {signal}")))?,
+        );
+    }
+
+    let mut instructions = Vec::new();
+    let mut previous = 0.0;
+    for (number, line) in lines {
+        let Some(line) = line.filter(|line| !line.is_empty()) else {
+            continue;
+        };
+        let (relative, rest) = match line.strip_prefix('+') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, line),
+        };
+        let (time_text, values) = rest
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| error(number, "has a time but no values".to_string()))?;
+        let offset = stimulus_time(time_text)
+            .ok_or_else(|| error(number, format!("'{time_text}' is not a time")))?
+            * timescale;
+        let time = if relative { previous + offset } else { offset };
+        if time < previous {
+            return Err(error(
+                number,
+                format!("goes back in time, to {time:e} s after {previous:e} s"),
+            ));
+        }
+        previous = time;
+        let values: Vec<char> = values.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if values.len() != columns.len() {
+            return Err(error(
+                number,
+                format!(
+                    "has {} values for the {} columns the header names",
+                    values.len(),
+                    columns.len()
+                ),
+            ));
+        }
+        let bits = picks
+            .iter()
+            .map(|&(column, bit)| stimulus_bit(values[column], columns[column].len(), bit))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|message| error(number, message))?;
+        instructions.push(StimInstruction::Drive {
+            time: StimTime {
+                origin: StimOrigin::Absolute,
+                seconds: time,
+            },
+            bits,
+        });
+    }
+    Ok(StimProgram {
+        width: signals.len(),
+        instructions,
+    })
+}
+
+/// A stimulus file line without its comment, trimmed; `None` for a comment
+/// line.
+fn stimulus_line(line: &str) -> Option<&str> {
+    if line.trim_start().starts_with('*') {
+        return None;
+    }
+    Some(line.split(';').next().unwrap_or_default().trim())
+}
+
+/// A time in seconds, with SPICE's scale suffixes: `45ns`, `1.2e-8`, `10`.
+fn stimulus_time(text: &str) -> Option<Value> {
+    let unsigned = text.strip_prefix('+').unwrap_or(text);
+    data_file::parse_numeric_prefix_len(unsigned)?;
+    let value = data_file::parse_ngspice_spice_value(unsigned);
+    value.is_finite().then_some(value)
+}
+
+/// Add the columns one header line names to `columns`.
+fn stimulus_header(line: &str, columns: &mut Vec<Vec<String>>) -> Result<(), String> {
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches(|ch: char| ch.is_whitespace() || ch == ',');
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let upper = rest.get(..4).map(str::to_ascii_uppercase);
+        let radix = match upper.as_deref() {
+            Some("OCT(") => Some(("OCT", 3)),
+            Some("HEX(") => Some(("HEX", 4)),
+            _ => None,
+        };
+        if let Some((function, width)) = radix {
+            let body = &rest[4..];
+            let close = body
+                .find(')')
+                .ok_or_else(|| format!("{function}( has no closing parenthesis"))?;
+            let names: Vec<String> = body[..close]
+                .split(|ch: char| ch.is_whitespace() || ch == ',')
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect();
+            if names.len() != width {
+                return Err(format!(
+                    "{function}(...) groups {} signals; it takes exactly {width}",
+                    names.len()
+                ));
+            }
+            columns.push(names);
+            rest = &body[close + 1..];
+        } else {
+            let end = rest
+                .find(|ch: char| ch.is_whitespace() || ch == ',')
+                .unwrap_or(rest.len());
+            columns.push(vec![rest[..end].to_string()]);
+            rest = &rest[end..];
+        }
+    }
+}
+
+/// Bit `bit`, msb first, of a column `width` signals wide holding `value`.
+fn stimulus_bit(value: char, width: usize, bit: usize) -> Result<StimBit, String> {
+    let upper = value.to_ascii_uppercase();
+    match upper {
+        'X' => Ok(StimBit::Unknown),
+        'Z' => Ok(StimBit::HighZ),
+        // RSpice's digital states are levels and strengths, without the
+        // rising and falling states PSpice's ambiguity timing adds; STIM
+        // refuses them the same way. F is fifteen in a HEX column.
+        'R' => Err(transition_state(upper)),
+        'F' if width != 4 => Err(transition_state(upper)),
+        _ => {
+            let digit = upper
+                .to_digit(16)
+                .filter(|digit| (*digit as usize) < (1 << width))
+                .ok_or_else(|| format!("'{value}' is not a value of a {width}-signal column"))?;
+            Ok(if (digit >> (width - 1 - bit)) & 1 == 1 {
+                StimBit::One
+            } else {
+                StimBit::Zero
+            })
+        }
+    }
+}
+
+fn transition_state(state: char) -> String {
+    format!(
+        "has the transition state '{state}'; RSpice's digital states are 0, 1, X and Z, so \
+         write the settled level instead"
+    )
+}
+
+//=============================================================================
 // Expansion
 //=============================================================================
 
@@ -494,8 +725,42 @@ fn stim_horizon(ctx: &CmContext) -> Value {
     ctx.transient_stop_time().unwrap_or(0.0)
 }
 
+fn stim_file_param(ctx: &CmContext) -> &str {
+    ctx.string_param(STIM_FILE_PARAM).unwrap_or("").trim()
+}
+
+/// What the instance replays, as the row cache knows it: its compiled
+/// program, or its stimulus file and the signals it takes from it.
+fn stim_source_key(ctx: &CmContext) -> String {
+    match stim_file_param(ctx) {
+        "" => stim_program_param(ctx).to_string(),
+        file => format!(
+            "{file}\n{}",
+            ctx.string_param(STIM_SIGNALS_PARAM).unwrap_or("")
+        ),
+    }
+}
+
+/// The program the instance replays: its stimulus file's, when it names
+/// one, else its compiled `stim_program`.
+fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
+    let file = stim_file_param(ctx);
+    if file.is_empty() {
+        return decode_program(stim_program_param(ctx));
+    }
+    let text =
+        data_file::read_to_string_limited(file, ctx.resource_limits().max_external_data_bytes)
+            .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
+    let signals: Vec<&str> = ctx
+        .string_param(STIM_SIGNALS_PARAM)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect();
+    decode_stimulus_file(&text, file, &signals)
+}
+
 fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<StimRows>> {
-    let program = stim_program_param(ctx).to_string();
+    let program = stim_source_key(ctx);
     let horizon = stim_horizon(ctx);
     if let Some(resource) = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE)
         && resource.program == program
@@ -505,7 +770,7 @@ fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<StimRows>> {
     }
 
     let rows = Arc::new(expand_program(
-        &decode_program(&program)?,
+        &decode_source(ctx)?,
         horizon,
         stim_max_rows(ctx),
     )?);
@@ -571,7 +836,21 @@ impl CodeModel for PspiceDigitalStimulus {
 
     fn parameters(&self) -> &[ParamSpec] {
         static PARAMS: OnceLock<Vec<ParamSpec>> = OnceLock::new();
-        PARAMS.get_or_init(|| vec![ParamSpec::string(STIM_PROGRAM_PARAM, "")])
+        PARAMS.get_or_init(|| {
+            vec![
+                ParamSpec::string(STIM_PROGRAM_PARAM, ""),
+                ParamSpec::string(STIM_FILE_PARAM, ""),
+                ParamSpec::string(STIM_SIGNALS_PARAM, ""),
+            ]
+        })
+    }
+
+    fn input_data_file_parameters(&self) -> &[InputDataFileParameter] {
+        &[InputDataFileParameter {
+            name: STIM_FILE_PARAM,
+            trim: true,
+            empty_uses_default: false,
+        }]
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -627,11 +906,14 @@ impl CodeModel for PspiceDigitalStimulus {
     }
 
     fn transient_breakpoints(&self, ctx: &CmContext) -> CmResult<Vec<Value>> {
-        let rows = expand_program(
-            &decode_program(stim_program_param(ctx))?,
-            stim_horizon(ctx),
-            stim_max_rows(ctx),
-        )?;
+        let horizon = stim_horizon(ctx);
+        if let Some(resource) = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE)
+            && resource.program == stim_source_key(ctx)
+            && resource.horizon == horizon
+        {
+            return Ok(resource.rows.times.clone());
+        }
+        let rows = expand_program(&decode_source(ctx)?, horizon, stim_max_rows(ctx))?;
         Ok(rows.times)
     }
 }

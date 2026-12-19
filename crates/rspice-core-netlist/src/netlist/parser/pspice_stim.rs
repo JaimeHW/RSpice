@@ -792,3 +792,159 @@ fn radix_digit_ceiling(radix_bits: usize) -> char {
         _ => 'F',
     }
 }
+
+/// Instance parameters naming the stimulus file an FSTIM replays and, in
+/// output order, the file's signals. Spelled literally, as
+/// [`STIM_PROGRAM_PARAM`] is.
+const STIM_FILE_PARAM: &str = "stim_file";
+const STIM_SIGNALS_PARAM: &str = "stim_signals";
+
+/// PSpice's `U<name> FSTIM(<n>) <dpwr> <dgnd> <node>* <I/O model>
+/// FILE=<file> [IO_LEVEL=<n>] [SIGNAMES=<name>*]` as a `pspice_d_stim` that
+/// reads the stimulus file when the circuit is built, as a `.VEC` card's
+/// file is read. Output `i` replays the file's signal `SIGNAMES[i]`, or the
+/// signal named as its node where `SIGNAMES` stops short.
+pub(super) fn parse_pspice_u_fstim(
+    name: &str,
+    fields: &[String],
+    count: Option<usize>,
+    line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
+) -> Result<(), ParseError> {
+    let error = |message: String| ParseError::Syntax {
+        line: line_num,
+        message: format!("PSpice FSTIM U-device '{name}' {message}"),
+    };
+    let width = count
+        .filter(|width| *width > 0)
+        .ok_or_else(|| error("needs FSTIM(<outputs>) with at least one output".to_string()))?;
+    let pins = &fields[4..];
+    if pins.len() < width + 1 {
+        return Err(error(format!(
+            "declares {width} output node(s) and so needs {width} node(s) followed by an I/O \
+             model name, but only {} field(s) follow the power pins",
+            pins.len()
+        )));
+    }
+    let mut nodes = Vec::with_capacity(width);
+    for pin in &pins[..width] {
+        if pspice_u_is_no_connect(pin) || pin.contains('=') {
+            return Err(error(format!(
+                "expected {width} output node(s) before the I/O model name, but found '{pin}'"
+            )));
+        }
+        nodes.push(normalize_pspice_u_node(pin));
+    }
+    let io_model = &pins[width];
+    if io_model.contains('=') {
+        return Err(error(format!(
+            "requires an I/O model name after its {width} output node(s), but found the \
+             assignment '{io_model}'"
+        )));
+    }
+
+    // FILE, IO_LEVEL and, last, SIGNAMES, each `NAME=value` with or without
+    // spaces around the `=`.
+    let mut file = None;
+    let mut signal_names = Vec::new();
+    let mut rest = pins[width + 1..].iter().map(|field| field.trim());
+    while let Some(field) = rest.next() {
+        let (key, mut value) = match field.split_once('=') {
+            Some((key, value)) => (key.trim().to_ascii_uppercase(), value.trim().to_string()),
+            None => (field.to_ascii_uppercase(), String::new()),
+        };
+        if !field.contains('=') {
+            match rest.next() {
+                Some("=") => {}
+                Some(other) if other.starts_with('=') => value = other[1..].trim().to_string(),
+                _ => return Err(error(format!("has '{field}' where an assignment belongs"))),
+            }
+        }
+        if value.is_empty() && key != "SIGNAMES" {
+            value = rest
+                .next()
+                .ok_or_else(|| error(format!("gives {key} no value")))?
+                .to_string();
+        }
+        match key.as_str() {
+            "FILE" => {
+                if value.starts_with('|') {
+                    return Err(error(
+                        "names its file with a text expression, which RSpice does not read; \
+                         write the file name in quotes"
+                            .to_string(),
+                    ));
+                }
+                file = Some(value.trim_matches('"').to_string());
+            }
+            "IO_LEVEL" => {}
+            "SIGNAMES" => {
+                signal_names.extend(
+                    std::iter::once(value)
+                        .filter(|value| !value.is_empty())
+                        .chain(rest.by_ref().map(str::to_string)),
+                );
+                if let Some(expression) = signal_names.iter().find(|name| name.starts_with('|')) {
+                    return Err(error(format!(
+                        "names a signal with the text expression {expression}, which RSpice \
+                         does not read; write the signal's name"
+                    )));
+                }
+            }
+            other => {
+                return Err(error(format!(
+                    "has the assignment {other}=, which FSTIM does not take; it takes FILE, \
+                     IO_LEVEL and SIGNAMES"
+                )));
+            }
+        }
+    }
+    let file = file
+        .filter(|file| !file.is_empty())
+        .ok_or_else(|| error("names no stimulus file; FILE= is not optional".to_string()))?;
+    if signal_names.len() > width {
+        return Err(error(format!(
+            "lists {} SIGNAMES for its {width} output(s)",
+            signal_names.len()
+        )));
+    }
+    let signals: Vec<String> = pins[..width]
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| {
+            signal_names
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| pin.trim().to_string())
+        })
+        .collect();
+
+    elements.push(Element {
+        name: name.to_string(),
+        kind: ElementKind::Xspice {
+            model: STIM_CODE_MODEL.to_string(),
+            pspice_u_timing: Some(super::elements::pspice_u_device_record(
+                Some(io_model.trim().to_ascii_uppercase()),
+                fields,
+                params,
+                line_num,
+            )),
+            ports: vec![XspicePort::DigitalVector(nodes)],
+            params: Vec::new(),
+            expr_params: Vec::new(),
+            string_params: vec![
+                (STIM_FILE_PARAM.to_string(), file),
+                (STIM_SIGNALS_PARAM.to_string(), signals.join(" ")),
+            ],
+            string_expr_params: Vec::new(),
+            string_vector_params: Vec::new(),
+            string_vector_expr_params: Vec::new(),
+            real_vector_params: Vec::new(),
+            real_vector_expr_params: Vec::new(),
+        },
+        nodes: Vec::new(),
+        provenance: ElementProvenance::Authored,
+    });
+    Ok(())
+}
