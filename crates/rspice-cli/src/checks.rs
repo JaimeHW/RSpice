@@ -220,6 +220,8 @@ pub(crate) fn hdl_json(record: &HdlOutputRecord) -> Option<serde_json::Value> {
             "device": card.device,
             "path": card.path,
             "line": card.line,
+            "rule": card.check.map(|check| check.rule()),
+            "found": card.check.map(|check| check.headline()),
         })),
     }))
 }

@@ -2375,9 +2375,13 @@ impl MixedDigitalCoordinator {
                         .hdl_cards
                         .get(&record.origin.scope.to_ascii_uppercase())
                     {
-                        record.origin.card = Some(instance.card.clone());
-                        record.text =
-                            crate::netlist::pspice_report_text(&record.text, &instance.nodes);
+                        let (check, text) =
+                            crate::netlist::pspice_report(&record.text, &instance.nodes);
+                        record.text = text;
+                        record.origin.card = Some(crate::config::HdlCard {
+                            check,
+                            ..instance.card.clone()
+                        });
                     }
                     sink.emit(&record);
                 }

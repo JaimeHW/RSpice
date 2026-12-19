@@ -1392,6 +1392,7 @@ mod tests {
                 device: "U2".to_owned(),
                 path: None,
                 line: 7,
+                check: Some(rspice_core::config::PspiceCheck::Setup),
             });
             record
         };
@@ -1420,11 +1421,11 @@ mod tests {
                     None,
                 ),
                 (
-                    "HDL-WARNING".to_owned(),
+                    "PSPICE-SETUP-HOLD".to_owned(),
                     DiagnosticLevel::Warning,
                     "U2".to_owned(),
                     Some("line 7".to_owned()),
-                    format!("$warning at t = 20ns, the first of 2 times: {setup}"),
+                    format!("Setup time violated at t = 20ns, the first of 2 times: {setup}"),
                     Some(DiagnosticRoute::Repair(
                         crate::state::PreflightRemediation::NetlistSource { line: Some(7) },
                     )),

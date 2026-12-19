@@ -1173,11 +1173,30 @@ impl PspiceDelaySelect {
     }
 }
 
-/// A report of a module RSpice wrote for a PSpice device, with the names of
-/// the nets the instance binds, `nodes` in port order, where the module
-/// marks a port's net: the module names no net, so devices with the same
-/// specification share it wherever they are wired.
-pub fn pspice_report_text(text: &str, nodes: &[String]) -> String {
+/// A report of a module RSpice wrote for a PSpice device: the check its head
+/// names, and its text with the names of the nets the instance binds,
+/// `nodes` in port order, where the module marks a port's net. The module
+/// names no net, so devices with the same specification share it wherever
+/// they are wired.
+pub fn pspice_report(
+    text: &str,
+    nodes: &[String],
+) -> (Option<rspice_core_base::config::PspiceCheck>, String) {
+    let mut chars = text.chars();
+    let (check, text) = match (chars.next(), chars.next(), chars.next(), chars.next()) {
+        (Some('\u{1}'), Some('k'), Some(letter), Some('\u{1}')) => {
+            match rspice_core_base::config::PspiceCheck::from_letter(letter) {
+                Some(check) => (Some(check), chars.as_str()),
+                None => (None, text),
+            }
+        }
+        _ => (None, text),
+    };
+    (check, pspice_report_nets(text, nodes))
+}
+
+/// `text` with the net of each port it marks.
+fn pspice_report_nets(text: &str, nodes: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("\u{1}p") {

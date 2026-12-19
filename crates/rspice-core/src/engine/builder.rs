@@ -12911,6 +12911,7 @@ fn generated_hdl_cards(
                     .as_ref()
                     .map(|path| path.display().to_string()),
                 line: u32::try_from(device.card.line).unwrap_or(u32::MAX),
+                check: None,
             };
             Some((
                 element.name.to_ascii_uppercase(),

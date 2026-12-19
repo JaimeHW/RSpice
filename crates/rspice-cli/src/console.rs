@@ -186,7 +186,7 @@ impl HdlConsole {
             let Some(last) = repeated.last else {
                 continue;
             };
-            let task = format!("${}", severity.label().to_ascii_lowercase());
+            let task = last.origin.report_name(severity);
             let times = if repeated.count == 1 {
                 "once more".to_owned()
             } else {
@@ -295,7 +295,7 @@ impl HdlOutputSink for HdlConsole {
                 if *severity != HdlSeverity::Fatal && self.repeats(record, *severity) {
                     return;
                 }
-                let task = format!("${}", severity.label().to_ascii_lowercase());
+                let task = record.origin.report_name(*severity);
                 (
                     format!("{task} {}: {}\n", located(record), record.text),
                     true,

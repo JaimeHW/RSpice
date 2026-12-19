@@ -174,7 +174,11 @@ impl Model {
                     HdlSeverity::Error => (DiagnosticLevel::Error, HDL_ERROR_CODE),
                     HdlSeverity::Fatal => (DiagnosticLevel::Error, HDL_FATAL_CODE),
                 };
-                let task = format!("${}", severity.label().to_ascii_lowercase());
+                // A PSpice device's check is listed under its CONSTRAINT
+                // section and says what it found, in the device's terms.
+                let check = origin.card.as_ref().and_then(|card| card.check);
+                let code = check.map_or(code, |check| check.rule());
+                let task = origin.report_name(*severity);
                 let text = text.trim_end_matches(['\r', '\n']);
                 let message = match count {
                     1 => format!("{task} {}: {text}", hdl_point(point)),

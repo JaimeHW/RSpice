@@ -104,6 +104,12 @@ fn hdl_line(record: &HdlOutputRecord) -> Option<EngineLogLine> {
     };
     let text = text.trim_end_matches(['\r', '\n']);
     let origin = &record.origin;
+    // A PSpice device's check says first what it found.
+    let found = origin.card.as_ref().and_then(|card| card.check);
+    let text = &match found {
+        Some(check) => format!("{}: {text}", check.headline()),
+        None => text.to_owned(),
+    };
     // A module RSpice wrote is located at the card it was written for.
     let location = match &origin.card {
         Some(card) => Some(match card.path.as_deref() {

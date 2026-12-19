@@ -169,6 +169,16 @@ impl HdlSeverity {
             Self::Fatal => "Fatal",
         }
     }
+
+    /// The task that reports at this severity, as it is written.
+    pub const fn task(self) -> &'static str {
+        match self {
+            Self::Info => "$info",
+            Self::Warning => "$warning",
+            Self::Error => "$error",
+            Self::Fatal => "$fatal",
+        }
+    }
 }
 
 /// Where an HDL output record goes.
@@ -204,6 +214,18 @@ pub struct HdlOrigin {
     pub card: Option<HdlCard>,
 }
 
+impl HdlOrigin {
+    /// What a report of this call is called: a PSpice device's by what its
+    /// check found, as "Setup time violated"; any other by its task, as
+    /// "$warning".
+    pub fn report_name(&self, severity: HdlSeverity) -> &'static str {
+        match self.card.as_ref().and_then(|card| card.check) {
+            Some(check) => check.headline(),
+            None => severity.task(),
+        }
+    }
+}
+
 /// The deck card of a PSpice device whose checks or delays RSpice runs as a
 /// module it wrote.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -214,6 +236,78 @@ pub struct HdlCard {
     pub path: Option<String>,
     /// The card's line, one-based.
     pub line: u32,
+    /// The device's check the report is from; `None` for a report no check
+    /// made.
+    #[serde(default)]
+    pub check: Option<PspiceCheck>,
+}
+
+/// A check of a PSpice CONSTRAINT device, as a report states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PspiceCheck {
+    /// SETUP_HOLD's setup time.
+    Setup,
+    /// SETUP_HOLD's hold time.
+    Hold,
+    /// SETUP_HOLD's release time.
+    Release,
+    /// WIDTH's minimum high or low time.
+    Width,
+    /// FREQ's minimum or maximum frequency.
+    Frequency,
+    /// A GENERAL condition.
+    General,
+}
+
+impl PspiceCheck {
+    const ALL: [Self; 6] = [
+        Self::Setup,
+        Self::Hold,
+        Self::Release,
+        Self::Width,
+        Self::Frequency,
+        Self::General,
+    ];
+
+    /// The letter that names the check at the head of a report of a module
+    /// RSpice wrote, between two `\u{1}`.
+    pub const fn letter(self) -> char {
+        match self {
+            Self::Setup => 's',
+            Self::Hold => 'h',
+            Self::Release => 'r',
+            Self::Width => 'w',
+            Self::Frequency => 'f',
+            Self::General => 'g',
+        }
+    }
+
+    /// The check [`Self::letter`] names.
+    pub fn from_letter(letter: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|check| check.letter() == letter)
+    }
+
+    /// The rule a report is listed under: the CONSTRAINT section it is from.
+    pub const fn rule(self) -> &'static str {
+        match self {
+            Self::Setup | Self::Hold | Self::Release => "PSPICE-SETUP-HOLD",
+            Self::Width => "PSPICE-WIDTH",
+            Self::Frequency => "PSPICE-FREQ",
+            Self::General => "PSPICE-GENERAL",
+        }
+    }
+
+    /// What a report found, in a few words.
+    pub const fn headline(self) -> &'static str {
+        match self {
+            Self::Setup => "Setup time violated",
+            Self::Hold => "Hold time violated",
+            Self::Release => "Release time violated",
+            Self::Width => "Minimum width violated",
+            Self::Frequency => "Frequency out of range",
+            Self::General => "Condition reported",
+        }
+    }
 }
 
 /// One accepted unit of HDL output.

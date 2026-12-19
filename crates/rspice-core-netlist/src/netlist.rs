@@ -15332,11 +15332,14 @@ mod tests {
         assert_eq!(u2.nodes, ["GAMMA", "DELTA"]);
         assert_eq!(second.nodes, u2.nodes);
         assert_eq!(
-            pspice_report_text(
-                "\u{1}p1\u{1} changed before \u{1}p0\u{1} rose",
+            pspice_report(
+                "\u{1}ks\u{1}\u{1}p1\u{1} changed before \u{1}p0\u{1} rose",
                 &second.nodes
             ),
-            "DELTA changed before GAMMA rose"
+            (
+                Some(rspice_core_base::config::PspiceCheck::Setup),
+                "DELTA changed before GAMMA rose".to_owned()
+            )
         );
     }
 

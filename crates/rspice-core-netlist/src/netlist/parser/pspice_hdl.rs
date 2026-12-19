@@ -60,6 +60,7 @@ pub struct GeneratedHdl {
 }
 
 use crate::netlist::PspiceHdlPort as PortDirection;
+use rspice_core_base::config::PspiceCheck;
 
 /// The pins of the device being generated, in upper case.
 #[derive(Debug, Clone, Copy)]
@@ -1434,7 +1435,7 @@ fn escape(text: &str) -> String {
 /// Where a report names the net on port `port`, inside a Verilog string
 /// literal: the module names no net of the deck, so devices with the same
 /// specification share it wherever they are wired. The run puts the net's
-/// name in its place; see `pspice_report_text`.
+/// name in its place; see `pspice_report`.
 fn node_mark(port: usize) -> String {
     format!("\\001p{port}\\001")
 }
@@ -1595,9 +1596,19 @@ impl Body {
         self.depth += 1;
     }
 
-    /// A report that counts against `counter` and stops at `limit`.
-    fn report(&mut self, counter: &str, limit: u64, format: &str, arguments: &str) {
+    /// A report of `check` that counts against `counter` and stops at
+    /// `limit`. Its head names the check, which the run reads off it; see
+    /// `pspice_report`.
+    fn report(
+        &mut self,
+        check: PspiceCheck,
+        counter: &str,
+        limit: u64,
+        format: &str,
+        arguments: &str,
+    ) {
         self.line(format!("{counter} = {counter} + 1;"));
+        let format = format!("\\001k{}\\001{format}", check.letter());
         let call = if arguments.is_empty() {
             format!("$warning(\"{format}\");")
         } else {
@@ -1655,8 +1666,9 @@ struct Words<'a> {
 }
 
 impl Words<'_> {
-    fn report(&self, body: &mut Body, text: String, arguments: &str) {
+    fn report(&self, body: &mut Body, check: PspiceCheck, text: String, arguments: &str) {
         body.report(
+            check,
             &self.counter,
             self.check.limit,
             &with_message(text, &self.check.message),
@@ -1668,19 +1680,20 @@ impl Words<'_> {
     fn by_level(
         &self,
         body: &mut Body,
+        check: PspiceCheck,
         times: &[u64; 2],
         level: &str,
         text: impl Fn(&str) -> String,
         arguments: &str,
     ) {
         if times[0] == times[1] {
-            self.report(body, text(&pretty_time(times[0])), arguments);
+            self.report(body, check, text(&pretty_time(times[0])), arguments);
             return;
         }
         body.open(format!("if ({level} === 1'b1) begin"));
-        self.report(body, text(&pretty_time(times[1])), arguments);
+        self.report(body, check, text(&pretty_time(times[1])), arguments);
         body.otherwise();
-        self.report(body, text(&pretty_time(times[0])), arguments);
+        self.report(body, check, text(&pretty_time(times[0])), arguments);
         body.close("end");
     }
 
@@ -1688,6 +1701,7 @@ impl Words<'_> {
         let (data, clock, edge) = (&self.data, &self.clock, self.edge);
         self.by_level(
             body,
+            PspiceCheck::Setup,
             &self.check.setup,
             level,
             |time| format!("{data} changed %g ns before {clock} {edge}; the setup time is {time}."),
@@ -1700,6 +1714,7 @@ impl Words<'_> {
         match gap {
             Some(gap) => self.by_level(
                 body,
+                PspiceCheck::Hold,
                 &self.check.hold,
                 level,
                 |time| {
@@ -1709,6 +1724,7 @@ impl Words<'_> {
             ),
             None => self.by_level(
                 body,
+                PspiceCheck::Hold,
                 &self.check.hold,
                 level,
                 |time| format!("{data} changed as {clock} {edge}; the hold time is {time}."),
@@ -1734,6 +1750,7 @@ impl Words<'_> {
                     body.open(format!("if ({flag}{port}) begin"));
                     self.report(
                         body,
+                        PspiceCheck::Release,
                         format!(
                             "{data} {direction} as {clock} {edge}; the release time is {pretty}."
                         ),
@@ -1744,6 +1761,7 @@ impl Words<'_> {
                     body.open(format!("if ({flag}{port} && {gap} < 64'd{time}) begin"));
                     self.report(
                         body,
+                        PspiceCheck::Release,
                         format!(
                             "{data} {direction} %g ns before {clock} {edge}; the release time is {pretty}."
                         ),
@@ -1915,6 +1933,7 @@ impl Device {
                         "if (c{node} && v{node} === {before} && w{node} === {level} && p{node} === {after} && now - u{node} < 64'd{time} && {when}) begin"
                     ));
                     body.report(
+                        PspiceCheck::Width,
                         &counter,
                         check.limit,
                         &with_message(
@@ -1955,6 +1974,7 @@ impl Device {
                     }
                     body.open(format!("if ({period} {comparison} 64'd{limit}) begin"));
                     body.report(
+                        PspiceCheck::Frequency,
                         &counter,
                         check.limit,
                         &with_message(
@@ -1981,7 +2001,13 @@ impl Device {
             }
             Check::General(check) => {
                 body.open(format!("if ({}) begin", bool_code(&check.when)));
-                body.report(&counter, check.limit, &escape(check.message.trim()), "");
+                body.report(
+                    PspiceCheck::General,
+                    &counter,
+                    check.limit,
+                    &escape(check.message.trim()),
+                    "",
+                );
                 body.close("end");
             }
         }
