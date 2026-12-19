@@ -1090,19 +1090,60 @@ impl LinearPeriod {
                     continue;
                 }
                 checked.push((index, control));
-                crossings.push((name, self.phases[index + 1], control));
+                crossings.push((name, self.phases[index + 1], control, true));
+            }
+            for (instance, inputs) in &step.logic {
+                let name = circuit
+                    .xspice_instances
+                    .get(*instance)
+                    .map_or("", |instance| instance.name.as_str());
+                for &(positive, negative) in inputs {
+                    let control = match (positive, negative) {
+                        (0, 0) => continue,
+                        (0, negative) => (negative - 1, None),
+                        (positive, 0) => (positive - 1, None),
+                        (positive, negative) => (positive - 1, Some(negative - 1)),
+                    };
+                    if checked.contains(&(index, control)) {
+                        continue;
+                    }
+                    checked.push((index, control));
+                    crossings.push((name, self.phases[index + 1], control, false));
+                }
             }
         }
         let probes: Vec<NoiseProbe> = crossings
             .iter()
-            .map(|&(_, time, control)| NoiseProbe {
+            .map(|&(_, time, control, _)| NoiseProbe {
                 omega,
                 observation: Observation::Sample(time),
                 output: control,
             })
             .collect();
         let noises = self.noise(&probes, fundamental, None, abort)?;
-        for (&(name, time, _), noise) in crossings.iter().zip(&noises) {
+        for (&(name, time, _, switch), noise) in crossings.iter().zip(&noises) {
+            if noise.total() > HELD_CONTROL * output_noise && !switch {
+                return Err(refusal(
+                    EVENT_CARRIER,
+                    format!(
+                        "PNOISE cannot follow {name}: noise reaches an input it changes state \
+                         on, so the noise moves the instant {name} changes state ({} into the \
+                         period){}",
+                        seconds(time.rem_euclid(self.period)),
+                        match held {
+                            HeldBecause::Unstated =>
+                                ". PNOISE cannot yet move that instant in this circuit. Measure \
+                                 the noise with a transient analysis instead, with transient \
+                                 noise turned on.",
+                            HeldBecause::Unconfirmed =>
+                                ", and PNOISE could not confirm how far it moves. Measure the \
+                                 noise with a transient analysis instead, with transient noise \
+                                 turned on.",
+                        }
+                    ),
+                    Some(name),
+                ));
+            }
             if noise.total() > HELD_CONTROL * output_noise {
                 return Err(refusal(
                     EVENT_CARRIER,

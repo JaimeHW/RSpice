@@ -114,6 +114,37 @@ pub(super) struct Operator {
     /// Every solution-controlled capacitor at this point, whose law the
     /// period adds once it has the orbit's rates.
     capacitors: Vec<crate::circuit::CapacitanceAtInstant>,
+    /// Every code model's state as event shooting carries it, `None` for one
+    /// it carries none of. Read only by the held period, which refuses an
+    /// input that moves one's change.
+    events: Vec<Option<EventSample>>,
+    /// The solution here, read only by the held period's refusal.
+    solution: Vec<Value>,
+}
+
+/// What an accepted point holds of one code model event shooting carries:
+/// its discrete words, and each input it changes state on, as the nodes
+/// whose difference is the input, its level and the way it must cross.
+#[derive(Clone, Debug, PartialEq)]
+struct EventSample {
+    words: Vec<u64>,
+    controls: Vec<((usize, usize), Value, Option<bool>)>,
+}
+
+impl EventSample {
+    /// Every code model's sample at an accepted point of `circuit`.
+    fn of(circuit: &CircuitData) -> Vec<Option<Self>> {
+        circuit
+            .xspice_instances
+            .iter()
+            .map(|instance| {
+                instance.event_state().map(|state| Self {
+                    words: state.words.iter().map(|&(_, word)| word).collect(),
+                    controls: instance.event_controls(),
+                })
+            })
+            .collect()
+    }
 }
 
 /// One step of the linearized period.
@@ -126,6 +157,9 @@ pub(super) struct Step {
     pub(super) theta: Vec<Value>,
     /// The switches that change in this step.
     pub(super) changes: Vec<usize>,
+    /// The code models that change state in this step, each with the nodes
+    /// of the inputs it changes state on that crossed their levels in it.
+    pub(super) logic: Vec<(usize, Vec<(usize, usize)>)>,
 }
 
 /// The linearized period of an event orbit.
@@ -849,6 +883,8 @@ impl<'a> Linearizer<'a> {
             switches,
             noise,
             capacitors,
+            events: Vec::new(),
+            solution: Vec::new(),
         })
     }
 
@@ -947,7 +983,10 @@ impl Orbit<'_> {
         };
         let start = self.basis.write(image, z)?;
         let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
-        let first = linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, true)?;
+        let mut first =
+            linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, true)?;
+        first.events = EventSample::of(&start.circuit);
+        first.solution = start.solution.clone();
         // A stamp that is not `G + jωC` cannot be split at one frequency.
         let doubled =
             linearizer.operator(start.time, &start.circuit, &start.solution, 2.0, false)?;
@@ -982,9 +1021,11 @@ impl Orbit<'_> {
                         circuit: &CircuitData,
                         solution: &[Value],
                         _step: Option<AcceptedStep>| {
-            let point = linearizer
+            let mut point = linearizer
                 .borrow_mut()
                 .operator(time, circuit, solution, 1.0, true)?;
+            point.events = EventSample::of(circuit);
+            point.solution = solution.to_vec();
             let mut operators = operators.borrow_mut();
             // The segment offers its start, and an instant it accepts twice
             // keeps its later state, which the next step starts from.
@@ -1071,6 +1112,7 @@ impl LinearPeriod {
                 .filter(|(_, (a, b))| a != b)
                 .map(|(index, _)| index)
                 .collect();
+            let logic = logic_changes(before, after);
             dynamic.fill(false);
             for (entry, &(row, _)) in positions.iter().enumerate() {
                 if before.c[entry] != 0.0 || after.c[entry] != 0.0 {
@@ -1104,6 +1146,7 @@ impl LinearPeriod {
                 b,
                 theta,
                 changes,
+                logic,
             });
         }
         let noise = operators
@@ -1364,9 +1407,28 @@ impl LinearPeriod {
             .enumerate()
             .flat_map(|(index, step)| step.changes.iter().map(move |&switch| (index + 1, switch)))
             .collect();
-        if changes.is_empty() {
+        let logic: Vec<(usize, usize, (usize, usize))> = self
+            .steps
+            .iter()
+            .enumerate()
+            .flat_map(|(index, step)| {
+                step.logic.iter().flat_map(move |(instance, inputs)| {
+                    inputs
+                        .iter()
+                        .map(move |&nodes| (index + 1, *instance, nodes))
+                })
+            })
+            .collect();
+        if changes.is_empty() && logic.is_empty() {
             return Ok(());
         }
+        let input = |(positive, negative): (usize, usize), x: &[Complex64]| -> Complex64 {
+            let node = |node: usize| {
+                node.checked_sub(1)
+                    .map_or(Complex64::new(0.0, 0.0), |row| x[row])
+            };
+            node(positive) - node(negative)
+        };
         let control = |switch: usize, x: &[Complex64]| -> Complex64 {
             let node = |node: usize| {
                 if node == 0 {
@@ -1431,7 +1493,80 @@ impl LinearPeriod {
                     ));
                 }
             }
+            for &(point, instance, nodes) in &logic {
+                let value = input(nodes, &response.trajectory[point]).norm();
+                if value > 1.0e-9 * scale.max(1.0) {
+                    let name = circuit
+                        .xspice_instances
+                        .get(instance)
+                        .map_or("", |instance| instance.name.as_str());
+                    return Err(small_signal_refusal(
+                        AnalysisKind::Pac,
+                        EVENT_CARRIER,
+                        format!(
+                            "PAC cannot follow {name}: the input reaches an input it changes \
+                             state on, so the input moves the instant {name} changes state ({} \
+                             into the period){}",
+                            seconds(self.phases[point].rem_euclid(self.period)),
+                            match held {
+                                HeldBecause::Unstated =>
+                                    ". PAC cannot yet move that instant in this circuit. Add a \
+                                     small sine to the input and measure the response with a \
+                                     transient analysis instead.",
+                                HeldBecause::Unconfirmed =>
+                                    ", and PAC could not confirm how far it moves. Add a small \
+                                     sine to the input and measure the response with a transient \
+                                     analysis instead.",
+                            }
+                        ),
+                        Some(name),
+                    ));
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The code models whose state changes from `before` to `after`, each with
+/// the nodes of the inputs it changes state on that crossed their levels
+/// between the two, in the way each must cross. A change no input crossed
+/// for was dated at an instant before the step and is left out.
+fn logic_changes(before: &Operator, after: &Operator) -> Vec<(usize, Vec<(usize, usize)>)> {
+    let voltage = |solution: &[Value], node: usize| {
+        node.checked_sub(1)
+            .map_or(0.0, |row| solution.get(row).copied().unwrap_or(0.0))
+    };
+    before
+        .events
+        .iter()
+        .zip(&after.events)
+        .enumerate()
+        .filter_map(|(instance, pair)| {
+            let (Some(from), Some(to)) = pair else {
+                return None;
+            };
+            if from.words == to.words {
+                return None;
+            }
+            let crossed: Vec<(usize, usize)> = from
+                .controls
+                .iter()
+                .filter(|&&((positive, negative), level, rising)| {
+                    let side = |solution: &[Value]| {
+                        voltage(solution, positive) - voltage(solution, negative) - level
+                    };
+                    let (was, is) = (side(&before.solution), side(&after.solution));
+                    let (up, down) = (was <= 0.0 && is > 0.0, was >= 0.0 && is < 0.0);
+                    match rising {
+                        Some(true) => up,
+                        Some(false) => down,
+                        None => up || down,
+                    }
+                })
+                .map(|&(nodes, _, _)| nodes)
+                .collect();
+            (!crossed.is_empty()).then_some((instance, crossed))
+        })
+        .collect()
 }

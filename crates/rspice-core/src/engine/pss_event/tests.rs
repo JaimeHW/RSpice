@@ -4030,3 +4030,64 @@ fn a_carried_event_orbit_is_formed_again_under_its_pss_limits() {
         assert_eq!(pac(64, &stored, "V1").expect("PAC runs"), transfer);
     }
 }
+
+/// A peak current-mode buck: its comparator resets the flip-flop that drives
+/// the switch where the sensed current reaches the control, so an input that
+/// reaches the comparator moves the switch's opening. Steps that hold every
+/// instant cannot follow that, and they once answered as though the duty
+/// cycle were fixed: 0 from the control to the output at 1 kHz and
+/// 0.33 − 0.05j from the line, where a transient with a small sine on each
+/// measures 3.469 − 0.937j and −0.0160 + 0.0048j. Held, PAC now refuses an
+/// input that reaches the comparator's input at its change, and PNOISE
+/// refuses noise that does, naming the comparator.
+#[test]
+fn held_steps_refuse_an_input_that_moves_a_comparators_change() {
+    let deck = "current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
+         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
+         D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
+         RL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(200.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let rejected = point.clone().with_rejected_recurrence();
+    for point in [&point, &rejected] {
+        for input in ["vctl", "vin"] {
+            let config = crate::analysis::PacConfig::new()
+                .with_sweep(1.0e3, 1.0e3, 1)
+                .with_sweep_type(crate::analysis::PacSweepType::Linear)
+                .with_sidebands(0, 0)
+                .with_input_source(input)
+                .with_output_node("out");
+            let refusal = engine
+                .run_pac_from_pss_with_abort(&netlist, config, point, &NoAbort)
+                .expect_err("the input moves the comparator's change")
+                .to_string();
+            assert!(
+                refusal.contains("PAC cannot follow X1.A1"),
+                "{input}: {refusal}"
+            );
+        }
+        let refusal = engine
+            .run_pnoise_from_pss_with_abort(
+                &netlist,
+                &[1.0e3],
+                "out",
+                None,
+                Some("vctl"),
+                0,
+                point,
+                &NoAbort,
+            )
+            .expect_err("noise moves the comparator's change")
+            .to_string();
+        assert!(refusal.contains("PNOISE cannot follow X1.A1"), "{refusal}");
+    }
+}
