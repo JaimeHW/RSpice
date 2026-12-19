@@ -48,7 +48,7 @@
 
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
-use super::pac::{Reading, singular_refusal};
+use super::pac::{Reading, Spectra, singular_refusal};
 use super::pnoise::{NoiseCatalog, PointNoise};
 use super::variational::{Recurrence, Variations, Work};
 use crate::abort_signal::AbortSignal;
@@ -342,9 +342,28 @@ impl ForcedPeriod {
         fundamental: Value,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Vec<Vec<Complex64>>>, SimulationError> {
+        Ok(self
+            .read_sized(excitation, readings, fundamental, abort)?
+            .sidebands)
+    }
+
+    /// [`ForcedPeriod::read`], with the size of each waveform a reading's
+    /// sidebands are read from ([`Spectra::sizes`]): the same sum over the
+    /// steps with each weight's magnitude, `h/2` at either end of a step
+    /// that carries a line and `h` at the end of one that carries its end's
+    /// value, which no weight at any frequency exceeds, and each moving
+    /// edge's term at its largest over the sidebands.
+    pub(super) fn read_sized(
+        &self,
+        excitation: &[Value],
+        readings: &[Reading],
+        fundamental: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Spectra, SimulationError> {
         let n = self.recurrence.dimension();
         let last = self.phases.len() - 1;
         let mut spectra = Vec::with_capacity(readings.len());
+        let mut all_sizes = Vec::with_capacity(readings.len());
         for block in readings.chunks(INPUTS_PER_BLOCK) {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -365,13 +384,40 @@ impl ForcedPeriod {
                 }
             };
             let entries: Vec<Vec<usize>> = block.iter().map(entries_of).collect();
+            let mut sizes: Vec<Vec<Value>> = block
+                .iter()
+                .map(|reading| vec![0.0; reading.entries.map_or(n, |_| 1)])
+                .collect();
             self.sweep(excitation, &omegas, &start, |index, before, after| {
-                for (input, ((reading, sums), entries)) in
-                    block.iter().zip(&mut sums).zip(&entries).enumerate()
+                let h = self.phases[index + 1] - self.phases[index];
+                let (h0, h1) = if self.recurrence.first_order(index) {
+                    (0.0, h)
+                } else {
+                    (0.5 * h, 0.5 * h)
+                };
+                for (input, (((reading, sums), entries), size)) in block
+                    .iter()
+                    .zip(&mut sums)
+                    .zip(&entries)
+                    .zip(&mut sizes)
+                    .enumerate()
                 {
                     let column = |x: &[Value], row: usize| {
                         Complex64::new(x[2 * input * n + row], x[(2 * input + 1) * n + row])
                     };
+                    // The waveform's value at either end, referred where the
+                    // reading takes a difference.
+                    let value = |x: &[Value], at: usize| match reading.entries {
+                        None => column(x, at),
+                        Some((out, reference)) => {
+                            column(x, out)
+                                - reference.map_or(Complex64::new(0.0, 0.0), |row| column(x, row))
+                        }
+                    };
+                    for (at, size) in size.iter_mut().enumerate() {
+                        *size += h0 * value(before, at).norm() + h1 * value(&after.x, at).norm();
+                    }
+                    let mut impulses: Option<Vec<Value>> = None;
                     for (m, sum) in (reading.first..).zip(sums.iter_mut()) {
                         let frequency = reading.omega + Value::from(m) * fundamental;
                         let (a, b) = self.weights(index, frequency);
@@ -386,9 +432,22 @@ impl ForcedPeriod {
                             continue;
                         }
                         let moved = self.edge(index, frequency, entries, last);
+                        let referred = match reading.entries {
+                            None => moved.clone(),
+                            Some(_) => {
+                                vec![moved[0] - moved.get(1).copied().unwrap_or_default()]
+                            }
+                        };
+                        let largest = impulses.get_or_insert_with(|| vec![0.0; size.len()]);
+                        for (largest, value) in largest.iter_mut().zip(referred) {
+                            *largest = largest.max((value * delay).norm());
+                        }
                         for (entry, value) in sum.iter_mut().zip(moved) {
                             *entry += value * delay;
                         }
+                    }
+                    for (size, impulse) in size.iter_mut().zip(impulses.into_iter().flatten()) {
+                        *size += impulse;
                     }
                 }
             })?;
@@ -402,8 +461,15 @@ impl ForcedPeriod {
                 }
                 spectra.push(sums);
             }
+            for mut sizes in sizes {
+                sizes.iter_mut().for_each(|size| *size /= self.period);
+                all_sizes.push(sizes);
+            }
         }
-        Ok(spectra)
+        Ok(Spectra {
+            sidebands: spectra,
+            sizes: all_sizes,
+        })
     }
 
     /// Where a steady unit of `excitation` leaves every coordinate of the

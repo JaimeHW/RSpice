@@ -203,6 +203,16 @@ pub(super) struct Reading {
     pub(super) entries: Option<(usize, Option<usize>)>,
 }
 
+/// The sidebands a period's response is read at, one entry of `sidebands`
+/// per reading, and the size of each waveform they are read from.
+pub(super) struct Spectra {
+    /// Each reading's sidebands, each of every entry it reads.
+    pub(super) sidebands: Vec<Vec<Vec<Complex64>>>,
+    /// Each reading's entries' sizes `(1/T)∫|x(t)|dt`, over absolute time at
+    /// the reading's frequency: no sideband of the waveform is larger.
+    pub(super) sizes: Vec<Vec<Value>>,
+}
+
 /// The linearized period a PAC reads.
 enum SmallSignalPeriod {
     /// The period map's recurrence, which moves each switch's instant with
@@ -238,6 +248,19 @@ impl SmallSignalPeriod {
         match self {
             Self::Timed(period) => period.read(excitation, readings, fundamental, abort),
             Self::Held(period, _) => period.read(readings, fundamental, abort),
+        }
+    }
+
+    fn read_sized(
+        &self,
+        excitation: &[Value],
+        readings: &[Reading],
+        fundamental: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Spectra, SimulationError> {
+        match self {
+            Self::Timed(period) => period.read_sized(excitation, readings, fundamental, abort),
+            Self::Held(period, _) => period.read_sized(readings, fundamental, abort),
         }
     }
 }
@@ -403,14 +426,16 @@ impl Engine {
                     let Some(period) = period_on(mesh, held)? else {
                         return Ok(None);
                     };
-                    let spectra = period.read(&excitation, &probes, fundamental, abort)?;
+                    let spectra = period.read_sized(&excitation, &probes, fundamental, abort)?;
                     Ok(Some((period, spectra)))
                 },
-                |coarse: &Vec<Vec<Vec<Complex64>>>, fine| {
+                |coarse: &Spectra, fine: &Spectra| {
                     coarse
+                        .sidebands
                         .iter()
-                        .zip(fine)
-                        .map(|(a, b)| deviation(a, b, num_nodes, reltol, abstol))
+                        .zip(&fine.sidebands)
+                        .zip(coarse.sizes.iter().zip(&fine.sizes))
+                        .map(|((a, b), sizes)| deviation(a, b, sizes, num_nodes, reltol, abstol))
                         .fold((0.0, 0), |worst, (value, node)| {
                             if value > worst.0 {
                                 (value, node)
@@ -675,11 +700,22 @@ pub(super) fn probe_frequencies(frequencies: &[Value]) -> Vec<Value> {
     probes
 }
 
-/// The largest disagreement of two spectra's node voltages, in units of
-/// `max(reltol·|y|, abstol)`, and the node it is at.
+/// The largest disagreement of two spectra's node voltages, and the node it
+/// is at, in units of `reltol·S + abstol`, `S` the larger of the two meshes'
+/// sizes of the node's waveform, `(1/T)∫|x(t)|dt`.
+///
+/// A sideband `Y = (1/T)∫x(t)·e^{−jΩt}dt` is the sum of each step's share of
+/// the waveform. The mesh resolves the waveform at each point to the
+/// tolerance of its size there, so it resolves the sum to `reltol·S`: what
+/// it cancels is not resolved closer than the shares that cancel. `S` lies
+/// between `|Y|`, which it is for a waveform that holds its phase over the
+/// period (V(out) of a converter), and the waveform's peak, the size the PSS
+/// judges each state by. Where a pulse's two moving edges nearly cancel, as
+/// a comparator's output's do, `S` is the edges' size, not their difference.
 fn deviation(
     coarse: &[Vec<Complex64>],
     fine: &[Vec<Complex64>],
+    (coarse_sizes, fine_sizes): (&Vec<Value>, &Vec<Value>),
     num_nodes: usize,
     reltol: Value,
     abstol: Value,
@@ -687,7 +723,8 @@ fn deviation(
     let mut worst = (0.0, 0);
     for (a, b) in coarse.iter().zip(fine) {
         for (node, (a, b)) in a.iter().zip(b).take(num_nodes).enumerate() {
-            let tolerance = (reltol * b.norm()).max(abstol);
+            let size = coarse_sizes[node].max(fine_sizes[node]);
+            let tolerance = reltol * size + abstol;
             let value = (a - b).norm() / tolerance;
             if value > worst.0 {
                 worst = (value, node);
@@ -1337,8 +1374,21 @@ impl LinearPeriod {
         fundamental: Value,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Vec<Vec<Complex64>>>, SimulationError> {
+        Ok(self.read_sized(readings, fundamental, abort)?.sidebands)
+    }
+
+    /// [`LinearPeriod::read`], with the size of each waveform a reading's
+    /// sidebands are read from ([`Spectra::sizes`]), by the same trapezoidal
+    /// rule.
+    fn read_sized(
+        &self,
+        readings: &[Reading],
+        fundamental: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Spectra, SimulationError> {
         let n = self.n;
         let mut spectra = Vec::with_capacity(readings.len());
+        let mut all_sizes = Vec::with_capacity(readings.len());
         for block in readings.chunks(RESPONSES_PER_BLOCK) {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -1352,12 +1402,31 @@ impl LinearPeriod {
                     vec![vec![Complex64::new(0.0, 0.0); width]; reading.count]
                 })
                 .collect();
+            let mut sizes: Vec<Vec<Value>> = block
+                .iter()
+                .map(|reading| vec![0.0; reading.entries.map_or(n, |_| 1)])
+                .collect();
             self.sweep_block(&omegas, start, |index, before, after| {
                 let (t0, t1) = (self.phases[index], self.phases[index + 1]);
                 let half = 0.5 * (t1 - t0);
-                for (input, (reading, sums)) in block.iter().zip(&mut sums).enumerate() {
+                for (input, ((reading, sums), size)) in
+                    block.iter().zip(&mut sums).zip(&mut sizes).enumerate()
+                {
                     let x0 = &before[input * n..(input + 1) * n];
                     let x1 = &after[input * n..(input + 1) * n];
+                    match reading.entries {
+                        None => {
+                            for (size, (a, b)) in size.iter_mut().zip(x0.iter().zip(x1)) {
+                                *size += half * (a.norm() + b.norm());
+                            }
+                        }
+                        Some((out, reference)) => {
+                            let value = |x: &[Complex64]| {
+                                x[out] - reference.map_or(Complex64::new(0.0, 0.0), |row| x[row])
+                            };
+                            size[0] += half * (value(x0).norm() + value(x1).norm());
+                        }
+                    }
                     for (m, sum) in (reading.first..).zip(sums.iter_mut()) {
                         let frequency = reading.omega + Value::from(m) * fundamental;
                         let weight = |phase: Value| Complex64::from_polar(1.0, -frequency * phase);
@@ -1388,8 +1457,15 @@ impl LinearPeriod {
                 }
                 spectra.push(sums);
             }
+            for mut sizes in sizes {
+                sizes.iter_mut().for_each(|size| *size /= self.period);
+                all_sizes.push(sizes);
+            }
         }
-        Ok(spectra)
+        Ok(Spectra {
+            sidebands: spectra,
+            sizes: all_sizes,
+        })
     }
 
     /// Refuse an orbit with a switch whose control carries small signal at

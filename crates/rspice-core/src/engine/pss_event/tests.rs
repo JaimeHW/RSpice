@@ -4118,6 +4118,64 @@ fn held_steps_refuse_an_input_that_moves_a_comparators_change() {
     assert!(refusal.contains("PNOISE cannot follow X1.A1"), "{refusal}");
 }
 
+/// PAC on the peak current-mode buck's orbit carries the comparator and the
+/// flip-flop, so the control and the line move the switch's opening as they
+/// move the sensed current's crossing of the control. A transient with a
+/// small sine on each input, measured over its last period after 2 ms,
+/// gives V(out)'s response at 1 kHz: 3.468893 − 0.937103j per volt of the
+/// control (5 mV and 10 mV sines on 12.5 ns and 25 ns steps agree within
+/// 3.3e-6) and −0.01599294 + 0.004835767j per volt of the line (50 mV and
+/// 100 mV within 1.7e-6). The response converges at first order with the
+/// mesh, each halving halving its change: 2.2e-4, 1.1e-4 and 5.4e-5 from the
+/// control over 985 to 7929 points, and 2.2e-5, 1.0e-5 and 5.1e-6 from the
+/// line. So the finer of the two meshes PAC's settle accepts is off the
+/// limit by the change between them, which the settle holds within its
+/// relative tolerance, 1e-3, of V(out)'s response, a waveform that holds
+/// its phase over the period. PAC meets each reference within that on top
+/// of the reference's spread, though the comparator's output, whose
+/// sideband is the near-cancellation of its two edges' terms, is judged by
+/// the size of those terms.
+#[test]
+fn event_pac_moves_a_peak_current_mode_bucks_opening_with_its_control_and_line() {
+    let netlist = Netlist::parse(PEAK_CURRENT_MODE_BUCK).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(200.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let references = [
+        ("vctl", Complex64::new(3.468893, -0.937_102_7), 3.3e-6),
+        ("vin", Complex64::new(-0.015_992_94, 0.004_835_767), 1.7e-6),
+    ];
+    for (input, reference, spread) in references {
+        let config = crate::analysis::PacConfig::new()
+            .with_sweep(1.0e3, 1.0e3, 1)
+            .with_sweep_type(crate::analysis::PacSweepType::Linear)
+            .with_sidebands(0, 0)
+            .with_input_source(input)
+            .with_output_node("out");
+        let reltol = config.reltol;
+        let pac = engine
+            .run_pac_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+            .expect("PAC moves the opening with the input");
+        let out = pac.result.node_index("out").expect("v(out)");
+        let response = pac
+            .result
+            .get_sideband_data(0, 0)
+            .expect("the sideband")
+            .node_voltages[out];
+        let miss = (response - reference).norm();
+        let bound = reltol * reference.norm() + spread;
+        eprintln!(
+            "{input}: PAC {response:.7}, transient {reference:.7}, miss {miss:.2e} of {bound:.2e}"
+        );
+        assert!(miss <= bound, "{input}: {response} against {reference}");
+    }
+}
+
 /// PNOISE on the orbit of the peak current-mode buck with the filter a
 /// current-mode controller puts on its sense voltage, 1 kΩ and 10 pF,
 /// referred to VCTL, carries the comparator and the flip-flop through its
