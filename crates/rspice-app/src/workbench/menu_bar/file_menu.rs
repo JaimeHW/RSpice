@@ -122,8 +122,10 @@ pub(crate) fn dispatch_file_menu_action(
                     &state.code.netlist,
                 )
             {
-                if let Err(error) = state.code.save_front_file(state.workbench.messages()) {
-                    state.report_failure("File not saved", error);
+                let messages = state.workbench.messages();
+                if let Err(error) = state.code.save_front_file(messages) {
+                    use rspice_app_workbench::workbench::localization::MessageId;
+                    state.report_failure(messages.text(MessageId::NetlistFileNotSavedTitle), error);
                 }
                 return;
             }
