@@ -1,7 +1,7 @@
 //! The kernel installed on one behavioural expression's program.
 
 use super::Kernels;
-use super::install::{compile_physical, compile_rounding};
+use super::install::{compile_jets, compile_physical, compile_rounding};
 use super::lower::{Abandon, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
@@ -11,6 +11,7 @@ use crate::expr::{
     LogarithmDomain, LookupTable, Partials, SdtState, record_kernel_decline,
 };
 use rspice_veriloga::spice_kernel::{Arrays, KnotTable, RunError, Tables};
+use rspice_veriloga_runtime::spice_expr::{JetTape, with_jet_tape};
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
@@ -27,7 +28,6 @@ pub(super) struct CompiledShape {
 }
 
 /// A compiled shape bound to one expression's literals.
-#[derive(Debug)]
 pub(super) struct InstalledKernel {
     pub(super) shape: Arc<CompiledShape>,
     pub(super) pool: Box<[f64]>,
@@ -42,8 +42,29 @@ pub(super) struct InstalledKernel {
     /// residual check first asks for it, which it rarely does. `None` where
     /// the owner reads no bound.
     pub(super) rounding: Option<OnceLock<Option<Box<InstalledKernel>>>>,
+    /// The kernels of the time-derivative steps, by the logarithm domain of
+    /// the context they run in, each compiled when a solve first asks in
+    /// that domain: a periodic or event solve of a time expression, which
+    /// may differ from the expression's own domain. `None` where the
+    /// expression has none.
+    pub(super) jets: [OnceLock<Option<Box<InstalledKernel>>>; 2],
     /// The shared cache budget those kernels compile within.
     pub(super) cache_bytes: usize,
+}
+
+impl std::fmt::Debug for InstalledKernel {
+    /// Without the kernels compiled on first use: caches, which leave an
+    /// expression reading as it did before a solve asked for one.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstalledKernel")
+            .field("shape", &self.shape)
+            .field("pool", &self.pool)
+            .field("knots", &self.knots)
+            .field("dialect", &self.dialect)
+            .field("domain", &self.domain)
+            .field("cache_bytes", &self.cache_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The most variables a call keeps on its own stack: a value call with no
@@ -592,6 +613,31 @@ impl ExpressionKernel for InstalledKernel {
         };
         kernel.bound(program, context, sdt)
     }
+
+    fn time_jets(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        tape: &mut dyn JetTape,
+    ) -> Option<(Value, Value)> {
+        if context.expression_dialect != self.dialect {
+            record_kernel_decline(KernelDecline::Context);
+            return None;
+        }
+        let domain = context.logarithm_domain();
+        let place = match domain {
+            LogarithmDomain::Guarded => 0,
+            LogarithmDomain::Ieee => 1,
+        };
+        let kernel = self.jets[place].get_or_init(|| {
+            compile_jets(program, self.dialect, domain, self.cache_bytes).map(Box::new)
+        });
+        let Some(kernel) = kernel else {
+            record_kernel_decline(KernelDecline::Family);
+            return None;
+        };
+        kernel.steps(program, context, tape)
+    }
 }
 
 impl InstalledKernel {
@@ -618,6 +664,33 @@ impl InstalledKernel {
                 (value.is_finite() && bound.is_finite()).then_some(bound)
             },
         )?
+    }
+
+    /// [`ExpressionKernel::time_jets`] by this kernel's own jets entry.
+    fn steps(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        tape: &mut dyn JetTape,
+    ) -> Option<(Value, Value)> {
+        let entry = self.entry(Entry::Jets)?;
+        let layout = *self.layout();
+        with_jet_tape(tape, || {
+            self.run(
+                entry,
+                layout.jets_variables(),
+                &Self::point(program, context),
+                History::Accepted(&[]),
+                &[],
+                |outputs, wide| {
+                    if wide {
+                        record_kernel_decline(KernelDecline::Wide);
+                        return None;
+                    }
+                    Some((outputs[layout.jet_status()], outputs[layout.value()]))
+                },
+            )?
+        })
     }
 }
 

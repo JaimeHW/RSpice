@@ -19,13 +19,13 @@
 use crate::config::ExpressionDialect;
 use crate::expr::{
     BinaryOp, CompiledExpr, EXPR_ZERO_TOLERANCE, Expr, Function, Instruction,
-    LOGARITHM_MIN_ARGUMENT, LogarithmDomain, LookupTable, UnaryOp, XYCE_ATANH_EPSILON,
-    XYCE_TANH_SATURATION_THRESHOLD, constant_over_time,
+    LOGARITHM_MIN_ARGUMENT, LogarithmDomain, LookupTable, TimeDerivatives, UnaryOp,
+    XYCE_ATANH_EPSILON, XYCE_TANH_SATURATION_THRESHOLD, constant_over_time,
 };
 use rspice_veriloga::spice_kernel::{
-    Comparison, Input, Kernel, KernelBuilder, KnotTable, Knots, LocalFunction, LookupFunction,
-    ScaledOp, SpiceCall, SpiceFunction, SpiceOp, SpiceRule, SpiceWaveform, TableFunction,
-    Value as Node,
+    Comparison, Input, JetOp, Kernel, KernelBuilder, KnotTable, Knots, LocalFunction,
+    LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceOp, SpiceRule, SpiceWaveform,
+    TableFunction, Value as Node,
 };
 use rspice_veriloga_runtime::spice_expr::DEFAULT_RANDOM_SEED;
 use rustc_hash::FxHashMap;
@@ -60,15 +60,19 @@ pub(super) enum Entry {
     /// What the bytecode VM computes, and its running rounding-error bound,
     /// as the VM's own walk carries it instruction by instruction.
     Rounding,
+    /// A time expression's Taylor jets, a call per instruction to the tape
+    /// bound for the call, then what the bytecode VM computes.
+    Jets,
 }
 
 impl Entry {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Value,
         Self::Linearize,
         Self::Direction,
         Self::Physical,
         Self::Rounding,
+        Self::Jets,
     ];
 }
 
@@ -215,6 +219,16 @@ impl Layout {
         self.rounding_bound() + 1 + self.scratch[4]
     }
 
+    /// The status the jets kernel's last step returned.
+    pub(super) fn jet_status(&self) -> usize {
+        self.abandon_flag()
+    }
+
+    /// How many variables the jets kernel needs.
+    pub(super) fn jets_variables(&self) -> usize {
+        self.jet_status() + 1 + self.scratch[5]
+    }
+
     /// How many variables `entry`'s kernel needs.
     fn variables(&self, entry: Entry) -> usize {
         match entry {
@@ -223,6 +237,7 @@ impl Layout {
             Entry::Direction => self.direction_variables(),
             Entry::Physical => self.physical_variables(),
             Entry::Rounding => self.rounding_variables(),
+            Entry::Jets => self.jets_variables(),
         }
     }
 }
@@ -303,7 +318,7 @@ pub(super) fn lower(
             Entry::Direction => Family::Direction,
             // Each walk sets its own.
             Entry::Physical => Family::Time,
-            Entry::Value | Entry::Linearize | Entry::Rounding => Family::Newton,
+            Entry::Value | Entry::Linearize | Entry::Rounding | Entry::Jets => Family::Newton,
         };
         let mut lowering = Lowering::new(
             program, dialect, domain, &mut pool, &mut knots, layout, &tables, family,
@@ -318,6 +333,14 @@ pub(super) fn lower(
             let (value, bound) = lowering.vm_bounded()?;
             lowering.builder.output(layout.value(), value);
             lowering.builder.output(layout.rounding_bound(), bound);
+            layout.environment |= lowering.environment;
+            kernels[entry as usize] = Some(lowering.finish()?);
+            continue;
+        }
+        if entry == Entry::Jets {
+            let (status, value) = lowering.jets()?;
+            lowering.builder.output(layout.value(), value);
+            lowering.builder.output(layout.jet_status(), status);
             layout.environment |= lowering.environment;
             kernels[entry as usize] = Some(lowering.finish()?);
             continue;
@@ -363,9 +386,11 @@ pub(super) fn lower(
             };
             match entry {
                 Entry::Direction => layout.direction_abandon = abandon,
-                Entry::Value | Entry::Linearize | Entry::Physical | Entry::Rounding => {
-                    layout.abandon = abandon
-                }
+                Entry::Value
+                | Entry::Linearize
+                | Entry::Physical
+                | Entry::Rounding
+                | Entry::Jets => layout.abandon = abandon,
             }
         }
         layout.environment |= lowering.environment;
@@ -957,6 +982,66 @@ impl<'a> Lowering<'a> {
             Some(value) => value,
             None => self.constant(0.0),
         })
+    }
+
+    /// The time-derivative kernel: a jet call per instruction, in program
+    /// order, each handed the status the last returned, then the VM's value.
+    /// A call names the instructions whose jets it reads by their places; a
+    /// leaf's value goes over as it is, a literal or a context variable.
+    fn jets(&mut self) -> Result<(Node, Node), Unsupported> {
+        let program = self.program;
+        let refused = || Unsupported("time derivatives of a construct they refuse".into());
+        if self.layout.nodes != 0 || self.layout.branches != 0 || self.layout.sdt != 0 {
+            return Err(refused());
+        }
+        let unused = self.constant(-1.0);
+        let mut status = self.constant(0.0);
+        let mut stack: Vec<usize> = Vec::new();
+        for (index, instruction) in program.instructions.iter().enumerate() {
+            let leaf = match instruction {
+                Instruction::PushConst(value) => {
+                    Some(if program.small_signal_constants.contains(&index) {
+                        self.variable(variable::SMALL_SIGNAL)
+                    } else {
+                        self.literal(*value)
+                    })
+                }
+                Instruction::PushFreq => Some(self.variable(variable::FREQUENCY)),
+                Instruction::PushTemperature => Some(self.variable(variable::TEMPERATURE)),
+                Instruction::PushThermalVoltage => Some(self.variable(variable::THERMAL_VOLTAGE)),
+                Instruction::PushGmin => Some(self.variable(variable::GMIN)),
+                _ => None,
+            };
+            let (op, a, b) = match (leaf, instruction) {
+                (Some(value), _) => (JetOp::Constant, value, unused),
+                (None, Instruction::PushTime) => {
+                    (JetOp::Time, self.variable(variable::TIME), unused)
+                }
+                (None, Instruction::Dup) => {
+                    let top = *stack.last().ok_or_else(refused)?;
+                    (JetOp::Copy, self.constant(top as f64), unused)
+                }
+                (None, _) => {
+                    let op = TimeDerivatives::step(instruction).ok_or_else(refused)?;
+                    let b = if op.arity() == 2 {
+                        let b = stack.pop().ok_or_else(refused)?;
+                        self.constant(b as f64)
+                    } else {
+                        unused
+                    };
+                    let a = stack.pop().ok_or_else(refused)?;
+                    (op, self.constant(a as f64), b)
+                }
+            };
+            let step = self.constant(index as f64);
+            status = self.call(SpiceFunction::Jet(op), &[status, step, a, b])?;
+            stack.push(index);
+        }
+        if stack.len() != 1 {
+            return Err(refused());
+        }
+        let value = self.vm()?;
+        Ok((status, value))
     }
 
     fn vm_unary(&mut self, stack: &mut [Node], op: SpiceOp) {

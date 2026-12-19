@@ -569,6 +569,7 @@ pub(super) fn install(
             domain: site.domain,
             physical: OnceLock::new(),
             rounding: site.entries.has(Entry::Rounding).then(OnceLock::new),
+            jets: Default::default(),
             cache_bytes,
         }));
     }
@@ -636,6 +637,25 @@ pub(super) fn compile_rounding(
         cache_bytes,
         Entry::Rounding,
         "Behavioural source",
+    )
+}
+
+/// The kernel of `program`'s time-derivative steps in `dialect` and
+/// `domain`, from the compiled shapes or compiled now within `cache_bytes`;
+/// `None` where it has none or they do not compile.
+pub(super) fn compile_jets(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    cache_bytes: usize,
+) -> Option<InstalledKernel> {
+    compile_alone(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entry::Jets,
+        "Time derivative",
     )
 }
 
@@ -710,6 +730,7 @@ fn compile_alone(
         domain,
         physical: OnceLock::new(),
         rounding: None,
+        jets: Default::default(),
         cache_bytes,
     })
 }

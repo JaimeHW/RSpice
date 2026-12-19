@@ -6,6 +6,7 @@
 use super::install::{Refusal, Site, compiles_alone, install};
 use super::lower::{Entries, Entry, lower};
 use super::set_behavioral_kernels;
+use crate::abort_signal::NoAbort;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{
     BehavioralDerivativeContext, DerivativeTarget, eval_behavioral_expr_with_derivative,
@@ -13,9 +14,10 @@ use crate::expr::behavioral_derivative::{
 };
 use crate::expr::{
     AcceptedSdtState, BinaryOp, CompiledExpr, Context, Derivative, Expr, Function, Instruction,
-    LogarithmDomain, LookupInterpolation, LookupTable, Partials, UnaryOp, Vm, compile,
-    compile_shared, normalize_expression_boundary,
+    LogarithmDomain, LookupInterpolation, LookupTable, Partials, TimeDerivatives, UnaryOp, Vm,
+    compile, compile_shared, normalize_expression_boundary,
 };
+use rspice_veriloga_runtime::spice_expr::{JetOp, JetTape};
 use std::sync::Arc;
 
 const DIALECTS: [ExpressionDialect; 2] = [ExpressionDialect::Ngspice, ExpressionDialect::Xyce];
@@ -336,6 +338,105 @@ impl Trees {
     }
 }
 
+/// A random time expression over every construct the Taylor jets take: the
+/// time, the context's fixed values and literals, and every operator, with
+/// the same operand twice now and then, which the compiler reads once.
+fn time_tree(rng: &mut Rng, depth: usize) -> Expr {
+    if depth == 0 || rng.chance(1, 4) {
+        return match rng.below(12) {
+            0..=4 => Expr::Const(if rng.chance(1, 5) {
+                EDGES[rng.below(EDGES.len())]
+            } else {
+                (rng.unit() - 0.5) * 5.0
+            }),
+            5..=8 => Expr::Time,
+            9 => [Expr::Frequency, Expr::Temperature][rng.below(2)].clone(),
+            10 => [Expr::ThermalVoltage, Expr::Gmin][rng.below(2)].clone(),
+            _ => Expr::Function {
+                func: Function::SmallSig,
+                args: Vec::new(),
+            },
+        };
+    }
+    let depth = depth - 1;
+    let operand = |rng: &mut Rng| Box::new(time_tree(rng, depth));
+    match rng.below(12) {
+        0 => Expr::Unary {
+            op: UnaryOp::Neg,
+            operand: operand(rng),
+        },
+        1..=4 => {
+            let left = operand(rng);
+            let right = if rng.chance(1, 6) {
+                left.clone()
+            } else {
+                operand(rng)
+            };
+            Expr::Binary {
+                op: [
+                    BinaryOp::Add,
+                    BinaryOp::Sub,
+                    BinaryOp::Mul,
+                    BinaryOp::Div,
+                    BinaryOp::Pow,
+                ][rng.below(5)],
+                left,
+                right,
+            }
+        }
+        5..=9 => {
+            let func = [
+                Function::Abs,
+                Function::Sqrt,
+                Function::Exp,
+                Function::Log,
+                Function::Ln,
+                Function::Log10,
+                Function::Sin,
+                Function::Cos,
+                Function::Tan,
+                Function::Asin,
+                Function::Acos,
+                Function::Atan,
+                Function::Sinh,
+                Function::Cosh,
+                Function::Tanh,
+                Function::Asinh,
+                Function::Acosh,
+                Function::Atanh,
+                Function::Sqr,
+            ][rng.below(19)];
+            Expr::Function {
+                func,
+                args: vec![*operand(rng)],
+            }
+        }
+        _ => {
+            let func = [
+                Function::Atan2,
+                Function::Pwr,
+                Function::Pwrs,
+                Function::Pow,
+            ][rng.below(4)];
+            Expr::Function {
+                func,
+                args: vec![*operand(rng), *operand(rng)],
+            }
+        }
+    }
+}
+
+/// A tape that applies nothing and counts the steps handed to it.
+#[derive(Default)]
+struct CountSteps(usize);
+
+impl JetTape for CountSteps {
+    fn apply(&mut self, _: JetOp, operands: &[f64]) -> f64 {
+        self.0 += 1;
+        operands[0]
+    }
+}
+
 /// Equal doubles, any NaN equal to any other.
 fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
@@ -372,10 +473,17 @@ struct Case {
 
 /// Compile every tree for every dialect and domain in one batch.
 fn cases(trees: Vec<Expr>) -> Vec<Case> {
+    cases_with(trees, |_, _| {})
+}
+
+/// [`cases`], each program first changed by `edit`, given its tree's place.
+fn cases_with(trees: Vec<Expr>, edit: impl Fn(usize, &mut CompiledExpr)) -> Vec<Case> {
     let mut cases = Vec::new();
-    for tree in trees {
+    for (index, tree) in trees.into_iter().enumerate() {
         let source = Arc::new(tree);
-        let plain = Arc::new(compile_shared(&source));
+        let mut plain = compile_shared(&source);
+        edit(index, &mut plain);
+        let plain = Arc::new(plain);
         for dialect in DIALECTS {
             for domain in DOMAINS {
                 cases.push(Case {
@@ -810,6 +918,137 @@ fn the_rounding_companion_matches_the_vm_walk_bit_for_bit() {
         }
     }
     assert!(bounded > 0);
+}
+
+/// A time expression's derivatives from its kernel's compiled steps are the
+/// bytecode walk's, bit for bit, failures included, at every order, in
+/// either logarithm domain whatever the kernel's own: a step per
+/// instruction, and the VM's value.
+#[test]
+fn time_derivative_steps_match_the_bytecode_walk_bit_for_bit() {
+    let mut rng = Rng(0x7a3c_51e9_d04b_2f68);
+    let trees = (0..300).map(|_| time_tree(&mut rng, 4)).collect();
+    // The compiler reads an operand twice only in a program specialized to
+    // its context; a third of the programs end by reading their value again.
+    let reread = |index: usize, program: &mut CompiledExpr| match index % 3 {
+        1 => program
+            .instructions
+            .extend([Instruction::Dup, Instruction::Mul]),
+        2 => program
+            .instructions
+            .extend([Instruction::Dup, Instruction::Neg, Instruction::Atan2]),
+        _ => {}
+    };
+    let mut tally = [0_usize; 2];
+    let mut copies = 0;
+    for case in cases_with(trees, reread) {
+        if !TimeDerivatives::supports(&case.plain) {
+            continue;
+        }
+        copies += usize::from(
+            case.plain
+                .instructions
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::Dup)),
+        );
+        let kernel = case.compiled.kernel().expect("installed");
+        for &time in &[0.0, 0.37, -1.3, 2.0e-6, 12.5] {
+            for domain in DOMAINS {
+                let mut context = Context::transient(&[], &[], time)
+                    .with_expression_dialect(case.dialect)
+                    .with_temperature(41.5)
+                    .with_frequency(2.5e3)
+                    .with_gmin(3.0e-11);
+                if domain == LogarithmDomain::Ieee {
+                    context = context.with_ieee_logarithm();
+                }
+                let mut steps = CountSteps::default();
+                let (status, raw) = kernel
+                    .time_jets(&case.compiled, &context, &mut steps)
+                    .expect("the steps compile");
+                let walked = Vm::new().execute_raw(&case.plain, &context);
+                assert_eq!(status, 0.0);
+                assert_eq!(steps.0, case.plain.instructions.len());
+                assert!(
+                    same(raw, walked),
+                    "{:?} in {:?} at t={time} ({domain:?}): kernel {raw}, VM {walked}",
+                    case.source,
+                    case.dialect
+                );
+                for order in [0, 1, 3, 8] {
+                    let derivatives = |program: &CompiledExpr| {
+                        TimeDerivatives::new(program, order, 1 << 24, &NoAbort)
+                            .and_then(|plan| plan.evaluate(&context, &NoAbort))
+                            .map(|values| values.iter().map(|value| value.to_bits()).collect())
+                            .map_err(|error| format!("{error:?}"))
+                    };
+                    let stepped: Result<Vec<u64>, String> = derivatives(&case.compiled);
+                    let walked = derivatives(&case.plain);
+                    assert_eq!(
+                        stepped, walked,
+                        "{:?} in {:?} at t={time} ({domain:?}), order {order}",
+                        case.source, case.dialect
+                    );
+                    tally[usize::from(walked.is_err())] += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "time derivatives: {} computed, {} refused, {copies} programs reading an operand twice",
+        tally[0], tally[1]
+    );
+    assert!(tally[0] > 0 && tally[1] > 0 && copies > 0);
+}
+
+/// A time expression's steps compile on the first call in each logarithm
+/// domain, once for every expression of the shape.
+#[test]
+fn time_derivative_steps_compile_once_per_domain() {
+    let expressions = [
+        "atan2(sinh(time*1.25), 2.5+cosh(time))*tanh(time-0.75)+pwr(time, 3.5)",
+        "atan2(sinh(time*4.5), 0.5+cosh(time))*tanh(time-2.25)+pwr(time, 1.5)",
+    ];
+    let trees = expressions
+        .iter()
+        .map(|expression| crate::expr::parse_expression_strict(expression).unwrap())
+        .collect();
+    let cases = cases(trees)
+        .into_iter()
+        .filter(|case| case.dialect == ExpressionDialect::Ngspice)
+        .collect::<Vec<_>>();
+    for domain in DOMAINS {
+        assert_eq!(
+            compiles_alone(
+                &cases[0].compiled,
+                ExpressionDialect::Ngspice,
+                domain,
+                Entry::Jets
+            ),
+            0
+        );
+    }
+    for case in &cases {
+        for domain in DOMAINS {
+            let mut context = Context::transient(&[], &[], 0.25);
+            if domain == LogarithmDomain::Ieee {
+                context = context.with_ieee_logarithm();
+            }
+            let plan = TimeDerivatives::new(&case.compiled, 4, 1 << 20, &NoAbort).unwrap();
+            plan.evaluate(&context, &NoAbort).unwrap();
+        }
+    }
+    for domain in DOMAINS {
+        assert_eq!(
+            compiles_alone(
+                &cases[0].compiled,
+                ExpressionDialect::Ngspice,
+                domain,
+                Entry::Jets
+            ),
+            1
+        );
+    }
 }
 
 /// A behavioural source's kernel compiles without its rounding companion:
@@ -1559,6 +1798,74 @@ R3 x 0 1k
         bits(&compiled.branch_currents),
         bits(&interpreted.branch_currents)
     );
+}
+
+/// Physical events that sample behavioural sources and a capacitance of time
+/// alone take their time derivatives from the compiled steps, and answer the
+/// same.
+#[test]
+fn physical_events_of_time_expressions_answer_identically_with_and_without_kernels() {
+    let deck = "line with loads of time
+V1 s 0 PWL(0 0 1n 1 4n 1 5n 0.5 9n 0.5 10n 1.2)
+R1 s near 50
+T1 near 0 far 0 Z0=50 TD=2n
+B1 far 0 I={1m*v(far)+0.2m*v(far)**3}
+R2 far 0 1k
+BT t 0 V={0.5+0.3*sin(2*pi*1.1e8*time+0.2)*exp(-time*1e7)+0.1*atan(time*1e9)}
+RT t m 101
+CT m 0 C={1p*(1+0.5*sin(2*pi*1e8*time))}
+RM m far 10k
+.end
+";
+    let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        crate::engine::Engine::default()
+            .run_tran(&netlist, 20e-9, 0.1e-9)
+            .expect("transient runs")
+    });
+    assert!(
+        installed.contains(&("Time derivative", Entries::only(Entry::Jets))),
+        "{installed:?}"
+    );
+    assert_eq!(
+        bits(std::slice::from_ref(&compiled.time)),
+        bits(std::slice::from_ref(&interpreted.time))
+    );
+    assert_eq!(bits(&compiled.voltages), bits(&interpreted.voltages));
+    assert_eq!(
+        bits(&compiled.branch_currents),
+        bits(&interpreted.branch_currents)
+    );
+}
+
+/// A periodic steady state forced by behavioural sources of time alone
+/// differentiates them by their compiled steps, and solves the same.
+#[test]
+fn periodic_forcing_answers_identically_with_and_without_kernels() {
+    let deck = "Behavioural forcing
+B1 in 0 V=0.7+sin(2*pi*1e3*time+0.3)+0.2*cos(4*pi*1e3*time)
+R1 in 0 4
+Cin in 0 0.3u
+H1 out 0 B1 2
+Cout out 0 0.2u
+Rout out 0 1k
+.end
+";
+    let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        let mut config = crate::analysis::pss::PssConfig::default();
+        config.fundamental_freq = 1e3;
+        config.num_harmonics = 8;
+        config.tstab = 0.0;
+        crate::engine::Engine::default()
+            .run_pss(&netlist, config)
+            .expect("steady state solves")
+    });
+    assert!(
+        installed.contains(&("Time derivative", Entries::only(Entry::Jets))),
+        "{installed:?}"
+    );
+    assert_eq!(format!("{compiled:?}"), format!("{interpreted:?}"));
 }
 
 /// Harmonic balance of chained integrals, which it solves through their
