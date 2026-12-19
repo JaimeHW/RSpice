@@ -725,6 +725,70 @@ fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
     assert!(tally.computed > tally.points / 2, "{tally:?}");
 }
 
+/// ngspice's smoothed pwl and core laws compile through the lookup helper
+/// the evaluators call, so their kernels agree bit for bit across lines,
+/// corners and the midpoints between overlapping corners.
+#[test]
+fn smoothed_lookups_match_the_evaluators_bit_for_bit() {
+    let node = |name: &str| Expr::NodeVoltage(name.into());
+    let binary = |op, left: Expr, right: Expr| Expr::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    let pwl = [(0.0, 0.0), (1.0, 1.0), (2.0, 1.5), (4.0, 0.5)];
+    let core = [(-1000.0, -1.5), (-100.0, -1.2), (100.0, 1.2), (1000.0, 1.5)];
+    let smoothed_pwl = |points: &[(f64, f64)], domain, fraction, limit| {
+        LookupTable::smoothed_pwl(points, domain, fraction, limit)
+            .expect("the table builds")
+            .table
+    };
+    // Each table with the scale that spreads the inputs over it.
+    let tables = [
+        (smoothed_pwl(&pwl, 0.1, true, false), 1.5),
+        (smoothed_pwl(&pwl, 0.1, true, true), 1.5),
+        (smoothed_pwl(&pwl, 0.2, false, true), 1.5),
+        (
+            smoothed_pwl(&[(0.0, 0.0), (1.0, 1.0), (1.15, 0.0)], 0.1, false, true),
+            0.4,
+        ),
+        (
+            LookupTable::smoothed_core(&core, 0.1, true).expect("builds"),
+            400.0,
+        ),
+        (
+            LookupTable::smoothed_core(&core, 0.5, false).expect("builds"),
+            400.0,
+        ),
+    ];
+    let trees = tables
+        .into_iter()
+        .flat_map(|(table, scale)| {
+            let input = binary(
+                BinaryOp::Add,
+                binary(BinaryOp::Mul, node("a"), Expr::Const(scale)),
+                binary(BinaryOp::Mul, node("b"), Expr::Const(scale * 1e-3)),
+            );
+            let lookup = Expr::LookupTable {
+                input: Box::new(input),
+                table,
+            };
+            let outer = binary(BinaryOp::Mul, lookup.clone(), node("c"));
+            [lookup, outer]
+        })
+        .collect::<Vec<_>>();
+    let cases = cases(trees);
+    let mut rng = Rng(0x5300_7400);
+    let mut tally = Tally::default();
+    for case in &cases {
+        for point in 0..300 {
+            check_point(case, &mut rng, point % 6 == 5, &mut tally);
+        }
+    }
+    eprintln!("{tally:?}");
+    assert!(tally.computed > tally.points / 2, "{tally:?}");
+}
+
 /// Programs the compiler never emits, run through the bytecode lowering:
 /// instructions short of operands, counts out of range, and stray values.
 #[test]
