@@ -330,3 +330,58 @@ fn a_name_two_files_define_is_found_in_both() {
         "a definition in a file no tab holds: {files:?}"
     );
 }
+
+/// A library no tab holds that changes on disk has the deck checked again
+/// once the disk is looked at, as the page looks when it is shown or the
+/// window takes the focus back: Go to definition lands where the library
+/// now defines the model.
+#[test]
+fn a_library_no_tab_holds_that_changes_on_disk_is_read_again() {
+    let folder = Folder::new("changed");
+    let library = folder.write("corners.lib", LIBRARY);
+    let path = folder.write("top.cir", DECK);
+    let mut harness = opened(&path, DECK);
+    assert_eq!(
+        searched(&mut harness, "nch", None)[1],
+        (
+            "corners.lib".to_owned(),
+            vec![("nch".to_owned(), "model \u{b7} line 3".to_owned(), 3)]
+        )
+    );
+
+    // Another program moves the model two lines down.
+    std::fs::write(
+        &library,
+        LIBRARY.replace(".lib tt\n", ".lib tt\n* typical\n* corner\n"),
+    )
+    .expect("another writer");
+    let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    // Nothing is read again until the disk is looked at.
+    bring_findings_current(
+        &harness.model,
+        &mut harness.state.netlist,
+        &harness.state.source_editing.include_resolutions,
+        messages,
+    );
+    assert_eq!(searched(&mut harness, "nch", None)[1].1[0].2, 3);
+
+    crate::workbench::documents::deck_files::check_disk(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.disk_looks,
+        messages,
+    );
+    bring_findings_current(
+        &harness.model,
+        &mut harness.state.netlist,
+        &harness.state.source_editing.include_resolutions,
+        messages,
+    );
+    caret_on(&mut harness, "M1", "nch");
+    assert_eq!(go_to_definition(&mut harness).map(|_| ()), Ok(()));
+    assert_eq!(harness.state.netlist.requested_line, Some(5));
+    assert!(
+        deck(&harness).includes.len() == 1,
+        "Go to definition opened it"
+    );
+}

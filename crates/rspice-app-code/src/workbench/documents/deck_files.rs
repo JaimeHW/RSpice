@@ -393,6 +393,9 @@ pub struct ReadInclude {
     pub path: PathBuf,
     /// The file's text as the deck reads it.
     pub text: RevisedText,
+    /// The file's length and time on disk when the check read it: a look
+    /// at the disk that finds either moved has the deck checked again.
+    pub seen: Option<(u64, Option<std::time::SystemTime>)>,
 }
 
 impl ReadInclude {
@@ -728,6 +731,14 @@ fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
     ByMetadata::Moved(stamp)
 }
 
+/// The length and time on disk of the file at `path`, as a check that read
+/// it notes them; none where there is no such file.
+#[must_use]
+pub fn read_seen(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
+}
+
 /// Read the file at `path` and tell its text against `since`, what was
 /// last read from or written to it. A file grown past what this machine can
 /// hold is not read, as an open would not read it.
@@ -765,7 +776,7 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
 #[derive(Debug, Clone, Default)]
 pub struct DiskLooks {
     #[cfg(not(target_arch = "wasm32"))]
-    checking: Option<jobs::Job<Vec<DiskLook>>>,
+    checking: Option<jobs::Job<Looked>>,
     #[cfg(not(target_arch = "wasm32"))]
     resolving: Option<jobs::Job<Resolved>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -785,6 +796,11 @@ impl DiskLooks {
         true
     }
 }
+
+/// What a look at the disk found: the open files that changed, and the deck
+/// one of whose files no tab holds moved since its check read it.
+#[cfg(not(target_arch = "wasm32"))]
+type Looked = (Vec<DiskLook>, Option<DeckId>);
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
@@ -862,7 +878,17 @@ fn look_at_disk(
                 found,
             });
         }
-        Ok(changes)
+        // A file the deck reads that no tab holds is looked at the same way:
+        // its length and time, nothing of its text.
+        let mut moved = None;
+        for read in deck.unopened_includes() {
+            cancel.check()?;
+            if read_seen(&read.path) != read.seen {
+                moved = Some(deck.id);
+                break;
+            }
+        }
+        Ok((changes, moved))
     });
     match job {
         Ok(job) => looks.checking = Some(job),
@@ -908,13 +934,19 @@ pub fn land_disk_looks(
         return Vec::new();
     };
     looks.checking = None;
-    let changes = match result {
-        Ok(changes) => changes,
+    let (changes, moved) = match result {
+        Ok(found) => found,
         Err(error) => {
             looks.failure = Some(error.clone());
             return vec![error];
         }
     };
+    // The check reads the deck again, and with it the file that moved.
+    if let Some(id) = moved
+        && netlist.open_deck.as_ref().is_some_and(|deck| deck.id == id)
+    {
+        netlist.reads_changed = netlist.reads_changed.wrapping_add(1);
+    }
     let mut notices = Vec::new();
     for look in changes {
         let current = netlist

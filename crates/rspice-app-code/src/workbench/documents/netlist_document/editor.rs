@@ -914,6 +914,9 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
 #[derive(Clone, Default)]
 pub(super) struct CheckBasis<'a> {
     library_folders: std::borrow::Cow<'a, [PathBuf]>,
+    /// How many times a file the deck reads that no tab holds changed on
+    /// disk: a check from before the last change read it as it was.
+    reads_changed: u64,
     /// Made again only when what it is made from changes, so one made from
     /// the same is the same.
     definitions: Option<Arc<ModelLookup>>,
@@ -925,6 +928,7 @@ impl<'a> CheckBasis<'a> {
     fn of(model: &'a super::Model, netlist: &super::NetlistDocumentState) -> Self {
         Self {
             library_folders: std::borrow::Cow::Borrowed(model.library_folders()),
+            reads_changed: netlist.reads_changed,
             definitions: (netlist.front.root_kind() == super::NetlistRoot::Generated)
                 .then(|| model.model_lookup()),
         }
@@ -933,6 +937,7 @@ impl<'a> CheckBasis<'a> {
     fn into_owned(self) -> CheckBasis<'static> {
         CheckBasis {
             library_folders: std::borrow::Cow::Owned(self.library_folders.into_owned()),
+            reads_changed: self.reads_changed,
             definitions: self.definitions,
         }
     }
@@ -941,6 +946,7 @@ impl<'a> CheckBasis<'a> {
 impl PartialEq<CheckBasis<'_>> for CheckBasis<'_> {
     fn eq(&self, other: &CheckBasis<'_>) -> bool {
         self.library_folders == other.library_folders
+            && self.reads_changed == other.reads_changed
             && match (&self.definitions, &other.definitions) {
                 (Some(held), Some(other)) => Arc::ptr_eq(held, other),
                 (held, other) => held.is_none() && other.is_none(),
@@ -953,6 +959,7 @@ impl std::fmt::Debug for CheckBasis<'_> {
         formatter
             .debug_struct("CheckBasis")
             .field("library_folders", &self.library_folders)
+            .field("reads_changed", &self.reads_changed)
             .field("definitions", &self.definitions.is_some())
             .finish()
     }
@@ -1687,10 +1694,11 @@ struct IncludedSource {
     text: Arc<str>,
 }
 
-/// The files `sources` names, each as the lines that read it read it: a
-/// file that reads as one of `before` does keeps its text, and `before`
-/// stands when every file does. A deck `kept_as_text` names its files by
-/// their path from the deck.
+/// The files `sources` names, each as the lines that read it read it, with
+/// its length and time on disk: a file that reads as one of `before` does
+/// keeps its text, and `before` stands when every file does and none moved
+/// on disk. A deck `kept_as_text` names its files by their path from the
+/// deck, and none is on disk.
 fn read_includes(
     sources: &[IncludedSource],
     before: &Arc<[ReadInclude]>,
@@ -1711,18 +1719,24 @@ fn read_includes(
                 .collect::<Vec<_>>();
             let (text, _) =
                 rspice_core::netlist::read_library_sections(&source.text, &selected).ok()?;
-            let kept = before
+            let seen = (!kept_as_text)
+                .then(|| crate::workbench::documents::deck_files::read_seen(&path))
+                .flatten();
+            let text = before
                 .iter()
-                .find(|read| read.path == path && read.text == *text);
-            Some(kept.cloned().unwrap_or_else(|| ReadInclude {
-                path,
-                text: crate::state::RevisedText::new(text.into_owned()),
-            }))
+                .find(|read| read.path == path && read.text == *text)
+                .map_or_else(
+                    || crate::state::RevisedText::new(text.into_owned()),
+                    |kept| kept.text.clone(),
+                );
+            Some(ReadInclude { path, text, seen })
         })
         .collect::<Vec<_>>();
     let unchanged = read.len() == before.len()
         && read.iter().zip(before.iter()).all(|(now, then)| {
-            now.path == then.path && now.text.revision() == then.text.revision()
+            now.path == then.path
+                && now.text.revision() == then.text.revision()
+                && now.seen == then.seen
         });
     if unchanged {
         Arc::clone(before)

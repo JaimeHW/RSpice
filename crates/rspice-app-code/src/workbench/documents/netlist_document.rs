@@ -1060,6 +1060,9 @@ pub struct NetlistDocumentState {
     /// The deck the reader asked to index anyway, as its band offers: the
     /// files its include lines read are not weighed against it again.
     pub(crate) indexed_anyway: Option<crate::state::DeckId>,
+    /// How many times a file the open deck reads, and no tab holds, was
+    /// found changed on disk: each time, the check reads the deck again.
+    pub(crate) reads_changed: u64,
     /// A deck file opened from disk that did not read as text, and why: its
     /// open was undone as its read landed, and the shell gives up a project
     /// it made around it.
