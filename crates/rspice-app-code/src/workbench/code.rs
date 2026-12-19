@@ -916,12 +916,12 @@ fn export_deck(cx: &mut Cx<'_, SourceFeature>, with_files: bool) {
     };
     match cx.state.netlist.front_deck() {
         Some(deck) if !deck.is_stored() => {
-            let export = if with_files {
-                action_export_deck_files_with_io
-            } else {
-                action_export_deck_with_io
-            };
-            export(cx.model, deck, cx.handles.export_io, cx.wb.messages());
+            let messages = cx.wb.messages();
+            if !with_files {
+                action_export_deck_with_io(cx.model, deck, cx.handles.export_io, messages);
+            } else if let Some(files) = cx.state.netlist.decks.reading_all(deck.id) {
+                action_export_deck_files_with_io(cx.model, &files, cx.handles.export_io, messages);
+            }
         }
         _ => cx.wb.outbox.push(if with_files {
             SourceRequest::ExportDeckFiles

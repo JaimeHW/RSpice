@@ -1193,7 +1193,7 @@ fn outline_heading(
     if let Some(include) = netlist.front.include() {
         let opened = netlist
             .front_deck()
-            .and_then(|deck| deck.include(include))
+            .and_then(|deck| netlist.decks.include(deck.id, include))
             .map(crate::workbench::documents::deck_files::OpenFile::name);
         let retained = || {
             active_canonical_netlist_document(model, netlist)?

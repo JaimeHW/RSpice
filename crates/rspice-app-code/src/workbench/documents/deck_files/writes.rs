@@ -38,30 +38,32 @@ impl FileSave {
     ) -> Result<Self, String> {
         let shown = netlist.front.include().map(str::to_owned);
         let not_a_file = || messages.text(MessageId::NetlistSaveNotADeckFile);
-        let decks: Vec<&OpenDeck> = match &scope {
+        let decks: Vec<DeckId> = match &scope {
             SaveScope::Front => vec![netlist.front_deck().ok_or_else(not_a_file)?],
             SaveScope::Files(deck, _) => vec![netlist.decks.get(*deck).ok_or_else(not_a_file)?],
             SaveScope::Unsaved => netlist.decks.iter().collect(),
         }
         .into_iter()
         .filter(|deck| !deck.is_stored())
+        .map(|deck| deck.id)
         .collect();
         if decks.is_empty() {
             return Err(not_a_file());
         }
+        let open = &netlist.decks;
         let files: Vec<_> = match &scope {
             SaveScope::Front => {
-                let file = decks[0]
-                    .file(shown.as_deref())
+                let file = open
+                    .file(decks[0], shown.as_deref())
                     .ok_or_else(|| not_open(messages, shown.as_deref()))?;
                 vec![(shown, file)]
             }
-            SaveScope::Files(_, named) => unsaved_files_of(decks[0], &|key| {
+            SaveScope::Files(_, named) => unsaved_files_of(open, decks[0], &|key| {
                 named.iter().any(|name| name.as_deref() == key)
             }),
             SaveScope::Unsaved => decks
                 .iter()
-                .flat_map(|deck| unsaved_files_of(deck, &|_| true))
+                .flat_map(|deck| unsaved_files_of(open, *deck, &|_| true))
                 .collect(),
         };
         for (_, file) in &files {
@@ -82,21 +84,23 @@ impl FileSave {
             .map(|(key, file)| EditedFile::capture(key, file, ask_to_save(&file.path)))
             .collect();
         let edits = requested.clone();
-        let snapshot = decks.iter().map(|deck| (*deck).clone()).collect::<Vec<_>>();
-        let saving = snapshot.iter().map(|deck| deck.id).collect::<Vec<_>>();
+        let snapshot = decks
+            .iter()
+            .filter_map(|deck| open.snapshot(*deck))
+            .collect::<Vec<_>>();
         let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel))
             .map_err(|error| error.text(messages))?;
         for edit in &requested {
-            if let Some(file) = netlist.decks.iter_mut().find_map(|deck| {
-                deck.file_mut(edit.include.as_deref())
-                    .filter(|file| file.path == edit.path)
-            }) {
+            if let Some(file) = netlist
+                .decks
+                .file_at_mut(edit.include.as_deref(), &edit.path)
+            {
                 file.pending_save = Some(edit.save);
             }
         }
         Ok(Self {
             transaction,
-            decks: saving,
+            decks,
             requested,
             result,
             messages,
@@ -108,23 +112,24 @@ impl FileSave {
     }
 }
 
-/// The files of `deck` that `named` names and that hold unsaved work, by
-/// include (none for the deck itself): its includes first, since they are
-/// written before the deck that reads them.
+/// The files of the open deck `deck` that `named` names and that hold
+/// unsaved work, by include (none for the deck itself): the include files
+/// that show with it first, since they are written before the deck that
+/// reads them.
 fn unsaved_files_of<'a>(
-    deck: &'a OpenDeck,
+    open: &'a crate::workbench::documents::open_decks::OpenDecks,
+    deck: DeckId,
     named: &dyn Fn(Option<&str>) -> bool,
 ) -> Vec<(Option<String>, &'a OpenFile)> {
-    deck.includes
-        .iter()
+    open.includes_of(deck)
         .map(|file| (Some(file.key()), file))
-        .chain(std::iter::once((None, &deck.root)))
+        .chain(open.get(deck).map(|deck| (None, &deck.root)))
         .filter(|(key, file)| named(key.as_deref()) && file.holds_unsaved_work())
         .collect()
 }
 
 fn save(
-    snapshot: Vec<OpenDeck>,
+    snapshot: Vec<DeckFiles>,
     edits: Vec<EditedFile>,
     messages: MessageCatalog,
     cancel: Cancel,

@@ -285,7 +285,7 @@ fn a_deck_typed_back_to_its_saved_text_reads_as_saved() {
             .netlist
             .decks
             .first()
-            .and_then(deck_files::OpenDeck::unsaved)
+            .and_then(|deck| app.state.code.netlist.decks.unsaved(deck.id))
             .is_some()
     };
     assert!(unsaved(&app), "the edits read as unsaved");

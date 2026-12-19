@@ -187,7 +187,7 @@ pub fn generated_deck_file(
 /// archived copy only.
 pub fn deck_file_bundle(
     model: &Model,
-    deck: &crate::workbench::documents::deck_files::OpenDeck,
+    deck: &crate::workbench::documents::deck_files::DeckFiles,
 ) -> Result<Vec<u8>, String> {
     use crate::workbench::documents::deck_files::file_identity;
     let resolved = deck_file_includes(model, deck)?;
@@ -224,7 +224,7 @@ pub fn deck_file_bundle(
 #[cfg(not(target_arch = "wasm32"))]
 fn deck_file_includes(
     model: &Model,
-    deck: &crate::workbench::documents::deck_files::OpenDeck,
+    deck: &crate::workbench::documents::deck_files::DeckFiles,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
     crate::workbench::documents::deck_files::dependencies(model, deck)
 }
@@ -233,7 +233,7 @@ fn deck_file_includes(
 #[cfg(target_arch = "wasm32")]
 fn deck_file_includes(
     _model: &Model,
-    _deck: &crate::workbench::documents::deck_files::OpenDeck,
+    _deck: &crate::workbench::documents::deck_files::DeckFiles,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
     Ok(Vec::new())
 }

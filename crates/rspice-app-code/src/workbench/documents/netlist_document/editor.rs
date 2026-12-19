@@ -885,8 +885,10 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
     {
         deck.read_includes = read;
         if netlist.indexed_anyway != Some(id) {
-            netlist.language_off =
-                crate::workbench::documents::deck_memory::LanguageOff::as_opened(deck);
+            netlist.language_off = crate::workbench::documents::deck_memory::LanguageOff::as_opened(
+                &netlist.decks,
+                id,
+            );
         }
     }
     if let Some(symbols) = checked.symbols {
@@ -1375,12 +1377,20 @@ impl SourceCheck {
             deck,
             source_path,
             include_search: model.include_search_chain(),
+            // Every file on disk open on the page, whichever deck it shows
+            // with: a deck reads the edits on its tab, not what is on disk.
             editor_sources: netlist
                 .front_deck()
                 .filter(|deck| !deck.is_stored())
                 .into_iter()
-                .flat_map(|deck| &deck.includes)
-                .map(|file| (file.path.clone(), file.text.clone()))
+                .flat_map(|_| netlist.decks.shared())
+                .filter(|held| {
+                    matches!(
+                        held.key,
+                        crate::workbench::documents::open_decks::FileKey::Disk(_)
+                    )
+                })
+                .map(|held| (held.file.path.clone(), held.file.text.clone()))
                 .collect(),
             sealed_sources,
             is_dependency,

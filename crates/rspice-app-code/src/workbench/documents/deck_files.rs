@@ -366,13 +366,13 @@ fn editor_text(text: &DeckText) -> (RevisedText, LineEnding) {
     }
 }
 
-/// The deck open in the Netlist workspace, with the include files opened
-/// beside it.
+/// A deck open in the Netlist workspace: its own file, and what the last
+/// check of it read. The include files opened beside it are the page's,
+/// held once however many decks read them ([`super::open_decks::OpenDecks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenDeck {
     pub id: DeckId,
     pub root: OpenFile,
-    pub includes: Vec<OpenFile>,
     /// For a deck the project keeps as text, the files its include lines
     /// read, as the project keeps them; `None` for a deck that is a file.
     pub stored_files: Option<Vec<StoredDeckFile>>,
@@ -434,12 +434,69 @@ impl OpenDeck {
                 disk_change: None,
                 digest: None,
             },
-            includes: Vec::new(),
             stored_files: Some(deck.files.clone()),
             read_includes: Arc::from([]),
         }
     }
 
+    /// Whether the project keeps the deck as text rather than as a file.
+    #[must_use]
+    pub const fn is_stored(&self) -> bool {
+        self.stored_files.is_some()
+    }
+
+    /// The identity the deck's tabs go by.
+    #[must_use]
+    pub fn tab_id(&self) -> NetlistDocumentId {
+        deck_tab_id(self.id)
+    }
+
+    /// A deck of `text` at `path`, read from nowhere: what a test opens.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn in_memory(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
+        Self {
+            id: DeckId::new(),
+            root: OpenFile::in_memory(path, text),
+            stored_files: None,
+            read_includes: Arc::from([]),
+        }
+    }
+}
+
+/// A deck with the include files opened beside it, held apart from the
+/// page: what a worker reads away from the frame, what a deck closed gives
+/// back, and what a deck brings when it is put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckFiles {
+    pub deck: OpenDeck,
+    pub includes: Vec<OpenFile>,
+}
+
+impl From<OpenDeck> for DeckFiles {
+    fn from(deck: OpenDeck) -> Self {
+        Self {
+            deck,
+            includes: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for DeckFiles {
+    type Target = OpenDeck;
+
+    fn deref(&self) -> &OpenDeck {
+        &self.deck
+    }
+}
+
+impl std::ops::DerefMut for DeckFiles {
+    fn deref_mut(&mut self) -> &mut OpenDeck {
+        &mut self.deck
+    }
+}
+
+impl DeckFiles {
     /// Compare the editor versions read by a worker in time proportional
     /// to the number of open tabs, independent of their byte lengths.
     #[cfg(not(target_arch = "wasm32"))]
@@ -459,18 +516,6 @@ impl OpenDeck {
                         && now.disk_change.as_ref().map(|change| change.stamp.bytes)
                             == then.disk_change.as_ref().map(|change| change.stamp.bytes)
                 })
-    }
-
-    /// Whether the project keeps the deck as text rather than as a file.
-    #[must_use]
-    pub const fn is_stored(&self) -> bool {
-        self.stored_files.is_some()
-    }
-
-    /// The identity the deck's tabs go by.
-    #[must_use]
-    pub fn tab_id(&self) -> NetlistDocumentId {
-        deck_tab_id(self.id)
     }
 
     /// The open include named `key`.
@@ -512,19 +557,6 @@ impl OpenDeck {
         match include {
             None => Some(&self.root),
             Some(key) => self.include(key),
-        }
-    }
-
-    /// A deck of `text` at `path`, read from nowhere: what a test opens.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn in_memory(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
-        Self {
-            id: DeckId::new(),
-            root: OpenFile::in_memory(path, text),
-            includes: Vec::new(),
-            stored_files: None,
-            read_includes: Arc::from([]),
         }
     }
 }
@@ -829,8 +861,7 @@ pub fn check_disk(
 ) -> Vec<String> {
     let files = netlist
         .decks
-        .iter()
-        .flat_map(|deck| std::iter::once(&deck.root).chain(&deck.includes))
+        .all_files()
         .map(|file| file.path.as_path())
         .collect::<Vec<_>>();
     let mut notices = staging::kept_backups(&files)
@@ -859,7 +890,7 @@ fn look_at_disk(
         .decks
         .iter()
         .filter(|deck| !deck.is_stored())
-        .cloned()
+        .filter_map(|deck| netlist.decks.snapshot(deck.id))
         .collect::<Vec<_>>();
     if decks.is_empty() || looks.checking.is_some() {
         return Vec::new();
@@ -960,8 +991,7 @@ pub fn land_disk_looks(
     for look in changes {
         let current = netlist
             .decks
-            .get(look.id)
-            .and_then(|deck| deck.file(look.include.as_deref()))
+            .file(look.id, look.include.as_deref())
             .is_some_and(|file| {
                 file.pending_save.is_none()
                     && file.path == look.path
@@ -1010,10 +1040,7 @@ fn take_look(
     found: OnDisk,
     messages: crate::workbench::MessageCatalog,
 ) -> Option<String> {
-    let file = netlist
-        .decks
-        .get_mut(deck)
-        .and_then(|open| open.file_mut(include))?;
+    let file = netlist.decks.file_mut(deck, include)?;
     match found {
         OnDisk::Unreadable(_) => None,
         OnDisk::Refused(why) => Some(why),
@@ -1053,8 +1080,9 @@ fn changed_under_edits<'a>(
     path: Option<&Path>,
 ) -> Option<(&'a OpenDeck, &'a OpenFile)> {
     netlist.decks.iter().find_map(|deck| {
-        std::iter::once(&deck.root)
-            .chain(&deck.includes)
+        netlist
+            .decks
+            .files_of(deck.id)
             .find(|file| file.disk_change.is_some() && path.is_none_or(|path| path == file.path))
             .map(|file| (deck, file))
     })
@@ -1112,8 +1140,7 @@ fn take_disk_text(
 ) {
     let Some(original) = netlist
         .decks
-        .get(deck)
-        .and_then(|open| open.file(include))
+        .file(deck, include)
         .map(|file| file.text.clone())
     else {
         return;
@@ -1134,11 +1161,7 @@ fn take_disk_text(
         vec![replacement],
         messages.text(MessageId::NetlistRereadStep),
     );
-    if let Some(file) = netlist
-        .decks
-        .get_mut(deck)
-        .and_then(|open| open.file_mut(include))
-    {
+    if let Some(file) = netlist.decks.file_mut(deck, include) {
         file.encoding = encoding;
         file.line_ending = line_ending;
         file.disk = Some(stamp);
@@ -1148,8 +1171,8 @@ fn take_disk_text(
     }
     // The deck read again is weighed as an open weighs it: its language
     // features are off when its indexes need more memory than is free.
-    if let Some(deck) = netlist.decks.get(deck) {
-        netlist.language_off = super::deck_memory::LanguageOff::as_opened(deck);
+    if netlist.decks.contains(deck) {
+        netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, deck);
     }
 }
 
@@ -1166,8 +1189,7 @@ pub fn reload_from_disk(
         .ok_or_else(|| not_open(messages, include))?;
     let file = netlist
         .decks
-        .get_mut(deck)
-        .and_then(|open| open.file_mut(include))
+        .file_mut(deck, include)
         .ok_or_else(|| not_open(messages, include))?;
     let change = file
         .disk_change
@@ -1180,9 +1202,8 @@ pub fn reload_from_disk(
 /// Keep mine: the tab of the deck in front keeps its edits, and the next
 /// Save writes them over what is on disk.
 pub fn keep_mine(netlist: &mut NetlistDocumentState, include: Option<&str>) {
-    if let Some(file) = netlist
-        .front_deck_mut()
-        .and_then(|deck| deck.file_mut(include))
+    if let Some(deck) = netlist.front_deck_id()
+        && let Some(file) = netlist.decks.file_mut(deck, include)
         && let Some(change) = file.disk_change.take()
     {
         file.disk = Some(change.stamp);
@@ -1202,8 +1223,7 @@ pub fn compare_with_disk(
         .ok_or_else(|| not_open(messages, include))?;
     let file = netlist
         .decks
-        .get(deck)
-        .and_then(|open| open.file(include))
+        .file(deck, include)
         .ok_or_else(|| not_open(messages, include))?;
     let change = file
         .disk_change
@@ -1395,7 +1415,6 @@ fn save_stored_deck_as_files(
     Ok(OpenDeck {
         id: deck.id,
         root: read_file(path, messages)?,
-        includes: Vec::new(),
         stored_files: None,
         read_includes: Arc::from([]),
     })
@@ -1670,7 +1689,10 @@ fn rewrite_named_path(
         .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
     let id = deck.id;
     let include = (request.owner != deck.root.name()).then_some(request.owner.as_str());
-    let open = deck.file(include).map(|file| file.text.as_str().to_owned());
+    let open = netlist
+        .decks
+        .file(id, include)
+        .map(|file| file.text.as_str().to_owned());
     let text = match &open {
         Some(text) => text.clone(),
         None => deck
@@ -1836,7 +1858,7 @@ pub struct QueuedFiles {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl QueuedFiles {
-    fn read(search: Search, deck: OpenDeck) -> Result<jobs::Job<[u8; 32]>, jobs::JobError> {
+    fn read(search: Search, deck: DeckFiles) -> Result<jobs::Job<[u8; 32]>, jobs::JobError> {
         jobs::Job::start(move |cancel| {
             use sha2::Digest as _;
             let mut hash = sha2::Sha256::new();
@@ -1858,7 +1880,7 @@ impl QueuedFiles {
         })
     }
 
-    pub fn begin(model: &Model, deck: &OpenDeck) -> Result<Self, jobs::JobError> {
+    pub fn begin(model: &Model, deck: &DeckFiles) -> Result<Self, jobs::JobError> {
         let search = Search::capture(model);
         let job = Self::read(search.clone(), deck.clone())?;
         Ok(Self {
@@ -1868,7 +1890,7 @@ impl QueuedFiles {
         })
     }
 
-    pub fn unchanged(&mut self, model: &Model, deck: &OpenDeck) -> Option<bool> {
+    pub fn unchanged(&mut self, model: &Model, deck: &DeckFiles) -> Option<bool> {
         if !self.search.current(model) {
             return Some(false);
         }
@@ -1892,7 +1914,7 @@ impl QueuedFiles {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dependencies(
     model: &Model,
-    deck: &OpenDeck,
+    deck: &DeckFiles,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
     dependencies_with(&model.include_search_chain(), deck)
 }
@@ -1900,7 +1922,7 @@ pub fn dependencies(
 #[cfg(not(target_arch = "wasm32"))]
 fn dependencies_with(
     chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
-    deck: &OpenDeck,
+    deck: &DeckFiles,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
     if deck.is_stored() {
         return Ok(Vec::new());
@@ -1950,7 +1972,7 @@ pub fn file_identity(path: &Path) -> PathBuf {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 struct Resolved {
-    deck: OpenDeck,
+    deck: DeckFiles,
     search: Search,
     paths: HashSet<PathBuf>,
 }
@@ -1958,7 +1980,7 @@ struct Resolved {
 #[cfg(not(target_arch = "wasm32"))]
 fn run_paths(
     chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
-    deck: &OpenDeck,
+    deck: &DeckFiles,
     messages: MessageCatalog,
 ) -> Result<HashSet<PathBuf>, String> {
     let mut paths = HashSet::from([file_identity(&deck.root.path)]);
@@ -2053,7 +2075,10 @@ pub fn sync_before_run(
         }
         let mut paths = HashSet::new();
         if looks.is_empty()
-            && let Some(deck) = netlist.run_deck().filter(|d| !d.is_stored())
+            && let Some(deck) = netlist
+                .run_deck()
+                .filter(|d| !d.is_stored())
+                .and_then(|d| netlist.decks.reading_all(d.id))
         {
             if deck.includes.is_empty() {
                 paths.insert(deck.root.path.clone());
@@ -2065,7 +2090,6 @@ pub fn sync_before_run(
                     }
                     paths = ready.paths;
                 } else if reads_away() {
-                    let deck = deck.clone();
                     let search = Search::capture(model);
                     looks.resolving = Some(
                         jobs::Job::start(move |_| {
@@ -2079,7 +2103,7 @@ pub fn sync_before_run(
                         .map_err(|error| error.text(messages))?,
                     );
                 } else {
-                    paths = run_paths(&model.include_search_chain(), deck, messages)?;
+                    paths = run_paths(&model.include_search_chain(), &deck, messages)?;
                 }
             }
         }
@@ -2088,7 +2112,7 @@ pub fn sync_before_run(
                 .run_deck()
                 .and_then(|deck| {
                     std::iter::once(&deck.root)
-                        .chain(&deck.includes)
+                        .chain(netlist.decks.shared().map(|held| &held.file))
                         .find(|file| file.disk_change.is_some() && paths.contains(&file.path))
                 })
                 .map(|changed| {
@@ -2103,10 +2127,10 @@ pub fn sync_before_run(
         } else {
             Some(WaitsOnDisk::Reading)
         };
-        let run_deck = netlist.run_deck().map(|deck| deck.id);
-        let Some(deck) = run_deck
-            .and_then(|id| netlist.decks.get_mut(id))
+        let Some(deck) = netlist
+            .run_deck()
             .filter(|deck| waits.is_none() && !deck.is_stored())
+            .map(|deck| deck.id)
         else {
             return Ok(BeforeRun {
                 notices,
@@ -2115,11 +2139,7 @@ pub fn sync_before_run(
             });
         };
         let mut edited = Vec::new();
-        for (include, file) in std::iter::once((None, &mut deck.root)).chain(
-            deck.includes
-                .iter_mut()
-                .map(|file| (Some(file.key()), file)),
-        ) {
+        for (include, file) in netlist.decks.run_files_mut(deck) {
             if !file.dirty || !paths.contains(&file.path) {
                 continue;
             }
@@ -2410,10 +2430,10 @@ pub fn land_saved_before_run(
 ) -> Option<String> {
     let SavedBeforeRun { files, refusal } = saved;
     for (edited, written) in files {
-        let Some(file) = netlist.decks.iter_mut().find_map(|deck| {
-            deck.file_mut(edited.include.as_deref())
-                .filter(|file| file.path == edited.path)
-        }) else {
+        let Some(file) = netlist
+            .decks
+            .file_at_mut(edited.include.as_deref(), &edited.path)
+        else {
             continue;
         };
         // A save the reader made meanwhile holds the file to what it wrote.
@@ -2477,8 +2497,9 @@ pub fn unsaved_files(netlist: &NetlistDocumentState) -> usize {
         .iter()
         .filter(|deck| !deck.is_stored())
         .map(|deck| {
-            std::iter::once(&deck.root)
-                .chain(&deck.includes)
+            netlist
+                .decks
+                .files_of(deck.id)
                 .filter(|file| file.holds_unsaved_work())
                 .count()
         })
@@ -2595,8 +2616,8 @@ pub fn remove_deck(
         .find(|deck| deck.id == id)
         .map(crate::state::ProjectDeck::name)
         .ok_or_else(|| messages.text(MessageId::NetlistDeckNotInProject))?;
-    if let Some(open) = netlist.decks.get(id) {
-        if let Some(unsaved) = open.unsaved() {
+    if netlist.decks.contains(id) {
+        if let Some(unsaved) = netlist.decks.unsaved(id) {
             return Err(messages.format(
                 MessageId::NetlistSaveBeforeRemoving,
                 &[("file", &unsaved.name()), ("name", &name)],
@@ -2631,7 +2652,7 @@ fn close_open_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-) -> Option<OpenDeck> {
+) -> Option<DeckFiles> {
     let open = netlist.decks.iter().map(|deck| deck.id).collect::<Vec<_>>();
     open.into_iter()
         .filter_map(|id| close_deck(model, netlist, open_documents, id))
@@ -2645,7 +2666,7 @@ fn close_deck(
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     id: DeckId,
-) -> Option<OpenDeck> {
+) -> Option<DeckFiles> {
     let previous = netlist.decks.remove(id)?;
     let tab = previous.tab_id();
     open_documents.retain(|open| match open {
@@ -2704,7 +2725,6 @@ pub fn locate_deck(
                 read_file(&file, messages).map(|root| OpenDeck {
                     id,
                     root,
-                    includes: Vec::new(),
                     stored_files: None,
                     read_includes: Arc::from([]),
                 })
@@ -2722,7 +2742,6 @@ pub fn locate_deck(
         OpenDeck {
             id,
             root,
-            includes: Vec::new(),
             stored_files: None,
             read_includes: Arc::from([]),
         },
@@ -2756,11 +2775,14 @@ pub fn save_shown_file(
         return Err(messages.text(MessageId::NetlistSaveNotADeckFile));
     }
     let include = netlist.front.include().map(str::to_owned);
-    let file = netlist
-        .front_deck_mut()
+    let deck = netlist
+        .front_deck()
         .filter(|deck| !deck.is_stored())
-        .ok_or_else(|| messages.text(MessageId::NetlistSaveNotADeckFile))?
-        .file_mut(include.as_deref())
+        .map(|deck| deck.id)
+        .ok_or_else(|| messages.text(MessageId::NetlistSaveNotADeckFile))?;
+    let file = netlist
+        .decks
+        .file_mut(deck, include.as_deref())
         .ok_or_else(|| not_open(messages, include.as_deref()))?;
     save_file(file, messages)
 }
@@ -2836,23 +2858,28 @@ pub fn shown_file_is_on_disk(netlist: &NetlistDocumentState) -> bool {
 /// deck the project keeps as text into the project at once, with the file's
 /// own line separators: the project then has unsaved changes, and nothing
 /// waits for a Save of the file. A deck that is a file waits for Save.
-pub fn keep_stored_edit(model: &mut Model, deck: &mut OpenDeck, include: Option<&str>) {
-    let OpenDeck {
-        id,
-        root,
-        includes,
-        stored_files: Some(files),
-        ..
-    } = deck
+pub fn keep_stored_edit(
+    model: &mut Model,
+    decks: &mut super::open_decks::OpenDecks,
+    deck: DeckId,
+    include: Option<&str>,
+) {
+    let Some((
+        OpenDeck {
+            id,
+            root,
+            stored_files: Some(files),
+            ..
+        },
+        opened,
+    )) = decks.deck_and_include_mut(deck, include)
     else {
         return;
     };
-    let file = match include {
-        None => root,
-        Some(key) => match includes.iter_mut().find(|file| file.key() == key) {
-            Some(file) => file,
-            None => return,
-        },
+    let file = match (include, opened) {
+        (None, _) => root,
+        (Some(_), Some(file)) => file,
+        (Some(_), None) => return,
     };
     file.dirty = false;
     let text = file.kept_text();
@@ -3050,7 +3077,6 @@ fn open_read_deck(
         OpenDeck {
             id,
             root,
-            includes: Vec::new(),
             stored_files: None,
             read_includes: Arc::from([]),
         },
@@ -3074,7 +3100,6 @@ fn read_project_deck(
         read_file(&path, messages).map(|root| OpenDeck {
             id: deck.id,
             root,
-            includes: Vec::new(),
             stored_files: None,
             read_includes: Arc::from([]),
         })
@@ -3372,8 +3397,9 @@ struct FromDisk {
     listed: bool,
     /// Whether the project's decks held unsaved changes before it did.
     decks_dirty: bool,
-    /// The deck open before, which comes back.
-    previous: Option<Box<OpenDeck>>,
+    /// The deck open before, with the files opened beside it, which comes
+    /// back.
+    previous: Option<Box<DeckFiles>>,
     /// The deck whose file could not be read, open before, which comes
     /// back.
     unreadable: Option<DeckId>,
@@ -3524,7 +3550,6 @@ pub fn read_deck_file_away(
         read_file(&file, messages).map(|root| OpenDeck {
             id,
             root,
-            includes: Vec::new(),
             stored_files: None,
             read_includes: Arc::from([]),
         })
@@ -3703,8 +3728,10 @@ pub fn land_deck_read(
             if netlist.deck_tab_closed {
                 // Its tab closed while it was read: the deck is open, as a
                 // deck whose tab was closed is, until it is shown again.
-                netlist.language_off = super::deck_memory::LanguageOff::as_opened(&deck);
+                let id = deck.id;
                 netlist.decks.put(deck);
+                netlist.language_off =
+                    super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
                 runs.manual_run.edited_lines.clear();
             } else {
                 install_open_deck(model, netlist, open_documents, runs, deck);
@@ -3738,16 +3765,17 @@ pub fn land_deck_read(
     }
 }
 
-/// Make `deck` the open deck and put it in front: the tabs of the deck it
-/// replaces close with it, the page's history of that deck's edits goes,
-/// and a deck being read is let go.
+/// Make `deck` the open deck, with the files opened beside it, and put it
+/// in front: the tabs of the deck it replaces close with it, the page's
+/// history of that deck's edits goes, and a deck being read is let go.
 pub fn install_open_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     runs: &mut RunsState,
-    deck: OpenDeck,
+    deck: impl Into<DeckFiles>,
 ) {
+    let deck = deck.into();
     for previous in netlist.decks.take_all() {
         let previous = previous.tab_id();
         open_documents.retain(|tab| match tab {
@@ -3758,9 +3786,9 @@ pub fn install_open_deck(
     }
     netlist.unreadable_deck = None;
     netlist.reading_deck = None;
-    netlist.language_off = super::deck_memory::LanguageOff::as_opened(&deck);
     let id = deck.id;
     netlist.decks.put(deck);
+    netlist.language_off = super::deck_memory::LanguageOff::as_opened(&netlist.decks, id);
     super::netlist_document::clear_netlist_edit_journal(netlist);
     show_deck(model, netlist, id);
     runs.manual_run.edited_lines.clear();
@@ -3802,62 +3830,63 @@ pub fn show_include(
     path: &Path,
     messages: crate::workbench::MessageCatalog,
 ) -> Result<(), String> {
+    let id = deck;
     let deck = netlist
         .decks
-        .get_mut(deck)
+        .get(id)
         .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
     // A file of a deck kept as text is named by its path from the deck,
-    // whether asked for so or by where the engine read it.
-    let key = if deck.is_stored() {
-        rspice_design::deck::stored_file_path(path)
-    } else {
-        let identity = file_identity(path);
-        deck.includes
-            .iter()
-            .find(|file| file_identity(&file.path) == identity)
-            .map_or_else(|| path.to_string_lossy().into_owned(), OpenFile::key)
-    };
-    let path = &if deck.is_stored() {
-        PathBuf::from(&key)
-    } else {
-        path.to_path_buf()
-    };
-    if deck.include(&key).is_none() {
-        // A deck the project keeps as text reads its includes from what the
-        // project keeps beside it.
-        if let Some(files) = &deck.stored_files {
-            let stored = files.iter().find(|file| file.path == key).ok_or_else(|| {
-                messages.format(
-                    MessageId::NetlistIncludeNotKept,
-                    &[("file", &file_name(path))],
-                )
-            })?;
-            let (text, line_ending) = editor_text(&stored.text);
-            deck.includes.push(OpenFile {
-                path: path.to_path_buf(),
-                text,
-                encoding: stored.encoding,
-                line_ending,
-                disk: None,
-                pending_save: None,
-                dirty: false,
-                deleted: false,
-                disk_change: None,
-                digest: None,
-            });
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            deck.includes.push(read_file(path, messages)?);
-            #[cfg(target_arch = "wasm32")]
-            return Err(messages.format(
-                MessageId::NetlistIncludeNotOpen,
-                &[("file", &file_name(path))],
-            ));
+    // whether asked for so or by where the engine read it. A file open
+    // already, whichever path named it, is the one its tab shows.
+    let file_key = super::open_decks::FileKey::of(deck, path);
+    let held = netlist.decks.opened(&file_key).or_else(|| {
+        if deck.is_stored() {
+            return None;
         }
-    }
-    let root = deck.tab_id();
-    let text = deck
-        .include(&key)
+        let identity = file_identity(path);
+        netlist
+            .decks
+            .shared()
+            .find(|held| file_identity(&held.file.path) == identity)
+            .map(|held| held.file.key())
+    });
+    let key = match held {
+        Some(key) => key,
+        None => {
+            // A deck the project keeps as text reads its includes from
+            // what the project keeps beside it.
+            let file = if let Some(files) = &deck.stored_files {
+                let kept = rspice_design::deck::stored_file_path(path);
+                let path = PathBuf::from(&kept);
+                let stored = files.iter().find(|file| file.path == kept).ok_or_else(|| {
+                    messages.format(
+                        MessageId::NetlistIncludeNotKept,
+                        &[("file", &file_name(&path))],
+                    )
+                })?;
+                let (text, line_ending) = editor_text(&stored.text);
+                OpenFile {
+                    path,
+                    text,
+                    encoding: stored.encoding,
+                    line_ending,
+                    disk: None,
+                    pending_save: None,
+                    dirty: false,
+                    deleted: false,
+                    disk_change: None,
+                    digest: None,
+                }
+            } else {
+                read_include(path, messages)?
+            };
+            netlist.decks.open_include(id, file_key, file)
+        }
+    };
+    let root = deck_tab_id(id);
+    let text = netlist
+        .decks
+        .include(id, &key)
         .map(|file| file.text.clone())
         .unwrap_or_default();
     crate::workbench::documents::netlist_document::put_dependency_in_front(
@@ -3871,6 +3900,22 @@ pub fn show_include(
         text,
         messages,
     )
+}
+
+/// The include file at `path`, read: on the desktop from disk; in the
+/// browser, which keeps every deck in the project, never.
+fn read_include(path: &Path, messages: MessageCatalog) -> Result<OpenFile, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        read_file(path, messages)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Err(messages.format(
+            MessageId::NetlistIncludeNotOpen,
+            &[("file", &file_name(path))],
+        ))
+    }
 }
 
 /// The file an include line of the file at `owner` names as `requested`:

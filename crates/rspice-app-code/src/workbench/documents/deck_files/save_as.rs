@@ -29,14 +29,14 @@ pub enum Outcome {
 
 #[derive(Debug)]
 pub struct Published {
-    next: Box<OpenDeck>,
+    next: Box<DeckFiles>,
     remap: Vec<(String, String)>,
     stored: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Pending {
-    original: OpenDeck,
+    original: DeckFiles,
     search: Search,
     job: Job<Outcome>,
     messages: MessageCatalog,
@@ -51,6 +51,7 @@ impl Pending {
     ) -> Result<Self, String> {
         let deck = netlist
             .front_deck()
+            .and_then(|deck| netlist.decks.snapshot(deck.id))
             .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
         if std::iter::once(&deck.root)
             .chain(&deck.includes)
@@ -63,7 +64,6 @@ impl Pending {
         let manager = deck
             .is_stored()
             .then(|| model.model_library_manager.clone());
-        let deck = deck.clone();
         let settings = search.clone();
         let job = Job::start(move |cancel| {
             let search = settings.chain();
@@ -107,7 +107,7 @@ impl Pending {
             if let Some(manager) = manager {
                 let next = save_stored_deck_as_files(&manager, &deck, &target, messages, &cancel)?;
                 return Ok(Outcome::Published(Published {
-                    next: Box::new(next),
+                    next: Box::new(next.into()),
                     remap: Vec::new(),
                     stored: true,
                 }));
@@ -160,7 +160,7 @@ impl Pending {
         let outcome = outcome.map_err(|error| error.text(self.messages));
         if !netlist
             .decks
-            .get(self.original.id)
+            .snapshot(self.original.id)
             .is_some_and(|now| now.same_revision(&self.original))
             || !self.search.current(model)
         {
@@ -306,7 +306,7 @@ pub struct Review {
     pub files: Vec<Destination>,
     pub choice: Option<Links>,
     pub replace: bool,
-    original: OpenDeck,
+    original: DeckFiles,
     dependencies: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
 }
 
@@ -338,7 +338,7 @@ fn shown(path: &Path) -> PathBuf {
 impl Review {
     fn plan(
         chain: &IncludeSearchChain,
-        deck: &OpenDeck,
+        deck: &DeckFiles,
         target: &Path,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
@@ -586,7 +586,8 @@ impl Review {
         }
         stage_and_publish(&outputs, messages, cancel)?;
         let written: HashMap<_, _> = outputs.iter().map(|o| (&o.path, &o.bytes)).collect();
-        for file in std::iter::once(&mut next.root).chain(&mut next.includes) {
+        let DeckFiles { deck, includes } = &mut next;
+        for file in std::iter::once(&mut deck.root).chain(includes.iter_mut()) {
             if let Some(bytes) = written.get(&file.path) {
                 file.disk = Some(disk_stamp(&file.path, &file.text, bytes));
             }

@@ -17,7 +17,7 @@ use crate::state::{
     DependencyMetadata, GeneratedArtifact, GeneratedProvenance, GenerationInput, NetlistDocument,
     NetlistDocumentId, SourceLocator,
 };
-use crate::workbench::documents::deck_files::{OpenDeck, OpenFile};
+use crate::workbench::documents::deck_files::{DeckFiles, OpenDeck, OpenFile};
 
 pub(crate) const ROOT: &str = "deck with an include\n.include \"models/resistor.inc\"\nV1 out 0 1\nR1 out 0 rmodel\n.op\n.end\n";
 
@@ -80,7 +80,7 @@ pub fn seed_deck(model: &mut Model, netlist: &mut NetlistDocumentState, root: &s
     model.netlist_artifacts.generated_source = root.to_owned();
     model.netlist_artifacts.generated_document = Some(generated);
 
-    let mut deck = OpenDeck::in_memory(DECK_PATH, root);
+    let mut deck = DeckFiles::from(OpenDeck::in_memory(DECK_PATH, root));
     deck.includes
         .push(OpenFile::in_memory(INCLUDE_NATIVE_ORIGIN, include));
     model.workspace.content.decks = vec![crate::state::ProjectDeck {

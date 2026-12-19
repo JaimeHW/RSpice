@@ -153,10 +153,19 @@ fn snapshot(cx: &Cx<'_, SourceFeature>) -> Option<ManualDeckCopy> {
     let mut copy = ManualDeckCopy::of(manual_deck_in(&cx.state.netlist)?);
     let open = cx.state.netlist.run_deck()?;
     if !open.is_stored() {
-        copy.editor_sources = open
-            .includes
-            .iter()
-            .map(|file| {
+        copy.editor_sources = cx
+            .state
+            .netlist
+            .decks
+            .shared()
+            .filter(|held| {
+                matches!(
+                    held.key,
+                    crate::workbench::documents::open_decks::FileKey::Disk(_)
+                )
+            })
+            .map(|held| {
+                let file = &held.file;
                 let text = match file.line_ending {
                     deck_files::LineEnding::CrLf | deck_files::LineEnding::Cr => {
                         file.line_ending.write(&file.text).into_owned().into()
@@ -937,7 +946,7 @@ fn queued_inputs(cx: &Cx<'_, SourceFeature>) -> Option<Box<waiting::QueuedDeck>>
             .get(deck_files::project_run_deck(cx.model, netlist)?.id)?
     };
     let revisions = std::iter::once(&deck.root)
-        .chain(&deck.includes)
+        .chain(netlist.decks.shared().map(|held| &held.file))
         .map(|file| (file.path.clone(), file.text.revision()))
         .collect();
     Some(Box::new(waiting::QueuedDeck {
@@ -970,8 +979,9 @@ fn queue(cx: &mut Cx<'_, SourceFeature>) {
                 .decks
                 .get(id)
                 .filter(|d| !d.is_stored() && d.root.disk.is_some())
+                .and_then(|d| cx.state.netlist.decks.reading_all(d.id))
         {
-            match deck_files::QueuedFiles::begin(cx.model, deck) {
+            match deck_files::QueuedFiles::begin(cx.model, &deck) {
                 Ok(task) => cx.state.queued_files = Some(Box::new(task)),
                 Err(_) => cx.runs.waiting.deck_run = None,
             }
@@ -994,10 +1004,10 @@ pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
     let unchanged = queued_inputs(cx).as_deref() == Some(queued.as_ref());
     #[cfg(not(target_arch = "wasm32"))]
     let unchanged = if let Some(mut check) = cx.state.queued_files.take()
-        && let Some(deck) = cx.state.netlist.decks.get(queued.id)
+        && let Some(deck) = cx.state.netlist.decks.reading_all(queued.id)
         && unchanged
     {
-        let Some(same) = check.unchanged(cx.model, deck) else {
+        let Some(same) = check.unchanged(cx.model, &deck) else {
             cx.state.queued_files = Some(check);
             cx.runs.waiting.deck_run = Some(queued);
             return;

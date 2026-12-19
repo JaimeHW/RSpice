@@ -107,8 +107,8 @@ fn close(app: &mut RSpiceApp, name: &str) -> bool {
     close_document(&mut app.state, &tab, &documents)
 }
 
-fn deck(app: &RSpiceApp) -> &deck_files::OpenDeck {
-    app.state.code.netlist.decks.first().unwrap()
+fn deck(app: &RSpiceApp) -> deck_files::DeckFiles {
+    app.state.code.netlist.decks.first_snapshot().unwrap()
 }
 
 /// The question's title, as the dialog shows it.

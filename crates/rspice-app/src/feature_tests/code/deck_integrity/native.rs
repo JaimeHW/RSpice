@@ -210,7 +210,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
             .code
             .deck_drafts
             .tick(
-                app.state.code.netlist.decks.first(),
+                &app.state.code.netlist.decks,
                 period,
                 time,
                 &ctx,
@@ -248,9 +248,15 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     *app.state.code.deck_drafts = Default::default();
     // Remove only editor state to model a subsequent launch.
     let clean = deck_files::read_file(&original, app.state.workbench.messages()).unwrap();
-    let deck = app.state.code.netlist.decks.first_mut().unwrap();
+    let decks = &mut app.state.code.netlist.decks;
+    let mut deck = decks
+        .first()
+        .map(|deck| deck.id)
+        .and_then(|id| decks.remove(id))
+        .unwrap();
     deck.root = clean;
     deck.includes.clear();
+    decks.put(deck);
     folder.write("A/models.inc", OTHER);
     while !app.state.code.deck_drafts.offering() {
         assert!(Instant::now() < deadline);
@@ -287,7 +293,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
             .unwrap();
         std::thread::sleep(Duration::from_millis(2));
     }
-    let deck = app.state.code.netlist.decks.first().unwrap();
+    let deck = app.state.code.netlist.decks.first_snapshot().unwrap();
     assert!(deck.root.text.contains("3k"));
     assert_eq!(deck.includes[0].text, CHANGED);
     assert!(deck.includes[0].disk_change.is_some());
@@ -380,7 +386,7 @@ fn native_nested_file_timings() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             edit(&mut app, &format!("* {mode} {iteration}\n{root}"));
             let now = Instant::now();
-            let deck = app.state.code.netlist.decks.first();
+            let deck = &app.state.code.netlist.decks;
             app.state
                 .code
                 .deck_drafts

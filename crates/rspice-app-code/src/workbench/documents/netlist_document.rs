@@ -177,20 +177,15 @@ impl NetlistEditJournalEntry {
 
     /// The files the step changed, by the names their tabs show, as a
     /// sentence lists them.
-    fn files(
-        &self,
-        deck: Option<&super::deck_files::OpenDeck>,
-        messages: MessageCatalog,
-    ) -> String {
+    fn files(&self, decks: &super::open_decks::OpenDecks, messages: MessageCatalog) -> String {
         let names = self
             .forward
             .iter()
             .map(|replacement| {
-                deck.and_then(|deck| deck.file(replacement.include()))
-                    .map_or_else(
-                        || replacement.include().unwrap_or_default().to_owned(),
-                        super::deck_files::OpenFile::name,
-                    )
+                decks.file(self.deck, replacement.include()).map_or_else(
+                    || replacement.include().unwrap_or_default().to_owned(),
+                    super::deck_files::OpenFile::name,
+                )
             })
             .collect::<Vec<_>>();
         match names.split_last() {
@@ -416,10 +411,14 @@ fn replace_deck_files_impl(
     if applied.is_empty() {
         return Ok(0);
     }
-    let deck = netlist.decks.get_mut(deck).ok_or(DeckEditRefusal::NoDeck)?;
+    let deck_id = deck;
+    if !netlist.decks.contains(deck_id) {
+        return Err(DeckEditRefusal::NoDeck);
+    }
     for replacement in &applied {
-        let file = deck
-            .file(replacement.include())
+        let file = netlist
+            .decks
+            .file(deck_id, replacement.include())
             .ok_or(DeckEditRefusal::FileClosed)?;
         // The text the replacement was prepared from, told at once by its
         // revision when the file still holds that very text.
@@ -427,16 +426,20 @@ fn replace_deck_files_impl(
             return Err(DeckEditRefusal::FileChanged(file.name()));
         }
     }
-    let deck_id = deck.id;
     let changed_count = applied
         .iter()
         .map(|replacement| replacement.replacement_count)
         .sum::<usize>();
     for replacement in &applied {
-        if let Some(file) = deck.file_mut(replacement.include()) {
+        if let Some(file) = netlist.decks.file_mut(deck_id, replacement.include()) {
             file.edit_to(&replacement.replacement);
         }
-        super::deck_files::keep_stored_edit(model, deck, replacement.include());
+        super::deck_files::keep_stored_edit(
+            model,
+            &mut netlist.decks,
+            deck_id,
+            replacement.include(),
+        );
     }
     if let Some(file) = active_deck_file_in(netlist) {
         model.simulation.source.netlist_content = file.text.clone();
@@ -478,7 +481,9 @@ pub(crate) fn replace_front_file(
     keep_editor_text(model, netlist, true);
     let include = netlist.front.include().map(str::to_owned);
     let Some((deck, original)) = netlist.front_deck().and_then(|deck| {
-        deck.file(include.as_deref())
+        netlist
+            .decks
+            .file(deck.id, include.as_deref())
             .map(|file| (deck.id, file.text.clone()))
     }) else {
         return false;
@@ -503,7 +508,7 @@ pub(crate) fn show_edited_includes(
 ) {
     for deck in &netlist.decks {
         let root = deck.tab_id();
-        for file in deck.includes.iter().filter(|file| file.dirty) {
+        for file in netlist.decks.includes_of(deck.id).filter(|file| file.dirty) {
             open_documents.insert(
                 crate::workbench::state::WorkspaceDocumentId::NetlistDependency {
                     root,
@@ -591,10 +596,7 @@ fn take_netlist_step(
         },
         &[
             ("step", &entry.description.text(messages)),
-            (
-                "files",
-                &entry.files(netlist.decks.get(entry.deck), messages),
-            ),
+            ("files", &entry.files(&netlist.decks, messages)),
         ],
     );
     if undo {
@@ -628,20 +630,24 @@ fn keep_editor_text(model: &mut Model, netlist: &mut NetlistDocumentState, typed
         return false;
     }
     let include = netlist.front.include().map(str::to_owned);
-    let Some(deck) = netlist.front_deck_mut() else {
+    let Some(deck) = netlist.front_deck_id() else {
         return false;
     };
     let text = &model.simulation.source.netlist_content;
-    if !deck.file_mut(include.as_deref()).is_some_and(|file| {
-        if typed {
-            file.take_typed(text)
-        } else {
-            file.edit_to(text)
-        }
-    }) {
+    if !netlist
+        .decks
+        .file_mut(deck, include.as_deref())
+        .is_some_and(|file| {
+            if typed {
+                file.take_typed(text)
+            } else {
+                file.edit_to(text)
+            }
+        })
+    {
         return false;
     }
-    super::deck_files::keep_stored_edit(model, deck, include.as_deref());
+    super::deck_files::keep_stored_edit(model, &mut netlist.decks, deck, include.as_deref());
     netlist.revision = netlist.revision.wrapping_add(1);
     model.invalidate_source_evidence();
     true
@@ -665,7 +671,9 @@ fn canonical_root_document_in<'a>(
 /// file the editor edits and Save writes.
 #[must_use]
 pub fn active_deck_file_in(netlist: &NetlistDocumentState) -> Option<&super::deck_files::OpenFile> {
-    netlist.front_deck()?.file(netlist.front.include())
+    netlist
+        .decks
+        .file(netlist.front_deck()?.id, netlist.front.include())
 }
 
 /// Exact retained dependency currently projected as a first-class source
@@ -819,7 +827,7 @@ pub fn deck_place_refusal(
             } else {
                 path.to_string_lossy().into_owned()
             };
-            let kept = deck.include(&key).is_some()
+            let kept = netlist.decks.include(deck.id, &key).is_some()
                 || deck
                     .stored_files
                     .as_ref()
@@ -874,7 +882,6 @@ pub fn open_netlist_dependency_from_root_in(
             messages,
         );
     }
-
     if root == NetlistRoot::Comparison {
         return Err(messages.text(MessageId::NetlistComparisonHasNoIncludes));
     }

@@ -368,8 +368,8 @@ fn file_text(replay: &Replay, include: Option<&str>) -> String {
         .code
         .netlist
         .decks
-        .first()
-        .and_then(|deck| deck.file(include))
+        .first_snapshot()
+        .and_then(|deck| deck.file(include).cloned())
         .map(|file| file.text.as_str().to_owned())
         .expect("the file is open")
 }

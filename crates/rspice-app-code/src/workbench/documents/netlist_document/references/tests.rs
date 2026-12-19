@@ -24,8 +24,8 @@ fn file_text(harness: &SourceHarness, include: Option<&str>) -> String {
         .state
         .netlist
         .decks
-        .first()
-        .and_then(|deck| deck.file(include))
+        .first_snapshot()
+        .and_then(|deck| deck.file(include).cloned())
         .map(|file| file.text.as_str().to_owned())
         .expect("the file is open")
 }

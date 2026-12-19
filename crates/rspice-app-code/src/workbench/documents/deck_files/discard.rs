@@ -93,12 +93,15 @@ impl DeckChoice {
             .find(|deck| deck.tab_id() == root)
             .filter(|deck| !deck.is_stored())?;
         let files = match tab {
-            WorkspaceDocumentId::NetlistOwned(id) if *id == deck.tab_id() => unsaved_files(deck),
+            WorkspaceDocumentId::NetlistOwned(id) if *id == deck.tab_id() => {
+                unsaved_files(&netlist.decks, deck.id)
+            }
             WorkspaceDocumentId::NetlistDependency {
                 root,
                 logical_identity,
-            } if *root == deck.tab_id() => deck
-                .include(logical_identity)
+            } if *root == deck.tab_id() => netlist
+                .decks
+                .include(deck.id, logical_identity)
                 .filter(|file| file.holds_unsaved_work())
                 .map(|file| vec![Some(file.key())])
                 .unwrap_or_default(),
@@ -128,7 +131,7 @@ impl DeckChoice {
             AfterDeckChoice::CloseTab(_) | AfterDeckChoice::Revert(_) => true,
             _ => false,
         };
-        let files = unsaved_files(deck);
+        let files = unsaved_files(&netlist.decks, deck.id);
         (!same && !files.is_empty()).then_some(Self {
             deck: deck.id,
             files,
@@ -162,12 +165,10 @@ impl DeckChoice {
     /// edited again while it was being saved.
     #[must_use]
     pub fn still_unsaved(&self, netlist: &NetlistDocumentState) -> bool {
-        netlist.decks.get(self.deck).is_some_and(|deck| {
-            self.files
-                .iter()
-                .filter_map(|key| deck.file(key.as_deref()))
-                .any(OpenFile::holds_unsaved_work)
-        })
+        self.files
+            .iter()
+            .filter_map(|key| netlist.decks.file(self.deck, key.as_deref()))
+            .any(OpenFile::holds_unsaved_work)
     }
 
     /// Whether the question asks about closing `tab`.
@@ -184,11 +185,15 @@ impl DeckChoice {
         netlist: &NetlistDocumentState,
         messages: MessageCatalog,
     ) -> (String, String, Vec<String>) {
-        let deck = netlist.decks.get(self.deck);
         let names = self
             .files
             .iter()
-            .filter_map(|key| deck?.file(key.as_deref()).map(OpenFile::name))
+            .filter_map(|key| {
+                netlist
+                    .decks
+                    .file(self.deck, key.as_deref())
+                    .map(OpenFile::name)
+            })
             .collect::<Vec<_>>();
         let name = names.first().cloned().unwrap_or_default();
         if self.reverts() {
@@ -268,10 +273,10 @@ pub fn front_file(netlist: &NetlistDocumentState) -> Option<(Option<&str>, &Open
         return None;
     }
     let include = netlist.front.include();
+    let deck = netlist.front_deck().filter(|deck| !deck.is_stored())?;
     netlist
-        .front_deck()
-        .filter(|deck| !deck.is_stored())?
-        .file(include)
+        .decks
+        .file(deck.id, include)
         .map(|file| (include, file))
 }
 
@@ -282,10 +287,16 @@ pub fn reverts(file: &OpenFile) -> bool {
     file.dirty && file.disk.is_some() && !file.deleted
 }
 
-/// The files of `deck` that hold unsaved work, the deck itself first.
-fn unsaved_files(deck: &OpenDeck) -> Vec<Option<String>> {
-    std::iter::once((None, &deck.root))
-        .chain(deck.includes.iter().map(|file| (Some(file.key()), file)))
+/// The files of the open deck `deck` that hold unsaved work, its own file
+/// first, then the include files that show with it.
+fn unsaved_files(
+    open: &crate::workbench::documents::open_decks::OpenDecks,
+    deck: DeckId,
+) -> Vec<Option<String>> {
+    open.get(deck)
+        .map(|deck| (None, &deck.root))
+        .into_iter()
+        .chain(open.includes_of(deck).map(|file| (Some(file.key()), file)))
         .filter(|(_, file)| file.holds_unsaved_work())
         .map(|(key, _)| key)
         .collect()
@@ -306,14 +317,11 @@ pub fn drop_edits(
     messages: MessageCatalog,
 ) -> Result<Option<Reread>, String> {
     let id = deck;
-    let Some(deck) = netlist.decks.get_mut(id) else {
+    let Some(root) = netlist.decks.get(id).map(|deck| &deck.root) else {
         return Ok(None);
     };
-    let held = deck.includes.len();
-    deck.includes
-        .retain(|file| !files.contains(&Some(file.key())));
-    let dropped_includes = deck.includes.len() != held;
-    let reread_root = files.contains(&None) && deck.root.dirty && !deck.root.deleted;
+    let reread_root = files.contains(&None) && root.dirty && !root.deleted;
+    let dropped_includes = netlist.decks.let_go(id, files);
     if dropped_includes {
         let dropped = files
             .iter()
@@ -359,12 +367,9 @@ impl Reread {
         undoable: bool,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
-        let deck = netlist
+        let file = netlist
             .decks
-            .get(deck)
-            .ok_or_else(|| not_open(messages, include))?;
-        let file = deck
-            .file(include)
+            .file(deck, include)
             .ok_or_else(|| not_open(messages, include))?;
         let path = file.path.clone();
         let read = path.clone();
@@ -396,7 +401,7 @@ impl Reread {
         })
         .map_err(|error| error.text(messages))?;
         Ok(Self {
-            deck: deck.id,
+            deck,
             include: include.map(str::to_owned),
             path,
             revision: file.text.revision(),
@@ -429,8 +434,7 @@ impl Reread {
         };
         let current = netlist
             .decks
-            .get(self.deck)
-            .and_then(|deck| deck.file(self.include.as_deref()))
+            .file(self.deck, self.include.as_deref())
             .is_some_and(|file| {
                 file.path == self.path
                     && file.text.revision() == self.revision
@@ -461,11 +465,7 @@ impl Reread {
         netlist: &mut NetlistDocumentState,
         change: DiskChange,
     ) {
-        let Some(file) = netlist
-            .decks
-            .get_mut(self.deck)
-            .and_then(|deck| deck.file_mut(self.include.as_deref()))
-        else {
+        let Some(file) = netlist.decks.file_mut(self.deck, self.include.as_deref()) else {
             return;
         };
         let DiskChange {
@@ -483,10 +483,7 @@ impl Reread {
         file.disk_change = None;
         if crate::workbench::documents::netlist_document::active_deck_file_in(netlist)
             .is_some_and(|shown| shown.path == self.path)
-            && let Some(shown) = netlist
-                .decks
-                .get(self.deck)
-                .and_then(|deck| deck.file(self.include.as_deref()))
+            && let Some(shown) = netlist.decks.file(self.deck, self.include.as_deref())
         {
             model.simulation.source.netlist_content = shown.text.clone();
         }
@@ -496,8 +493,9 @@ impl Reread {
         );
         netlist.revision = netlist.revision.wrapping_add(1);
         model.invalidate_source_evidence();
-        if let Some(deck) = netlist.decks.get(self.deck) {
-            netlist.language_off = super::super::deck_memory::LanguageOff::as_opened(deck);
+        if netlist.decks.contains(self.deck) {
+            netlist.language_off =
+                super::super::deck_memory::LanguageOff::as_opened(&netlist.decks, self.deck);
         }
     }
 }

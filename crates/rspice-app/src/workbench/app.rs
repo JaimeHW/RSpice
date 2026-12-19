@@ -670,7 +670,7 @@ impl RSpiceApp {
                     .netlist
                     .decks
                     .iter()
-                    .any(|deck| deck.unsaved().is_some());
+                    .any(|deck| self.state.code.netlist.decks.unsaved(deck.id).is_some());
                 (project_has_unsaved_changes || deck_unsaved)
                 && !rspice_app_services::workbench::app_state::session::autosave::keeps_unsaved_work(
                     &self.state,
@@ -1156,7 +1156,7 @@ impl RSpiceApp {
             }
             let minutes = state.platform.autosave_minutes;
             if let Err(error) = state.code.deck_drafts.tick(
-                state.code.netlist.decks.first(),
+                &state.code.netlist.decks,
                 std::time::Duration::from_secs(u64::from(minutes) * 60),
                 std::time::Instant::now(),
                 ctx,

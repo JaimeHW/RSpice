@@ -90,7 +90,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 kind: None,
                 dirty: deck.root.dirty,
             });
-            documents.extend(deck.includes.iter().filter_map(|file| {
+            documents.extend(netlist.decks.includes_of(deck.id).filter_map(|file| {
                 let id = WorkspaceDocumentId::NetlistDependency {
                     root,
                     logical_identity: file.key(),
@@ -225,7 +225,7 @@ pub fn compare_side_name(
         netlist
             .comparison_include
             .as_deref()
-            .and_then(|key| netlist.decks.get(id)?.include(key))
+            .and_then(|key| netlist.decks.include(id, key))
             .map_or_else(|| deck_name(id), |file| file.name())
     };
     match side {

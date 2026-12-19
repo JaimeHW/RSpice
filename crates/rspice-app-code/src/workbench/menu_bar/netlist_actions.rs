@@ -160,7 +160,7 @@ pub fn action_export_deck_with_io(
 /// deck reads them wherever it is unpacked.
 pub fn action_export_deck_files_with_io(
     model: &mut Model,
-    deck: &crate::workbench::documents::deck_files::OpenDeck,
+    deck: &crate::workbench::documents::deck_files::DeckFiles,
     io: &(impl ExportWorkflowIo + ?Sized),
     messages: MessageCatalog,
 ) {

@@ -121,7 +121,14 @@ fn check_reads_the_nested_editor_and_leaves_every_file_untouched() {
         ".model wrong d is=7e-14\n"
     );
     assert_eq!(fs::metadata(nested).unwrap().modified().unwrap(), before);
-    let file = &app.state.code.netlist.decks.first().unwrap().includes[0];
+    let file = &app
+        .state
+        .code
+        .netlist
+        .decks
+        .first_snapshot()
+        .unwrap()
+        .includes[0];
     assert!(file.dirty && file.pending_save.is_none() && file.disk.is_some());
 }
 
@@ -169,7 +176,14 @@ fn save_all_writes_again_an_include_deleted_on_disk() {
     frame(&ctx, &mut app, DESKTOP);
     app.state.workbench.activate(Workspace::Netlist);
     frame(&ctx, &mut app, DESKTOP);
-    let file = &app.state.code.netlist.decks.first().unwrap().includes[0];
+    let file = &app
+        .state
+        .code
+        .netlist
+        .decks
+        .first_snapshot()
+        .unwrap()
+        .includes[0];
     assert!(file.deleted && !file.dirty);
     assert!(!app.state.closing_loses_nothing());
 
@@ -179,7 +193,16 @@ fn save_all_writes_again_an_include_deleted_on_disk() {
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         MODEL
     );
-    assert!(!app.state.code.netlist.decks.first().unwrap().includes[0].deleted);
+    assert!(
+        !app.state
+            .code
+            .netlist
+            .decks
+            .first_snapshot()
+            .unwrap()
+            .includes[0]
+            .deleted
+    );
     assert!(app.state.closing_loses_nothing());
 }
 
@@ -304,7 +327,16 @@ fn a_partial_save_keeps_unsaved_tabs_open_and_reports_the_completed_write() {
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         CHANGED
     );
-    assert!(!app.state.code.netlist.decks.first().unwrap().includes[0].dirty);
+    assert!(
+        !app.state
+            .code
+            .netlist
+            .decks
+            .first_snapshot()
+            .unwrap()
+            .includes[0]
+            .dirty
+    );
     let failure = format!("{:?}", app.state.raised_notices());
     assert!(
         failure.contains("models.inc") && failure.contains("main.cir"),
@@ -468,7 +500,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
             .code
             .deck_drafts
             .tick(
-                app.state.code.netlist.decks.first(),
+                &app.state.code.netlist.decks,
                 period,
                 time,
                 &context,
@@ -484,7 +516,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
         .code
         .deck_drafts
         .tick(
-            state.code.netlist.decks.first(),
+            &state.code.netlist.decks,
             period,
             now,
             &context,
@@ -503,7 +535,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
             state.workbench.messages(),
         )
         .unwrap();
-    let deck = state.code.netlist.decks.first().unwrap();
+    let deck = state.code.netlist.decks.first_snapshot().unwrap();
     assert!(deck.root.dirty && deck.root.text.contains("2k"));
     let inc = &deck.includes[0];
     assert!(inc.dirty && inc.disk_change.is_some());

@@ -91,8 +91,8 @@ enum Checkpoint {
 #[derive(Debug)]
 struct Recovery {
     lease: Lease,
-    original: OpenDeck,
-    restored: OpenDeck,
+    original: DeckFiles,
+    restored: DeckFiles,
     edits: Vec<OwnedNetlistReplacement>,
     tabs: Vec<WorkspaceDocumentId>,
 }
@@ -172,7 +172,7 @@ impl DeckDrafts {
     }
 
     fn checkpoint(
-        deck: OpenDeck,
+        deck: DeckFiles,
         dir: PathBuf,
         cancel: Cancel,
         messages: MessageCatalog,
@@ -222,7 +222,9 @@ impl DeckDrafts {
         Ok(Generation { lease: Some(lease) })
     }
 
-    fn poll_checkpoint(&mut self, deck: &OpenDeck, messages: MessageCatalog) -> Result<(), String> {
+    /// Take in what the look or checkpoint away from the frame came to, once
+    /// it is done; `unsaved` is whether the deck holds edits not yet saved.
+    fn poll_checkpoint(&mut self, unsaved: bool, messages: MessageCatalog) -> Result<(), String> {
         if let Some(outcome) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             // A cancelled look or checkpoint is let go: nothing came of it
@@ -234,7 +236,7 @@ impl DeckDrafts {
             };
             match outcome {
                 Checkpoint::Found(offer) => {
-                    if deck.unsaved().is_none() {
+                    if !unsaved {
                         self.offer = offer;
                     }
                 }
@@ -264,13 +266,16 @@ impl DeckDrafts {
 
     pub fn tick(
         &mut self,
-        deck: Option<&OpenDeck>,
+        decks: &crate::workbench::documents::open_decks::OpenDecks,
         interval: Duration,
         now: Instant,
         ctx: &egui::Context,
         messages: MessageCatalog,
     ) -> Result<(), String> {
-        let Some(deck) = deck.filter(|d| !d.is_stored() && d.root.disk.is_some()) else {
+        let Some(deck) = decks
+            .first()
+            .filter(|d| !d.is_stored() && d.root.disk.is_some())
+        else {
             self.discard_owned();
             *self = Self::default();
             return Ok(());
@@ -286,7 +291,7 @@ impl DeckDrafts {
                 root: Some((deck.id, root.clone())),
                 ..Default::default()
             };
-            if deck.unsaved().is_none()
+            if decks.unsaved(deck.id).is_none()
                 && let Some(dir) = folder(&root)
             {
                 self.job = Some(
@@ -295,11 +300,12 @@ impl DeckDrafts {
                 );
             }
         }
-        self.poll_checkpoint(deck, messages)?;
+        let unsaved = decks.unsaved(deck.id).is_some();
+        self.poll_checkpoint(unsaved, messages)?;
         if self.offering() || self.recovering.is_some() {
             return Ok(());
         }
-        if deck.unsaved().is_none() {
+        if !unsaved {
             if self.armed.is_some() || self.own.is_some() {
                 self.discard_owned();
             }
@@ -316,8 +322,8 @@ impl DeckDrafts {
         self.armed = Some(now);
         ctx.request_repaint_after(interval);
         let files = || {
-            std::iter::once(&deck.root)
-                .chain(&deck.includes)
+            decks
+                .files_of(deck.id)
                 .filter(|file| file.dirty && file.disk.is_some())
         };
         let revisions: Vec<_> = files()
@@ -328,7 +334,9 @@ impl DeckDrafts {
         }
         let dir = folder(&deck.root.path)
             .ok_or_else(|| messages.text(MessageId::NetlistDraftNoFolder))?;
-        let snapshot = deck.clone();
+        let Some(snapshot) = decks.snapshot(deck.id) else {
+            return Ok(());
+        };
         self.job = Some(
             Job::start(move |cancel| {
                 let generation = Self::checkpoint(snapshot, dir, cancel, messages)?;
@@ -336,7 +344,7 @@ impl DeckDrafts {
             })
             .map_err(|error| error.text(messages))?,
         );
-        self.poll_checkpoint(deck, messages)
+        self.poll_checkpoint(unsaved, messages)
     }
 
     pub fn answer(
@@ -360,8 +368,8 @@ impl DeckDrafts {
         let original = netlist
             .decks
             .iter()
-            .find(|d| d.root.path == draft.root && d.unsaved().is_none())
-            .cloned()
+            .find(|d| d.root.path == draft.root && netlist.decks.unsaved(d.id).is_none())
+            .and_then(|d| netlist.decks.snapshot(d.id))
             .ok_or_else(|| messages.text(MessageId::NetlistDraftDeckChanged))?;
         self.recovering = Some(
             Job::start(move |_| Ok(Self::read_edits(lease, draft, original, messages)?))
@@ -373,7 +381,7 @@ impl DeckDrafts {
     fn read_edits(
         lease: Lease,
         draft: Draft,
-        original: OpenDeck,
+        original: DeckFiles,
         messages: MessageCatalog,
     ) -> Result<Recovery, String> {
         let mut deck = original.clone();
@@ -445,7 +453,7 @@ impl DeckDrafts {
         } = result.map_err(|error| error.text(messages))?;
         if !netlist
             .decks
-            .get(original.id)
+            .snapshot(original.id)
             .is_some_and(|now| now.same_revision(&original) && now.unsaved().is_none())
         {
             return Err(messages.text(MessageId::NetlistDraftDeckChanged));

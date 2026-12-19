@@ -513,7 +513,17 @@ fn a_library_named_twice_is_two_lines_of_the_check_and_one_tab() {
             deck_id
         ));
     }
-    assert_eq!(state.code.netlist.decks.first().unwrap().includes.len(), 1);
+    assert_eq!(
+        state
+            .code
+            .netlist
+            .decks
+            .first_snapshot()
+            .unwrap()
+            .includes
+            .len(),
+        1
+    );
 }
 
 /// An include found only in one of the project's include folders is what

@@ -120,12 +120,15 @@ fn file_text(
     identity: Option<&str>,
 ) -> Option<String> {
     if root == NetlistRoot::Deck {
-        let deck = netlist.front_deck()?;
-        return deck
-            .file(identity)
+        let deck = netlist.front_deck()?.id;
+        return netlist
+            .decks
+            .file(deck, identity)
             .map(|file| file.text.as_str().to_owned())
             .or_else(|| {
-                deck.unopened_includes()
+                netlist
+                    .decks
+                    .unopened_includes(deck)
                     .find(|read| Some(read.key().as_str()) == identity)
                     .map(|read| read.text.as_str().to_owned())
             });
@@ -384,8 +387,9 @@ impl DeckRename {
             .front_deck()
             .into_iter()
             .flat_map(|deck| {
-                deck.includes
-                    .iter()
+                netlist
+                    .decks
+                    .read_by(deck.id)
                     .map(super::super::deck_files::OpenFile::key)
             })
             .collect();

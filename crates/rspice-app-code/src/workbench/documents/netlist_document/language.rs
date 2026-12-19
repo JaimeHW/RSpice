@@ -386,6 +386,7 @@ fn index_texts_in(
         )?)),
         NetlistRoot::Deck => {
             let deck = netlist.front_deck()?;
+            let open = &netlist.decks;
             let file = |file: &crate::workbench::documents::deck_files::OpenFile,
                         identity: Option<String>| IndexText {
                 dependency_identity: identity,
@@ -396,11 +397,10 @@ fn index_texts_in(
             Some(
                 std::iter::once(file(&deck.root, None))
                     .chain(
-                        deck.includes
-                            .iter()
+                        open.read_by(deck.id)
                             .map(|include| file(include, Some(include.key()))),
                     )
-                    .chain(deck.unopened_includes().map(|read| IndexText {
+                    .chain(open.unopened_includes(deck.id).map(|read| IndexText {
                         dependency_identity: Some(read.key()),
                         display_name: read.name(),
                         path: read.path.clone(),
@@ -1342,7 +1342,7 @@ fn shown_root_in(
             (
                 deck.tab_id(),
                 netlist.revision,
-                deck.includes.len(),
+                netlist.decks.read_by(deck.id).count(),
                 Arc::as_ptr(&deck.read_includes).cast::<()>() as usize,
             )
         }

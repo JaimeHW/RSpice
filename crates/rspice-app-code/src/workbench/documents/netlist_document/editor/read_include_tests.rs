@@ -7,7 +7,7 @@ use rspice_simulation::execution::preparation::MachineMemory;
 
 use super::*;
 use crate::workbench::code::tests::{SourceHarness, harness};
-use crate::workbench::documents::deck_files::{OpenDeck, show_deck};
+use crate::workbench::documents::deck_files::{DeckFiles, OpenDeck, show_deck};
 use crate::workbench::documents::deck_memory::assume_machine_memory_here;
 
 /// A library of two corners, each defining its own transistor model.
@@ -78,8 +78,13 @@ fn check(harness: &mut SourceHarness) {
     );
 }
 
-fn deck(harness: &SourceHarness) -> &OpenDeck {
-    harness.state.netlist.decks.first().expect("a deck is open")
+fn deck(harness: &SourceHarness) -> DeckFiles {
+    harness
+        .state
+        .netlist
+        .decks
+        .first_snapshot()
+        .expect("a deck is open")
 }
 
 /// Put the caret on the start of `word` in the shown text, after `after`.
