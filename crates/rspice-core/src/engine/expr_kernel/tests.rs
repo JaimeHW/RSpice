@@ -1,7 +1,7 @@
 //! The compiled kernels against the evaluators they stand in for, bit for
-//! bit: the bytecode VM's raw value and `sdt` state, and the derivative
-//! evaluator's value, abandonment, every Newton partial and its derivative
-//! along a direction.
+//! bit: the bytecode VM's raw value, `sdt` state and rounding bound, and the
+//! derivative evaluator's value, abandonment, every Newton partial and its
+//! derivative along a direction.
 
 use super::install::{Refusal, Site, install};
 use super::lower::{Entries, Entry};
@@ -398,9 +398,9 @@ fn cases(trees: Vec<Expr>) -> Vec<Case> {
             // An expression of node inputs alone also takes a derivative
             // along a direction, as an integral's equation does.
             let entries = if program.branch_map.is_empty() {
-                Entries::SOURCE.with(Entries::DIRECTION)
+                Entries::BEHAVIORAL_SOURCE.with(Entries::DIRECTION)
             } else {
-                Entries::SOURCE
+                Entries::BEHAVIORAL_SOURCE
             };
             Site {
                 owner: "Behavioural source",
@@ -430,6 +430,8 @@ struct Tally {
     /// Derivatives along a direction the kernel computed, found abandoned,
     /// and declined because they left the ordinary doubles.
     directions: [usize; 3],
+    /// Points whose value has a finite rounding bound.
+    bounded: usize,
 }
 
 /// Hold `case`'s kernel to the evaluators at one random point.
@@ -500,6 +502,19 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
         "sdt state differs: {}",
         describe()
     );
+
+    // The rounding bound: the companion's, and the VM's own walk's.
+    let mut vm = Vm::new();
+    vm.restore_sdt_history(&history);
+    let bound = vm.rounding_bound(&compiled, &context);
+    let walked = vm.rounding_bound(&plain, &context);
+    assert_eq!(
+        bound.map(f64::to_bits),
+        walked.map(f64::to_bits),
+        "rounding bound {bound:?} != {walked:?}: {}",
+        describe()
+    );
+    tally.bounded += usize::from(bound.is_some());
 
     // The fused linearization: value, sdt state and every partial.
     let mut node_partials = vec![f64::NAN; plain.node_map.len()];
@@ -656,6 +671,71 @@ fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
     eprintln!("{tally:?}");
     assert!(tally.computed > tally.points / 4, "{tally:?}");
     assert!(tally.directions[0] > tally.points / 4, "{tally:?}");
+    assert!(tally.bounded > tally.points / 4, "{tally:?}");
+}
+
+/// The rounding companion of a behavioural source gives the bound the VM's
+/// own walk gives, bit for bit, in every instruction family that has a rule
+/// and in those that have none, at the points the VM's walk is checked on.
+#[test]
+fn the_rounding_companion_matches_the_vm_walk_bit_for_bit() {
+    let expressions = [
+        "5e7*v(a)-2.5e7*(abs(v(a)+1.6)-abs(v(a)-1.6))",
+        "v(a)/v(b) + v(a)%v(b) - v(a)**v(b) + pow(v(a), 3) + pwr(v(a), 0.5) + pwrs(v(a), 1.5)",
+        "sqrt(v(a)) + exp(v(b)) + ln(v(a)) + log(v(a)) + log10(v(b)) + sin(v(a))*cos(v(b))",
+        "tan(v(a)) + asin(v(b)/4) + acos(v(b)/4) + atan(v(a)) + atan2(v(a), v(b))",
+        "sinh(v(a)) + cosh(v(b)) + tanh(v(a)) + asinh(v(b)) + acosh(v(a)+2) + atanh(v(b)/4)",
+        "floor(v(a)) + ceil(v(b)) + round(v(a)) + int(v(b)) + sqr(v(a)) + sgn(v(b)) + sign(v(a), v(b))",
+        "uramp(v(a)) + stp(v(b)) + u(v(a)) + u2(v(b)) + min(v(a), v(b), 0.3) + max(v(a), v(b))",
+        "limit(v(a), -0.5, 0.5) + (v(a) > v(b) ? v(a)*2 : v(b)/3) + (v(a) <= 1 && v(b) != 0)",
+        "table(v(a), -1, 0, 0, 1, 2, 3) + pwl(v(b), 0, 0, 1, 2) + sdt(v(a))",
+        "rand(v(a)) + time + temper",
+        "sdt(v(a)*v(b)) + 3*sdt(v(a))",
+    ];
+    let trees = expressions
+        .iter()
+        .map(|expression| {
+            crate::expr::parse_expression_strict(expression)
+                .unwrap_or_else(|error| panic!("parse `{expression}` failed: {error}"))
+        })
+        .collect();
+    let history = [
+        AcceptedSdtState {
+            time: 2.5e-7,
+            input: 0.75,
+            integral: -3.0e-7,
+        },
+        AcceptedSdtState {
+            time: 5.0e-7,
+            input: -1.5,
+            integral: 1.0e-6,
+        },
+    ];
+    let mut bounded = 0;
+    for case in cases(trees) {
+        for &(a, b) in &[(0.124, -1.7), (1.25, 0.5), (-0.75, 2.5), (0.0, 3.0)] {
+            let voltages = [a, b];
+            let mut context =
+                Context::transient(&voltages, &[], 1.0e-6).with_expression_dialect(case.dialect);
+            if case.domain == LogarithmDomain::Ieee {
+                context = context.with_ieee_logarithm();
+            }
+            let mut vm = Vm::new();
+            vm.restore_sdt_history(&history[..case.plain.sdt_count]);
+            let bound = vm.rounding_bound(&case.compiled, &context);
+            let walked = vm.rounding_bound(&case.plain, &context);
+            assert_eq!(
+                bound.map(f64::to_bits),
+                walked.map(f64::to_bits),
+                "{:?} in {:?} {:?} at ({a}, {b}): companion {bound:?}, walk {walked:?}",
+                case.source,
+                case.dialect,
+                case.domain
+            );
+            bounded += usize::from(bound.is_some());
+        }
+    }
+    assert!(bounded > 0);
 }
 
 /// A table of computed knots compiles whatever its size. One of more knots
@@ -712,7 +792,7 @@ fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
             Entries::SOURCE.with(Entries::DIRECTION),
         )
         .expect("lowers");
-        assert_eq!(lowered.layout.scratch != [0; 4], wide);
+        assert_eq!(lowered.layout.scratch != [0; Entry::ALL.len()], wide);
     }
     let cases = cases(trees);
     let mut rng = Rng(0x007a_b1e5);
@@ -1277,7 +1357,7 @@ R5 e 0 1k
             .expect("transient runs")
     });
     for (owner, entries) in [
-        ("Behavioural source", Entries::SOURCE),
+        ("Behavioural source", Entries::BEHAVIORAL_SOURCE),
         ("Behavioural source", Entries::DIRECTION),
         ("Capacitor", Entries::SOURCE),
         ("Capacitor", Entries::DIRECTION),
@@ -1393,7 +1473,7 @@ fn quasi_periodic_lifts_answer_identically_with_and_without_kernels() {
     // Built once, then lifted: the lift's own programs get kernels too.
     let lifted = installed
         .iter()
-        .filter(|site| **site == ("Behavioural source", Entries::SOURCE))
+        .filter(|site| **site == ("Behavioural source", Entries::BEHAVIORAL_SOURCE))
         .count();
     assert!(lifted > 2, "{installed:?}");
     assert!(

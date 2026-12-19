@@ -20,7 +20,7 @@ pub(super) struct CompiledShape {
     pub(super) kernels: Arc<Kernels>,
     /// Each entry's index in `kernels`, by [`Entry`]; `None` for one the
     /// shape's owners do not call.
-    pub(super) entries: [Option<usize>; 4],
+    pub(super) entries: [Option<usize>; Entry::ALL.len()],
     pub(super) layout: Layout,
     /// The `sdt` occurrences whose trial state the entries write.
     pub(super) sdt: Box<[usize]>,
@@ -100,6 +100,25 @@ fn write_environment(
     }
 }
 
+/// The `sdt` history a call reads, and whether the call leaves its trial
+/// state there.
+enum History<'a> {
+    /// Read the accepted state, and leave the trial state.
+    Trial(&'a mut [SdtState]),
+    /// Read the accepted state alone.
+    Accepted(&'a [SdtState]),
+}
+
+impl History<'_> {
+    fn accepted(&self, index: usize) -> SdtState {
+        let states: &[SdtState] = match self {
+            Self::Trial(states) => states,
+            Self::Accepted(states) => states,
+        };
+        states.get(index).copied().unwrap_or_default()
+    }
+}
+
 /// What one call reads besides its literals.
 struct Point<'a> {
     nodes: &'a [Value],
@@ -140,9 +159,9 @@ impl InstalledKernel {
     }
 
     /// Run entry `entry` at `point` with `sdt`'s accepted history and the
-    /// direction `seeds`, all regular, leave its trial state in `sdt`, then
-    /// hand the variables, outputs included, and whether a derivative went
-    /// wide, to `read`. `None`, the decline counted and nothing changed,
+    /// direction `seeds`, all regular, leave its trial state in `sdt` where
+    /// that takes one, then hand the variables, outputs included, and
+    /// whether a derivative went wide, to `read`. `None`, the decline counted and nothing changed,
     /// when the point holds fewer node or branch values than the kernel
     /// reads.
     #[allow(clippy::too_many_arguments)]
@@ -151,7 +170,7 @@ impl InstalledKernel {
         entry: usize,
         variables: usize,
         point: &Point<'_>,
-        sdt: &mut [SdtState],
+        mut sdt: History<'_>,
         seeds: &[Derivative],
         read: impl FnOnce(&[f64], bool) -> R,
     ) -> Option<R> {
@@ -168,7 +187,7 @@ impl InstalledKernel {
                 point.program,
             );
             for index in 0..layout.sdt {
-                let state = sdt.get(index).copied().unwrap_or_default();
+                let state = sdt.accepted(index);
                 let base = variable::SDT + 3 * index;
                 buffer[base] = state.accepted_time;
                 buffer[base + 1] = state.accepted_input;
@@ -196,11 +215,13 @@ impl InstalledKernel {
                     None
                 }
                 status => {
-                    for &index in &self.shape.sdt {
-                        if let Some(state) = sdt.get_mut(index) {
-                            let slot = layout.sdt_trial(index);
-                            state.trial_input = buffer[slot];
-                            state.trial_integral = buffer[slot + 1];
+                    if let History::Trial(states) = &mut sdt {
+                        for &index in &self.shape.sdt {
+                            if let Some(state) = states.get_mut(index) {
+                                let slot = layout.sdt_trial(index);
+                                state.trial_input = buffer[slot];
+                                state.trial_integral = buffer[slot + 1];
+                            }
                         }
                     }
                     Some(read(buffer, status.is_err()))
@@ -273,7 +294,7 @@ impl InstalledKernel {
             entry,
             layout.value_variables(),
             &point,
-            sdt,
+            History::Trial(sdt),
             &[],
             |outputs, _| outputs[layout.value()],
         )
@@ -303,7 +324,7 @@ impl InstalledKernel {
             entry,
             layout.linearize_variables(),
             &point,
-            sdt,
+            History::Trial(sdt),
             &[],
             |outputs, wide| linearized(&layout, outputs, wide, node_partials, branch_partials),
         )
@@ -338,7 +359,7 @@ impl InstalledKernel {
             entry,
             layout.direction_variables(),
             &Self::derivative_point(context),
-            &mut [],
+            History::Accepted(&[]),
             seeds,
             |outputs, wide| {
                 if abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
@@ -375,7 +396,7 @@ impl InstalledKernel {
             entry,
             layout.physical_variables(),
             &Self::derivative_point(context),
-            &mut [],
+            History::Accepted(&[]),
             &[],
             |outputs, wide| {
                 if wide {
@@ -475,7 +496,7 @@ impl ExpressionKernel for InstalledKernel {
             entry,
             layout.linearize_variables(),
             &Self::derivative_point(context),
-            &mut [],
+            History::Accepted(&[]),
             &[],
             |outputs, wide| {
                 if layout.abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
@@ -543,6 +564,32 @@ impl ExpressionKernel for InstalledKernel {
             };
         }
         self.linearize_general(program, context, sdt, node_partials, branch_partials)
+    }
+
+    fn rounding_bound(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &[SdtState],
+    ) -> Option<Value> {
+        let entry = self.entry(Entry::Rounding)?;
+        if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
+            return None;
+        }
+        let layout = *self.layout();
+        self.run(
+            entry,
+            layout.rounding_variables(),
+            &Self::point(program, context),
+            History::Accepted(sdt),
+            &[],
+            |outputs, _| {
+                let (value, bound) = (outputs[layout.value()], outputs[layout.rounding_bound()]);
+                // As the VM's walk: no bound for a value or a bound that is
+                // not finite.
+                (value.is_finite() && bound.is_finite()).then_some(bound)
+            },
+        )?
     }
 }
 

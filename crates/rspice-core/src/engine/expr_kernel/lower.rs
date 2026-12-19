@@ -57,14 +57,18 @@ pub(super) enum Entry {
     /// The derivative evaluator's toward each input as a physical event
     /// coordinate, then toward time, each with its own abandonment.
     Physical,
+    /// What the bytecode VM computes, and its running rounding-error bound,
+    /// as the VM's own walk carries it instruction by instruction.
+    Rounding,
 }
 
 impl Entry {
-    pub(super) const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Value,
         Self::Linearize,
         Self::Direction,
         Self::Physical,
+        Self::Rounding,
     ];
 }
 
@@ -81,13 +85,17 @@ impl Entries {
     pub(super) const DIRECTION: Self = Self(1 << Entry::Direction as u8);
     /// The physical event derivatives alone.
     pub(super) const PHYSICAL: Self = Self(1 << Entry::Physical as u8);
+    /// The value's rounding bound alone.
+    pub(super) const ROUNDING: Self = Self(1 << Entry::Rounding as u8);
+    /// A behavioural source's: a source's, and the rounding bound of its
+    /// value, which its residual check reads.
+    pub(super) const BEHAVIORAL_SOURCE: Self = Self::SOURCE.with(Self::ROUNDING);
 
     pub(super) fn has(self, entry: Entry) -> bool {
         self.0 & 1 << entry as u8 != 0
     }
 
     /// These entries and `other`'s.
-    #[cfg(test)]
     pub(super) const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -111,7 +119,7 @@ pub(super) struct Layout {
     pub(super) environment: u8,
     /// The variables each kernel, by [`Entry`], uses past its outputs and
     /// inputs: where a table of many computed knots keeps them.
-    pub(super) scratch: [usize; 4],
+    pub(super) scratch: [usize; Entry::ALL.len()],
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -188,6 +196,16 @@ impl Layout {
         self.physical(self.nodes + self.branches + 1) + self.scratch[3]
     }
 
+    /// The rounding kernel's bound of the VM's raw value.
+    pub(super) fn rounding_bound(&self) -> usize {
+        self.abandon_flag()
+    }
+
+    /// How many variables the rounding kernel needs.
+    pub(super) fn rounding_variables(&self) -> usize {
+        self.rounding_bound() + 1 + self.scratch[4]
+    }
+
     /// How many variables `entry`'s kernel needs.
     fn variables(&self, entry: Entry) -> usize {
         match entry {
@@ -195,6 +213,7 @@ impl Layout {
             Entry::Linearize => self.linearize_variables(),
             Entry::Direction => self.direction_variables(),
             Entry::Physical => self.physical_variables(),
+            Entry::Rounding => self.rounding_variables(),
         }
     }
 }
@@ -202,7 +221,7 @@ impl Layout {
 /// An expression lowered into the kernels its owner calls.
 pub(super) struct Lowered {
     /// The kernels, by [`Entry`]; `None` for one the owner does not call.
-    pub(super) kernels: [Option<Kernel>; 4],
+    pub(super) kernels: [Option<Kernel>; Entry::ALL.len()],
     /// The literals, by parameter slot.
     pub(super) pool: Vec<f64>,
     /// The inline tables of literal knots, by index.
@@ -255,7 +274,7 @@ pub(super) fn lower(
         abandon: Abandon::Never,
         direction_abandon: Abandon::Never,
         environment: 0,
-        scratch: [0; 4],
+        scratch: [0; Entry::ALL.len()],
     };
     if entries.has(Entry::Direction) && layout.branches != 0 {
         return Err(Unsupported(
@@ -264,7 +283,7 @@ pub(super) fn lower(
     }
     let mut pool = Pool::default();
     let mut knots = KnotPool::default();
-    let mut kernels: [Option<Kernel>; 4] = [None, None, None, None];
+    let mut kernels: [Option<Kernel>; Entry::ALL.len()] = std::array::from_fn(|_| None);
     let mut sdt = Vec::new();
 
     for entry in Entry::ALL {
@@ -275,13 +294,21 @@ pub(super) fn lower(
             Entry::Direction => Family::Direction,
             // Each walk sets its own.
             Entry::Physical => Family::Time,
-            Entry::Value | Entry::Linearize => Family::Newton,
+            Entry::Value | Entry::Linearize | Entry::Rounding => Family::Newton,
         };
         let mut lowering = Lowering::new(
             program, dialect, domain, &mut pool, &mut knots, layout, &tables, family,
         );
         if entry == Entry::Physical {
             lowering.physical(source)?;
+            layout.environment |= lowering.environment;
+            kernels[entry as usize] = Some(lowering.finish()?);
+            continue;
+        }
+        if entry == Entry::Rounding {
+            let (value, bound) = lowering.vm_bounded()?;
+            lowering.builder.output(layout.value(), value);
+            lowering.builder.output(layout.rounding_bound(), bound);
             layout.environment |= lowering.environment;
             kernels[entry as usize] = Some(lowering.finish()?);
             continue;
@@ -327,7 +354,9 @@ pub(super) fn lower(
             };
             match entry {
                 Entry::Direction => layout.direction_abandon = abandon,
-                Entry::Value | Entry::Linearize | Entry::Physical => layout.abandon = abandon,
+                Entry::Value | Entry::Linearize | Entry::Physical | Entry::Rounding => {
+                    layout.abandon = abandon
+                }
             }
         }
         layout.environment |= lowering.environment;
@@ -687,11 +716,103 @@ impl<'a> Lowering<'a> {
 
     // ---- the VM ----
 
+    /// The shared table's operation `instruction` applies to the operands
+    /// atop the VM's stack, as many as its arity; `None` for an instruction
+    /// of another kind.
+    fn instruction_op(&self, instruction: &Instruction) -> Option<SpiceOp> {
+        Some(match instruction {
+            Instruction::Add => SpiceOp::Add,
+            Instruction::Sub => SpiceOp::Subtract,
+            Instruction::Mul => SpiceOp::Multiply,
+            Instruction::Div => SpiceOp::Divide,
+            Instruction::Pow | Instruction::FunctionPow => SpiceOp::Pow,
+            Instruction::Lt => SpiceOp::Less,
+            Instruction::Le => SpiceOp::LessEqual,
+            Instruction::Gt => SpiceOp::Greater,
+            Instruction::Ge => SpiceOp::GreaterEqual,
+            Instruction::Eq => SpiceOp::Equal,
+            Instruction::Ne => SpiceOp::NotEqual,
+            Instruction::And => SpiceOp::And,
+            Instruction::Or => SpiceOp::Or,
+            Instruction::Neg => SpiceOp::Negate,
+            Instruction::Not => SpiceOp::Not,
+            Instruction::Abs => SpiceOp::Abs,
+            Instruction::Sqrt => SpiceOp::Sqrt,
+            Instruction::Exp => SpiceOp::Exp,
+            Instruction::Log => self.log_op(),
+            Instruction::Ln => self.ln_op(),
+            Instruction::Log10 => self.log10_op(),
+            Instruction::Sin => SpiceOp::Sin,
+            Instruction::Cos => SpiceOp::Cos,
+            Instruction::Tan => SpiceOp::Tan,
+            Instruction::Asin => SpiceOp::Asin,
+            Instruction::Acos => SpiceOp::Acos,
+            Instruction::Atan => SpiceOp::Atan,
+            Instruction::Atan2 => SpiceOp::Atan2,
+            Instruction::Sinh => SpiceOp::Sinh,
+            Instruction::Cosh => SpiceOp::Cosh,
+            Instruction::Tanh => SpiceOp::tanh(self.dialect),
+            Instruction::Asinh => SpiceOp::Asinh,
+            Instruction::Acosh => SpiceOp::Acosh,
+            Instruction::Atanh => SpiceOp::atanh(self.dialect),
+            Instruction::Trunc => SpiceOp::Trunc,
+            Instruction::Floor => SpiceOp::Floor,
+            Instruction::Ceil => SpiceOp::Ceil,
+            Instruction::Round => SpiceOp::Round,
+            Instruction::Sqr => SpiceOp::Sqr,
+            Instruction::Sign => SpiceOp::Sign,
+            Instruction::HspiceSign => SpiceOp::HspiceSign,
+            Instruction::Uramp => SpiceOp::Uramp,
+            Instruction::Stp => SpiceOp::Stp,
+            Instruction::Ustep => SpiceOp::Ustep,
+            Instruction::U2 => SpiceOp::U2,
+            Instruction::Eq0 => SpiceOp::Eq0,
+            Instruction::Ne0 => SpiceOp::Ne0,
+            Instruction::Gt0 => SpiceOp::Gt0,
+            Instruction::Lt0 => SpiceOp::Lt0,
+            Instruction::Ge0 => SpiceOp::Ge0,
+            Instruction::Le0 => SpiceOp::Le0,
+            Instruction::Pwr => SpiceOp::pwr(self.dialect),
+            Instruction::Pwrs => SpiceOp::Pwrs,
+            Instruction::Mod => SpiceOp::Modulo,
+            Instruction::PushConst(_)
+            | Instruction::PushTime
+            | Instruction::Dup
+            | Instruction::PushFreq
+            | Instruction::PushTemperature
+            | Instruction::PushThermalVoltage
+            | Instruction::PushGmin
+            | Instruction::LoadVoltage(_)
+            | Instruction::LoadCurrent(_)
+            | Instruction::Min(_)
+            | Instruction::Max(_)
+            | Instruction::Table(_)
+            | Instruction::Pwl(_)
+            | Instruction::LookupTable(_)
+            | Instruction::SpicePulse(_)
+            | Instruction::SpiceSin(_)
+            | Instruction::SpiceExp(_)
+            | Instruction::SpiceSffm(_)
+            | Instruction::SeededRandom(..)
+            | Instruction::Sdt(_)
+            | Instruction::Limit(_)
+            | Instruction::IfElse => return None,
+        })
+    }
+
     /// The VM's raw value, and the `sdt` trial outputs it leaves.
     fn vm(&mut self) -> Result<Node, Unsupported> {
         let program = self.program;
         let mut stack: Vec<Node> = Vec::new();
         for (index, instruction) in program.instructions.iter().enumerate() {
+            if let Some(op) = self.instruction_op(instruction) {
+                if op.arity() == 1 {
+                    self.vm_unary(&mut stack, op);
+                } else {
+                    self.vm_binary(&mut stack, op);
+                }
+                continue;
+            }
             match instruction {
                 Instruction::PushConst(value) => {
                     let node = if program.small_signal_constants.contains(&index) {
@@ -721,82 +842,8 @@ impl<'a> Lowering<'a> {
                 Instruction::LoadCurrent(index) => {
                     stack.push(self.builder.input(Input::Branch(*index)))
                 }
-                Instruction::Add => self.vm_binary(&mut stack, SpiceOp::Add),
-                Instruction::Sub => self.vm_binary(&mut stack, SpiceOp::Subtract),
-                Instruction::Mul => self.vm_binary(&mut stack, SpiceOp::Multiply),
-                Instruction::Div => self.vm_binary(&mut stack, SpiceOp::Divide),
-                Instruction::Pow | Instruction::FunctionPow => {
-                    self.vm_binary(&mut stack, SpiceOp::Pow)
-                }
-                Instruction::Lt => self.vm_binary(&mut stack, SpiceOp::Less),
-                Instruction::Le => self.vm_binary(&mut stack, SpiceOp::LessEqual),
-                Instruction::Gt => self.vm_binary(&mut stack, SpiceOp::Greater),
-                Instruction::Ge => self.vm_binary(&mut stack, SpiceOp::GreaterEqual),
-                Instruction::Eq => self.vm_binary(&mut stack, SpiceOp::Equal),
-                Instruction::Ne => self.vm_binary(&mut stack, SpiceOp::NotEqual),
-                Instruction::And => self.vm_binary(&mut stack, SpiceOp::And),
-                Instruction::Or => self.vm_binary(&mut stack, SpiceOp::Or),
-                Instruction::Neg => self.vm_unary(&mut stack, SpiceOp::Negate),
-                Instruction::Not => self.vm_unary(&mut stack, SpiceOp::Not),
-                Instruction::Abs => self.vm_unary(&mut stack, SpiceOp::Abs),
-                Instruction::Sqrt => self.vm_unary(&mut stack, SpiceOp::Sqrt),
-                Instruction::Exp => self.vm_unary(&mut stack, SpiceOp::Exp),
-                Instruction::Log => {
-                    let op = self.log_op();
-                    self.vm_unary(&mut stack, op)
-                }
-                Instruction::Ln => {
-                    let op = self.ln_op();
-                    self.vm_unary(&mut stack, op)
-                }
-                Instruction::Log10 => {
-                    let op = self.log10_op();
-                    self.vm_unary(&mut stack, op)
-                }
-                Instruction::Sin => self.vm_unary(&mut stack, SpiceOp::Sin),
-                Instruction::Cos => self.vm_unary(&mut stack, SpiceOp::Cos),
-                Instruction::Tan => self.vm_unary(&mut stack, SpiceOp::Tan),
-                Instruction::Asin => self.vm_unary(&mut stack, SpiceOp::Asin),
-                Instruction::Acos => self.vm_unary(&mut stack, SpiceOp::Acos),
-                Instruction::Atan => self.vm_unary(&mut stack, SpiceOp::Atan),
-                Instruction::Atan2 => self.vm_binary(&mut stack, SpiceOp::Atan2),
-                Instruction::Sinh => self.vm_unary(&mut stack, SpiceOp::Sinh),
-                Instruction::Cosh => self.vm_unary(&mut stack, SpiceOp::Cosh),
-                Instruction::Tanh => {
-                    let op = SpiceOp::tanh(self.dialect);
-                    self.vm_unary(&mut stack, op)
-                }
-                Instruction::Asinh => self.vm_unary(&mut stack, SpiceOp::Asinh),
-                Instruction::Acosh => self.vm_unary(&mut stack, SpiceOp::Acosh),
-                Instruction::Atanh => {
-                    let op = SpiceOp::atanh(self.dialect);
-                    self.vm_unary(&mut stack, op)
-                }
-                Instruction::Trunc => self.vm_unary(&mut stack, SpiceOp::Trunc),
-                Instruction::Floor => self.vm_unary(&mut stack, SpiceOp::Floor),
-                Instruction::Ceil => self.vm_unary(&mut stack, SpiceOp::Ceil),
-                Instruction::Round => self.vm_unary(&mut stack, SpiceOp::Round),
-                Instruction::Sqr => self.vm_unary(&mut stack, SpiceOp::Sqr),
-                Instruction::Sign => self.vm_unary(&mut stack, SpiceOp::Sign),
-                Instruction::HspiceSign => self.vm_binary(&mut stack, SpiceOp::HspiceSign),
-                Instruction::Uramp => self.vm_unary(&mut stack, SpiceOp::Uramp),
-                Instruction::Stp => self.vm_unary(&mut stack, SpiceOp::Stp),
-                Instruction::Ustep => self.vm_unary(&mut stack, SpiceOp::Ustep),
-                Instruction::U2 => self.vm_unary(&mut stack, SpiceOp::U2),
-                Instruction::Eq0 => self.vm_unary(&mut stack, SpiceOp::Eq0),
-                Instruction::Ne0 => self.vm_unary(&mut stack, SpiceOp::Ne0),
-                Instruction::Gt0 => self.vm_unary(&mut stack, SpiceOp::Gt0),
-                Instruction::Lt0 => self.vm_unary(&mut stack, SpiceOp::Lt0),
-                Instruction::Ge0 => self.vm_unary(&mut stack, SpiceOp::Ge0),
-                Instruction::Le0 => self.vm_unary(&mut stack, SpiceOp::Le0),
                 Instruction::Min(count) => self.vm_reduce(&mut stack, *count, SpiceOp::Min),
                 Instruction::Max(count) => self.vm_reduce(&mut stack, *count, SpiceOp::Max),
-                Instruction::Pwr => {
-                    let op = SpiceOp::pwr(self.dialect);
-                    self.vm_binary(&mut stack, op)
-                }
-                Instruction::Pwrs => self.vm_binary(&mut stack, SpiceOp::Pwrs),
-                Instruction::Mod => self.vm_binary(&mut stack, SpiceOp::Modulo),
                 Instruction::Table(count) | Instruction::Pwl(count) => {
                     if *count >= 3 && stack.len() >= *count {
                         let start = stack.len() - count;
@@ -894,6 +941,7 @@ impl<'a> Lowering<'a> {
                         stack.push(self.builder.select(condition, then, otherwise));
                     }
                 }
+                _ => unreachable!("an operation of the table is applied above"),
             }
         }
         Ok(match stack.pop() {
@@ -931,9 +979,273 @@ impl<'a> Lowering<'a> {
         stack.push(result);
     }
 
+    /// The VM's raw value and its running rounding-error bound, carried
+    /// together instruction by instruction as the VM's own walk carries
+    /// them: every input exact, each operation's bound by
+    /// [`Self::rounding`], no bound past a table, a waveform or seeded noise,
+    /// and none at all for bytecode that walk finds malformed. It leaves no
+    /// `sdt` trial state.
+    fn vm_bounded(&mut self) -> Result<(Node, Node), Unsupported> {
+        let program = self.program;
+        let exact = self.constant(0.0);
+        let unbounded = self.constant(f64::INFINITY);
+        let mut stack: Vec<(Node, Node)> = Vec::new();
+        // An operand missing, or a count no instruction takes.
+        let mut malformed = false;
+        for (index, instruction) in program.instructions.iter().enumerate() {
+            if let Some(op) = self.instruction_op(instruction) {
+                match stack.len().checked_sub(op.arity()) {
+                    Some(start) => {
+                        let operands = stack.split_off(start);
+                        let result = self.bounded_op(op, &operands);
+                        stack.push(result);
+                    }
+                    None => malformed = true,
+                }
+                continue;
+            }
+            match instruction {
+                Instruction::PushConst(value) => {
+                    let node = if program.small_signal_constants.contains(&index) {
+                        self.variable(variable::SMALL_SIGNAL)
+                    } else {
+                        self.literal(*value)
+                    };
+                    stack.push((node, exact));
+                }
+                Instruction::PushTime => stack.push((self.variable(variable::TIME), exact)),
+                Instruction::Dup => {
+                    let top = stack.last().copied().unwrap_or((exact, exact));
+                    stack.push(top);
+                }
+                Instruction::PushFreq => stack.push((self.variable(variable::FREQUENCY), exact)),
+                Instruction::PushTemperature => {
+                    stack.push((self.variable(variable::TEMPERATURE), exact))
+                }
+                Instruction::PushThermalVoltage => {
+                    stack.push((self.variable(variable::THERMAL_VOLTAGE), exact))
+                }
+                Instruction::PushGmin => stack.push((self.variable(variable::GMIN), exact)),
+                Instruction::LoadVoltage(index) => {
+                    stack.push((self.builder.input(Input::Node(*index)), exact))
+                }
+                Instruction::LoadCurrent(index) => {
+                    stack.push((self.builder.input(Input::Branch(*index)), exact))
+                }
+                Instruction::Min(count) | Instruction::Max(count) => {
+                    let op = if matches!(instruction, Instruction::Min(_)) {
+                        SpiceOp::Min
+                    } else {
+                        SpiceOp::Max
+                    };
+                    match stack.len().checked_sub(*count) {
+                        Some(start) if *count > 0 => {
+                            let operands = stack.split_off(start);
+                            let mut result = operands[0];
+                            for &operand in &operands[1..] {
+                                result = self.bounded_op(op, &[result, operand]);
+                            }
+                            stack.push(result);
+                        }
+                        _ => malformed = true,
+                    }
+                }
+                Instruction::Table(count) | Instruction::Pwl(count) => {
+                    match stack.len().checked_sub(*count) {
+                        Some(start) if *count >= 3 => {
+                            let function = if matches!(instruction, Instruction::Table(_)) {
+                                TableFunction::Table
+                            } else {
+                                TableFunction::Pwl
+                            };
+                            let args = stack
+                                .split_off(start)
+                                .into_iter()
+                                .map(|(value, _)| value)
+                                .collect::<Vec<_>>();
+                            let result = self.table_call(function, &args[..1], &args[1..])?;
+                            stack.push((result, unbounded));
+                        }
+                        _ => malformed = true,
+                    }
+                }
+                Instruction::LookupTable(table) => match stack.pop() {
+                    Some((x, _)) => {
+                        let result = if *table < self.program.lookup_tables.len() {
+                            self.lookup(LookupKind::Value, *table, x)?
+                        } else {
+                            self.constant(0.0)
+                        };
+                        stack.push((result, unbounded));
+                    }
+                    None => malformed = true,
+                },
+                Instruction::SpicePulse(count)
+                | Instruction::SpiceSin(count)
+                | Instruction::SpiceExp(count)
+                | Instruction::SpiceSffm(count) => match stack.len().checked_sub(*count) {
+                    Some(start) => {
+                        let waveform = match instruction {
+                            Instruction::SpicePulse(_) => SpiceWaveform::Pulse,
+                            Instruction::SpiceSin(_) => SpiceWaveform::Sin,
+                            Instruction::SpiceExp(_) => SpiceWaveform::Exp,
+                            _ => SpiceWaveform::Sffm,
+                        };
+                        let mut operands = stack
+                            .split_off(start)
+                            .into_iter()
+                            .map(|(value, _)| value)
+                            .collect::<Vec<_>>();
+                        let result = if waveform.accepts(*count) {
+                            operands.push(self.variable(variable::TIME));
+                            self.call(SpiceFunction::Waveform(waveform), &operands)?
+                        } else {
+                            self.constant(0.0)
+                        };
+                        stack.push((result, unbounded));
+                    }
+                    None => malformed = true,
+                },
+                Instruction::SeededRandom(function, count) => {
+                    // The VM's walk reads one or two operands, the seed last.
+                    match stack.len().checked_sub(*count) {
+                        Some(start) if matches!(count, 1 | 2) => {
+                            let operands = stack.split_off(start);
+                            let seed = match operands.get(1) {
+                                Some(&(seed, _)) => seed,
+                                None => self.constant(DEFAULT_RANDOM_SEED),
+                            };
+                            let result = self.op_of(random_op(*function), &[operands[0].0, seed]);
+                            stack.push((result, unbounded));
+                        }
+                        _ => malformed = true,
+                    }
+                }
+                Instruction::Sdt(index) => match stack.pop() {
+                    Some((input, input_bound)) => {
+                        let (integral, accepted_input, step) = self.sdt_step(*index, input);
+                        let bound = self.call(
+                            SpiceFunction::SdtRounding,
+                            &[accepted_input, input, step, integral, input_bound],
+                        )?;
+                        stack.push((integral, bound));
+                    }
+                    None => malformed = true,
+                },
+                Instruction::Limit(count) => match (*count, stack.len()) {
+                    (2, length) if length >= 2 => {
+                        let nominal = stack[length - 2];
+                        stack.truncate(length - 2);
+                        stack.push(nominal);
+                    }
+                    (3, length) if length >= 3 => {
+                        let operands = stack.split_off(length - 3);
+                        let result = self.bounded_op(SpiceOp::limit(self.dialect), &operands);
+                        stack.push(result);
+                    }
+                    _ => malformed = true,
+                },
+                Instruction::IfElse => match stack.len().checked_sub(3) {
+                    Some(start) => {
+                        let operands = stack.split_off(start);
+                        let condition = operands[0].0;
+                        let value = self.builder.select(condition, operands[1].0, operands[2].0);
+                        let bound = self.builder.select(condition, operands[1].1, operands[2].1);
+                        stack.push((value, bound));
+                    }
+                    None => malformed = true,
+                },
+                _ => unreachable!("an operation of the table is applied above"),
+            }
+        }
+        let (value, bound) = stack.pop().unwrap_or_else(|| {
+            malformed = true;
+            (exact, exact)
+        });
+        Ok((value, if malformed { unbounded } else { bound }))
+    }
+
+    /// `op` of `operands`, each a value and its bound: the value as
+    /// [`Self::op`] computes it, and its bound by [`Self::rounding`].
+    fn bounded_op(&mut self, op: SpiceOp, operands: &[(Node, Node)]) -> (Node, Node) {
+        let mut values = [operands[0].0; 3];
+        let mut bounds = [operands[0].1; 3];
+        for (index, &(value, bound)) in operands.iter().enumerate() {
+            values[index] = value;
+            bounds[index] = bound;
+        }
+        let arity = operands.len();
+        let value = self.op_of(op, &values[..arity]);
+        let bound = self.rounding(op, &values[..arity], value, &bounds[..arity]);
+        (value, bound)
+    }
+
+    /// The running rounding-error bound of `value`, which `op` returned at
+    /// `args`, whose bounds are `bounds`, by the shared rule the VM's walk
+    /// applies: inlined where the rule is the operand's bound, zero, or one
+    /// fixed IEEE sequence, and called otherwise.
+    fn rounding(&mut self, op: SpiceOp, args: &[Node], value: Node, bounds: &[Node]) -> Node {
+        match op {
+            SpiceOp::Negate | SpiceOp::Abs => bounds[0],
+            // Piecewise constant: rounding moves the value only across a
+            // branch, which no bound describes.
+            SpiceOp::Not
+            | SpiceOp::Trunc
+            | SpiceOp::Floor
+            | SpiceOp::Ceil
+            | SpiceOp::Round
+            | SpiceOp::Sign
+            | SpiceOp::Stp
+            | SpiceOp::Ustep
+            | SpiceOp::Eq0
+            | SpiceOp::Ne0
+            | SpiceOp::Gt0
+            | SpiceOp::Lt0
+            | SpiceOp::Ge0
+            | SpiceOp::Le0
+            | SpiceOp::Less
+            | SpiceOp::LessEqual
+            | SpiceOp::Greater
+            | SpiceOp::GreaterEqual
+            | SpiceOp::Equal
+            | SpiceOp::NotEqual
+            | SpiceOp::And
+            | SpiceOp::Or => self.constant(0.0),
+            // (mu_a + mu_b) + |r|
+            SpiceOp::Add | SpiceOp::Subtract => {
+                let carried = self.builder.add(bounds[0], bounds[1]);
+                let own = self.builder.abs(value);
+                self.builder.add(carried, own)
+            }
+            // ((|b|·mu_a + |a|·mu_b) + |r|) + (u·mu_a)·mu_b
+            SpiceOp::Multiply => {
+                let b = self.builder.abs(args[1]);
+                let left = self.builder.multiply(b, bounds[0]);
+                let a = self.builder.abs(args[0]);
+                let right = self.builder.multiply(a, bounds[1]);
+                let carried = self.builder.add(left, right);
+                let own = self.builder.abs(value);
+                let first = self.builder.add(carried, own);
+                let unit = self.constant(f64::EPSILON / 2.0);
+                let scaled = self.builder.multiply(unit, bounds[0]);
+                let cross = self.builder.multiply(scaled, bounds[1]);
+                self.builder.add(first, cross)
+            }
+            _ => {
+                let mut operands = Vec::with_capacity(2 * args.len() + 1);
+                operands.extend_from_slice(args);
+                operands.push(value);
+                operands.extend_from_slice(bounds);
+                let call = SpiceCall::new(SpiceFunction::Rounding(op), operands.len())
+                    .expect("a bound reads its operation's operands, value and their bounds");
+                self.builder.call(call, &operands)
+            }
+        }
+    }
+
     /// The trapezoidal step of `sdt` occurrence `index` at `input`: its
-    /// trial integral, with the trial input and integral as outputs.
-    fn sdt(&mut self, index: usize, input: Node) -> Node {
+    /// trial integral, the accepted input and the step.
+    fn sdt_step(&mut self, index: usize, input: Node) -> (Node, Node, Node) {
         let base = variable::SDT + 3 * index;
         let accepted_time = self.variable(base);
         let accepted_input = self.variable(base + 1);
@@ -951,6 +1263,13 @@ impl<'a> Lowering<'a> {
         let mean = self.builder.multiply(half, sum);
         let area = self.builder.multiply(mean, step);
         let integral = self.builder.add(accepted_integral, area);
+        (integral, accepted_input, step)
+    }
+
+    /// [`Self::sdt_step`]'s trial integral, with the trial input and
+    /// integral as outputs.
+    fn sdt(&mut self, index: usize, input: Node) -> Node {
+        let (integral, _, _) = self.sdt_step(index, input);
         let slot = self.layout.sdt_trial(index);
         if !self.sdt.contains(&index) {
             self.sdt.push(index);

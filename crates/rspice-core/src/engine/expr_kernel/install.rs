@@ -27,7 +27,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 /// share.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ShapeKey {
-    kernels: [Option<Box<[u64]>>; 4],
+    kernels: [Option<Box<[u64]>>; Entry::ALL.len()],
     layout: Layout,
 }
 
@@ -128,11 +128,15 @@ pub(super) struct Site<'a> {
 }
 
 impl<'a> Site<'a> {
-    /// The sites of an owner's programs: its own, whose value and partials
-    /// its solves take, then its integrals' equations, which they
-    /// differentiate along a direction.
-    fn of<P>(owner: &'static str, programs: KernelPrograms<'a, P>, sites: &mut Vec<Self>)
-    where
+    /// The sites of an owner's programs: its own, whose kernels `entries`
+    /// names, then its integrals' equations, which its solves differentiate
+    /// along a direction.
+    fn of<P>(
+        owner: &'static str,
+        entries: Entries,
+        programs: KernelPrograms<'a, P>,
+        sites: &mut Vec<Self>,
+    ) where
         &'a mut P: Into<Program<'a>>,
     {
         let KernelPrograms {
@@ -148,7 +152,7 @@ impl<'a> Site<'a> {
             program: program.into(),
             dialect,
             domain,
-            entries: Entries::SOURCE,
+            entries,
         });
         sites.extend(equations.into_iter().map(|program| Self {
             owner,
@@ -202,16 +206,36 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let mut sites = Vec::new();
         for source in &mut sources.voltage_sources {
-            Site::of("Behavioural source", source.kernel_programs(), &mut sites);
+            Site::of(
+                "Behavioural source",
+                Entries::BEHAVIORAL_SOURCE,
+                source.kernel_programs(),
+                &mut sites,
+            );
         }
         for source in &mut sources.current_sources {
-            Site::of("Behavioural source", source.kernel_programs(), &mut sites);
+            Site::of(
+                "Behavioural source",
+                Entries::BEHAVIORAL_SOURCE,
+                source.kernel_programs(),
+                &mut sites,
+            );
         }
         for capacitor in capacitors {
-            Site::of("Capacitor", capacitor.kernel_programs(), &mut sites);
+            Site::of(
+                "Capacitor",
+                Entries::SOURCE,
+                capacitor.kernel_programs(),
+                &mut sites,
+            );
         }
         for switch in switches {
-            Site::of("Switch", switch.kernel_programs(), &mut sites);
+            Site::of(
+                "Switch",
+                Entries::SOURCE,
+                switch.kernel_programs(),
+                &mut sites,
+            );
         }
         self.install_kernels(sites)
     }
