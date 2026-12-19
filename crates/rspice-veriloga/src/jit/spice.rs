@@ -11,8 +11,9 @@
 //!
 //! Two kinds of function exist:
 //!
-//! - **Pure** functions ([`SpiceFunction::Op`], [`SpiceFunction::Waveform`])
-//!   depend only on their operands and return a double for every input, NaN
+//! - **Pure** functions ([`SpiceFunction::Op`], [`SpiceFunction::Waveform`],
+//!   [`SpiceFunction::Rounding`] and [`SpiceFunction::SdtRounding`]) depend
+//!   only on their operands and return a double for every input, NaN
 //!   included.
 //! - **Checked** functions ([`SpiceFunction::Scaled`], [`SpiceFunction::Rule`])
 //!   compute a derivative in the extended-range arithmetic the derivative
@@ -26,9 +27,10 @@
 
 use rspice_veriloga_runtime::spice_expr::{
     Derivative, ExpressionDialect, LookupTable, SeededRandom, SpiceOp, SpiceWaveform,
-    lookup_table_interpolate_with_derivative, ordered_limit, pwl_interpolate_from_args,
-    pwl_points_with_derivative, real_function_pwrs_with_derivative, real_pow_with_derivative,
-    seeded_random, table_interpolate_from_args, table_points_with_derivative,
+    binary_rounding_bound, limit_rounding_bound, lookup_table_interpolate_with_derivative,
+    ordered_limit, pwl_interpolate_from_args, pwl_points_with_derivative,
+    real_function_pwrs_with_derivative, real_pow_with_derivative, sdt_rounding_bound,
+    seeded_random, table_interpolate_from_args, table_points_with_derivative, unary_rounding_bound,
 };
 use std::cell::Cell;
 
@@ -297,6 +299,15 @@ pub enum SpiceFunction {
     Table(TableFunction, Knots),
     /// A lookup table of the caller's.
     Lookup(LookupFunction),
+    /// The running rounding-error bound of a table operation's value, over
+    /// its operands, the value it returned, then the operands' bounds: the
+    /// rule of [`unary_rounding_bound`], [`binary_rounding_bound`] or
+    /// [`limit_rounding_bound`] by the operation's arity.
+    Rounding(SpiceOp),
+    /// The running rounding-error bound of one trapezoidal `sdt` step, over
+    /// `(accepted_input, input, dt, value, input_bound)`, as
+    /// [`sdt_rounding_bound`] gives it.
+    SdtRounding,
 }
 
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
@@ -313,6 +324,8 @@ const RULE_CODE: u32 = 0x300;
 const LOCAL_CODE: u32 = 0x400;
 const TABLE_CODE: u32 = 0x500;
 const LOOKUP_CODE: u32 = 0x600;
+const ROUNDING_CODE: u32 = 0x700;
+const SDT_ROUNDING_CODE: u32 = 0x800;
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
 const CODE_FAMILY: u32 = 0xff00;
 /// A table function's code: the function, then its knots' place.
@@ -340,6 +353,8 @@ impl SpiceFunction {
                 TABLE_CODE + function as u32 + ((knots as u32) << TABLE_KNOTS_SHIFT)
             }
             Self::Lookup(function) => LOOKUP_CODE + function as u32,
+            Self::Rounding(op) => ROUNDING_CODE + op as u32,
+            Self::SdtRounding => SDT_ROUNDING_CODE,
         }
     }
 
@@ -358,6 +373,8 @@ impl SpiceFunction {
                 Some(Self::Table(function, knots))
             }
             LOOKUP_CODE => LookupFunction::ALL.get(index).copied().map(Self::Lookup),
+            ROUNDING_CODE => SpiceOp::ALL.get(index).copied().map(Self::Rounding),
+            SDT_ROUNDING_CODE if index == 0 => Some(Self::SdtRounding),
             _ => None,
         }
     }
@@ -387,6 +404,8 @@ impl SpiceFunction {
                     .is_some_and(|knots| knots >= 2 && (!function.reads_pairs() || knots % 2 == 0))
             }
             Self::Lookup(_) => count == 2,
+            Self::Rounding(op) => count == 2 * op.arity() + 1,
+            Self::SdtRounding => count == 5,
         }
     }
 }
@@ -697,6 +716,38 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
                 LookupFunction::Slope | LookupFunction::SlopeXyce => slope,
             })
         }),
+        SpiceFunction::Rounding(op) => Ok(rounding_bound(op, operands)),
+        SpiceFunction::SdtRounding => {
+            let [accepted_input, input, dt, value, input_bound] = *operands else {
+                unreachable!("the arity was checked")
+            };
+            Ok(sdt_rounding_bound(
+                accepted_input,
+                input,
+                dt,
+                value,
+                input_bound,
+            ))
+        }
+    }
+}
+
+/// The rounding bound of `op`'s value over `operands`: its operands, its
+/// value, then their bounds.
+fn rounding_bound(op: SpiceOp, operands: &[f64]) -> f64 {
+    match *operands {
+        [a, r, mu_a] => unary_rounding_bound(op, a, r, mu_a),
+        [a, b, r, mu_a, mu_b] => binary_rounding_bound(op, a, b, r, mu_a, mu_b),
+        [value, lower, upper, _, mu_value, mu_lower, mu_upper] => {
+            // Only Xyce limits differently from the other dialects.
+            let dialect = match op {
+                SpiceOp::Limit => ExpressionDialect::Ngspice,
+                SpiceOp::XyceLimit => ExpressionDialect::Xyce,
+                _ => return f64::INFINITY,
+            };
+            limit_rounding_bound(dialect, value, lower, upper, mu_value, mu_lower, mu_upper)
+        }
+        _ => unreachable!("the arity was checked"),
     }
 }
 
@@ -911,7 +962,7 @@ pub(crate) mod differential {
     /// Every call a backend compiles: each table operation, each waveform at
     /// every parameter count it accepts, each scaled operation, each rule,
     /// each local function, each inline-table function at a few knot counts
-    /// and against the caller's tables, and each lookup.
+    /// and against the caller's tables, each lookup, and each rounding bound.
     pub(crate) fn calls() -> Vec<SpiceCall> {
         let mut calls = SpiceOp::ALL
             .iter()
@@ -941,6 +992,10 @@ pub(crate) mod differential {
             LookupFunction::ALL
                 .map(|function| SpiceCall::new(SpiceFunction::Lookup(function), 2).expect("two")),
         );
+        calls.extend(SpiceOp::ALL.iter().map(|&op| {
+            SpiceCall::new(SpiceFunction::Rounding(op), 2 * op.arity() + 1).expect("its arity")
+        }));
+        calls.push(SpiceCall::new(SpiceFunction::SdtRounding, 5).expect("five"));
         calls
     }
 
