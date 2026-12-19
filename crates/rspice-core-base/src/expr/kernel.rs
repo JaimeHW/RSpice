@@ -59,6 +59,24 @@ pub trait ExpressionKernel: Debug + Send + Sync {
         node_partials: &mut [Value],
         branch_partials: &mut [Value],
     ) -> Option<Linearized>;
+
+    /// What the derivative evaluator returns for the program's source tree at
+    /// `context` toward each target of a physical event solve, into
+    /// `derivatives`: one per node input as `PhysicalNode`, in `node_map`
+    /// order, then one per branch input as `PhysicalBranch`, in `branch_map`
+    /// order, then one for `Time`, each `None` where the evaluator abandons
+    /// it. `context.target` is not read.
+    ///
+    /// Declines, writing nothing, where it does not compile these targets.
+    fn physical(
+        &self,
+        context: &BehavioralDerivativeContext<'_>,
+        derivatives: &mut [Option<Derivative>],
+    ) -> Option<()> {
+        let _ = (context, derivatives);
+        record_kernel_decline(KernelDecline::Family);
+        None
+    }
 }
 
 /// What [`ExpressionKernel::linearize`] computed.

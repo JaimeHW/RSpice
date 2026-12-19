@@ -154,6 +154,39 @@ pub fn eval_behavioral_expr_with_derivative(
     walk(expr, context)
 }
 
+/// `expr`'s derivative toward each target of a physical event solve, as
+/// [`eval_behavioral_expr_with_derivative`] gives it, into `derivatives`: one
+/// per node input as `PhysicalNode`, then one per branch input as
+/// `PhysicalBranch`, then one for `Time`, each `None` where it is abandoned.
+/// `context.target` is not read. A program's own source tree goes to its
+/// compiled kernel, which computes them all in one call.
+#[doc(hidden)]
+pub fn physical_event_derivatives(
+    expr: &Expr,
+    context: &BehavioralDerivativeContext<'_>,
+    derivatives: &mut [Option<Derivative>],
+) {
+    if let Some(kernel) = context.program.kernel()
+        && context.program.is_source(expr)
+        && kernel.physical(context, derivatives).is_some()
+    {
+        return;
+    }
+    let nodes = context.program.node_map.len();
+    let branches = context.program.branch_map.len();
+    for (index, derivative) in derivatives.iter_mut().enumerate() {
+        let target = if index < nodes {
+            DerivativeTarget::PhysicalNode(index)
+        } else if index < nodes + branches {
+            DerivativeTarget::PhysicalBranch(index - nodes)
+        } else {
+            DerivativeTarget::Time
+        };
+        let context = BehavioralDerivativeContext { target, ..*context };
+        *derivative = walk(expr, &context).map(|(_, derivative)| derivative);
+    }
+}
+
 /// The tree walk itself; its recursion stays inside it.
 fn walk(expr: &Expr, context: &BehavioralDerivativeContext<'_>) -> Option<(Value, Derivative)> {
     if matches!(context.target, DerivativeTarget::Time) && !crate::expr::constant_over_time(expr) {
