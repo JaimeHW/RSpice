@@ -291,8 +291,10 @@ pub fn active_netlist_document_id(
 
         NetlistTab::Deck(id) => WorkspaceDocumentId::NetlistOwned(deck(*id)?),
         NetlistTab::Include { deck: root, path } => WorkspaceDocumentId::NetlistDependency {
+            // The one tab of an include file is the one it shows with,
+            // whichever deck it is read in the context of.
             root: match root {
-                Some(id) => deck(*id)?,
+                Some(id) => deck(netlist.decks.holder(*id, path).unwrap_or(*id))?,
                 None => generated()?,
             },
             logical_identity: path.clone(),

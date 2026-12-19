@@ -895,12 +895,16 @@ pub fn open_netlist_dependency_from_root_in(
         .and_then(crate::state::DependencyMetadata::source)
         .ok_or_else(|| messages.text(MessageId::NetlistIncludeGone))?
         .into();
+    let deck = match root {
+        NetlistRoot::Deck => netlist.front_deck_id(),
+        _ => None,
+    };
     put_dependency_in_front(
         model,
         netlist,
         open_documents,
         runs,
-        root,
+        deck,
         root_document_id,
         logical_identity,
         source,
@@ -908,15 +912,17 @@ pub fn open_netlist_dependency_from_root_in(
     )
 }
 
-/// Put the include `logical_identity` of the `root` document named
-/// `root_document_id` in front on its own tab, showing `source`.
+/// Put the include `logical_identity` in front on the tab it shows with
+/// beside the document named `root_document_id`, showing `source`, read in
+/// the context of the open deck `deck`, or of the generated netlist with
+/// none.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_dependency_in_front(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<crate::workbench::state::WorkspaceDocumentId>,
     runs: &mut RunsState,
-    root: NetlistRoot,
+    deck: Option<crate::state::DeckId>,
     root_document_id: crate::state::NetlistDocumentId,
     logical_identity: &str,
     source: crate::state::RevisedText,
@@ -935,14 +941,7 @@ pub(crate) fn put_dependency_in_front(
         ));
     }
     netlist.front = NetlistTab::Include {
-        deck: match root {
-            NetlistRoot::Deck => netlist
-                .decks
-                .iter()
-                .find(|deck| deck.tab_id() == root_document_id)
-                .map(|deck| deck.id),
-            _ => None,
-        },
+        deck,
         path: logical_identity.to_owned(),
     };
     open_documents.insert(tab);

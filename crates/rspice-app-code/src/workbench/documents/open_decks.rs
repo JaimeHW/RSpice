@@ -381,6 +381,39 @@ impl OpenDecks {
         }
     }
 
+    /// The deck whose tab the open include file the deck `id` names `key`
+    /// shows with: the deck that opened it, or took it over as that one
+    /// closed.
+    #[must_use]
+    pub fn holder(&self, id: DeckId, key: &str) -> Option<DeckId> {
+        self.files
+            .iter()
+            .find(|held| Self::names(held, id, key))
+            .map(|held| held.deck)
+    }
+
+    /// The open decks that read the open include file the deck `id` names
+    /// `key`, in the order they opened: the deck it shows with, `id`, and
+    /// each other deck whose last check read it.
+    #[must_use]
+    pub fn readers(&self, id: DeckId, key: &str) -> Vec<DeckId> {
+        let Some(held) = self.files.iter().find(|held| Self::names(held, id, key)) else {
+            return Vec::new();
+        };
+        self.decks
+            .iter()
+            .filter(|deck| {
+                deck.id == held.deck
+                    || deck.id == id
+                    || matches!(held.key, FileKey::Disk(_))
+                        && deck.read_includes.iter().any(|read| {
+                            super::deck_files::same_file_path(&held.file.path, &read.path)
+                        })
+            })
+            .map(|deck| deck.id)
+            .collect()
+    }
+
     /// The key of the open include file the deck `id` names `key`.
     #[must_use]
     pub fn key_of(&self, id: DeckId, key: &str) -> Option<&FileKey> {

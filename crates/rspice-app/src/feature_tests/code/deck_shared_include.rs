@@ -16,6 +16,7 @@ use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_state::state::DeckId;
 use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use std::fs;
 
 const A: &str = "* a\n.lib models.inc tt\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n";
@@ -346,4 +347,61 @@ fn problems_lists_the_findings_of_every_open_deck() {
     show(&mut app, b);
     checked(&mut app);
     assert_eq!(counted(&app), (0, 1), "a.cir's finding stays, stale");
+}
+
+/// The include tabs the page lists, and whether the tab in front is one.
+fn include_tabs(app: &RSpiceApp) -> (usize, bool) {
+    let documents =
+        rspice_app_code::workbench::chrome::document_bar::code::netlist_workspace_documents(
+            app.state
+                .code
+                .netlist_tabs(&app.state.model, app.state.workbench.messages()),
+        );
+    let active = rspice_app_code::workbench::chrome::document_bar::code::active_netlist_document_id(
+        &app.state.model,
+        &app.state.code.netlist,
+    );
+    let includes = documents
+        .iter()
+        .filter(|document| matches!(document.id, WorkspaceDocumentId::NetlistDependency { .. }))
+        .collect::<Vec<_>>();
+    let in_front = includes
+        .iter()
+        .any(|document| Some(&document.id) == active.as_ref());
+    (includes.len(), in_front)
+}
+
+/// An include two open decks read has one tab, read in the context of the
+/// deck it was opened from: it stays the one tab, in front, as the reader
+/// moves it to the other deck's context, and both decks are named as the
+/// decks that read it.
+#[test]
+fn an_include_two_decks_read_has_one_tab_in_either_decks_context() {
+    let (folder, mut app, a, b) = two_decks();
+    show_models(&mut app, &folder, a);
+    show_models(&mut app, &folder, b);
+    assert_eq!(app.state.code.netlist.front_deck_id(), Some(b));
+    assert_eq!(include_tabs(&app), (1, true));
+    let key = app
+        .state
+        .code
+        .netlist
+        .front
+        .include()
+        .expect("the include is in front")
+        .to_owned();
+    let readers = deck_files::included_by(&app.state.code.netlist, b, &key)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect::<Vec<_>>();
+    assert_eq!(readers, ["a.cir", "b.cir"]);
+
+    let state = &mut app.state;
+    assert!(deck_files::switch_include_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        a
+    ));
+    assert_eq!(app.state.code.netlist.front_deck_id(), Some(a));
+    assert_eq!(include_tabs(&app), (1, true));
 }

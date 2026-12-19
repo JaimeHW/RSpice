@@ -43,7 +43,7 @@ use crate::state::{
     DeckId, DeckText, NetlistDocumentId, RevisedText, StoredDeck, StoredDeckFile, TextEncoding,
 };
 use crate::workbench::documents::netlist_document::{
-    NetlistDocumentState, NetlistRoot, NetlistTab, OwnedNetlistReplacement,
+    NetlistDocumentState, NetlistTab, OwnedNetlistReplacement,
 };
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
@@ -3997,7 +3997,9 @@ pub fn show_include(
             netlist.decks.open_include(id, file_key, file)
         }
     };
-    let root = deck_tab_id(id);
+    // One tab per file: the one it shows with beside the deck that holds
+    // it, read in the context of the deck it was opened from.
+    let root = deck_tab_id(netlist.decks.holder(id, &key).unwrap_or(id));
     let text = netlist
         .decks
         .include(id, &key)
@@ -4008,7 +4010,7 @@ pub fn show_include(
         netlist,
         open_documents,
         runs,
-        NetlistRoot::Deck,
+        Some(id),
         root,
         &key,
         text,
@@ -4030,6 +4032,50 @@ fn read_include(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Strin
             &[("file", &file_name(path))],
         ))
     }
+}
+
+/// The open decks that read the include file the deck `deck` names `key`,
+/// each with its name: the decks its tab can read it in the context of, in
+/// the order they opened.
+#[must_use]
+pub fn included_by(
+    netlist: &NetlistDocumentState,
+    deck: DeckId,
+    key: &str,
+) -> Vec<(DeckId, String)> {
+    netlist
+        .decks
+        .readers(deck, key)
+        .into_iter()
+        .filter_map(|reader| Some((reader, netlist.decks.get(reader)?.root.name())))
+        .collect()
+}
+
+/// Read the include in front in the context of the open deck `deck`, one
+/// of the decks that read it: its hover, its check and "Defined at" use
+/// that deck from now on. Whether it moved.
+pub fn switch_include_deck(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    deck: DeckId,
+) -> bool {
+    let NetlistTab::Include {
+        deck: Some(id),
+        path,
+    } = &netlist.front
+    else {
+        return false;
+    };
+    if *id == deck || !netlist.decks.readers(*id, path).contains(&deck) {
+        return false;
+    }
+    netlist.front = NetlistTab::Include {
+        deck: Some(deck),
+        path: path.clone(),
+    };
+    netlist.next_revision(&model.simulation.source.netlist_content);
+    model.invalidate_source_evidence();
+    true
 }
 
 /// The file an include line of the file at `owner` names as `requested`:
