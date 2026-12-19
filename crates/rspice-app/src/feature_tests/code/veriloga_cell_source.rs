@@ -488,7 +488,7 @@ fn a_veriloga_source_dropped_on_any_page_opens_the_import_form_and_never_a_deck(
             "the drop on {workspace:?} opened no deck"
         );
         assert!(
-            app.state.code.netlist.open_deck.is_none(),
+            app.state.code.netlist.decks.is_empty(),
             "no deck is open after the drop on {workspace:?}"
         );
     }

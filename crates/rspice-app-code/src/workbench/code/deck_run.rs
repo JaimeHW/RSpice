@@ -100,7 +100,7 @@ fn take_deck(
     // An empty deck has nothing to read: it comes to the front and the
     // notice says it is empty, and nothing more.
     if is_blank(&deck.text) {
-        deck_files::show_deck(cx.model, &mut cx.state.netlist);
+        show_run_deck(cx);
         let notice = cx
             .wb
             .messages()
@@ -151,7 +151,7 @@ fn take_deck(
 /// their written line endings for retained execution dependency digests.
 fn snapshot(cx: &Cx<'_, SourceFeature>) -> Option<ManualDeckCopy> {
     let mut copy = ManualDeckCopy::of(manual_deck_in(&cx.state.netlist)?);
-    let open = cx.state.netlist.open_deck.as_ref()?;
+    let open = cx.state.netlist.run_deck()?;
     if !open.is_stored() {
         copy.editor_sources = open
             .includes
@@ -180,7 +180,7 @@ fn wait_on_disk(
     action: DeckAction,
     waits: deck_files::WaitsOnDisk,
 ) {
-    let Some(id) = cx.state.netlist.open_deck.as_ref().map(|deck| deck.id) else {
+    let Some(id) = cx.state.netlist.run_deck().map(|deck| deck.id) else {
         return;
     };
     let Some(ManualDeckCopy { name, text, .. }) =
@@ -261,7 +261,7 @@ fn bring_project_deck(cx: &mut Cx<'_, SourceFeature>, action: DeckAction) -> boo
     if let Some(refusal) = unread {
         report_unread_deck(cx, refusal);
     }
-    if cx.state.netlist.open_deck.is_some() {
+    if cx.state.netlist.run_deck().is_some() {
         return true;
     }
     // One notice for the press: the read's own reason is it.
@@ -665,12 +665,7 @@ fn answer_disk_wait(cx: &mut Cx<'_, SourceFeature>, disk: DiskWait) {
                 return;
             }
             if let Some(waiting) = cx.runs.preparing_deck.take()
-                && cx
-                    .state
-                    .netlist
-                    .open_deck
-                    .as_ref()
-                    .is_some_and(|deck| deck.id == id)
+                && cx.state.netlist.decks.contains(id)
             {
                 match waiting.action {
                     DeckAction::Run => request_deck_run(cx),
@@ -686,12 +681,7 @@ fn answer_disk_wait(cx: &mut Cx<'_, SourceFeature>, disk: DiskWait) {
             true,
         ),
     };
-    let open = cx
-        .state
-        .netlist
-        .open_deck
-        .as_ref()
-        .is_some_and(|open| open.id == deck);
+    let open = cx.state.netlist.decks.contains(deck);
     if open && !answered {
         return;
     }
@@ -794,7 +784,7 @@ fn refuse(
     // in short on the status line, whole in the log, and in the band above
     // the deck until it is edited or pressed again.
     if let Some(&shortfall) = error.memory_shortfall() {
-        deck_files::show_deck(cx.model, &mut cx.state.netlist);
+        show_run_deck(cx);
         let whole = messages.format(
             without_line,
             &[
@@ -862,10 +852,10 @@ fn show_failure(
 ) -> Option<(Option<String>, usize)> {
     let include = error.source_location().and_then(|source| {
         let path = source.path.as_deref()?;
-        let deck = cx.state.netlist.open_deck.as_ref()?;
-        (source.line > 0 && !is_deck_file(deck, path)).then_some((path, source.line))
+        let deck = cx.state.netlist.run_deck()?;
+        (source.line > 0 && !is_deck_file(deck, path)).then_some((deck.id, path, source.line))
     });
-    if let Some((path, line)) = include {
+    if let Some((deck, path, line)) = include {
         let file = path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
@@ -875,17 +865,18 @@ fn show_failure(
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
             cx.runs,
+            deck,
             path,
             cx.wb.messages(),
         );
         if shown.is_ok() {
             put_caret(cx, line);
         } else {
-            deck_files::show_deck(cx.model, &mut cx.state.netlist);
+            show_run_deck(cx);
         }
         return Some((Some(file), line));
     }
-    deck_files::show_deck(cx.model, &mut cx.state.netlist);
+    show_run_deck(cx);
     let line = match error.source_location() {
         Some(source) => (source.line > 0).then_some(source.line),
         None => failure_line(error, text),
@@ -894,6 +885,13 @@ fn show_failure(
         put_caret(cx, line);
     }
     line.map(|line| (None, line))
+}
+
+/// Bring the deck Run runs to the front, when it is open.
+fn show_run_deck(cx: &mut Cx<'_, SourceFeature>) {
+    if let Some(id) = cx.state.netlist.run_deck().map(|deck| deck.id) {
+        deck_files::show_deck(cx.model, &mut cx.state.netlist, id);
+    }
 }
 
 /// The editor's caret on `line` of the file in front, scrolled to it.
@@ -931,12 +929,13 @@ fn failure_line(error: &PreparationError, text: &str) -> Option<usize> {
 
 fn queued_inputs(cx: &Cx<'_, SourceFeature>) -> Option<Box<waiting::QueuedDeck>> {
     let netlist = &cx.state.netlist;
-    let deck = netlist.open_deck.as_ref()?;
-    if cx.wb.workspace == Workspace::Netlist {
-        manual_deck_in(netlist)?;
-    } else if deck_files::project_run_deck(cx.model, netlist)?.id != deck.id {
-        return None;
-    }
+    let deck = if cx.wb.workspace == Workspace::Netlist {
+        netlist.run_deck()?
+    } else {
+        netlist
+            .decks
+            .get(deck_files::project_run_deck(cx.model, netlist)?.id)?
+    };
     let revisions = std::iter::once(&deck.root)
         .chain(&deck.includes)
         .map(|file| (file.path.clone(), file.text.revision()))
@@ -964,12 +963,12 @@ fn queue(cx: &mut Cx<'_, SourceFeature>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         cx.state.queued_files = None;
-        if cx.runs.waiting.deck_run.is_some()
+        if let Some(id) = cx.runs.waiting.deck_run.as_ref().map(|queued| queued.id)
             && let Some(deck) = cx
                 .state
                 .netlist
-                .open_deck
-                .as_ref()
+                .decks
+                .get(id)
                 .filter(|d| !d.is_stored() && d.root.disk.is_some())
         {
             match deck_files::QueuedFiles::begin(cx.model, deck) {
@@ -995,7 +994,7 @@ pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
     let unchanged = queued_inputs(cx).as_deref() == Some(queued.as_ref());
     #[cfg(not(target_arch = "wasm32"))]
     let unchanged = if let Some(mut check) = cx.state.queued_files.take()
-        && let Some(deck) = cx.state.netlist.open_deck.as_ref()
+        && let Some(deck) = cx.state.netlist.decks.get(queued.id)
         && unchanged
     {
         let Some(same) = check.unchanged(cx.model, deck) else {

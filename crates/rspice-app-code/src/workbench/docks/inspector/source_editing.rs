@@ -633,11 +633,7 @@ struct FileFacts {
 /// change, and kept for the frames between.
 fn kept_file_facts(ui: &Ui, reads: &SourceInspector<'_>, file: &OpenFile) -> Arc<FileFacts> {
     let include = reads.netlist.front.include();
-    let read = reads
-        .netlist
-        .open_deck
-        .as_ref()
-        .map(|deck| &deck.read_includes);
+    let read = reads.netlist.front_deck().map(|deck| &deck.read_includes);
     let line_count = reads.index.and_then(|index| index.line_count_of(include));
     let points = ui.ctx().pixels_per_point().to_bits();
     let id = egui::Id::new("netlist-details-file");
@@ -713,12 +709,10 @@ fn included_from(
     path: &Path,
     messages: MessageCatalog,
 ) -> Option<String> {
-    let read = netlist
-        .open_deck
-        .as_ref()?
-        .read_includes
-        .iter()
-        .find(|read| crate::workbench::documents::deck_files::same_file_path(&read.path, path))?;
+    let read =
+        netlist.front_deck()?.read_includes.iter().find(|read| {
+            crate::workbench::documents::deck_files::same_file_path(&read.path, path)
+        })?;
     let (owner, line) = &read.included_at;
     let owner = owner.file_name().map_or_else(
         || owner.display().to_string(),

@@ -45,8 +45,23 @@ impl Drop for Folder {
 /// The deck at `path`, of `text`, open and in front, checked once.
 fn opened(path: &Path, text: &str) -> SourceHarness {
     let mut harness = harness();
-    harness.state.netlist.open_deck = Some(OpenDeck::in_memory(path, text));
-    assert!(show_deck(&mut harness.model, &mut harness.state.netlist));
+    harness
+        .state
+        .netlist
+        .decks
+        .put(OpenDeck::in_memory(path, text));
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
+    assert!(show_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        deck_id
+    ));
     check(&mut harness);
     harness
 }
@@ -64,12 +79,7 @@ fn check(harness: &mut SourceHarness) {
 }
 
 fn deck(harness: &SourceHarness) -> &OpenDeck {
-    harness
-        .state
-        .netlist
-        .open_deck
-        .as_ref()
-        .expect("a deck is open")
+    harness.state.netlist.decks.first().expect("a deck is open")
 }
 
 /// Put the caret on the start of `word` in the shown text, after `after`.
@@ -400,11 +410,19 @@ fn an_include_open_in_a_tab_is_indexed_once() {
         1,
         "the check read the library"
     );
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     crate::workbench::documents::deck_files::show_include(
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
         &mut harness.runs,
+        deck_id,
         &library,
         MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )

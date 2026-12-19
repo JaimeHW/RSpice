@@ -7,22 +7,23 @@ use super::*;
 use crate::product::TransactionId;
 use std::collections::HashMap;
 
-/// Which files of the open deck a save writes.
+/// Which files of the open decks a save writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveScope {
     /// The file in front, as it is.
     Front,
-    /// Those of the files named, by include (none for the deck itself),
-    /// that hold unsaved work: what a question about them names.
-    Files(Vec<Option<String>>),
-    /// Every file of the deck that holds unsaved work.
+    /// Those of the files of the deck named, by include (none for the deck
+    /// itself), that hold unsaved work: what a question about them names.
+    Files(DeckId, Vec<Option<String>>),
+    /// Every file of every open deck that holds unsaved work.
     Unsaved,
 }
 
 #[derive(Debug, Clone)]
 pub struct FileSave {
     pub transaction: Option<TransactionId>,
-    deck: DeckId,
+    /// The decks whose files the save writes.
+    decks: Vec<DeckId>,
     requested: Vec<EditedFile>,
     result: Job<SavedBeforeRun>,
     messages: MessageCatalog,
@@ -36,31 +37,32 @@ impl FileSave {
         messages: MessageCatalog,
     ) -> Result<Self, String> {
         let shown = netlist.front.include().map(str::to_owned);
-        let deck = netlist
-            .open_deck
-            .as_mut()
-            .filter(|d| !d.is_stored())
-            .ok_or_else(|| messages.text(MessageId::NetlistSaveNotADeckFile))?;
-        // Includes are written before the deck that reads them.
-        let unsaved = |named: &dyn Fn(Option<&str>) -> bool| -> Vec<_> {
-            deck.includes
-                .iter()
-                .map(|file| (Some(file.key()), file))
-                .chain(std::iter::once((None, &deck.root)))
-                .filter(|(key, file)| named(key.as_deref()) && file.holds_unsaved_work())
-                .collect()
-        };
+        let not_a_file = || messages.text(MessageId::NetlistSaveNotADeckFile);
+        let decks: Vec<&OpenDeck> = match &scope {
+            SaveScope::Front => vec![netlist.front_deck().ok_or_else(not_a_file)?],
+            SaveScope::Files(deck, _) => vec![netlist.decks.get(*deck).ok_or_else(not_a_file)?],
+            SaveScope::Unsaved => netlist.decks.iter().collect(),
+        }
+        .into_iter()
+        .filter(|deck| !deck.is_stored())
+        .collect();
+        if decks.is_empty() {
+            return Err(not_a_file());
+        }
         let files: Vec<_> = match &scope {
             SaveScope::Front => {
-                let file = deck
+                let file = decks[0]
                     .file(shown.as_deref())
                     .ok_or_else(|| not_open(messages, shown.as_deref()))?;
                 vec![(shown, file)]
             }
-            SaveScope::Files(named) => {
-                unsaved(&|key| named.iter().any(|name| name.as_deref() == key))
-            }
-            SaveScope::Unsaved => unsaved(&|_| true),
+            SaveScope::Files(_, named) => unsaved_files_of(decks[0], &|key| {
+                named.iter().any(|name| name.as_deref() == key)
+            }),
+            SaveScope::Unsaved => decks
+                .iter()
+                .flat_map(|deck| unsaved_files_of(deck, &|_| true))
+                .collect(),
         };
         for (_, file) in &files {
             if file.pending_save.is_some() {
@@ -80,17 +82,21 @@ impl FileSave {
             .map(|(key, file)| EditedFile::capture(key, file, ask_to_save(&file.path)))
             .collect();
         let edits = requested.clone();
-        let snapshot = deck.clone();
+        let snapshot = decks.iter().map(|deck| (*deck).clone()).collect::<Vec<_>>();
+        let saving = snapshot.iter().map(|deck| deck.id).collect::<Vec<_>>();
         let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel))
             .map_err(|error| error.text(messages))?;
         for edit in &requested {
-            if let Some(file) = deck.file_mut(edit.include.as_deref()) {
+            if let Some(file) = netlist.decks.iter_mut().find_map(|deck| {
+                deck.file_mut(edit.include.as_deref())
+                    .filter(|file| file.path == edit.path)
+            }) {
                 file.pending_save = Some(edit.save);
             }
         }
         Ok(Self {
             transaction,
-            deck: deck.id,
+            decks: saving,
             requested,
             result,
             messages,
@@ -102,14 +108,32 @@ impl FileSave {
     }
 }
 
+/// The files of `deck` that `named` names and that hold unsaved work, by
+/// include (none for the deck itself): its includes first, since they are
+/// written before the deck that reads them.
+fn unsaved_files_of<'a>(
+    deck: &'a OpenDeck,
+    named: &dyn Fn(Option<&str>) -> bool,
+) -> Vec<(Option<String>, &'a OpenFile)> {
+    deck.includes
+        .iter()
+        .map(|file| (Some(file.key()), file))
+        .chain(std::iter::once((None, &deck.root)))
+        .filter(|(key, file)| named(key.as_deref()) && file.holds_unsaved_work())
+        .collect()
+}
+
 fn save(
-    snapshot: OpenDeck,
+    snapshot: Vec<OpenDeck>,
     edits: Vec<EditedFile>,
     messages: MessageCatalog,
     cancel: Cancel,
 ) -> Result<SavedBeforeRun, JobError> {
     let mut seen = HashMap::new();
-    for file in std::iter::once(&snapshot.root).chain(&snapshot.includes) {
+    for file in snapshot
+        .iter()
+        .flat_map(|deck| std::iter::once(&deck.root).chain(&deck.includes))
+    {
         if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
             && other != &file.text
         {
@@ -233,11 +257,10 @@ impl crate::workbench::slots::code::SourceState {
             .map(file_name)
             .collect::<Vec<_>>()
             .join(", ");
-        let changed = self
-            .netlist
-            .open_deck
-            .as_ref()
-            .is_none_or(|d| d.id != request.deck);
+        let changed = request
+            .decks
+            .iter()
+            .any(|deck| !self.netlist.decks.contains(*deck));
         let error = if changed {
             Some(request.messages.text(MessageId::NetlistSaveDeckChanged))
         } else {

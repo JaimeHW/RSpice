@@ -300,7 +300,7 @@ impl AppState {
         match answer {
             DeckAnswer::Save => {
                 let messages = self.workbench.messages();
-                let scope = deck_files::SaveScope::Files(choice.files.clone());
+                let scope = deck_files::SaveScope::Files(choice.deck, choice.files.clone());
                 match self.code.start_file_save(scope, None, messages) {
                     Ok(()) => {
                         choice.answer = Some(DeckAnswer::Save);
@@ -316,17 +316,17 @@ impl AppState {
             }
             DeckAnswer::DontSave => {
                 choice.answer = Some(DeckAnswer::DontSave);
-                let files = choice.files.clone();
+                let (deck, files) = (choice.deck, choice.files.clone());
                 let then = choice.then.clone();
                 self.code.deck_choice = Some(choice);
-                let closed = self.follow_deck_choice(&then)
+                let closed = self.follow_deck_choice(deck, &then)
                     && matches!(then, deck_files::discard::AfterDeckChoice::CloseTab(_));
                 self.code.deck_choice = None;
                 // A deck that took the open one's place put its edits away
                 // with it; a closed tab's edits go now. Should the picker
                 // be closed, nothing took its place, and they stay.
                 if closed {
-                    self.drop_deck_edits(&files);
+                    self.drop_deck_edits(deck, &files);
                 }
             }
         }
@@ -344,13 +344,18 @@ impl AppState {
             return;
         };
         if !choice.still_unsaved(&self.code.netlist) {
-            self.follow_deck_choice(&choice.then);
+            self.follow_deck_choice(choice.deck, &choice.then);
         }
     }
 
-    /// Do what follows an answered question; whether it was done.
+    /// Do what follows an answered question about the files of the open
+    /// deck `deck`; whether it was done.
     #[cfg(not(target_arch = "wasm32"))]
-    fn follow_deck_choice(&mut self, then: &deck_files::discard::AfterDeckChoice) -> bool {
+    fn follow_deck_choice(
+        &mut self,
+        deck: rspice_app_state::state::DeckId,
+        then: &deck_files::discard::AfterDeckChoice,
+    ) -> bool {
         use deck_files::discard::AfterDeckChoice;
         match then {
             AfterDeckChoice::CloseTab(tab) => {
@@ -366,17 +371,23 @@ impl AppState {
             AfterDeckChoice::SaveGeneratedAsDeckAt(path) => self.save_generated_as_deck_at(path),
             AfterDeckChoice::OpenDeckAt(path, new_project) => self.open_deck_at(path, *new_project),
             AfterDeckChoice::OpenProjectDeck(id, _) => self.open_project_deck(*id),
-            AfterDeckChoice::Revert(include) => self.revert_deck_file(include.as_deref()),
+            AfterDeckChoice::Revert(include) => self.revert_deck_file(deck, include.as_deref()),
         }
     }
 
     /// Put what is on disk in place of the edits in the file `include`
-    /// names (the deck itself for `None`), read away from the frame, as a
-    /// step Undo takes back; whether the read began.
+    /// names (the deck itself for `None`) of the open deck `deck`, read
+    /// away from the frame, as a step Undo takes back; whether the read
+    /// began.
     #[cfg(not(target_arch = "wasm32"))]
-    fn revert_deck_file(&mut self, include: Option<&str>) -> bool {
+    fn revert_deck_file(
+        &mut self,
+        deck: rspice_app_state::state::DeckId,
+        include: Option<&str>,
+    ) -> bool {
         let messages = self.workbench.messages();
-        match deck_files::discard::Reread::start(&self.code.netlist, include, true, messages) {
+        match deck_files::discard::Reread::start(&self.code.netlist, deck, include, true, messages)
+        {
             Ok(reread) => {
                 if let Some(earlier) = self.code.deck_reread.replace(Box::new(reread)) {
                     earlier.cancel();
@@ -391,14 +402,15 @@ impl AppState {
         }
     }
 
-    /// Let the unsaved work in `files` of the open deck go: the deck itself
-    /// is read again from disk away from the frame.
+    /// Let the unsaved work in `files` of the open deck `deck` go: the deck
+    /// itself is read again from disk away from the frame.
     #[cfg(not(target_arch = "wasm32"))]
-    fn drop_deck_edits(&mut self, files: &[Option<String>]) {
+    fn drop_deck_edits(&mut self, deck: rspice_app_state::state::DeckId, files: &[Option<String>]) {
         let messages = self.workbench.messages();
         match deck_files::discard::drop_edits(
             &mut self.model,
             &mut self.code.netlist,
+            deck,
             files,
             messages,
         ) {
@@ -553,7 +565,7 @@ impl RSpiceApp {
                 match answer {
                     DialogChoice::Primary => {
                         if let Some(choice) = self.state.code.deck_choice.take() {
-                            self.state.follow_deck_choice(&choice.then);
+                            self.state.follow_deck_choice(choice.deck, &choice.then);
                         }
                     }
                     DialogChoice::Ghost | DialogChoice::Cancelled => {

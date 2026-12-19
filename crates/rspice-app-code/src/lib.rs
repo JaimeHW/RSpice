@@ -144,6 +144,7 @@ pub mod workbench {
         pub(crate) mod deck_memory;
         pub mod netlist_document;
         pub mod netlist_tabs;
+        pub mod open_decks;
         pub mod source_editing;
     }
     pub mod menu_bar {

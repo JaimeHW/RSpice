@@ -38,11 +38,22 @@ fn the_editor_resolves_an_include_only_a_library_folder_holds() {
     std::fs::write(&path, source).expect("write deck");
 
     let mut harness = harness();
-    harness.state.netlist.open_deck =
-        Some(crate::workbench::documents::deck_files::OpenDeck::in_memory(path, source));
+    harness
+        .state
+        .netlist
+        .decks
+        .put(crate::workbench::documents::deck_files::OpenDeck::in_memory(path, source));
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     assert!(crate::workbench::documents::deck_files::show_deck(
         &mut harness.model,
-        &mut harness.state.netlist
+        &mut harness.state.netlist,
+        deck_id
     ));
     let revision = harness.state.netlist.revision;
     validate_visible_source_in(

@@ -50,8 +50,7 @@ impl Pending {
         messages: MessageCatalog,
     ) -> Result<Self, String> {
         let deck = netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
         if std::iter::once(&deck.root)
             .chain(&deck.includes)
@@ -160,8 +159,8 @@ impl Pending {
         }
         let outcome = outcome.map_err(|error| error.text(self.messages));
         if !netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .get(self.original.id)
             .is_some_and(|now| now.same_revision(&self.original))
             || !self.search.current(model)
         {
@@ -617,7 +616,7 @@ impl Published {
         let name = next.root.name();
         relocate(model, next.id, &next.root.path);
         if stored {
-            close_open_deck(model, netlist, open_documents);
+            close_deck(model, netlist, open_documents, next.id);
             install_open_deck(model, netlist, open_documents, runs, next);
             return name;
         }
@@ -633,8 +632,9 @@ impl Published {
                 });
             }
         }
-        netlist.open_deck = Some(next);
-        show_deck(model, netlist);
+        let id = next.id;
+        netlist.decks.put(next);
+        show_deck(model, netlist, id);
         runs.manual_run.edited_lines.clear();
         netlist.revision = netlist.revision.wrapping_add(1);
         model.invalidate_source_evidence();

@@ -135,8 +135,8 @@ fn a_deck_dropped_on_the_landing_opens_in_a_project_of_its_own() {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open");
     assert_eq!(open.root.name(), "divider.cir");
     let _ = std::fs::remove_dir_all(folder);

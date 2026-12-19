@@ -56,7 +56,7 @@ fn new_deck_keeps_its_text_in_the_project_and_runs_it() {
     );
     assert!(content.decks_dirty, "the project has unsaved changes");
     assert!(
-        !state.code.netlist.open_deck.as_ref().unwrap().root.dirty,
+        !state.code.netlist.decks.first().unwrap().root.dirty,
         "nothing waits for a file to be saved"
     );
 
@@ -128,8 +128,8 @@ fn a_stored_deck_opens_again_from_the_project_file() {
         state
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .first()
             .map(|deck| deck.root.text.as_str()),
         Some(DECK),
         "the deck opens with what was typed"

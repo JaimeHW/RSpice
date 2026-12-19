@@ -45,7 +45,7 @@ use rspice_simulation::preparation::PreparationError;
 pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
     if !cx.state.netlist.active_document_initialized {
         // A deck the session opens with is in front, and Run runs it.
-        match cx.state.netlist.open_deck.as_ref().map(|deck| deck.id) {
+        match cx.state.netlist.decks.first().map(|deck| deck.id) {
             Some(id) => {
                 cx.state.netlist.front = NetlistTab::Deck(id);
                 cx.state.netlist.run_target =

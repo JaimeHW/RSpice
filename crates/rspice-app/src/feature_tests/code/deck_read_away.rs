@@ -22,7 +22,7 @@ const KEPT_DECK: &str = "* kept\nV1 in 0 1\nR1 in 0 2k\n.op\n.end\n";
 /// Frames until the deck being read is open.
 fn until_open(ctx: &egui::Context, app: &mut RSpiceApp) {
     let deadline = Instant::now() + Duration::from_secs(60);
-    while app.state.code.netlist.open_deck.is_none() {
+    while app.state.code.netlist.decks.is_empty() {
         assert!(Instant::now() < deadline, "the deck never opened");
         frame(ctx, app, DESKTOP);
         std::thread::sleep(Duration::from_millis(2));
@@ -63,10 +63,7 @@ fn a_deck_read_away_from_the_frame_opens_on_a_later_frame() {
         "{:?}",
         app.state.prompt_text()
     );
-    assert!(
-        app.state.code.netlist.open_deck.is_none(),
-        "read on the frame"
-    );
+    assert!(app.state.code.netlist.decks.is_empty(), "read on the frame");
     let id = app.state.model.workspace.content.decks[0].id;
     assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(id));
     assert!(deck_files::reading_deck_in_front(&app.state.code.netlist));
@@ -99,10 +96,7 @@ fn a_deck_read_away_from_the_frame_opens_on_a_later_frame() {
     )
     .expect("the kept deck opens");
     app.state.workbench.activate(Workspace::Netlist);
-    assert!(
-        app.state.code.netlist.open_deck.is_none(),
-        "read on the frame"
-    );
+    assert!(app.state.code.netlist.decks.is_empty(), "read on the frame");
     assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(kept));
     until_open(&ctx, &mut app);
     frame(&ctx, &mut app, DESKTOP);
@@ -175,12 +169,7 @@ fn a_deck_that_does_not_decode_leaves_no_tab_and_no_project() {
         "the project does not list it"
     );
     assert_eq!(
-        app.state
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .map(|deck| deck.id),
+        app.state.code.netlist.decks.first().map(|deck| deck.id),
         Some(id)
     );
     assert_eq!(

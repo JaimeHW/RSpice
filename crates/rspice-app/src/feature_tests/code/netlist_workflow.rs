@@ -88,7 +88,7 @@ fn a_latin1_crlf_deck_saves_as_latin1_crlf_with_the_edit_and_no_dialog() {
         b"* r\xe9sistance\r\nV1 out 0 1\r\nR1 out 0 1k\r\n.op\r\n.end\r\n",
     );
     let mut app = app_with_deck(&path);
-    let deck = app.state.code.netlist.open_deck.as_ref().expect("open");
+    let deck = app.state.code.netlist.decks.first().expect("open");
     assert_eq!(deck.root.encoding, TextEncoding::Latin1);
     assert_eq!(deck.root.line_ending, LineEnding::CrLf);
     assert_eq!(
@@ -110,16 +110,7 @@ fn a_latin1_crlf_deck_saves_as_latin1_crlf_with_the_edit_and_no_dialog() {
     );
     assert!(!app.state.application_modal_open(), "Save opened a dialog");
     assert!(!app.state.workbench.confirmation_dialog.visible);
-    assert!(
-        !app.state
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .unwrap()
-            .root
-            .dirty
-    );
+    assert!(!app.state.code.netlist.decks.first().unwrap().root.dirty);
 }
 
 /// A deck something else changed since it was opened is not overwritten:
@@ -151,16 +142,7 @@ fn a_deck_changed_on_disk_is_never_overwritten() {
                 .to_owned()
         )]
     );
-    assert!(
-        app.state
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .unwrap()
-            .root
-            .dirty
-    );
+    assert!(app.state.code.netlist.decks.first().unwrap().root.dirty);
 }
 
 /// The project keeps where its deck is, relative to the project's folder
@@ -379,5 +361,5 @@ fn opening_a_deck_refuses_a_read_only_project_without_change() {
 
     assert!(!state.open_deck_at(&path, false));
     assert!(state.model.workspace.content.decks.is_empty());
-    assert!(state.code.netlist.open_deck.is_none());
+    assert!(state.code.netlist.decks.is_empty());
 }

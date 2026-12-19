@@ -358,9 +358,10 @@ impl DeckDrafts {
             return Ok(());
         }
         let original = netlist
-            .open_deck
-            .clone()
-            .filter(|d| d.root.path == draft.root && d.unsaved().is_none())
+            .decks
+            .iter()
+            .find(|d| d.root.path == draft.root && d.unsaved().is_none())
+            .cloned()
             .ok_or_else(|| messages.text(MessageId::NetlistDraftDeckChanged))?;
         self.recovering = Some(
             Job::start(move |_| Ok(Self::read_edits(lease, draft, original, messages)?))
@@ -443,20 +444,22 @@ impl DeckDrafts {
             tabs,
         } = result.map_err(|error| error.text(messages))?;
         if !netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .get(original.id)
             .is_some_and(|now| now.same_revision(&original) && now.unsaved().is_none())
         {
             return Err(messages.text(MessageId::NetlistDraftDeckChanged));
         }
-        netlist.open_deck = Some(restored);
+        let deck = restored.id;
+        netlist.decks.put(restored);
         if let Err(error) = super::super::netlist_document::apply_deck_replacements_as(
             model,
             netlist,
+            deck,
             edits,
             messages.text(MessageId::NetlistRestoredEditsStep),
         ) {
-            netlist.open_deck = Some(original);
+            netlist.decks.put(original);
             return Err(error.text(messages));
         }
         documents.extend(tabs);

@@ -444,8 +444,8 @@ fn the_deck_compared_with_its_file_shows_the_edit_on_a_tab_naming_both() {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .id;
 
@@ -512,8 +512,8 @@ fn a_comparison_tab_names_the_two_texts_it_compares() {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .id;
 

@@ -283,8 +283,8 @@ fn a_deck_typed_back_to_its_saved_text_reads_as_saved() {
         app.state
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .first()
             .and_then(deck_files::OpenDeck::unsaved)
             .is_some()
     };

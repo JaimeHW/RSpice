@@ -91,11 +91,20 @@ fn an_include_in_front_leaves_the_deck_as_what_runs() {
     );
     app.state.workbench.workspace = Workspace::Netlist;
 
+    let deck_id = app
+        .state
+        .code
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     rspice_app_code::workbench::documents::deck_files::show_include(
         &mut app.state.model,
         &mut app.state.code.netlist,
         &mut app.state.code.netlist_open_documents,
         &mut app.state.runs,
+        deck_id,
         &folder.join("load.inc"),
         app.state.workbench.messages(),
     )

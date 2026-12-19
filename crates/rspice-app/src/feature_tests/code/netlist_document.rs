@@ -34,8 +34,8 @@ fn run_deck_snapshot_projects_the_sealed_deck_and_leaves_the_working_deck_alone(
         state
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .first()
             .map(|deck| deck.root.text.as_str()),
         Some(EDITED)
     );
@@ -45,8 +45,8 @@ fn run_deck_snapshot_projects_the_sealed_deck_and_leaves_the_working_deck_alone(
             state
                 .code
                 .netlist
-                .open_deck
-                .as_ref()
+                .decks
+                .first()
                 .expect("the deck stays open")
                 .id
         ),

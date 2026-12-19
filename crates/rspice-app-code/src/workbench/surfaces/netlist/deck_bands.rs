@@ -129,8 +129,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         let deck = cx
             .state
             .netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .get(off.deck)
             .map_or(name, |deck| deck.root.name());
         let mut pressed = None;
         super::advisory_band(ui, None, |ui| {

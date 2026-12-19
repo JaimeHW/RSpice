@@ -31,8 +31,8 @@ fn root(app: &RSpiceApp) -> &deck_files::OpenFile {
     &app.state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("a deck is open")
         .root
 }

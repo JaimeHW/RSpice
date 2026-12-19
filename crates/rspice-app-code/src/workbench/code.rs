@@ -226,7 +226,7 @@ fn runs_a_deck(reads: &Reads<'_, SourceFeature>) -> bool {
 /// opens a deck that is not open yet.
 fn run_deck_readable(reads: &Reads<'_, SourceFeature>) -> bool {
     if reads.wb.workspace == Workspace::Netlist {
-        reads.state.netlist.open_deck.is_some()
+        reads.state.netlist.run_deck().is_some()
     } else {
         crate::workbench::documents::deck_files::project_run_deck(reads.model, &reads.state.netlist)
             .is_some_and(|deck| !deck.missing)
@@ -387,7 +387,7 @@ impl CommandSet for SourceCommand {
                 }
             }
             Self::SaveDeckAs => (
-                cfg!(not(target_arch = "wasm32")) && reads.state.netlist.open_deck.is_some(),
+                cfg!(not(target_arch = "wasm32")) && reads.state.netlist.front_deck().is_some(),
                 if cfg!(target_arch = "wasm32") {
                     "decks are saved as files on the desktop"
                 } else {
@@ -401,9 +401,10 @@ impl CommandSet for SourceCommand {
                     "the netlist has not been generated",
                 ),
             },
-            Self::ExportDeck | Self::ExportDeckFiles => {
-                (reads.state.netlist.open_deck.is_some(), "no deck is open")
-            }
+            Self::ExportDeck | Self::ExportDeckFiles => (
+                reads.state.netlist.front_deck().is_some(),
+                "no deck is open",
+            ),
             Self::ImportLtspiceSchematic
             | Self::ImportQspiceSchematic
             | Self::ImportKicadSchematic => {
@@ -691,9 +692,9 @@ impl CommandSet for SourceCommand {
                 use crate::workbench::documents::deck_files;
                 // The deck Run names is the open one, or the one whose file
                 // is missing, which stands in its missing state.
-                if !deck_files::show_deck(cx.model, &mut cx.state.netlist)
-                    && let crate::workbench::documents::netlist_tabs::RunTarget::Deck(id) =
-                        cx.state.netlist.run_target()
+                if let crate::workbench::documents::netlist_tabs::RunTarget::Deck(id) =
+                    cx.state.netlist.run_target()
+                    && !deck_files::show_deck(cx.model, &mut cx.state.netlist, id)
                 {
                     deck_files::show_missing_deck(cx.model, &mut cx.state.netlist, id);
                 }
@@ -888,7 +889,7 @@ fn plot_from_source(cx: &mut Cx<'_, SourceFeature>, quantity: cross_probe::PlotQ
 fn open_export_dialog(cx: &mut Cx<'_, SourceFeature>) {
     if cx.wb.workspace == Workspace::Netlist
         && cx.state.netlist.front.shows_deck()
-        && let Some(deck) = cx.state.netlist.open_deck.as_ref()
+        && let Some(deck) = cx.state.netlist.front_deck()
     {
         crate::workbench::menu_bar::netlist_actions::action_export_deck_with_io(
             cx.model,
@@ -913,7 +914,7 @@ fn export_deck(cx: &mut Cx<'_, SourceFeature>, with_files: bool) {
     use crate::workbench::menu_bar::netlist_actions::{
         action_export_deck_files_with_io, action_export_deck_with_io,
     };
-    match cx.state.netlist.open_deck.as_ref() {
+    match cx.state.netlist.front_deck() {
         Some(deck) if !deck.is_stored() => {
             let export = if with_files {
                 action_export_deck_files_with_io

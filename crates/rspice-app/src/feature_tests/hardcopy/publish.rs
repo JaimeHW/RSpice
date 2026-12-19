@@ -336,8 +336,8 @@ fn a_deck_edit_keeps_an_export_in_flight() {
         app.state
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .first()
             .map(|deck| deck.root.text.as_str()),
         Some(EDITED_DECK)
     );

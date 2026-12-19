@@ -27,8 +27,8 @@ fn root(state: &AppState) -> &deck_files::OpenFile {
     &state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("a deck is open")
         .root
 }
@@ -238,11 +238,13 @@ fn comparing_an_include_with_its_file_names_the_include_on_the_tab() {
     let mut app = app_with_deck(&deck);
     app.state.workbench.activate(Workspace::Netlist);
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &include,
         state.workbench.messages(),
     )
@@ -301,11 +303,13 @@ fn run_saves_an_edited_include_and_the_run_reads_it() {
     let mut app = app_with_deck(&deck);
     app.state.workbench.activate(Workspace::Netlist);
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &include,
         state.workbench.messages(),
     )
@@ -315,9 +319,11 @@ fn run_saves_an_edited_include_and_the_run_reads_it() {
         &mut state.code.netlist,
         ".model dmod d is=3e-14\n".to_owned()
     ));
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     assert!(deck_files::show_deck(
         &mut state.model,
-        &mut state.code.netlist
+        &mut state.code.netlist,
+        deck_id
     ));
 
     app.execute_command_key(ids::RUN_SIMULATION);
@@ -451,7 +457,7 @@ fn remove_from_project_leaves_the_file() {
     assert_eq!(removed, Ok("amp.cir".to_owned()));
     assert_eq!(std::fs::read_to_string(&path).expect("the deck"), EDITED);
     assert!(state.model.workspace.content.decks.is_empty());
-    assert!(state.code.netlist.open_deck.is_none());
+    assert!(state.code.netlist.decks.is_empty());
 }
 
 /// A library two lines name for two sections is what the check read for
@@ -489,31 +495,25 @@ fn a_library_named_twice_is_two_lines_of_the_check_and_one_tab() {
 
     let state = &mut app.state;
     for _ in 0..2 {
+        let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
         deck_files::show_include(
             &mut state.model,
             &mut state.code.netlist,
             &mut state.code.netlist_open_documents,
             &mut state.runs,
+            deck_id,
             &library,
             state.workbench.messages(),
         )
         .expect("the library opens");
+        let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
         assert!(deck_files::show_deck(
             &mut state.model,
-            &mut state.code.netlist
+            &mut state.code.netlist,
+            deck_id
         ));
     }
-    assert_eq!(
-        state
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .unwrap()
-            .includes
-            .len(),
-        1
-    );
+    assert_eq!(state.code.netlist.decks.first().unwrap().includes.len(), 1);
 }
 
 /// An include found only in one of the project's include folders is what
@@ -593,11 +593,13 @@ fn a_nested_include_opens_from_the_folder_of_the_file_that_names_it() {
         "found from the folder of the file that names it before any check"
     );
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &named,
         state.workbench.messages(),
     )
@@ -894,11 +896,13 @@ fn an_include_deleted_on_disk_says_so_until_it_is_back() {
     let mut app = app_with_deck(&deck);
     app.state.workbench.activate(Workspace::Netlist);
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &include,
         state.workbench.messages(),
     )

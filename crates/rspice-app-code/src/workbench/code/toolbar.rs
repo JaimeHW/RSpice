@@ -390,8 +390,7 @@ fn generated_netlist_in_front(reads: &Reads<'_, SourceFeature>) -> bool {
 /// The open deck is in front.
 fn deck_in_front(reads: &Reads<'_, SourceFeature>) -> bool {
     let netlist = &reads.state.netlist;
-    matches!(netlist.front, NetlistTab::Deck(id)
-        if netlist.open_deck.as_ref().is_some_and(|deck| deck.id == id))
+    matches!(netlist.front, NetlistTab::Deck(id) if netlist.decks.contains(id))
 }
 
 /// A deck that is not open is in front: its file is missing, and the page
@@ -446,8 +445,7 @@ fn deck_file_in_front(reads: &Reads<'_, SourceFeature>) -> bool {
         && reads
             .state
             .netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .is_some_and(|deck| !deck.is_stored())
 }
 
@@ -466,7 +464,7 @@ fn compare_deck_menu(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
     use crate::workbench::MessageId;
     use crate::workbench::documents::netlist_document::{self, CompareSide};
 
-    let Some(deck) = cx.state.netlist.open_deck.as_ref() else {
+    let Some(deck) = cx.state.netlist.front_deck() else {
         return;
     };
     let id = deck.id;

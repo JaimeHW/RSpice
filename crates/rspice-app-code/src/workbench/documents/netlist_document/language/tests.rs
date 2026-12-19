@@ -705,11 +705,22 @@ const FIX_DECK: &str = "quick fix\nV1 out 0 1\nR1 out 0 1kk\n.op\n.end\n";
 /// finding's identity.
 fn validated_fix_state() -> (SourceHarness, uuid::Uuid) {
     let mut harness = harness();
-    harness.state.netlist.open_deck =
-        Some(crate::workbench::documents::deck_files::OpenDeck::in_memory("C:/p/fix.sp", FIX_DECK));
+    harness
+        .state
+        .netlist
+        .decks
+        .put(crate::workbench::documents::deck_files::OpenDeck::in_memory("C:/p/fix.sp", FIX_DECK));
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     assert!(crate::workbench::documents::deck_files::show_deck(
         &mut harness.model,
-        &mut harness.state.netlist
+        &mut harness.state.netlist,
+        deck_id
     ));
     harness.state.netlist.revision = 7;
 

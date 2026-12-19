@@ -120,7 +120,7 @@ fn file_text(
     identity: Option<&str>,
 ) -> Option<String> {
     if root == NetlistRoot::Deck {
-        let deck = netlist.open_deck.as_ref()?;
+        let deck = netlist.front_deck()?;
         return deck
             .file(identity)
             .map(|file| file.text.as_str().to_owned())
@@ -381,8 +381,8 @@ impl DeckRename {
             .collect::<std::collections::BTreeSet<_>>()
             .len();
         let writable = netlist
-            .open_deck
-            .iter()
+            .front_deck()
+            .into_iter()
             .flat_map(|deck| {
                 deck.includes
                     .iter()
@@ -704,7 +704,7 @@ pub(crate) fn still_current(
 fn deck_revision(model: &Model, netlist: &NetlistDocumentState) -> Option<u64> {
     let root = netlist.front.root_kind();
     if root == NetlistRoot::Deck {
-        return netlist.open_deck.as_ref().map(|_| netlist.revision);
+        return netlist.front_deck().map(|_| netlist.revision);
     }
     canonical_root_document_in(model, netlist, root).map(|document| document.revision().get())
 }

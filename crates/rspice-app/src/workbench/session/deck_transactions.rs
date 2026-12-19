@@ -359,7 +359,7 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let messages = self.workbench.messages();
-            let Some(deck) = self.code.netlist.open_deck.as_ref() else {
+            let Some(deck) = self.code.netlist.front_deck() else {
                 self.prompt(messages.text(MessageId::NetlistNoDeckOpen));
                 return false;
             };
@@ -375,7 +375,7 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn choose_save_as_path(&mut self) -> bool {
         let messages = self.workbench.messages();
-        let Some(deck) = self.code.netlist.open_deck.as_ref() else {
+        let Some(deck) = self.code.netlist.front_deck() else {
             return false;
         };
         let folder = if deck.is_stored() {
@@ -719,9 +719,9 @@ impl AppState {
         let shown = std::path::absolute(path).is_ok_and(|path| {
             self.code
                 .netlist
-                .open_deck
-                .as_ref()
-                .is_some_and(|open| open.root.path == path)
+                .decks
+                .iter()
+                .any(|open| open.root.path == path)
         });
         // The deck already open comes to the front without a second read.
         if !shown && rspice_app_code::workbench::documents::deck_files::reads_decks_away() {
@@ -819,8 +819,7 @@ impl AppState {
         let Some((id, revision)) = self
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .map(|deck| (deck.id, deck.root.text.revision()))
         else {
             return;
@@ -834,7 +833,7 @@ impl AppState {
             if current {
                 match found {
                     Found::Digest(digest) => {
-                        if let Some(deck) = self.code.netlist.open_deck.as_mut() {
+                        if let Some(deck) = self.code.netlist.decks.get_mut(id) {
                             deck.root.take_digest(compared, digest);
                         }
                     }
@@ -866,7 +865,7 @@ impl AppState {
             return;
         }
         self.shell.saved_text.compared = Some((id, revision));
-        let Some(deck) = self.code.netlist.open_deck.as_ref() else {
+        let Some(deck) = self.code.netlist.decks.get(id) else {
             return;
         };
         let (text, line_ending) = (deck.root.text.clone(), deck.root.line_ending);
@@ -897,7 +896,7 @@ impl AppState {
     /// differs from it.
     #[cfg(not(target_arch = "wasm32"))]
     fn saved_deck_text(&self) -> Option<SavedText> {
-        let deck = self.code.netlist.open_deck.as_ref()?;
+        let deck = self.code.netlist.front_deck()?;
         if !deck.is_stored() {
             return deck.root.wants_digest().then_some(SavedText::File);
         }
@@ -930,8 +929,7 @@ impl AppState {
         let Some(id) = self
             .code
             .netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .filter(|deck| deck.is_stored())
             .map(|deck| deck.id)
         else {
@@ -990,13 +988,7 @@ impl AppState {
             );
             return;
         }
-        if self
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .is_some_and(|deck| deck.id == id)
-        {
+        if self.code.netlist.decks.contains(id) {
             let messages = self.workbench.messages();
             self.record(
                 LogSeverity::Info,

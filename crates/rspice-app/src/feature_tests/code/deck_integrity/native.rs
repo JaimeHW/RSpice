@@ -210,7 +210,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
             .code
             .deck_drafts
             .tick(
-                app.state.code.netlist.open_deck.as_ref(),
+                app.state.code.netlist.decks.first(),
                 period,
                 time,
                 &ctx,
@@ -248,7 +248,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     *app.state.code.deck_drafts = Default::default();
     // Remove only editor state to model a subsequent launch.
     let clean = deck_files::read_file(&original, app.state.workbench.messages()).unwrap();
-    let deck = app.state.code.netlist.open_deck.as_mut().unwrap();
+    let deck = app.state.code.netlist.decks.first_mut().unwrap();
     deck.root = clean;
     deck.includes.clear();
     folder.write("A/models.inc", OTHER);
@@ -287,7 +287,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
             .unwrap();
         std::thread::sleep(Duration::from_millis(2));
     }
-    let deck = app.state.code.netlist.open_deck.as_ref().unwrap();
+    let deck = app.state.code.netlist.decks.first().unwrap();
     assert!(deck.root.text.contains("3k"));
     assert_eq!(deck.includes[0].text, CHANGED);
     assert!(deck.includes[0].disk_change.is_some());
@@ -380,7 +380,7 @@ fn native_nested_file_timings() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             edit(&mut app, &format!("* {mode} {iteration}\n{root}"));
             let now = Instant::now();
-            let deck = app.state.code.netlist.open_deck.as_ref();
+            let deck = app.state.code.netlist.decks.first();
             app.state
                 .code
                 .deck_drafts
@@ -542,7 +542,19 @@ fn native_project_and_run_timings() {
                 edit(&mut run, &changed);
                 include(&mut run, &dir, "A/lib/more/n0.inc", &nested);
                 if tab == "root" {
-                    deck_files::show_deck(&mut run.state.model, &mut run.state.code.netlist);
+                    let deck_id = run
+                        .state
+                        .code
+                        .netlist
+                        .decks
+                        .first()
+                        .expect("a deck is open")
+                        .id;
+                    deck_files::show_deck(
+                        &mut run.state.model,
+                        &mut run.state.code.netlist,
+                        deck_id,
+                    );
                 }
                 if cached {
                     // Establish current diagnostics without changing disk bytes.

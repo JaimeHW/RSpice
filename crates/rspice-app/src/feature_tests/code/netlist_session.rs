@@ -66,11 +66,13 @@ fn working_app(deck: &Path, include: &Path) -> RSpiceApp {
         .preferences
         .set_toggle(TogglePreference::EditorWordWrap, true);
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     rspice_app_code::workbench::documents::deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         include,
         state.workbench.messages(),
     )
@@ -79,6 +81,7 @@ fn working_app(deck: &Path, include: &Path) -> RSpiceApp {
         rspice_app_code::workbench::documents::deck_files::show_deck(
             &mut state.model,
             &mut state.code.netlist,
+            deck_id
         )
     );
     let ctx = themed_context();
@@ -138,8 +141,8 @@ fn a_launch_reopens_the_netlist_workspace_as_the_last_one_left_it() {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .id;
     let front = NetlistTab::Deck(deck_id);
@@ -156,7 +159,7 @@ fn a_launch_reopens_the_netlist_workspace_as_the_last_one_left_it() {
     assert_eq!(state.code.netlist.front, front);
     assert_eq!(state.code.netlist.cursor_line, 139);
     assert_eq!(
-        state.code.netlist.open_deck.as_ref().map(|deck| deck.id),
+        state.code.netlist.decks.first().map(|deck| deck.id),
         Some(deck_id)
     );
     assert!(
@@ -193,7 +196,7 @@ fn a_launch_reading_its_deck_away_from_the_frame_reopens_the_workspace_over_it()
     let ctx = themed_context();
     let mut reopened = relaunch_on(&ctx, &mut app);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while reopened.state.code.netlist.open_deck.is_none() {
+    while reopened.state.code.netlist.decks.is_empty() {
         assert!(
             std::time::Instant::now() < deadline,
             "the deck never opened"
@@ -268,8 +271,8 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .id;
     std::fs::remove_file(&deck).expect("the deck's file goes");

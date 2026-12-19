@@ -533,7 +533,7 @@ fn save_as_files_writes_each_file_where_the_deck_reads_it_and_the_project_keeps_
     assert!(read(&["amp", "lib", "corners.lib"]).is_err());
     let content = &state.model.workspace.content;
     assert!(content.decks[0].is_file(&path, content.project.data_root()));
-    let open = state.code.netlist.open_deck.as_ref().expect("open");
+    let open = state.code.netlist.decks.first().expect("open");
     assert!(!open.is_stored());
     assert_eq!(open.root.path, path);
     let netlist = dispatched(&mut state).expect("the deck runs from the disk");
@@ -563,13 +563,5 @@ fn save_as_files_refuses_a_line_that_reaches_above_the_disk() {
     assert!(said.contains("Line 2 of deep.cir"), "{said}");
     assert!(said.contains("above the top of the disk"), "{said}");
     assert!(!path.exists());
-    assert!(
-        state
-            .code
-            .netlist
-            .open_deck
-            .as_ref()
-            .expect("open")
-            .is_stored()
-    );
+    assert!(state.code.netlist.decks.first().expect("open").is_stored());
 }

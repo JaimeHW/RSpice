@@ -74,7 +74,7 @@ pub fn editor_id_in(model: &super::Model, netlist: &super::NetlistDocumentState)
             .generated_document
             .as_ref()
             .map(|document| document.id()),
-        super::NetlistRoot::Deck => netlist.open_deck.as_ref().map(|deck| deck.tab_id()),
+        super::NetlistRoot::Deck => netlist.front_deck().map(|deck| deck.tab_id()),
         super::NetlistRoot::Comparison | super::NetlistRoot::RunInput => None,
     };
     match (document_id, netlist.front.include()) {
@@ -102,18 +102,17 @@ pub fn open_editor_ids_in(
 ) -> Vec<egui::Id> {
     use crate::workbench::state::WorkspaceDocumentId;
     let base = egui::Id::new("rspice.netlist.editor.text");
-    let roots = [
-        model
-            .netlist_artifacts
-            .generated_document
-            .as_ref()
-            .map(|document| document.id()),
-        netlist.open_deck.as_ref().map(|deck| deck.tab_id()),
-    ];
+    let roots = model
+        .netlist_artifacts
+        .generated_document
+        .as_ref()
+        .map(|document| document.id())
+        .into_iter()
+        .chain(netlist.decks.iter().map(|deck| deck.tab_id()));
     let mut open = ["generated", "owned", "run-snapshot"]
         .map(|name| base.with(name))
         .to_vec();
-    open.extend(roots.into_iter().flatten().map(|id| base.with(id)));
+    open.extend(roots.map(|id| base.with(id)));
     open.extend(open_documents.iter().filter_map(|document| match document {
         WorkspaceDocumentId::NetlistDependency {
             root,
@@ -881,7 +880,7 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
     // and the deck weighed again with them: their indexes are the deck's,
     // unless the reader chose to index it anyway.
     if let Some((id, read)) = checked.read_includes
-        && let Some(deck) = netlist.open_deck.as_mut().filter(|deck| deck.id == id)
+        && let Some(deck) = netlist.decks.get_mut(id)
         && !Arc::ptr_eq(&deck.read_includes, &read)
     {
         deck.read_includes = read;
@@ -1377,8 +1376,7 @@ impl SourceCheck {
             source_path,
             include_search: model.include_search_chain(),
             editor_sources: netlist
-                .open_deck
-                .as_ref()
+                .front_deck()
                 .filter(|deck| !deck.is_stored())
                 .into_iter()
                 .flat_map(|deck| &deck.includes)
@@ -1395,8 +1393,7 @@ impl SourceCheck {
             messages,
             machine: rspice_simulation::execution::run_memory::machine_memory(),
             read_before: netlist
-                .open_deck
-                .as_ref()
+                .front_deck()
                 .filter(|_| netlist.front.root_kind() == super::NetlistRoot::Deck && !is_dependency)
                 .map(|deck| (deck.id, Arc::clone(&deck.read_includes))),
         }

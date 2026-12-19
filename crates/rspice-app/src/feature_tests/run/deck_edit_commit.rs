@@ -71,8 +71,8 @@ fn committed(replay: &Replay) -> String {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .root
         .text
@@ -367,8 +367,8 @@ fn file_text(replay: &Replay, include: Option<&str>) -> String {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .and_then(|deck| deck.file(include))
         .map(|file| file.text.as_str().to_owned())
         .expect("the file is open")

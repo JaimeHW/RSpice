@@ -47,11 +47,13 @@ fn setup() -> (RSpiceApp, Folder) {
 /// Bring `models.inc` to the front on its tab.
 fn show_models(app: &mut RSpiceApp, folder: &Folder) {
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &folder.0.join("models.inc"),
         state.workbench.messages(),
     )
@@ -72,9 +74,11 @@ fn edit_include(app: &mut RSpiceApp, folder: &Folder, text: &str) {
 /// Bring the deck to the front and type `text` into it.
 fn edit_deck(app: &mut RSpiceApp, text: &str) {
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     assert!(deck_files::show_deck(
         &mut state.model,
-        &mut state.code.netlist
+        &mut state.code.netlist,
+        deck_id
     ));
     assert!(edit_deck_file(
         &mut state.model,
@@ -104,7 +108,7 @@ fn close(app: &mut RSpiceApp, name: &str) -> bool {
 }
 
 fn deck(app: &RSpiceApp) -> &deck_files::OpenDeck {
-    app.state.code.netlist.open_deck.as_ref().unwrap()
+    app.state.code.netlist.decks.first().unwrap()
 }
 
 /// The question's title, as the dialog shows it.
@@ -340,9 +344,11 @@ fn after_dont_save_on_an_include_undo_touches_nothing_of_it() {
     let edited = DECK.replace("1k", "2k");
     let messages = app.state.workbench.messages();
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     assert!(deck_files::show_deck(
         &mut state.model,
-        &mut state.code.netlist
+        &mut state.code.netlist,
+        deck_id
     ));
     replace_deck_files(
         &mut state.model,

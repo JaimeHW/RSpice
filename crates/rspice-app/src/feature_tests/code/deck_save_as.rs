@@ -46,7 +46,7 @@ fn save_deck_as_writes_the_deck_where_asked_and_the_project_reads_it_from_there(
 
     assert_eq!(std::fs::read(&new).expect("the new deck"), LEGACY_EDITED);
     assert_eq!(std::fs::read(&old).expect("the old deck"), LEGACY);
-    let deck = app.state.code.netlist.open_deck.as_ref().expect("open");
+    let deck = app.state.code.netlist.decks.first().expect("open");
     assert_eq!(deck.root.path, new);
     assert!(!deck.root.dirty);
     assert_eq!(deck.root.encoding, TextEncoding::Latin1);
@@ -98,7 +98,7 @@ fn the_generated_netlist_saved_as_a_deck_names_the_design_and_opens_as_a_deck() 
         format!("* {design} netlist, saved as a deck 2026-11-18 12:00 UTC")
     );
     assert_eq!(rest.trim_end(), generated.trim_end());
-    let deck = app.state.code.netlist.open_deck.as_ref().expect("open");
+    let deck = app.state.code.netlist.decks.first().expect("open");
     assert_eq!(deck.root.path, path);
     assert!(
         matches!(app.state.code.netlist.front, NetlistTab::Deck(_)),

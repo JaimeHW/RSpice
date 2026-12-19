@@ -82,9 +82,15 @@ impl DeckChoice {
     /// project's own questions cover.
     #[must_use]
     pub fn closing(netlist: &NetlistDocumentState, tab: &WorkspaceDocumentId) -> Option<Self> {
+        let root = match tab {
+            WorkspaceDocumentId::NetlistOwned(id) => *id,
+            WorkspaceDocumentId::NetlistDependency { root, .. } => *root,
+            _ => return None,
+        };
         let deck = netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .iter()
+            .find(|deck| deck.tab_id() == root)
             .filter(|deck| !deck.is_stored())?;
         let files = match tab {
             WorkspaceDocumentId::NetlistOwned(id) if *id == deck.tab_id() => unsaved_files(deck),
@@ -113,10 +119,7 @@ impl DeckChoice {
     /// as text, whose edits are the project's.
     #[must_use]
     pub fn replacing(netlist: &NetlistDocumentState, then: AfterDeckChoice) -> Option<Self> {
-        let deck = netlist
-            .open_deck
-            .as_ref()
-            .filter(|deck| !deck.is_stored())?;
+        let deck = netlist.decks.iter().find(|deck| !deck.is_stored())?;
         let same = match &then {
             AfterDeckChoice::OpenDeckAt(path, _) => {
                 std::path::absolute(path).is_ok_and(|path| path == deck.root.path)
@@ -139,7 +142,7 @@ impl DeckChoice {
     /// question asks first.
     #[must_use]
     pub fn reverting(netlist: &NetlistDocumentState) -> Option<Self> {
-        let deck = netlist.open_deck.as_ref()?;
+        let deck = netlist.front_deck()?;
         let (include, file) = front_file(netlist)?;
         reverts(file).then(|| Self {
             deck: deck.id,
@@ -159,16 +162,12 @@ impl DeckChoice {
     /// edited again while it was being saved.
     #[must_use]
     pub fn still_unsaved(&self, netlist: &NetlistDocumentState) -> bool {
-        netlist
-            .open_deck
-            .as_ref()
-            .filter(|deck| deck.id == self.deck)
-            .is_some_and(|deck| {
-                self.files
-                    .iter()
-                    .filter_map(|key| deck.file(key.as_deref()))
-                    .any(OpenFile::holds_unsaved_work)
-            })
+        netlist.decks.get(self.deck).is_some_and(|deck| {
+            self.files
+                .iter()
+                .filter_map(|key| deck.file(key.as_deref()))
+                .any(OpenFile::holds_unsaved_work)
+        })
     }
 
     /// Whether the question asks about closing `tab`.
@@ -185,10 +184,7 @@ impl DeckChoice {
         netlist: &NetlistDocumentState,
         messages: MessageCatalog,
     ) -> (String, String, Vec<String>) {
-        let deck = netlist
-            .open_deck
-            .as_ref()
-            .filter(|deck| deck.id == self.deck);
+        let deck = netlist.decks.get(self.deck);
         let names = self
             .files
             .iter()
@@ -273,8 +269,7 @@ pub fn front_file(netlist: &NetlistDocumentState) -> Option<(Option<&str>, &Open
     }
     let include = netlist.front.include();
     netlist
-        .open_deck
-        .as_ref()
+        .front_deck()
         .filter(|deck| !deck.is_stored())?
         .file(include)
         .map(|file| (include, file))
@@ -296,7 +291,7 @@ fn unsaved_files(deck: &OpenDeck) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Don't save: let the unsaved work in `files` of the open deck go. An
+/// Don't save: let the unsaved work in `files` of the open deck `deck` go. An
 /// include is no longer held open, so the check and a run read it from
 /// disk, as they read any include not opened, and its Undo steps go with
 /// it. The deck itself is read again from disk away from the frame
@@ -306,10 +301,12 @@ fn unsaved_files(deck: &OpenDeck) -> Vec<Option<String>> {
 pub fn drop_edits(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
+    deck: DeckId,
     files: &[Option<String>],
     messages: MessageCatalog,
 ) -> Result<Option<Reread>, String> {
-    let Some(deck) = netlist.open_deck.as_mut() else {
+    let id = deck;
+    let Some(deck) = netlist.decks.get_mut(id) else {
         return Ok(None);
     };
     let held = deck.includes.len();
@@ -330,7 +327,7 @@ pub fn drop_edits(
     if !reread_root {
         return Ok(None);
     }
-    Reread::start(netlist, None, false, messages).map(Some)
+    Reread::start(netlist, id, None, false, messages).map(Some)
 }
 
 /// A file of the open deck read again from disk away from the frame, to
@@ -352,18 +349,19 @@ pub struct Reread {
 }
 
 impl Reread {
-    /// Read the file `include` names (the deck itself for `None`) again,
-    /// away from the frame; `undoable` says whether Undo brings back the
-    /// text it replaces.
+    /// Read the file `include` names (the deck itself for `None`) of the
+    /// open deck `deck` again, away from the frame; `undoable` says whether
+    /// Undo brings back the text it replaces.
     pub fn start(
         netlist: &NetlistDocumentState,
+        deck: DeckId,
         include: Option<&str>,
         undoable: bool,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
         let deck = netlist
-            .open_deck
-            .as_ref()
+            .decks
+            .get(deck)
             .ok_or_else(|| not_open(messages, include))?;
         let file = deck
             .file(include)
@@ -430,9 +428,8 @@ impl Reread {
             Err(error) => return Some(Err(error.text(self.messages))),
         };
         let current = netlist
-            .open_deck
-            .as_ref()
-            .filter(|deck| deck.id == self.deck)
+            .decks
+            .get(self.deck)
             .and_then(|deck| deck.file(self.include.as_deref()))
             .is_some_and(|file| {
                 file.path == self.path
@@ -444,6 +441,7 @@ impl Reread {
                 take_disk_text(
                     model,
                     netlist,
+                    self.deck,
                     self.include.as_deref(),
                     change,
                     self.messages,
@@ -464,8 +462,8 @@ impl Reread {
         change: DiskChange,
     ) {
         let Some(file) = netlist
-            .open_deck
-            .as_mut()
+            .decks
+            .get_mut(self.deck)
             .and_then(|deck| deck.file_mut(self.include.as_deref()))
         else {
             return;
@@ -486,8 +484,8 @@ impl Reread {
         if crate::workbench::documents::netlist_document::active_deck_file_in(netlist)
             .is_some_and(|shown| shown.path == self.path)
             && let Some(shown) = netlist
-                .open_deck
-                .as_ref()
+                .decks
+                .get(self.deck)
                 .and_then(|deck| deck.file(self.include.as_deref()))
         {
             model.simulation.source.netlist_content = shown.text.clone();
@@ -498,7 +496,7 @@ impl Reread {
         );
         netlist.revision = netlist.revision.wrapping_add(1);
         model.invalidate_source_evidence();
-        if let Some(deck) = netlist.open_deck.as_ref() {
+        if let Some(deck) = netlist.decks.get(self.deck) {
             netlist.language_off = super::super::deck_memory::LanguageOff::as_opened(deck);
         }
     }

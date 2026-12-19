@@ -129,9 +129,8 @@ fn side_text(
 ) -> Result<(String, String), String> {
     let open_deck = |id| {
         netlist
-            .open_deck
-            .as_ref()
-            .filter(|deck| deck.id == id)
+            .decks
+            .get(id)
             .ok_or_else(|| messages.text(MessageId::NetlistDeckClosed))
     };
     match side {
@@ -261,10 +260,13 @@ fn return_to_working_deck(
     netlist: &mut NetlistDocumentState,
     root: &NetlistTab,
 ) {
-    let deck = netlist
-        .open_deck
-        .as_ref()
-        .map(|deck| (deck.id, deck.root.text.clone()));
+    let deck = match root.root() {
+        NetlistTab::Deck(id) => netlist
+            .decks
+            .get(id)
+            .map(|deck| (deck.id, deck.root.text.clone())),
+        _ => None,
+    };
     match (root.root(), deck) {
         (NetlistTab::Deck(id), Some((open, source))) if id == open => {
             netlist.front = NetlistTab::Deck(id);

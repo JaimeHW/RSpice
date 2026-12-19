@@ -50,11 +50,13 @@ fn edit(app: &mut RSpiceApp, text: &str) {
 
 fn include(app: &mut RSpiceApp, folder: &Folder, path: &str, text: &str) {
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &folder.0.join(path),
         state.workbench.messages(),
     )
@@ -63,7 +65,7 @@ fn include(app: &mut RSpiceApp, folder: &Folder, path: &str, text: &str) {
 }
 
 fn root(app: &RSpiceApp) -> &deck_files::OpenFile {
-    &app.state.code.netlist.open_deck.as_ref().unwrap().root
+    &app.state.code.netlist.decks.first().unwrap().root
 }
 
 #[test]
@@ -119,7 +121,7 @@ fn check_reads_the_nested_editor_and_leaves_every_file_untouched() {
         ".model wrong d is=7e-14\n"
     );
     assert_eq!(fs::metadata(nested).unwrap().modified().unwrap(), before);
-    let file = &app.state.code.netlist.open_deck.as_ref().unwrap().includes[0];
+    let file = &app.state.code.netlist.decks.first().unwrap().includes[0];
     assert!(file.dirty && file.pending_save.is_none() && file.disk.is_some());
 }
 
@@ -149,11 +151,13 @@ fn save_all_includes_disk_only_edits_and_close_waits_for_the_write() {
 fn save_all_writes_again_an_include_deleted_on_disk() {
     let (mut app, folder) = setup(LIB);
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &folder.0.join("A/models.inc"),
         state.workbench.messages(),
     )
@@ -165,7 +169,7 @@ fn save_all_writes_again_an_include_deleted_on_disk() {
     frame(&ctx, &mut app, DESKTOP);
     app.state.workbench.activate(Workspace::Netlist);
     frame(&ctx, &mut app, DESKTOP);
-    let file = &app.state.code.netlist.open_deck.as_ref().unwrap().includes[0];
+    let file = &app.state.code.netlist.decks.first().unwrap().includes[0];
     assert!(file.deleted && !file.dirty);
     assert!(!app.state.closing_loses_nothing());
 
@@ -175,7 +179,7 @@ fn save_all_writes_again_an_include_deleted_on_disk() {
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         MODEL
     );
-    assert!(!app.state.code.netlist.open_deck.as_ref().unwrap().includes[0].deleted);
+    assert!(!app.state.code.netlist.decks.first().unwrap().includes[0].deleted);
     assert!(app.state.closing_loses_nothing());
 }
 
@@ -300,7 +304,7 @@ fn a_partial_save_keeps_unsaved_tabs_open_and_reports_the_completed_write() {
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         CHANGED
     );
-    assert!(!app.state.code.netlist.open_deck.as_ref().unwrap().includes[0].dirty);
+    assert!(!app.state.code.netlist.decks.first().unwrap().includes[0].dirty);
     let failure = format!("{:?}", app.state.raised_notices());
     assert!(
         failure.contains("models.inc") && failure.contains("main.cir"),
@@ -341,9 +345,18 @@ fn save_as_requires_a_choice_and_separate_replacement_consent() {
     for choice in [None, Some(Links::Copy), Some(Links::Original)] {
         let (mut app, folder) = setup(LIB);
         include(&mut app, &folder, "A/models.inc", CHANGED);
+        let deck_id = app
+            .state
+            .code
+            .netlist
+            .decks
+            .first()
+            .expect("a deck is open")
+            .id;
         assert!(deck_files::show_deck(
             &mut app.state.model,
-            &mut app.state.code.netlist
+            &mut app.state.code.netlist,
+            deck_id
         ));
         let path = folder.0.join("B/main.cir");
         assert!(!app.state.save_deck_as_at(&path));
@@ -455,7 +468,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
             .code
             .deck_drafts
             .tick(
-                app.state.code.netlist.open_deck.as_ref(),
+                app.state.code.netlist.decks.first(),
                 period,
                 time,
                 &context,
@@ -471,7 +484,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
         .code
         .deck_drafts
         .tick(
-            state.code.netlist.open_deck.as_ref(),
+            state.code.netlist.decks.first(),
             period,
             now,
             &context,
@@ -490,7 +503,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
             state.workbench.messages(),
         )
         .unwrap();
-    let deck = state.code.netlist.open_deck.as_ref().unwrap();
+    let deck = state.code.netlist.decks.first().unwrap();
     assert!(deck.root.dirty && deck.root.text.contains("2k"));
     let inc = &deck.includes[0];
     assert!(inc.dirty && inc.disk_change.is_some());

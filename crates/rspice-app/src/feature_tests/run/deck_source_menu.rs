@@ -37,8 +37,8 @@ fn deck_page() -> Replay {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .root
         .text

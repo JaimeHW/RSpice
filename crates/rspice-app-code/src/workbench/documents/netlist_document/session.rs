@@ -61,7 +61,7 @@ impl NetlistSession {
         if let Some(pending) = &netlist.pending_session {
             return pending.clone();
         }
-        let deck_root = netlist.open_deck.as_ref().map(|deck| deck.tab_id());
+        let deck_root = netlist.decks.first().map(|deck| deck.tab_id());
         let includes_of = |owner: Option<NetlistDocumentId>| {
             let mut paths = open_documents
                 .iter()
@@ -78,8 +78,8 @@ impl NetlistSession {
         };
         let mut session = Self {
             deck: netlist
-                .open_deck
-                .as_ref()
+                .decks
+                .first()
                 .map(|deck| deck.id)
                 .or(netlist.unreadable_deck)
                 .or_else(|| netlist.reading_deck.as_ref().map(|reading| reading.id)),
@@ -177,9 +177,9 @@ pub fn reopen(
     // is the reader's choice: it stays in front, and the last launch's tabs
     // give way to it.
     if netlist
-        .open_deck
-        .as_ref()
-        .is_some_and(|open| Some(open.id) != session.deck)
+        .decks
+        .iter()
+        .any(|open| Some(open.id) != session.deck)
     {
         return;
     }
@@ -200,17 +200,14 @@ pub fn reopen(
             netlist.pending_session = Some(session);
             return;
         }
-        if netlist
-            .open_deck
-            .as_ref()
-            .is_some_and(|open| open.id == deck)
-        {
+        if netlist.decks.contains(deck) {
             for path in &session.deck_includes {
                 if let Err(refusal) = crate::workbench::documents::deck_files::show_include(
                     model,
                     netlist,
                     open_documents,
                     runs,
+                    deck,
                     Path::new(path),
                     messages,
                 ) {
@@ -252,8 +249,8 @@ pub fn reopen(
     // The deck is the open one, or the one whose file is missing, which
     // stands on its tab as it would and which Run names.
     let deck = netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .map(|deck| deck.id)
         .or(netlist.unreadable_deck);
     netlist.deck_tab_closed =
@@ -289,7 +286,7 @@ fn reopen_deck(
             .as_ref()
             .is_some_and(|reading| reading.id == deck)
     };
-    if netlist.open_deck.is_some() || netlist.unreadable_deck == Some(deck) {
+    if !netlist.decks.is_empty() || netlist.unreadable_deck == Some(deck) {
         return true;
     }
     if !reading(netlist)
@@ -325,11 +322,11 @@ fn bring_to_front(
                 netlist.front = NetlistTab::Generated;
             }
         }
-        NetlistTab::Deck(_) => {
-            crate::workbench::documents::deck_files::show_deck(model, netlist);
+        NetlistTab::Deck(id) => {
+            crate::workbench::documents::deck_files::show_deck(model, netlist, *id);
         }
         NetlistTab::Include {
-            deck: Some(_),
+            deck: Some(id),
             path,
         } => {
             let _ = crate::workbench::documents::deck_files::show_include(
@@ -337,6 +334,7 @@ fn bring_to_front(
                 netlist,
                 open_documents,
                 runs,
+                *id,
                 Path::new(path),
                 messages,
             );
@@ -410,7 +408,7 @@ mod tests {
         let mut harness = harness();
         let opened = OpenDeck::in_memory("C:/p/new.cir", "new\n.end\n");
         let opened_id = opened.id;
-        harness.state.netlist.open_deck = Some(opened);
+        harness.state.netlist.decks.put(opened);
         let restored = DeckId::new();
         restore(
             &mut harness.state.netlist,
@@ -430,7 +428,7 @@ mod tests {
         );
 
         assert_eq!(
-            harness.state.netlist.open_deck.as_ref().map(|deck| deck.id),
+            harness.state.netlist.decks.first().map(|deck| deck.id),
             Some(opened_id)
         );
         assert_ne!(harness.state.netlist.front, NetlistTab::Deck(restored));

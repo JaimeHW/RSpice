@@ -29,9 +29,8 @@ pub(super) fn list(
     // The deck in front: the open one, or the one whose file is missing.
     let open = parts
         .netlist
-        .open_deck
-        .as_ref()
-        .map(|deck| deck.id)
+        .front_deck_id()
+        .or_else(|| parts.netlist.decks.first().map(|deck| deck.id))
         .or(match parts.netlist.front {
             crate::workbench::documents::netlist_document::NetlistTab::Deck(id) => Some(id),
             _ => None,

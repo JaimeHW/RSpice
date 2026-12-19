@@ -60,11 +60,13 @@ fn checked_deck(deck: &str, include: &str) -> (Folder, RSpiceApp) {
 /// The include brought to the front on its own tab, and checked.
 fn checked_include(folder: &Folder, app: &mut RSpiceApp) {
     let state = &mut app.state;
+    let deck_id = state.code.netlist.decks.first().expect("a deck is open").id;
     deck_files::show_include(
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
         &mut state.runs,
+        deck_id,
         &folder.0.join("models.inc"),
         state.workbench.messages(),
     )

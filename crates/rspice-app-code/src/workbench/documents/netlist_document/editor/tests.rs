@@ -20,11 +20,22 @@ fn show_state(ui: &mut Ui, harness: &mut SourceHarness) -> egui::Response {
 
 /// Open `text` as the deck at `path`, in front of the editor.
 fn open_deck(harness: &mut SourceHarness, path: impl Into<PathBuf>, text: impl Into<String>) {
-    harness.state.netlist.open_deck =
-        Some(crate::workbench::documents::deck_files::OpenDeck::in_memory(path, text));
+    harness
+        .state
+        .netlist
+        .decks
+        .put(crate::workbench::documents::deck_files::OpenDeck::in_memory(path, text));
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     assert!(crate::workbench::documents::deck_files::show_deck(
         &mut harness.model,
-        &mut harness.state.netlist
+        &mut harness.state.netlist,
+        deck_id
     ));
 }
 
@@ -1261,7 +1272,7 @@ fn editor_commit_rejects_generated_artifact_mutation() {
         2.5,
         true,
     );
-    assert!(harness.state.netlist.open_deck.is_none());
+    assert!(harness.state.netlist.decks.is_empty());
     assert_eq!(
         harness.model.netlist_artifacts.generated_source,
         "generated\n.op\n.end\n"
@@ -1295,8 +1306,8 @@ fn editor_commit_edits_the_open_deck_and_keeps_its_file() {
     let deck = harness
         .state
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck stays open");
     assert_eq!(deck.root.text, "deck\n.tran 1n 1u\n.end\n");
     assert_eq!(deck.root.path, std::path::Path::new("C:/p/amp.cir"));
@@ -1337,8 +1348,8 @@ fn editor_commit_over_a_document_no_longer_in_front_is_dropped() {
     let deck = harness
         .state
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck stays open");
     assert_eq!(deck.root.text, "deck\n.op\n.end\n");
     assert!(!deck.root.dirty);
@@ -1722,8 +1733,8 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
     let root = harness
         .state
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .map(|deck| deck.tab_id())
         .unwrap();
     let deck_editor = editor_id_in(&harness.model, &harness.state.netlist);
@@ -1763,7 +1774,7 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
         .netlist_open_documents
         .insert(include_tab.clone());
     harness.state.netlist.front = super::super::NetlistTab::Include {
-        deck: harness.state.netlist.open_deck.as_ref().map(|deck| deck.id),
+        deck: harness.state.netlist.decks.first().map(|deck| deck.id),
         path: "a.inc".to_owned(),
     };
     harness.model.simulation.source.netlist_content = "* a.inc\nR9 x 0 1k\n".into();

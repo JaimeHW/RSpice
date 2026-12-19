@@ -1158,8 +1158,7 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
         let owner = owner.or_else(|| {
             parts
                 .netlist
-                .open_deck
-                .as_ref()
+                .front_deck()
                 .map(|deck| deck.root.path.clone())
         })?;
         deck_files::resolve_include(parts.model, &owner, requested)
@@ -1169,11 +1168,16 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
             .messages
             .format(MessageId::NetlistIncludeNotFound, &[("name", requested)])
     })?;
+    let deck = parts
+        .netlist
+        .front_deck_id()
+        .ok_or_else(|| parts.messages.text(MessageId::NetlistNoDeckOpen))?;
     deck_files::show_include(
         parts.model,
         parts.netlist,
         parts.open_documents,
         parts.runs,
+        deck,
         &path,
         parts.messages,
     )
@@ -1188,9 +1192,7 @@ fn outline_heading(
 ) -> String {
     if let Some(include) = netlist.front.include() {
         let opened = netlist
-            .open_deck
-            .as_ref()
-            .filter(|_| netlist.front.shows_deck())
+            .front_deck()
             .and_then(|deck| deck.include(include))
             .map(crate::workbench::documents::deck_files::OpenFile::name);
         let retained = || {
@@ -1220,8 +1222,7 @@ pub(crate) fn active_netlist_artifact_name(
         // Named as its tab names it.
         NetlistRoot::Generated => messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
         NetlistRoot::Deck => netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .map(|deck| deck.root.name())
             .or_else(|| {
                 model
@@ -1285,8 +1286,7 @@ pub(super) struct IncludeRowFacts {
 fn kept_with_deck(netlist: &NetlistDocumentState, path: &std::path::Path) -> bool {
     let kept = rspice_design::deck::stored_file_path(path);
     netlist
-        .open_deck
-        .as_ref()
+        .front_deck()
         .and_then(|deck| deck.stored_files.as_ref())
         .is_some_and(|files| files.iter().any(|file| file.path == kept))
 }

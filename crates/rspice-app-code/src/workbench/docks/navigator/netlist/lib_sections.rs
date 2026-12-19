@@ -219,7 +219,7 @@ mod tests {
 
     /// The open deck's text, as the session holds it.
     fn deck_text(harness: &SourceHarness) -> &str {
-        &harness.state.netlist.open_deck.as_ref().unwrap().root.text
+        &harness.state.netlist.decks.first().unwrap().root.text
     }
 
     const ROOT: &str =
@@ -260,8 +260,23 @@ mod tests {
         let mut harness = harness();
         harness.model.netlist_artifacts.generated_source = root.to_owned();
         harness.model.netlist_artifacts.generated_document = Some(generated);
-        harness.state.netlist.open_deck = Some(OpenDeck::in_memory("C:/p/corner.cir", root));
-        assert!(show_deck(&mut harness.model, &mut harness.state.netlist));
+        harness
+            .state
+            .netlist
+            .decks
+            .put(OpenDeck::in_memory("C:/p/corner.cir", root));
+        let deck_id = harness
+            .state
+            .netlist
+            .decks
+            .first()
+            .expect("a deck is open")
+            .id;
+        assert!(show_deck(
+            &mut harness.model,
+            &mut harness.state.netlist,
+            deck_id
+        ));
         harness
             .model
             .workspace
@@ -330,7 +345,7 @@ mod tests {
              written"
         );
         assert!(
-            harness.state.netlist.open_deck.as_ref().unwrap().root.dirty,
+            harness.state.netlist.decks.first().unwrap().root.dirty,
             "a rewritten card is an unsaved change"
         );
 

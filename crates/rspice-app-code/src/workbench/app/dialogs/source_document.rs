@@ -81,7 +81,7 @@ pub(crate) fn generated_deck_refusal(
     netlist: &NetlistDocumentState,
 ) -> Option<MessageId> {
     netlist
-        .open_deck
+        .front_deck()
         .is_none()
         .then_some(MessageId::NetlistManageGenerated)
 }

@@ -95,14 +95,14 @@ fn run_away_from_the_netlist_workspace_opens_a_deck_the_launch_has_not_read() {
     let mut reopened = relaunch(&mut app);
     assert_eq!(reopened.state.workbench.workspace, Workspace::Project);
     assert!(
-        reopened.state.code.netlist.open_deck.is_none(),
+        reopened.state.code.netlist.decks.is_empty(),
         "the Project workspace has not opened the deck"
     );
 
     reopened.execute_command_key(ids::RUN_SIMULATION);
 
     assert!(
-        reopened.state.code.netlist.open_deck.is_some(),
+        !reopened.state.code.netlist.decks.is_empty(),
         "Run opened the deck"
     );
     assert!(deck_run_started(&reopened), "Run runs the deck");
@@ -143,8 +143,8 @@ fn a_missing_deck_refuses_run_from_the_project_workspace_with_its_reason() {
         .state
         .code
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("the deck is open")
         .root
         .path

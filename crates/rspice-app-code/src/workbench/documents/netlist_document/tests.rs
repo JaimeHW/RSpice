@@ -26,7 +26,7 @@ fn deck_state() -> SourceHarness {
 
 /// The open deck's text and its include's, as the session holds them.
 fn deck_texts(harness: &SourceHarness) -> (String, String) {
-    let deck = harness.state.netlist.open_deck.as_ref().unwrap();
+    let deck = harness.state.netlist.decks.first().unwrap();
     (
         deck.root.text.as_str().to_owned(),
         deck.include(DECK_INCLUDE).unwrap().text.as_str().to_owned(),
@@ -118,13 +118,29 @@ fn reactivating_the_open_deck_preserves_validation_evidence() {
     });
     let validation = harness.model.netlist_artifacts.validation.clone();
 
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     assert!(crate::workbench::documents::deck_files::show_deck(
         &mut harness.model,
-        &mut harness.state.netlist
+        &mut harness.state.netlist,
+        deck_id
     ));
+    let deck_id = harness
+        .state
+        .netlist
+        .decks
+        .first()
+        .expect("a deck is open")
+        .id;
     assert!(crate::workbench::documents::deck_files::show_deck(
         &mut harness.model,
-        &mut harness.state.netlist
+        &mut harness.state.netlist,
+        deck_id
     ));
 
     assert_eq!(harness.state.netlist.revision, 9);
@@ -158,7 +174,7 @@ fn an_include_of_the_deck_edits_its_own_file_and_never_the_deck() {
         (ROOT.to_owned(), EDITED_INCLUDE.to_owned()),
         "include edits never rewrite the deck"
     );
-    let deck = harness.state.netlist.open_deck.as_ref().unwrap();
+    let deck = harness.state.netlist.decks.first().unwrap();
     assert!(!deck.root.dirty);
     assert!(deck.include(DECK_INCLUDE).unwrap().dirty);
     assert_eq!(

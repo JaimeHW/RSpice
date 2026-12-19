@@ -80,8 +80,8 @@ fn root(harness: &SourceHarness) -> &OpenFile {
     &harness
         .state
         .netlist
-        .open_deck
-        .as_ref()
+        .decks
+        .first()
         .expect("a deck is open")
         .root
 }
@@ -113,8 +113,8 @@ fn a_file_grown_on_disk_past_the_machines_memory_is_not_read_again() {
     let file = &mut harness
         .state
         .netlist
-        .open_deck
-        .as_mut()
+        .decks
+        .first_mut()
         .expect("a deck is open")
         .root;
     assert_eq!(save_file(file, messages), Err(refusal.to_owned()));
@@ -136,7 +136,7 @@ fn a_file_read_again_from_disk_weighs_the_deck_as_an_open_does() {
     machine(64 * GB, 32 * GB);
     let mut harness = opened(&path);
     let messages = harness.wb.messages();
-    let id = harness.state.netlist.open_deck.as_ref().expect("open").id;
+    let id = harness.state.netlist.decks.first().expect("open").id;
     assert_eq!(harness.state.netlist.language_off(), None);
 
     let longer = format!("{DECK}* written again\n");
@@ -204,8 +204,8 @@ fn a_file_that_cannot_be_read_back_says_why() {
     let file = &mut harness
         .state
         .netlist
-        .open_deck
-        .as_mut()
+        .decks
+        .first_mut()
         .expect("a deck is open")
         .root;
     assert_eq!(

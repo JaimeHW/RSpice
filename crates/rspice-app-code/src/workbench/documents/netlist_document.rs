@@ -347,20 +347,29 @@ pub(crate) fn apply_deck_replacements(
     netlist: &mut NetlistDocumentState,
     replacements: Vec<OwnedNetlistReplacement>,
 ) -> Result<usize, DeckEditRefusal> {
-    replace_deck_files_impl(model, netlist, replacements, Some(EditDescription::Unnamed))
+    let deck = netlist.front_deck_id().ok_or(DeckEditRefusal::NoDeck)?;
+    replace_deck_files_impl(
+        model,
+        netlist,
+        deck,
+        replacements,
+        Some(EditDescription::Unnamed),
+    )
 }
 
-/// [`apply_deck_replacements`] as a step of the page's history named
-/// `description`.
+/// [`apply_deck_replacements`] to the files of the open deck `deck`, as a
+/// step of the page's history named `description`.
 pub(crate) fn apply_deck_replacements_as(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
+    deck: crate::state::DeckId,
     replacements: Vec<OwnedNetlistReplacement>,
     description: String,
 ) -> Result<usize, DeckEditRefusal> {
     replace_deck_files_impl(
         model,
         netlist,
+        deck,
         replacements,
         Some(EditDescription::Named(description)),
     )
@@ -375,21 +384,26 @@ pub(crate) fn replace_deck_files_as(
     description: String,
     messages: MessageCatalog,
 ) -> Result<usize, String> {
+    let deck = netlist
+        .front_deck_id()
+        .ok_or_else(|| DeckEditRefusal::NoDeck.text(messages))?;
     replace_deck_files_impl(
         model,
         netlist,
+        deck,
         replacements,
         Some(EditDescription::Named(description)),
     )
     .map_err(|refusal| refusal.text(messages))
 }
 
-/// Apply `replacements`, all or none, kept as a step of the page's history
-/// so `described` when there is a description: Undo and Redo apply theirs
-/// without one.
+/// Apply `replacements` to the files of the open deck `deck`, all or none,
+/// kept as a step of the page's history so `described` when there is a
+/// description: Undo and Redo apply theirs without one.
 fn replace_deck_files_impl(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
+    deck: crate::state::DeckId,
     replacements: Vec<OwnedNetlistReplacement>,
     described: Option<EditDescription>,
 ) -> Result<usize, DeckEditRefusal> {
@@ -402,7 +416,7 @@ fn replace_deck_files_impl(
     if applied.is_empty() {
         return Ok(0);
     }
-    let deck = netlist.open_deck.as_mut().ok_or(DeckEditRefusal::NoDeck)?;
+    let deck = netlist.decks.get_mut(deck).ok_or(DeckEditRefusal::NoDeck)?;
     for replacement in &applied {
         let file = deck
             .file(replacement.include())
@@ -463,42 +477,40 @@ pub(crate) fn replace_front_file(
     }
     keep_editor_text(model, netlist, true);
     let include = netlist.front.include().map(str::to_owned);
-    let Some(original) = netlist
-        .open_deck
-        .as_ref()
-        .and_then(|deck| deck.file(include.as_deref()))
-        .map(|file| file.text.clone())
-    else {
+    let Some((deck, original)) = netlist.front_deck().and_then(|deck| {
+        deck.file(include.as_deref())
+            .map(|file| (deck.id, file.text.clone()))
+    }) else {
         return false;
     };
     let edit = OwnedNetlistReplacement::of_texts(include.as_deref(), original, text.into(), 1);
     replace_deck_files_impl(
         model,
         netlist,
+        deck,
         vec![edit],
         Some(EditDescription::Named(description)),
     )
     .is_ok_and(|changed| changed > 0)
 }
 
-/// Give a tab to each include of the open deck that holds edits not yet
+/// Give a tab to each include of an open deck that holds edits not yet
 /// saved and has none, so no unsaved edit is out of sight: a step of the
 /// page's history can change a file whose tab was closed.
 pub(crate) fn show_edited_includes(
     netlist: &NetlistDocumentState,
     open_documents: &mut HashSet<crate::workbench::state::WorkspaceDocumentId>,
 ) {
-    let Some(deck) = netlist.open_deck.as_ref() else {
-        return;
-    };
-    let root = deck.tab_id();
-    for file in deck.includes.iter().filter(|file| file.dirty) {
-        open_documents.insert(
-            crate::workbench::state::WorkspaceDocumentId::NetlistDependency {
-                root,
-                logical_identity: file.key(),
-            },
-        );
+    for deck in &netlist.decks {
+        let root = deck.tab_id();
+        for file in deck.includes.iter().filter(|file| file.dirty) {
+            open_documents.insert(
+                crate::workbench::state::WorkspaceDocumentId::NetlistDependency {
+                    root,
+                    logical_identity: file.key(),
+                },
+            );
+        }
     }
 }
 
@@ -561,7 +573,7 @@ fn take_netlist_step(
         let replacements = entry.forward.clone();
         (entry, replacements)
     };
-    if let Err(refusal) = replace_deck_files_impl(model, netlist, replacements, None) {
+    if let Err(refusal) = replace_deck_files_impl(model, netlist, entry.deck, replacements, None) {
         // The step stays where it was, to be taken once the newer edit in
         // the file named is taken back.
         if undo {
@@ -579,7 +591,10 @@ fn take_netlist_step(
         },
         &[
             ("step", &entry.description.text(messages)),
-            ("files", &entry.files(netlist.open_deck.as_ref(), messages)),
+            (
+                "files",
+                &entry.files(netlist.decks.get(entry.deck), messages),
+            ),
         ],
     );
     if undo {
@@ -613,7 +628,7 @@ fn keep_editor_text(model: &mut Model, netlist: &mut NetlistDocumentState, typed
         return false;
     }
     let include = netlist.front.include().map(str::to_owned);
-    let Some(deck) = netlist.open_deck.as_mut() else {
+    let Some(deck) = netlist.front_deck_mut() else {
         return false;
     };
     let text = &model.simulation.source.netlist_content;
@@ -650,10 +665,7 @@ fn canonical_root_document_in<'a>(
 /// file the editor edits and Save writes.
 #[must_use]
 pub fn active_deck_file_in(netlist: &NetlistDocumentState) -> Option<&super::deck_files::OpenFile> {
-    if !netlist.front.shows_deck() {
-        return None;
-    }
-    netlist.open_deck.as_ref()?.file(netlist.front.include())
+    netlist.front_deck()?.file(netlist.front.include())
 }
 
 /// Exact retained dependency currently projected as a first-class source
@@ -693,7 +705,7 @@ pub fn active_netlist_source_is_editable_in(
 pub(crate) fn effective_active_document_in(netlist: &NetlistDocumentState) -> NetlistRoot {
     if netlist.active_document_initialized {
         netlist.front.root_kind()
-    } else if netlist.open_deck.is_some() {
+    } else if !netlist.decks.is_empty() {
         NetlistRoot::Deck
     } else {
         NetlistRoot::Generated
@@ -711,7 +723,12 @@ pub(crate) fn working_deck_source_in<'a>(
     model: &'a Model,
     netlist: &'a NetlistDocumentState,
 ) -> &'a crate::state::RevisedText {
-    match netlist.open_deck.as_ref() {
+    let deck = if netlist.active_document_initialized {
+        netlist.front_deck()
+    } else {
+        netlist.decks.iter().next()
+    };
+    match deck {
         Some(deck) if effective_active_document_in(netlist) == NetlistRoot::Deck => &deck.root.text,
         _ => &model.simulation.source.netlist_content,
     }
@@ -779,7 +796,7 @@ pub fn deck_place_refusal(
     let root = netlist.front.root_kind();
     let Some(identity) = include else {
         return match root {
-            NetlistRoot::Deck if netlist.open_deck.is_none() => {
+            NetlistRoot::Deck if netlist.front_deck().is_none() => {
                 Some(messages.text(MessageId::NetlistDeckClosed))
             }
             NetlistRoot::Comparison => {
@@ -793,7 +810,7 @@ pub fn deck_place_refusal(
     };
     match root {
         NetlistRoot::Deck => {
-            let Some(deck) = netlist.open_deck.as_ref() else {
+            let Some(deck) = netlist.front_deck() else {
                 return Some(messages.text(MessageId::NetlistNoDeckOpen));
             };
             let path = std::path::Path::new(identity);
@@ -843,15 +860,21 @@ pub fn open_netlist_dependency_from_root_in(
 ) -> Result<(), String> {
     if root == NetlistRoot::Deck {
         let path = std::path::PathBuf::from(logical_identity);
+        let deck = netlist
+            .front_deck_id()
+            .or_else(|| netlist.decks.first().map(|deck| deck.id))
+            .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
         return super::deck_files::show_include(
             model,
             netlist,
             open_documents,
             runs,
+            deck,
             &path,
             messages,
         );
     }
+
     if root == NetlistRoot::Comparison {
         return Err(messages.text(MessageId::NetlistComparisonHasNoIncludes));
     }
@@ -906,7 +929,11 @@ pub(crate) fn put_dependency_in_front(
     }
     netlist.front = NetlistTab::Include {
         deck: match root {
-            NetlistRoot::Deck => netlist.open_deck.as_ref().map(|deck| deck.id),
+            NetlistRoot::Deck => netlist
+                .decks
+                .iter()
+                .find(|deck| deck.tab_id() == root_document_id)
+                .map(|deck| deck.id),
             _ => None,
         },
         path: logical_identity.to_owned(),
@@ -942,8 +969,7 @@ pub(crate) fn close_active_dependency_in(
     netlist.front = netlist.front.root();
     model.simulation.source.netlist_content = match netlist.front.root_kind() {
         NetlistRoot::Deck => netlist
-            .open_deck
-            .as_ref()
+            .front_deck()
             .map(|deck| deck.root.text.clone())
             .unwrap_or_default(),
         _ => model.netlist_artifacts.generated_source.clone().into(),
@@ -1059,9 +1085,9 @@ pub struct MemoryRefusal {
 /// Transient state for one netlist document.
 #[derive(Debug, Clone, Default)]
 pub struct NetlistDocumentState {
-    /// The deck open in the workspace, a file, with the includes opened
-    /// beside it.
-    pub open_deck: Option<super::deck_files::OpenDeck>,
+    /// The decks open in the workspace, each with the includes opened
+    /// beside it, in the order their tabs show them.
+    pub decks: super::open_decks::OpenDecks,
     /// The project deck whose file could not be read, so it is not tried
     /// again on every frame.
     pub unreadable_deck: Option<crate::state::DeckId>,
@@ -1247,16 +1273,46 @@ pub struct NetlistDocumentState {
 }
 
 impl NetlistDocumentState {
-    /// What Run runs: the deck it was last pointed at while that deck is the
-    /// open one, or the one being read, which Run waits for, or the deck
-    /// whose file could not be read, which Run names and cannot run; else the
-    /// plan.
+    /// The deck whose tab is in front, or whose include's tab is.
+    #[must_use]
+    pub fn front_deck_id(&self) -> Option<crate::state::DeckId> {
+        match &self.front {
+            NetlistTab::Deck(id) | NetlistTab::Include { deck: Some(id), .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The open deck whose tab is in front, or whose include's tab is: the
+    /// deck the editor, the check and the language features read.
+    #[must_use]
+    pub fn front_deck(&self) -> Option<&super::deck_files::OpenDeck> {
+        self.decks.get(self.front_deck_id()?)
+    }
+
+    /// [`Self::front_deck`], to change.
+    pub fn front_deck_mut(&mut self) -> Option<&mut super::deck_files::OpenDeck> {
+        let id = self.front_deck_id()?;
+        self.decks.get_mut(id)
+    }
+
+    /// The open deck Run runs, while Run runs a deck that is open.
+    #[must_use]
+    pub fn run_deck(&self) -> Option<&super::deck_files::OpenDeck> {
+        match self.run_target() {
+            super::netlist_tabs::RunTarget::Deck(id) => self.decks.get(id),
+            super::netlist_tabs::RunTarget::Plan => None,
+        }
+    }
+
+    /// What Run runs: the deck it was last pointed at while that deck is
+    /// open, or being read, which Run waits for, or the deck whose file
+    /// could not be read, which Run names and cannot run; else the plan.
     #[must_use]
     pub fn run_target(&self) -> super::netlist_tabs::RunTarget {
         use super::netlist_tabs::RunTarget;
         match self.run_target {
             RunTarget::Deck(id)
-                if self.open_deck.as_ref().is_some_and(|deck| deck.id == id)
+                if self.decks.contains(id)
                     || self
                         .reading_deck
                         .as_ref()
@@ -1281,10 +1337,7 @@ impl NetlistDocumentState {
     #[must_use]
     pub(crate) fn language_off(&self) -> Option<super::deck_memory::LanguageOff> {
         let off = self.language_off?;
-        self.open_deck
-            .as_ref()
-            .is_some_and(|deck| deck.id == off.deck)
-            .then_some(off)
+        self.decks.contains(off.deck).then_some(off)
     }
 
     /// Whether the language features of the text the editor shows are off:

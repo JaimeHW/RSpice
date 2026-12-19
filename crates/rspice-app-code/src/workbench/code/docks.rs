@@ -174,7 +174,7 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     // The deck's own facts while the deck is in front; an include, the
     // generated netlist or a run's input states its own.
     let netlist = &cx.state.netlist;
-    let deck_in_front = netlist.open_deck.is_some()
+    let deck_in_front = netlist.front_deck().is_some()
         && netlist.front.shows_deck()
         && netlist.front.root_kind() == NetlistRoot::Deck
         && active_dependency_in(cx.model, netlist).is_none();

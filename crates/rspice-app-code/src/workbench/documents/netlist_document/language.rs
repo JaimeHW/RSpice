@@ -385,7 +385,7 @@ fn index_texts_in(
             model, netlist, root,
         )?)),
         NetlistRoot::Deck => {
-            let deck = netlist.open_deck.as_ref()?;
+            let deck = netlist.front_deck()?;
             let file = |file: &crate::workbench::documents::deck_files::OpenFile,
                         identity: Option<String>| IndexText {
                 dependency_identity: identity,
@@ -1338,7 +1338,7 @@ fn shown_root_in(
             if netlist.language_off().is_some() {
                 return None;
             }
-            let deck = netlist.open_deck.as_ref()?;
+            let deck = netlist.front_deck()?;
             (
                 deck.tab_id(),
                 netlist.revision,
@@ -1892,7 +1892,10 @@ pub(crate) fn open_project_location_in(
                 }
             }
             NetlistRoot::Deck => {
-                if !crate::workbench::documents::deck_files::show_deck(model, netlist) {
+                let front = netlist.front_deck().map(|deck| deck.id);
+                if !front.is_some_and(|id| {
+                    crate::workbench::documents::deck_files::show_deck(model, netlist, id)
+                }) {
                     return Err(messages.text(MessageId::NetlistDeckClosed));
                 }
             }

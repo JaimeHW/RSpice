@@ -94,7 +94,7 @@ fn a_deck_file_the_machine_cannot_hold_is_refused_before_it_is_read() {
                 .to_owned()
         )
     );
-    assert!(harness.state.netlist.open_deck.is_none());
+    assert!(harness.state.netlist.decks.is_empty());
     assert!(harness.model.workspace.content.decks.is_empty());
 
     assume_machine_memory_here(Some(MachineMemory {
@@ -123,7 +123,7 @@ fn a_deck_whose_indexes_do_not_fit_opens_with_its_language_features_off() {
     }));
 
     open(&mut harness, &path).expect("the deck opens");
-    let id = harness.state.netlist.open_deck.as_ref().expect("open").id;
+    let id = harness.state.netlist.decks.first().expect("open").id;
     let deck_bytes = DECK.len() as u64;
     assert_eq!(
         harness.state.netlist.language_off(),

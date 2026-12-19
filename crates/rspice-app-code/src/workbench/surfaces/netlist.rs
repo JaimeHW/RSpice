@@ -659,8 +659,7 @@ pub fn run_strip_projection(
             .map_or(0, |selection| selection.point),
         tasks,
         deck: netlist
-            .open_deck
-            .as_ref()
+            .run_deck()
             .filter(|_| running && active == NetlistRoot::Deck)
             .map(|deck| deck.root.name()),
         activity: model.simulation.execution.phase.clone().filter(|_| running),
@@ -951,10 +950,7 @@ fn memory_refusal_band(ui: &mut Ui, netlist: &mut NetlistDocumentState) {
     let Some(refusal) = netlist.memory_refusal else {
         return;
     };
-    let revision = netlist
-        .open_deck
-        .as_ref()
-        .map(|deck| deck.root.text.revision());
+    let revision = netlist.run_deck().map(|deck| deck.root.text.revision());
     if revision != Some(refusal.revision) {
         netlist.memory_refusal = None;
         return;
@@ -1182,7 +1178,7 @@ fn active_document_available(
     }
     match netlist.front.root_kind() {
         NetlistRoot::Generated => generated_primary_ready_in(model),
-        NetlistRoot::Deck => netlist.open_deck.is_some(),
+        NetlistRoot::Deck => netlist.front_deck().is_some(),
         NetlistRoot::Comparison => !netlist.generated_diff_source.is_empty(),
         NetlistRoot::RunInput => {
             crate::workbench::documents::netlist_document::run_deck_snapshot_run_id_in(runs)
@@ -1395,18 +1391,26 @@ mod tests {
 
     /// Open `text` as the deck at `C:/p/amp.cir`, in front.
     fn open_test_deck(harness: &mut SourceHarness, text: &str) {
-        harness.state.netlist.open_deck = Some(
+        harness.state.netlist.decks.put(
             crate::workbench::documents::deck_files::OpenDeck::in_memory("C:/p/amp.cir", text),
         );
+        let deck_id = harness
+            .state
+            .netlist
+            .decks
+            .first()
+            .expect("a deck is open")
+            .id;
         assert!(crate::workbench::documents::deck_files::show_deck(
             &mut harness.model,
-            &mut harness.state.netlist
+            &mut harness.state.netlist,
+            deck_id
         ));
     }
 
     /// The open deck's text, as the session holds it.
     fn deck_text(harness: &SourceHarness) -> &str {
-        &harness.state.netlist.open_deck.as_ref().unwrap().root.text
+        &harness.state.netlist.decks.first().unwrap().root.text
     }
 
     #[test]
@@ -1462,9 +1466,17 @@ mod tests {
             )
         );
 
+        let deck_id = harness
+            .state
+            .netlist
+            .decks
+            .first()
+            .expect("a deck is open")
+            .id;
         assert!(crate::workbench::documents::deck_files::show_deck(
             &mut harness.model,
-            &mut harness.state.netlist
+            &mut harness.state.netlist,
+            deck_id
         ));
         assert_eq!(
             harness.model.simulation.source.netlist_content,
@@ -1719,8 +1731,8 @@ mod tests {
         harness
             .state
             .netlist
-            .open_deck
-            .as_mut()
+            .decks
+            .first_mut()
             .unwrap()
             .root
             .text
@@ -1758,7 +1770,7 @@ mod tests {
         );
 
         harness.state.netlist.front = NetlistTab::Include {
-            deck: harness.state.netlist.open_deck.as_ref().map(|deck| deck.id),
+            deck: harness.state.netlist.decks.first().map(|deck| deck.id),
             path: "models/r.inc".to_owned(),
         };
         assert!(

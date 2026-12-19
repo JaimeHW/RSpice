@@ -117,8 +117,8 @@ pub fn deck_name(
     messages: MessageCatalog,
 ) -> String {
     netlist
-        .open_deck
-        .as_ref()
+        .run_deck()
+        .or_else(|| netlist.decks.first())
         .map(|deck| deck.root.name())
         .or_else(|| {
             model
@@ -215,8 +215,8 @@ fn facts_of(
     let name = deck_name(model, netlist, messages);
     let content = &model.workspace.content;
     let path = netlist
-        .open_deck
-        .as_ref()
+        .run_deck()
+        .or_else(|| netlist.decks.first())
         .map(|deck| deck.root.path.display().to_string())
         .or_else(|| {
             content.decks.first().and_then(|deck| {

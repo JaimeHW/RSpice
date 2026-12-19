@@ -156,21 +156,20 @@ impl SourceState {
 /// the deck last brought to the front, while it is open and the plan has
 /// not been brought to the front since.
 pub fn manual_deck_in(netlist: &NetlistDocumentState) -> Option<ManualDeck<'_>> {
-    let deck = netlist.open_deck.as_ref()?;
-    (netlist.run_target() == crate::workbench::documents::netlist_tabs::RunTarget::Deck(deck.id))
-        .then(|| ManualDeck {
-            name: deck
-                .root
-                .path
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or("deck"),
-            text: &deck.root.text,
-            origin: match &deck.stored_files {
-                Some(files) => DeckOrigin::Stored { files },
-                None => DeckOrigin::File(&deck.root.path),
-            },
-        })
+    let deck = netlist.run_deck()?;
+    Some(ManualDeck {
+        name: deck
+            .root
+            .path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("deck"),
+        text: &deck.root.text,
+        origin: match &deck.stored_files {
+            Some(files) => DeckOrigin::Stored { files },
+            None => DeckOrigin::File(&deck.root.path),
+        },
+    })
 }
 
 /// The receipt of the Verilog-A compile that passed last, as the Verilog-A
@@ -193,7 +192,7 @@ impl CodePort for SourceState {
     fn unreadable_run_deck(&self) -> Option<crate::state::DeckId> {
         match self.netlist.run_target() {
             crate::workbench::documents::netlist_tabs::RunTarget::Deck(id)
-                if self.netlist.open_deck.is_none() =>
+                if !self.netlist.decks.contains(id) =>
             {
                 Some(id)
             }
