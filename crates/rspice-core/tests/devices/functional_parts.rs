@@ -1603,6 +1603,51 @@ RL out 0 10k
 }
 
 #[test]
+fn timer_555_runs_with_its_gnd_on_any_net_in_both_processes() {
+    // One astable with GND on a 1 V source and VCC at 6 V, beside the same
+    // astable on ground with VCC at 5 V, in one run: every node of the first
+    // sits 1 V above the second's. The bound is the solver's own: RELTOL 1e-3
+    // of the level plus VNTOL 1 uV.
+    for (tech, params) in [("Bipolar", ""), ("CMOS", CMOS_555)] {
+        let deck = format!(
+            "* 555 off ground
+VG g 0 1
+VCA vcca 0 6
+RAA vcca disa 1k
+RBA disa thra 10k
+CA thra g 1n
+XA thra thra vcca outa disa ctla vcca g RSPICE_FN_555 {params}
+CCA ctla g 1n
+RLA outa g 10k
+VCB vccb 0 5
+RAB vccb disb 1k
+RBB disb thrb 10k
+CB thrb 0 1n
+XB thrb thrb vccb outb disb ctlb vccb 0 RSPICE_FN_555 {params}
+CCB ctlb 0 1n
+RLB outb 0 10k
+.end
+"
+        );
+        let tran = transient(&deck, 0.2e-3, 10e-9);
+        let rises = rising_crossings(&tran.time, waveform(&tran, "outb"), 1.5);
+        assert!(rises.len() >= 10, "{tech}: {} cycles", rises.len());
+        for node in ["out", "dis", "thr", "ctl"] {
+            let raised = waveform(&tran, &format!("{node}a"));
+            let grounded = waveform(&tran, &format!("{node}b"));
+            for (step, (raised, grounded)) in raised.iter().zip(grounded).enumerate() {
+                let shifted = raised - 1.0;
+                assert!(
+                    (shifted - grounded).abs() <= 1e-3 * shifted.abs().max(grounded.abs()) + 1e-6,
+                    "{tech} {node}: {shifted} V above 1 V against {grounded} V at {} s",
+                    tran.time[step]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn timer_555_monostable_pulse_is_one_point_one_rc_in_both_processes() {
     // R=10k, C=10n: a 1 us trigger at 20 us starts a 110 us pulse.
     for (tech, params) in [("Bipolar", ""), ("CMOS", CMOS_555)] {
