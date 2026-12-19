@@ -217,7 +217,6 @@ const TRANSLATED_MODELS: &[&str] = &[
     "spice2poly",
     "int",
     "d_dt",
-    "memristor",
     "ilimit",
 ];
 
