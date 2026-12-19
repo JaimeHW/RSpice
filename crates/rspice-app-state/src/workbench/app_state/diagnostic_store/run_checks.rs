@@ -32,6 +32,9 @@ use super::{
 
 /// The HDL's severity tasks and the tasks that end a run.
 const HDL_PRODUCER: &str = "rspice.engine.hdl";
+/// A PSpice digital device's checks, filed with its other findings (its
+/// default interfaces): a PSpice user wrote a U device, not HDL.
+const PSPICE_DEVICE_PRODUCER: &str = "rspice.engine.boundary";
 /// The deck's `.ASSERT` evaluation.
 const ASSERT_PRODUCER: &str = "rspice.engine.assert";
 
@@ -187,7 +190,7 @@ impl Model {
                         hdl_point(point)
                     ),
                 };
-                let (object, source_line, details, route) = match &origin.card {
+                let (producer, object, source_line, details, route) = match &origin.card {
                     // The card is a line of the deck the run read, so it is
                     // repaired there, as an `.ASSERT` card is.
                     Some(card) => {
@@ -196,6 +199,7 @@ impl Model {
                             .as_deref()
                             .is_none_or(|path| deck_path == Some(std::path::Path::new(path)));
                         (
+                            PSPICE_DEVICE_PRODUCER,
                             card.device.clone(),
                             match card.path.as_deref() {
                                 Some(path) => source_line(path, card.line),
@@ -213,6 +217,7 @@ impl Model {
                         )
                     }
                     None => (
+                        HDL_PRODUCER,
                         scope_name(&origin.scope, analysis),
                         source_line(&origin.file, origin.line),
                         format!("Reported by {task} during {analysis}"),
@@ -221,7 +226,7 @@ impl Model {
                 };
                 CheckRow {
                     key: FindingKey::new(
-                        HDL_PRODUCER,
+                        producer,
                         code,
                         scope.clone(),
                         place("hdl", &origin.scope, &origin.file, origin.line),

@@ -1432,6 +1432,15 @@ mod tests {
                 ),
             ]
         );
+        // The device's check is filed with its other findings, not as HDL.
+        let producers = state
+            .model
+            .diagnostics
+            .published_run_records(run_sequence)
+            .into_iter()
+            .map(|record| record.canonical.source.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(producers, ["rspice.engine.hdl", "rspice.engine.boundary"]);
     }
 
     /// A run whose checks reported nothing files no row and claims no

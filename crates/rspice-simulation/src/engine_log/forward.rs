@@ -128,7 +128,12 @@ fn hdl_line(record: &HdlOutputRecord) -> Option<EngineLogLine> {
     Some(EngineLogLine {
         severity,
         message,
-        origin: EngineLogOrigin::Hdl,
+        // A PSpice device's check is the simulator's account of a U device,
+        // as its other notices are: its user wrote no HDL.
+        origin: match origin.card {
+            Some(_) => EngineLogOrigin::Engine,
+            None => EngineLogOrigin::Hdl,
+        },
         ordinal: None,
         source: (origin.card.is_none() && !origin.file.is_empty() && origin.line > 0).then(|| {
             RunLogSource {
