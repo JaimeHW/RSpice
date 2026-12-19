@@ -3,7 +3,7 @@
 use super::periodicity::{affine_time_coordinate, needs_time_features};
 use super::*;
 use crate::abort_signal::AbortSignal;
-use crate::expr::constant_value;
+use crate::expr::{LookupInterpolation, constant_value};
 use crate::numerics::integration::BreakpointManager;
 use crate::resource::{ResourceKind, ResourceLimitError};
 use std::collections::BTreeSet;
@@ -294,10 +294,22 @@ impl EventSchedule<'_> {
         points: impl IntoIterator<Item = (Value, Value)>,
         context: &Context<'_>,
     ) -> Result<(), BehavioralBreakpointError> {
+        let events =
+            crate::numerics::pwl_event_points(points, !self.physical_corners).map(|(knot, _)| knot);
+        self.knots(input, events, context)
+    }
+
+    /// Land on each of `knots` of a table that `input`, a clock, reads.
+    fn knots(
+        &mut self,
+        input: &Expr,
+        knots: impl IntoIterator<Item = Value>,
+        context: &Context<'_>,
+    ) -> Result<(), BehavioralBreakpointError> {
         let Some(coordinate) = TimeCoordinate::from_expr(input, context) else {
             return Ok(());
         };
-        for (knot, _) in crate::numerics::pwl_event_points(points, !self.physical_corners) {
+        for knot in knots {
             self.poll()?;
             coordinate.visit(knot, self)?;
         }
@@ -379,7 +391,10 @@ impl EventSchedule<'_> {
                 self.expression(right, context, features)?;
             }
             Expr::LookupTable { input, table } => {
-                if table.transient_breakpoints {
+                if let LookupInterpolation::Smoothed(law) = &table.interpolation {
+                    // pwlts lands on each corner's edges and its point.
+                    self.knots(input, law.breakpoints().iter().copied(), context)?;
+                } else if table.transient_breakpoints {
                     self.table(input, table.points.iter().copied(), context)?;
                 }
                 self.expression(input, context, features)?;
@@ -568,6 +583,37 @@ mod tests {
         times
             .iter()
             .any(|&time| (time - target).abs() <= 16.0 * Value::EPSILON * target.abs())
+    }
+
+    /// A pwlts translation, a smoothed pwl law of time, lands on each
+    /// corner's edges and its point where the lower edge is past zero, as
+    /// the code model does, and keeps its output out of the voltage LTE.
+    #[test]
+    fn a_smoothed_pwl_of_time_lands_on_each_corner_past_zero() {
+        let points = [(0.0, 0.0), (1e-3, 1.0), (2e-3, 1.5), (4e-3, 0.5)];
+        let pwl = crate::expr::LookupTable::smoothed_pwl(&points, 0.1, true, false).unwrap();
+        let source = BehavioralVoltageSource::from_expression(
+            "B1".to_owned(),
+            1,
+            0,
+            1,
+            Expr::LookupTable {
+                input: Box::new(Expr::Time),
+                table: pwl.table,
+            },
+        );
+        assert!(source.transient_voltage_lte_excluded);
+        let mut sources = BehavioralSources::new();
+        sources.voltage_sources.push(source);
+        let events = collect(&sources, 5e-3, 64, false).unwrap();
+        // d is 0.1 of the shorter neighbouring segment: 1e-4 at 1 ms and
+        // 2 ms, 2e-4 at 4 ms; the corner at 0 starts before zero.
+        for time in [
+            0.9e-3, 1e-3, 1.1e-3, 1.9e-3, 2e-3, 2.1e-3, 3.8e-3, 4e-3, 4.2e-3,
+        ] {
+            assert!(contains(&events, time), "{events:?} lacks {time}");
+        }
+        assert!(events.iter().all(|&time| time > 0.0), "{events:?}");
     }
 
     #[test]

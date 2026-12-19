@@ -3,7 +3,9 @@
 //! property, because nonperiodic functions can alias on the entire grid.
 
 use super::*;
-use crate::expr::{constant_value, function_uses_implicit_time as implicit_time};
+use crate::expr::{
+    LookupInterpolation, constant_value, function_uses_implicit_time as implicit_time,
+};
 use crate::numerics::is_integral_cycle_count;
 
 pub(crate) fn carrier_frequency_context(
@@ -258,10 +260,21 @@ pub(crate) fn minimum_pss_interval(
     match expr {
         Expr::Unary { operand, .. } => interval(operand),
         Expr::Binary { left, right, .. } => shortest(interval(left), interval(right)),
-        Expr::LookupTable { input, table } => shortest(
-            interval(input),
-            table_interval(input, &table.points, table.transient_breakpoints),
-        ),
+        Expr::LookupTable { input, table } => {
+            let table_interval = match &table.interpolation {
+                // A pwlts corner is as short as its half-width.
+                LookupInterpolation::Smoothed(law) => {
+                    let breakpoints = law
+                        .breakpoints()
+                        .iter()
+                        .map(|&knot| (knot, 0.0))
+                        .collect::<Vec<_>>();
+                    table_interval(input, &breakpoints, table.transient_breakpoints)
+                }
+                _ => table_interval(input, &table.points, table.transient_breakpoints),
+            };
+            shortest(interval(input), table_interval)
+        }
         Expr::Function { func, args } => {
             let nested = args.iter().filter_map(interval).reduce(Value::min);
             let own = match (func, args.as_slice()) {
