@@ -199,6 +199,39 @@ impl<'c> Controls<'c> {
         }
     }
 
+    /// The fraction of the chord from `short` to `past`, the search's ends
+    /// either side of a crossing, at which the control that dates the
+    /// crossing crosses: of those that cross from `start` to `past`, the one
+    /// whose own path, at the pace it took from `start` to `short`, reaches
+    /// its level soonest, as a landing is dated. A control that another one's
+    /// change carries across had not moved toward its level by `short`, and
+    /// its jump between the ends says nothing of where the crossing lies:
+    /// taken as the earliest chord, a buck's flip-flop output, which its
+    /// reset input's crossing carries, held the search to 1% of its bracket
+    /// an end, and it ran out of ends. A control that rests on its level at
+    /// `short` crosses just past it and waits no time; a chord along a
+    /// straight path lands there. With no control on its way, the earliest
+    /// is taken.
+    fn dating(
+        &self,
+        start: impl Fn(usize) -> Value,
+        short: &[Value],
+        past: &[Value],
+    ) -> Option<Value> {
+        (0..self.count())
+            .filter(|&index| self.crossing(index, start(index), past[index]).is_some())
+            .filter_map(|index| {
+                let fraction = self
+                    .crossing(index, short[index], past[index])
+                    .unwrap_or(0.0);
+                let wait = fraction * (past[index] - short[index]) / (short[index] - start(index));
+                (wait >= 0.0 && wait.is_finite()).then_some((wait, fraction))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, fraction)| fraction)
+            .or_else(|| self.earliest(|index| short[index], |index| past[index]))
+    }
+
     /// The earliest such fraction over every control.
     fn earliest(
         &self,
@@ -531,7 +564,7 @@ impl SwitchCrossings {
                 return SwitchCrossingStep::Accept;
             }
             let fraction = before.map_or(Some(from_start), |end| {
-                controls_of.earliest(|index| end.controls[index], to)
+                controls_of.dating(start, &end.controls, &controls())
             });
             let (resolution, ends, repeated) = current.as_ref().map_or(
                 (
@@ -638,10 +671,7 @@ impl SwitchCrossings {
             });
             return SwitchCrossingStep::Accept;
         }
-        let fraction = controls_of.earliest(
-            |index| before.controls[index],
-            |index| current.after.controls[index],
-        );
+        let fraction = controls_of.dating(start, &before.controls, &current.after.controls);
         current.target = estimate(
             (step_time, upper),
             fraction,
@@ -798,6 +828,49 @@ mod tests {
         );
         assert!(time < 0.375, "the step ends short of the crossing: {time}");
         assert_eq!(crossed.first(), Some(&true), "S1 opens at the landing");
+    }
+
+    /// S2's control falls through 0.25 at 0.5, and its change carries S1's
+    /// from just above that level to -1, as a flip-flop's reset input
+    /// carries its output and the switch that output drives. The search
+    /// follows S2, whose own path crosses, not the jump of S1, whose chord
+    /// says nothing of where the crossing lies. S2's chord meets the crossing
+    /// at the search's second end, where S2 rests on its level exactly and
+    /// crosses just past it. The search solves:
+    /// - the step's own end;
+    /// - the first chord's end, from the step's start, where only the
+    ///   earliest crossing says anything;
+    /// - the crossing's end;
+    /// - an end halfway toward the end past the crossing, as the side kept
+    ///   twice running asks;
+    /// - an end one resolution past the crossing;
+    /// - the crossing's end again, where it lands.
+    ///
+    /// Following S1's chord, the search ran out of ends and landed 5e-13
+    /// short of the crossing. Taking S1's chord once S2 rested on its level,
+    /// it solved ten ends.
+    #[test]
+    fn a_search_follows_the_control_whose_own_path_crosses() {
+        let candidates = std::cell::Cell::new(0);
+        let (time, crossed, dated_by) = land_resolved(
+            1.0,
+            0.0,
+            |time| {
+                candidates.set(candidates.get() + 1);
+                let own = 0.3 - 0.1 * time;
+                [if own < 0.25 { -1.0 } else { 0.2525 }, own]
+            },
+            |_| true,
+        );
+        // The least time the search tells apart at the step's end.
+        let resolution = 16.0 * Value::EPSILON;
+        assert!(time <= 0.5 && 0.5 - time <= 2.0 * resolution, "{time}");
+        assert_eq!((crossed, dated_by), (vec![true, true], Some(1)));
+        assert!(
+            candidates.get() <= 7,
+            "the accepted point and six ends: {}",
+            candidates.get()
+        );
     }
 
     /// Newton fails on every step that reaches more than 0.01 past the
