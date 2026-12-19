@@ -446,19 +446,28 @@ fn land_disk_looks(cx: &mut Cx<'_, SourceFeature>) {
 }
 
 /// Take in what the saves of decks' files made before their preparation
-/// came to: the files are held to what was written, and a save that failed
-/// says why, as a save does.
+/// came to: the status bar and Console say which files were saved, the
+/// files are held to what was written, and a save that failed says why, as
+/// a save does.
 fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
     for saved in cx.state.deck_saves.take_landed() {
-        for path in saved.written_paths() {
-            cx.model.record(
-                LogSeverity::Info,
-                LogSource::Netlist,
-                cx.wb.messages().format(
-                    MessageId::NetlistSavedBeforeRun,
-                    &[("path", &path.display().to_string())],
-                ),
+        let names = saved
+            .written_paths()
+            .map(|path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            let said = cx.wb.messages().format(
+                MessageId::NetlistSavedBeforeRun,
+                &[("names", &names.join(", "))],
             );
+            cx.model
+                .record(LogSeverity::Info, LogSource::Netlist, said.clone());
+            cx.wb.prompt(said);
         }
         if let Some(why) = deck_files::land_saved_before_run(&mut cx.state.netlist, saved) {
             reveal_conflict(cx, None);

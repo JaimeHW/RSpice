@@ -819,7 +819,7 @@ define_messages! {
     NetlistDeckReloadedChanged => "Reloaded {name}: changed on disk.",
     NetlistRunWaitsForSave => "Wait for the file save to finish before running.",
     NetlistSavingBeforeRun => "Saving before Run\n{paths}",
-    NetlistSavedBeforeRun => "Saved before Run · {path}",
+    NetlistSavedBeforeRun => "Saved {names} before the run.",
     NetlistRunCheckIncludes => "Run cancelled. Check the deck and its include paths before running again.",
     NetlistRunChangedWhileCompiling => "Run cancelled. The deck, its dependencies or the run target changed while compiling. Press Run again.",
     NetlistRunConflictingEdits => "Two editors disagree about {path}. Compare the files before running.",

@@ -260,7 +260,8 @@ fn block_the_save(folder: &Folder) -> String {
 
 /// Run saves the deck's edits away from the press: the file is as it was
 /// while the preparation is held, and once it ends the file holds the
-/// edits, the tab is clean and the run runs them.
+/// edits, the tab is clean, Console says which file was saved and the run
+/// runs the edits.
 #[test]
 fn run_saves_the_deck_away_from_the_press() {
     let folder = Folder::new();
@@ -282,6 +283,14 @@ fn run_saves_the_deck_away_from_the_press() {
         deck_files::unsaved_files(&app.state.code.netlist),
         0,
         "the tab is clean"
+    );
+    assert!(
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message == "Saved amp.cir before the run."),
+        "Console says which file was saved"
     );
     assert!(deck_run_started(&app));
     assert_eq!(text_run(&app).as_deref(), Some(EDITED));
