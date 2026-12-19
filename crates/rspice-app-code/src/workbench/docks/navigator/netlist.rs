@@ -592,12 +592,14 @@ pub(in crate::workbench) fn netlist(
                 }
             }
             Some((_, false)) => {
-                asked.prompt = Some(format!("Include '{requested}' was not found."));
+                asked.prompt = Some(
+                    messages.format(MessageId::NetlistIncludeNotFound, &[("name", &requested)]),
+                );
             }
             None => {
-                asked.prompt = Some(format!(
-                    "Include '{requested}' is no longer one of the active netlist's includes."
-                ));
+                asked.prompt = Some(
+                    messages.format(MessageId::NetlistIncludeNoLonger, &[("name", &requested)]),
+                );
             }
         }
     }
@@ -1162,7 +1164,11 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
         })?;
         deck_files::resolve_include(parts.model, &owner, requested)
     });
-    let path = traced.ok_or_else(|| format!("Include '{requested}' was not found."))?;
+    let path = traced.ok_or_else(|| {
+        parts
+            .messages
+            .format(MessageId::NetlistIncludeNotFound, &[("name", requested)])
+    })?;
     deck_files::show_include(
         parts.model,
         parts.netlist,
@@ -2234,10 +2240,11 @@ impl NetlistNavigatorProjection {
                 // deck's check says it naming where the search looked, and
                 // that sentence is the whole reason; elsewhere the press's
                 // sentence stands above the search chain.
-                let refusal = facts
-                    .refusal
-                    .clone()
-                    .or_else(|| unresolved.then(|| format!("Include '{label}' was not found.")));
+                let refusal = facts.refusal.clone().or_else(|| {
+                    unresolved.then(|| {
+                        messages.format(MessageId::NetlistIncludeNotFound, &[("name", &label)])
+                    })
+                });
                 let mut tooltip = match &refusal {
                     Some(refusal) => refusal.clone(),
                     None => facts

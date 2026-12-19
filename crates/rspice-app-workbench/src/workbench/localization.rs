@@ -981,6 +981,8 @@ define_messages! {
     NetlistSaveAsFileName => "File name",
     NetlistSaveAsCopyIncludes => "Copy included files",
     NetlistSaveAsCopyIncludesHelp => "Saves copies of the files the deck includes, edits and all, alongside the new deck. Leave it clear to go on reading the original files.",
+    NetlistIncludeNotFound => "{name} was not found beside the file that names it or in any folder searched for includes.",
+    NetlistIncludeNoLonger => "{name} is no longer included by this netlist.",
     // Save, Don't save or Cancel, asked before unsaved work in the open
     // deck's files would be left behind: the question's title for one file
     // and for several, its sentence, and the title of a file that could not
