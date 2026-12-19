@@ -57,9 +57,16 @@ const U: Value = Value::EPSILON / 2.0;
 
 /// The error, in units in the last place, assumed of every libm function.
 ///
-/// No libm guarantees an accuracy; this is the largest error the GNU C
-/// library's math test suite accepts for these functions, the one documented
-/// figure.
+/// The VM and the native compiled kernels evaluate these functions through
+/// [`SpiceOp::eval`] (the kernels' `extern "C"` helpers call it too), which
+/// calls Rust's `f64` methods, and those call the platform's libm: the
+/// Microsoft UCRT on Windows, the GNU C library on Linux, Apple's libm on
+/// macOS. On `wasm32` (the browser build, and the kernels compiled to wasm
+/// inside it) the standard library takes them from `compiler_builtins`, the
+/// `libm` crate's port of musl. None of these documents a bound on its
+/// error. 9 ulp is the largest error the GNU C library's math test suite
+/// accepts, the one documented figure: an acceptance threshold, not a
+/// proven bound.
 pub const LIBM_ULPS: Value = 9.0;
 
 /// The relative error, in units of `u`, an instruction's rule can leave out
