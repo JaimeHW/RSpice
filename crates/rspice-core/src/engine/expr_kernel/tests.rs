@@ -9,6 +9,7 @@ use super::set_behavioral_kernels;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{
     BehavioralDerivativeContext, DerivativeTarget, eval_behavioral_expr_with_derivative,
+    physical_event_derivatives,
 };
 use crate::expr::{
     AcceptedSdtState, BinaryOp, CompiledExpr, Context, Derivative, Expr, Function, Instruction,
@@ -789,6 +790,175 @@ fn smoothed_lookups_match_the_evaluators_bit_for_bit() {
     assert!(tally.computed > tally.points / 2, "{tally:?}");
 }
 
+/// Whether `expr` reads a source waveform, whose derivative over time no
+/// physical event solve takes.
+fn reads_a_waveform(expr: &Expr) -> bool {
+    match expr {
+        Expr::Function { func, args } => {
+            matches!(
+                func,
+                Function::SpicePulse
+                    | Function::SpiceSin
+                    | Function::SpiceExp
+                    | Function::SpiceSffm
+            ) || args.iter().any(reads_a_waveform)
+        }
+        Expr::Binary { left, right, .. } => reads_a_waveform(left) || reads_a_waveform(right),
+        Expr::Unary { operand, .. } => reads_a_waveform(operand),
+        Expr::LookupTable { input, .. } => reads_a_waveform(input),
+        _ => false,
+    }
+}
+
+/// The derivatives toward each event target as the kernel must reproduce
+/// them.
+fn same_physical(a: &[Option<Derivative>], b: &[Option<Derivative>]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.regular().is_some() == b.regular().is_some() && same(a.binary64(), b.binary64())
+            }
+            _ => false,
+        })
+}
+
+#[derive(Default, Debug)]
+struct PhysicalTally {
+    points: usize,
+    /// Derivatives computed, and abandoned, toward one target.
+    computed: usize,
+    abandoned: usize,
+    /// Calls declined because a derivative left the ordinary doubles.
+    wide: usize,
+}
+
+/// Hold `case`'s physical kernel to the derivative evaluator, target by
+/// target, at one random point.
+fn check_physical_point(case: &Case, rng: &mut Rng, tally: &mut PhysicalTally) {
+    let nodes: Vec<f64> = (0..case.plain.node_map.len())
+        .map(|_| rng.input())
+        .collect();
+    let branches: Vec<f64> = (0..case.plain.branch_map.len())
+        .map(|_| rng.input())
+        .collect();
+    // Time tied with an input, or at zero, is where its own rules decide.
+    let time = match rng.below(4) {
+        0 => 0.0,
+        1 => nodes.first().copied().unwrap_or(1.0),
+        2 => rng.input(),
+        _ => rng.unit() * 1e-3,
+    };
+    let (temperature, gmin) = (rng.value(), rng.value());
+    let context = |program, target| BehavioralDerivativeContext {
+        program,
+        node_values: &nodes,
+        branch_values: &branches,
+        time,
+        frequency: 0.0,
+        temperature,
+        gmin,
+        expression_dialect: case.dialect,
+        logarithm_domain: case.domain,
+        target,
+    };
+    let expected = (0..nodes.len())
+        .map(DerivativeTarget::PhysicalNode)
+        .chain((0..branches.len()).map(DerivativeTarget::PhysicalBranch))
+        .chain([DerivativeTarget::Time])
+        .map(|target| {
+            eval_behavioral_expr_with_derivative(&case.source, &context(&case.plain, target))
+                .map(|(_, derivative)| derivative)
+        })
+        .collect::<Vec<_>>();
+    let describe = || {
+        format!(
+            "{:?} {:?} {:?} at nodes {nodes:?} branches {branches:?} time {time:e} \
+             temperature {temperature:e} gmin {gmin:e}",
+            case.source, case.dialect, case.domain
+        )
+    };
+    let kernel = case.compiled.kernel().expect("installed");
+    let mut derivatives = vec![None; expected.len()];
+    tally.points += 1;
+    match kernel.physical(
+        &context(&case.compiled, DerivativeTarget::Time),
+        &mut derivatives,
+    ) {
+        Some(()) => {
+            assert!(
+                same_physical(&derivatives, &expected),
+                "kernel {derivatives:?} != evaluator {expected:?}: {}",
+                describe()
+            );
+            tally.computed += derivatives.iter().filter(|d| d.is_some()).count();
+            tally.abandoned += derivatives.iter().filter(|d| d.is_none()).count();
+        }
+        // The kernel compiles (checked below), so it declines only where a
+        // derivative leaves the ordinary doubles.
+        None => tally.wide += 1,
+    }
+    // What the event solve calls gives the same, kernel or evaluator.
+    let mut derivatives = vec![None; expected.len()];
+    physical_event_derivatives(
+        &case.source,
+        &context(&case.compiled, DerivativeTarget::Time),
+        &mut derivatives,
+    );
+    assert!(
+        same_physical(&derivatives, &expected),
+        "event derivatives {derivatives:?} != evaluator {expected:?}: {}",
+        describe()
+    );
+}
+
+/// A physical event solve's derivatives, toward every input as an event
+/// coordinate and toward time, come from a kernel the first call compiles,
+/// which agrees with the derivative evaluator target by target, bit for bit,
+/// abandonment included: the power of a varying base, and time's own rules
+/// at ties and kinks, among them.
+#[test]
+fn physical_event_derivatives_match_the_evaluator_bit_for_bit() {
+    let mut trees = Trees {
+        rng: Rng(0x0e7e_47d0),
+    };
+    let mut expressions = (0..1500)
+        .map(|_| trees.tree(5))
+        .filter(|tree| !reads_a_waveform(tree))
+        .collect::<Vec<_>>();
+    for text in [
+        "v(a)**3*0.5+exp(v(b)*0.1)-time**2",
+        "sin(v(a)*time)+cosh(v(b))/4+asinh(i(v1))",
+        "(v(a)+time)**2-0.05*v(b)**2",
+        "atan(v(a)-v(b))*sqr(time)+sinh(-v(a))*i(v2)**2",
+        "v(a)**v(b)+v(a)**(v(b)*v(c))",
+        "v(a)**0+(time-v(a))**1.5",
+        "abs(v(a))+abs(time-v(a))+uramp(v(b))+uramp(time-v(a))",
+        "min(v(a),v(b),time)+max(v(a)*2,v(b),time)",
+        "if(v(a)-v(b),v(a)*time,v(b))+if(time-v(a),1,ln(v(b)))+if(v(a)>v(b),1,2)",
+        "(v(a)<v(b))+(time>=v(a))+(v(a)>v(a)*1)+(time<=time)",
+    ] {
+        expressions.push(crate::expr::parse_expression_strict(text).expect("parses"));
+    }
+    let cases = cases(expressions);
+    let mut rng = Rng(0x0e7e_47d1);
+    let mut tally = PhysicalTally::default();
+    for case in &cases {
+        assert!(
+            super::install::compile_physical(&case.compiled, case.dialect, case.domain, usize::MAX)
+                .is_some(),
+            "no physical kernel for {:?}",
+            case.source
+        );
+        for _ in 0..40 {
+            check_physical_point(case, &mut rng, &mut tally);
+        }
+    }
+    eprintln!("{tally:?}");
+    assert!(tally.wide < tally.points / 20, "{tally:?}");
+    assert!(tally.computed > tally.abandoned / 4, "{tally:?}");
+}
+
 /// Programs the compiler never emits, run through the bytecode lowering:
 /// instructions short of operands, counts out of range, and stray values.
 #[test]
@@ -1119,6 +1289,43 @@ R5 e 0 1k
             "{owner} {entries:?} in {installed:?}"
         );
     }
+    assert_eq!(
+        bits(std::slice::from_ref(&compiled.time)),
+        bits(std::slice::from_ref(&interpreted.time))
+    );
+    assert_eq!(bits(&compiled.voltages), bits(&interpreted.voltages));
+    assert_eq!(
+        bits(&compiled.branch_currents),
+        bits(&interpreted.branch_currents)
+    );
+}
+
+/// A transmission line's physical events differentiate the smooth
+/// behavioural sources around it through the physical kernel each source
+/// compiles at its first event, and the run gives the same output.
+#[test]
+fn physical_events_answer_identically_with_and_without_kernels() {
+    let deck = "line with behavioural loads
+V1 s 0 PWL(0 0 1n 1 4n 1 5n 0.5)
+R1 s near 50
+T1 near 0 far 0 Z0=50 TD=2n
+B1 far 0 I={1m*v(far)+0.2m*v(far)**3}
+R2 far 0 1k
+B2 x 0 V={(v(far)+time*1e8)**2*0.1-sinh(v(near))*0.01}
+R3 x 0 1k
+.tran 0.1n 20n
+.end
+";
+    let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        crate::engine::Engine::default()
+            .run_tran(&netlist, 20e-9, 0.1e-9)
+            .expect("transient runs")
+    });
+    assert!(
+        installed.contains(&("Physical event", Entries::PHYSICAL)),
+        "{installed:?}"
+    );
     assert_eq!(
         bits(std::slice::from_ref(&compiled.time)),
         bits(std::slice::from_ref(&interpreted.time))
