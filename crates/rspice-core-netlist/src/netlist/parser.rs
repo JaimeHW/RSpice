@@ -32,8 +32,8 @@ use super::{
     ParameterRedefinitionPolicy, ParametricValue, ParseDiagnostic, ParseError, ParseWithAbortError,
     PartTolerance, PartToleranceDistribution, PeriodicSourceSelector, PeriodicSweep, PnoiseCard,
     PnoiseReference, PoleZeroAnalysisType, PoleZeroTransferType, PrintDelimiter,
-    PspiceChebyshevKind, PspiceUTiming, PspiceUTimingMode, PssCard, PstbCard, PxfCard,
-    RemoveUnusedDeviceType, RemoveUnusedPolicy, SaveSet, SaveSignal, SensitivityAcSweep,
+    PspiceChebyshevKind, PspiceDelaySelect, PspiceUTiming, PspiceUTimingMode, PssCard, PstbCard,
+    PxfCard, RemoveUnusedDeviceType, RemoveUnusedPolicy, SaveSet, SaveSignal, SensitivityAcSweep,
     SimulationOptions, SourceMultiplicity, SourceRfPort, SourceSpec, SpCardPort,
     SpectreStatisticsPlan, StartupDiagnosticCode, StartupDirectiveDisposition,
     StartupDirectiveEntry, StartupDirectiveKind, StartupDirectiveRecord, StartupDirectiveScope,
@@ -4107,6 +4107,7 @@ fn normalize_pspice_u_timing_aliases_with_abort(
         .map(|model| model.name.to_ascii_uppercase())
         .collect();
     let mut generated_models = Vec::new();
+    let circuit = state.options.digital_delay_select;
 
     normalize_pspice_u_timing_in_elements_with_abort(
         &mut state.elements,
@@ -4114,6 +4115,7 @@ fn normalize_pspice_u_timing_aliases_with_abort(
         &source_models,
         &mut existing_names,
         &mut generated_models,
+        circuit,
         abort,
     )?;
     for (index, subckt) in state.subcircuits.iter_mut().enumerate() {
@@ -4123,6 +4125,7 @@ fn normalize_pspice_u_timing_aliases_with_abort(
             &source_models,
             &mut existing_names,
             &mut generated_models,
+            circuit,
             abort,
         )?;
     }
@@ -4136,6 +4139,7 @@ fn normalize_pspice_u_timing_in_subckt_with_abort(
     source_models: &[ModelDef],
     existing_names: &mut HashSet<String>,
     generated_models: &mut Vec<ModelDef>,
+    circuit: Option<PspiceDelaySelect>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     normalize_pspice_u_timing_in_elements_with_abort(
@@ -4144,6 +4148,7 @@ fn normalize_pspice_u_timing_in_subckt_with_abort(
         source_models,
         existing_names,
         generated_models,
+        circuit,
         abort,
     )?;
     for (index, nested) in subckt.nested_subcircuits.iter_mut().enumerate() {
@@ -4153,6 +4158,7 @@ fn normalize_pspice_u_timing_in_subckt_with_abort(
             source_models,
             existing_names,
             generated_models,
+            circuit,
             abort,
         )?;
     }
@@ -4165,6 +4171,7 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
     source_models: &[ModelDef],
     existing_names: &mut HashSet<String>,
     generated_models: &mut Vec<ModelDef>,
+    circuit: Option<PspiceDelaySelect>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     for (index, element) in elements.iter_mut().enumerate() {
@@ -4215,9 +4222,13 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
             .as_ref()
             .expect("PSpice U timing metadata should still be present");
         let alias_name = unique_pspice_u_timing_model_name(scope, &element.name, existing_names);
-        let alias =
-            pspice_u_timing_alias_model(&alias_name, model, timing_model, timing.delay_mode)
-                .expect("supported PSpice U timing model should create an alias");
+        let alias = pspice_u_timing_alias_model(
+            &alias_name,
+            model,
+            timing_model,
+            timing.delay_select.mode(circuit),
+        )
+        .expect("supported PSpice U timing model should create an alias");
 
         *model = alias_name;
         generated_models.push(alias);

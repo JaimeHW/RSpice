@@ -13482,6 +13482,119 @@ mod tests {
         assert!((delay("fall_delay") - 4.0e-9).abs() < 1.0e-21);
     }
 
+    /// The `rise_delay` and `fall_delay` the timing alias of `element` takes.
+    fn pspice_u_alias_delays(netlist: &Netlist, element: &str) -> (Value, Value) {
+        let alias_name = netlist
+            .elements
+            .iter()
+            .find(|candidate| candidate.name == element)
+            .map(|element| match &element.kind {
+                ElementKind::Xspice { model, .. } => model.clone(),
+                other => panic!("expected XSPICE lowering, got {other:?}"),
+            })
+            .expect("the U device is lowered");
+        let alias = netlist
+            .models
+            .iter()
+            .find(|model| model.name == alias_name)
+            .expect("generated timing alias exists");
+        let delay = |target: &str| {
+            alias
+                .params
+                .iter()
+                .find(|(name, _)| name == target)
+                .map_or(Value::NAN, |(_, value)| *value)
+        };
+        (delay("rise_delay"), delay("fall_delay"))
+    }
+
+    const PSPICE_DELAYS_CARD: &str =
+        ".model DLY UGATE (TPLHMN=1n TPLHTY=2n TPLHMX=3n TPHLMN=4n TPHLTY=5n TPHLMX=6n)\n";
+
+    /// `.OPTIONS DIGMNTYMX` picks the delays of every U line whose
+    /// MNTYMXDLY is 0 or unset, wherever the option is written; a line's own
+    /// 1, 2 or 3 wins.
+    #[test]
+    fn pspice_u_gate_takes_the_circuit_delays_digmntymx_selects() {
+        let netlist = Netlist::parse(&format!(
+            "pspice digmntymx\n\
+             U1 NAND(2) $G_DPWR $G_DGND a b y DLY\n\
+             U2 NAND(2) $G_DPWR $G_DGND a b z DLY MNTYMXDLY=0\n\
+             U3 NAND(2) $G_DPWR $G_DGND a b w DLY MNTYMXDLY=1\n\
+             U4 NAND(2) $G_DPWR $G_DGND a b v DLY MNTYMXDLY=2\n\
+             {PSPICE_DELAYS_CARD}\
+             .options DIGMNTYMX=3\n\
+             .end\n"
+        ))
+        .expect("DIGMNTYMX=3 should parse");
+
+        assert_eq!(pspice_u_alias_delays(&netlist, "U1"), (3.0e-9, 6.0e-9));
+        assert_eq!(pspice_u_alias_delays(&netlist, "U2"), (3.0e-9, 6.0e-9));
+        assert_eq!(pspice_u_alias_delays(&netlist, "U3"), (1.0e-9, 4.0e-9));
+        assert_eq!(pspice_u_alias_delays(&netlist, "U4"), (2.0e-9, 5.0e-9));
+        assert!(netlist.diagnostics.is_empty(), "{:?}", netlist.diagnostics);
+    }
+
+    /// PSpice's worst-case timing, from DIGMNTYMX=4 or a line's MNTYMXDLY=4,
+    /// runs at typical timing, and each card that asks for it says so.
+    #[test]
+    fn pspice_worst_case_timing_runs_at_typical_timing_with_a_warning() {
+        let netlist = Netlist::parse(&format!(
+            "pspice worst case\n\
+             U1 NAND(2) $G_DPWR $G_DGND a b y DLY MNTYMXDLY=4\n\
+             U2 NAND(2) $G_DPWR $G_DGND a b z DLY\n\
+             U3 NAND(2) $G_DPWR $G_DGND a b w DLY MNTYMXDLY=3\n\
+             {PSPICE_DELAYS_CARD}\
+             .options DIGMNTYMX=4\n\
+             .end\n"
+        ))
+        .expect("worst-case timing should parse");
+
+        assert_eq!(pspice_u_alias_delays(&netlist, "U1"), (2.0e-9, 5.0e-9));
+        assert_eq!(pspice_u_alias_delays(&netlist, "U2"), (2.0e-9, 5.0e-9));
+        assert_eq!(pspice_u_alias_delays(&netlist, "U3"), (3.0e-9, 6.0e-9));
+        let warnings: Vec<_> = netlist
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "pspice-worst-case-timing")
+            .map(|diagnostic| (diagnostic.line, diagnostic.message.as_str()))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                (
+                    2,
+                    "U1 asks for PSpice's worst-case digital timing (MNTYMXDLY=4), which RSpice \
+                     does not simulate, so it runs at typical timing"
+                ),
+                (
+                    6,
+                    "DIGMNTYMX=4 asks for PSpice's worst-case digital timing, which RSpice does \
+                     not simulate, so every U device that takes the circuit's delays runs at \
+                     typical timing"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn pspice_digmntymx_outside_one_to_four_is_refused() {
+        let error = Netlist::parse(&format!(
+            "pspice digmntymx 5\n\
+             U1 NAND(2) $G_DPWR $G_DGND a b y DLY\n\
+             {PSPICE_DELAYS_CARD}\
+             .options DIGMNTYMX=5\n\
+             .end\n"
+        ))
+        .expect_err("DIGMNTYMX=5 is no delay selector");
+        assert!(
+            error
+                .to_string()
+                .contains("DIGMNTYMX must be 1, 2, 3 or 4, the delays U devices take from their timing models; found 5"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn pspice_u_gate_ugate_timing_honors_mntymxdly_max_mode() {
         let netlist = Netlist::parse(

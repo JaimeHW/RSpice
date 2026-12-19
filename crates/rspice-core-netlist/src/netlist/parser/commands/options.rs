@@ -1,8 +1,10 @@
 //! Ordered option fields, with failed-pass temperature discovery.
 use super::*;
+use crate::netlist::parser::elements::PSPICE_WORST_CASE_TIMING_CODE;
 use crate::netlist::parser::option_names::{
     OptionId, option_name, option_package as package_named,
 };
+use crate::netlist::{PspiceDelaySelect, PspiceUTimingMode};
 
 mod recovery;
 
@@ -1124,6 +1126,35 @@ pub(in crate::netlist::parser) fn parse_options_command(
                                 ),
                             })?,
                     );
+                }
+                OptionId::DigitalDelaySelect => {
+                    let value = expect_value(stream, line_num, params)?;
+                    let select = parse_i64_option("DIGMNTYMX", value, line_num)?;
+                    let select = match select {
+                        1 => PspiceDelaySelect::Delay(PspiceUTimingMode::Min),
+                        2 => PspiceDelaySelect::Delay(PspiceUTimingMode::Typ),
+                        3 => PspiceDelaySelect::Delay(PspiceUTimingMode::Max),
+                        4 => {
+                            diagnostics.push(ParseDiagnostic::warning(
+                                line_num,
+                                PSPICE_WORST_CASE_TIMING_CODE,
+                                "DIGMNTYMX=4 asks for PSpice's worst-case digital timing, \
+                                 which RSpice does not simulate, so every U device that \
+                                 takes the circuit's delays runs at typical timing",
+                            ));
+                            PspiceDelaySelect::WorstCase
+                        }
+                        other => {
+                            return Err(ParseError::Syntax {
+                                line: line_num,
+                                message: format!(
+                                    "DIGMNTYMX must be 1, 2, 3 or 4, the delays U devices \
+                                     take from their timing models; found {other}"
+                                ),
+                            });
+                        }
+                    };
+                    options.digital_delay_select = Some(select);
                 }
                 OptionId::DigitalDelayType => {
                     let value = expect_value(stream, line_num, params)?;

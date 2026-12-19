@@ -1108,7 +1108,8 @@ pub struct PspiceUTiming {
     /// The timing model the line names. `PINDLY` and `STIM` name none, and
     /// `LOGICEXP`'s is not applied: its terms switch in 1 ps, as ngspice's.
     pub timing_model: Option<String>,
-    pub delay_mode: PspiceUTimingMode,
+    /// The line's `MNTYMXDLY`: which of the timing model's delays it takes.
+    pub delay_select: PspiceDelaySelect,
     /// The I/O model the line names, whose interface subcircuits the device's
     /// pins at analog nodes are converted through.
     pub io_model: Option<String>,
@@ -1138,6 +1139,34 @@ pub enum PspiceUTimingMode {
     #[default]
     Typ,
     Max,
+}
+
+/// PSpice's delay selector: a U line's `MNTYMXDLY`, or `.OPTIONS DIGMNTYMX`
+/// for a line whose selector is 0 or unset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PspiceDelaySelect {
+    /// 0 or unset: the circuit's `DIGMNTYMX`, typical unless it says
+    /// otherwise.
+    #[default]
+    Circuit,
+    /// 1, 2 or 3: the minimum, typical or maximum delays.
+    Delay(PspiceUTimingMode),
+    /// 4: PSpice's digital worst-case timing, which simulates every delay
+    /// from the minimum to the maximum. RSpice has no ambiguity states, so a
+    /// device selecting it runs at typical timing.
+    WorstCase,
+}
+
+impl PspiceDelaySelect {
+    /// The delays a device selecting this takes, in a circuit whose
+    /// `DIGMNTYMX` is `circuit`.
+    pub fn mode(self, circuit: Option<Self>) -> PspiceUTimingMode {
+        match self {
+            Self::Delay(mode) => mode,
+            Self::WorstCase => PspiceUTimingMode::Typ,
+            Self::Circuit => circuit.map_or(PspiceUTimingMode::Typ, |circuit| circuit.mode(None)),
+        }
+    }
 }
 
 /// Switch initial state
@@ -6222,6 +6251,10 @@ pub struct SimulationOptions {
     /// U-device whose `IO_LEVEL` is 0 or unset takes from its I/O model.
     /// Unset is PSpice's default, 1.
     pub digital_io_level: Option<u8>,
+    /// PSpice `.OPTIONS DIGMNTYMX`: the delays a U device whose `MNTYMXDLY`
+    /// is 0 or unset takes. Unset is PSpice's default, typical. Never
+    /// [`PspiceDelaySelect::Circuit`].
+    pub digital_delay_select: Option<PspiceDelaySelect>,
     /// Xyce `.OPTIONS DEVICE DIGINITSTATE`: how a `DIG` flip-flop or latch
     /// sets its outputs at the operating point, unless its own IC1/IC2 do.
     /// 0 clears (Q low, QBAR high), 1 sets, 2 drives both rails (the X
@@ -6562,6 +6595,9 @@ impl SimulationOptions {
         }
         if other.digital_io_level.is_some() {
             self.digital_io_level = other.digital_io_level;
+        }
+        if other.digital_delay_select.is_some() {
+            self.digital_delay_select = other.digital_delay_select;
         }
         if other.digital_init_state.is_some() {
             self.digital_init_state = other.digital_init_state;

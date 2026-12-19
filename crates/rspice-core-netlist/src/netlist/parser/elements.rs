@@ -4197,7 +4197,9 @@ fn parse_pspice_u_pindly(
         pspice_u_required_digital_node(pin, "PINDLY reference", fields, line_num, elements)?;
     }
 
-    let delay_mode = pspice_u_delay_mode(fields, section_index, params, line_num);
+    // PINDLY is lowered as it is read, before the deck's `.OPTIONS`, so a
+    // selector of 0 takes typical delays here, not `DIGMNTYMX`'s.
+    let delay_mode = pspice_u_delay_select(fields, section_index, params, line_num).mode(None);
     // PINDLY names no timing model: the field before its sections is its I/O
     // model.
     let record = pspice_u_device_record(
@@ -4328,28 +4330,50 @@ fn apply_pspice_u_pindly_tristate_section(
     }
 }
 
-fn pspice_u_delay_mode(
+fn pspice_u_delay_select(
     fields: &[String],
     section_index: usize,
     params: &ParamContext,
     line_num: usize,
-) -> PspiceUTimingMode {
+) -> PspiceDelaySelect {
     let Some(raw_value) = pspice_u_assignment_value(fields, section_index, "MNTYMXDLY") else {
-        return PspiceUTimingMode::Typ;
+        return PspiceDelaySelect::Circuit;
     };
     let Ok(value) = parse_numeric_field_value(raw_value, params, line_num) else {
-        return PspiceUTimingMode::Typ;
+        return PspiceDelaySelect::Circuit;
     };
 
-    // PSpice's delay selector: 1 minimum, 2 typical, 3 maximum, and 0 the
-    // circuit default, typical. Worst case, 4, simulates the ambiguity from
-    // minimum to maximum, which has no counterpart here; it reads typical,
-    // as ngspice-46 reads every value (frontend/udevices.c:955).
+    // PSpice's delay selector: 1 minimum, 2 typical, 3 maximum, 4 worst case
+    // and 0 the circuit's `DIGMNTYMX`. A value PSpice does not define reads
+    // as 0.
     match value.round() as i64 {
-        1 => PspiceUTimingMode::Min,
-        3 => PspiceUTimingMode::Max,
-        _ => PspiceUTimingMode::Typ,
+        1 => PspiceDelaySelect::Delay(PspiceUTimingMode::Min),
+        2 => PspiceDelaySelect::Delay(PspiceUTimingMode::Typ),
+        3 => PspiceDelaySelect::Delay(PspiceUTimingMode::Max),
+        4 => PspiceDelaySelect::WorstCase,
+        _ => PspiceDelaySelect::Circuit,
     }
+}
+
+/// Shared by the `DIGMNTYMX` and `MNTYMXDLY` warnings.
+pub(in crate::netlist::parser) const PSPICE_WORST_CASE_TIMING_CODE: &str =
+    "pspice-worst-case-timing";
+
+/// Whether the elements one U line lowered to ask for PSpice's worst-case
+/// timing.
+pub(super) fn pspice_u_asks_worst_case(elements: &[Element]) -> bool {
+    elements.iter().any(|element| {
+        matches!(
+            &element.kind,
+            ElementKind::Xspice {
+                pspice_u_timing: Some(PspiceUTiming {
+                    delay_select: PspiceDelaySelect::WorstCase,
+                    ..
+                }),
+                ..
+            }
+        )
+    })
 }
 
 fn pspice_u_assignment_value<'a>(
@@ -5506,7 +5530,7 @@ pub(super) fn pspice_u_device_record(
         .map(|value| value as u8);
     PspiceUTiming {
         timing_model: None,
-        delay_mode: pspice_u_delay_mode(fields, fields.len(), params, line_num),
+        delay_select: pspice_u_delay_select(fields, fields.len(), params, line_num),
         io_model,
         io_level,
         power_pins,
@@ -7146,7 +7170,7 @@ fn parse_xyce_y_digital(
             model: spec.model.to_string(),
             pspice_u_timing: Some(PspiceUTiming {
                 timing_model: Some(timing_model),
-                delay_mode: PspiceUTimingMode::Typ,
+                delay_select: PspiceDelaySelect::Delay(PspiceUTimingMode::Typ),
                 io_model: None,
                 io_level: None,
                 power_pins: None,

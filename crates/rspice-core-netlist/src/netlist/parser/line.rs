@@ -1186,7 +1186,24 @@ pub(super) fn parse_line(
             };
             urc::read_line(&mut stream, line_num, scope, elements, urc_lines, params)
         }
-        'U' => parse_pspice_u_device(line, line_num, elements, params, defer_simple_param_refs),
+        'U' => {
+            let first = elements.len();
+            let parsed =
+                parse_pspice_u_device(line, line_num, elements, params, defer_simple_param_refs);
+            if parsed.is_ok() && pspice_u_asks_worst_case(&elements[first..]) {
+                let name = line.split_whitespace().next().unwrap_or_default();
+                diagnostics.push(ParseDiagnostic::warning_at(
+                    origin.clone(),
+                    PSPICE_WORST_CASE_TIMING_CODE,
+                    format!(
+                        "{} asks for PSpice's worst-case digital timing (MNTYMXDLY=4), which \
+                         RSpice does not simulate, so it runs at typical timing",
+                        name.to_ascii_uppercase()
+                    ),
+                ));
+            }
+            parsed
+        }
         _ => Err(ParseError::Syntax {
             line: line_num,
             message: format!("Unknown element type: {}", first_char),

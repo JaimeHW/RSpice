@@ -379,7 +379,7 @@ impl<'a> ElementDetails<'a> {
                 let ports: Vec<_> = ports.iter().map(describe_port).collect();
                 let pspice_timing = pspice_u_timing.as_ref().map(|timing| json!({
                     "model": timing.timing_model,
-                    "mode": match timing.delay_mode { PspiceUTimingMode::Min => "min", PspiceUTimingMode::Typ => "typ", PspiceUTimingMode::Max => "max" },
+                    "mode": match timing.delay_select { PspiceDelaySelect::Circuit => "circuit", PspiceDelaySelect::Delay(PspiceUTimingMode::Min) => "min", PspiceDelaySelect::Delay(PspiceUTimingMode::Typ) => "typ", PspiceDelaySelect::Delay(PspiceUTimingMode::Max) => "max", PspiceDelaySelect::WorstCase => "worst" },
                     "io_model": timing.io_model,
                     "io_level": timing.io_level,
                     "power_pins": timing.power_pins,
