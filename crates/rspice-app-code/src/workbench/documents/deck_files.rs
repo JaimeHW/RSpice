@@ -480,9 +480,12 @@ impl OpenDeck {
     /// The files the deck's include lines read that no tab of it holds, as
     /// the last check of the deck read them.
     pub fn unopened_includes(&self) -> impl Iterator<Item = &ReadInclude> + '_ {
-        self.read_includes
-            .iter()
-            .filter(|read| !self.includes.iter().any(|open| open.path == read.path))
+        self.read_includes.iter().filter(|read| {
+            !self
+                .includes
+                .iter()
+                .any(|open| same_file_path(&open.path, &read.path))
+        })
     }
 
     /// The first of the deck's open files holding edits not yet saved.
@@ -1897,6 +1900,29 @@ fn dependencies_with(
         .expand_content(&deck.root.text, &deck.root.path)
         .map_err(|error| error.to_string())?;
     Ok(processor.resolved_dependencies().to_vec())
+}
+
+/// Whether `a` and `b` name one file as a tab and the check write it: the
+/// check names a file by its canonical path, which on Windows starts with
+/// the verbatim prefix `\\?\` a tab's path does not, and Windows paths
+/// ignore case. Told without reading the disk, so a frame may ask.
+pub fn same_file_path(a: &Path, b: &Path) -> bool {
+    fn plain(path: &Path) -> std::borrow::Cow<'_, str> {
+        let path = path.to_string_lossy();
+        if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+            std::borrow::Cow::Owned(format!(r"\\{share}"))
+        } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+            std::borrow::Cow::Owned(rest.to_owned())
+        } else {
+            path
+        }
+    }
+    let (a, b) = (plain(a), plain(b));
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
+    }
 }
 
 /// Physical identity used for dirty buffers as well as include edges.

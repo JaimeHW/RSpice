@@ -663,11 +663,16 @@ impl NetlistProjectIndex {
     /// every subcircuit, in the order written: its subcircuits, models,
     /// parameters and functions. Read once its include row is opened.
     pub(crate) fn definitions_in(&self, dependency_identity: &str) -> Vec<ProjectDefinition> {
-        let Some(file) = self
-            .files
-            .iter()
-            .position(|file| file.dependency_identity.as_deref() == Some(dependency_identity))
-        else {
+        // An include row names its file by the path the check read, an open
+        // include goes by its tab's.
+        let Some(file) = self.files.iter().position(|file| {
+            file.dependency_identity.as_deref().is_some_and(|identity| {
+                crate::workbench::documents::deck_files::same_file_path(
+                    std::path::Path::new(identity),
+                    std::path::Path::new(dependency_identity),
+                )
+            })
+        }) else {
             return Vec::new();
         };
         self.deck

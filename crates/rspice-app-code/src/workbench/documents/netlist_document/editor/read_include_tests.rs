@@ -385,3 +385,34 @@ fn a_library_no_tab_holds_that_changes_on_disk_is_read_again() {
         "Go to definition opened it"
     );
 }
+
+/// An include open in a tab is the file the check read for its line, though
+/// the check names that file by its canonical path: it is indexed once, as
+/// the tab holds it.
+#[test]
+fn an_include_open_in_a_tab_is_indexed_once() {
+    let folder = Folder::new("open");
+    let library = folder.write("corners.lib", LIBRARY);
+    let path = folder.write("top.cir", DECK);
+    let mut harness = opened(&path, DECK);
+    assert_eq!(
+        deck(&harness).read_includes.len(),
+        1,
+        "the check read the library"
+    );
+    crate::workbench::documents::deck_files::show_include(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.netlist_open_documents,
+        &mut harness.runs,
+        &library,
+        MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+    )
+    .expect("the library opens");
+    assert_eq!(deck(&harness).includes.len(), 1, "a tab holds the library");
+    assert_eq!(
+        deck(&harness).unopened_includes().count(),
+        0,
+        "the library a tab holds is not indexed again as the check read it"
+    );
+}
