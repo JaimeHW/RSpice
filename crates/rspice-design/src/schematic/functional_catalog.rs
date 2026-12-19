@@ -791,6 +791,20 @@ const COUNTER_PARAMETERS: &[FunctionalParameter] = &[
 
 const SAMPLE_HOLD_PINS: &[FunctionalPin] = &[pin("IN", In), pin("SAMPLE", In), pin("OUT", Out)];
 
+/// The block of a part with two inputs and one output, wide enough that its
+/// qualifying symbol sits at the centre of the body, clear of every pin
+/// name: the Phase Detector's phase sign, the Counter's division sign and
+/// the Sample & Hold's staircase.
+const CENTRED_SYMBOL_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 80,
+    height: 40,
+    pins: &[
+        (SymbolPinSide::Left, -40, -10),
+        (SymbolPinSide::Left, -40, 10),
+        (SymbolPinSide::Right, 40, 0),
+    ],
+};
+
 const SAMPLE_HOLD_PARAMETERS: &[FunctionalParameter] = &[
     number(
         "VTH",
@@ -1084,45 +1098,54 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
             TIMER_PARAMETERS,
         )
     },
-    logic_part(
-        "rspice.functional.phase_detector",
-        "Phase Detector",
-        "RSPICE_FN_PHASEDET",
-        PHASE_DETECTOR_PINS,
-        "functional_phase_detector.svg",
-        &[
-            "phase detector",
-            "pfd",
-            "phase frequency detector",
-            "charge pump",
-            "pll",
-        ],
-        PHASE_DETECTOR_PARAMETERS,
-    ),
-    logic_part(
-        "rspice.functional.counter",
-        "Counter",
-        "RSPICE_FN_COUNTER",
-        COUNTER_PINS,
-        "functional_counter.svg",
-        &[
-            "divide by n",
-            "divider",
-            "frequency divider",
-            "prescaler",
-            "counter",
-        ],
-        COUNTER_PARAMETERS,
-    ),
-    logic_part(
-        "rspice.functional.sample_hold",
-        "Sample & Hold",
-        "RSPICE_FN_SAMPLEHOLD",
-        SAMPLE_HOLD_PINS,
-        "functional_sample_hold.svg",
-        &["sample and hold", "track and hold", "s/h", "sampler"],
-        SAMPLE_HOLD_PARAMETERS,
-    ),
+    FunctionalPartDescriptor {
+        block: Some(CENTRED_SYMBOL_BLOCK),
+        ..logic_part(
+            "rspice.functional.phase_detector",
+            "Phase Detector",
+            "RSPICE_FN_PHASEDET",
+            PHASE_DETECTOR_PINS,
+            "functional_phase_detector.svg",
+            &[
+                "phase detector",
+                "pfd",
+                "phase frequency detector",
+                "charge pump",
+                "pll",
+            ],
+            PHASE_DETECTOR_PARAMETERS,
+        )
+    },
+    FunctionalPartDescriptor {
+        block: Some(CENTRED_SYMBOL_BLOCK),
+        ..logic_part(
+            "rspice.functional.counter",
+            "Counter",
+            "RSPICE_FN_COUNTER",
+            COUNTER_PINS,
+            "functional_counter.svg",
+            &[
+                "divide by n",
+                "divider",
+                "frequency divider",
+                "prescaler",
+                "counter",
+            ],
+            COUNTER_PARAMETERS,
+        )
+    },
+    FunctionalPartDescriptor {
+        block: Some(CENTRED_SYMBOL_BLOCK),
+        ..logic_part(
+            "rspice.functional.sample_hold",
+            "Sample & Hold",
+            "RSPICE_FN_SAMPLEHOLD",
+            SAMPLE_HOLD_PINS,
+            "functional_sample_hold.svg",
+            &["sample and hold", "track and hold", "s/h", "sampler"],
+            SAMPLE_HOLD_PARAMETERS,
+        )
+    },
     oscillator::VCO,
     discrete::POTENTIOMETER,
     discrete::CRYSTAL,

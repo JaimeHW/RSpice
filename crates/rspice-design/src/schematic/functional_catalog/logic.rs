@@ -317,22 +317,38 @@ const ONE_SHOT_PARAMETERS: &[FunctionalParameter] = &[
     ),
 ];
 
-pub(super) const ONE_SHOT: FunctionalPartDescriptor = logic_part(
-    "rspice.functional.one_shot",
-    "One-Shot",
-    "RSPICE_FN_ONESHOT",
-    ONE_SHOT_PINS,
-    "functional_one_shot.svg",
-    &[
-        "one shot",
-        "oneshot",
-        "monostable",
-        "monostable multivibrator",
-        "pulse stretcher",
-        "pulse generator",
-        "retriggerable",
-        "74hc123",
-        "74hc221",
+/// Wide enough that the pulse at the centre of the body stands clear of
+/// every pin name.
+const ONE_SHOT_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 80,
+    height: 40,
+    pins: &[
+        (SymbolPinSide::Left, -40, -10),
+        (SymbolPinSide::Left, -40, 10),
+        (SymbolPinSide::Right, 40, -10),
+        (SymbolPinSide::Right, 40, 10),
     ],
-    ONE_SHOT_PARAMETERS,
-);
+};
+
+pub(super) const ONE_SHOT: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    block: Some(ONE_SHOT_BLOCK),
+    ..logic_part(
+        "rspice.functional.one_shot",
+        "One-Shot",
+        "RSPICE_FN_ONESHOT",
+        ONE_SHOT_PINS,
+        "functional_one_shot.svg",
+        &[
+            "one shot",
+            "oneshot",
+            "monostable",
+            "monostable multivibrator",
+            "pulse stretcher",
+            "pulse generator",
+            "retriggerable",
+            "74hc123",
+            "74hc221",
+        ],
+        ONE_SHOT_PARAMETERS,
+    )
+};
