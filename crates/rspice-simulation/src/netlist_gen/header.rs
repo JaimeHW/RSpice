@@ -16,10 +16,18 @@ impl<'a> NetlistGenerator<'a> {
         // a wall-clock line would expire an authorized run whenever the two
         // builds straddled a second boundary. Run timing is retained on the run
         // receipt, which is where wall-clock telemetry belongs.
-        self.lines.push("* RSpice Netlist".to_string());
-        self.lines
-            .push(format!("* Components: {}", self.schematic.components.len()));
-        self.lines.push(format!("* Nets: {}", self.nets.len()));
+        //
+        // The design heads its deck by library, cell and view, as Virtuoso's
+        // netlist names its top cell and LTspice's the schematic it came
+        // from; neither counts parts or nets, which say nothing a reader
+        // acts on.
+        let title = match &self.cell_view {
+            Some(cell_view) if self.hierarchy_path.is_root() => {
+                format!("* {}", cell_view.key())
+            }
+            _ => "* RSpice Netlist".to_string(),
+        };
+        self.lines.push(title);
         if self.hierarchy_path.is_root()
             && let Some(hierarchy) = self.hierarchy
         {

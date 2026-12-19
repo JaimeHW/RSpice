@@ -92,11 +92,10 @@ fn deck(app: &RSpiceApp) -> String {
         .unwrap_or_else(|error| panic!("the design netlists: {error}"))
 }
 
-/// The configuration the deck's provenance line names.
+/// The configuration the deck's header names.
 fn deck_configuration(deck: &str) -> String {
     deck.lines()
-        .find_map(|line| line.strip_prefix("* RSpice configuration-set "))
-        .and_then(|rest| rest.split_whitespace().next())
+        .find_map(|line| line.strip_prefix("* Configuration: "))
         .unwrap_or_else(|| panic!("the deck names no configuration:\n{deck}"))
         .to_owned()
 }
@@ -147,7 +146,7 @@ fn marked(app: &RSpiceApp) -> Option<ConfigurationSetId> {
 #[test]
 fn a_plan_follows_the_configuration_marked_for_runs() {
     let ctx = offscreen();
-    let (mut app, reference, vendor) = analyses_app();
+    let (mut app, _, vendor) = analyses_app();
     assert_eq!(design(&app), DesignConfiguration::UsedForRuns);
 
     let output = settle(&ctx, &mut app, Vec::new());
@@ -157,7 +156,7 @@ fn a_plan_follows_the_configuration_marked_for_runs() {
         painted(&output)
     );
     let placed = deck(&app);
-    assert_eq!(deck_configuration(&placed), reference.to_string());
+    assert_eq!(deck_configuration(&placed), REFERENCE);
     assert_ne!(master_of(&placed, "XF1"), master_of(&placed, "XF2"));
 
     mark_for_runs(&mut app, vendor);
@@ -168,7 +167,7 @@ fn a_plan_follows_the_configuration_marked_for_runs() {
         painted(&output)
     );
     let bound = deck(&app);
-    assert_eq!(deck_configuration(&bound), vendor.to_string());
+    assert_eq!(deck_configuration(&bound), VENDOR);
     assert_eq!(
         master_of(&bound, "XF1"),
         master_of(&bound, "XF2"),
@@ -193,7 +192,7 @@ fn a_picked_configuration_is_the_plans_and_undo_restores_the_choice() {
     assert_eq!(marked(&app), Some(reference), "the project's mark stays");
     assert!(shows(&output, VENDOR), "{}", painted(&output));
     let picked = deck(&app);
-    assert_eq!(deck_configuration(&picked), vendor.to_string());
+    assert_eq!(deck_configuration(&picked), VENDOR);
     assert_eq!(master_of(&picked, "XF1"), master_of(&picked, "XF2"));
 
     app.execute_command_key(ids::UNDO);

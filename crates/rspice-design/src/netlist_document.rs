@@ -27,25 +27,25 @@ pub use search::{
     find_all_in_source_bounded, replace_source_ranges,
 };
 
-/// Bind canonical design-management and configuration provenance into generated source.
-pub fn bind_generated_netlist_provenance(
-    design_management: &rspice_design_model::design_management::DesignManagementCatalog,
+/// Name the configuration the test runs in generated `source`, on the line
+/// after its title, when it runs one: `* Configuration: {name}`, as
+/// Virtuoso's netlist header names its config view. Which configuration and
+/// revision a run used is kept on its receipt, so a configuration that
+/// leaves the deck as it was leaves its bytes as they were.
+pub fn name_generated_configuration(
     configuration_sets: &crate::configuration_set::ConfigurationSetCatalog,
     mut source: String,
 ) -> String {
-    let insertion = source.find('\n').map_or(0, |index| index + 1);
-    let mut provenance = design_management
-        .semantic_digest()
-        .map(|digest| format!("* RSpice design-management digest {digest}\n"))
-        .unwrap_or_else(|error| format!("* RSpice design-management INVALID ({error})\n"));
-    if let Some(configuration) = configuration_sets.active() {
-        provenance.push_str(&format!(
-            "* RSpice configuration-set {} revision {} digest {}\n",
-            configuration.id(),
-            configuration.revision(),
-            configuration.semantic_digest()
-        ));
+    let Some(configuration) = configuration_sets.active() else {
+        return source;
+    };
+    let line = format!("* Configuration: {}\n", configuration.name());
+    match source.find('\n') {
+        Some(end) => source.insert_str(end + 1, &line),
+        None => {
+            source.push('\n');
+            source.push_str(&line);
+        }
     }
-    source.insert_str(insertion, &provenance);
     source
 }

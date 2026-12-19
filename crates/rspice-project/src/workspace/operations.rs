@@ -59,18 +59,6 @@ impl ProjectWorkspace {
         Ok(Some(candidate))
     }
 
-    /// Bind the exact active hierarchy configuration into generated source.
-    /// The SPICE comment is part of the executable bytes and therefore flows
-    /// into source, snapshot, and retained-run digests without relying on
-    /// mutable UI state or a side-channel receipt.
-    pub fn bind_generated_netlist_provenance(&self, source: String) -> String {
-        rspice_design::netlist_document::bind_generated_netlist_provenance(
-            &self.design_management,
-            &self.configuration_sets,
-            source,
-        )
-    }
-
     /// Publish an independently mutated catalog and the owning project
     /// revision as one fail-closed transaction. Runtime invalidation uses the
     /// dirty flag while persistent lifecycle hashing authenticates the exact

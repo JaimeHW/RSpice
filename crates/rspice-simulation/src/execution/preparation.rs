@@ -525,8 +525,7 @@ where
         .reference_model_execution_plan()
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     let model_cards = model_execution_plan.model_cards();
-    let generated_source = rspice_design::netlist_document::bind_generated_netlist_provenance(
-        inputs.design_management,
+    let generated_source = rspice_design::netlist_document::name_generated_configuration(
         inputs.configuration_sets,
         generated_netlist,
     );

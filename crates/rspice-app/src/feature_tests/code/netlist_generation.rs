@@ -235,6 +235,28 @@ fn an_unsaved_designs_include_by_full_path_is_read_as_a_run_reads_it() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The deck opens with the design it was written for, by library, cell
+/// and view, and holds no bookkeeping: no digest, no configuration id, no
+/// count of parts or nets. A configuration the test runs is named on the
+/// line after it (plan_configuration's tests read it).
+#[test]
+fn the_generated_header_names_the_design_and_no_bookkeeping() {
+    let mut app = opamp_app();
+    let page = built_page(&mut app);
+    let root = app.state.model.plan_root_reference();
+    assert_eq!(
+        page.lines().next(),
+        Some(format!("* {}", root.key()).as_str()),
+        "{page}"
+    );
+    for bookkeeping in ["digest", "configuration-set", "Components:", "Nets:"] {
+        assert!(
+            !page.lines().any(|line| line.contains(bookkeeping)),
+            "no line holds {bookkeeping:?}:\n{page}"
+        );
+    }
+}
+
 /// The page refuses what Run refuses, in Run's sentence: a transient
 /// whose stop time is not a time has no card to write.
 #[test]

@@ -1142,8 +1142,7 @@ impl SimulationController {
         }
         let written = (generated.netlist.clone(), generated.line_map);
         Ok(DesignNetlist {
-            source: rspice_design::netlist_document::bind_generated_netlist_provenance(
-                &model.workspace.content.design_management,
+            source: rspice_design::netlist_document::name_generated_configuration(
                 &**plan_configuration_sets(model)?,
                 generated.netlist,
             ),
