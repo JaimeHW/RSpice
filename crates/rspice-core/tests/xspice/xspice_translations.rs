@@ -868,6 +868,53 @@ fn translated_nonlinear_code_models_run_a_periodic_steady_state() {
     );
 }
 
+/// Inside a corner, climit's AC gain from a control input is the slope of
+/// its DC transfer from that input. ngspice reports a smoothed step there
+/// instead, 0.875 where the slope is 0.375 in the upper corner below; the
+/// translation answers the slope. The corners are parabolas, so a central
+/// difference of the DC sweep is their slope to rounding.
+#[test]
+fn climit_ac_through_a_control_input_is_the_slope_of_its_dc_transfer() {
+    // (input, the control source driven, its value): the upper corner spans
+    // 0.8 to 1.0 of the raw input 2.5·(in + 0.05) = 0.875, the lower one
+    // -0.4 to -0.2 of -0.25.
+    for (input, control, level) in [(0.3, "vcu", 1.0), (-0.15, "vcl", -0.5)] {
+        let deck = |ac: &str| {
+            format!(
+                "* climit in a corner\nvin in 0 {input}\nvcu cu 0 dc 1.0{}\nvcl cl 0 dc -0.5{}\n\
+                 acl in cu cl c cl1\n.model cl1 climit(gain=2.5 in_offset=0.05 upper_delta=0.1 \
+                 lower_delta=0.2 limit_range=0.1)\nrc c 0 1k\n.end\n",
+                if ac == "vcu" { " ac 1" } else { "" },
+                if ac == "vcl" { " ac 1" } else { "" },
+            )
+        };
+        let netlist = parse(&deck(control));
+        let engine = Engine::default();
+        let step = 1e-3;
+        let sweep = engine
+            .run_dc_sweep(&netlist, control, level - step, level + step, step)
+            .unwrap_or_else(|error| panic!("{control} sweep: {error}"));
+        assert_eq!(sweep.len(), 3);
+        let output = |index: usize| sweep[index].1.try_voltage_named("c").expect("V(c)");
+        let slope = (output(2) - output(0)) / (2.0 * step);
+        let point = engine
+            .run_ac(&netlist, &[1e3])
+            .unwrap_or_else(|error| panic!("AC through {control}: {error}"))
+            .remove(0);
+        let gain = point.voltages[node(&point.node_names, "c")];
+        // The two sweep points carry rounding of their 1 V outputs.
+        let bound = 4.0 * f64::EPSILON / (2.0 * step);
+        assert!(
+            (gain.re - slope).abs() <= bound && gain.im == 0.0,
+            "{control}: AC {gain} against the DC slope {slope}"
+        );
+        assert!(
+            slope.abs() > 0.1 && slope.abs() < 0.9,
+            "{control}: {slope} is inside the corner"
+        );
+    }
+}
+
 /// Inside its upper corner a `limit` is the parabola y = o − (o − 1.8)²/0.8
 /// of o = 3·(in + 0.1), so a sinusoid there gives exactly a constant, a
 /// fundamental and a second harmonic, which harmonic balance must find.
