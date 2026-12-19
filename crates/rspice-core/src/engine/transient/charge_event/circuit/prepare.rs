@@ -283,7 +283,10 @@ impl<'a> PreparedEventCircuit<'a> {
     /// homogeneous: it pins the sum of its currents at zero whatever the
     /// sources do, so like a loop of capacitors alone it carries no forcing.
     /// Shunts can only remove such a cutset, so ignoring them errs toward the
-    /// descriptor.
+    /// descriptor. A capacitor's Xyce `IC=` branch pins its voltage only at
+    /// the operating point; in the descriptor it is the capacitor's lead
+    /// current, I = C·dv/dt, so the capacitor is the same storage and the
+    /// same branch of the topology.
     fn has_regular_storage(circuit: &crate::CircuitData) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling, Resistor,
@@ -314,7 +317,6 @@ impl<'a> PreparedEventCircuit<'a> {
             && positive(&inductors.inductances)
             && positive(&branches.resistances)
             && positive(&resistors.conductances)
-            && capacitors.ic_branch_indices.iter().all(Option::is_none)
             && Self::has_diagonally_dominant_inductance(circuit);
         if !regular {
             return false;
