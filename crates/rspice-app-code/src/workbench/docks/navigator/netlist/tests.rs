@@ -239,8 +239,8 @@ fn every_category_the_deck_declares_is_a_group_of_its_declarations() {
                 Some("1"),
                 vec![row("amp", Some("2 ports"), 5)]
             ),
-            // The instance inside it is listed once, as written.
-            ("Instances", Some("1"), vec![row("M1", Some("nch"), 6)]),
+            // The instance inside it is the subcircuit's, reached from an
+            // instance of it; the deck writes none of its own.
             (
                 "Solver options",
                 Some("1"),
@@ -283,9 +283,9 @@ fn a_category_the_deck_does_not_declare_is_left_out_of_the_index() {
     );
 }
 
-/// A declaration is one row, wherever it is written: a subcircuit's
-/// declarations are listed with the rest, never again under a row naming
-/// the subcircuit.
+/// A declaration is one row: a subcircuit's parameters are listed with the
+/// deck's, and its devices are reached from an instance of it, never listed
+/// beside the deck's own.
 #[test]
 fn a_declaration_inside_a_subcircuit_is_listed_once() {
     let source = "amp test
@@ -322,12 +322,7 @@ R2 b 0 1k
 
     assert_eq!(
         rows(NetlistNavigatorRowKind::Instances),
-        [
-            row("R1", Some("{gain}"), 4),
-            row("M1", Some("nch"), 6),
-            row("XA", Some("amp"), 9),
-            row("R2", Some("1k"), 10),
-        ]
+        [row("XA", Some("amp"), 9), row("R2", Some("1k"), 10)]
     );
     assert_eq!(
         rows(NetlistNavigatorRowKind::Parameters),
@@ -346,9 +341,10 @@ R2 b 0 1k
         .iter()
         .find(|group| group.row.kind == NetlistNavigatorRowKind::Instances)
         .expect("instances group exists");
-    assert_eq!(instances.row.meta.as_deref(), Some("4"));
-    // A continuation line is the card's.
-    assert!(instances.contains_line(&index, 5));
+    assert_eq!(instances.row.meta.as_deref(), Some("2"));
+    // The body's resistor, continuation line and all, is the subcircuit's.
+    assert!(!instances.contains_line(&index, 5));
+    assert!(instances.contains_line(&index, 9));
 }
 
 #[test]
@@ -853,3 +849,66 @@ fn an_include_of_a_file_without_sections_gains_nothing() {
 
 /// Offscreen renders of the include rows at the dock's own width.
 mod include_row_raster {}
+
+/// Instances lists the file's own instances. An open `X` row shows its
+/// subcircuit's instances one level down, an open one beneath it its own,
+/// and an instance of a subcircuit within itself says so and opens nothing,
+/// though its path is among the open ones.
+#[test]
+fn an_x_row_opens_one_level_and_a_subcircuit_within_itself_stops() {
+    use crate::workbench::documents::netlist_document::language::tests::NESTED;
+    let index = netlist_index(NESTED);
+    let projection = netlist_projection(NESTED);
+    let instances = projection
+        .groups
+        .iter()
+        .find(|group| group.row.kind == NetlistNavigatorRowKind::Instances)
+        .expect("the deck writes instances");
+    assert_eq!(
+        disclosed(instances, &index)
+            .iter()
+            .map(|child| child.label.as_str())
+            .collect::<Vec<_>>(),
+        ["X1", "R0"],
+        "a body's devices are its subcircuit's"
+    );
+
+    let project = NetlistProjectIndex::of_generated_text(NESTED);
+    let rows = |open: &[&str]| {
+        let open = OpenRows {
+            instances: open.iter().map(|path| (*path).to_owned()).collect(),
+        };
+        Opened::of(&projection, &index, &project, &open, None, english())
+            .instances
+            .into_iter()
+            .map(|(position, rows)| {
+                (
+                    position,
+                    rows.into_iter()
+                        .map(|row| (row.label, row.meta, row.depth, row.open))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let some = |text: &str| Some(text.to_owned());
+    assert!(rows(&[]).is_empty(), "nothing is opened ahead");
+    assert_eq!(
+        rows(&["x1", "x1/xa"]),
+        [(
+            0,
+            vec![
+                ("R1".to_owned(), some("1k"), 1, None),
+                ("X2".to_owned(), some("leaf"), 1, Some(false)),
+                ("XA".to_owned(), some("amp (recursive)"), 1, None),
+            ]
+        )]
+    );
+    assert_eq!(
+        rows(&["x1", "x1/x2"])[0].1[1..3],
+        [
+            ("X2".to_owned(), some("leaf"), 1, Some(true)),
+            ("R2".to_owned(), some("2k"), 2, None),
+        ]
+    );
+}

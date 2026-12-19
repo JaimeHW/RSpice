@@ -69,6 +69,21 @@ pub(crate) struct ProjectSymbol {
     pub(crate) definition: ProjectSourceLocation,
 }
 
+/// An instance a subcircuit writes in its own body, as the outline lists it
+/// beneath the `X` row that opens the subcircuit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectInstance {
+    /// The instance's name as written.
+    pub(crate) name: String,
+    /// Its subcircuit or model, or the value it is written with.
+    pub(crate) detail: String,
+    /// Where it is written.
+    pub(crate) location: ProjectSourceLocation,
+    /// The subcircuit it is an instance of, by its definition's position
+    /// among the deck's symbols: its row opens that.
+    pub(crate) opens: Option<usize>,
+}
+
 /// One row of the outline's search: a name a file of the deck defines or
 /// reads, or a line found by its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,6 +619,86 @@ impl NetlistProjectIndex {
     /// The engine's index of the deck and its SPICE includes.
     pub(crate) const fn deck(&self) -> &DeckIndex {
         &self.deck
+    }
+
+    /// The index of `text`, read as a generated netlist with no includes.
+    #[cfg(test)]
+    pub(crate) fn of_generated_text(text: &str) -> Self {
+        Self::build(
+            NetlistRoot::Generated,
+            &[IndexText {
+                dependency_identity: None,
+                display_name: "generated.sp".to_owned(),
+                path: std::path::PathBuf::new(),
+                text: text.into(),
+            }],
+        )
+    }
+
+    /// The subcircuit the instance `name`, written on `line` of the source
+    /// `dependency_identity` names, is an instance of, as the engine binds
+    /// it: its definition's position among the deck's symbols.
+    pub(crate) fn subcircuit_of(
+        &self,
+        dependency_identity: Option<&str>,
+        line: usize,
+        name: &str,
+    ) -> Option<usize> {
+        let file = self
+            .files
+            .iter()
+            .position(|file| file.dependency_identity.as_deref() == dependency_identity)?;
+        self.deck
+            .symbols_on_line(file, line)
+            .find(|(_, symbol)| {
+                symbol.kind() == DeckSymbolKind::Instance
+                    && symbol.name().eq_ignore_ascii_case(name)
+            })
+            .and_then(|(_, symbol)| symbol.target())
+            .filter(|target| self.is_subcircuit(*target))
+    }
+
+    fn is_subcircuit(&self, symbol: usize) -> bool {
+        self.deck
+            .symbol(symbol)
+            .is_some_and(|symbol| symbol.kind() == DeckSymbolKind::Subcircuit)
+    }
+
+    /// The instances the subcircuit `definition` writes in its own body, in
+    /// the order written: one level, read from where its body starts to
+    /// where it ends, and nothing of the subcircuits it writes instances of.
+    pub(crate) fn instances_of(&self, definition: usize) -> Vec<ProjectInstance> {
+        let Some(scope) = self
+            .deck
+            .symbol(definition)
+            .and_then(|symbol| symbol.opens())
+        else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        // A body's names follow its `.subckt` card's, and a subcircuit it
+        // defines inside it is still within it.
+        for id in definition + 1..self.deck.symbol_count() {
+            let Some(symbol) = self.deck.symbol(id) else {
+                break;
+            };
+            if !self
+                .deck
+                .scope_chain(symbol.scope())
+                .any(|level| level == scope)
+            {
+                break;
+            }
+            if symbol.scope() == scope && symbol.kind() == DeckSymbolKind::Instance {
+                found.push(ProjectInstance {
+                    name: symbol.name().into_owned(),
+                    detail: symbol.detail().into_owned(),
+                    location: location_in(&self.files, &symbol.location()),
+                    opens: symbol.target().filter(|target| self.is_subcircuit(*target)),
+                });
+            }
+        }
+        found
     }
 
     /// What the outline's search finds in every file the index reads, the
@@ -2084,4 +2179,4 @@ fn symbol_at_cursor(source: &RevisedText, cursor_char_index: usize) -> Option<St
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

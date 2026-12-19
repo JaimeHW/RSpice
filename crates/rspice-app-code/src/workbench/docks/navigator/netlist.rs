@@ -24,7 +24,7 @@ use crate::ui::panels::{WorkbenchIcon, section_header, section_header_words};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::documents::netlist_document::language::{
-    NetlistProjectIndex, ProjectSearchFile,
+    NetlistProjectIndex, ProjectSearchFile, ProjectSourceLocation,
 };
 use crate::workbench::documents::netlist_document::{NetlistDocumentState, NetlistRoot};
 use crate::workbench::documents::source_editing::SourceEditingState;
@@ -154,6 +154,23 @@ pub(in crate::workbench) fn netlist(
     let front_include = parts.netlist.front.include().map(str::to_owned);
     let active_line = parts.netlist.cursor_line.saturating_add(1);
     let height = outline_row_height(ui);
+    // What the reader opened beneath the rows, and what that shows, worked
+    // out when either or the index changes, never walked ahead.
+    let open_id = open_rows_id(parts.netlist);
+    let open = ui
+        .ctx()
+        .data(|data| data.get_temp::<OpenRows>(open_id))
+        .unwrap_or_default();
+    let opened = kept_opened(
+        ui.ctx(),
+        &projection,
+        &index,
+        project_index.as_ref(),
+        &open,
+        front_include.as_deref(),
+        messages,
+    );
+    let mut toggle_open = None;
 
     let mut goto = None;
     let mut goto_project_location = None;
@@ -228,30 +245,77 @@ pub(in crate::workbench) fn netlist(
                 if !group.expanded {
                     continue;
                 }
-                uniform_rows(ui, height, group.row_count(), |ui, position| {
-                    // Declarations are named as they are drawn. A flat deck
-                    // declares tens of thousands of devices and a frame shows
-                    // forty of them.
-                    let Some(child) = group.child(position, &index) else {
+                let instances = group.row.kind == NetlistNavigatorRowKind::Instances;
+                let beneath: &[(usize, Vec<NestedRow>)] =
+                    if instances { &opened.instances } else { &[] };
+                let count =
+                    group.row_count() + beneath.iter().map(|(_, rows)| rows.len()).sum::<usize>();
+                uniform_rows(ui, height, count, |ui, position| {
+                    let child = match placed(beneath, position) {
+                        Placed::Beneath(row) => {
+                            if let Some(pressed) = nested_row(
+                                ui,
+                                row,
+                                front_root,
+                                front_include.as_deref(),
+                                active_line,
+                                height,
+                            ) {
+                                match pressed {
+                                    NestedPress::Caret => toggle_open = Some(row.path.clone()),
+                                    NestedPress::Row => {
+                                        goto_project_location = Some(row.location.clone());
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        // Declarations are named as they are drawn. A flat
+                        // deck declares tens of thousands of devices and a
+                        // frame shows forty of them.
+                        Placed::Own(position) => group.child(position, &index),
+                    };
+                    let Some(child) = child else {
                         return;
                     };
-                    if netlist_outline_row(
+                    // An `X` row opens into its subcircuit's instances.
+                    let opening = (instances
+                        && child.label.starts_with(['X', 'x'])
+                        && project_index.as_ref().is_some_and(|project| {
+                            project
+                                .subcircuit_of(front_include.as_deref(), child.line, &child.label)
+                                .is_some()
+                        }))
+                    .then(|| open.instances.contains(&child.label.to_ascii_lowercase()));
+                    let shape = opening.map_or(NetlistOutlineRowShape::Child, |open| {
+                        NetlistOutlineRowShape::Nested {
+                            depth: 0,
+                            open: Some(open),
+                        }
+                    });
+                    let response = netlist_outline_row(
                         ui,
                         OutlineRowVisual {
                             label: &child.label,
                             meta: child.meta.as_deref(),
                             meta_tone: None,
                             icon: None,
-                            shape: NetlistOutlineRowShape::Child,
+                            shape,
                             selected: child.contains_line(active_line),
                             enabled: true,
                             height,
                             hover: None,
                             path: false,
                         },
-                    )
-                    .clicked()
-                    {
+                    );
+                    if let Some(open) = opening {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_expanded(open);
+                        });
+                    }
+                    if opening.is_some() && pressed_caret(&response, shape) {
+                        toggle_open = Some(child.label.to_ascii_lowercase());
+                    } else if response.clicked() {
                         goto = Some(child.line);
                     }
                 });
@@ -372,6 +436,18 @@ pub(in crate::workbench) fn netlist(
         if !collapsed.remove(&section) {
             collapsed.insert(section);
         }
+    }
+    if let Some(path) = toggle_open {
+        // A row closed closes what was open beneath it: opening it again
+        // opens one level.
+        let mut open = open;
+        if open.instances.remove(&path) {
+            let beneath = format!("{path}/");
+            open.instances.retain(|kept| !kept.starts_with(&beneath));
+        } else {
+            open.instances.insert(path);
+        }
+        ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
     }
     if let Some(line) = goto {
         // Keep selection feedback immediate and hand the exact one-based
@@ -568,6 +644,271 @@ fn kept_projection(
     );
     ctx.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(kept)));
     projection
+}
+
+/// The rows the reader opened beneath the outline's rows, for the file in
+/// front: `X` rows of the Instances group, by the path of instance names
+/// from the file's top level, in lower case ("x1", "x1/xbuf").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct OpenRows {
+    pub(super) instances: BTreeSet<String>,
+}
+
+impl OpenRows {
+    fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+}
+
+/// Where the rows opened for the file in front are kept: each file keeps
+/// its own.
+fn open_rows_id(netlist: &NetlistDocumentState) -> egui::Id {
+    egui::Id::new((
+        "workbench.netlist.navigator.open",
+        format!("{:?}", netlist.front.root_kind()),
+        netlist.front.include().map(str::to_owned),
+    ))
+}
+
+/// A row beneath an opened row: an instance its subcircuit writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NestedRow {
+    pub(super) label: String,
+    pub(super) meta: Option<String>,
+    /// How many opened rows it is beneath.
+    pub(super) depth: usize,
+    /// Its key among the open rows.
+    pub(super) path: String,
+    /// Whether it is open; `None` for a row that opens nothing.
+    pub(super) open: Option<bool>,
+    pub(super) location: ProjectSourceLocation,
+}
+
+/// What the opened rows show: beneath the group's row at a position, its
+/// rows, depth first.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Opened {
+    pub(super) instances: Vec<(usize, Vec<NestedRow>)>,
+}
+
+impl Opened {
+    /// What `open` shows of the Instances group of `projection`, the
+    /// outline of `index`, read from `project`: one level beneath each open
+    /// row, and nothing beneath a closed one.
+    pub(super) fn of(
+        projection: &NetlistNavigatorProjection,
+        index: &crate::state::NetlistSourceIndex,
+        project: &NetlistProjectIndex,
+        open: &OpenRows,
+        front_include: Option<&str>,
+        messages: MessageCatalog,
+    ) -> Self {
+        let mut instances = Vec::new();
+        if let Some(group) = projection
+            .groups
+            .iter()
+            .find(|group| group.row.kind == NetlistNavigatorRowKind::Instances)
+        {
+            let entries = index.outline().entries();
+            for top in open.instances.iter().filter(|path| !path.contains('/')) {
+                // The row a path starts from, found by its name once each
+                // time what is open or the index changes.
+                let Some((position, entry)) =
+                    group.entries.iter().enumerate().find_map(|(position, at)| {
+                        let entry = entries.get(*at)?;
+                        entry
+                            .name()
+                            .eq_ignore_ascii_case(top)
+                            .then_some((position, entry))
+                    })
+                else {
+                    continue;
+                };
+                let Some(definition) =
+                    project.subcircuit_of(front_include, entry.line(), &entry.name())
+                else {
+                    continue;
+                };
+                let mut rows = Vec::new();
+                instance_rows(
+                    project,
+                    definition,
+                    &mut vec![definition],
+                    top,
+                    open,
+                    messages,
+                    &mut rows,
+                );
+                instances.push((position, rows));
+            }
+            instances.sort_by_key(|(position, _)| *position);
+        }
+        Self { instances }
+    }
+}
+
+/// The rows beneath an open row of the subcircuit `definition`, the last of
+/// `chain`, the subcircuits from the top row down: its instances, and
+/// beneath each open one its own. An instance of a subcircuit in `chain`
+/// is that subcircuit within itself: its row says so and opens nothing.
+fn instance_rows(
+    project: &NetlistProjectIndex,
+    definition: usize,
+    chain: &mut Vec<usize>,
+    path: &str,
+    open: &OpenRows,
+    messages: MessageCatalog,
+    rows: &mut Vec<NestedRow>,
+) {
+    for instance in project.instances_of(definition) {
+        let key = format!("{path}/{}", instance.name.to_ascii_lowercase());
+        let recursive = instance.opens.is_some_and(|opens| chain.contains(&opens));
+        let opens = instance.opens.filter(|_| !recursive);
+        let is_open = opens.is_some() && open.instances.contains(&key);
+        let meta = if recursive {
+            messages.format(
+                MessageId::NetlistNavigatorInstanceRecursive,
+                &[("name", &instance.detail)],
+            )
+        } else {
+            instance.detail
+        };
+        rows.push(NestedRow {
+            label: instance.name,
+            meta: (!meta.is_empty()).then_some(meta),
+            depth: chain.len(),
+            path: key.clone(),
+            open: opens.map(|_| is_open),
+            location: instance.location,
+        });
+        if let (true, Some(opens)) = (is_open, opens) {
+            chain.push(opens);
+            instance_rows(project, opens, chain, &key, open, messages, rows);
+            chain.pop();
+        }
+    }
+}
+
+/// What the opened rows of the file in front show, worked out once for
+/// each projection, index and set of open rows: an idle frame reads the
+/// rows. The indexes are told by identity and not kept alive by the rows.
+fn kept_opened(
+    ctx: &egui::Context,
+    projection: &std::sync::Arc<NetlistNavigatorProjection>,
+    index: &crate::state::NetlistSourceIndex,
+    project: Option<&std::sync::Arc<NetlistProjectIndex>>,
+    open: &OpenRows,
+    front_include: Option<&str>,
+    messages: MessageCatalog,
+) -> std::sync::Arc<Opened> {
+    let Some(project) = project.filter(|_| !open.is_empty()) else {
+        return std::sync::Arc::default();
+    };
+    type Kept = (
+        std::sync::Weak<NetlistProjectIndex>,
+        std::sync::Weak<NetlistNavigatorProjection>,
+        OpenRows,
+        MessageCatalog,
+        std::sync::Arc<Opened>,
+    );
+    let id = egui::Id::new("workbench.netlist.navigator.opened");
+    if let Some(kept) = ctx.data(|data| data.get_temp::<std::sync::Arc<Kept>>(id))
+        && std::ptr::eq(kept.0.as_ptr(), std::sync::Arc::as_ptr(project))
+        && std::ptr::eq(kept.1.as_ptr(), std::sync::Arc::as_ptr(projection))
+        && kept.2 == *open
+        && kept.3 == messages
+    {
+        return std::sync::Arc::clone(&kept.4);
+    }
+    let opened = std::sync::Arc::new(Opened::of(
+        projection,
+        index,
+        project,
+        open,
+        front_include,
+        messages,
+    ));
+    let kept = (
+        std::sync::Arc::downgrade(project),
+        std::sync::Arc::downgrade(projection),
+        open.clone(),
+        messages,
+        std::sync::Arc::clone(&opened),
+    );
+    ctx.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(kept)));
+    opened
+}
+
+/// A row of a group whose open rows show rows beneath them: one of the
+/// group's own, by its position among them, or one beneath an open row.
+enum Placed<'a> {
+    Own(usize),
+    Beneath(&'a NestedRow),
+}
+
+/// The row at `position` among a group's own rows and the rows `beneath`
+/// its open ones, sorted by the open row's position.
+fn placed(beneath: &[(usize, Vec<NestedRow>)], position: usize) -> Placed<'_> {
+    let mut before = 0;
+    for (own, rows) in beneath {
+        let at = own + before;
+        if position <= at {
+            break;
+        }
+        if let Some(row) = rows.get(position - at - 1) {
+            return Placed::Beneath(row);
+        }
+        before += rows.len();
+    }
+    Placed::Own(position - before)
+}
+
+/// What a press on a row beneath an opened row asked.
+enum NestedPress {
+    Caret,
+    Row,
+}
+
+/// A row beneath an opened row, highlighted when it is the card under the
+/// caret of the file in front: what a press on it asked.
+fn nested_row(
+    ui: &mut Ui,
+    row: &NestedRow,
+    front_root: crate::workbench::documents::netlist_document::NetlistRoot,
+    front_include: Option<&str>,
+    active_line: usize,
+    height: f32,
+) -> Option<NestedPress> {
+    let shape = NetlistOutlineRowShape::Nested {
+        depth: row.depth,
+        open: row.open,
+    };
+    let response = netlist_outline_row(
+        ui,
+        OutlineRowVisual {
+            label: &row.label,
+            meta: row.meta.as_deref(),
+            meta_tone: None,
+            icon: None,
+            shape,
+            selected: row.location.root == front_root
+                && row.location.dependency_identity.as_deref() == front_include
+                && row.location.line == active_line,
+            enabled: true,
+            height,
+            hover: None,
+            path: false,
+        },
+    );
+    if let Some(open) = row.open {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_expanded(open);
+        });
+        if pressed_caret(&response, shape) {
+            return Some(NestedPress::Caret);
+        }
+    }
+    response.clicked().then_some(NestedPress::Row)
 }
 
 /// What the outline's search finds of `query` in `index`, worked out once
@@ -1805,7 +2146,13 @@ fn outline_group(
     // the outline, away from the frame, and the group shares them, so the
     // frame the outline lands in reads the deck's count of devices rather
     // than walking them.
-    let declared = section.declarations();
+    // A device a subcircuit's body writes is reached from an instance of
+    // the subcircuit, one level at a time; Instances lists the file's own.
+    let declared = if spec.section == OutlineSectionKind::Devices {
+        section.top_level()
+    } else {
+        section.declarations()
+    };
     // A group the deck declares nothing in is a row spent on nothing.
     let &first = declared.first()?;
     Some(NetlistOutlineGroup {
@@ -1952,6 +2299,10 @@ pub(super) enum NetlistOutlineRowShape {
     Group { expanded: bool },
     /// A declaration under a group: guide line, indent, monospaced label.
     Child,
+    /// A row that opens, or one beneath an opened row: a child's, indented
+    /// `depth` steps further, with a caret before its label when it opens
+    /// (`open` says whether it is open).
+    Nested { depth: usize, open: Option<bool> },
     /// A semantic-index row: label and count only, flush to the panel edge.
     Index,
 }
@@ -1993,8 +2344,26 @@ impl NetlistOutlineRowShape {
                     + NETLIST_OUTLINE_ICON_GAP
                     + NETLIST_OUTLINE_CHILD_INDENT
             }
+            Self::Nested { depth, .. } => {
+                Self::Child.label_left() + depth as f32 * NETLIST_OUTLINE_CARET_COLUMN
+            }
         }
     }
+
+    /// Where the caret of an opening row is centred, from the row's left
+    /// edge: in the indent before its label.
+    fn caret_center(self) -> f32 {
+        self.label_left() - NETLIST_OUTLINE_CHILD_INDENT * 0.5
+    }
+}
+
+/// Whether a press on an opening row was on its caret, left of its label,
+/// which opens or closes it; a press elsewhere goes to the row's card.
+fn pressed_caret(response: &Response, shape: NetlistOutlineRowShape) -> bool {
+    response.clicked()
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|at| at.x < response.rect.left() + shape.label_left())
 }
 
 pub(super) fn netlist_outline_row(ui: &mut Ui, row: OutlineRowVisual<'_>) -> Response {
@@ -2076,12 +2445,44 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
             t.color.text_faint,
         );
     }
-    if row.shape == NetlistOutlineRowShape::Child {
+    if matches!(
+        row.shape,
+        NetlistOutlineRowShape::Child | NetlistOutlineRowShape::Nested { .. }
+    ) {
         ui.painter().vline(
             icon_center_x,
             rect.y_range(),
             egui::Stroke::new(1.0, t.color.border),
         );
+    }
+    if let NetlistOutlineRowShape::Nested { depth, open } = row.shape {
+        // A row beneath an opened one hangs from its caret's line.
+        if depth > 0 {
+            let parent = NetlistOutlineRowShape::Nested {
+                depth: depth - 1,
+                open: None,
+            };
+            ui.painter().vline(
+                rect.left() + parent.caret_center(),
+                rect.y_range(),
+                egui::Stroke::new(1.0, t.color.border),
+            );
+        }
+        if let Some(open) = open {
+            let caret = if open {
+                WorkbenchIcon::ChevronDown
+            } else {
+                WorkbenchIcon::ChevronRight
+            };
+            caret.paint(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + row.shape.caret_center(), rect.center().y),
+                    egui::Vec2::splat(NETLIST_OUTLINE_CARET_SIZE),
+                ),
+                t.color.text_faint,
+            );
+        }
     }
     if let Some(icon) = row.icon {
         icon.paint(
@@ -2095,7 +2496,10 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
     }
 
     let meta_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let label_font = if row.shape == NetlistOutlineRowShape::Child {
+    let label_font = if matches!(
+        row.shape,
+        NetlistOutlineRowShape::Child | NetlistOutlineRowShape::Nested { .. }
+    ) {
         theme::mono(tokens::FS_0, FontWeight::Regular)
     } else {
         theme::sans(tokens::FS_0, FontWeight::Regular)

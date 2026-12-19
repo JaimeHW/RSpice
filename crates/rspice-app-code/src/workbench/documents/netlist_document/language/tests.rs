@@ -875,3 +875,36 @@ fn the_preferred_fix_is_withdrawn_when_only_the_revision_moved() {
     harness.state.netlist.revision += 1;
     assert!(!preferred_quick_fix_available(&harness.state.netlist));
 }
+
+/// A deck whose `amp` writes a resistor, an instance of `leaf`, an instance
+/// of itself and a subcircuit of its own.
+pub(crate) const NESTED: &str = "nested\nX1 a b amp\nR0 a 0 1k\n.subckt amp a b\nR1 a b 1k\nX2 a b leaf\nXA a b amp\n.subckt inner a b\nR9 a b 1\n.ends inner\n.ends amp\n.subckt leaf a b\nR2 a b 2k\n.ends leaf\n.end\n";
+
+#[test]
+fn an_instance_opens_into_its_subcircuits_own_instances_one_level() {
+    let index = NetlistProjectIndex::of_generated_text(NESTED);
+    let amp = index.subcircuit_of(None, 2, "x1").expect("X1 is an amp");
+    assert!(
+        index.subcircuit_of(None, 3, "R0").is_none(),
+        "a resistor opens nothing"
+    );
+
+    let rows = index.instances_of(amp);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.name.as_str(), row.detail.as_str(), row.location.line))
+            .collect::<Vec<_>>(),
+        [("R1", "1k", 5), ("X2", "leaf", 6), ("XA", "amp", 7)],
+        "the body's own instances, not those of the subcircuit it defines"
+    );
+    assert_eq!(rows[2].opens, Some(amp), "amp within itself");
+    let leaf = rows[1].opens.expect("X2 is a leaf");
+    assert_eq!(
+        index
+            .instances_of(leaf)
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["R2"]
+    );
+}

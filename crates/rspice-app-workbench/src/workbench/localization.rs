@@ -273,7 +273,6 @@ define_messages! {
     NetlistNavigatorDeckStored => "in project",
     NetlistNavigatorDeckMissing => "not found",
     NetlistReadingText => "Reading…",
-    NetlistNavigatorHierarchyRecursive => "recursive",
     NetlistLanguageTools => "SPICE language tools",
     NetlistSignatureHelp => "Signature help",
     NetlistGoToDeclaration => "Go to declaration",
@@ -1408,6 +1407,9 @@ define_messages! {
     NetlistSearchDefined => "{words} · line {line}",
     NetlistSearchUsed => "used in {words} · line {line}",
     NetlistSearchLine => "Line {line}",
+    // An instance of a subcircuit beneath an instance of the same one: its
+    // row stops there.
+    NetlistNavigatorInstanceRecursive => "{name} (recursive)",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
