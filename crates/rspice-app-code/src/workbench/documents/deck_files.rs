@@ -1379,7 +1379,7 @@ fn save_stored_deck_as_files(
                     .into());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                outputs.push(save_as::Output::new(at, bytes)?)
+                outputs.push(save_as::Output::new(at, bytes, messages)?)
             }
             Err(e) => return Err(not_saved(messages, &file_name(&at), &e).into()),
         }

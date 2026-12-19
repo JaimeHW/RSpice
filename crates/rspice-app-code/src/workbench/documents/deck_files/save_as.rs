@@ -49,12 +49,15 @@ impl Pending {
         request: Request,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
-        let deck = netlist.open_deck.as_ref().ok_or("The deck was closed.")?;
+        let deck = netlist
+            .open_deck
+            .as_ref()
+            .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
         if std::iter::once(&deck.root)
             .chain(&deck.includes)
             .any(|f| f.pending_save.is_some())
         {
-            return Err("Wait for the pending save before using Save As.".into());
+            return Err(messages.text(MessageId::NetlistSaveAsWaitForSave));
         }
         let original = deck.clone();
         let search = Search::capture(model);
@@ -75,7 +78,7 @@ impl Pending {
                 }
                 Request::Approved(review) => {
                     if !deck.same_revision(&review.original) {
-                        return Err("The deck changed. Review Save As again.".into());
+                        return Err(messages.text(MessageId::NetlistSaveAsDeckChanged).into());
                     }
                     return review
                         .publish(&search, messages, &cancel)
@@ -84,12 +87,10 @@ impl Pending {
                 Request::Target(path) => (path, None),
                 Request::Form(form) => {
                     if deck.root.path != form.source {
-                        return Err(
-                            "The open deck changed. Close this dialog and try again.".into()
-                        );
+                        return Err(messages.text(MessageId::NetlistSaveAsOtherDeck).into());
                     }
                     (
-                        form.target()?,
+                        form.target(messages)?,
                         Some(if form.copy {
                             Links::Copy
                         } else {
@@ -98,7 +99,12 @@ impl Pending {
                     )
                 }
             };
-            let target = std::path::absolute(target).map_err(|e| e.to_string())?;
+            let target = std::path::absolute(&target).map_err(|error| {
+                messages.format(
+                    MessageId::NetlistSaveAsTargetUnchecked,
+                    &[("name", &file_name(&target)), ("error", &error.to_string())],
+                )
+            })?;
             if let Some(manager) = manager {
                 let next = save_stored_deck_as_files(&manager, &deck, &target, messages, &cancel)?;
                 return Ok(Outcome::Published(Published {
@@ -116,7 +122,7 @@ impl Pending {
                     stored: false,
                 }));
             }
-            let mut review = Review::plan(&search, &deck, &target)?;
+            let mut review = Review::plan(&search, &deck, &target, messages)?;
             if let Some(links) = choice {
                 review.choice = Some(links);
             } else if review.choice.is_none() {
@@ -160,12 +166,12 @@ impl Pending {
             || !self.search.current(model)
         {
             return Some(Err(match outcome {
-                Ok(Outcome::Published(saved)) => format!(
-                    "Saved {}. The editor changed during Save As. Newer edits remain open at their original paths.",
-                    saved.next.root.path.display()
+                Ok(Outcome::Published(saved)) => self.messages.format(
+                    MessageId::NetlistSaveAsEditedMeanwhile,
+                    &[("name", &saved.next.root.name())],
                 ),
                 Err(error) => error,
-                _ => "The deck changed. Review Save As again.".to_owned(),
+                _ => self.messages.text(MessageId::NetlistSaveAsDeckChanged),
             }));
         }
         Some(outcome)
@@ -187,11 +193,11 @@ fn cancelled(outcome: &Result<Outcome, JobError>, cancel_asked: bool) -> bool {
 
 /// Resolve existing ancestors too. Otherwise a reparse point or symlink
 /// switched between review and publication could redirect a brand-new file.
-fn destination_identity(target: &Path) -> Result<PathBuf, String> {
+fn destination_identity(target: &Path, messages: MessageCatalog) -> Result<PathBuf, String> {
     if std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!(
-            "{} is a symbolic link. Select the original file.",
-            target.display()
+        return Err(messages.format(
+            MessageId::NetlistSaveAsSymbolicLink,
+            &[("name", &file_name(target))],
         ));
     }
     let mut parent = target;
@@ -208,12 +214,22 @@ fn destination_identity(target: &Path) -> Result<PathBuf, String> {
                 if error.kind() == io::ErrorKind::NotFound && parent.file_name().is_some() =>
             {
                 if std::fs::symlink_metadata(parent).is_ok() {
-                    return Err(format!("{} cannot be resolved.", parent.display()));
+                    return Err(messages.format(
+                        MessageId::NetlistSaveAsBrokenLink,
+                        &[("path", &path_text(parent))],
+                    ));
                 }
                 suffix.push(parent.file_name().unwrap());
-                parent = parent.parent().ok_or("Choose an existing folder.")?;
+                parent = parent
+                    .parent()
+                    .ok_or_else(|| messages.text(MessageId::NetlistSaveAsChooseFolder))?;
             }
-            Err(error) => return Err(format!("{} · {error}", target.display())),
+            Err(error) => {
+                return Err(messages.format(
+                    MessageId::NetlistSaveAsTargetUnchecked,
+                    &[("name", &file_name(target)), ("error", &error.to_string())],
+                ));
+            }
         }
     }
 }
@@ -254,21 +270,24 @@ impl SaveAsForm {
         }
     }
 
-    pub fn target(&self) -> Result<PathBuf, String> {
+    pub fn target(&self, messages: MessageCatalog) -> Result<PathBuf, String> {
         let name = Path::new(&self.name);
         if self.name.trim().is_empty() || name.file_name() != Some(name.as_os_str()) {
-            return Err("Enter a file name without a folder.".into());
+            return Err(messages.text(MessageId::NetlistSaveAsNameOnly));
         }
         let folder = Path::new(&self.folder);
         if !folder.is_absolute() || !folder.is_dir() {
-            return Err("Choose an existing folder.".into());
+            return Err(messages.text(MessageId::NetlistSaveAsChooseFolder));
         }
         let target = folder.join(name);
         if file_identity(&target) == file_identity(&self.source) {
-            return Err("Choose a different name or folder for the copy.".into());
+            return Err(messages.text(MessageId::NetlistSaveAsSamePlace));
         }
         if target.is_dir() {
-            return Err("The file name belongs to a folder.".into());
+            return Err(messages.format(
+                MessageId::NetlistSaveAsNameIsFolder,
+                &[("name", &self.name)],
+            ));
         }
         Ok(target)
     }
@@ -292,12 +311,18 @@ pub struct Review {
     dependencies: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
 }
 
-fn bytes_at(path: &Path) -> Result<Option<[u8; 32]>, String> {
+fn bytes_at(path: &Path, messages: MessageCatalog) -> Result<Option<[u8; 32]>, String> {
     match std::fs::read(path) {
         Ok(data) => Ok(Some(sha2::Sha256::digest(data).into())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{} · {error}", path.display())),
+        Err(error) => Err(unreadable(messages, &file_name(path), &error)),
     }
+}
+
+/// A path as a sentence shows it: without the prefix Windows gives a path
+/// resolved to its full form.
+pub fn path_text(path: &Path) -> String {
+    shown(path).to_string_lossy().into_owned()
 }
 
 fn shown(path: &Path) -> PathBuf {
@@ -312,11 +337,20 @@ fn shown(path: &Path) -> PathBuf {
 }
 
 impl Review {
-    fn plan(chain: &IncludeSearchChain, deck: &OpenDeck, target: &Path) -> Result<Self, String> {
+    fn plan(
+        chain: &IncludeSearchChain,
+        deck: &OpenDeck,
+        target: &Path,
+        messages: MessageCatalog,
+    ) -> Result<Self, String> {
         let target = target.to_owned();
         let old = file_identity(&deck.root.path);
-        let source_dir = old.parent().ok_or("A deck must have a source folder.")?;
-        let new_dir = target.parent().ok_or("Choose a destination folder.")?;
+        let source_dir = old
+            .parent()
+            .ok_or_else(|| messages.text(MessageId::NetlistSaveAsNoDeckFolder))?;
+        let new_dir = target
+            .parent()
+            .ok_or_else(|| messages.text(MessageId::NetlistSaveAsChooseDestination))?;
         let edges = dependencies_with(chain, deck)?;
         let mut pairs = vec![(deck.root.path.clone(), target.clone())];
         let mut seen = HashSet::from([old.clone()]);
@@ -335,7 +369,7 @@ impl Review {
             let copy_folder = if same_folder {
                 let mut name = target
                     .file_stem()
-                    .ok_or("Choose a deck filename.")?
+                    .ok_or_else(|| messages.text(MessageId::NetlistSaveAsChooseName))?
                     .to_owned();
                 name.push("_files");
                 new_dir.join(name)
@@ -346,21 +380,21 @@ impl Review {
         }
         for file in std::iter::once(&deck.root).chain(&deck.includes) {
             if file.pending_save.is_some() {
-                return Err("Wait for the pending Run save before using Save As.".into());
+                return Err(messages.text(MessageId::NetlistSaveAsWaitForSave));
             }
             if file.dirty && !seen.contains(&file_identity(&file.path)) {
-                return Err(format!(
-                    "Save the unrelated file {} first.",
-                    file.path.display()
+                return Err(messages.format(
+                    MessageId::NetlistSaveAsUnrelatedEdits,
+                    &[("name", &file.name())],
                 ));
             }
         }
         let mut files = Vec::new();
         for (source, target) in pairs {
-            let baseline = bytes_at(&target)?;
+            let baseline = bytes_at(&target, messages)?;
             let exists = baseline.is_some() && file_identity(&source) != file_identity(&target);
             files.push(Destination {
-                identity: destination_identity(&target)?,
+                identity: destination_identity(&target, messages)?,
                 source,
                 target,
                 exists,
@@ -395,6 +429,7 @@ impl Review {
         owner: &Destination,
         file: &mut OpenFile,
         edges: &[(usize, usize)],
+        messages: MessageCatalog,
     ) -> Result<(), String> {
         let mut changes = BTreeMap::new();
         for &(edge, place) in edges {
@@ -405,7 +440,10 @@ impl Review {
             } else {
                 &place.source
             };
-            let base = owner.target.parent().ok_or("No destination folder.")?;
+            let base = owner
+                .target
+                .parent()
+                .ok_or_else(|| messages.text(MessageId::NetlistSaveAsChooseDestination))?;
             let requested = edge.requested_path();
             if !Path::new(requested).is_absolute()
                 && disk_join(base, requested).as_deref() == Some(link.as_path())
@@ -413,12 +451,17 @@ impl Review {
                 continue;
             }
             let link = link.strip_prefix(base).unwrap_or(link);
+            let name = file_name(link);
             let mut value = link
                 .to_str()
-                .ok_or("The include path cannot be represented as text.")?
+                .ok_or_else(|| {
+                    messages.format(MessageId::NetlistSaveAsPathNotText, &[("name", &name)])
+                })?
                 .replace('\\', "/");
             if value.contains(['"', '\'']) {
-                return Err("Choose a path without quote characters.".into());
+                return Err(
+                    messages.format(MessageId::NetlistSaveAsQuoteInPath, &[("name", &name)])
+                );
             }
             let span = named_path_span(
                 &file.text,
@@ -426,9 +469,12 @@ impl Review {
                 requested,
             )
             .ok_or_else(|| {
-                format!(
-                    "Cannot safely rewrite {requested} in {}.",
-                    owner.source.display()
+                messages.format(
+                    MessageId::NetlistSaveAsLineNotRewritten,
+                    &[
+                        ("file", &file_name(&owner.source)),
+                        ("requested", requested),
+                    ],
                 )
             })?;
             let quoted = file.text[..span.start].ends_with(['"', '\'']);
@@ -455,13 +501,17 @@ impl Review {
     ) -> Result<Published, JobError> {
         let deck = &self.original;
         if dependencies_with(chain, deck)? != self.dependencies {
-            return Err("The deck or its dependencies changed. Review Save As again.".into());
+            return Err(messages
+                .text(MessageId::NetlistSaveAsIncludesChanged)
+                .into());
         }
         if self.choice.is_none() {
-            return Err("Choose whether to copy the included files first.".into());
+            return Err(messages.text(MessageId::NetlistSaveAsCopyUnchosen).into());
         }
         if self.will_replace() && !self.replace {
-            return Err("Review the existing files and approve replacement first.".into());
+            return Err(messages
+                .text(MessageId::NetlistSaveAsReplaceUnanswered)
+                .into());
         }
         let mut outputs = Vec::new();
         let mut next = deck.clone();
@@ -483,12 +533,13 @@ impl Review {
             .collect();
         let mut by_owner = vec![Vec::new(); self.files.len()];
         for (edge, dependency) in self.dependencies.iter().enumerate() {
+            let moved = || messages.text(MessageId::NetlistSaveAsIncludeMoved);
             let owner = sources
                 .get(&file_identity(dependency.owner_path()))
-                .ok_or("An include has no reviewed owner.")?;
+                .ok_or_else(moved)?;
             let place = sources
                 .get(&file_identity(dependency.resolved_path()))
-                .ok_or("An include has no reviewed destination.")?;
+                .ok_or_else(moved)?;
             by_owner[*owner].push((edge, *place));
         }
         for (index, dest) in self.files.iter().enumerate() {
@@ -500,11 +551,12 @@ impl Review {
                 continue;
             }
             if !paths.insert(new.clone()) || sources.contains_key(&new) {
-                return Err(format!(
-                    "Two files would share {}. Keep original links or choose a different folder.",
-                    dest.target.display()
-                )
-                .into());
+                return Err(messages
+                    .format(
+                        MessageId::NetlistSaveAsSharedTarget,
+                        &[("path", &path_text(&dest.target))],
+                    )
+                    .into());
             }
             let tab = tabs.get(&old).copied();
             let mut file = if root {
@@ -514,7 +566,7 @@ impl Review {
             } else {
                 read_file(&dest.source, messages)?
             };
-            self.rewrite(dest, &mut file, &by_owner[index])?;
+            self.rewrite(dest, &mut file, &by_owner[index], messages)?;
             file.path.clone_from(&dest.target);
             let data = file.encoding.encode(&file.line_ending.write(&file.text))?;
             outputs.push(Output {
@@ -598,9 +650,13 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn new(path: PathBuf, bytes: Vec<u8>) -> Result<Self, String> {
+    pub(super) fn new(
+        path: PathBuf,
+        bytes: Vec<u8>,
+        messages: MessageCatalog,
+    ) -> Result<Self, String> {
         Ok(Self {
-            identity: destination_identity(&path)?,
+            identity: destination_identity(&path, messages)?,
             path,
             bytes,
             baseline: None,
@@ -627,6 +683,8 @@ fn stage_and_publish_with(
     mut publish: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), JobError> {
     let _guard = hold_deck_files();
+    let changed =
+        |name: &str| messages.format(MessageId::NetlistSaveAsChangedOnDisk, &[("name", name)]);
     // Each staged file and backup is held open, locked, until it is renamed
     // over its destination or removed ([`staging::create`]).
     let mut staged = Vec::new();
@@ -640,19 +698,40 @@ fn stage_and_publish_with(
         } in outputs.iter().rev()
         {
             cancel.check()?;
-            if destination_identity(path)? != *identity || bytes_at(path)? != *baseline {
-                return Err(format!("{} changed since review.", path.display()).into());
+            let name = file_name(path);
+            if destination_identity(path, messages)? != *identity
+                || bytes_at(path, messages)? != *baseline
+            {
+                return Err(changed(&name).into());
             }
             if let Ok(metadata) = std::fs::metadata(path)
                 && metadata.permissions().readonly()
             {
-                return Err(format!("{} is read-only.", path.display()).into());
+                return Err(messages
+                    .format(MessageId::NetlistSaveAsReadOnly, &[("name", &name)])
+                    .into());
             }
-            let parent = path.parent().ok_or("The file has no folder.")?;
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| messages.text(MessageId::NetlistSaveAsChooseDestination))?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                messages.format(
+                    MessageId::NetlistFolderNotCreated,
+                    &[("path", &path_text(parent)), ("error", &error.to_string())],
+                )
+            })?;
             staging::clear_leftovers(path);
-            let (temp, mut writer) = staging::create(path, staging::Purpose::Saving)
-                .map_err(|(temp, e)| format!("{} · {e}", temp.display()))?;
+            let (temp, mut writer) =
+                staging::create(path, staging::Purpose::Saving).map_err(|(temp, error)| {
+                    messages.format(
+                        MessageId::NetlistSaveNotStaged,
+                        &[
+                            ("name", &name),
+                            ("temporary", &path_text(&temp)),
+                            ("error", &error.to_string()),
+                        ],
+                    )
+                })?;
             let written = writer.write_all(bytes).and_then(|()| writer.sync_all());
             staged.push((
                 path,
@@ -662,44 +741,58 @@ fn stage_and_publish_with(
                 identity,
                 <[u8; 32]>::from(sha2::Sha256::digest(bytes)),
             ));
-            written.map_err(|e| format!("Cannot stage {} · {e}", path.display()))?;
+            written.map_err(|error| not_saved(messages, &name, &error))?;
         }
         for (path, temp, writer, baseline, identity, digest) in &mut staged {
             let (path, baseline, identity, digest) = (*path, *baseline, *identity, *digest);
             cancel.check()?;
-            if destination_identity(path)? != *identity || bytes_at(path)? != *baseline {
-                return Err(format!("{} changed during Save As.", path.display()).into());
+            let name = file_name(path);
+            if destination_identity(path, messages)? != *identity
+                || bytes_at(path, messages)? != *baseline
+            {
+                return Err(changed(&name).into());
             }
+            let no_backup = |error: &dyn std::fmt::Display| {
+                messages.format(
+                    MessageId::NetlistSaveAsNoBackup,
+                    &[("name", &name), ("error", &error.to_string())],
+                )
+            };
             let backup = if baseline.is_some() {
                 let (backup, mut output) = staging::create(path, staging::Purpose::BeforeSaveAs)
-                    .map_err(|(_, e)| format!("Cannot back up {} · {e}", path.display()))?;
+                    .map_err(|(_, error)| no_backup(&error))?;
                 let saved = std::fs::File::open(path)
                     .and_then(|mut source| io::copy(&mut source, &mut output))
                     .and_then(|_| output.sync_all());
                 if let Err(error) = saved {
                     drop(output);
                     let _ = std::fs::remove_file(&backup);
-                    return Err(format!("Cannot back up {} · {error}", path.display()).into());
+                    return Err(no_backup(&error).into());
                 }
                 // Read through its own handle: where locks hold, no other
                 // handle reads a locked file.
                 let copied = staging::digest(&mut output).ok();
-                if copied != *baseline || bytes_at(path)? != *baseline {
+                if copied != *baseline || bytes_at(path, messages)? != *baseline {
                     drop(output);
                     let _ = std::fs::remove_file(&backup);
-                    return Err(
-                        format!("{} changed while creating a backup.", path.display()).into(),
-                    );
+                    return Err(changed(&name).into());
                 }
                 Some((backup, output))
             } else {
                 None
             };
             let replace = cancel.check().and_then(|()| {
-                if destination_identity(path)? != *identity {
-                    return Err("The destination changed during Save As.".into());
+                if destination_identity(path, messages)? != *identity {
+                    return Err(changed(&name).into());
                 }
-                publish(temp, path).map_err(|e| e.to_string().into())
+                publish(temp, path).map_err(|error| {
+                    messages
+                        .format(
+                            MessageId::NetlistFileNotWritten,
+                            &[("path", &path_text(path)), ("error", &error.to_string())],
+                        )
+                        .into()
+                })
             });
             // Renamed over its destination or about to be removed, the
             // staged file is let go.
@@ -709,10 +802,7 @@ fn stage_and_publish_with(
                     drop(output);
                     let _ = std::fs::remove_file(backup);
                 }
-                return Err(match error {
-                    JobError::Failed(error) => format!("{} · {error}", path.display()).into(),
-                    error => error,
-                });
+                return Err(error);
             }
             ask_to_save(path);
             published.push((path, backup, digest, identity));
@@ -729,17 +819,19 @@ fn stage_and_publish_with(
         for (path, backup, digest, identity) in published.into_iter().rev() {
             // Never roll back over a third party's newer edit. Preserve
             // the pre-save copy and say exactly which file needs review.
-            if destination_identity(path).as_ref() != Ok(identity)
-                || bytes_at(path) != Ok(Some(digest))
+            if destination_identity(path, messages).as_ref() != Ok(identity)
+                || bytes_at(path, messages) != Ok(Some(digest))
             {
-                why.push_str(&format!(
-                    "\n{} changed during rollback. Review the file before retrying.",
-                    path.display()
+                why.push('\n');
+                why.push_str(&messages.format(
+                    MessageId::NetlistSaveAsRollbackKept,
+                    &[("path", &path_text(path))],
                 ));
                 if let Some((backup, _)) = &backup {
-                    why.push_str(&format!(
-                        " Previous contents saved in {}.",
-                        backup.display()
+                    why.push(' ');
+                    why.push_str(&messages.format(
+                        MessageId::NetlistSaveAsBackupAt,
+                        &[("path", &path_text(backup))],
                     ));
                 }
                 continue;
@@ -753,10 +845,23 @@ fn stage_and_publish_with(
                 backup
             });
             if let Err(error) = restore {
-                why.push_str(&format!(
-                    "\nReview {} · {error}. Backup {backup:?}",
-                    path.display()
-                ));
+                let (path, error) = (path_text(path), error.to_string());
+                let arguments = [("path", path.as_str()), ("error", error.as_str())];
+                why.push('\n');
+                match &backup {
+                    Some(backup) => {
+                        why.push_str(
+                            &messages.format(MessageId::NetlistSaveAsNotPutBack, &arguments),
+                        );
+                        why.push(' ');
+                        why.push_str(&messages.format(
+                            MessageId::NetlistSaveAsBackupAt,
+                            &[("path", &path_text(backup))],
+                        ));
+                    }
+                    None => why
+                        .push_str(&messages.format(MessageId::NetlistSaveAsNotRemoved, &arguments)),
+                }
             }
         }
         return Err(if why.is_empty() {
@@ -820,8 +925,8 @@ mod tests {
             if i != 2 {
                 std::fs::write(&path, b"old").unwrap();
             }
-            let mut output = Output::new(path.clone(), b"new".to_vec()).unwrap();
-            output.baseline = bytes_at(&path).unwrap();
+            let mut output = Output::new(path.clone(), b"new".to_vec(), messages()).unwrap();
+            output.baseline = bytes_at(&path, messages()).unwrap();
             outputs.push(output);
         }
         for target in &outputs {
@@ -839,7 +944,7 @@ mod tests {
                 "{error}"
             );
             for output in &outputs {
-                assert_eq!(bytes_at(&output.path).unwrap(), output.baseline);
+                assert_eq!(bytes_at(&output.path, messages()).unwrap(), output.baseline);
             }
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
         }
@@ -852,10 +957,14 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let dependency = folder.join("model.inc");
         std::fs::write(&dependency, b"original").unwrap();
-        let mut output = Output::new(dependency.clone(), b"published".to_vec()).unwrap();
-        output.baseline = bytes_at(&dependency).unwrap();
+        let mut output =
+            Output::new(dependency.clone(), b"published".to_vec(), messages()).unwrap();
+        output.baseline = bytes_at(&dependency, messages()).unwrap();
         let root = folder.join("main.cir");
-        let outputs = [Output::new(root.clone(), vec![]).unwrap(), output];
+        let outputs = [
+            Output::new(root.clone(), vec![], messages()).unwrap(),
+            output,
+        ];
         let error =
             stage_and_publish_with(&outputs, messages(), &Cancel::default(), |temp, dest| {
                 if *dest == root {
