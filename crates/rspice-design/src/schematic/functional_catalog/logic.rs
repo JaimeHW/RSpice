@@ -317,16 +317,16 @@ const ONE_SHOT_PARAMETERS: &[FunctionalParameter] = &[
     ),
 ];
 
-/// Wide enough that the pulse at the centre of the body stands clear of
-/// every pin name.
+/// Wide enough that the pulse at the centre of the body stands further from
+/// every pin name than that name is wide.
 const ONE_SHOT_BLOCK: FunctionalBlock = FunctionalBlock {
-    width: 80,
+    width: 100,
     height: 40,
     pins: &[
-        (SymbolPinSide::Left, -40, -10),
-        (SymbolPinSide::Left, -40, 10),
-        (SymbolPinSide::Right, 40, -10),
-        (SymbolPinSide::Right, 40, 10),
+        (SymbolPinSide::Left, -50, -10),
+        (SymbolPinSide::Left, -50, 10),
+        (SymbolPinSide::Right, 50, -10),
+        (SymbolPinSide::Right, 50, 10),
     ],
 };
 

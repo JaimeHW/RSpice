@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- One-shot: lettered block, the trigger marked by its wedge and a single
      pulse at the centre of the block as its qualifying symbol.
-     Box 80x40, pins trig(0,10), clr(0,30), q(80,10), qb(80,30). -->
-<svg viewBox="0 0 80 40" xmlns="http://www.w3.org/2000/svg">
+     Box 100x40, pins trig(0,10), clr(0,30), q(100,10), qb(100,30). -->
+<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 70,10 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 70,30 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,4 H 70 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 90,10 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 90,30 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,4 H 90 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 10,7 L 13.6,10 L 10,13" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 34,23 H 37 V 17 H 43 V 23 H 46" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 44,23 H 47 V 17 H 53 V 23 H 56" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 16.5,28 L 15.5,27 H 13.5 L 12.5,28 V 32 L 13.5,33 H 15.5 L 16.5,32 M 17.7,27 V 33 H 21.7 M 22.9,33 V 27 H 25.9 L 26.9,28 V 29 L 25.9,30 H 22.9 M 24.9,30 L 26.9,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 64.5,7 H 66.5 L 67.5,8 V 12 L 66.5,13 H 64.5 L 63.5,12 V 8 Z M 66,11.5 L 67.5,13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 64.5,27 H 66.5 L 67.5,28 V 32 L 66.5,33 H 64.5 L 63.5,32 V 28 Z M 66,31.5 L 67.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 63.5,25.4 H 67.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 84.5,7 H 86.5 L 87.5,8 V 12 L 86.5,13 H 84.5 L 83.5,12 V 8 Z M 86,11.5 L 87.5,13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 84.5,27 H 86.5 L 87.5,28 V 32 L 86.5,33 H 84.5 L 83.5,32 V 28 Z M 86,31.5 L 87.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 83.5,25.4 H 87.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

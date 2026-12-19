@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Divide-by-N counter: block with a clock wedge, every pin named, the
      division sign at the centre of the block as its qualifying symbol.
-     Box 80x40, pins clk(0,10), rst(0,30), out(80,20). -->
-<svg viewBox="0 0 80 40" xmlns="http://www.w3.org/2000/svg">
+     Box 100x40, pins clk(0,10), rst(0,30), out(100,20). -->
+<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 70,20 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,4 H 70 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 90,20 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,4 H 90 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 10,7 L 13.6,10 L 10,13" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 12.5,33 V 27 H 15.5 L 16.5,28 V 29 L 15.5,30 H 12.5 M 14.5,30 L 16.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 54.1,17 H 56.1 L 57.1,18 V 22 L 56.1,23 H 54.1 L 53.1,22 V 18 Z M 58.3,17 V 22 L 59.3,23 H 61.3 L 62.3,22 V 17 M 63.5,17 H 67.5 M 65.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 34.25,20 H 40.25" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 36.35,17.1 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
-  <path d="M 36.35,22.9 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
-  <path d="M 41.75,23 V 17 L 45.75,23 V 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 74.1,17 H 76.1 L 77.1,18 V 22 L 76.1,23 H 74.1 L 73.1,22 V 18 Z M 78.3,17 V 22 L 79.3,23 H 81.3 L 82.3,22 V 17 M 83.5,17 H 87.5 M 85.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 44.25,20 H 50.25" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 46.35,17.1 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
+  <path d="M 46.35,22.9 a 0.9,0.9 0 1 0 1.8,0 a 0.9,0.9 0 1 0 -1.8,0 Z" fill="#000000" stroke="none"/>
+  <path d="M 51.75,23 V 17 L 55.75,23 V 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

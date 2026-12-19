@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Sample and hold: block with a staircase of held levels at its centre,
-     every pin named. Box 80x40, pins in(0,10), sample(0,30), out(80,20). -->
-<svg viewBox="0 0 80 40" xmlns="http://www.w3.org/2000/svg">
+     every pin named. Box 100x40, pins in(0,10), sample(0,30), out(100,20). -->
+<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 70,20 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,4 H 70 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 90,20 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,4 H 90 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 13,7 H 16 M 14.5,7 V 13 M 13,13 H 16 M 17.7,13 V 7 L 21.7,13 V 7" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 16.5,28 L 15.5,27 H 13.5 L 12.5,28 V 29 L 13.5,30 H 15.5 L 16.5,31 V 32 L 15.5,33 H 13.5 L 12.5,32" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 54.1,17 H 56.1 L 57.1,18 V 22 L 56.1,23 H 54.1 L 53.1,22 V 18 Z M 58.3,17 V 22 L 59.3,23 H 61.3 L 62.3,22 V 17 M 63.5,17 H 67.5 M 65.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 36.25,26 H 38.75 V 22 H 41.25 V 18 H 43.75 V 14" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 74.1,17 H 76.1 L 77.1,18 V 22 L 76.1,23 H 74.1 L 73.1,22 V 18 Z M 78.3,17 V 22 L 79.3,23 H 81.3 L 82.3,22 V 17 M 83.5,17 H 87.5 M 85.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 46.25,26 H 48.75 V 22 H 51.25 V 18 H 53.75 V 14" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

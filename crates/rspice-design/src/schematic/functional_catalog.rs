@@ -792,16 +792,17 @@ const COUNTER_PARAMETERS: &[FunctionalParameter] = &[
 const SAMPLE_HOLD_PINS: &[FunctionalPin] = &[pin("IN", In), pin("SAMPLE", In), pin("OUT", Out)];
 
 /// The block of a part with two inputs and one output, wide enough that its
-/// qualifying symbol sits at the centre of the body, clear of every pin
-/// name: the Phase Detector's phase sign, the Counter's division sign and
-/// the Sample & Hold's staircase.
+/// qualifying symbol sits at the centre of the body with more space on
+/// either side than the widest pin name beside it, OUT: the Phase
+/// Detector's phase sign, the Counter's division sign and the Sample &
+/// Hold's staircase.
 const CENTRED_SYMBOL_BLOCK: FunctionalBlock = FunctionalBlock {
-    width: 80,
+    width: 100,
     height: 40,
     pins: &[
-        (SymbolPinSide::Left, -40, -10),
-        (SymbolPinSide::Left, -40, 10),
-        (SymbolPinSide::Right, 40, 0),
+        (SymbolPinSide::Left, -50, -10),
+        (SymbolPinSide::Left, -50, 10),
+        (SymbolPinSide::Right, 50, 0),
     ],
 };
 
