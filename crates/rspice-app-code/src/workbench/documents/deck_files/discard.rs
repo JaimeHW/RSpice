@@ -328,7 +328,7 @@ pub fn drop_edits(
             .filter(|key| key.is_some())
             .cloned()
             .collect::<Vec<_>>();
-        crate::workbench::documents::netlist_document::forget_edits_to(netlist, &dropped);
+        crate::workbench::documents::netlist_document::forget_edits_to(netlist, id, &dropped);
         netlist.revision = netlist.revision.wrapping_add(1);
         model.invalidate_source_evidence();
     }
@@ -489,6 +489,7 @@ impl Reread {
         }
         crate::workbench::documents::netlist_document::forget_edits_to(
             netlist,
+            self.deck,
             std::slice::from_ref(&self.include),
         );
         netlist.revision = netlist.revision.wrapping_add(1);

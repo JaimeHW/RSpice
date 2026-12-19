@@ -288,6 +288,15 @@ impl OpenDecks {
         }
     }
 
+    /// The key of the open include file the deck `id` names `key`.
+    #[must_use]
+    pub fn key_of(&self, id: DeckId, key: &str) -> Option<&FileKey> {
+        self.files
+            .iter()
+            .find(|held| Self::names(held, id, key))
+            .map(|held| &held.key)
+    }
+
     /// The open include file the deck `id` names `key`.
     #[must_use]
     pub fn include(&self, id: DeckId, key: &str) -> Option<&OpenFile> {

@@ -77,6 +77,13 @@ pub fn editor_id_in(model: &super::Model, netlist: &super::NetlistDocumentState)
         super::NetlistRoot::Deck => netlist.front_deck().map(|deck| deck.tab_id()),
         super::NetlistRoot::Comparison | super::NetlistRoot::RunInput => None,
     };
+    // An include file opened beside a deck has one editor, whichever deck's
+    // tab it shows with.
+    if root == super::NetlistRoot::Deck
+        && let (Some(deck), Some(identity)) = (netlist.front_deck(), netlist.front.include())
+    {
+        return base.with(deck_include_editor(netlist, deck.id, identity));
+    }
     match (document_id, netlist.front.include()) {
         (Some(document_id), Some(identity)) => base.with((document_id, identity)),
         (Some(document_id), None) => base.with(document_id),
@@ -117,11 +124,36 @@ pub fn open_editor_ids_in(
         WorkspaceDocumentId::NetlistDependency {
             root,
             logical_identity,
-        } => Some(base.with((*root, logical_identity.as_str()))),
+        } => Some(
+            match netlist.decks.iter().find(|deck| deck.tab_id() == *root) {
+                Some(deck) => base.with(deck_include_editor(netlist, deck.id, logical_identity)),
+                None => base.with((*root, logical_identity.as_str())),
+            },
+        ),
         _ => None,
     }));
     open.push(editor_id_in(model, netlist));
     open
+}
+
+/// What the editor of the include file the deck `deck` names `identity`
+/// goes by: the file's key, which no other deck's name for it changes.
+fn deck_include_editor(
+    netlist: &super::NetlistDocumentState,
+    deck: crate::state::DeckId,
+    identity: &str,
+) -> (
+    &'static str,
+    crate::workbench::documents::open_decks::FileKey,
+) {
+    let key = netlist
+        .decks
+        .key_of(deck, identity)
+        .cloned()
+        .unwrap_or_else(|| {
+            crate::workbench::documents::open_decks::FileKey::Kept(deck, identity.to_owned())
+        });
+    ("deck-include", key)
 }
 
 /// Let go of the editor, and what the page read of its text, of every

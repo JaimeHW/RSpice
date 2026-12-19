@@ -147,25 +147,35 @@ impl OwnedNetlistReplacement {
 }
 
 /// A step of the netlist page's history: a command's change to one or more
-/// files of the open deck, which Undo takes back in all of them at once.
+/// files open on the page, which Undo takes back in all of them at once,
+/// whichever deck's tab is in front.
 #[derive(Debug, Clone)]
 struct NetlistEditJournalEntry {
-    /// The deck whose files the step changed.
+    /// The deck the step was made in: whose own file a change to no include
+    /// is, and whose files the include files it changed are when the
+    /// project keeps that deck as text.
     deck: crate::state::DeckId,
+    /// Whether the project keeps the deck as text: its include files are
+    /// its own, not files on disk any deck may read.
+    kept: bool,
     description: EditDescription,
     forward: Vec<OwnedNetlistReplacement>,
     reverse: Vec<OwnedNetlistReplacement>,
 }
 
 impl NetlistEditJournalEntry {
-    /// Whether the step changed the file `include` names in `deck`, the deck
-    /// itself for `None`.
+    /// Whether the step changed the file the deck `deck` names `include`,
+    /// its own file for `None`: an include file on disk is one file
+    /// whichever deck reads it.
     fn touches(&self, deck: crate::state::DeckId, include: Option<&str>) -> bool {
-        self.deck == deck
-            && self
-                .forward
-                .iter()
-                .any(|replacement| replacement.include() == include)
+        let same_deck = self.deck == deck;
+        self.forward
+            .iter()
+            .any(|replacement| match (replacement.include(), include) {
+                (None, None) => same_deck,
+                (Some(changed), Some(include)) => changed == include && (same_deck || !self.kept),
+                _ => false,
+            })
     }
 
     /// Whether the step changed a file `other` changed too.
@@ -258,13 +268,11 @@ impl DeckEditRefusal {
 const MAX_NETLIST_EDIT_JOURNAL_ENTRIES: usize = 64;
 
 /// Keep `entry` as the newest step of the page's history. What was undone
-/// in a file it changed can no longer be redone, and the steps of a deck
-/// that is no longer open are gone.
+/// in a file it changed can no longer be redone.
 fn record_netlist_edit(state: &mut NetlistDocumentState, entry: NetlistEditJournalEntry) {
     state
         .edit_redo
-        .retain(|step| step.deck == entry.deck && !step.shares_a_file_with(&entry));
-    state.edit_undo.retain(|step| step.deck == entry.deck);
+        .retain(|step| !step.shares_a_file_with(&entry));
     state.edit_undo.push(entry);
     if state.edit_undo.len() > MAX_NETLIST_EDIT_JOURNAL_ENTRIES {
         state.edit_undo.remove(0);
@@ -278,17 +286,19 @@ pub(crate) fn clear_netlist_edit_journal(state: &mut NetlistDocumentState) {
     state.edit_redo.clear();
 }
 
-/// Forget the Undo and Redo steps that change any of `files` (an include by
-/// its key, the deck itself as `None`), whose edits were let go: the text
-/// they were made on is gone.
+/// Forget the Undo and Redo steps that change any of the files the deck
+/// `deck` names among `files` (an include by its key, the deck itself as
+/// `None`), whose edits were let go: the text they were made on is gone.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn forget_edits_to(state: &mut NetlistDocumentState, files: &[Option<String>]) {
+pub(crate) fn forget_edits_to(
+    state: &mut NetlistDocumentState,
+    deck: crate::state::DeckId,
+    files: &[Option<String>],
+) {
     let touches = |entry: &NetlistEditJournalEntry| {
-        entry.forward.iter().any(|replacement| {
-            files
-                .iter()
-                .any(|file| file.as_deref() == replacement.include())
-        })
+        files
+            .iter()
+            .any(|file| entry.touches(deck, file.as_deref()))
     };
     state.edit_undo.retain(|entry| !touches(entry));
     state.edit_redo.retain(|entry| !touches(entry));
@@ -412,9 +422,6 @@ fn replace_deck_files_impl(
         return Ok(0);
     }
     let deck_id = deck;
-    if !netlist.decks.contains(deck_id) {
-        return Err(DeckEditRefusal::NoDeck);
-    }
     for replacement in &applied {
         let file = netlist
             .decks
@@ -452,10 +459,15 @@ fn replace_deck_files_impl(
             .rev()
             .map(OwnedNetlistReplacement::reversed)
             .collect();
+        let kept = netlist
+            .decks
+            .get(deck_id)
+            .is_some_and(super::deck_files::OpenDeck::is_stored);
         record_netlist_edit(
             netlist,
             NetlistEditJournalEntry {
                 deck: deck_id,
+                kept,
                 description,
                 forward: applied,
                 reverse,
