@@ -419,6 +419,10 @@ pub struct OutlineSection {
     /// entries: a subcircuit's end shares the subcircuits' section and
     /// declares nothing.
     declared: Option<Arc<[usize]>>,
+    /// The declarations written outside every subcircuit, when they are
+    /// fewer than its declarations: a device a subcircuit's body writes is
+    /// the subcircuit's, reached from an instance of it.
+    top_level: Option<Arc<[usize]>>,
 }
 
 impl OutlineSection {
@@ -437,6 +441,14 @@ impl OutlineSection {
     #[must_use]
     pub fn declarations(&self) -> &Arc<[usize]> {
         self.declared.as_ref().unwrap_or(&self.entry_indices)
+    }
+
+    /// The declarations written outside every subcircuit, in source order.
+    #[must_use]
+    pub fn top_level(&self) -> &Arc<[usize]> {
+        self.top_level
+            .as_ref()
+            .unwrap_or_else(|| self.declarations())
     }
 }
 
@@ -757,10 +769,22 @@ fn sections_of(entries: &[EntryRec]) -> Vec<OutlineSection> {
                         .filter(|index| entries[*index].kind != OutlineEntryKind::EndSubcircuit)
                         .collect::<Arc<[usize]>>()
                 });
+            let declarations = declared.as_deref().unwrap_or(&entry_indices);
+            let top_level = declarations
+                .iter()
+                .any(|index| entries[*index].scope != NONE)
+                .then(|| {
+                    declarations
+                        .iter()
+                        .copied()
+                        .filter(|index| entries[*index].scope == NONE)
+                        .collect::<Arc<[usize]>>()
+                });
             OutlineSection {
                 kind,
                 entry_indices: entry_indices.into(),
                 declared,
+                top_level,
             }
         })
         .collect()
@@ -1144,6 +1168,33 @@ fn tokenize_card(card: &str) -> Vec<CardToken> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_a_subcircuit_writes_is_not_declared_at_the_top_level() {
+        let outline = NetlistOutline::parse(
+            "deck\n.subckt amp a b\nR1 a b 1k\n.ends amp\nX1 in out amp\nR2 in 0 1k\n.end\n",
+        );
+        let devices = outline
+            .sections()
+            .iter()
+            .find(|section| section.kind() == OutlineSectionKind::Devices)
+            .expect("the deck writes devices");
+        let names = |indices: &[usize]| {
+            indices
+                .iter()
+                .map(|index| {
+                    outline
+                        .entries()
+                        .get(*index)
+                        .expect("an entry")
+                        .name()
+                        .into_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(devices.declarations()), ["R1", "X1", "R2"]);
+        assert_eq!(names(devices.top_level()), ["X1", "R2"]);
+    }
 
     #[test]
     fn outline_is_grouped_canonically_while_entries_remain_in_source_order() {
