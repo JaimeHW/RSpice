@@ -806,12 +806,12 @@ pub fn document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocume
         .into_iter()
         .enumerate()
         .map(|(index, document)| WorkspaceDocumentDescriptor {
-            open: index == 0
+            open: (index == 0 && !document.id.closes_when_first())
                 || document.id.is_pinned()
                 || !state.workbench().documents.is_closed(&document.id)
                 || active.as_ref() == Some(&document.id),
             active: active.as_ref() == Some(&document.id),
-            closable: index > 0 && !document.id.is_pinned(),
+            closable: (index > 0 || document.id.closes_when_first()) && !document.id.is_pinned(),
             label: document.label(),
             id: document.id,
             dirty: document.dirty,
@@ -963,9 +963,10 @@ fn owned_documents(
 
 fn document_is_closable(state: &impl DocumentSession, document: &WorkspaceDocumentId) -> bool {
     !document.is_pinned()
-        && available_documents_for_workspace(state, document.workspace())
-            .first()
-            .is_some_and(|root| root.id != *document)
+        && (document.closes_when_first()
+            || available_documents_for_workspace(state, document.workspace())
+                .first()
+                .is_some_and(|root| root.id != *document))
 }
 
 /// Whether each of `documents` can be closed, as [`document_is_closable`]
@@ -988,10 +989,11 @@ fn closable_documents(state: &impl DocumentSession, documents: &[WorkspaceDocume
                     roots.push((workspace, root));
                     roots.len() - 1
                 });
-            roots[at]
-                .1
-                .as_ref()
-                .is_some_and(|root| *root != document.id)
+            document.id.closes_when_first()
+                || roots[at]
+                    .1
+                    .as_ref()
+                    .is_some_and(|root| *root != document.id)
         })
         .collect()
 }

@@ -410,6 +410,14 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             // last, and offers the band's two ways out.
             let messages = cx.wb.messages();
             deck_bands::missing_body(ui, cx, &missing, messages);
+        } else if cx.state.netlist.shows_nothing() {
+            // Every tab is closed: the page says where a netlist opens from.
+            empty_state(
+                ui,
+                WorkbenchIcon::Netlist,
+                &cx.wb.messages().text(MessageId::NetlistNothingOpen),
+                "",
+            );
         } else if generated_primary_unavailable(cx.model, &cx.state.netlist) {
             generated_empty_state(ui, cx);
         } else if cx.state.netlist.front.is_comparison() {

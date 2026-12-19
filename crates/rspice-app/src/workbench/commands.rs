@@ -21,13 +21,16 @@ use rspice_app_workbench::workbench::state::{
 
 mod edit_target;
 
-/// The tab in front in Results when it is one that closes: a saved result
-/// document's. The run's tab never closes, so Close is off while it is in
-/// front.
-fn results_front_tab(
+/// The tab in front in Results or on the Netlist page when it is one that
+/// closes: a saved result document's, or any of the Netlist page's. The
+/// run's tab never closes, so Close is off while it is in front.
+fn front_closable_tab(
     state: &AppState,
 ) -> Option<rspice_app_workbench::workbench::state::WorkspaceDocumentId> {
-    if state.workbench.workspace != Workspace::Results {
+    if !matches!(
+        state.workbench.workspace,
+        Workspace::Results | Workspace::Netlist
+    ) {
         return None;
     }
     rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(state)
@@ -119,9 +122,10 @@ impl ShellCommand {
             Self::CloseActiveDocument if app.state.workbench.drawing_plot_window => {
                 app.state.workbench.close_plot_window();
             }
-            // In Results, Close closes the tab in front, as every tabbed
-            // tool does; elsewhere it closes the active cell view.
-            Self::CloseActiveDocument => match results_front_tab(&app.state) {
+            // In Results and on the Netlist page, Close closes the tab in
+            // front, as every tabbed tool does; elsewhere it closes the
+            // active cell view.
+            Self::CloseActiveDocument => match front_closable_tab(&app.state) {
                 Some(document) => {
                     let documents =
                         rspice_app_workbench::workbench::chrome::document_bar::visible_documents(

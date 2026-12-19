@@ -130,10 +130,15 @@ impl WorkspaceDocumentId {
     }
 
     /// Whether the document's tab stays while its workspace is open, first
-    /// on its strip: the generated netlist, which every schematic design
-    /// has, and the run the data browser picked for Results.
+    /// on its strip: the run the data browser picked for Results.
     pub const fn is_pinned(&self) -> bool {
-        matches!(self, Self::NetlistGenerated(_) | Self::ResultDataset(_))
+        matches!(self, Self::ResultDataset(_))
+    }
+
+    /// Whether the document's tab closes though it is first on its strip:
+    /// every tab of the Netlist page does, which stands with none open.
+    pub const fn closes_when_first(&self) -> bool {
+        matches!(self.workspace(), Workspace::Netlist)
     }
 }
 

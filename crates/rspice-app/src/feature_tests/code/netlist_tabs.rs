@@ -1,6 +1,6 @@
 //! The Netlist workspace's tabs, in whole applications: the generated
-//! netlist pinned first, what Run runs as tabs come to the front and close,
-//! and the tab a run's input opens on.
+//! netlist first, every tab closing, what Run runs as tabs come to the front
+//! and close, and the tab a run's input opens on.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, themed_context};
@@ -93,6 +93,17 @@ fn tab_labelled(app: &RSpiceApp, label: &str) -> WorkspaceDocumentDescriptor {
         .unwrap_or_else(|| panic!("no tab is labelled {label}: {:?}", tabs(app)))
 }
 
+/// The page's tabs as the strip lists them.
+fn netlist_documents(
+    app: &RSpiceApp,
+) -> Vec<rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocument> {
+    rspice_app_code::workbench::chrome::document_bar::code::netlist_workspace_documents(
+        app.state
+            .code
+            .netlist_tabs(&app.state.model, app.state.workbench.messages()),
+    )
+}
+
 /// Press F5 and say what it ran: the deck as written, or the plan.
 fn press_run(app: &mut RSpiceApp) -> &'static str {
     app.execute_command_key(ids::RUN_SIMULATION);
@@ -138,7 +149,7 @@ fn toolbar_verbs(drawn: &str) -> Vec<&'static str> {
 /// The strip draws the generated netlist first even when the deck was open
 /// before the generated netlist was built.
 #[test]
-fn the_pinned_tabs_lead_the_strip_when_the_deck_opened_first() {
+fn the_generated_tab_leads_the_strip_when_the_deck_opened_first() {
     let mut app = RSpiceApp::test_instance();
     app.state = hierarchy_reference::build().state;
     app.state.seed_test_deck(DECK);
@@ -246,19 +257,73 @@ fn the_decks_compare_menu_opens_the_comparison_chosen() {
     std::fs::remove_dir_all(folder).expect("fixture removed");
 }
 
-/// The generated netlist comes first and stays: it does not close. The deck
-/// beside it does.
+/// The generated netlist comes first, and closes as the deck beside it
+/// does.
 #[test]
-fn the_generated_netlist_is_pinned_first() {
+fn the_generated_netlist_comes_first_and_closes() {
     let app = plan_and_deck_session();
 
     assert_eq!(
         tabs(&app),
         [
-            ("Generated netlist".to_owned(), false),
+            ("Generated netlist".to_owned(), true),
             ("deck.cir".to_owned(), true),
         ]
     );
+}
+
+/// Every tab of the page closes, the generated netlist's too: with none
+/// open the page says where a netlist opens from, and Show in netlist
+/// opens the generated netlist's tab again.
+#[test]
+fn every_tab_closes_and_show_in_netlist_opens_the_generated_netlist_again() {
+    let mut app = plan_and_deck_session();
+    for label in ["Generated netlist", "deck.cir"] {
+        let tab = tab_labelled(&app, label).id;
+        let documents = netlist_documents(&app);
+        assert!(close_document(&mut app.state, &tab, &documents), "{label}");
+        application_frame(&mut app);
+    }
+    assert_eq!(tabs(&app), Vec::<(String, bool)>::new());
+    assert!(app.state.code.netlist.shows_nothing());
+    let drawn = drawn_frame_at(&mut app, 1.0);
+    assert!(
+        drawn
+            .lines()
+            .any(|line| line == "Open a netlist from the list."),
+        "{drawn}"
+    );
+
+    let state = &mut app.state;
+    netlist_document::show_generated_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.workbench,
+    );
+    application_frame(&mut app);
+    assert_eq!(tabs(&app), [("Generated netlist".to_owned(), true)]);
+    assert!(tab_labelled(&app, "Generated netlist").active);
+}
+
+/// Ctrl+Shift+Tab and Ctrl+Tab move between the page's tabs, and Ctrl+W
+/// closes the one in front.
+#[test]
+fn the_tab_keys_move_between_and_close_the_netlist_tabs() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    let mut app = plan_and_deck_session();
+    assert!(tab_labelled(&app, "deck.cir").active);
+
+    app.execute_command_key(ShellCommand::PreviousDocument.key());
+    application_frame(&mut app);
+    assert!(tab_labelled(&app, "Generated netlist").active);
+    app.execute_command_key(ShellCommand::NextDocument.key());
+    application_frame(&mut app);
+    assert!(tab_labelled(&app, "deck.cir").active);
+
+    app.execute_command_key(ShellCommand::CloseActiveDocument.key());
+    application_frame(&mut app);
+    assert_eq!(tabs(&app), [("Generated netlist".to_owned(), true)]);
+    assert!(tab_labelled(&app, "Generated netlist").active);
 }
 
 /// The Generated netlist keeps its tab while another is in front: a design
@@ -307,7 +372,7 @@ fn the_generated_tab_stays_when_another_tab_is_in_front() {
     assert_eq!(
         tabs(&app),
         [
-            ("Generated netlist".to_owned(), false),
+            ("Generated netlist".to_owned(), true),
             ("deck.cir".to_owned(), true),
         ],
         "the Generated tab stays beside the deck in front"
@@ -352,7 +417,7 @@ fn closing_the_deck_tab_that_runs_makes_the_plan_what_runs() {
 
     assert_eq!(
         tabs(&app),
-        [("Generated netlist".to_owned(), false)],
+        [("Generated netlist".to_owned(), true)],
         "the deck's tab has gone and stays gone"
     );
     assert_eq!(app.state.code.netlist.front, NetlistTab::Generated);

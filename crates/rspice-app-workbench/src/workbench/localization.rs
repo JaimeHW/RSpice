@@ -1448,6 +1448,7 @@ define_messages! {
     NetlistNothingToNetlistDescription => "Place parts in Design to see the netlist this test runs, or open a SPICE deck.",
     NetlistOpenInDesign => "Open in Design",
     NetlistBuilding => "Building the netlist…",
+    NetlistNothingOpen => "Open a netlist from the list.",
     NetlistUpdating => "Updating…",
     NetlistCannotBuild => "Cannot build",
     NetlistCannotBeBuiltTitle => "The netlist cannot be built",

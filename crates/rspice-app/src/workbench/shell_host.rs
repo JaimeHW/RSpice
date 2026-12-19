@@ -1435,6 +1435,14 @@ impl DocumentHost for AppState {
                 );
                 None
             }
+            // The generated netlist's tab is listed while the page holds it
+            // open, so its closing is the page's.
+            WorkspaceDocumentId::NetlistGenerated(_) => {
+                rspice_app_code::workbench::chrome::document_bar::code::close_netlist_generated(
+                    &mut state.code.netlist,
+                );
+                Some(true)
+            }
             WorkspaceDocumentId::NetlistRunInput { .. } => {
                 rspice_app_code::workbench::chrome::document_bar::code::close_netlist_run_input(
                     &mut state.model,

@@ -45,7 +45,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         model.netlist_artifacts.generation_refusal,
         Some(crate::state::GenerationRefusal::NothingToNetlist { .. })
     );
-    if !nothing_to_netlist || !deck_has_tab || netlist.front == NetlistTab::Generated {
+    if !netlist.generated_closed
+        && (!nothing_to_netlist || !deck_has_tab || netlist.front == NetlistTab::Generated)
+    {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(
                 crate::workbench::surfaces::netlist::generation::generated_netlist_id(),
@@ -270,6 +272,9 @@ pub fn active_netlist_document_id(
     model: &Model,
     netlist: &NetlistDocumentState,
 ) -> Option<WorkspaceDocumentId> {
+    if netlist.shows_nothing() {
+        return None;
+    }
     let generated = || {
         model
             .netlist_artifacts
@@ -441,6 +446,12 @@ pub fn close_netlist_deck(
     if let Some(id) = netlist_deck_of_tab(netlist, document_id) {
         crate::workbench::documents::deck_files::close_deck_tab(model, netlist, open_documents, id);
     }
+}
+
+/// Close the generated netlist's tab: it is listed no more until the
+/// reader opens it again. With nothing else open the page stands empty.
+pub fn close_netlist_generated(netlist: &mut NetlistDocumentState) {
+    netlist.generated_closed = true;
 }
 
 /// Close the run input's tab, and leave it when it is in front.

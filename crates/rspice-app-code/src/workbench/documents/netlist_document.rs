@@ -1004,6 +1004,7 @@ pub fn show_generated_deck(
 /// Put the generated netlist in front of the Netlist page: its text, or with
 /// nothing generated the page that states why there is none.
 pub fn front_generated(model: &mut Model, netlist: &mut NetlistDocumentState) {
+    netlist.generated_closed = false;
     if !open_generated_primary_in(model, netlist)
         && model.netlist_artifacts.generated_document.is_none()
     {
@@ -1022,6 +1023,8 @@ pub fn open_generated_primary_in(model: &mut Model, netlist: &mut NetlistDocumen
     {
         return false;
     }
+    // Opened again, the generated netlist's tab is back.
+    netlist.generated_closed = false;
     // A session that never chose a document is not showing the generated one
     // yet, whatever the default says: the page would put a retained deck in
     // front on its first frame.
@@ -1215,6 +1218,9 @@ pub struct NetlistDocumentState {
     pub comparison_include: Option<String>,
     /// The tab in front of the page.
     pub front: NetlistTab,
+    /// Whether the reader closed the generated netlist's tab: it stays
+    /// closed until the reader opens it again ([`Self::shows_nothing`]).
+    pub(crate) generated_closed: bool,
     /// Whether initial active-document selection has been reconciled with a
     /// just-opened project's deck.
     pub active_document_initialized: bool,
@@ -1365,6 +1371,14 @@ pub struct NetlistDocumentState {
 }
 
 impl NetlistDocumentState {
+    /// Whether the page has no tab in front: every tab closed, the
+    /// generated netlist's included, the page says where a netlist opens
+    /// from.
+    #[must_use]
+    pub fn shows_nothing(&self) -> bool {
+        self.front == NetlistTab::Generated && self.generated_closed
+    }
+
     /// Put `tab` in front: the one way the tab in front changes. On the
     /// Netlist page Run runs the netlist in front: a deck's tab, or the tab
     /// of an include read in a deck's context, makes Run run that deck, and
@@ -1567,7 +1581,7 @@ impl NetlistDocumentState {
     /// generated netlist's or an open deck's, as the page holds them now.
     #[must_use]
     pub fn findings_in_front(&self) -> Option<NetlistCollection<'_>> {
-        self.front.lists_findings().then(|| NetlistCollection {
+        (self.front.lists_findings() && !self.shows_nothing()).then(|| NetlistCollection {
             findings: &self.diagnostics,
             revision: self.revision,
             validated: self.validated_revision(),
