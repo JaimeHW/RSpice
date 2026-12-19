@@ -118,7 +118,10 @@ pub(in crate::workbench) fn run_controls(
     let icon = WorkbenchIcon::Run;
     let t = Tokens::get(ui.ctx());
     let radius = t.radius.round().clamp(0.0, u8::MAX as f32) as u8;
+    // Run names the deck it runs where no deck chip beside it does, as the
+    // compact Run names the sections it runs.
     let label = match &controls.deck {
+        Some(deck) if !layout.show_run_config_selector => format!("Run \u{00b7} {deck}"),
         Some(_) => "Run".to_owned(),
         None => run_control_label_for(model, layout),
     };
