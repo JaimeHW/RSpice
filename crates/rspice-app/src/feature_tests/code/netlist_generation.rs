@@ -177,6 +177,64 @@ fn the_generated_netlist_is_the_deck_export_writes() {
     assert_ne!(cards(".option"), 0, "the test's options:\n{shown}");
 }
 
+/// A design never saved reads a file its directive note includes by its
+/// full path, as a run of it does: the page's check finds nothing at that
+/// line, and the deck reads the file.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_unsaved_designs_include_by_full_path_is_read_as_a_run_reads_it() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    let folder = rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("nl-include");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let file = folder.join("params.inc");
+    std::fs::write(&file, ".param gain=10\n").expect("the file");
+    let mut app = opamp_app();
+    assert!(
+        app.state.model.schematic.session.current_file.is_none(),
+        "the design was never saved"
+    );
+    set_note(
+        &mut app,
+        9_403,
+        &format!(
+            ".include \"{}\"",
+            file.display().to_string().replace('\\', "/")
+        ),
+    );
+    let page = built_page(&mut app);
+    assert!(page.contains("params.inc"), "{page}");
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    for time in [100.0, 100.5, 101.0] {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                app.prepare_frame(ui.ctx());
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(ui.ctx());
+            },
+        );
+    }
+    let errors = app
+        .state
+        .code
+        .netlist
+        .diagnostics
+        .iter()
+        .filter(|finding| {
+            finding.is_current()
+                && finding.severity == rspice_vocabulary::diagnostics::DiagnosticSeverity::Error
+        })
+        .map(|finding| (finding.line, finding.message.clone()))
+        .collect::<Vec<_>>();
+    assert!(errors.is_empty(), "{errors:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The page refuses what Run refuses, in Run's sentence: a transient
 /// whose stop time is not a time has no card to write.
 #[test]

@@ -1259,6 +1259,18 @@ impl SealingInputs {
     }
 }
 
+/// The file the Generated netlist's check reads its include lines from:
+/// where a run of it reads them, which for a design never saved is the
+/// folder the run executes in.
+fn generated_check_path(model: &super::Model) -> Option<PathBuf> {
+    let schematic = model.schematic.session.current_file.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let schematic = schematic.or_else(|| {
+        rspice_simulation::netlist_preparation::dependencies::generated_source_owner(None).ok()
+    });
+    schematic
+}
+
 /// The deck a check parses.
 enum CheckedDeck {
     /// The buffer, as its own deck.
@@ -1298,7 +1310,7 @@ impl SourceCheck {
                 super::NetlistRoot::Deck => {
                     super::active_deck_file_in(netlist).map(|file| file.path.clone())
                 }
-                super::NetlistRoot::Generated => model.schematic.session.current_file.clone(),
+                super::NetlistRoot::Generated => generated_check_path(model),
                 super::NetlistRoot::Comparison | super::NetlistRoot::RunInput => None,
             }
         };

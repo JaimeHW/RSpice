@@ -66,10 +66,7 @@ pub fn expand_generated_dependencies_with_sealed_sources(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = sealed_sources;
-        let owner = match origin {
-            Some(path) => absolute_source_identity(path)?,
-            None => execution_current_directory()?.join("__rspice_generated_source__.cir"),
-        };
+        let owner = generated_source_owner(origin)?;
         let mut processor = IncludeProcessor::new(&owner);
         include_search.apply_to(&mut processor);
         let expanded = processor.expand_content(source, &owner).map_err(|error| {
@@ -210,6 +207,18 @@ pub fn absolute_source_identity(path: &Path) -> Result<PathBuf, PreparationError
 
 fn path_identity(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// The file a generated deck's include lines are read from, as written: its
+/// schematic's, or, for a design never saved, a deck in the folder a run
+/// executes in. A run and the Netlist page's check read them from the same
+/// place, so the page finds what the run would.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn generated_source_owner(origin: Option<&Path>) -> Result<PathBuf, PreparationError> {
+    match origin {
+        Some(path) => absolute_source_identity(path),
+        None => Ok(execution_current_directory()?.join("__rspice_generated_source__.cir")),
+    }
 }
 
 pub fn execution_current_directory() -> Result<PathBuf, PreparationError> {
