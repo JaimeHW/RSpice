@@ -136,8 +136,14 @@ fn painted_text(app: &mut RSpiceApp) -> String {
 }
 
 /// Give the test's transient a stop time that is not a time, which Run
-/// refuses.
-fn unreadable_stop(app: &mut RSpiceApp) {
+/// refuses, and return the stop time it had.
+fn unreadable_stop(app: &mut RSpiceApp) -> String {
+    set_stop(app, "abc")
+}
+
+/// Give the test's transient the stop time `stop`, and return the one it
+/// had.
+fn set_stop(app: &mut RSpiceApp, stop: &str) -> String {
     let plan = app
         .state
         .model
@@ -145,12 +151,15 @@ fn unreadable_stop(app: &mut RSpiceApp) {
         .stable_analysis_plan_mut()
         .expect("the plan resolves");
     let transient = plan.instances()[0].id();
-    plan.edit(transient, |draft| {
-        if let rspice_simulation_contract::analysis_draft::AnalysisDraft::Transient(setup) = draft {
-            "abc".clone_into(&mut setup.stop);
-        }
-    })
-    .expect("the draft takes the text");
+    let (earlier, _) = plan
+        .edit(transient, |draft| match draft {
+            rspice_simulation_contract::analysis_draft::AnalysisDraft::Transient(setup) => {
+                std::mem::replace(&mut setup.stop, stop.to_owned())
+            }
+            _ => String::new(),
+        })
+        .expect("the draft takes the text");
+    earlier
 }
 
 /// The Generated netlist is the deck File ▸ Export ▸ Netlist
@@ -528,7 +537,7 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
     assert_eq!(
         app.state.model.generated_netlist_refusal_finding(),
         Some(*id),
-        "the toolbar's mark opens Problems at it"
+        "Problems lists it as the Generated netlist's finding"
     );
 
     let mut report = PreflightReport::retained_for_test(0);
@@ -547,6 +556,102 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
         1,
         "and the page does not state it again"
     );
+}
+
+/// The Generated netlist's tab says when the netlist it shows is the last
+/// one that built: a warning mark in its padlock's place, why when the
+/// pointer rests on it, and to a screen reader in its name. Once the design
+/// builds again the tab is plainly read-only.
+#[test]
+fn the_generated_tab_says_when_it_shows_the_last_netlist_that_built() {
+    use crate::feature_tests::replay::{controls, only};
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use egui::accesskit::Role;
+    fn tabs(output: egui::FullOutput) -> Vec<crate::feature_tests::replay::Control> {
+        controls(
+            &output
+                .platform_output
+                .accesskit_update
+                .expect("a frame with AccessKit on publishes its tree"),
+        )
+    }
+    fn painted(output: &egui::FullOutput) -> Vec<String> {
+        fn collect(shape: &egui::epaint::Shape, text: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut text);
+        }
+        text
+    }
+    let mut app = opamp_app();
+    let earlier = built_page(&mut app);
+    assert!(!earlier.is_empty(), "the opamp builds");
+    let stop = unreadable_stop(&mut app);
+    assert_eq!(built_page(&mut app), earlier, "the earlier deck is kept");
+    let reason = app
+        .state
+        .model
+        .netlist_artifacts
+        .generation_refusal
+        .as_ref()
+        .and_then(rspice_app_state::state::GenerationRefusal::refused_sentence)
+        .expect("the build is refused");
+
+    let ctx = themed_context();
+    let shown = tabs(frame(&ctx, &mut app, DESKTOP));
+    let tab = only(
+        &shown,
+        "Generated netlist, read-only, last build kept",
+        Role::Tab,
+    )
+    .center;
+    // The pointer comes to the tab and rests there, a tenth of a second a
+    // frame, until its tooltip opens.
+    let tooltip = format!("Showing the last netlist that built. {reason}");
+    let mut drawn = Vec::new();
+    for step in 1..=30 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
+                time: Some(f64::from(step) * 0.1),
+                focused: true,
+                events: if step == 1 {
+                    vec![egui::Event::PointerMoved(tab)]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+            |ui| {
+                app.prepare_frame(ui.ctx());
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(ui.ctx());
+            },
+        );
+        drawn = painted(&output);
+        if drawn.contains(&tooltip) {
+            break;
+        }
+    }
+    assert!(
+        drawn.contains(&tooltip),
+        "the tab says why when hovered: {tooltip}\n{drawn:#?}"
+    );
+
+    set_stop(&mut app, &stop);
+    assert!(!built_page(&mut app).is_empty(), "the opamp builds again");
+    let shown = tabs(frame(&ctx, &mut app, DESKTOP));
+    only(&shown, "Generated netlist, read-only", Role::Tab);
 }
 
 /// A build the reader's edit overtakes is let go: only the build for the

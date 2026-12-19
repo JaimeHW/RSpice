@@ -12,15 +12,17 @@ use crate::workbench::state::WorkspaceDocumentId;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_app_state::workbench::app_state::model::Model;
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// What the Netlist tabs read: the model, the netlist editor's documents,
-/// the includes the reader opened and the message catalogue.
+/// the includes the reader opened, whether the Generated netlist is being
+/// built and the message catalogue.
 #[derive(Clone, Copy)]
 pub struct NetlistTabsReads<'a> {
     pub(crate) model: &'a Model,
     pub(crate) netlist: &'a NetlistDocumentState,
     pub(crate) open_documents: &'a HashSet<WorkspaceDocumentId>,
+    pub(crate) building: bool,
     pub(crate) messages: MessageCatalog,
 }
 
@@ -67,6 +69,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         model,
         netlist,
         open_documents,
+        building,
         messages,
     } = reads;
     let mut documents = Vec::new();
@@ -79,6 +82,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
             kind: None,
             dirty: false,
+            standing: crate::workbench::surfaces::netlist::generated_standing(
+                model, building, messages,
+            ),
         });
     }
     if let Some(generated) = model.netlist_artifacts.generated_document.as_ref() {
@@ -100,6 +106,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 ),
                 kind: None,
                 dirty: false,
+                standing: DocumentStanding::Current,
             })
         }));
     }
@@ -122,6 +129,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: deck_file_label(&deck.root, named(deck.id, deck.root.name()), messages),
             kind: None,
             dirty: deck.root.dirty,
+            standing: DocumentStanding::Current,
         });
         documents.extend(netlist.decks.includes_of(deck.id).filter_map(|file| {
             let id = WorkspaceDocumentId::NetlistDependency {
@@ -134,6 +142,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 name: deck_file_label(file, file.name(), messages),
                 kind: None,
                 dirty: file.dirty,
+                standing: DocumentStanding::Current,
             })
         }));
     }
@@ -148,6 +157,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: named(id, name),
             kind: None,
             dirty: false,
+            standing: DocumentStanding::Current,
         });
     }
     // A deck whose file is missing keeps its tab, which stands in its
@@ -161,6 +171,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: named(missing.id, missing.name),
             kind: None,
             dirty: false,
+            standing: DocumentStanding::Current,
         });
     }
 
@@ -171,6 +182,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: comparison_label(model, netlist, messages, left, right),
             kind: None,
             dirty: false,
+            standing: DocumentStanding::Current,
         });
     }
     if let Some((run, point)) = netlist.open_run_input {
@@ -180,6 +192,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             name: run_input_label(model, messages, run, point),
             kind: None,
             dirty: false,
+            standing: DocumentStanding::Current,
         });
     }
     documents

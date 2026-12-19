@@ -161,6 +161,36 @@ pub struct WorkspaceDocument {
     /// does not say. A tab cut short keeps it whole.
     pub kind: Option<String>,
     pub dirty: bool,
+    /// Whether what the document shows is current, which its tab marks in
+    /// the padlock's place when it is not.
+    pub standing: DocumentStanding,
+}
+
+/// Whether what a document shows is current: a built document can show its
+/// last good build while the newest cannot be made, or while a build to
+/// replace it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DocumentStanding {
+    /// It shows what it should, and its tab has nothing to add.
+    #[default]
+    Current,
+    /// It shows the last build that worked because the newest cannot be
+    /// made. Its tab wears a warning mark, and says why when hovered.
+    Kept { why: String },
+    /// A build to replace what it shows is under way. Its tab wears a quiet
+    /// busy mark, and says so when hovered.
+    Updating { why: String },
+}
+
+impl DocumentStanding {
+    /// What its tab says when the pointer rests on it, when it is not
+    /// current.
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            Self::Current => None,
+            Self::Kept { why } | Self::Updating { why } => Some(why),
+        }
+    }
 }
 
 impl WorkspaceDocument {

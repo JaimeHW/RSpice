@@ -2,7 +2,7 @@
 
 use crate::workbench::state::{Workspace, WorkspaceDocumentId};
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// The Verify workspace's one document.
 pub fn verification_documents() -> Vec<WorkspaceDocument> {
@@ -12,5 +12,6 @@ pub fn verification_documents() -> Vec<WorkspaceDocument> {
         name: Workspace::Verify.label().to_owned(),
         kind: None,
         dirty: false,
+        standing: DocumentStanding::Current,
     }]
 }

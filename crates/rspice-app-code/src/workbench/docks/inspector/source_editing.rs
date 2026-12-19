@@ -852,7 +852,7 @@ fn dependency_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
 
 /// What is wrong with the Generated netlist, or nothing when it can be
 /// built. A deck shown, being built or being updated says nothing here; the
-/// page and its toolbar say it.
+/// page and its tab say it.
 fn generated_state(model: &Model) -> Option<(MessageId, Problem)> {
     match model.netlist_artifacts.generation_refusal.as_ref()? {
         crate::state::GenerationRefusal::NothingToNetlist { .. } => {

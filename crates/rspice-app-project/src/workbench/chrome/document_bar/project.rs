@@ -3,7 +3,7 @@
 
 use crate::workbench::state::WorkspaceDocumentId;
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// The Project workspace's one document, the project.
 pub fn project_documents() -> Vec<WorkspaceDocument> {
@@ -13,5 +13,6 @@ pub fn project_documents() -> Vec<WorkspaceDocument> {
         name: "Project".to_owned(),
         kind: None,
         dirty: false,
+        standing: DocumentStanding::Current,
     }]
 }

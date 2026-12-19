@@ -1417,13 +1417,14 @@ define_messages! {
     NetlistDeckCannotRunInFile => "{name} cannot run: {file}, line {line}: {error}",
     // The Generated netlist's states: a design with nothing to netlist, a
     // first build under way, a build replacing the deck shown, and a build
-    // that cannot be made, on the page, its toolbar and the inspector.
+    // that cannot be made, on the page, its tab and the inspector.
     NetlistNothingToNetlistTitle => "'{cell}' has no parts yet.",
     NetlistNothingToNetlistDescription => "Place parts in Design to see the netlist this test runs, or open a SPICE deck.",
     NetlistOpenInDesign => "Open in Design",
     NetlistBuilding => "Building the netlist…",
     NetlistNothingOpen => "Open a netlist from the list.",
     NetlistCannotBeBuiltTitle => "The netlist cannot be built",
+    NetlistShowingLastBuilt => "Showing the last netlist that built. {reason}",
     NetlistShowCause => "Show where to fix it",
     NetlistStateNoParts => "No parts",
     NetlistStateCannotBeBuilt => "Cannot be built",
@@ -1572,6 +1573,12 @@ define_messages! {
     // What a screen reader calls the tab of a document that cannot be
     // edited, whose padlock says so on screen.
     DocumentTabReadOnlySpoken => "{name}, read-only",
+    // What a screen reader adds to a tab's name when what it shows is not
+    // current, as the mark in its padlock's place says on screen: the last
+    // build is kept because the newest cannot be made, or a build to
+    // replace it is under way.
+    DocumentTabKeptSpoken => "{name}, last build kept",
+    DocumentTabUpdatingSpoken => "{name}, updating",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -16,7 +16,7 @@ use crate::workbench::documents::result_document::working_view::{self, source_of
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads, view_edits};
 use crate::workbench::state::{Workspace, WorkspaceDocumentId};
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// The name a plan's view goes by: its plan's, or the imported run's label.
 pub fn view_title(model: &Model, source: WorkingViewSource, run: &SimulationRun) -> String {
@@ -138,6 +138,7 @@ fn browser_view_tab(run: &SimulationRun) -> WorkspaceDocument {
         name: name.to_owned(),
         kind: (!numbered).then(|| "run".to_owned()),
         dirty: false,
+        standing: DocumentStanding::Current,
     }
 }
 
@@ -207,6 +208,7 @@ pub fn result_documents(state: ResultsReads<'_>) -> Vec<WorkspaceDocument> {
             name: document.title,
             kind: None,
             dirty: document.dirty,
+            standing: DocumentStanding::Current,
         });
     view.into_iter().chain(documents).chain(elsewhere).collect()
 }

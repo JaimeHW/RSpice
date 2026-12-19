@@ -6,7 +6,7 @@ use crate::workbench::app::actions::workspace::NavigationParts;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkspaceDocumentId;
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// One tab per cell view open in Design, named by its cell alone, "amp":
 /// a schematic is the view a cell is opened in, so its tab spends no room
@@ -52,6 +52,7 @@ pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
                 name: reference.cell.clone(),
                 kind: (document.view_type != ViewType::Schematic).then(|| kind(document)),
                 dirty: document.dirty,
+                standing: DocumentStanding::Current,
             }
         })
         .collect::<Vec<_>>();

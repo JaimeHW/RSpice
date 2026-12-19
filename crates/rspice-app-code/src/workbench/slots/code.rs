@@ -98,6 +98,7 @@ impl SourceState {
             model,
             netlist: &self.netlist,
             open_documents: &self.netlist_open_documents,
+            building: self.generated.under_way(),
             messages,
         }
     }

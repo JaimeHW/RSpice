@@ -2,7 +2,7 @@
 
 use crate::workbench::state::WorkspaceDocumentId;
 
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 /// The Models workspace's one document, its pinned root.
 pub fn models_documents() -> Vec<WorkspaceDocument> {
@@ -12,5 +12,6 @@ pub fn models_documents() -> Vec<WorkspaceDocument> {
         name: "Models".to_owned(),
         kind: None,
         dirty: false,
+        standing: DocumentStanding::Current,
     }]
 }

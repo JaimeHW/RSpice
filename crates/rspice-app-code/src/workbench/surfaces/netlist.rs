@@ -1131,6 +1131,36 @@ fn generated_primary_ready_in(model: &crate::workbench::app_state::Model) -> boo
         && !model.netlist_artifacts.generated_source.is_empty()
 }
 
+/// Whether the Generated netlist shows what the design would build now, as
+/// its tab marks it: the last build kept when the newest cannot be made, and
+/// why; or a build under way to replace the one shown. With nothing built to
+/// show, the page itself says the netlist cannot be built or is being built,
+/// and the tab has nothing to add. `building` is whether a build is under
+/// way.
+pub(crate) fn generated_standing(
+    model: &crate::workbench::app_state::Model,
+    building: bool,
+    messages: crate::workbench::MessageCatalog,
+) -> crate::workbench::state::workbench_session::DocumentStanding {
+    use crate::workbench::state::workbench_session::DocumentStanding;
+    if !generated_primary_ready_in(model) {
+        return DocumentStanding::Current;
+    }
+    match &model.netlist_artifacts.generation_refusal {
+        Some(refusal @ crate::state::GenerationRefusal::Refused { .. }) => DocumentStanding::Kept {
+            why: messages.format(
+                MessageId::NetlistShowingLastBuilt,
+                &[("reason", &refusal.refused_sentence().unwrap_or_default())],
+            ),
+        },
+        Some(crate::state::GenerationRefusal::NothingToNetlist { .. }) => DocumentStanding::Current,
+        None if building => DocumentStanding::Updating {
+            why: messages.text(MessageId::NetlistBuilding),
+        },
+        None => DocumentStanding::Current,
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 #[cfg(test)]
@@ -1139,6 +1169,7 @@ mod tests {
     use super::*;
     use crate::workbench::code::tests::{SourceHarness, harness};
     use crate::workbench::documents::netlist_document::NetlistTab;
+    use crate::workbench::state::workbench_session::DocumentStanding;
 
     fn configured_veriloga_state() -> (SourceHarness, String) {
         let mut harness = harness();
@@ -1343,6 +1374,8 @@ mod tests {
         }
     }
 
+    /// The page says the netlist cannot be built when it has nothing to
+    /// show, so the tab adds no mark.
     #[test]
     fn a_refused_build_with_nothing_kept_leaves_nothing_to_show() {
         let mut harness = harness();
@@ -1354,8 +1387,14 @@ mod tests {
             &harness.state.netlist
         ));
         assert!(!generated_primary_ready_in(&harness.model));
+        assert_eq!(
+            generated_standing(&harness.model, false, harness.wb.messages()),
+            DocumentStanding::Current
+        );
     }
 
+    /// The last netlist that built stays on the page, and its tab says it
+    /// is kept, and why.
     #[test]
     fn a_refused_build_over_a_kept_deck_keeps_showing_it() {
         let mut harness = harness();
@@ -1372,6 +1411,46 @@ mod tests {
             &harness.state.netlist
         ));
         assert!(generated_primary_ready_in(&harness.model));
+        let kept = DocumentStanding::Kept {
+            why: "Showing the last netlist that built. The model nmos is not in the project."
+                .to_owned(),
+        };
+        assert_eq!(
+            generated_standing(&harness.model, false, harness.wb.messages()),
+            kept
+        );
+        // A build under way does not hide that the newest cannot be made.
+        assert_eq!(
+            generated_standing(&harness.model, true, harness.wb.messages()),
+            kept
+        );
+    }
+
+    /// A build under way over the netlist shown marks its tab as updating.
+    /// A first build marks nothing: the page says it is building.
+    #[test]
+    fn a_build_under_way_over_a_kept_deck_marks_it_updating() {
+        let mut harness = harness();
+        harness.state.netlist.set_front(NetlistTab::Generated);
+        assert_eq!(
+            generated_standing(&harness.model, true, harness.wb.messages()),
+            DocumentStanding::Current
+        );
+        retain_generated(
+            &mut harness.model,
+            &mut harness.state.netlist,
+            "retained\n.end\n",
+        );
+        assert_eq!(
+            generated_standing(&harness.model, true, harness.wb.messages()),
+            DocumentStanding::Updating {
+                why: "Building the netlist\u{2026}".to_owned()
+            }
+        );
+        assert_eq!(
+            generated_standing(&harness.model, false, harness.wb.messages()),
+            DocumentStanding::Current
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::workbench::framework::workbench_host::{ConsoleHost, WorkbenchHost};
 use super::super::layout::LayoutSpec;
 use super::super::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use crate::ui::panels::{WorkbenchIcon, elide_text};
-use crate::workbench::state::workbench_session::WorkspaceDocument;
+use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
 pub const TAB_MAX_WIDTH: f32 = 190.0;
 /// The fewest characters of its name a cut tab keeps before its ellipsis:
@@ -29,6 +29,7 @@ const TAB_MARK_PADDING: f32 = 4.0;
 const TAB_DIRTY_SIZE: f32 = 6.0;
 const TAB_ACTIVE_EDGE: f32 = 2.0;
 /// The padlock before the name of a tab whose document cannot be edited,
+/// or the mark in its place when what the document shows is not current,
 /// and its gap to the name.
 const TAB_LOCK_SIZE: f32 = 12.0;
 const TAB_LOCK_GAP: f32 = 4.0;
@@ -1577,9 +1578,11 @@ struct DocumentTabPresentation<'a> {
 }
 
 /// The room before a tab's name that its padlock takes, on the tab of a
-/// document that cannot be edited: the generated netlist's.
+/// document that cannot be edited: the generated netlist's. A mark that
+/// says what the document shows is not current takes the same room, in the
+/// padlock's place.
 fn lock_width(document: &WorkspaceDocument) -> f32 {
-    if document.id.reads_only() {
+    if document.id.reads_only() || document.standing != DocumentStanding::Current {
         TAB_LOCK_SIZE + TAB_LOCK_GAP
     } else {
         0.0
@@ -1663,15 +1666,28 @@ fn document_tab(
     } = presentation;
     let label = document.label();
     // A document that cannot be edited says so by its padlock, and to a
-    // screen reader in its name.
+    // screen reader in its name. One whose last build is kept, or is being
+    // replaced, says that by a mark in the padlock's place, and after its
+    // name.
     let lock = lock_width(document);
-    let spoken = if lock > 0.0 {
+    let spoken = if document.id.reads_only() {
         messages.format(
             crate::workbench::localization::MessageId::DocumentTabReadOnlySpoken,
             &[("name", &label)],
         )
     } else {
         label.clone()
+    };
+    let spoken = match &document.standing {
+        DocumentStanding::Current => spoken,
+        DocumentStanding::Kept { .. } => messages.format(
+            crate::workbench::localization::MessageId::DocumentTabKeptSpoken,
+            &[("name", &spoken)],
+        ),
+        DocumentStanding::Updating { .. } => messages.format(
+            crate::workbench::localization::MessageId::DocumentTabUpdatingSpoken,
+            &[("name", &spoken)],
+        ),
     };
     let dirty = document.dirty;
     #[cfg(any(test, feature = "test-support"))]
@@ -1751,17 +1767,26 @@ fn document_tab(
         ink,
     );
     if lock > 0.0 {
-        crate::ui::icons::Icon::Lock.paint(
-            ui.painter(),
-            egui::Rect::from_center_size(
-                egui::pos2(
-                    label_left + spare - lock + TAB_LOCK_SIZE * 0.5,
-                    rect.center().y,
-                ),
-                Vec2::splat(TAB_LOCK_SIZE),
+        let lead = egui::Rect::from_center_size(
+            egui::pos2(
+                label_left + spare - lock + TAB_LOCK_SIZE * 0.5,
+                rect.center().y,
             ),
-            ink,
+            Vec2::splat(TAB_LOCK_SIZE),
         );
+        match &document.standing {
+            DocumentStanding::Current => {
+                crate::ui::icons::Icon::Lock.paint(ui.painter(), lead, ink);
+            }
+            DocumentStanding::Kept { .. } => crate::ui::widgets::paint_problem_mark(
+                ui.painter(),
+                lead,
+                crate::ui::widgets::Problem::Warning,
+            ),
+            DocumentStanding::Updating { .. } => {
+                crate::ui::widgets::paint_busy_mark_in(ui.painter(), lead, t.color.text_faint);
+            }
+        }
     }
 
     // The box at the tab's end that holds its dot or its close.
@@ -1833,8 +1858,13 @@ fn document_tab(
         )),
         _ => shortened.then_some(label),
     };
-    let response = match whole {
-        Some(whole) => response.on_hover_text(whole),
+    // A tab whose document is not current says why under its name.
+    let hover = match (whole, document.standing.why()) {
+        (Some(whole), Some(why)) => Some(format!("{whole}\n{why}")),
+        (whole, why) => whole.or_else(|| why.map(str::to_owned)),
+    };
+    let response = match hover {
+        Some(hover) => response.on_hover_text(hover),
         None => response,
     };
     DocumentTabResponse {
@@ -1975,6 +2005,7 @@ mod cut_label_tests {
             name: "filter".to_owned(),
             kind: Some("symbol".to_owned()),
             dirty: false,
+            standing: DocumentStanding::Current,
         };
         let mut shown = Vec::new();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
