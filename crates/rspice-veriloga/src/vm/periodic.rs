@@ -203,14 +203,26 @@ impl PeriodicOperatorFrame {
         input_derivative: f64,
         parameter_derivative: f64,
     ) -> f64 {
-        if let Some(column) = self.column {
+        self.derivative_on(site, self.column, input_derivative, parameter_derivative)
+    }
+
+    /// [`Self::derivative`] along `column`, which compiled code names where
+    /// it differentiates rather than setting it per program.
+    pub(crate) fn derivative_on(
+        &mut self,
+        site: usize,
+        column: Option<PeriodicOperatorAxis>,
+        input_derivative: f64,
+        parameter_derivative: f64,
+    ) -> f64 {
+        if let Some(column) = column {
             self.record
                 .input_partials
                 .insert((site, column), input_derivative);
         }
         if parameter_derivative != 0.0 {
             self.record.dependent_parameters[site] = true;
-            if let Some(column) = self.column
+            if let Some(column) = column
                 && self.sites[site].kind == PeriodicOperatorKind::Integral
             {
                 self.record
@@ -219,6 +231,27 @@ impl PeriodicOperatorFrame {
             }
         }
         if self.seed == Some(site) { 1.0 } else { 0.0 }
+    }
+}
+
+/// A derivative column as compiled code carries it, one `f64` operand: a node
+/// as its index, a branch `b` as `-(b + 1)`, and no column as NaN.
+pub(crate) fn encode_column(column: Option<PeriodicOperatorAxis>) -> f64 {
+    match column {
+        Some(PeriodicOperatorAxis::Node(node)) => node as f64,
+        Some(PeriodicOperatorAxis::Branch(branch)) => -((branch + 1) as f64),
+        None => f64::NAN,
+    }
+}
+
+/// The column [`encode_column`] wrote.
+pub(crate) fn decode_column(tag: f64) -> Option<PeriodicOperatorAxis> {
+    if tag.is_nan() {
+        None
+    } else if tag >= 0.0 {
+        Some(PeriodicOperatorAxis::Node(tag as usize))
+    } else {
+        Some(PeriodicOperatorAxis::Branch((-tag) as usize - 1))
     }
 }
 
@@ -238,6 +271,20 @@ impl PeriodicOperatorRecord {
 #[cfg(test)]
 mod shadow_axis_tests {
     use super::{Axis, shadow_axis};
+
+    #[test]
+    fn compiled_columns_decode_to_what_they_encode() {
+        use super::{PeriodicOperatorAxis, decode_column, encode_column};
+        for column in [
+            None,
+            Some(PeriodicOperatorAxis::Node(0)),
+            Some(PeriodicOperatorAxis::Node(7)),
+            Some(PeriodicOperatorAxis::Branch(0)),
+            Some(PeriodicOperatorAxis::Branch(12)),
+        ] {
+            assert_eq!(decode_column(encode_column(column)), column);
+        }
+    }
 
     #[test]
     fn shadow_names_name_their_last_axis() {

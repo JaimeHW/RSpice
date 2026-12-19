@@ -1274,6 +1274,7 @@ mod tests {
             simulation_parameters: &crate::native::abi::DEFAULT_SIMULATION_PARAMETERS,
             static_dae_probe: 0,
             small_signal_tape: std::ptr::null_mut(),
+            periodic_frame: std::ptr::null_mut(),
         };
 
         let mut encoder = X64Encoder::new();
