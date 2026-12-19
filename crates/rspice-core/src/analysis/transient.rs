@@ -47,7 +47,8 @@ pub enum TransientMaximumStepError {
 ///
 /// An omitted `TSTART` is zero. An explicit positive finite `TMAX` wins; a
 /// zero `TMAX` is an omitted one, as in ngspice (`traninit.c`), Xyce and
-/// LTspice. Otherwise ngspice-compatible semantics use
+/// LTspice, and so is one longer than `TSTOP`, which limits no step. Otherwise
+/// ngspice-compatible semantics use
 /// `min(TSTEP, (TSTOP - TSTART) / 50)`, and a zero `TSTEP` (LTspice's and
 /// Xyce's "no print step") takes LTspice's and QSPICE's `TSTOP / 1024`. The
 /// ngspice dialect refuses a zero `TSTEP` when it parses the card. Every
@@ -76,7 +77,7 @@ pub fn resolve_transient_maximum_step(
         if !maximum_step.is_finite() || maximum_step < 0.0 {
             return Err(TransientMaximumStepError::InvalidExplicitMaximumStep { maximum_step });
         }
-        if maximum_step > 0.0 {
+        if maximum_step > 0.0 && binding_maximum_step(maximum_step, stop) {
             return Ok(maximum_step);
         }
     }
@@ -92,10 +93,23 @@ pub fn resolve_transient_maximum_step(
     Ok(maximum_step)
 }
 
+/// Whether an authored `TMAX` can limit a step of a run to `stop`.
+///
+/// Integration starts at zero whatever `TSTART` is, so no step is longer than
+/// `TSTOP` and a longer `TMAX` limits nothing: it stands for "no ceiling" and
+/// resolves as an omitted one. Taken as written, the minimum step and the
+/// breakpoint merge window scaled from it swallowed a run's edges: a `TMAX`
+/// of 10 s merged a 1 ns PULSE edge of a 2 ms run into t=0. QSPICE prints the
+/// same waveform under `TMAX` 10 us, 10 s and 1e10 s, and Xyce keeps the edge.
+fn binding_maximum_step(maximum_step: Value, stop: Value) -> bool {
+    maximum_step <= stop
+}
+
 /// Resolve the solver ceiling for a `.TRAN` request in `dialect`.
 ///
 /// The fields are validated as [`resolve_transient_maximum_step`] does, and an
-/// explicit `TMAX` wins in every dialect. An omitted one is:
+/// explicit `TMAX` no longer than `TSTOP` wins in every dialect. An omitted
+/// one, or a longer one, is:
 /// - in the ngspice dialect, [`resolve_transient_maximum_step`]'s
 ///   `min(TSTEP, (TSTOP - TSTART) / 50)`;
 /// - in the Xyce dialect, a tenth of the simulated interval, which starts at
@@ -120,7 +134,7 @@ pub fn resolve_dialect_transient_maximum_step(
     match dialect {
         crate::SpiceDialect::Ngspice => Ok(maximum_step),
         crate::SpiceDialect::Xyce => {
-            if explicit_maximum_step.is_some() {
+            if explicit_maximum_step.is_some_and(|maximum| binding_maximum_step(maximum, stop)) {
                 return Ok(maximum_step);
             }
             // The validated TSTOP keeps a tenth of it finite; it can only
@@ -130,7 +144,9 @@ pub fn resolve_dialect_transient_maximum_step(
         }
         crate::SpiceDialect::BestAvailable => {
             // A zero TMAX is an omitted one here too.
-            if explicit_maximum_step.is_some_and(|maximum| maximum > 0.0) {
+            if explicit_maximum_step
+                .is_some_and(|maximum| maximum > 0.0 && binding_maximum_step(maximum, stop))
+            {
                 return Ok(maximum_step);
             }
             // TSTOP is finite and positive; a quotient that underflows keeps
@@ -170,6 +186,27 @@ mod maximum_step_tests {
             resolve_transient_maximum_step(1.0e-6, 1.0e-3, None, Some(7.0e-6)),
             Ok(7.0e-6)
         );
+    }
+
+    #[test]
+    fn a_maximum_longer_than_the_run_resolves_as_an_omitted_one() {
+        for dialect in [
+            crate::SpiceDialect::Ngspice,
+            crate::SpiceDialect::Xyce,
+            crate::SpiceDialect::BestAvailable,
+        ] {
+            let resolve = |maximum| {
+                resolve_dialect_transient_maximum_step(dialect, 250e-6, 2e-3, None, maximum)
+            };
+            for longer in [2.000_000_1e-3, 10.0, 1.0e10] {
+                assert_eq!(
+                    resolve(Some(longer)),
+                    resolve(None),
+                    "{dialect:?} {longer:e}"
+                );
+            }
+            assert_eq!(resolve(Some(2e-3)), Ok(2e-3), "{dialect:?}");
+        }
     }
 
     #[test]

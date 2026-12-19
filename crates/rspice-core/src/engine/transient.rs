@@ -3581,6 +3581,45 @@ impl Engine {
         Ok(retained_result_values)
     }
 
+    /// The step ceiling the integrator runs under: the requested maximum,
+    /// tightened by the circuit's own hint (transmission-line delays), the
+    /// `.OPTIONS TIMEINT` bound and the configured maximum (CLI `--max-step`,
+    /// product configuration, bindings; the core default is positive
+    /// infinity, so an authored value never collides with an "unset"
+    /// sentinel), and by the run itself.
+    ///
+    /// No step is longer than the run, so a ceiling past `TSTOP` limits
+    /// nothing. The tolerances scaled from the ceiling would still grow with
+    /// it: ngspice's minimum step is `1e-11` of it and its breakpoint merge
+    /// window `1e-10`, so a `TMAX` of 10 s merged a 1 ns PULSE edge into t=0
+    /// and one of 1e10 s merged every edge of a 2 ms run. A binding ceiling is
+    /// unchanged.
+    fn integration_max_step(
+        &self,
+        circuit: &crate::circuit::CircuitData,
+        max_step: Value,
+        tstop: Value,
+    ) -> Value {
+        let mut ceiling = circuit
+            .transient_max_step_hint
+            .map_or(max_step, |hint| max_step.min(hint));
+        if let Some(bound) = self
+            .config
+            .transient_timeint_max_timestep
+            .filter(|bound| bound.is_finite() && *bound > 0.0)
+        {
+            ceiling = ceiling.min(bound);
+        }
+        let configured = self.config.max_timestep;
+        if configured.is_finite() && configured > 0.0 {
+            ceiling = ceiling.min(configured);
+        }
+        if tstop.is_finite() && tstop > 0.0 {
+            ceiling = ceiling.min(tstop);
+        }
+        ceiling
+    }
+
     /// Run transient time-domain analysis
     ///
     /// Uses adaptive integration with automatic method switching (TrapGear).
@@ -3933,20 +3972,7 @@ impl Engine {
         let circuit = self.build_transient_circuit_with_abort(netlist, tstop, abort)?;
         let selected = Self::validated_transient_source_selection(&circuit, source_names)?;
 
-        let hinted_max_step = circuit
-            .transient_max_step_hint
-            .map_or(max_step, |hint| max_step.min(hint));
-        let hinted_max_step = self
-            .config
-            .transient_timeint_max_timestep
-            .filter(|bound| bound.is_finite() && *bound > 0.0)
-            .map_or(hinted_max_step, |bound| hinted_max_step.min(bound));
-        let hinted_max_step =
-            if self.config.max_timestep.is_finite() && self.config.max_timestep > 0.0 {
-                hinted_max_step.min(self.config.max_timestep)
-            } else {
-                hinted_max_step
-            };
+        let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
         let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
         // This API enumerates authored events, not the integrator's merged
         // landing windows. Its strict comparison with the smallest positive
@@ -5616,24 +5642,7 @@ impl Engine {
             ));
         }
         Self::ensure_supported_transient_dynamic_charges(&circuit)?;
-        let hinted_max_step = circuit
-            .transient_max_step_hint
-            .map_or(max_step, |hint| max_step.min(hint));
-        let hinted_max_step = self
-            .config
-            .transient_timeint_max_timestep
-            .filter(|bound| bound.is_finite() && *bound > 0.0)
-            .map_or(hinted_max_step, |bound| hinted_max_step.min(bound));
-        // Honor every finite explicitly configured maximum timestep (CLI
-        // --max-step, product configuration, bindings). The core default is
-        // positive infinity, so an authored value such as exactly 1 ms can
-        // never collide with an "unset" sentinel.
-        let config_max_step = self.config.max_timestep;
-        let hinted_max_step = if config_max_step.is_finite() && config_max_step > 0.0 {
-            hinted_max_step.min(config_max_step)
-        } else {
-            hinted_max_step
-        };
+        let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
         let mut matrix = if circuit.matrix_size() == 0 {
             Self::model_observation_matrix()?
         } else {
