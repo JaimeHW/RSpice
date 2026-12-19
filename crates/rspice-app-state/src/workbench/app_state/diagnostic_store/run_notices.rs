@@ -19,6 +19,7 @@ use std::hash::Hash;
 use rspice_core::ContinuationAid;
 use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
+    held_capacitors_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
 
@@ -59,6 +60,7 @@ const SUPPLY_INFERRED_CODE: &str = "RUN-BOUNDARY-SUPPLY-INFERRED";
 pub const SUPPLY_DEFAULTED_CODE: &str = "RUN-BOUNDARY-SUPPLY-DEFAULTED";
 const SUPPLY_TEMPLATE_CODE: &str = "RUN-BOUNDARY-SUPPLY-TEMPLATE-STATIC";
 const DC_INDUCTOR_LOOP_CODE: &str = "RUN-DC-INDUCTOR-LOOP";
+const HELD_CAPACITORS_CODE: &str = "RUN-IC-HELD-CAPACITORS";
 pub const STORAGE_FULL_CODE: &str = "RUN-RESULTS-STORAGE-FULL";
 pub const STORAGE_BUDGET_CODE: &str = "RUN-RESULTS-STORAGE-BUDGET";
 pub const COLUMN_UNREADABLE_CODE: &str = "RUN-RESULTS-COLUMN-UNREADABLE";
@@ -77,6 +79,7 @@ const NOTICE_CODES: [&str; 14] = [
     SUPPLY_DEFAULTED_CODE,
     SUPPLY_TEMPLATE_CODE,
     DC_INDUCTOR_LOOP_CODE,
+    HELD_CAPACITORS_CODE,
     STORAGE_FULL_CODE,
     STORAGE_BUDGET_CODE,
     COLUMN_UNREADABLE_CODE,
@@ -507,6 +510,24 @@ impl Model {
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, names, located, message, fallback)
                 }
+                EngineNotice::HeldCapacitors {
+                    capacitors,
+                    nodes,
+                    initial_voltages,
+                } => {
+                    let located = locate(capacitors.first().map(String::as_str));
+                    let capacitor_names: Vec<&str> =
+                        capacitors.iter().map(String::as_str).collect();
+                    let node_names: Vec<&str> = nodes.iter().map(String::as_str).collect();
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (
+                        DiagnosticLevel::Warning,
+                        capacitor_names.join(", "),
+                        located,
+                        held_capacitors_message(&capacitor_names, &node_names, *initial_voltages),
+                        fallback,
+                    )
+                }
                 EngineNotice::ConverterReference { element, time } => {
                     let located = locate(Some(element));
                     let object = located
@@ -754,6 +775,11 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
                 ELABORATION_PRODUCER,
                 DC_INDUCTOR_LOOP_CODE,
                 inductors.join("\u{1f}").to_ascii_uppercase(),
+            ),
+            EngineNotice::HeldCapacitors { capacitors, .. } => (
+                TIMESTEP_PRODUCER,
+                HELD_CAPACITORS_CODE,
+                capacitors.join("\u{1f}").to_ascii_uppercase(),
             ),
             EngineNotice::ConverterReference { element, .. } => (
                 CONVERTER_PRODUCER,

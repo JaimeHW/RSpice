@@ -942,7 +942,7 @@ impl Engine {
     /// current remains the reference when the opposite terminal has an
     /// ordinary nodal row, preserving both the authored difference and the
     /// ideal source equation.
-    fn startup_constraint_clamp_orientation(
+    pub(in crate::engine) fn startup_constraint_clamp_orientation(
         circuit: &CircuitData,
         matrix: &StaticMatrix,
         constraint: &StartupVoltageConstraint,

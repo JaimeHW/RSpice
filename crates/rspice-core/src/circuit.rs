@@ -643,6 +643,11 @@ pub struct CircuitData {
     /// components are driven by current-source equations and must therefore
     /// be rejected before numerical conditioning invents an operating point.
     pub(crate) fatal_no_dc_path_nodes: Vec<String>,
+    /// The components of nodes that no element connects to ground once every
+    /// winding holds its `IC=` current, which the initial-condition solve
+    /// leaves to the capacitors on them. `None` when no winding has an IC;
+    /// components the walk cannot be sure of are left out.
+    pub(crate) ic_solve_unset_components: Option<Vec<Vec<String>>>,
     /// Conductance of the authored `.OPTIONS RSHUNT` resistor from every
     /// electrical node to ground. This is part of the physical circuit and is
     /// kept separate from solver-controlled GMIN/conditioning diagonals.

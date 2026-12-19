@@ -48,6 +48,7 @@ impl CircuitData {
             b3soi_gmin_scale: 1.0e-6,
             no_dc_path_nodes: Vec::new(),
             fatal_no_dc_path_nodes: Vec::new(),
+            ic_solve_unset_components: None,
             global_shunt_conductance: 0.0,
             large_signal_shunt_conductance: 0.0,
             terminal_probe_nodes: HashMap::new(),

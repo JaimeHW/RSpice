@@ -5,6 +5,8 @@ use super::{
     SimulationError, SpiceDialect, Value,
 };
 
+mod held_capacitors;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InitialSolutionMode {
     TransientOperatingPoint,
@@ -682,6 +684,21 @@ impl Engine {
                         log::warn!(
                             "Transient IC-constrained startup recovered from an unconstrained DC seed."
                         );
+                        return Ok((solution, InitialSolutionMode::TransientOperatingPoint, None));
+                    }
+                    // A node that only windings held at their initial currents
+                    // and capacitors with no IC reach has nothing that sets its
+                    // voltage: its capacitor starts where UIC starts it.
+                    if circuit.inductors.has_operating_point_initial_conditions()
+                        && let Some(solution) = self.transient_op_holding_unset_capacitors(
+                            circuit,
+                            matrix,
+                            &transient_node_hints,
+                            &transient_ic_constraints,
+                            &transient_err,
+                            abort,
+                        )?
+                    {
                         return Ok((solution, InitialSolutionMode::TransientOperatingPoint, None));
                     }
                     // Fail closed if the constrained equations still cannot be

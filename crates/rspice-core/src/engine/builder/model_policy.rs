@@ -2468,6 +2468,66 @@ pub(super) fn collect_floating_nodes(
     diagnostics
 }
 
+/// The components of nodes the initial-condition solve leaves unset: those
+/// no element connects to ground once every winding holds its `IC=` current.
+/// `None` when no winding has an IC, or a global shunt sets every node.
+///
+/// The build's own walk shorts a winding whose IC holds only at the
+/// transient operating point, so for those dialects (`walk_again`) the
+/// windings are opened in a walk of their own. Xyce enforces winding ICs in
+/// every operating point and ngspice only those it holds, both of which the
+/// build's walk already opens. Only the components the walk is sure of are
+/// kept, and none a compiled module's terminal reaches.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ic_solve_unset_components(
+    flat_elements: &[crate::netlist::Element],
+    build_walk: &crate::netlist::DcGroundPathDiagnostics,
+    has_global_rshunt: bool,
+    capacitor_ic_mode: crate::netlist::CapacitorIcDcMode,
+    walk_again: bool,
+    reference: Option<&str>,
+    module_conduction: &dyn Fn(
+        &crate::netlist::Element,
+    ) -> Option<crate::netlist::ModuleDcConduction>,
+) -> Option<Vec<Vec<String>>> {
+    let winding_ic = flat_elements.iter().any(|element| {
+        matches!(
+            element.kind,
+            ElementKind::Inductor {
+                initial_current: Some(_),
+                ..
+            }
+        )
+    });
+    if !winding_ic || has_global_rshunt {
+        return None;
+    }
+    let own_walk;
+    let walk = if walk_again {
+        own_walk = crate::netlist::analyze_dc_ground_paths_with_ic_modes(
+            flat_elements,
+            capacitor_ic_mode,
+            true,
+            reference,
+            module_conduction,
+            false,
+        )
+        .ok()?;
+        &own_walk
+    } else {
+        build_walk
+    };
+    Some(
+        walk.floating_components
+            .iter()
+            .zip(&walk.floating_component_is_certain)
+            .zip(&walk.floating_component_has_module_terminal)
+            .filter(|((_, certain), module)| **certain && !**module)
+            .map(|((nodes, _), _)| nodes.clone())
+            .collect(),
+    )
+}
+
 /// What the code models' port types say about nodes the DC walk cannot see
 /// through: the walk leaves every XSPICE terminal undecided, so it reports a
 /// node a code model's voltage output drives, and a digital net, as lacking a

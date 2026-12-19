@@ -7913,6 +7913,18 @@ impl Engine {
                 "Static DC topology is partial; post-solve diagnostics will require component-local matrix rank proof"
             );
         }
+        circuit.ic_solve_unset_components = model_policy::ic_solve_unset_components(
+            &flat_elements,
+            &floating_nodes,
+            self.nodal_shunt_conductance() > 0.0,
+            capacitor_ic_dc_mode(self.config.spice_dialect),
+            !matches!(
+                self.config.spice_dialect,
+                SpiceDialect::Xyce | SpiceDialect::Ngspice
+            ),
+            reference,
+            &module_conduction,
+        );
         let dc_floating_components = floating_nodes.floating_components;
         let dc_floating_component_is_certain = floating_nodes.floating_component_is_certain;
         let dc_floating_component_has_module_terminal =

@@ -51,6 +51,17 @@ pub enum EngineNotice {
         /// The resistance the DC solve gives each, in ohms.
         resistance: f64,
     },
+    /// Capacitors the initial-condition solve held at their start, their IC=
+    /// voltage or 0 V without one, because once the windings hold their
+    /// initial currents nothing else sets their nodes.
+    HeldCapacitors {
+        /// The capacitors, as the engine names them.
+        capacitors: Vec<String>,
+        /// The node of each that nothing else sets, in the same order.
+        nodes: Vec<String>,
+        /// Whether any of them has an IC= voltage of its own.
+        initial_voltages: bool,
+    },
     /// A converter sampled with its high reference at or below its low one,
     /// so its word clamped and its over-range flag went high.
     ConverterReference {
@@ -73,6 +84,47 @@ pub enum EngineNotice {
         /// The devices among them that name no I/O model.
         unnamed: Vec<String>,
     },
+}
+
+/// What [`EngineNotice::HeldCapacitors`] says: which capacitors start where,
+/// and which nodes nothing else sets.
+pub fn held_capacitors_message(
+    capacitors: &[&str],
+    nodes: &[&str],
+    initial_voltages: bool,
+) -> String {
+    fn listed(names: &[&str]) -> String {
+        match names {
+            [] => String::new(),
+            [one] => (*one).to_owned(),
+            [head @ .., last] => format!("{} and {last}", head.join(", ")),
+        }
+    }
+    let one = capacitors.len() == 1;
+    let nodes = format!(
+        "{} {}",
+        if nodes.len() == 1 { "node" } else { "nodes" },
+        listed(nodes)
+    );
+    if initial_voltages {
+        format!(
+            "Nothing else sets {nodes} at the initial-condition solve, so {} {}",
+            listed(capacitors),
+            if one {
+                "starts at its initial voltage"
+            } else {
+                "start at their initial voltages, and at 0 V where they have none"
+            }
+        )
+    } else {
+        format!(
+            "{} {} no initial voltage, and nothing else sets {nodes} at the \
+             initial-condition solve, so {} at 0 V",
+            listed(capacitors),
+            if one { "has" } else { "have" },
+            if one { "it starts" } else { "they start" }
+        )
+    }
 }
 
 /// Where a boundary's unstated supply came from.
@@ -198,6 +250,9 @@ enum NoticeKey {
     DcInductorLoop {
         inductors: Vec<String>,
     },
+    HeldCapacitors {
+        capacitors: Vec<String>,
+    },
     ConverterReference {
         element: String,
     },
@@ -228,6 +283,12 @@ impl EngineNotice {
             },
             Self::DcInductorLoop { inductors, .. } => NoticeKey::DcInductorLoop {
                 inductors: inductors
+                    .iter()
+                    .map(|name| name.to_ascii_uppercase())
+                    .collect(),
+            },
+            Self::HeldCapacitors { capacitors, .. } => NoticeKey::HeldCapacitors {
+                capacitors: capacitors
                     .iter()
                     .map(|name| name.to_ascii_uppercase())
                     .collect(),
