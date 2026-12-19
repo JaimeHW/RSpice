@@ -40,6 +40,8 @@ use rspice_app_workbench::workbench::chrome::status_bar::{
 use rspice_app_workbench::workbench::framework::host::{
     StatusCell, StatusControl, StatusKey, StatusMark, StatusText, StatusZone,
 };
+use rspice_app_workbench::workbench::localization::MessageId;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::{CaretPlace, caret_place};
 use rspice_results::verification::RowStatus;
 
 use crate::workbench::diagnostic_routes::open_specification;
@@ -56,6 +58,9 @@ pub struct StatusReadings {
     /// The engine's state, read once so the engine cell's text and what
     /// pressing it does describe the same engine.
     availability: EngineAvailability,
+    /// Where the caret of the Netlist page's editor stood when it was last
+    /// drawn, while the page shows.
+    caret: Option<CaretPlace>,
 }
 
 pub(super) fn status_readings(
@@ -75,88 +80,114 @@ pub(super) fn status_readings(
     if let Some(reason) = rspice_app_workbench::ui::widgets::take_refused_press(ctx) {
         state.workbench.prompt_warning(reason);
     }
+    // The caret the editor holds, as it published it when it last drew.
+    let caret = (state.workbench.workspace == Workspace::Netlist)
+        .then_some(state.workbench.active_source_editor)
+        .flatten()
+        .and_then(|editor| caret_place(ctx, editor.id));
     StatusReadings {
         pass: ctx.cumulative_pass_nr(),
         prompt: current_prompt(ctx, &mut state.workbench.prompt),
         results_view,
         availability,
+        caret,
     }
 }
 
 /// Every cell, each zone counted from its own edge: the leading zone from the
-/// left, the trailing zone from the right.
+/// left, the trailing zone from the right. The prompt comes after where the
+/// reader is and what is selected, and before the trailing zone, as an
+/// editor's status line reads.
 pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
-    StatusCell {
-        key: StatusKey::Prompt,
-        zone: StatusZone::Leading,
-        order: 0,
-        workspace: None,
-        content: prompt_cell,
-        activate: None,
-    },
-    StatusCell {
-        key: StatusKey::Prompt,
-        zone: StatusZone::Leading,
-        order: 0,
-        workspace: Some(Workspace::Design),
-        content: tool_hint_cell,
-        activate: None,
-    },
     StatusCell {
         key: StatusKey::Checks,
         zone: StatusZone::Leading,
-        order: 1,
+        order: 0,
         workspace: None,
         content: checks_cell,
         activate: Some(|app, _| app.execute_command_key(ShellCommand::OpenProblems.key())),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Context,
         zone: StatusZone::Leading,
-        order: 2,
+        order: 1,
+        workspace: Some(Workspace::Netlist),
+        content: caret_cell,
+        activate: None,
+        menu: None,
+    },
+    StatusCell {
+        key: StatusKey::Context,
+        zone: StatusZone::Leading,
+        order: 1,
         workspace: None,
         content: no_project_cell,
         activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Context,
         zone: StatusZone::Leading,
-        order: 2,
+        order: 1,
         workspace: Some(Workspace::Design),
         content: design_context_cell,
         activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Context,
         zone: StatusZone::Leading,
-        order: 2,
+        order: 1,
         workspace: Some(Workspace::Results),
         content: results_context_cell,
         activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Selection,
         zone: StatusZone::Leading,
-        order: 3,
+        order: 2,
         workspace: None,
         content: selection_cell,
         activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Page,
         zone: StatusZone::Leading,
-        order: 4,
+        order: 3,
         workspace: Some(Workspace::Design),
         content: in_place_cell,
         activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Page,
         zone: StatusZone::Leading,
-        order: 4,
+        order: 3,
         workspace: None,
         content: page_cell,
         activate: None,
+        menu: None,
+    },
+    StatusCell {
+        key: StatusKey::Prompt,
+        zone: StatusZone::Leading,
+        order: 4,
+        workspace: None,
+        content: prompt_cell,
+        activate: None,
+        menu: None,
+    },
+    StatusCell {
+        key: StatusKey::Prompt,
+        zone: StatusZone::Leading,
+        order: 4,
+        workspace: Some(Workspace::Design),
+        content: tool_hint_cell,
+        activate: None,
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Zoom,
@@ -165,6 +196,7 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         workspace: Some(Workspace::Results),
         content: plot_zoom_cell,
         activate: Some(|app, _| app.execute_command_key(ids::ZOOM_FIT)),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Zoom,
@@ -173,6 +205,7 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         workspace: None,
         content: canvas_zoom_cell,
         activate: Some(|app, _| app.execute_command_key(ids::ZOOM_ONE_TO_ONE)),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Engine,
@@ -204,6 +237,7 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
                 app.open_newest_retained_run();
             }
         }),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Platform,
@@ -212,32 +246,98 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         workspace: None,
         content: platform_cell,
         activate: None,
+        menu: None,
+    },
+    StatusCell {
+        key: StatusKey::Dialect,
+        zone: StatusZone::Trailing,
+        order: 3,
+        workspace: Some(Workspace::Netlist),
+        content: dialect_cell,
+        activate: None,
+        menu: Some(|app, _, ui| {
+            rspice_app_code::workbench::chrome::status_bar::code::dialect_menu(
+                ui,
+                &app.state.model,
+                &app.state.code.netlist,
+                app.state.workbench.messages(),
+            );
+        }),
     },
     StatusCell {
         key: StatusKey::Saving,
         zone: StatusZone::Trailing,
-        order: 3,
+        order: 4,
         workspace: None,
         content: results_save_cell,
         activate: Some(|app, _| cancel_results_save(app)),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::ResultsWork,
         zone: StatusZone::Trailing,
-        order: 4,
+        order: 5,
         workspace: None,
         content: results_work_cell,
         activate: Some(|app, _| cancel_results_work(app)),
+        menu: None,
     },
     StatusCell {
         key: StatusKey::Importing,
         zone: StatusZone::Trailing,
-        order: 5,
+        order: 6,
         workspace: None,
         content: stimulus_import_cell,
         activate: None,
+        menu: None,
     },
 ];
+
+/// Where the caret of the Netlist page's editor stands, as it was last
+/// drawn: "Ln 9, Col 1", and "Ln 9, Col 1 (12 selected)" with a selection.
+/// It stands in place of the workspace's name, which the tab says.
+fn caret_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<StatusText<'a>> {
+    let caret = readings.caret?;
+    let messages = app.state.workbench.messages();
+    let (line, column) = ((caret.line + 1).to_string(), (caret.column + 1).to_string());
+    let text = if caret.selected == 0 {
+        messages.format(
+            MessageId::StatusCaret,
+            &[("line", &line), ("column", &column)],
+        )
+    } else {
+        messages.format(
+            MessageId::StatusCaretSelected,
+            &[
+                ("line", &line),
+                ("column", &column),
+                ("selected", &caret.selected.to_string()),
+            ],
+        )
+    };
+    Some(StatusText::label(text))
+}
+
+/// How the file in front of the Netlist page is read: on a deck whose
+/// dialect can be chosen, the menu of the dialects it can declare.
+fn dialect_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
+    let cell = rspice_app_code::workbench::chrome::status_bar::code::dialect_cell(
+        &app.state.model,
+        &app.state.code.netlist,
+        app.state.workbench.messages(),
+    )?;
+    Some(StatusText {
+        text: Cow::Owned(cell.name),
+        mark: StatusMark::None,
+        control: if cell.menu {
+            StatusControl::Menu
+        } else {
+            StatusControl::Label
+        },
+        hover: Some(Cow::Owned(cell.detail)),
+        short: None,
+    })
+}
 
 /// A file being read into a stimulus beside the window, while it is.
 fn stimulus_import_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
@@ -271,6 +371,7 @@ fn tool_hint_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusTe
         mark: StatusMark::None,
         control: StatusControl::Label,
         hover: None,
+        short: None,
     })
 }
 
@@ -283,6 +384,7 @@ fn checks_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
         mark: check_problem(counts).map_or(StatusMark::None, StatusMark::Problem),
         control: StatusControl::Button,
         hover: None,
+        short: None,
     })
 }
 
@@ -331,6 +433,7 @@ fn in_place_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusTex
             "Editing the {} symbol where {} stands on {}. Esc or Return goes back to {}.",
             session.symbol.cell, session.instance_name, session.parent.cell, session.parent.cell
         ))),
+        short: None,
     })
 }
 
@@ -343,6 +446,7 @@ fn page_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a
         mark: StatusMark::None,
         control: StatusControl::Label,
         hover: Some(Cow::Owned(detail)),
+        short: None,
     })
 }
 
@@ -364,6 +468,7 @@ fn plot_zoom_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<S
             StatusControl::Label
         },
         hover: Some(Cow::Borrowed("Fit the active result plot")),
+        short: None,
     })
 }
 
@@ -383,6 +488,7 @@ fn canvas_zoom_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Status
             StatusControl::Label
         },
         hover: Some(Cow::Borrowed("Reset active canvas zoom to 100%")),
+        short: None,
     })
 }
 
@@ -405,6 +511,7 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
                 "Open Run {}'s specifications in Verify",
                 rollup.run
             ))),
+            short: None,
         });
     }
     let checking = preflight_checking(app);
@@ -490,6 +597,7 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
             enabled: can_open || can_retry || outcome.is_some(),
         },
         hover: Some(hover),
+        short: None,
     })
 }
 
@@ -818,12 +926,16 @@ fn engine_press(app: &RSpiceApp, availability: &EngineAvailability) -> EnginePre
     }
 }
 
+/// Where the application runs, and its detail, which a narrow bar gives up
+/// first: "Desktop · 28 threads", then "Desktop".
 fn platform_cell<'a>(_: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
+    let (place, detail) = platform_label();
     Some(StatusText {
-        text: Cow::Owned(platform_label()),
+        text: Cow::Owned(format!("{place} \u{b7} {detail}")),
         mark: StatusMark::Processor,
         control: StatusControl::Label,
         hover: None,
+        short: Some(place.chars().count()),
     })
 }
 
@@ -843,6 +955,7 @@ fn results_save_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Statu
                  project keeps its unsaved changes.",
                 save.placement.volume()
             ))),
+            short: None,
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -867,6 +980,7 @@ fn results_work_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Statu
                 mark: StatusMark::None,
                 control: StatusControl::Button,
                 hover: Some(Cow::Borrowed("Cancel leaves nothing of the pack.")),
+                short: None,
             });
         }
         if let Some(export) = &app.state.results.dataset_export_job
@@ -879,6 +993,7 @@ fn results_work_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Statu
                 hover: Some(Cow::Borrowed(
                     "Cancel leaves the file the export was writing as it was.",
                 )),
+                short: None,
             });
         }
         let checks = &app.state.platform.segment_checks;
@@ -906,6 +1021,7 @@ fn results_work_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Statu
                 "Each kept results store is read whole once, to show it holds the results it is \
                  named for. Its runs read their samples once it has.",
             )),
+            short: None,
         })
     }
     #[cfg(target_arch = "wasm32")]

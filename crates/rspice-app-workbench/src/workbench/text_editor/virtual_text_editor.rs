@@ -1511,6 +1511,15 @@ pub fn show_virtual_text_editor(
         let range = selection.range();
         (range.start != range.end).then_some((range.start, range.end))
     });
+    crate::workbench::text_editor::text_editor_commands::publish_caret_place(
+        ui.ctx(),
+        editor_id,
+        crate::workbench::text_editor::text_editor_commands::CaretPlace {
+            line: cursor_line,
+            column: cursor_column,
+            selected: selected_char_range.map_or(0, |(start, end)| end.abs_diff(start)),
+        },
+    );
     update_accesskit_text_state(
         ui,
         editor_id,

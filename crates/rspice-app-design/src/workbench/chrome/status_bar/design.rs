@@ -75,6 +75,11 @@ pub fn selection_summary(
         // again would print it twice.
         return String::new();
     }
+    // The Netlist page says where its caret stands in the cell before this
+    // one, in place of the workspace's name, which its tab already says.
+    if wb.workspace == Workspace::Netlist {
+        return String::new();
+    }
     // Outside Design, and on a deck project's Design page, there is no
     // schematic selection to summarize: the segment names the workspace.
     if wb.workspace != Workspace::Design || model.is_netlist_first_without_schematic() {

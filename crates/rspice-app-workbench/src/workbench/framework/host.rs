@@ -186,6 +186,8 @@ pub enum StatusKey {
     ResultsWork,
     /// A file being imported beside the window.
     Importing,
+    /// How the file in front is read: the dialect of a deck.
+    Dialect,
 }
 
 /// The mark in front of a status cell's text.
@@ -208,6 +210,8 @@ pub enum StatusControl {
     Button,
     /// It stays a button while it cannot act, drawn disabled.
     Guarded { enabled: bool },
+    /// It opens the menu its cell lists, below a chevron.
+    Menu,
 }
 
 /// What a status cell shows on a frame.
@@ -217,6 +221,10 @@ pub struct StatusText<'a> {
     pub control: StatusControl,
     /// The tooltip. Over a guarded cell that cannot act it says why.
     pub hover: Option<Cow<'a, str>>,
+    /// How many of the first characters of `text` it keeps when the bar is
+    /// short of room and it gives up its detail: `Desktop` of `Desktop · 28
+    /// threads`. `None` for a cell that has no detail to give up.
+    pub short: Option<usize>,
 }
 
 impl<'a> StatusText<'a> {
@@ -227,6 +235,7 @@ impl<'a> StatusText<'a> {
             mark: StatusMark::None,
             control: StatusControl::Label,
             hover: None,
+            short: None,
         }
     }
 }
@@ -247,6 +256,9 @@ pub struct StatusCell<H: Host + ?Sized> {
     pub content: for<'a> fn(&H, &'a H::StatusFrame) -> Option<StatusText<'a>>,
     /// What pressing it does.
     pub activate: Option<fn(&mut H, &H::StatusFrame)>,
+    /// The menu pressing it opens, drawn in the menu's `Ui`, while what it
+    /// shows is a [`StatusControl::Menu`].
+    pub menu: Option<fn(&mut H, &H::StatusFrame, &mut Ui)>,
 }
 
 /// The shell's side of the contribution points.

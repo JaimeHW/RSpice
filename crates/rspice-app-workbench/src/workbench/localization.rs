@@ -1578,6 +1578,10 @@ define_messages! {
     NetlistDetailsNetlist => "Netlist",
     NetlistDetailsDesign => "Design",
     NetlistDetailsTest => "Test",
+    // The status bar on the Netlist page: where the caret stands in the file
+    // in front, and how much is selected.
+    StatusCaret => "Ln {line}, Col {column}",
+    StatusCaretSelected => "Ln {line}, Col {column} ({selected} selected)",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

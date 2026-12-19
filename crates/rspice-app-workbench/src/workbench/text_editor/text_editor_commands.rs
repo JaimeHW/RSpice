@@ -410,6 +410,27 @@ pub(crate) fn publish_caret_line(context: &egui::Context, editor_id: Id, line: u
     context.data_mut(|data| data.insert_temp(editor_id.with("caret-line"), line));
 }
 
+/// Where a source editor's primary caret stands: its zero-based line and
+/// character column, and how many characters its selection holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaretPlace {
+    pub line: usize,
+    pub column: usize,
+    pub selected: usize,
+}
+
+/// Record where a source editor's primary caret stands as it draws, for the
+/// status bar to read.
+pub(crate) fn publish_caret_place(context: &egui::Context, editor_id: Id, place: CaretPlace) {
+    context.data_mut(|data| data.insert_temp(editor_id.with("caret-place"), place));
+}
+
+/// Where the caret of the source editor `editor_id` stood when it last drew;
+/// `None` before it has drawn.
+pub fn caret_place(context: &egui::Context, editor_id: Id) -> Option<CaretPlace> {
+    context.data(|data| data.get_temp(editor_id.with("caret-place")))
+}
+
 pub fn queue_format_document(context: &egui::Context, editor_id: Id) {
     context.data_mut(|data| {
         data.insert_temp(editor_id.with("format-document"), true);

@@ -21,11 +21,8 @@ const PANEL_POPUP_MARGIN: f32 = 16.0;
 /// The open chevron a select draws at its trailing edge, centred on `center`.
 /// Stroked, not filled: egui's own filled triangle is what set an old combo
 /// box apart from this design system's selects.
-pub(crate) fn paint_select_chevron(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    color: egui::Color32,
-) {
+/// The chevron a select draws after its value, centred on `center`.
+pub fn paint_select_chevron(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     let (cx, cy) = (center.x, center.y - 0.5);
     painter.add(Shape::line(
         vec![

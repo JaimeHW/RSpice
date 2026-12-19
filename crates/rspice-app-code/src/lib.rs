@@ -107,6 +107,11 @@ pub mod workbench {
 
             pub mod code;
         }
+        pub mod status_bar {
+            pub use rspice_app_workbench::workbench::chrome::status_bar::*;
+
+            pub mod code;
+        }
         pub mod title_bar {
             pub use rspice_app_workbench::workbench::chrome::title_bar::*;
 

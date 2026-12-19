@@ -691,3 +691,202 @@ fn a_preflight_pass_states_its_stage_and_how_far_it_has_got() {
     assert_eq!(checking(0, 1), "Engine checking · 0 of 1 deck");
     assert_eq!(checking(2, 3), "Engine checking · 2 of 3 decks");
 }
+
+/// What the bar draws at each width for cells that ask for `cells`: whole
+/// cells give way, in order, rather than every cell shrinking.
+fn fitted(cells: &[(f32, Gives)], bar: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = cells.iter().map(|(width, _)| *width).collect();
+    let gives: Vec<Gives> = cells.iter().map(|(_, gives)| *gives).collect();
+    fit_status_cells(&mut widths, &gives, bar);
+    widths
+}
+
+/// A bar short of room gives up the engine's detail first, then
+/// information, then the engine's place, the problem count never; the
+/// detail comes back once information has gone and left room for it.
+#[test]
+fn a_narrow_bar_gives_up_whole_cells_in_order() {
+    let problems = (200.0, Gives::Nothing);
+    let message = (300.0, Gives::Information);
+    let engine = (220.0, Gives::Detail { short: 90.0 });
+    let cells = [problems, message, engine];
+    assert_eq!(fitted(&cells, 800.0), [200.0, 300.0, 220.0], "all fit");
+    assert_eq!(
+        fitted(&cells, 650.0),
+        [200.0, 300.0, 90.0],
+        "the detail goes"
+    );
+    assert_eq!(
+        fitted(&cells, 550.0),
+        [200.0, 0.0, 220.0],
+        "the message goes"
+    );
+    assert_eq!(fitted(&cells, 280.0), [200.0, 0.0, 0.0], "the engine goes");
+}
+
+/// A refusal outlasts the engine's place: it keeps its width until the
+/// engine has gone, then shrinks into what is left, and goes only when not
+/// even its mark and an ellipsis fit.
+#[test]
+fn a_refusal_gives_way_last() {
+    let problems = (200.0, Gives::Nothing);
+    let refusal = (300.0, Gives::Problem { least: 40.0 });
+    let engine = (220.0, Gives::Detail { short: 90.0 });
+    let cells = [problems, refusal, engine];
+    assert_eq!(fitted(&cells, 600.0), [200.0, 300.0, 90.0]);
+    assert_eq!(fitted(&cells, 500.0), [200.0, 300.0, 0.0]);
+    assert_eq!(fitted(&cells, 450.0), [200.0, 250.0, 0.0]);
+    assert_eq!(fitted(&cells, 230.0), [200.0, 0.0, 0.0]);
+}
+
+/// The application on the Netlist page with `deck` open at 1440 by 900,
+/// drawn until its check has run.
+fn netlist_page(deck: &str) -> (egui::Context, RSpiceApp) {
+    use crate::workbench::app::veriloga_design_tests::{
+        DESKTOP, frame, open_project_app, themed_context,
+    };
+    let mut app = open_project_app();
+    app.state.seed_test_deck(deck);
+    app.state.workbench.activate(Workspace::Netlist);
+    app.state.workbench.console_visible = false;
+    let ctx = themed_context();
+    for _ in 0..4 {
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    (ctx, app)
+}
+
+/// The status bar's cells as a frame labelled them, left to right, with
+/// where each was drawn.
+fn bar_cells(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    use crate::workbench::app::veriloga_design_tests::DESKTOP;
+    let mut cells: Vec<_> = output
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|update| update.nodes.iter())
+        .filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            // A label's words are its value; a button's, its label.
+            let words = node.label().or_else(|| node.value())?;
+            (rect.min.y >= DESKTOP.y - 30.0 && rect.height() < 30.0)
+                .then(|| (words.to_owned(), rect))
+        })
+        .collect();
+    cells.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    cells
+}
+
+/// On the Netlist page the context cell says where the caret stands, and
+/// how much is selected, in place of the workspace's name.
+#[test]
+fn the_netlist_page_reports_where_the_caret_stands() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame};
+    use rspice_app_workbench::workbench::framework::requests::{
+        SourceEditorRequest, StandardCommand,
+    };
+    use rspice_app_workbench::workbench::text_editor::text_editor_commands::{
+        queue_caret_position, queue_source_editor_request,
+    };
+    const DECK: &str = "caret fixture\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
+    let (ctx, mut app) = netlist_page(DECK);
+    let labels = |output: &egui::FullOutput| {
+        bar_cells(output)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect::<Vec<_>>()
+    };
+    let shown = labels(&frame(&ctx, &mut app, DESKTOP));
+    assert!(
+        shown.iter().any(|label| label == "Ln 1, Col 1"),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|label| label == "Netlist"), "{shown:?}");
+
+    let editor = app
+        .state
+        .workbench
+        .active_source_editor
+        .expect("the deck's editor is on screen")
+        .id;
+    queue_caret_position(&ctx, editor, 3, 4);
+    frame(&ctx, &mut app, DESKTOP);
+    let shown = labels(&frame(&ctx, &mut app, DESKTOP));
+    assert!(
+        shown.iter().any(|label| label == "Ln 3, Col 4"),
+        "{shown:?}"
+    );
+
+    queue_source_editor_request(
+        &ctx,
+        editor,
+        SourceEditorRequest::Standard(StandardCommand::SelectAll),
+    );
+    frame(&ctx, &mut app, DESKTOP);
+    let shown = labels(&frame(&ctx, &mut app, DESKTOP));
+    let all = format!(
+        "Ln {}, Col 1 ({} selected)",
+        DECK.lines().count() + 1,
+        DECK.chars().count()
+    );
+    assert!(shown.contains(&all), "{all}: {shown:?}");
+}
+
+/// On a deck the dialect cell opens the dialects a deck can declare, and
+/// the one picked is declared in the deck.
+#[test]
+fn the_dialect_cell_declares_the_dialect_picked() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, frame_with};
+    let (ctx, mut app) = netlist_page("dialect fixture\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n");
+    let click = |ctx: &egui::Context, app: &mut RSpiceApp, at: egui::Pos2| {
+        frame_with(ctx, app, DESKTOP, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame_with(
+                ctx,
+                app,
+                DESKTOP,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        frame(ctx, app, DESKTOP)
+    };
+    let cells = bar_cells(&frame(&ctx, &mut app, DESKTOP));
+    let (_, dialect) = cells
+        .iter()
+        .find(|(label, _)| label == "RSpice")
+        .unwrap_or_else(|| panic!("the bar names the deck's dialect: {cells:?}"));
+    let opened = click(&ctx, &mut app, dialect.center());
+    let ltspice = opened
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|update| update.nodes.iter())
+        .find(|(_, node)| node.label() == Some("LTspice"))
+        .and_then(|(_, node)| node.bounds())
+        .expect("the menu lists LTspice");
+    let at = egui::pos2(
+        ((ltspice.x0 + ltspice.x1) / 2.0) as f32,
+        ((ltspice.y0 + ltspice.y1) / 2.0) as f32,
+    );
+    click(&ctx, &mut app, at);
+    for _ in 0..3 {
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    let deck = app
+        .state
+        .model
+        .simulation
+        .source
+        .netlist_content
+        .to_string();
+    assert!(deck.contains("rspice_source=ltspice"), "{deck}");
+}

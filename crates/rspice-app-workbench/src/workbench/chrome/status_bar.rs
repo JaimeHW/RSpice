@@ -1,6 +1,8 @@
 //! Compact application status with exact engineering context.
 
-use egui::{Align, Frame, Layout, Panel, Sense, Ui, Vec2};
+use std::sync::Arc;
+
+use egui::{Align, Frame, Galley, Layout, Panel, Sense, Ui, Vec2};
 
 use crate::simulation::status::EngineAvailability;
 use crate::ui::theme::{self, FontWeight};
@@ -16,6 +18,9 @@ use super::super::layout::LayoutSpec;
 
 const STATUS_PADDING_X: f32 = 9.0;
 const STATUS_MARK_GAP: f32 = 5.0;
+/// Room a cell that opens a menu keeps after its words: a gap and the
+/// chevron a select draws.
+const STATUS_CHEVRON_ROOM: f32 = 12.0;
 pub const STATUS_FONT_SIZE: f32 = tokens::FS_1;
 
 pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
@@ -33,46 +38,46 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             let height = ui.available_height();
             let frame = app.status_frame(ctx);
             let workspace = app.workbench().workspace;
-            let (leading, trailing) = status_zones(app, &frame, workspace, visibility);
-            let mut leading_desired = leading.each_ref().map(|cell| status_cell_width(ui, cell));
-            let trailing_desired = trailing.each_ref().map(|cell| status_cell_width(ui, cell));
-            let others_desired = leading
-                .iter()
-                .zip(leading_desired)
-                .filter(|(cell, _)| !yields_room(cell.as_ref()))
-                .map(|(_, width)| width)
-                .sum::<f32>();
-            let right_desired = trailing_desired.iter().sum::<f32>();
-            // The prompt takes what the other items leave and never squeezes
-            // one of them: it is the answer to a gesture, they are the state.
-            let room = (bar_width - others_desired - right_desired).max(0.0);
-            let mut prompt_width = 0.0;
-            for (cell, width) in leading.iter().zip(&mut leading_desired) {
-                if yields_room(cell.as_ref()) {
-                    *width = width.min(room);
-                    prompt_width += *width;
+            let (leading, trailing) = status_zones(ui, app, &frame, workspace, visibility);
+            // Every place's width, the leading zone's then the trailing
+            // zone's, fitted to the bar by what each cell gives up.
+            let mut widths = [0.0; ZONE_CELLS * 2];
+            let mut gives = [Gives::Nothing; ZONE_CELLS * 2];
+            for (place, shown) in leading.iter().chain(&trailing).enumerate() {
+                if let Some(shown) = shown {
+                    widths[place] = shown.width;
+                    gives[place] = shown.gives(ui);
                 }
             }
-            let left_desired = prompt_width + others_desired;
-            let groups = status_group_allocation(left_desired, right_desired, bar_width);
+            fit_status_cells(&mut widths, &gives, bar_width);
+            let leading_widths: [f32; ZONE_CELLS] = std::array::from_fn(|place| widths[place]);
+            let trailing_widths: [f32; ZONE_CELLS] =
+                std::array::from_fn(|place| widths[ZONE_CELLS + place]);
+            let groups = status_group_allocation(
+                leading_widths.iter().sum(),
+                trailing_widths.iter().sum(),
+                bar_width,
+            );
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(groups.left, height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        let widths = fit_status_widths(leading_desired, groups.left);
+                        let widths = fit_status_widths(leading_widths, groups.left);
                         // Rules go between items, so the last item on the left
                         // draws none: a rule there would face empty bar.
-                        let last = leading.iter().rposition(Option::is_some).unwrap_or(0);
+                        let last = widths.iter().rposition(|width| *width > 0.0);
                         for (order, cell) in leading.into_iter().enumerate() {
-                            if let Some(cell) = cell {
+                            if let Some(cell) = cell
+                                && widths[order] > 0.0
+                            {
                                 paint_status_cell(
                                     ui,
                                     app,
                                     &frame,
                                     cell,
-                                    order != last,
+                                    Some(order) != last,
                                     widths[order],
                                 );
                             }
@@ -87,19 +92,21 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        let widths = fit_status_widths(trailing_desired, groups.right);
+                        let widths = fit_status_widths(trailing_widths, groups.right);
                         // The right group lays out from the window edge, so
                         // each item's rule falls between it and the one to its
                         // right; the rightmost would draw on the edge itself.
-                        let rightmost = trailing.iter().position(Option::is_some).unwrap_or(0);
+                        let rightmost = widths.iter().position(|width| *width > 0.0);
                         for (order, cell) in trailing.into_iter().enumerate() {
-                            if let Some(cell) = cell {
+                            if let Some(cell) = cell
+                                && widths[order] > 0.0
+                            {
                                 paint_status_cell(
                                     ui,
                                     app,
                                     &frame,
                                     cell,
-                                    order != rightmost,
+                                    Some(order) != rightmost,
                                     widths[order],
                                 );
                             }
@@ -117,10 +124,57 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
 /// The most cells one end of the bar holds.
 const ZONE_CELLS: usize = 8;
 
-/// A cell with something to show this frame, and what it shows.
+/// A cell with something to show this frame: what it shows, its words laid
+/// out once, to be measured and then painted.
 struct ShownCell<'a, H: Host> {
     cell: &'static StatusCell<H>,
     text: StatusText<'a>,
+    galley: Arc<Galley>,
+    /// The width it asks for, its words whole.
+    width: f32,
+    /// The width it asks for without its detail, when it has one to give up.
+    short_width: Option<f32>,
+}
+
+impl<'a, H: Host> ShownCell<'a, H> {
+    fn measure(ui: &Ui, cell: &'static StatusCell<H>, text: StatusText<'a>) -> Self {
+        let t = Tokens::get(ui.ctx());
+        let galley = ui.painter().layout_no_wrap(
+            text.text.to_string(),
+            status_text_font(),
+            t.color.text_dim,
+        );
+        let around = status_padding_x(ui) * 2.0
+            + status_mark_width(text.mark)
+            + if text.control == StatusControl::Menu {
+                STATUS_CHEVRON_ROOM
+            } else {
+                0.0
+            };
+        let width = around + galley.size().x;
+        let short_width = text.short.map(|chars| around + words_end(&galley, chars));
+        Self {
+            cell,
+            text,
+            galley,
+            width,
+            short_width,
+        }
+    }
+
+    /// What the cell gives up on a bar too narrow for every cell.
+    fn gives(&self, ui: &Ui) -> Gives {
+        match (self.cell.key, self.text.mark) {
+            (StatusKey::Prompt, StatusMark::Problem(_)) => Gives::Problem {
+                // Its mark and an ellipsis, which names it whole on hover.
+                least: self.width - self.galley.size().x + ellipsis(ui).size().x,
+            },
+            (StatusKey::Prompt, _) => Gives::Information,
+            _ => self
+                .short_width
+                .map_or(Gives::Nothing, |short| Gives::Detail { short }),
+        }
+    }
 }
 
 /// One end of the bar, by place.
@@ -130,6 +184,7 @@ type Zone<'a, H> = [Option<ShownCell<'a, H>>; ZONE_CELLS];
 /// first that reports in `workspace`, fits the bar, and has something to say
 /// takes it.
 fn status_zones<'a, H: Host>(
+    ui: &Ui,
     app: &mut H,
     frame: &'a H::StatusFrame,
     workspace: H::WorkspaceKey,
@@ -146,23 +201,85 @@ fn status_zones<'a, H: Host>(
             StatusZone::Trailing => &mut trailing,
         };
         if zone[cell.order].is_none() {
-            zone[cell.order] = (cell.content)(app, frame).map(|text| ShownCell { cell, text });
+            zone[cell.order] =
+                (cell.content)(app, frame).map(|text| ShownCell::measure(ui, cell, text));
         }
     }
     (leading, trailing)
 }
 
-/// The width a place asks for: none when nothing shows there.
-fn status_cell_width<H: Host>(ui: &egui::Ui, cell: &Option<ShownCell<'_, H>>) -> f32 {
-    cell.as_ref().map_or(0.0, |shown| {
-        desired_status_width(ui, &shown.text.text, shown.text.mark)
-    })
+/// How a status cell gives up room on a bar too narrow for every cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gives {
+    /// Nothing: it keeps its width, and only a bar too narrow for the cells
+    /// that never give way squeezes it with them.
+    Nothing,
+    /// The engine's place: first its detail, keeping `short` of its width,
+    /// and then, once information has gone, the whole cell.
+    Detail { short: f32 },
+    /// Information: the whole cell, once the engine's detail has gone.
+    Information,
+    /// A refusal or a failure: after everything else, the room the rest of
+    /// the bar leaves it, and the whole cell once that is less than `least`.
+    Problem { least: f32 },
 }
 
-/// Whether the place holds the prompt, which takes only the room the other
-/// cells leave.
-fn yields_room<H: Host>(cell: Option<&ShownCell<'_, H>>) -> bool {
-    cell.is_some_and(|shown| shown.cell.key == StatusKey::Prompt)
+/// The width each cell is drawn at on a bar `bar` wide, rewritten over the
+/// width each asks for (`widths`) by what each gives up (`gives`). Whole
+/// cells give way, in a fixed order, rather than every cell shrinking: first
+/// the engine's detail ("Desktop · 28 threads" becomes "Desktop"), then
+/// information, then the engine's place, and last a refusal or a failure,
+/// which shrinks into the room left before it goes. A cell that goes is
+/// drawn at 0, and the engine's detail comes back when information has gone
+/// and left room for it. Only the cells that never give way can still
+/// overflow; the bar squeezes those.
+pub fn fit_status_cells(widths: &mut [f32], gives: &[Gives], bar: f32) {
+    const SLACK: f32 = 0.01;
+    let asked = widths.to_vec();
+    let mut room = bar;
+    for (width, gives) in widths.iter_mut().zip(gives) {
+        if *gives == Gives::Nothing {
+            room -= *width;
+        } else {
+            *width = 0.0;
+        }
+    }
+    // A refusal or a failure: as much as the bar has left, down to its least.
+    for ((width, asked), gives) in widths.iter_mut().zip(&asked).zip(gives) {
+        if let Gives::Problem { least } = *gives {
+            let given = asked.min(room.max(0.0));
+            if given + SLACK >= least {
+                *width = given;
+                room -= given;
+            }
+        }
+    }
+    // The engine's place, without its detail.
+    for (width, gives) in widths.iter_mut().zip(gives) {
+        if let Gives::Detail { short } = *gives
+            && short <= room + SLACK
+        {
+            *width = short;
+            room -= short;
+        }
+    }
+    // Information, whole.
+    for ((width, asked), gives) in widths.iter_mut().zip(&asked).zip(gives) {
+        if *gives == Gives::Information && *asked <= room + SLACK {
+            *width = *asked;
+            room -= *asked;
+        }
+    }
+    // The engine's detail, where there is room for it still.
+    for ((width, asked), gives) in widths.iter_mut().zip(&asked).zip(gives) {
+        if let Gives::Detail { short } = *gives
+            && *width > 0.0
+            && *asked - short <= room + SLACK
+        {
+            *width = *asked;
+            room -= *asked - short;
+        }
+    }
 }
 
 /// Paint `shown` at `width`, and do what pressing it does.
@@ -182,17 +299,29 @@ fn paint_status_cell<H: Host>(
                 mark,
                 control,
                 hover,
+                short,
             },
+        galley,
+        ..
     } = shown;
-    let response = match control {
-        StatusControl::Label => status_item_sized(ui, &text, mark, false, rule_after, width),
-        StatusControl::Button => status_item_sized(ui, &text, mark, true, rule_after, width),
+    let item = StatusItem {
+        galley: &galley,
+        text: &text,
+        mark,
+        short,
+        menu: control == StatusControl::Menu,
+    };
+    let (response, whole) = match control {
+        StatusControl::Label => status_item_sized(ui, &item, false, rule_after, width),
+        StatusControl::Button | StatusControl::Menu => {
+            status_item_sized(ui, &item, true, rule_after, width)
+        }
         StatusControl::Guarded { enabled } => {
             ui.scope(|ui| {
                 if !enabled {
                     ui.disable();
                 }
-                status_item_sized(ui, &text, mark, true, rule_after, width)
+                status_item_sized(ui, &item, true, rule_after, width)
             })
             .inner
         }
@@ -209,6 +338,8 @@ fn paint_status_cell<H: Host>(
             node.set_live(egui::accesskit::Live::Polite);
         });
     }
+    // Words cut short are named whole under the pointer.
+    let hover = hover.or_else(|| (!whole).then(|| text.clone()));
     let response = match hover {
         Some(hover) if control == (StatusControl::Guarded { enabled: false }) => {
             response.on_disabled_hover_text(hover)
@@ -220,6 +351,11 @@ fn paint_status_cell<H: Host>(
         && let Some(activate) = cell.activate
     {
         activate(app, frame);
+    }
+    if control == StatusControl::Menu
+        && let Some(menu) = cell.menu
+    {
+        crate::ui::widgets::menu_popup(&response).show(|ui| menu(app, frame, ui));
     }
 }
 
@@ -281,7 +417,8 @@ impl StatusVisibility {
             | StatusKey::Engine
             | StatusKey::Saving
             | StatusKey::ResultsWork
-            | StatusKey::Importing => true,
+            | StatusKey::Importing
+            | StatusKey::Dialect => true,
         }
     }
 }
@@ -424,23 +561,47 @@ fn status_mark_size(mark: StatusMark) -> f32 {
     }
 }
 
+/// What `mark` takes in front of a cell's words, its gap after it included.
+fn status_mark_width(mark: StatusMark) -> f32 {
+    if matches!(mark, StatusMark::None) {
+        0.0
+    } else {
+        status_mark_size(mark) + STATUS_MARK_GAP
+    }
+}
+
 pub fn status_text_font() -> egui::FontId {
     theme::mono(STATUS_FONT_SIZE, FontWeight::Regular)
 }
 
-fn desired_status_width(ui: &egui::Ui, text: &str, mark: StatusMark) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), status_text_font(), t.color.text_dim)
-        .size()
-        .x;
-    let mark_width = if matches!(mark, StatusMark::None) {
-        0.0
-    } else {
-        status_mark_size(mark) + STATUS_MARK_GAP
-    };
-    status_padding_x(ui) * 2.0 + mark_width + text_width
+/// Where the first `chars` characters of `galley` end.
+fn words_end(galley: &Galley, chars: usize) -> f32 {
+    galley
+        .pos_from_cursor(egui::text::CCursor::new(chars))
+        .min
+        .x
+}
+
+/// How much of `galley` fits in `room`: where the last character that fits
+/// whole ends.
+fn words_within(galley: &Galley, room: f32) -> f32 {
+    galley.rows.first().map_or(0.0, |row| {
+        row.glyphs
+            .iter()
+            .map(|glyph| row.pos.x + glyph.pos.x + glyph.advance_width)
+            .take_while(|end| *end <= room)
+            .last()
+            .unwrap_or(0.0)
+    })
+}
+
+/// The ellipsis that ends words cut short.
+fn ellipsis(ui: &egui::Ui) -> Arc<Galley> {
+    ui.painter().layout_no_wrap(
+        "\u{2026}".to_owned(),
+        status_text_font(),
+        Tokens::get(ui.ctx()).color.text_dim,
+    )
 }
 
 fn fit_status_widths<const N: usize>(desired: [f32; N], available: f32) -> [f32; N] {
@@ -452,29 +613,51 @@ fn fit_status_widths<const N: usize>(desired: [f32; N], available: f32) -> [f32;
     desired.map(|width| width * scale)
 }
 
+/// What a cell paints: its words as laid out, the words themselves, its
+/// mark, the characters it keeps without its detail, and whether it opens a
+/// menu.
+struct StatusItem<'a> {
+    galley: &'a Arc<Galley>,
+    text: &'a str,
+    mark: StatusMark,
+    short: Option<usize>,
+    menu: bool,
+}
+
+/// Paint `item` `width` wide. Returns its response, and whether its words
+/// showed whole.
 fn status_item_sized(
     ui: &mut egui::Ui,
-    text: &str,
-    mark: StatusMark,
+    item: &StatusItem<'_>,
     interactive: bool,
     rule_after: bool,
     width: f32,
-) -> egui::Response {
+) -> (egui::Response, bool) {
     let t = Tokens::get(ui.ctx());
-    let font = status_text_font();
     let padding_x = status_padding_x(ui);
-    let mark_size = status_mark_size(mark);
-    let mark_width = if matches!(mark, StatusMark::None) {
-        0.0
-    } else {
-        mark_size + STATUS_MARK_GAP
-    };
+    let mark_size = status_mark_size(item.mark);
+    let mark_width = status_mark_width(item.mark);
+    let chevron = if item.menu { STATUS_CHEVRON_ROOM } else { 0.0 };
     let width = width.min(ui.available_width().max(0.0));
-    let text_width = (width - padding_x * 2.0 - mark_width).max(0.0);
-    let painted_text = ellipsize_status_text(ui.painter(), text, &font, text_width);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(painted_text, font, t.color.text_dim);
+    let room = (width - padding_x * 2.0 - mark_width - chevron).max(0.0);
+    let whole = item.galley.size().x;
+    // The words as the room takes them: whole, without their detail, or
+    // cut short before an ellipsis. Each is the one layout, cut.
+    let (shown, cut) = if whole <= room + 0.5 {
+        (whole, None)
+    } else if let Some(short) = item
+        .short
+        .map(|chars| words_end(item.galley, chars))
+        .filter(|short| *short <= room + 0.5)
+    {
+        (short, None)
+    } else {
+        let ellipsis = ellipsis(ui);
+        (
+            words_within(item.galley, room - ellipsis.size().x),
+            Some(ellipsis),
+        )
+    };
     let sense = if interactive {
         Sense::click()
     } else {
@@ -482,9 +665,9 @@ fn status_item_sized(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ui.available_height()), sense);
     // A screen reader cannot see the mark, so it hears the severity first.
-    let announced = match mark {
-        StatusMark::Problem(problem) => problem.announce(text),
-        StatusMark::None | StatusMark::Live | StatusMark::Processor => text.to_owned(),
+    let announced = match item.mark {
+        StatusMark::Problem(problem) => problem.announce(item.text),
+        StatusMark::None | StatusMark::Live | StatusMark::Processor => item.text.to_owned(),
     };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -510,12 +693,12 @@ fn status_item_sized(
     }
 
     let mut text_x = rect.left() + padding_x;
-    if !matches!(mark, StatusMark::None) {
+    if !matches!(item.mark, StatusMark::None) {
         let mark_rect = egui::Rect::from_center_size(
             egui::pos2(text_x + mark_size * 0.5, rect.center().y),
             Vec2::splat(mark_size),
         );
-        match mark {
+        match item.mark {
             StatusMark::Problem(problem) => {
                 paint_problem_mark(ui.painter(), mark_rect, problem);
             }
@@ -528,69 +711,35 @@ fn status_item_sized(
         }
         text_x += mark_width;
     }
-    ui.painter().with_clip_rect(rect).galley(
-        egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
-        galley,
+    let text_y = rect.center().y - item.galley.size().y * 0.5;
+    let words =
+        egui::Rect::from_min_max(rect.left_top(), egui::pos2(text_x + shown, rect.bottom()))
+            .intersect(rect);
+    ui.painter().with_clip_rect(words).galley(
+        egui::pos2(text_x, text_y),
+        item.galley.clone(),
         t.color.text_dim,
     );
+    let mut end = text_x + shown;
+    if let Some(ellipsis) = &cut {
+        ui.painter().with_clip_rect(rect).galley(
+            egui::pos2(end, text_y),
+            ellipsis.clone(),
+            t.color.text_dim,
+        );
+        end += ellipsis.size().x;
+    }
+    if item.menu {
+        crate::ui::widgets::paint_select_chevron(
+            ui.painter(),
+            egui::pos2(end + STATUS_CHEVRON_ROOM - 3.5, rect.center().y),
+            t.color.text_dim,
+        );
+    }
     if interactive {
         theme::paint_focus_ring(ui, &response, rect);
     }
-    response
-}
-
-fn ellipsize_status_text(
-    painter: &egui::Painter,
-    value: &str,
-    font: &egui::FontId,
-    maximum_width: f32,
-) -> String {
-    if maximum_width <= 0.0 {
-        return String::new();
-    }
-    if painter
-        .layout_no_wrap(value.to_owned(), font.clone(), egui::Color32::WHITE)
-        .size()
-        .x
-        <= maximum_width
-    {
-        return value.to_owned();
-    }
-    let ellipsis = "\u{2026}";
-    if painter
-        .layout_no_wrap(ellipsis.to_owned(), font.clone(), egui::Color32::WHITE)
-        .size()
-        .x
-        > maximum_width
-    {
-        return String::new();
-    }
-    let characters = value.chars().collect::<Vec<_>>();
-    let mut low = 0_usize;
-    let mut high = characters.len();
-    while low < high {
-        let mid = (low + high).div_ceil(2);
-        let candidate = characters[..mid]
-            .iter()
-            .copied()
-            .chain(std::iter::once('\u{2026}'))
-            .collect::<String>();
-        if painter
-            .layout_no_wrap(candidate, font.clone(), egui::Color32::WHITE)
-            .size()
-            .x
-            <= maximum_width
-        {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    characters[..low]
-        .iter()
-        .copied()
-        .chain(std::iter::once('\u{2026}'))
-        .collect()
+    (response, cut.is_none() && shown >= whole - 0.5)
 }
 
 fn paint_processor(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
