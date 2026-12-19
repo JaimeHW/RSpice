@@ -1447,6 +1447,9 @@ impl DocumentHost for AppState {
                 rspice_app_code::workbench::chrome::document_bar::code::close_netlist_run_input(
                     &mut state.model,
                     &mut state.code.netlist,
+                    &mut state.code.netlist_open_documents,
+                    &mut state.runs,
+                    state.workbench.messages(),
                 );
                 None
             }
@@ -1454,6 +1457,9 @@ impl DocumentHost for AppState {
                 rspice_app_code::workbench::chrome::document_bar::code::close_netlist_comparison(
                     &mut state.model,
                     &mut state.code.netlist,
+                    &mut state.code.netlist_open_documents,
+                    &mut state.runs,
+                    state.workbench.messages(),
                 );
                 None
             }

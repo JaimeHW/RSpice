@@ -424,6 +424,80 @@ fn closing_the_deck_tab_that_runs_makes_the_plan_what_runs() {
     assert_eq!(press_run(&mut app), "plan");
 }
 
+/// A comparison or a run's input opened over an include closes back to the
+/// include while its tab is open, not to the deck that reads it.
+#[test]
+fn closing_a_comparison_opened_over_an_include_returns_to_the_include() {
+    use rspice_app_code::workbench::documents::netlist_document::fixtures::{
+        DECK_INCLUDE, seed_deck_with_include,
+    };
+    use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Netlist);
+    let state = &mut app.state;
+    seed_deck_with_include(&mut state.model, &mut state.code.netlist);
+    netlist_document::open_netlist_dependency_from_root_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        netlist_document::NetlistRoot::Deck,
+        DECK_INCLUDE,
+        state.workbench.messages(),
+    )
+    .expect("the deck's include opens");
+    state.runs.manual_run.last_run_buffer = Some("ran\nR1 1 0 1k\n.op\n.end\n".into());
+    state.runs.manual_run.last_run_id = Some(3);
+    application_frame(&mut app);
+    assert_eq!(app.state.code.netlist.front.include(), Some(DECK_INCLUDE));
+
+    let state = &mut app.state;
+    netlist_document::compare_run_deck_snapshot_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &state.runs,
+        state.workbench.messages(),
+    )
+    .expect("the run's input compares with the deck");
+    application_frame(&mut app);
+    assert!(app.state.code.netlist.front.is_comparison());
+    let documents = netlist_documents(&app);
+    assert!(close_document(
+        &mut app.state,
+        &WorkspaceDocumentId::NetlistComparison,
+        &documents
+    ));
+    application_frame(&mut app);
+    assert_eq!(
+        app.state.code.netlist.front.include(),
+        Some(DECK_INCLUDE),
+        "the comparison closes back to the include"
+    );
+
+    let state = &mut app.state;
+    assert!(netlist_document::open_run_deck_snapshot_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &state.runs
+    ));
+    application_frame(&mut app);
+    let documents = netlist_documents(&app);
+    assert!(close_document(
+        &mut app.state,
+        &WorkspaceDocumentId::NetlistRunInput {
+            run: 3,
+            point: None
+        },
+        &documents
+    ));
+    application_frame(&mut app);
+    assert_eq!(
+        app.state.code.netlist.front.include(),
+        Some(DECK_INCLUDE),
+        "the run's input closes back to the include"
+    );
+}
+
 /// A manual run's input tab keeps the text its run read: after a later run,
 /// it holds the same text through the frames and when the reader leaves it
 /// and comes back.

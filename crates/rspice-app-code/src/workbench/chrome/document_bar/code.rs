@@ -487,23 +487,81 @@ pub fn close_netlist_generated(netlist: &mut NetlistDocumentState) {
     netlist.generated_closed = true;
 }
 
-/// Close the run input's tab, and leave it when it is in front.
-pub fn close_netlist_run_input(model: &mut Model, netlist: &mut NetlistDocumentState) {
-    if !crate::workbench::documents::netlist_document::close_run_deck_snapshot(model, netlist) {
+/// Close the run input's tab, and leave it when it is in front for the tab
+/// it was opened over: an include whose tab is still open, else the deck or
+/// the generated netlist.
+pub fn close_netlist_run_input(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    messages: MessageCatalog,
+) {
+    let over = netlist.run_input_return.clone();
+    if crate::workbench::documents::netlist_document::close_run_deck_snapshot(model, netlist) {
+        return_to_include(model, netlist, open_documents, runs, &over, messages);
+    } else {
         netlist.open_run_input = None;
         netlist.manual_run_input = None;
         netlist.executed_deck_view = None;
     }
 }
 
-/// Close the comparison's tab, and leave it when it is in front.
-pub fn close_netlist_comparison(model: &mut Model, netlist: &mut NetlistDocumentState) {
+/// Close the comparison's tab, and leave it when it is in front for the tab
+/// it was opened over: an include whose tab is still open, else the deck or
+/// the generated netlist.
+pub fn close_netlist_comparison(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    messages: MessageCatalog,
+) {
     if netlist.front.is_comparison() {
+        let over = netlist.comparison_return.clone();
         crate::workbench::documents::netlist_document::close_revision_comparison(model, netlist);
+        return_to_include(model, netlist, open_documents, runs, &over, messages);
     } else {
         netlist.generated_diff_source.clear();
         netlist.comparison_sides = None;
         netlist.comparison_include = None;
+    }
+}
+
+/// Bring the include `over` names back to the front, when it names one
+/// whose tab is still open: a view opened over an include closes back to
+/// it, as its tab would show it.
+fn return_to_include(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    over: &NetlistTab,
+    messages: MessageCatalog,
+) {
+    let NetlistTab::Include { deck, path } = over else {
+        return;
+    };
+    let root = match deck {
+        Some(id) => netlist
+            .decks
+            .get(netlist.decks.holder(*id, path).unwrap_or(*id))
+            .map(|deck| deck.tab_id()),
+        None => model
+            .netlist_artifacts
+            .generated_document
+            .as_ref()
+            .map(|document| document.id()),
+    };
+    let Some(root) = root else {
+        return;
+    };
+    let tab = WorkspaceDocumentId::NetlistDependency {
+        root,
+        logical_identity: path.clone(),
+    };
+    if open_documents.contains(&tab) {
+        activate_netlist_dependency(model, netlist, open_documents, runs, &root, path, messages);
     }
 }
 
