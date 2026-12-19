@@ -41,6 +41,11 @@
 //! net: tri-state outputs only drive it, and the transfer gates are refused
 //! as unsupported U types. A U-device with a Xyce `DIG` card drives and reads
 //! its analog nodes itself, so it has no interfaces.
+//!
+//! Once the interfaces stand, each U-device output's delays take PSpice's
+//! loading delay or switching time (see [`output_delays`]).
+
+mod output_delays;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -88,6 +93,8 @@ pub(super) struct InterfaceGeneration {
     missing: BTreeSet<String>,
     /// The devices among them that name no I/O model.
     unnamed: BTreeSet<String>,
+    /// The outputs that drive the deck's own interfaces.
+    deck_outputs: Vec<output_delays::DeckOutput>,
 }
 
 impl InterfaceGeneration {
@@ -161,6 +168,10 @@ struct IoModel {
     outld: Value,
     drvl: Value,
     drvh: Value,
+    /// TSWLH1 to TSWLH4 and TSWHL1 to TSWHL4: how long the DtoA at each
+    /// level takes to reach its switching threshold, rising and falling.
+    tswlh: [Value; 4],
+    tswhl: [Value; 4],
 }
 
 impl IoModel {
@@ -186,7 +197,18 @@ impl IoModel {
             outld: number("OUTLD").unwrap_or(0.0),
             drvl: number("DRVL").unwrap_or(DEFAULT_DRIVE),
             drvh: number("DRVH").unwrap_or(DEFAULT_DRIVE),
+            tswlh: std::array::from_fn(|level| {
+                number(&format!("TSWLH{}", level + 1)).unwrap_or(0.0)
+            }),
+            tswhl: std::array::from_fn(|level| {
+                number(&format!("TSWHL{}", level + 1)).unwrap_or(0.0)
+            }),
         }
+    }
+
+    /// The level among 1 to 4 that `level` selects.
+    fn index(level: u8) -> usize {
+        usize::from(level.clamp(1, 4) - 1)
     }
 
     /// The interface subcircuit this model calls at `level` for a pin of
@@ -196,7 +218,7 @@ impl IoModel {
             Direction::In => (&self.atod, DEFAULT_ATOD),
             Direction::Out => (&self.dtoa, DEFAULT_DTOA),
         };
-        named[usize::from(level.clamp(1, 4) - 1)]
+        named[Self::index(level)]
             .clone()
             .unwrap_or_else(|| default.to_string())
     }
@@ -224,10 +246,11 @@ struct Pin {
 
 /// How a pin at an analog node is converted.
 enum Route {
-    /// Through the interface subcircuit the deck defines.
+    /// Through the interface subcircuit the deck defines, at `level`.
     Deck {
         io: Box<IoModel>,
         subcircuit: String,
+        level: u8,
     },
     /// By a default converter on the node, with every other such pin there.
     Net,
@@ -237,8 +260,38 @@ enum Route {
 }
 
 /// Generate the interfaces of every U-device pin at an analog node, adding
-/// the elements they need to `elements` and their cards to `scoped_models`.
+/// the elements they need to `elements` and their cards to `scoped_models`,
+/// then give each U-device output the delay PSpice gives it.
 pub(super) fn generate(
+    netlist: &Netlist,
+    registry: &CodeModelRegistry,
+    elements: &mut Vec<Element>,
+    scoped_models: &mut Vec<ModelDef>,
+    reference: Option<&str>,
+    config: FlattenerConfig,
+    abort: &dyn AbortSignal,
+) -> Result<InterfaceGeneration, SimulationError> {
+    let generation = interfaces(
+        netlist,
+        registry,
+        elements,
+        scoped_models,
+        reference,
+        config,
+        abort,
+    )?;
+    output_delays::adjust(
+        netlist,
+        registry,
+        elements,
+        scoped_models,
+        &generation.deck_outputs,
+    );
+    Ok(generation)
+}
+
+/// The interfaces of [`generate`].
+fn interfaces(
     netlist: &Netlist,
     registry: &CodeModelRegistry,
     elements: &mut Vec<Element>,
@@ -324,6 +377,7 @@ pub(super) fn generate(
                                 Route::Deck {
                                     io: Box::new(io.clone()),
                                     subcircuit,
+                                    level,
                                 }
                             } else {
                                 generation.missing.insert(subcircuit);
@@ -475,7 +529,23 @@ pub(super) fn generate(
         let name = format!("{node}_{suffix}{count}");
         match (&pin.route, pin.direction) {
             (Route::Net, _) => continue,
-            (Route::Deck { io, subcircuit }, direction) => {
+            (
+                Route::Deck {
+                    io,
+                    subcircuit,
+                    level,
+                },
+                direction,
+            ) => {
+                if direction == Direction::Out {
+                    generation.deck_outputs.push(output_delays::DeckOutput {
+                        element: pin.element,
+                        port: pin.port,
+                        slot: pin.slot,
+                        rising: io.tswlh[IoModel::index(*level)],
+                        falling: io.tswhl[IoModel::index(*level)],
+                    });
+                }
                 let (nodes, params) = match direction {
                     Direction::In => (
                         [pin.node.clone(), digital.clone()],

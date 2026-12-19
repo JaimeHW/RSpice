@@ -506,3 +506,189 @@ VP vp 0 2
         assert_close(label, voltage_at(&result, "bus", time), expected, 1e-6);
     }
 }
+
+/// A digital net's U-devices and the timing and I/O models the delay tests
+/// share: an inverter rising in 5 ns and falling in 4 ns, its I/O model
+/// loading each input with 5 pF and each output with 10 pF, driving through
+/// 100 ohm high and 50 ohm low.
+const LOADED_CARDS: &str = "\
+.model D_INV UGATE (TPLHTY=5n TPHLTY=4n)
+.model IO_L UIO (INLD=5p OUTLD=10p DRVH=100 DRVL=50)
+.model IO_STM UIO (DRVH=50 DRVL=50)
+";
+
+/// The first time after `after` that the digital net `node` takes `token`.
+fn event_after(result: &TransientResult, node: &str, token: &str, after: f64) -> f64 {
+    let transitions = transitions(result, node);
+    transitions
+        .iter()
+        .find(|(time, value)| *time > after && value.starts_with(token))
+        .map(|(time, _)| *time)
+        .unwrap_or_else(|| panic!("{node} never goes to {token} after {after:e}: {transitions:?}"))
+}
+
+fn assert_at(label: &str, got: f64, expected: f64) {
+    assert!(
+        (got - expected).abs() <= 1e-18,
+        "{label} at {got:e} s, expected at {expected:e} s"
+    );
+}
+
+/// An output driving a digital net is slower by DRVH (rising) or DRVL
+/// (falling) times the net's total load times ln 2. U1 drives `y`, read by
+/// U2 and U3: 10 pF of its own and 5 pF of each reader's, 20 pF. U2 drives
+/// `z1`, which nothing reads: its own 10 pF. The stimulus has no delay to
+/// load.
+#[test]
+fn a_u_output_on_a_digital_net_takes_its_loading_delay() {
+    let deck = format!(
+        "* PSpice loading delay on digital nets\n\
+         U0 STIM(1,1) $G_DPWR $G_DGND a IO_STM\n\
+         + 0s 0\n\
+         + 5ns 1\n\
+         + 25ns 0\n\
+         U1 INV $G_DPWR $G_DGND a y D_INV IO_L\n\
+         U2 INV $G_DPWR $G_DGND y z1 D_INV IO_L\n\
+         U3 INV $G_DPWR $G_DGND y z2 D_INV IO_L\n\
+         {LOADED_CARDS}.end\n"
+    );
+    let result = run(&deck, 50e-9, 1e-9);
+    let ln2 = std::f64::consts::LN_2;
+    let y_fall = 5e-9 + 4e-9 + 50.0 * 20e-12 * ln2;
+    let y_rise = 25e-9 + 5e-9 + 100.0 * 20e-12 * ln2;
+    assert_at("y falls", event_after(&result, "y", "0", 5e-9), y_fall);
+    assert_at("y rises", event_after(&result, "y", "1", 25e-9), y_rise);
+    assert_at(
+        "z1 rises",
+        event_after(&result, "z1", "1", y_fall),
+        y_fall + 5e-9 + 100.0 * 10e-12 * ln2,
+    );
+    assert_at(
+        "z1 falls",
+        event_after(&result, "z1", "0", y_rise),
+        y_rise + 4e-9 + 50.0 * 10e-12 * ln2,
+    );
+}
+
+/// A delay of zero takes no loading delay: U1's rising delay is zero, which
+/// the gate runs as its 1 ps floor, while its falling delay takes the load.
+#[test]
+fn a_zero_delay_takes_no_loading_delay() {
+    let deck = "\
+* PSpice zero delay on a loaded net
+U0 STIM(1,1) $G_DPWR $G_DGND a IO_STM
++ 0s 0
++ 5ns 1
++ 25ns 0
+U1 INV $G_DPWR $G_DGND a y D_ZERO IO_L
+U2 INV $G_DPWR $G_DGND y z D_ZERO IO_L
+.model D_ZERO UGATE (TPLHTY=0 TPHLTY=4n)
+.model IO_L UIO (INLD=5p OUTLD=10p DRVH=100 DRVL=50)
+.model IO_STM UIO (DRVH=50 DRVL=50)
+.end
+";
+    let result = run(deck, 50e-9, 1e-9);
+    let ln2 = std::f64::consts::LN_2;
+    assert_at(
+        "y falls",
+        event_after(&result, "y", "0", 5e-9),
+        9e-9 + 50.0 * 15e-12 * ln2,
+    );
+    assert_at(
+        "y rises",
+        event_after(&result, "y", "1", 25e-9),
+        25e-9 + 1e-12,
+    );
+}
+
+/// An output driving an interface the deck defines is faster by its I/O
+/// model's switching time at its DtoA level: U1's falling 4 ns less TSWHL1's
+/// 1 ns, its rising 5 ns less TSWLH1's 2 ns. U2's delays are shorter than the
+/// switching times, which leaves them zero, run as the gate's 1 ps floor.
+#[test]
+fn an_output_at_the_decks_interface_is_faster_by_its_switching_time() {
+    let deck = "\
+* PSpice switching times at the deck's interfaces
+U0 STIM(1,1) $G_DPWR $G_DGND a IO_STM
++ 0s 0
++ 5ns 1
++ 25ns 0
+U1 INV $G_DPWR $G_DGND a out D_INV IO_T
+U2 INV $G_DPWR $G_DGND a fast D_FAST IO_T
+RL out 0 10k
+RF fast 0 10k
+.model D_INV UGATE (TPLHTY=5n TPHLTY=4n)
+.model D_FAST UGATE (TPLHTY=1n TPHLTY=0.5n)
+.model IO_T UIO (DTOA1=\"DTOA_T\" DIGPOWER=\"PWR_T\" DRVH=10 DRVL=20 TSWLH1=2n TSWHL1=1n)
+.model IO_STM UIO (DRVH=50 DRVL=50)
+.subckt DTOA_T D A DPWR DGND PARAMS: DRVL=0 DRVH=0 CAPACITANCE=0
+N0 A DGND DPWR DIN_T DGTLNET=D IO_T
+.ends
+.subckt PWR_T AGND OPTIONAL: DPWR=$G_DPWR DGND=$G_DGND PARAMS: VOLTAGE=5
+VDPWR DPWR DGND {VOLTAGE}
+VDGND DGND AGND 0
+.ends
+.model DIN_T DINPUT(S0NAME=\"0\" S0TSW=1n S0RLO=10 S0RHI=1meg
++ S1NAME=\"1\" S1TSW=1n S1RLO=1meg S1RHI=10)
+.end
+";
+    let result = run(deck, 50e-9, 1e-9);
+    assert_at(
+        "OUT$DTOA falls",
+        event_after(&result, "OUT$DTOA", "0", 5e-9),
+        8e-9,
+    );
+    assert_at(
+        "OUT$DTOA rises",
+        event_after(&result, "OUT$DTOA", "1", 25e-9),
+        28e-9,
+    );
+    assert_at(
+        "FAST$DTOA falls",
+        event_after(&result, "FAST$DTOA", "0", 5e-9),
+        5e-9 + 1e-12,
+    );
+    assert_at(
+        "FAST$DTOA rises",
+        event_after(&result, "FAST$DTOA", "1", 25e-9),
+        25e-9 + 1e-12,
+    );
+}
+
+/// A flip-flop adds its rising and falling delays to whichever output rises
+/// or falls, so where Q and QBAR carry different loads it runs as one copy
+/// per output. Q is read by two inverters, 20 pF; QBAR by one, 15 pF. The
+/// clock rises at 10 ns with D high; the lowering's clock delay is 6 ns and
+/// its rising and falling delays 1 ns.
+#[test]
+fn a_flip_flop_whose_outputs_carry_different_loads_delays_each_by_its_own() {
+    let deck = "\
+* PSpice flip-flop outputs with different loads
+U0 STIM(1,1) $G_DPWR $G_DGND clk IO_STM
++ 0s 0
++ 10ns 1
+U9 STIM(1,1) $G_DPWR $G_DGND d IO_STM
++ 0s 1
+U1 DFF(1) $G_DPWR $G_DGND $D_HI $D_HI clk d q qb D_DFF IO_L
+U2 INV $G_DPWR $G_DGND q r1 D_INV IO_L
+U3 INV $G_DPWR $G_DGND q r2 D_INV IO_L
+U4 INV $G_DPWR $G_DGND qb r3 D_INV IO_L
+.model D_DFF UEFF (TPCLKQLHTY=6n TPCLKQHLTY=6n)
+.model D_INV UGATE (TPLHTY=5n TPHLTY=4n)
+.model IO_L UIO (INLD=5p OUTLD=10p DRVH=100 DRVL=50)
+.model IO_STM UIO (DRVH=50 DRVL=50)
+.end
+";
+    let result = run(deck, 40e-9, 1e-9);
+    let ln2 = std::f64::consts::LN_2;
+    assert_at(
+        "q rises",
+        event_after(&result, "q", "1", 10e-9),
+        17e-9 + 100.0 * 20e-12 * ln2,
+    );
+    assert_at(
+        "qb falls",
+        event_after(&result, "qb", "0", 10e-9),
+        17e-9 + 50.0 * 15e-12 * ln2,
+    );
+}
