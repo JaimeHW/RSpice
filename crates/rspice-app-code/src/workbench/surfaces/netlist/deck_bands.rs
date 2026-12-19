@@ -107,7 +107,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             None => return,
         };
         match answered {
-            Ok(said) | Err(said) => cx.wb.prompt(said),
+            Ok(said) => cx.wb.prompt(said),
+            Err(failure) => cx.wb.prompt_error(failure),
         }
         return;
     }
@@ -249,7 +250,7 @@ fn answer_missing(
             Ok(name) => cx
                 .wb
                 .prompt(messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)])),
-            Err(error) => cx.wb.prompt(error),
+            Err(refusal) => cx.wb.prompt_warning(refusal),
         }
     }
     #[cfg(not(target_arch = "wasm32"))]

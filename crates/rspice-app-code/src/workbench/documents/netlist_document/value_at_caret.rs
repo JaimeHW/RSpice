@@ -45,7 +45,7 @@ impl crate::workbench::framework::requests::Request for SayAtCaret {
 /// Show value opens there, and on the status line, for a screen reader and
 /// for a press with no editor on screen to draw the card.
 pub fn say_at_caret(workbench: &mut WorkbenchSession, sentence: String) {
-    workbench.prompt(sentence.clone());
+    workbench.prompt_warning(sentence.clone());
     workbench.outbox.push(SayAtCaret(sentence));
 }
 

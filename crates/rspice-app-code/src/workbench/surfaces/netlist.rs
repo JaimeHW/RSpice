@@ -326,7 +326,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     crate::workbench::MessageId::NetlistRunDeckUnavailable,
                     &[("reason", crate::state::absent_deck_reason())],
                 );
-                cx.wb.prompt(text);
+                cx.wb.prompt_warning(text);
             }
         }
         Some(RunStripAction::Compare) => {
@@ -338,7 +338,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     cx.wb.messages(),
                 )
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         Some(RunStripAction::OpenTaskDeck { run_id, point }) => {
@@ -356,7 +356,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                         ("reason", crate::state::absent_deck_reason()),
                     ],
                 );
-                cx.wb.prompt(text);
+                cx.wb.prompt_warning(text);
             }
         }
         Some(RunStripAction::OpenInResults(run_id)) => {
@@ -373,7 +373,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     crate::workbench::MessageId::NetlistRunNotKept,
                     &[("id", &run_id.to_string())],
                 );
-                cx.wb.prompt(text);
+                cx.wb.prompt_warning(text);
             }
         }
         None => {}

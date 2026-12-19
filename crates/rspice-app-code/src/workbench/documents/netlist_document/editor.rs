@@ -531,7 +531,7 @@ pub fn show(
     // Text typed into a tab that cannot be edited changes nothing, and the
     // status line says why.
     if refused_edit && let Some(why) = read_only_reason(model, netlist, workbench.messages()) {
-        workbench.prompt(why);
+        workbench.prompt_warning(why);
     }
     // The editor's history starts again whenever the document is replaced
     // underneath it, so once it is spent the next older step is the
