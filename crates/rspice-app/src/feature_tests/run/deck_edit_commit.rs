@@ -565,7 +565,15 @@ fn undo_on_another_tab_never_takes_back_the_decks_step() {
     .expect("the deck is open");
     replay.frames(Vec::new());
 
-    front_tab(&mut replay, "Generated netlist");
+    // The deck's project has a design with nothing in it, whose generated
+    // netlist has no tab while the deck's is open: Show in netlist puts it
+    // in front, as here.
+    let state = &mut replay.app.state;
+    rspice_app_code::workbench::documents::netlist_document::front_generated(
+        &mut state.model,
+        &mut state.code.netlist,
+    );
+    replay.frames(Vec::new());
     assert!(
         !replay.app.command_availability(ids::UNDO).is_available(),
         "Undo is not offered on the generated netlist"
