@@ -75,7 +75,8 @@ pub(super) enum AngleOwner {
     /// A code model, by index among the circuit's code model instances.
     CodeModel(usize),
     /// A runtime Verilog-A instance's `idtmod`, by index among the carried
-    /// Verilog-A models.
+    /// Verilog-A models. A build without Verilog-A carries none.
+    #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
     VerilogA(usize),
 }
 
@@ -90,7 +91,9 @@ pub(super) struct AngleCoordinate {
     pub(super) slot: usize,
     /// One turn.
     pub(super) modulus: Value,
-    /// Where its turn starts.
+    /// Where its turn starts. Only an `idtmod`'s is read; a code model's
+    /// angle starts at zero.
+    #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
     pub(super) offset: Value,
     /// The whole turns an `idtmod` advances over a period, as the
     /// stabilization fixed them; zero for a code model's angle, which is
