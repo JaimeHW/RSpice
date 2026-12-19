@@ -2383,8 +2383,11 @@ fn falling_crossings(time: &[f64], wave: &[f64], level: f64) -> Vec<f64> {
 
 /// Each of `pulses`, a pulse's start and end, against the crossings of
 /// `node` through the middle of the swing: Q rises at each start and falls
-/// at each end, QB the other way, and neither moves otherwise, each within
-/// the one-shot's rounding.
+/// at each end, QB the other way, and neither moves otherwise. The one-shot
+/// dates a trigger by interpolating across the step that crosses the
+/// threshold, along a trigger that ramps linearly over that step, and its
+/// edges are breakpoints of their own, so its pulses are exact up to the
+/// clock's rounding.
 fn assert_pulses(
     tran: &TransientResult,
     family: &Family,
@@ -2392,7 +2395,7 @@ fn assert_pulses(
     pulses: &[(f64, f64)],
 ) {
     let middle = family.middle();
-    let tolerance = one_shot_rounding(&tran.time, family);
+    let tolerance = clock_rounding(&tran.time);
     let starts = pulses.iter().map(|pulse| pulse.0).collect::<Vec<_>>();
     let ends = pulses.iter().map(|pulse| pulse.1).collect::<Vec<_>>();
     for (node, rises, falls) in [(q, &starts, &ends), (qb, &ends, &starts)] {
@@ -2419,18 +2422,6 @@ fn assert_pulses(
     }
 }
 
-/// How far rounding moves a one-shot's edges. The one-shot dates a trigger
-/// by interpolating across the step that crosses the threshold, along a
-/// trigger that ramps linearly over that step, and its edges are
-/// breakpoints of their own, so its pulses are exact up to rounding: the
-/// clock's, and that of the trigger, read 1 MV off its node, where a value
-/// carries an ulp of 2^-33 V. One ulp at each end of the step, over the
-/// trigger's slope, `(VHIGH-VLOW)/1 ns`, is under 1e-19 s.
-fn one_shot_rounding(time: &[f64], family: &Family) -> f64 {
-    let slope = (family.vhigh - family.vlow) / 1e-9;
-    clock_rounding(time) + 2.0 * 2f64.powi(-33) / slope
-}
-
 #[test]
 fn one_shot_pulses_pw_wide_its_delay_after_either_trigger_edge_in_both_families() {
     // Q crosses half way up TD+TRISE/2 after its trigger crosses the
@@ -2438,7 +2429,9 @@ fn one_shot_pulses_pw_wide_its_delay_after_either_trigger_edge_in_both_families(
     // lasts: X1's rising trigger is shorter than the pulse and X2's longer,
     // and X3's and X4's falling triggers are a low pulse and the end of a
     // high one. X5 rests high and X6 below the threshold from the start, so
-    // neither ever sees the edge it fires on.
+    // neither ever sees the edge it fires on. X7's trigger rises and X8's
+    // falls from time zero, straight after the operating point, which holds
+    // each at its level before the edge.
     for family in FAMILIES {
         let card = format!("{} {}", family.level_card("CLRLEVEL"), family.pw_card);
         let deck = format!(
@@ -2447,6 +2440,8 @@ VT1 t1 0 PULSE({vl} {vh} 1u 1n 1n 0.1u 10u)
 VT2 t2 0 PULSE({vl} {vh} 1u 1n 1n 3u 10u)
 VT3 t3 0 PULSE({vh} {vl} 1u 1n 1n 0.1u 10u)
 VT4 t4 0 PULSE({vl} {vh} 0.5u 1n 1n 0.5u 10u)
+VT7 t7 0 PULSE({vl} {vh} 0 1n 1n 0.1u 10u)
+VT8 t8 0 PULSE({vh} {vl} 0 1n 1n 0.1u 10u)
 VH hi 0 {vh}
 VB below 0 {below}
 VI idle 0 {idle}
@@ -2456,6 +2451,8 @@ X3 t3 idle q3 qb3 RSPICE_FN_ONESHOT {card} EDGE=0
 X4 t4 idle q4 qb4 RSPICE_FN_ONESHOT {card} EDGE=0
 X5 hi idle q5 qb5 RSPICE_FN_ONESHOT {card}
 X6 below idle q6 qb6 RSPICE_FN_ONESHOT {card} EDGE=0
+X7 t7 idle q7 qb7 RSPICE_FN_ONESHOT {card}
+X8 t8 idle q8 qb8 RSPICE_FN_ONESHOT {card} EDGE=0
 .end
 ",
             vl = family.vlow,
@@ -2474,6 +2471,8 @@ X6 below idle q6 qb6 RSPICE_FN_ONESHOT {card} EDGE=0
             (("q2", "qb2"), rising),
             (("q3", "qb3"), falling),
             (("q4", "qb4"), high_ended),
+            (("q7", "qb7"), family.rising_to_threshold(0.0, 1e-9)),
+            (("q8", "qb8"), family.falling_to_threshold(0.0, 1e-9)),
         ] {
             assert_pulses(&tran, &family, outputs, &pulse(trigger));
         }

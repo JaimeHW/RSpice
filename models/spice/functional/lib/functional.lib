@@ -293,22 +293,18 @@ RQB NQB2 QB {ROUT} NOISY=0
 * active high with CLRLEVEL=1 and active low with CLRLEVEL=0: an active-low
 * CLR is read reflected about VTH, so it is active below VTH. QB is Q's
 * complement, and both drive behind ROUT. It runs on the oneshot code model,
-* whose pulse width is a flat table of PW less half of each edge. That model
-* takes its trigger input to have been at 0 V before a run starts, so a TRIG
-* resting past VTH would fire it at the first step: TRIG and CLR reach it
-* 1 MV below their own levels for a rising trigger and 1 MV above them for a
-* falling one, which no input reaches from 0 V the way a trigger does.
+* whose pulse width is a flat table of PW less half of each edge, with
+* clk_from_op set: the model takes TRIG's operating-point value as its level
+* before the first time point, so a TRIG resting past VTH is no trigger.
 .subckt RSPICE_FN_ONESHOT TRIG CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} PW=1u TD=10n
 + TRISE=5n TFALL=5n ROUT=50 EDGE=1 RETRIG=0 CLRLEVEL=1
-VTR NTR TRIG {(1-2*EDGE)*1Meg}
 ECL NCL 0 CLR 0 {2*CLRLEVEL-1}
-VCL NCLR NCL {2*VTH*(1-CLRLEVEL)+(1-2*EDGE)*1Meg}
-A1 NTR NULL NCLR NQ ONESHOT cntl_array=[0 1]
+VCL NCLR NCL {2*VTH*(1-CLRLEVEL)}
+A1 TRIG NULL NCLR NQ ONESHOT cntl_array=[0 1]
 + pw_array=[{max(PW-(TRISE+TFALL)/2, 0)} {max(PW-(TRISE+TFALL)/2, 0)}]
-+ clk_trig={VTH+(1-2*EDGE)*1Meg}
-+ pos_edge_trig={EDGE} retrig={RETRIG} out_low={VLOW} out_high={VHIGH} rise_delay={TD}
-+ rise_time={TRISE} fall_delay=0 fall_time={TFALL}
-.model ONESHOT oneshot
++ clk_trig={VTH} pos_edge_trig={EDGE} retrig={RETRIG} out_low={VLOW} out_high={VHIGH}
++ rise_delay={TD} rise_time={TRISE} fall_delay=0 fall_time={TFALL}
+.model ONESHOT oneshot (clk_from_op=true)
 RQ NQ Q {ROUT} NOISY=0
 EQB NQB1 0 NQ 0 -1
 VQB NQB NQB1 {VHIGH+VLOW}
