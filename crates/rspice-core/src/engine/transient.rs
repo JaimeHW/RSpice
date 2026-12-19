@@ -11497,13 +11497,12 @@ impl Engine {
                         xyce_static_history.as_deref(),
                     );
                     let max_dv = Self::max_abs_delta_prefix(&solution, &new_solution, num_nodes);
-                    let update_norm = self
-                        .transient_newton_weighted_update_norm(
-                            &solution,
-                            &new_solution,
-                            transient_newton_update_weights.as_deref(),
-                        )
-                        .unwrap_or(Value::NAN);
+                    let update_norm = self.transient_newton_update_norm(
+                        &solution,
+                        &new_solution,
+                        num_nodes,
+                        transient_newton_update_weights.as_deref(),
+                    );
                     log::debug!(
                         "Newton non-converge at t={:.6e}, dt={:.3e}: voltage_conv={}, device_conv={}, residual_conv={}, update_norm={:.3e}, max_dv={:.3e}, iter={}",
                         t,

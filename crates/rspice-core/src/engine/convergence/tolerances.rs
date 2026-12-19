@@ -286,6 +286,39 @@ impl Engine {
         )
     }
 
+    /// The norm the transient Newton update test judges one correction by:
+    /// Xyce's frozen weighted maximum norm, held to `DELTAXTOL`, or in the
+    /// native and ngspice dialects the largest node change over its
+    /// tolerance `abstol + reltol * max(|new|, |old|)`, held to 1. Infinite,
+    /// never NaN, where the update is not finite or Xyce has no weights.
+    pub(crate) fn transient_newton_update_norm(
+        &self,
+        old: &[Value],
+        new: &[Value],
+        node_count: usize,
+        xyce_weights: Option<&[Value]>,
+    ) -> Value {
+        if self.config.spice_dialect == SpiceDialect::Xyce {
+            return self
+                .transient_newton_weighted_update_norm(old, new, xyce_weights)
+                .unwrap_or(Value::INFINITY);
+        }
+        let abstol = Self::sanitize_positive_tolerance(self.voltage_abstol(), 1e-12);
+        let reltol = Self::sanitize_positive_tolerance(self.voltage_reltol(), 1e-3);
+        old.iter()
+            .zip(new)
+            .take(node_count)
+            .map(|(&old, &new)| {
+                let change = (new - old).abs() / (abstol + reltol * new.abs().max(old.abs()));
+                if change.is_nan() {
+                    Value::INFINITY
+                } else {
+                    change
+                }
+            })
+            .fold(0.0, Value::max)
+    }
+
     /// Compute Xyce's frozen weighted maximum norm for one transient Newton
     /// correction. Returning the norm (rather than only a boolean) lets the
     /// ordered NOX status tests apply both DELTAXTOL and SMALLUPDATETOL to the
