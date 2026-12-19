@@ -7,61 +7,78 @@ use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::MessageId;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::menu_bar::netlist_export::{GeneratedExport, export_generated_netlist};
 
 pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, SourceFeature>) {
     if !cx.state.netlist.export_dialog.open {
         return;
     }
     let mut dialog = cx.state.netlist.export_dialog.clone();
-    let current = cx.model.netlist_artifacts.generation_refusal.is_none()
-        && cx.model.netlist_artifacts.generated_document.is_some()
-        && cx.model.netlist_artifacts.generated_input_digest
-            == cx.model.netlist_artifacts.current_generation_input_digest;
-    let (dependency_count, dependencies_sealed) = cx
-        .model
-        .netlist_artifacts
+    let messages = cx.wb.messages();
+    let netlist = &cx.model.netlist_artifacts;
+    let files = netlist
         .generated_document
         .as_ref()
-        .map(|document| {
-            (
-                document.dependencies().len(),
-                document.dependency_graph_is_sealed(),
-            )
-        })
-        .unwrap_or_default();
-    // A deck that includes other files exports them with it, as a .zip.
-    let requires_bundle = dependency_count > 0;
+        .and_then(|document| cx.state.generated.files_of(document));
+    // The deck alone reads its includes where they are, by their full path,
+    // and has its Verilog-A copied beside it, as File ▸ Export ▸ Netlist
+    // writes it. Where a saved file cannot be opened again, a deck that
+    // reads other files travels in the .zip with them.
+    let read_in_place = files.map_or(0, |files| files.read_in_place);
+    let read = read_in_place
+        + netlist
+            .generated_document
+            .as_ref()
+            .map_or(0, |document| document.dependencies().len())
+        + files.map_or(0, |files| {
+            files
+                .model_library_veriloga
+                .iter()
+                .map(|library| library.files.len())
+                .sum()
+        });
+    let requires_bundle = read > 0 && !cx.handles.export_io.saved_paths_are_reopenable();
     if requires_bundle {
         dialog.bundle_dependencies = true;
     }
-    let messages = cx.wb.messages();
-    let netlist = &cx.model.netlist_artifacts;
-    // Each refusal is one line beside Cancel and Export… in the footer.
-    let refusal = if netlist.generation_refusal.is_some() {
-        Some(MessageId::NetlistExportHasErrors)
-    } else if netlist.generated_document.is_none() {
-        Some(MessageId::NetlistExportNotGenerated)
-    } else if !current {
-        Some(MessageId::NetlistExportOutOfDate)
-    } else if dialog.bundle_dependencies && !dependencies_sealed {
-        Some(MessageId::NetlistExportIncludeMissing)
-    } else {
-        None
-    }
-    .map(|refusal| messages.text(refusal));
+    // Each refusal is one line beside Cancel and Export… in the footer: the
+    // page's own state, in its words.
+    let refusal = match &netlist.generation_refusal {
+        Some(crate::state::GenerationRefusal::NothingToNetlist { cell }) => {
+            Some(messages.format(MessageId::NetlistExportNothingToNetlist, &[("cell", cell)]))
+        }
+        Some(crate::state::GenerationRefusal::Refused { observed, .. }) => Some(observed.clone()),
+        None if cx.state.generated.under_way() => {
+            Some(messages.text(MessageId::NetlistExportStillBuilding))
+        }
+        None if files.is_none() => Some(messages.text(MessageId::NetlistExportNotGenerated)),
+        None => None,
+    };
     let error = dialog.error.clone();
     let status = match (error.as_deref(), refusal.as_deref()) {
         (Some(error), _) => Err(error),
         (None, Some(refusal)) => Err(refusal),
         (None, None) => Ok(None),
     };
-    let bundle_label = messages.text(MessageId::NetlistExportDependencyBundle);
+    let format_label = messages.text(MessageId::NetlistExportFormat);
+    let formats = [
+        messages.text(MessageId::NetlistExportPlainDeck),
+        messages.text(MessageId::NetlistExportDependencyBundle),
+    ];
     let source_map_label = messages.text(MessageId::NetlistExportSourceMap);
     let bundled_includes = requires_bundle.then(|| {
         messages.counted(
-            dependency_count,
+            read,
             MessageId::NetlistExportIncludesSingular,
             MessageId::NetlistExportIncludes,
+        )
+    });
+    // What the deck alone leaves behind, said while it is chosen.
+    let left_in_place = (read_in_place > 0).then(|| {
+        messages.counted(
+            read_in_place,
+            MessageId::NetlistExportReadInPlaceSingular,
+            MessageId::NetlistExportReadInPlace,
         )
     });
     let include_column = messages.text(MessageId::NetlistExportIncludeColumn);
@@ -75,15 +92,24 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     .primary_enabled(refusal.is_none())
     .status(status)
     .show(ctx, |rows| {
-        let mut items: Vec<(&str, &mut bool)> = Vec::new();
-        if !requires_bundle {
-            items.push((bundle_label.as_str(), &mut dialog.bundle_dependencies));
-        }
-        items.push((source_map_label.as_str(), &mut dialog.include_source_map));
-        rows.check_columns(&include_column, &mut items);
         if let Some(bundled) = &bundled_includes {
             rows.derived(bundled);
+        } else {
+            let mut format = usize::from(dialog.bundle_dependencies);
+            if rows.choice(&format_label, &[&formats[0], &formats[1]], &mut format) {
+                dialog.bundle_dependencies = format == 1;
+            }
+            if let Some(left) = left_in_place
+                .as_deref()
+                .filter(|_| !dialog.bundle_dependencies)
+            {
+                rows.derived(left);
+            }
         }
+        rows.check_columns(
+            &include_column,
+            &mut [(source_map_label.as_str(), &mut dialog.include_source_map)],
+        );
         None
     });
     // A source map travels in the bundle: asking for one asks for the
@@ -98,17 +124,28 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     }
     match choice {
         DialogChoice::Primary => {
-            if crate::workbench::menu_bar::action_export_generated_netlist_with_options(
-                cx.model,
-                cx.wb,
-                dialog.bundle_dependencies,
-                dialog.include_source_map,
-                cx.handles.export_io,
-            ) {
-                dialog.open = false;
-                dialog.error = None;
+            let export = if dialog.bundle_dependencies {
+                GeneratedExport::Bundle {
+                    source_map: dialog.include_source_map,
+                }
             } else {
-                dialog.error = Some(messages.text(MessageId::NetlistExportFailed));
+                GeneratedExport::Deck
+            };
+            match export_generated_netlist(
+                cx.model,
+                &mut cx.state.export_checks,
+                &cx.state.generated,
+                export,
+                cx.handles.export_io,
+                messages,
+            ) {
+                Ok(Some(_)) => {
+                    dialog.open = false;
+                    dialog.error = None;
+                }
+                // The picker was cancelled: the dialog stays as it was.
+                Ok(None) => {}
+                Err(reason) => dialog.error = Some(reason),
             }
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => dialog.open = false,

@@ -517,7 +517,7 @@ impl AppState {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let text = self.generated_deck_text();
+            let text = self.generated_deck_text(&self.model.netlist_artifacts.generated_source);
             self.add_stored_deck(Some(text))
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -572,26 +572,51 @@ impl AppState {
         {
             return false;
         }
-        if let Err(error) = std::fs::write(path, self.generated_deck_text()) {
-            let refusal = not_written(self.workbench.messages(), path, &error);
-            self.report_failure(
-                self.workbench
-                    .messages()
-                    .text(MessageId::NetlistDeckNotSavedTitle),
-                refusal,
-            );
+        let messages = self.workbench.messages();
+        let failed = messages.text(MessageId::NetlistDeckNotSavedTitle);
+        // The deck Export writes, its Verilog-A beside it.
+        let stem = path.file_stem().map_or_else(
+            || "deck".to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let export = match rspice_app_code::workbench::menu_bar::netlist_export::generated_deck_file(
+            &self.model,
+            &self.code.generated,
+            &stem,
+            messages,
+        ) {
+            Ok(export) => export,
+            Err(reason) => {
+                self.report_failure(failed, reason);
+                return false;
+            }
+        };
+        let folder = path.parent().unwrap_or(std::path::Path::new(""));
+        let written =
+            std::fs::write(path, self.generated_deck_text(&export.netlist)).and_then(|()| {
+                export.sources.iter().try_for_each(|source| {
+                    let target = folder.join(&source.relative_path);
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(target, &source.content)
+                })
+            });
+        if let Err(error) = written {
+            let refusal = not_written(messages, path, &error);
+            self.report_failure(failed, refusal);
             return false;
         }
         let new_project = !self.platform.project_lifecycle.is_open();
         self.open_deck_at(path, new_project)
     }
 
-    /// The generated netlist as a deck: a first line naming the design and,
-    /// in UTC since the file travels, when it was saved.
-    fn generated_deck_text(&self) -> String {
+    /// The generated netlist `source` as a deck: a first line naming the
+    /// design and, in UTC since the file travels, when it was saved.
+    fn generated_deck_text(&self, source: &str) -> String {
         use rspice_app_state::time_compat::{checked_unix_time_ms, utc_stamp};
         rspice_app_code::workbench::documents::deck_files::deck_from_generated(
-            &self.model.netlist_artifacts.generated_source,
+            source,
             &self
                 .model
                 .export_file_stem(self.model.workspace.content.project.name()),

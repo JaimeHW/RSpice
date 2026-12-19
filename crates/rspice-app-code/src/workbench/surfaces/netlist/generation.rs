@@ -316,6 +316,7 @@ fn land(
         keep_earlier_build(&mut cx.state.netlist, predecessor);
     }
     cx.state.generated.last_revision = Some(generated_document.revision());
+    cx.state.generated.shown_files = Some(built.files);
     let Some(generated_artifact) = generated_document.generated_artifact() else {
         let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
         return failed(cx, GeneratedRefusal::Kept(error));
@@ -364,6 +365,7 @@ fn let_go_of_generated(cx: &mut Cx<'_, SourceFeature>) {
     }
     cx.model.netlist_artifacts.generated_source.clear();
     cx.model.netlist_artifacts.generated_input_digest = None;
+    cx.state.generated.shown_files = None;
 }
 
 /// The revision the next Generated netlist takes: the one after the last
@@ -482,11 +484,33 @@ impl std::fmt::Display for GeneratedRefusal {
 }
 
 /// A build of the Generated netlist, kept: the document the page shows it
-/// in, and what the generator raised while writing it.
+/// in, what the deck is written with when it leaves the project, and what
+/// the generator raised while writing it.
 #[derive(Debug, Clone)]
 pub struct GeneratedDeck {
     document: NetlistDocument,
+    files: GeneratedDeckFiles,
     warnings: Vec<String>,
+}
+
+/// What the Generated netlist is written with when it leaves the project,
+/// from the build that made it: the model libraries' Verilog-A it names,
+/// every file it includes as its run read them, and the check of its models
+/// as Run judges them.
+#[derive(Debug, Clone)]
+pub struct GeneratedDeckFiles {
+    /// The deck these are for.
+    deck: crate::product::ContentDigest,
+    /// How many files the deck reads where they are, by their full path,
+    /// when it is written alone: every file it includes but the Verilog-A
+    /// copied beside it.
+    pub read_in_place: usize,
+    pub model_library_veriloga: Vec<rspice_simulation::veriloga::ModelLibraryVerilogAFiles>,
+    pub includes: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
+    pub model_check: Result<
+        Arc<rspice_app_runs::simulation::controller::prepared_run::ExportModelCheck>,
+        String,
+    >,
 }
 
 /// What a build of the Generated netlist answers.
@@ -556,11 +580,38 @@ impl GeneratedDeckBuild {
             source_map,
         )
         .map_err(|error| kept(error.to_string()))?;
+        // The Verilog-A the deck names by key is copied beside it; every
+        // other file it reads, it reads where that file is.
+        let read_in_place = deck
+            .includes
+            .iter()
+            .filter(|include| {
+                let requested = include.requested_path();
+                !self
+                    .veriloga
+                    .iter()
+                    .any(|bound| bound.source_key == requested)
+                    && !deck
+                        .model_library_veriloga
+                        .iter()
+                        .any(|library| requested.starts_with(&library.key_prefix))
+            })
+            .map(rspice_core::netlist::ResolvedIncludeDependency::resolved_path)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let files = GeneratedDeckFiles {
+            deck: artifact.content_digest(),
+            read_in_place,
+            model_library_veriloga: deck.model_library_veriloga,
+            includes: deck.includes,
+            model_check: deck.model_check.map(Arc::new),
+        };
         let document =
             NetlistDocument::from_generated_at(generated_netlist_id(), artifact, self.revision)
                 .map_err(|error| kept(error.to_string()))?;
         Ok(GeneratedDeck {
             document,
+            files,
             warnings: deck.warnings,
         })
     }
@@ -585,6 +636,9 @@ pub struct GeneratedBuilds {
     /// The revision of the last Generated netlist shown, which the next one
     /// passes though the design let go of it in between.
     last_revision: Option<crate::product::ObjectRevision>,
+    /// What the Generated netlist shown is written with when it leaves the
+    /// project.
+    shown_files: Option<GeneratedDeckFiles>,
 }
 
 // Derivable only in a desktop build without test support: tests and the
@@ -599,11 +653,23 @@ impl Default for GeneratedBuilds {
             inline: cfg!(any(test, feature = "test-support", target_arch = "wasm32")),
             reveal_selection: false,
             last_revision: None,
+            shown_files: None,
         }
     }
 }
 
 impl GeneratedBuilds {
+    /// What `document` is written with when it leaves the project, when it
+    /// is the Generated netlist shown.
+    #[must_use]
+    pub fn files_of(&self, document: &NetlistDocument) -> Option<&GeneratedDeckFiles> {
+        self.shown_files.as_ref().filter(|files| {
+            document
+                .generated_artifact()
+                .is_some_and(|artifact| artifact.content_digest() == files.deck)
+        })
+    }
+
     /// Have finished builds ask for their next frame in `ctx`.
     pub(crate) fn wake_in(&mut self, ctx: &egui::Context) {
         if self.wake.is_none() {

@@ -1020,23 +1020,14 @@ pub struct NetlistComparisonDialogState {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+/// The Generated netlist's Export dialog: the deck alone unless the reader
+/// asks for its files with it.
+#[derive(Debug, Clone, Default)]
 pub struct NetlistExportDialogState {
     pub open: bool,
     pub bundle_dependencies: bool,
     pub include_source_map: bool,
     pub error: Option<String>,
-}
-
-impl Default for NetlistExportDialogState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            bundle_dependencies: true,
-            include_source_map: true,
-            error: None,
-        }
-    }
 }
 
 /// A deck's run refused because it needs more memory than the machine has

@@ -3,6 +3,9 @@
 
 use crate::workbench::app::veriloga_flow_tests::{CELL, MODULE, run_plan, wired_device};
 use rspice_app_code::workbench::menu_bar::netlist_actions::action_export_netlist_with_io;
+use rspice_app_code::workbench::menu_bar::netlist_export::{
+    GeneratedExport, export_generated_netlist,
+};
 use rspice_app_services::workbench::workflows::export_workflow::ExportWorkflowIo;
 
 /// A save dialog that answers with `self.0` and writes that reach the disk.
@@ -29,6 +32,23 @@ impl ExportWorkflowIo for SavesTo {
     ) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// The Netlist page's Export, as the deck alone, through `io`.
+fn export_from_the_page(
+    app: &mut crate::RSpiceApp,
+    io: &(impl ExportWorkflowIo + ?Sized),
+) -> Option<std::path::PathBuf> {
+    let messages = app.state.workbench.messages();
+    export_generated_netlist(
+        &mut app.state.model,
+        &mut app.state.code.export_checks,
+        &app.state.code.generated,
+        GeneratedExport::Deck,
+        io,
+        messages,
+    )
+    .expect("the page exports the netlist")
 }
 
 /// File ▸ Export ▸ Netlist in SPICE, saved to `path`.
@@ -94,6 +114,57 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
     let path = moved.join("amp.spice");
     let deck = std::fs::read_to_string(&path).expect("the deck is written");
 
+    // The Netlist page's Export and New deck from netlist write that deck
+    // too, its Verilog-A beside it; the new deck under its title line.
+    super::netlist_generation::built_page(&mut user.app);
+    let page = folder.with_extension("page");
+    let _ = std::fs::remove_dir_all(&page);
+    export_from_the_page(&mut user.app, &SavesTo(page.join("amp.spice")));
+    let saved = folder.with_extension("saved");
+    let _ = std::fs::remove_dir_all(&saved);
+    std::fs::create_dir_all(&saved).expect("a folder for the new deck");
+    assert!(
+        user.app
+            .state
+            .save_generated_as_deck_at(&saved.join("amp.spice")),
+        "New deck from netlist writes the deck"
+    );
+    // The new deck ends its last line, which the export leaves as the
+    // generator wrote it.
+    let deck = deck.trim_end_matches('\n');
+    for (route, folder, deck_text) in [
+        (
+            "Export on the Netlist page",
+            &page,
+            std::fs::read_to_string(page.join("amp.spice")).expect("the page's deck"),
+        ),
+        (
+            "New deck from netlist",
+            &saved,
+            std::fs::read_to_string(saved.join("amp.spice"))
+                .expect("the new deck")
+                .split_once('\n')
+                .expect("the new deck's title line")
+                .1
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(
+            deck_text.trim_end_matches('\n'),
+            deck,
+            "{route} writes File ▸ Export ▸ Netlist's deck"
+        );
+        let source = std::path::Path::new("amp_veriloga")
+            .join(CELL)
+            .join(format!("{CELL}.va"));
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&source)).expect("the source is beside the deck"),
+            MODULE,
+            "{route} writes the Verilog-A beside the deck"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     assert!(!deck.contains("__rspice_"), "{deck}");
     assert!(
         deck.lines()
@@ -146,7 +217,7 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
         .unwrap_or_else(|| panic!("the deck instantiates {alias}:\n{deck}"));
 
     let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
-        &deck,
+        deck,
         &path,
         rspice_results::run::SimulationRunLifecycle::Completed,
     );
@@ -368,6 +439,14 @@ fn a_netlist_exported_from_inside_a_block_is_named_after_its_design() {
             .any(|line| line.to_ascii_lowercase().starts_with(".subckt")),
         "the deck holds the block as a cell of the design:\n{deck}"
     );
+    assert_eq!(io.suggested.take(), Some(format!("{}.spice", top.cell)));
+
+    // The Netlist page's Export suggests the design's name too.
+    super::netlist_generation::built_page(&mut app);
+    let _ = std::fs::remove_dir_all(&folder);
+    let written = export_from_the_page(&mut app, &io);
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(written, Some(folder.join("design.spice")));
     assert_eq!(io.suggested.take(), Some(format!("{}.spice", top.cell)));
 }
 

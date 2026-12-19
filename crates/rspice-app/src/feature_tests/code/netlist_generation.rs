@@ -81,7 +81,7 @@ fn a_failed_generation_states_its_reason_with_a_full_ring_and_is_not_rebuilt() {
 /// The Netlist page's deck once the build it starts away from the frame has
 /// answered: the page opened, the build waited out, and the frame that
 /// publishes it drawn.
-fn built_page(app: &mut RSpiceApp) -> String {
+pub(super) fn built_page(app: &mut RSpiceApp) -> String {
     use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
     app.state.code.generated.inline = false;
     app.state

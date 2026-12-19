@@ -1548,7 +1548,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
         "rspice-app-services",
         &[
             ("io.rs", "file_exchange"),
-            ("io.rs", "generated_bundle"),
+            ("io.rs", "deck_bundle"),
             ("io.rs", "native_window"),
             ("io.rs", "project_io"),
             ("io.rs", "project_pack"),

@@ -10,13 +10,13 @@
 //! - `native_window` - Every window opened outside RSpice's own: the
 //!   desktop's file dialogs and message boxes, and the file manager
 //! - `schematic_io` - Schematic file save/load, and the workflows' I/O port
-//! - `generated_bundle` - Portable generated-netlist archive writing
+//! - `deck_bundle` - A deck and every file it reads, as one portable .zip
 //! - `waveform_io` - Waveform export (CSV, TSV, Touchstone)
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use rspice_output::durable_file;
+pub mod deck_bundle;
 pub mod file_exchange;
-pub mod generated_bundle;
 pub mod native_window;
 mod project_execution;
 pub mod project_io;
@@ -30,7 +30,6 @@ pub mod schematic_io;
 pub mod waveform_io;
 
 // Re-exports
-pub use generated_bundle::build_generated_bundle;
 pub use project_execution::{capture_execution_context, restore_execution_context};
 pub use project_io::{ProjectSimulationResults, ProjectSnapshot, load_project_file};
 #[cfg(any(test, feature = "test-support"))]

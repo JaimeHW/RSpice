@@ -180,7 +180,7 @@ fn unique_folder(base: String, taken: &mut HashSet<String>) -> String {
     folder
 }
 
-fn portable_name(name: &str) -> String {
+pub(crate) fn portable_name(name: &str) -> String {
     name.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {

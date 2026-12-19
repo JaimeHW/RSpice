@@ -29,7 +29,7 @@ impl ExportModelChecks {
     /// Make `check` away from the frame: it flattens the deck, which on a
     /// large design takes seconds. Where there are no threads, in the
     /// browser, it is made now.
-    fn start(&mut self, check: ExportModelCheck) {
+    fn start(&mut self, check: Arc<ExportModelCheck>) {
         let (sender, refusal) = mpsc::channel();
         self.0.push(Arc::new(Mutex::new(refusal)));
         rspice_app_services::workbench::platform::spawn_or_inline(move || {
@@ -61,10 +61,10 @@ impl ExportModelChecks {
 /// Check the deck an export wrote against the models Run reads, away from
 /// the frame; or, where the check cannot be made, say in the Console why
 /// the export did not check them.
-fn check_exported_models(
+pub(crate) fn check_exported_models(
     model: &mut Model,
     checks: &mut ExportModelChecks,
-    check: Result<ExportModelCheck, String>,
+    check: Result<Arc<ExportModelCheck>, String>,
     messages: MessageCatalog,
 ) {
     match check {
@@ -180,113 +180,134 @@ pub fn action_export_netlist_with_io(
             }
         };
     record_netlist_warnings_in(model, exported.warnings.clone());
+    let stem = model.export_file_stem("circuit");
+    let written = write_spice_deck(
+        model,
+        &exported.netlist,
+        &exported.model_library_veriloga,
+        SpiceDeckSave {
+            title: &messages.text(MessageId::NetlistExportNetlistTitle),
+            stem: &stem,
+        },
+        io,
+        messages,
+    );
+    match written {
+        Ok(Some(written)) => {
+            record_written_deck(model, &written, io, messages);
+            // Written as a netlister writes one, models left to the
+            // simulator; what Run refuses in it is said in Run's words once
+            // the check, away from the frame, has ended.
+            check_exported_models(model, checks, exported.model_check.map(Arc::new), messages);
+        }
+        // The reader cancelled the picker: nothing to say.
+        Ok(None) => {}
+        Err(error) => model.report_failure(failed, error),
+    }
+}
+
+/// What a deck in SPICE is saved as: the picker's title, and the name it
+/// suggests, before its extension.
+pub(crate) struct SpiceDeckSave<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) stem: &'a str,
+}
+
+/// A deck in SPICE written to the file the reader picked.
+pub(crate) struct WrittenDeck {
+    pub(crate) path: std::path::PathBuf,
+    /// How many Verilog-A source files were written beside it.
+    pub(crate) sources: usize,
+}
+
+/// Write `deck` in SPICE to the file the reader picks, with the Verilog-A
+/// sources it names copied beside it, in a folder named after the file, and
+/// named by their paths there: the deck File ▸ Export ▸ Netlist writes, and
+/// the Netlist page's Export. None when the reader cancelled the picker;
+/// why nothing was written when it could not be.
+pub(crate) fn write_spice_deck(
+    model: &Model,
+    deck: &str,
+    libraries: &[rspice_simulation::veriloga::ModelLibraryVerilogAFiles],
+    save: SpiceDeckSave<'_>,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    messages: MessageCatalog,
+) -> Result<Option<WrittenDeck>, String> {
     // Where a saved file cannot be opened again, a netlist that names its
     // Verilog-A sources beside it is refused before the file is asked for.
-    if !io.saved_paths_are_reopenable() {
-        match super::netlist_compat::spice_export(
-            &exported.netlist,
-            &model.workspace,
-            &exported.model_library_veriloga,
-            "netlist",
-        ) {
-            Ok(export) if export.sources.is_empty() => {}
-            Ok(_) => {
-                model.report_failure(
-                    failed,
-                    messages.text(MessageId::NetlistExportVerilogANeedsZip),
-                );
-                return;
-            }
-            Err(error) => {
-                model.report_failure(failed, error);
-                return;
-            }
-        }
+    if !io.saved_paths_are_reopenable()
+        && !super::netlist_compat::spice_export(deck, &model.workspace, libraries, "netlist")?
+            .sources
+            .is_empty()
+    {
+        return Err(messages.text(MessageId::NetlistExportVerilogANeedsZip));
     }
     let extension = "spice";
-    let default_name = format!("{}.{extension}", model.export_file_stem("circuit"));
-    let filter_name = messages.text(MessageId::NetlistNetlistFilter);
-
-    match io.show_save_dialog(SaveDialogConfig {
-        title: &messages.text(MessageId::NetlistExportNetlistTitle),
-        default_name: &default_name,
-        filter_name: &filter_name,
+    let Some(mut path) = io.show_save_dialog(SaveDialogConfig {
+        title: save.title,
+        default_name: &format!("{}.{extension}", save.stem),
+        filter_name: &messages.text(MessageId::NetlistNetlistFilter),
         filter_extensions: &[extension],
-    }) {
-        Ok(Some(mut path)) => {
-            crate::io::file_exchange::ensure_file_extension(&mut path, extension);
-
-            // The deck names its sources relative to where it was saved, so
-            // only now can it be written.
-            let deck_stem = path
-                .file_stem()
-                .map_or_else(|| "netlist".into(), |stem| stem.to_string_lossy());
-            let export = match super::netlist_compat::spice_export(
-                &exported.netlist,
-                &model.workspace,
-                &exported.model_library_veriloga,
-                &deck_stem,
-            ) {
-                Ok(export) => export,
-                Err(error) => {
-                    model.report_failure(failed, error);
-                    return;
-                }
-            };
-            let (netlist_content, sources) = (export.netlist, export.sources);
-            if !sources.is_empty() && !io.saved_paths_are_reopenable() {
-                model.report_failure(
-                    failed,
-                    messages.text(MessageId::NetlistExportVerilogANeedsZip),
-                );
-                return;
-            }
-            let folder = path.parent().map(std::path::Path::to_path_buf);
-            let export = io
-                .observe_destination(&path)
-                .and_then(|destination| io.write_text_file_observed(&destination, &netlist_content))
-                .and_then(|()| {
-                    sources.iter().try_for_each(|source| {
-                        let target = folder
-                            .as_deref()
-                            .unwrap_or(std::path::Path::new(""))
-                            .join(&source.relative_path);
-                        let destination = io.observe_destination(&target)?;
-                        io.write_text_file_observed(&destination, &source.content)
-                    })
-                });
-            match export {
-                Ok(()) => {
-                    let detail = (!sources.is_empty()).then(|| {
-                        messages.counted(
-                            sources.len(),
-                            MessageId::NetlistExportVerilogABesideSingular,
-                            MessageId::NetlistExportVerilogABeside,
-                        )
-                    });
-                    model.record(
-                        LogSeverity::Info,
-                        LogSource::Studio,
-                        crate::workbench::workflows::export_workflow::export_completion_message(
-                            &filter_name,
-                            &path,
-                            detail,
-                            io,
-                        ),
-                    );
-                    // Written as a netlister writes one, models left to the
-                    // simulator; what Run refuses in it is said in Run's
-                    // words once the check, away from the frame, has ended.
-                    check_exported_models(model, checks, exported.model_check, messages);
-                }
-                Err(e) => model.report_failure(failed, e.to_string()),
-            }
-        }
-        Ok(None) => {
-            // User cancelled - no message needed
-        }
-        Err(e) => model.report_failure(failed, e.to_string()),
+    })?
+    else {
+        return Ok(None);
+    };
+    crate::io::file_exchange::ensure_file_extension(&mut path, extension);
+    // The deck names its sources relative to where it was saved, so only
+    // now can it be written.
+    let deck_stem = path
+        .file_stem()
+        .map_or_else(|| "netlist".into(), |stem| stem.to_string_lossy());
+    let export =
+        super::netlist_compat::spice_export(deck, &model.workspace, libraries, &deck_stem)?;
+    if !export.sources.is_empty() && !io.saved_paths_are_reopenable() {
+        return Err(messages.text(MessageId::NetlistExportVerilogANeedsZip));
     }
+    let folder = path.parent().map(std::path::Path::to_path_buf);
+    io.observe_destination(&path)
+        .and_then(|destination| io.write_text_file_observed(&destination, &export.netlist))
+        .and_then(|()| {
+            export.sources.iter().try_for_each(|source| {
+                let target = folder
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new(""))
+                    .join(&source.relative_path);
+                let destination = io.observe_destination(&target)?;
+                io.write_text_file_observed(&destination, &source.content)
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(Some(WrittenDeck {
+        path,
+        sources: export.sources.len(),
+    }))
+}
+
+/// Say in the Console where `written` went, and how many Verilog-A files
+/// went beside it.
+pub(crate) fn record_written_deck(
+    model: &mut Model,
+    written: &WrittenDeck,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    messages: MessageCatalog,
+) {
+    let detail = (written.sources > 0).then(|| {
+        messages.counted(
+            written.sources,
+            MessageId::NetlistExportVerilogABesideSingular,
+            MessageId::NetlistExportVerilogABeside,
+        )
+    });
+    model.record(
+        LogSeverity::Info,
+        LogSource::Studio,
+        crate::workbench::workflows::export_workflow::export_completion_message(
+            &messages.text(MessageId::NetlistNetlistFilter),
+            &written.path,
+            detail,
+            io,
+        ),
+    );
 }
 
 #[cfg(test)]

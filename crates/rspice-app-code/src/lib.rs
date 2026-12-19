@@ -146,10 +146,7 @@ pub mod workbench {
         pub mod netlist_compat;
         pub mod netlist_export;
 
-        pub(crate) use netlist_export::{
-            action_export_generated_netlist_with_options, netlist_failure_text,
-            record_netlist_warnings_in,
-        };
+        pub(crate) use netlist_export::{netlist_failure_text, record_netlist_warnings_in};
     }
     pub mod slots {
         pub(crate) use rspice_app_services::workbench::slots::platform;

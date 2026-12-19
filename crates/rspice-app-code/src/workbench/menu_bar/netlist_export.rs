@@ -1,82 +1,88 @@
 //! Netlist menu actions.
 //!
-//! The Netlist workspace's export of the Generated netlist, and what the
+//! The Netlist workspace's export of the Generated netlist: the deck Run
+//! runs, written as File ▸ Export ▸ Netlist writes it, alone with its
+//! Verilog-A beside it or in a .zip with every file it reads. And what the
 //! deck's builds record beside it.
 
+use std::path::PathBuf;
+
+use super::netlist_actions::{
+    ExportModelChecks, SpiceDeckSave, check_exported_models, record_written_deck, write_spice_deck,
+};
 use crate::diagnostics::{LogSeverity, LogSource};
+use crate::io::deck_bundle::{BundledFile, IncludedFile, build_deck_bundle, bundled_includes};
+use crate::workbench::app_state::Model;
+use crate::workbench::surfaces::netlist::generation::{GeneratedBuilds, GeneratedDeckFiles};
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
 use crate::workbench::{MessageCatalog, MessageId};
 
-pub fn action_export_generated_netlist_with_options(
-    model: &mut crate::workbench::app_state::Model,
-    wb: &mut crate::workbench::state::WorkbenchSession,
-    bundle_dependencies: bool,
-    include_source_map: bool,
-    io: &(impl ExportWorkflowIo + ?Sized),
-) -> bool {
-    let messages = wb.messages();
-    let failed = messages.text(MessageId::NetlistExportFailedTitle);
-    let Some(document) = model.netlist_artifacts.generated_document.as_ref() else {
-        wb.prompt(messages.text(MessageId::NetlistExportNotGenerated));
-        return false;
-    };
-    let Some(artifact) = document.generated_artifact().cloned() else {
-        wb.prompt(messages.text(MessageId::NetlistExportNotANetlist));
-        return false;
-    };
-    if model.netlist_artifacts.generation_refusal.is_some()
-        || model.netlist_artifacts.generated_input_digest
-            != model.netlist_artifacts.current_generation_input_digest
-        || model.netlist_artifacts.generated_input_digest
-            != Some(artifact.provenance().input().digest())
-    {
-        wb.prompt(messages.text(MessageId::NetlistExportOutOfDate));
-        return false;
-    }
-    if include_source_map && !bundle_dependencies {
-        wb.prompt(messages.text(MessageId::NetlistExportSourceMapNeedsZip));
-        return false;
-    }
-    if !bundle_dependencies && !artifact.dependencies().is_empty() {
-        wb.prompt(messages.text(MessageId::NetlistExportIncludesNeedZip));
-        return false;
-    }
-    if !bundle_dependencies {
-        return publish_generated_source(model, &artifact, io, messages);
-    }
+/// How the Generated netlist leaves the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedExport {
+    /// The deck, with its Verilog-A beside it.
+    Deck,
+    /// A .zip of the deck and every file it reads, with the source map when
+    /// it is asked for.
+    Bundle { source_map: bool },
+}
 
-    let bundle = match crate::io::build_generated_bundle(&artifact, include_source_map) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            model.report_failure(failed, error.to_string());
-            return false;
+/// Export the Generated netlist shown, as `export` says, to the file the
+/// reader picks, named after the design unless they name it otherwise.
+/// None when the reader cancelled the picker; why nothing was written when
+/// it could not be, which the caller shows where the export was asked for.
+pub fn export_generated_netlist(
+    model: &mut Model,
+    checks: &mut ExportModelChecks,
+    builds: &GeneratedBuilds,
+    export: GeneratedExport,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    messages: MessageCatalog,
+) -> Result<Option<PathBuf>, String> {
+    let (artifact, files) = shown_generated(model, builds)
+        .ok_or_else(|| messages.text(MessageId::NetlistExportNotGenerated))?;
+    let stem = model.export_file_stem("circuit");
+    let check = files.model_check.clone();
+    let written = match export {
+        GeneratedExport::Deck => {
+            let Some(written) = write_spice_deck(
+                model,
+                artifact.source(),
+                &files.model_library_veriloga,
+                SpiceDeckSave {
+                    title: &messages.text(MessageId::NetlistExportGeneratedTitle),
+                    stem: &stem,
+                },
+                io,
+                messages,
+            )?
+            else {
+                return Ok(None);
+            };
+            record_written_deck(model, &written, io, messages);
+            written.path
         }
-    };
-    let default_name = format!(
-        "generated-{}.zip",
-        &artifact.content_digest().to_string()[..12]
-    );
-    let picked = io.show_save_dialog(SaveDialogConfig {
-        title: &messages.text(MessageId::NetlistExportGeneratedZipTitle),
-        default_name: &default_name,
-        filter_name: &messages.text(MessageId::NetlistZipFilter),
-        filter_extensions: &["zip"],
-    });
-    let Some(mut path) = (match picked {
-        Ok(path) => path,
-        Err(error) => {
-            model.report_failure(failed, error.to_string());
-            return false;
-        }
-    }) else {
-        return false;
-    };
-    crate::io::file_exchange::ensure_file_extension(&mut path, "zip");
-    let result = io.observe_destination(&path).and_then(|destination| {
-        io.write_bytes_file_observed(&destination, &bundle, "application/zip")
-    });
-    match result {
-        Ok(()) => {
+        GeneratedExport::Bundle { source_map } => {
+            let Some(mut path) = io.show_save_dialog(SaveDialogConfig {
+                title: &messages.text(MessageId::NetlistExportGeneratedZipTitle),
+                default_name: &format!("{stem}.zip"),
+                filter_name: &messages.text(MessageId::NetlistZipFilter),
+                filter_extensions: &["zip"],
+            })?
+            else {
+                return Ok(None);
+            };
+            crate::io::file_exchange::ensure_file_extension(&mut path, "zip");
+            let deck_stem = path.file_stem().map_or_else(
+                || "netlist".to_owned(),
+                |stem| stem.to_string_lossy().into_owned(),
+            );
+            let bundle = generated_bundle(model, artifact, files, &deck_stem, source_map)?;
+            io.observe_destination(&path)
+                .and_then(|destination| {
+                    io.write_bytes_file_observed(&destination, &bundle, "application/zip")
+                })
+                .map_err(|error| error.to_string())?;
             model.record(
                 LogSeverity::Info,
                 LogSource::Studio,
@@ -87,67 +93,91 @@ pub fn action_export_generated_netlist_with_options(
                     io,
                 ),
             );
-            true
+            path
         }
-        Err(error) => {
-            model.report_failure(failed, error.to_string());
-            false
-        }
-    }
+    };
+    // What Run refuses in the deck is said in Run's words once the check,
+    // away from the frame, has ended: the file was written all the same.
+    check_exported_models(model, checks, check, messages);
+    Ok(Some(written))
 }
 
-fn publish_generated_source(
-    model: &mut crate::workbench::app_state::Model,
+/// The Generated netlist shown and what its build read, when the page shows
+/// one.
+fn shown_generated<'a>(
+    model: &'a Model,
+    builds: &'a GeneratedBuilds,
+) -> Option<(&'a crate::state::GeneratedArtifact, &'a GeneratedDeckFiles)> {
+    let document = model.netlist_artifacts.generated_document.as_ref()?;
+    Some((document.generated_artifact()?, builds.files_of(document)?))
+}
+
+/// The .zip of the Generated netlist `artifact` named `stem`: the deck as
+/// File ▸ Export ▸ Netlist writes it, its Verilog-A, every file it includes,
+/// and its source map when `source_map` asks for it.
+fn generated_bundle(
+    model: &Model,
     artifact: &crate::state::GeneratedArtifact,
-    io: &(impl ExportWorkflowIo + ?Sized),
+    files: &GeneratedDeckFiles,
+    stem: &str,
+    source_map: bool,
+) -> Result<Vec<u8>, String> {
+    let export = super::netlist_compat::spice_export(
+        artifact.source(),
+        &model.workspace,
+        &files.model_library_veriloga,
+        stem,
+    )?;
+    let stem = super::netlist_compat::portable_name(stem);
+    let deck_path = format!("{stem}.spice");
+    let beside = export
+        .sources
+        .into_iter()
+        .map(|source| BundledFile {
+            path: source.relative_path,
+            text: source.content,
+        })
+        .collect::<Vec<_>>();
+    let includes = files
+        .includes
+        .iter()
+        .map(|include| IncludedFile {
+            owner: include.owner_path(),
+            line: include.directive_line(),
+            path: include.resolved_path(),
+            text: include.source(),
+        })
+        .collect::<Vec<_>>();
+    let (deck, included) = bundled_includes(&export.netlist, None, &deck_path, &beside, &includes)?;
+    let mut members = beside;
+    members.extend(included);
+    let map = source_map.then(|| {
+        serde_json::json!({
+            "schema": "rspice-generated-source-map/v1",
+            "deck": deck_path,
+            "entries": artifact.source_map(),
+        })
+    });
+    build_deck_bundle(&deck_path, &deck, &members, map.as_ref())
+}
+
+/// The Generated netlist shown as a deck file named `stem`, and the
+/// Verilog-A sources to write beside it, as Export writes them: what Save
+/// netlist as a new deck writes.
+pub fn generated_deck_file(
+    model: &Model,
+    builds: &GeneratedBuilds,
+    stem: &str,
     messages: MessageCatalog,
-) -> bool {
-    let failed = messages.text(MessageId::NetlistExportFailedTitle);
-    let source = artifact.source();
-    let extension = "spice";
-    let filter_name = messages.text(MessageId::NetlistNetlistFilter);
-    let default_name = format!(
-        "generated-{}.{}",
-        &artifact.content_digest().to_string()[..12],
-        extension
-    );
-    let Some(mut path) = (match io.show_save_dialog(SaveDialogConfig {
-        title: &messages.text(MessageId::NetlistExportGeneratedTitle),
-        default_name: &default_name,
-        filter_name: &filter_name,
-        filter_extensions: &[extension],
-    }) {
-        Ok(path) => path,
-        Err(error) => {
-            model.report_failure(failed, error.to_string());
-            return false;
-        }
-    }) else {
-        return false;
-    };
-    crate::io::file_exchange::ensure_file_extension(&mut path, extension);
-    let result = io
-        .observe_destination(&path)
-        .and_then(|destination| io.write_text_file_observed(&destination, source));
-    match result {
-        Ok(()) => {
-            model.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                crate::workbench::workflows::export_workflow::export_completion_message(
-                    &filter_name,
-                    &path,
-                    None,
-                    io,
-                ),
-            );
-            true
-        }
-        Err(error) => {
-            model.report_failure(failed, error.to_string());
-            false
-        }
-    }
+) -> Result<super::netlist_compat::NetlistExport, String> {
+    let (artifact, files) = shown_generated(model, builds)
+        .ok_or_else(|| messages.text(MessageId::NetlistExportNotGenerated))?;
+    super::netlist_compat::spice_export(
+        artifact.source(),
+        &model.workspace,
+        &files.model_library_veriloga,
+        stem,
+    )
 }
 
 /// One Console line for a deck the reader asked for that could not be written:
@@ -157,84 +187,8 @@ pub fn netlist_failure_text(action: &str, reasons: &[String]) -> String {
 }
 
 /// The shell's `record_netlist_warnings`, in the model's Console.
-pub fn record_netlist_warnings_in(
-    model: &mut crate::workbench::app_state::Model,
-    warnings: Vec<String>,
-) {
+pub fn record_netlist_warnings_in(model: &mut Model, warnings: Vec<String>) {
     for warning in warnings {
-        model.record(
-            crate::diagnostics::LogSeverity::Warning,
-            crate::diagnostics::LogSource::Studio,
-            warning,
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What the export wrote, and where.
-    #[derive(Default)]
-    struct CaptureIo {
-        written: std::cell::RefCell<Option<(std::path::PathBuf, String)>>,
-    }
-
-    impl ExportWorkflowIo for CaptureIo {
-        fn show_save_dialog(
-            &self,
-            _config: SaveDialogConfig<'_>,
-        ) -> Result<Option<std::path::PathBuf>, String> {
-            Ok(Some(std::path::PathBuf::from("generated")))
-        }
-
-        fn write_text_file(&self, path: &std::path::Path, contents: &str) -> Result<(), String> {
-            self.written
-                .replace(Some((path.to_path_buf(), contents.to_owned())));
-            Ok(())
-        }
-
-        fn write_waveform_csv(
-            &self,
-            _dataset: &crate::io::WaveformDataset,
-            _path: &std::path::Path,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn saved_paths_are_reopenable(&self) -> bool {
-            false
-        }
-    }
-
-    #[test]
-    fn spice_generated_exports_preserve_exact_source_bytes() {
-        use crate::product::{ContentDigest, ObjectRevision};
-        use crate::state::{GeneratedArtifact, GeneratedProvenance, GenerationInput};
-
-        let source = "title μ\r\nR1 out 0 1k\r\n.end\r\n";
-        let artifact = GeneratedArtifact::try_from_utf8(
-            GeneratedProvenance::try_new(
-                "export-test",
-                GenerationInput::new(ObjectRevision::INITIAL, ContentDigest::from_bytes([7; 32])),
-            )
-            .expect("provenance"),
-            source.as_bytes().to_vec(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .expect("artifact");
-        let mut model = crate::workbench::app_state::Model::session_start();
-        let io = CaptureIo::default();
-
-        assert!(publish_generated_source(
-            &mut model,
-            &artifact,
-            &io,
-            MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
-        ));
-        let (path, written) = io.written.take().expect("the deck is written");
-        assert_eq!(written.as_bytes(), source.as_bytes());
-        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("spice"));
+        model.record(LogSeverity::Warning, LogSource::Studio, warning);
     }
 }
