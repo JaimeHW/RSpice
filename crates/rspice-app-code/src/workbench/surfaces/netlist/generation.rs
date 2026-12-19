@@ -448,6 +448,9 @@ pub struct GeneratedBuilds {
     pub reveal_selection: bool,
 }
 
+// Derivable only in a desktop build without test support: tests and the
+// browser build in the frame, so `inline` starts true there.
+#[allow(clippy::derivable_impls)]
 impl Default for GeneratedBuilds {
     fn default() -> Self {
         Self {
