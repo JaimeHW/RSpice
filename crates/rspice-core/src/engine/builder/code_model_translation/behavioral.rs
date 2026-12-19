@@ -2,33 +2,41 @@
 //!
 //! A code model whose output is an algebraic function of its inputs becomes
 //! one B source, named and connected as the A-card's output. Its expression
-//! follows the code model's branches one for one, so its value is the code
-//! model's, and its partials are the expression's own derivatives.
-//!
-//! The text means the same under every expression dialect: numbers are
-//! written in full, and only arithmetic, comparisons, `&&`, `? :`, `V()` and
-//! `I()` appear, never `^` or a logarithm.
+//! tree follows the code model's branches one for one, so its value is the
+//! code model's, and its partials are the tree's own derivatives. The tree
+//! is built here and handed to the build under the source's name, so it
+//! reads the deck's nodes and branches by name whatever characters those
+//! names hold; nothing is spelled as text and parsed back.
 
 use super::*;
-use crate::expr::{Expr, parse_expression_strict};
+use crate::expr::{BinaryOp, Expr, Function};
 
-/// `value` as an operand that reads back as the same double. Callers pass
-/// finite values only.
-fn number(value: f64) -> String {
-    debug_assert!(value.is_finite(), "{value} has no literal");
-    if value.is_sign_negative() {
-        format!("(-{:e})", -value)
-    } else {
-        format!("{value:e}")
+fn constant(value: f64) -> Expr {
+    Expr::Const(value)
+}
+
+fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    Expr::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
     }
 }
 
-/// `+value`, or nothing for zero.
-fn plus(value: f64) -> String {
+/// `condition ? then : otherwise`.
+fn choose(condition: Expr, then: Expr, otherwise: Expr) -> Expr {
+    Expr::Function {
+        func: Function::If,
+        args: vec![condition, then, otherwise],
+    }
+}
+
+/// `left + value`, or `left` itself for zero.
+fn plus(left: Expr, value: f64) -> Expr {
     if value == 0.0 {
-        String::new()
+        left
     } else {
-        format!("+{}", number(value))
+        left + constant(value)
     }
 }
 
@@ -43,86 +51,87 @@ fn finite(owner: &str, model: &str, what: &str, value: f64) -> Result<f64, Simul
     }
 }
 
-/// Whether `probe(name)` reads back as `name` itself.
-fn spells(probe: char, name: &str) -> bool {
-    match parse_expression_strict(&format!("{probe}({name})")) {
-        Ok(Expr::NodeVoltage(read) | Expr::BranchCurrent(read)) => read == name,
-        _ => false,
-    }
-}
-
 /// ngspice's `cm_smooth_corner`: the parabola tangent to the line of slope
 /// `lower` through (x0, y0) at x0 − d and to the line of slope `upper` at
-/// x0 + d. It is written y0 + lower·(x − x0) + (upper − lower)·u²/(4d) with
+/// x0 + d. It is y0 + lower·(x − x0) + (upper − lower)·u²/(4d) with
 /// u = x − x0 + d, which keeps its rounding near the corner wherever the
 /// corner is.
-fn corner(x: &str, x0: &str, y0: &str, d: &str, lower: f64, upper: f64) -> String {
-    let u = format!("({x}-{x0}+{d})");
+fn corner(x: &Expr, x0: &Expr, y0: &Expr, d: &Expr, lower: f64, upper: f64) -> Expr {
+    let u = x.clone() - x0.clone() + d.clone();
     let linear = if lower == 0.0 {
-        String::new()
+        y0.clone()
     } else {
-        format!("+{}*({x}-{x0})", number(lower))
+        y0.clone() + constant(lower) * (x.clone() - x0.clone())
     };
-    format!("({y0}{linear}+{}*{u}*{u}/(4*{d}))", number(upper - lower))
+    linear + constant(upper - lower) * u.clone() * u / (constant(4.0) * d.clone())
+}
+
+/// A plain-text rendering of `expression` for the element's record: what
+/// the resistor-current and lead-meter passes scan for `I(name)`, and what a
+/// reader of the flattened deck sees. The build compiles the tree itself.
+fn describe(expression: &Expr) -> String {
+    match expression {
+        Expr::Const(value) if value.is_sign_negative() => format!("(-{:e})", -value),
+        Expr::Const(value) => format!("{value:e}"),
+        Expr::NodeVoltage(node) => format!("V({node})"),
+        Expr::BranchCurrent(branch) => format!("I({branch})"),
+        Expr::Binary { op, left, right } => {
+            let symbol = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                BinaryOp::Lt => "<",
+                BinaryOp::Le => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::Ge => ">=",
+                BinaryOp::And => " && ",
+                _ => return format!("{op:?}({}, {})", describe(left), describe(right)),
+            };
+            format!("({}{symbol}{})", describe(left), describe(right))
+        }
+        Expr::Function {
+            func: Function::If,
+            args,
+        } => format!(
+            "({} ? {} : {})",
+            describe(&args[0]),
+            describe(&args[1]),
+            describe(&args[2])
+        ),
+        Expr::Unary { op, operand } => format!("({op:?} {})", describe(operand)),
+        Expr::Function { func, args } => format!(
+            "{func:?}({})",
+            args.iter().map(describe).collect::<Vec<_>>().join(", ")
+        ),
+        Expr::Time => "time".to_string(),
+        other => format!("{other:?}"),
+    }
 }
 
 impl Emitter<'_> {
-    /// The expression that reads `signal`, or `None` when a name it needs is
-    /// one no expression can spell. A deck node or branch whose name an
-    /// expression cannot spell is read through a unity buffer onto a private
-    /// node.
-    fn read(&mut self, signal: &Signal) -> Option<String> {
-        let kind = match signal {
-            Signal::Voltage { pos, neg } => {
-                if spells('V', pos) && (neg == "0" || spells('V', neg)) {
-                    return Some(if neg == "0" {
-                        format!("V({pos})")
-                    } else {
-                        format!("V({pos},{neg})")
-                    });
-                }
-                ElementKind::Vcvs {
-                    gain: 1.0,
-                    gain_expr: None,
-                    control_nodes: (pos.clone(), neg.clone()),
-                }
-            }
-            Signal::Branch(name) => {
-                if spells('I', name) {
-                    return Some(format!("I({name})"));
-                }
-                ElementKind::Ccvs {
-                    transresistance: 1.0,
-                    transresistance_expr: None,
-                    control_element: name.clone(),
-                }
-            }
-            Signal::SensedCurrent { .. } => {
-                let Control::Branch(sense) = self.control(signal) else {
-                    return None;
-                };
-                return spells('I', &sense).then(|| format!("I({sense})"));
-            }
-        };
-        let node = self.hidden_name("in");
-        let buffer = self.hidden_name("buffer");
-        self.push(
-            buffer,
-            vec![node.clone(), "0".to_string()],
-            kind,
-            CodeModelTranslationRole::Helper,
-        );
-        spells('V', &node).then(|| format!("V({node})"))
+    /// The expression that reads `signal`.
+    fn read(&mut self, signal: &Signal) -> Expr {
+        match signal {
+            Signal::Voltage { pos, neg } if neg == "0" => Expr::voltage(pos.clone()),
+            Signal::Voltage { pos, neg } => Expr::voltage(pos.clone()) - Expr::voltage(neg.clone()),
+            Signal::Branch(name) => Expr::current(name.clone()),
+            Signal::SensedCurrent { .. } => match self.control(signal) {
+                Control::Branch(sense) => Expr::current(sense),
+                Control::Voltage(..) => unreachable!("a sensed current reads a branch"),
+            },
+        }
     }
 
     /// Drive `output` with `expression`: the principal element.
-    fn drive_behavioral(&mut self, output: &Drive, expression: String) {
+    fn drive_behavioral(&mut self, output: &Drive, expression: Expr) {
+        let text = describe(&expression);
         let (pos, neg, kind) = match output {
             Drive::Voltage { pos, neg } => (
                 pos,
                 neg,
                 ElementKind::BehavioralVoltage {
-                    expression,
+                    expression: text,
                     tc1: 0.0,
                     tc2: 0.0,
                     multiplicity: SourceMultiplicity::default(),
@@ -133,7 +142,7 @@ impl Emitter<'_> {
                 pos,
                 neg,
                 ElementKind::BehavioralCurrent {
-                    expression,
+                    expression: text,
                     tc1: 0.0,
                     tc2: 0.0,
                     multiplicity: SourceMultiplicity::default(),
@@ -148,6 +157,7 @@ impl Emitter<'_> {
             kind,
             CodeModelTranslationRole::Principal,
         );
+        self.expression = Some(expression);
     }
 }
 
@@ -160,14 +170,14 @@ pub(super) fn translate_mult(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
     instance: &XspiceInstance,
-) -> Result<bool, SimulationError> {
+) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let inputs = ports.require(owner, "mult", "in", ports.vector_input("in"))?;
     let output = ports.require(owner, "mult", "out", ports.output("out"))?;
     let in_gain = instance.real_vector_param("in_gain").unwrap_or(&[]);
     let in_offset = instance.real_vector_param("in_offset").unwrap_or(&[]);
     let mut scale = 1.0;
-    let mut factors = Vec::with_capacity(inputs.len());
+    let mut product: Option<Expr> = None;
     for (index, input) in inputs.iter().enumerate() {
         let gain = finite(
             owner,
@@ -182,10 +192,11 @@ pub(super) fn translate_mult(
             in_offset.get(index).copied().unwrap_or(0.0),
         )?;
         scale *= gain;
-        let Some(read) = emitter.read(input) else {
-            return Ok(false);
-        };
-        factors.push(format!("({read}{})", plus(offset)));
+        let factor = plus(emitter.read(input), offset);
+        product = Some(match product {
+            Some(product) => product * factor,
+            None => factor,
+        });
     }
     let scale = finite(
         owner,
@@ -193,14 +204,10 @@ pub(super) fn translate_mult(
         "the product of its gains",
         scale * instance.param("out_gain"),
     )?;
-    let expression = format!(
-        "{}*{}{}",
-        factors.join("*"),
-        number(scale),
-        plus(instance.param("out_offset"))
-    );
+    let product = product.unwrap_or_else(|| constant(1.0));
+    let expression = plus(product * constant(scale), instance.param("out_offset"));
     emitter.drive_behavioral(&output, expression);
-    Ok(true)
+    Ok(())
 }
 
 /// `divide`: out = out_gain·(num + num_offset)·num_gain / D + out_offset,
@@ -213,7 +220,7 @@ pub(super) fn translate_divide(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
     instance: &XspiceInstance,
-) -> Result<bool, SimulationError> {
+) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let num = ports.require(owner, "divide", "num", ports.input("num"))?;
     let den = ports.require(owner, "divide", "den", ports.input("den"))?;
@@ -241,50 +248,51 @@ pub(super) fn translate_divide(
         "den_lower_limit - den_domain",
         limit - domain,
     )?;
-    let (Some(num), Some(den)) = (emitter.read(&num), emitter.read(&den)) else {
-        return Ok(false);
-    };
-    let n = format!(
-        "(({num}{})*{})",
-        plus(instance.param("num_offset")),
-        number(instance.param("num_gain"))
-    );
-    let d = format!(
-        "(({den}{})*{})",
-        plus(instance.param("den_offset")),
-        number(instance.param("den_gain"))
-    );
+    let num = emitter.read(&num);
+    let den = emitter.read(&den);
+    let n = plus(num, instance.param("num_offset")) * constant(instance.param("num_gain"));
+    let d = plus(den, instance.param("den_offset")) * constant(instance.param("den_gain"));
     let (positive, negative) = if domain > 0.0 {
-        let width = number(domain);
+        let width = constant(domain);
+        let (at, at_negative) = (constant(limit), constant(-limit));
         (
-            format!(
-                "({d}>{} ? {} : {})",
-                number(lower),
-                corner(&d, &number(limit), &number(limit), &width, 0.0, 1.0),
-                number(limit)
+            choose(
+                binary(BinaryOp::Gt, d.clone(), constant(lower)),
+                corner(&d, &at, &at, &width, 0.0, 1.0),
+                at,
             ),
-            format!(
-                "({d}<{} ? {} : {})",
-                number(-lower),
-                corner(&d, &number(-limit), &number(-limit), &width, 0.0, 1.0),
-                number(-limit)
+            choose(
+                binary(BinaryOp::Lt, d.clone(), constant(-lower)),
+                corner(&d, &at_negative, &at_negative, &width, 0.0, 1.0),
+                at_negative,
             ),
         )
     } else {
-        (number(limit), number(-limit))
+        (constant(limit), constant(-limit))
     };
-    let held = format!(
-        "(({d}<{} && {d}>=0) ? {positive} : (({d}>{} && {d}<0) ? {negative} : {d}))",
-        number(upper),
-        number(-upper)
+    let held = choose(
+        binary(
+            BinaryOp::And,
+            binary(BinaryOp::Lt, d.clone(), constant(upper)),
+            binary(BinaryOp::Ge, d.clone(), constant(0.0)),
+        ),
+        positive,
+        choose(
+            binary(
+                BinaryOp::And,
+                binary(BinaryOp::Gt, d.clone(), constant(-upper)),
+                binary(BinaryOp::Lt, d.clone(), constant(0.0)),
+            ),
+            negative,
+            d,
+        ),
     );
-    let expression = format!(
-        "{n}*{}/{held}{}",
-        number(instance.param("out_gain")),
-        plus(instance.param("out_offset"))
+    let expression = plus(
+        n * constant(instance.param("out_gain")) / held,
+        instance.param("out_offset"),
     );
     emitter.drive_behavioral(&output, expression);
-    Ok(true)
+    Ok(())
 }
 
 /// `limit`: out = gain·(in_offset + in), held between out_lower_limit and
@@ -295,7 +303,7 @@ pub(super) fn translate_limit(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
     instance: &XspiceInstance,
-) -> Result<bool, SimulationError> {
+) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "limit", "in", ports.input("in"))?;
     let output = ports.require(owner, "limit", "out", ports.output("out"))?;
@@ -322,101 +330,122 @@ pub(super) fn translate_limit(
     for (what, value) in thresholds {
         finite(owner, "limit", what, value)?;
     }
-    let Some(read) = emitter.read(&input) else {
-        return Ok(false);
-    };
-    let raw = format!(
-        "({}*({}+{read}))",
-        number(instance.param("gain")),
-        number(instance.param("in_offset"))
-    );
-    let (low_text, high_text, width) = (number(low), number(high), number(range));
+    let read = emitter.read(&input);
+    let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + read);
+    let (low_value, high_value, width) = (constant(low), constant(high), constant(range));
     let (below, above) = if range > 0.0 {
         (
-            format!(
-                "({raw}>{} ? {} : {low_text})",
-                number(low - range),
-                corner(&raw, &low_text, &low_text, &width, 0.0, 1.0)
+            choose(
+                binary(BinaryOp::Gt, raw.clone(), constant(low - range)),
+                corner(&raw, &low_value, &low_value, &width, 0.0, 1.0),
+                low_value,
             ),
-            format!(
-                "({raw}<{} ? {} : {high_text})",
-                number(high + range),
-                corner(&raw, &high_text, &high_text, &width, 1.0, 0.0)
+            choose(
+                binary(BinaryOp::Lt, raw.clone(), constant(high + range)),
+                corner(&raw, &high_value, &high_value, &width, 1.0, 0.0),
+                high_value,
             ),
         )
     } else {
-        (low_text, high_text)
+        (low_value, high_value)
     };
-    let expression = format!(
-        "({raw}<{} ? {below} : ({raw}>{} ? {above} : {raw}))",
-        number(low + range),
-        number(high - range)
+    let expression = choose(
+        binary(BinaryOp::Lt, raw.clone(), constant(low + range)),
+        below,
+        choose(
+            binary(BinaryOp::Gt, raw.clone(), constant(high - range)),
+            above,
+            raw,
+        ),
     );
     emitter.drive_behavioral(&output, expression);
-    Ok(true)
+    Ok(())
 }
 
 /// `climit`: `limit` with its limits read from inputs, cntl_lower +
 /// lower_delta and cntl_upper − upper_delta, and its range a fraction of
 /// their span with `fraction`. Limits that leave no linear range give 0, as
-/// the code model does. The partials toward the controls are the
-/// expression's own; ngspice's inside the corners are an approximation.
+/// the code model does. The partials toward the controls are the tree's
+/// own; ngspice's inside the corners are a smoothed step instead.
 pub(super) fn translate_climit(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
     instance: &XspiceInstance,
-) -> Result<bool, SimulationError> {
+) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "climit", "in", ports.input("in"))?;
     let upper = ports.require(owner, "climit", "cntl_upper", ports.input("cntl_upper"))?;
     let lower = ports.require(owner, "climit", "cntl_lower", ports.input("cntl_lower"))?;
     let output = ports.require(owner, "climit", "out", ports.output("out"))?;
-    let (Some(input), Some(upper), Some(lower)) = (
-        emitter.read(&input),
-        emitter.read(&upper),
-        emitter.read(&lower),
-    ) else {
-        return Ok(false);
-    };
-    let raw = format!(
-        "({}*({}+{input}))",
-        number(instance.param("gain")),
-        number(instance.param("in_offset"))
-    );
-    let low = format!("({lower}{})", plus(instance.param("lower_delta")));
-    let high = format!("({upper}-{})", number(instance.param("upper_delta")));
+    let input = emitter.read(&input);
+    let upper = emitter.read(&upper);
+    let lower = emitter.read(&lower);
+    let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + input);
+    let low = plus(lower, instance.param("lower_delta"));
+    let high = upper - constant(instance.param("upper_delta"));
     let limit_range = instance.param("limit_range");
     let fraction = instance.param("fraction") > 0.5;
     let range = if fraction {
-        format!("({}*({high}-{low}))", number(limit_range))
+        constant(limit_range) * (high.clone() - low.clone())
     } else {
-        number(limit_range)
+        constant(limit_range)
     };
-    let threshold_upper = format!("({high}-{range})");
-    let threshold_lower = format!("({low}+{range})");
+    let threshold_upper = high.clone() - range.clone();
+    let threshold_lower = low.clone() + range.clone();
     let (below, above) = if fraction || limit_range > 0.0 {
-        let positive = if fraction {
-            format!(" && {range}>0")
-        } else {
-            String::new()
+        // With `fraction` the range is read, and a span of zero or less has
+        // no corner.
+        let guarded = |condition: Expr| {
+            if fraction {
+                binary(
+                    BinaryOp::And,
+                    condition,
+                    binary(BinaryOp::Gt, range.clone(), constant(0.0)),
+                )
+            } else {
+                condition
+            }
         };
         (
-            format!(
-                "(({raw}>{low}-{range}{positive}) ? {} : {low})",
-                corner(&raw, &low, &low, &range, 0.0, 1.0)
+            choose(
+                guarded(binary(
+                    BinaryOp::Gt,
+                    raw.clone(),
+                    low.clone() - range.clone(),
+                )),
+                corner(&raw, &low, &low, &range, 0.0, 1.0),
+                low.clone(),
             ),
-            format!(
-                "(({raw}<{high}+{range}{positive}) ? {} : {high})",
-                corner(&raw, &high, &high, &range, 1.0, 0.0)
+            choose(
+                guarded(binary(
+                    BinaryOp::Lt,
+                    raw.clone(),
+                    high.clone() + range.clone(),
+                )),
+                corner(&raw, &high, &high, &range, 1.0, 0.0),
+                high.clone(),
             ),
         )
     } else {
-        (low.clone(), high.clone())
+        (low, high)
     };
-    let expression = format!(
-        "({threshold_upper}<{threshold_lower} ? 0 : ({raw}<{threshold_lower} ? {below} : \
-         ({raw}>{threshold_upper} ? {above} : {raw})))"
+    let expression = choose(
+        binary(
+            BinaryOp::Lt,
+            threshold_upper.clone(),
+            threshold_lower.clone(),
+        ),
+        constant(0.0),
+        choose(
+            binary(BinaryOp::Lt, raw.clone(), threshold_lower),
+            below,
+            choose(
+                binary(BinaryOp::Gt, raw.clone(), threshold_upper),
+                above,
+                raw,
+            ),
+        ),
     );
     emitter.drive_behavioral(&output, expression);
-    Ok(true)
+    Ok(())
 }

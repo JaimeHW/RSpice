@@ -7484,6 +7484,7 @@ impl Engine {
         )?;
         circuit.translated_transfers = translations.transfers;
         let translated_lines = translations.lines;
+        let mut translated_expressions = translations.expressions;
         circuit.translated_ground_referents = translations.connecting_ground;
         geometry_scale::scale_instance_geometry(
             &mut flat_elements,
@@ -10777,35 +10778,45 @@ impl Engine {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
                     let branch = circuit.allocate_branch_named(&element.name);
-                    let prepared_expression = prepare_temperature_scaled_behavioral_expression(
-                        expression,
-                        &netlist.params,
-                        self.config.temperature,
-                        netlist.options.tnom.unwrap_or(27.0),
-                        *tc1,
-                        *tc2,
-                    )
-                    .map_err(|e| {
-                        SimulationError::Circuit(format!(
-                            "Behavioral source '{}': {}",
-                            element.name, e
-                        ))
-                    })?;
-                    let xyce_source_semantics = self.config.spice_dialect == SpiceDialect::Xyce
-                        || netlist.params.expression_dialect()
-                            == crate::config::ExpressionDialect::Xyce;
-                    let multiplicity = resolved_source_multiplicity(
-                        &element.name,
-                        multiplicity,
-                        xyce_source_semantics,
-                    )?;
-                    let prepared_expression = if xyce_source_semantics {
-                        prepared_expression
+                    // A translated code model's tree is built in code, with no
+                    // temperature coefficient and a single copy.
+                    let translated = translated_expressions.remove(&element.name);
+                    let mut bvs = if let Some(tree) = translated {
+                        crate::device::BehavioralVoltageSource::from_expression(
+                            element.name.clone(),
+                            np,
+                            nn,
+                            branch,
+                            tree,
+                        )
                     } else {
-                        scale_behavioral_expression(prepared_expression, multiplicity)
-                    };
-
-                    let mut bvs =
+                        let prepared_expression = prepare_temperature_scaled_behavioral_expression(
+                            expression,
+                            &netlist.params,
+                            self.config.temperature,
+                            netlist.options.tnom.unwrap_or(27.0),
+                            *tc1,
+                            *tc2,
+                        )
+                        .map_err(|e| {
+                            SimulationError::Circuit(format!(
+                                "Behavioral source '{}': {}",
+                                element.name, e
+                            ))
+                        })?;
+                        let xyce_source_semantics = self.config.spice_dialect == SpiceDialect::Xyce
+                            || netlist.params.expression_dialect()
+                                == crate::config::ExpressionDialect::Xyce;
+                        let multiplicity = resolved_source_multiplicity(
+                            &element.name,
+                            multiplicity,
+                            xyce_source_semantics,
+                        )?;
+                        let prepared_expression = if xyce_source_semantics {
+                            prepared_expression
+                        } else {
+                            scale_behavioral_expression(prepared_expression, multiplicity)
+                        };
                         crate::device::BehavioralVoltageSource::new_with_source_path_and_limits(
                             element.name.clone(),
                             np,
@@ -10815,7 +10826,8 @@ impl Engine {
                             netlist.source_path.as_deref(),
                             self.config.resource_limits,
                         )
-                        .map_err(SimulationError::Circuit)?;
+                        .map_err(SimulationError::Circuit)?
+                    };
                     bvs.set_temperature(crate::constants::kelvin_to_celsius(
                         self.config.temperature,
                     ));
@@ -10833,32 +10845,39 @@ impl Engine {
                 } => {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
-                    let prepared_expression = prepare_temperature_scaled_behavioral_expression(
-                        expression,
-                        &netlist.params,
-                        self.config.temperature,
-                        netlist.options.tnom.unwrap_or(27.0),
-                        *tc1,
-                        *tc2,
-                    )
-                    .map_err(|e| {
-                        SimulationError::Circuit(format!(
-                            "Behavioral source '{}': {}",
-                            element.name, e
-                        ))
-                    })?;
-                    let xyce_source_semantics = self.config.spice_dialect == SpiceDialect::Xyce
-                        || netlist.params.expression_dialect()
-                            == crate::config::ExpressionDialect::Xyce;
-                    let multiplicity = resolved_source_multiplicity(
-                        &element.name,
-                        multiplicity,
-                        xyce_source_semantics,
-                    )?;
-                    let prepared_expression =
-                        scale_behavioral_expression(prepared_expression, multiplicity);
-
-                    let mut bcs =
+                    let translated = translated_expressions.remove(&element.name);
+                    let mut bcs = if let Some(tree) = translated {
+                        crate::device::BehavioralCurrentSource::from_expression(
+                            element.name.clone(),
+                            np,
+                            nn,
+                            tree,
+                        )
+                    } else {
+                        let prepared_expression = prepare_temperature_scaled_behavioral_expression(
+                            expression,
+                            &netlist.params,
+                            self.config.temperature,
+                            netlist.options.tnom.unwrap_or(27.0),
+                            *tc1,
+                            *tc2,
+                        )
+                        .map_err(|e| {
+                            SimulationError::Circuit(format!(
+                                "Behavioral source '{}': {}",
+                                element.name, e
+                            ))
+                        })?;
+                        let xyce_source_semantics = self.config.spice_dialect == SpiceDialect::Xyce
+                            || netlist.params.expression_dialect()
+                                == crate::config::ExpressionDialect::Xyce;
+                        let multiplicity = resolved_source_multiplicity(
+                            &element.name,
+                            multiplicity,
+                            xyce_source_semantics,
+                        )?;
+                        let prepared_expression =
+                            scale_behavioral_expression(prepared_expression, multiplicity);
                         crate::device::BehavioralCurrentSource::new_with_source_path_and_limits(
                             element.name.clone(),
                             np,
@@ -10867,7 +10886,8 @@ impl Engine {
                             netlist.source_path.as_deref(),
                             self.config.resource_limits,
                         )
-                        .map_err(SimulationError::Circuit)?;
+                        .map_err(SimulationError::Circuit)?
+                    };
                     bcs.set_temperature(crate::constants::kelvin_to_celsius(
                         self.config.temperature,
                     ));

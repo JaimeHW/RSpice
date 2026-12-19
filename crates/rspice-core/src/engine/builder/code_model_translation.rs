@@ -15,9 +15,8 @@
 //! model's own declarations and `init`, exactly as the host does, so a deck
 //! the code model refuses is refused with the same words. An instance a
 //! translation cannot carry is refused with the reason. Only a `tline` whose
-//! attenuation is a gain, `capacitoric` and `inductoric` under `.option
-//! ramptime`, whose ramp no native element makes, and a nonlinear model
-//! whose private node names no expression can spell stay on the code-model
+//! attenuation is a gain, and `capacitoric` and `inductoric` under `.option
+//! ramptime`, whose ramp no native element makes, stay on the code-model
 //! host.
 
 mod behavioral;
@@ -55,6 +54,10 @@ pub(super) struct Translations {
     /// The translated A-cards whose ports connect node 0, as the code-model
     /// host's ground census reads them.
     pub(super) connecting_ground: Vec<String>,
+    /// The expression trees of the behavioural sources translations drive,
+    /// by element name. The build compiles these rather than the elements'
+    /// text, which only describes them.
+    pub(super) expressions: HashMap<String, crate::expr::Expr>,
 }
 
 /// Rewrite every A-card in `elements` whose code model translates into its
@@ -99,6 +102,11 @@ pub(super) fn translate_code_models(
             if let Some(line) = translated.line {
                 translations.lines.insert(element.name.clone(), line);
             }
+            if let Some(expression) = translated.expression {
+                translations
+                    .expressions
+                    .insert(element.name.clone(), expression);
+            }
             translations.name_ground |= super::ground_reference::names_ground(element);
             if translated.connects_ground {
                 translations.connecting_ground.push(element.name.clone());
@@ -126,6 +134,8 @@ struct TranslatedInstance {
     elements: Vec<Element>,
     transfer: Option<TranslatedTransfer>,
     line: Option<TransmissionLineModelParams>,
+    /// The expression tree of the behavioural source that drives the output.
+    expression: Option<crate::expr::Expr>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
 }
@@ -287,9 +297,7 @@ fn translate_instance(
                 "limit" => behavioral::translate_limit,
                 _ => behavioral::translate_climit,
             };
-            if !translate(&mut emitter, &ports, &instance)? {
-                return Ok(None);
-            }
+            translate(&mut emitter, &ports, &instance)?;
         }
         _ => return Ok(None),
     }
@@ -303,6 +311,7 @@ fn translate_instance(
         elements: emitter.elements,
         transfer: emitter.transfer,
         line: emitter.line,
+        expression: emitter.expression,
         connects_ground,
     }))
 }
@@ -600,6 +609,8 @@ struct Emitter<'a> {
     /// The rational transfer an `s_xfer` realizes.
     transfer: Option<TranslatedTransfer>,
     line: Option<TransmissionLineModelParams>,
+    /// The tree of the behavioural source that drives the output.
+    expression: Option<crate::expr::Expr>,
 }
 
 impl<'a> Emitter<'a> {
@@ -611,6 +622,7 @@ impl<'a> Emitter<'a> {
             counters: HashMap::new(),
             transfer: None,
             line: None,
+            expression: None,
         }
     }
 
