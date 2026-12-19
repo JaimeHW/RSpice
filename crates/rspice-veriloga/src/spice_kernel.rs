@@ -21,7 +21,7 @@ pub use crate::jit::spice::{
     KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceRule,
     TableFunction, Tables, Wide, evaluate, with_tables,
 };
-pub use rspice_veriloga_runtime::spice_expr::{SpiceOp, SpiceWaveform};
+pub use rspice_veriloga_runtime::spice_expr::{JetOp, SpiceOp, SpiceWaveform};
 
 pub use crate::jit::JitError;
 

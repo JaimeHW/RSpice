@@ -23,14 +23,20 @@
 //!   evaluator's retained exponent, and the caller must take the result from
 //!   the evaluator instead.
 //!
+//! One family has an effect: [`SpiceFunction::Jet`] applies a step to the
+//! Taylor jets of the call in flight. A kernel threads the status each jet
+//! call returns into the next, so they run in program order and none is
+//! dropped.
+//!
 //! [`NativeOp::SpiceCall`]: crate::jit::expr::NativeOp::SpiceCall
 
 use rspice_veriloga_runtime::spice_expr::{
-    Derivative, ExpressionDialect, LookupTable, SeededRandom, SpiceOp, SpiceWaveform,
-    binary_rounding_bound, limit_rounding_bound, lookup_table_interpolate_with_derivative,
-    ordered_limit, pwl_interpolate_from_args, pwl_points_with_derivative,
-    real_function_pwrs_with_derivative, real_pow_with_derivative, sdt_rounding_bound,
-    seeded_random, table_interpolate_from_args, table_points_with_derivative, unary_rounding_bound,
+    Derivative, ExpressionDialect, JetOp, LookupTable, SeededRandom, SpiceOp, SpiceWaveform,
+    apply_jet, binary_rounding_bound, limit_rounding_bound,
+    lookup_table_interpolate_with_derivative, ordered_limit, pwl_interpolate_from_args,
+    pwl_points_with_derivative, real_function_pwrs_with_derivative, real_pow_with_derivative,
+    sdt_rounding_bound, seeded_random, table_interpolate_from_args, table_points_with_derivative,
+    unary_rounding_bound,
 };
 use std::cell::Cell;
 
@@ -308,6 +314,10 @@ pub enum SpiceFunction {
     /// `(accepted_input, input, dt, value, input_bound)`, as
     /// [`sdt_rounding_bound`] gives it.
     SdtRounding,
+    /// One step of a time expression's Taylor jets, applied to the tape
+    /// bound for the call in flight, over `[status, step, first operand,
+    /// second operand]`, as [`apply_jet`] takes them.
+    Jet(JetOp),
 }
 
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
@@ -326,6 +336,7 @@ const TABLE_CODE: u32 = 0x500;
 const LOOKUP_CODE: u32 = 0x600;
 const ROUNDING_CODE: u32 = 0x700;
 const SDT_ROUNDING_CODE: u32 = 0x800;
+const JET_CODE: u32 = 0x900;
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
 const CODE_FAMILY: u32 = 0xff00;
 /// A table function's code: the function, then its knots' place.
@@ -355,6 +366,7 @@ impl SpiceFunction {
             Self::Lookup(function) => LOOKUP_CODE + function as u32,
             Self::Rounding(op) => ROUNDING_CODE + op as u32,
             Self::SdtRounding => SDT_ROUNDING_CODE,
+            Self::Jet(op) => JET_CODE + op as u32,
         }
     }
 
@@ -375,6 +387,7 @@ impl SpiceFunction {
             LOOKUP_CODE => LookupFunction::ALL.get(index).copied().map(Self::Lookup),
             ROUNDING_CODE => SpiceOp::ALL.get(index).copied().map(Self::Rounding),
             SDT_ROUNDING_CODE if index == 0 => Some(Self::SdtRounding),
+            JET_CODE => JetOp::ALL.get(index).copied().map(Self::Jet),
             _ => None,
         }
     }
@@ -406,6 +419,7 @@ impl SpiceFunction {
             Self::Lookup(_) => count == 2,
             Self::Rounding(op) => count == 2 * op.arity() + 1,
             Self::SdtRounding => count == 5,
+            Self::Jet(_) => count == 4,
         }
     }
 }
@@ -729,6 +743,7 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
                 input_bound,
             ))
         }
+        SpiceFunction::Jet(op) => Ok(apply_jet(op, operands)),
     }
 }
 
@@ -953,7 +968,7 @@ pub(crate) mod differential {
         SpiceRule, TableFunction, WAVEFORMS,
     };
     use rspice_veriloga_runtime::spice_expr::grid::{Points, edges};
-    use rspice_veriloga_runtime::spice_expr::{LookupInterpolation, LookupTable, SpiceOp};
+    use rspice_veriloga_runtime::spice_expr::{JetOp, LookupInterpolation, LookupTable, SpiceOp};
     use std::sync::Arc;
 
     /// Random operand tuples per call, beyond the edge products.
@@ -996,6 +1011,9 @@ pub(crate) mod differential {
             SpiceCall::new(SpiceFunction::Rounding(op), 2 * op.arity() + 1).expect("its arity")
         }));
         calls.push(SpiceCall::new(SpiceFunction::SdtRounding, 5).expect("five"));
+        // With no tape bound, as in these checks, a jet call answers a fixed
+        // status.
+        calls.extend(JetOp::ALL.map(|op| SpiceCall::new(SpiceFunction::Jet(op), 4).expect("four")));
         calls
     }
 

@@ -16,6 +16,7 @@
 //! waveforms' time derivatives) live in the submodules.
 
 mod derivative;
+mod jets;
 mod lookup;
 mod power;
 mod random;
@@ -24,6 +25,7 @@ mod smoothed;
 mod waveform;
 
 pub use derivative::{Derivative, derivative_pair};
+pub use jets::{FAILED_JET_STATUS, JetOp, JetTape, UNBOUND_JET_STATUS, apply_jet, with_jet_tape};
 pub use lookup::{
     LookupInterpolation, LookupTable, lookup_table_interpolate_with_derivative,
     pwl_interpolate_from_args, pwl_points_with_derivative, table_interpolate_from_args,
