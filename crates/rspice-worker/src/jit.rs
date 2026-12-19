@@ -422,6 +422,50 @@ pub fn rspice_ui_wasm_jit_run_solver_probe() -> Result<f64, String> {
     Ok(currents[0])
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    /// The worker's call of one compiled expression kernel, by the module's
+    /// handle and the kernel's index, on the frame at the offset given.
+    #[wasm_bindgen(js_namespace = globalThis, js_name = rspiceWasmJitDispatchKernel)]
+    fn dispatch_wasm_jit_kernel(handle: u32, index: u32, frame_offset: u32) -> i32;
+}
+
+/// Install the worker's dispatch of compiled behavioural expressions:
+/// `install` compiles and instantiates a module's bytes synchronously and
+/// answers its handle, and the worker's global `rspiceWasmJitDispatchKernel`
+/// calls a kernel by numbers.
+pub fn install_rspice_ui_wasm_jit_kernel_dispatcher(install: js_sys::Function) {
+    rspice_veriloga::wasm_jit::install_browser_kernel_dispatcher(
+        move |bytes, cache_key, kernels, abi_version, emitter_version| {
+            let arguments = js_sys::Array::of5(
+                &js_sys::Uint8Array::from(bytes),
+                &wasm_bindgen::JsValue::from_str(cache_key),
+                &wasm_bindgen::JsValue::from(kernels),
+                &wasm_bindgen::JsValue::from(abi_version),
+                &wasm_bindgen::JsValue::from(emitter_version),
+            );
+            let value = install
+                .apply(&wasm_bindgen::JsValue::UNDEFINED, &arguments)
+                .map_err(|error| format!("the browser did not install the module: {error:?}"))?;
+            value
+                .as_f64()
+                .filter(|value| {
+                    value.fract() == 0.0 && *value >= 1.0 && *value <= f64::from(u32::MAX)
+                })
+                .map(|value| value as u32)
+                .ok_or_else(|| "the browser answered a kernel module handle that is not one".into())
+        },
+        dispatch_wasm_jit_kernel,
+        fail_wasm_jit_kernel,
+    );
+}
+
+/// End a run whose kernel call broke the contract: the message reaches the
+/// worker as the run's error.
+fn fail_wasm_jit_kernel(message: &str) -> ! {
+    wasm_bindgen::throw_str(message)
+}
+
 pub fn install_rspice_ui_wasm_jit_dispatcher(dispatcher: js_sys::Function) {
     rspice_veriloga::wasm_jit::install_browser_dispatcher(
         move |cache_key, export_name, frame_offset| {

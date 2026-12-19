@@ -154,6 +154,12 @@ pub fn install_rspice_ui_wasm_jit_dispatcher(dispatcher: js_sys::Function) {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = installRspiceUiWasmJitKernelDispatcher)]
+pub fn install_rspice_ui_wasm_jit_kernel_dispatcher(install: js_sys::Function) {
+    rspice_worker::install_rspice_ui_wasm_jit_kernel_dispatcher(install);
+}
+
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = runPreparedRspiceUiWasmJitRequest)]
 pub fn run_prepared_rspice_ui_wasm_jit_request(
     dispatch_token: u32,

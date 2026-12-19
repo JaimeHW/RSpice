@@ -52,6 +52,20 @@ const WASM_JIT_KERNEL_EXPORTS = {
   stampKernelExport: "rspice_wasm_jit_stamp_kernel",
 };
 let wasmJitCacheBytes = 0;
+// Modules of compiled behavioural expressions, installed synchronously when
+// the solver compiles them: at a circuit build, or during an analysis (a noise
+// density, a quasi-periodic lift, a charge event's derivatives), which no
+// install before the run could foresee. They are cached apart from the
+// models, by the same kind of key, so one installed mid-run never evicts a
+// model the running analysis calls. `wasmJitKernelModules[handle]` is a module's
+// kernels in export order: an expression is evaluated far more often than a
+// model entry, and cheaply, so its call carries numbers alone. Handle 0 is
+// never issued. An evicted module's slot is emptied; the solver installs it
+// again from its bytes and retries the call once.
+const wasmJitKernelCache = new Map();
+const wasmJitKernelModules = [null];
+const WASM_JIT_STATUS_UNKNOWN_KERNEL = -4;
+let wasmJitKernelCacheBytes = 0;
 let wasmJitCapability = {
   available: false,
   reason: "WASM JIT architecture qualification has not run.",
@@ -417,6 +431,80 @@ function dispatchWasmJitEntry(cacheKey, exportName, frameOffset) {
   return status;
 }
 
+// Install a module of compiled behavioural expressions now, synchronously,
+// as a dedicated worker may, and answer the handle its calls name: the one it
+// already has when it is installed. Checked as a model's module is, with its
+// exports named by their count.
+function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion) {
+  if (!(primaryWasmExports?.memory instanceof WebAssembly.Memory)) {
+    throw new Error("RSpice worker memory is unavailable for kernel installation.");
+  }
+  if (!WASM_JIT_IDENTITY.test(cacheKey || "")) {
+    throw new Error("WASM JIT kernel module has an invalid cache identity.");
+  }
+  if (abiVersion !== workerModule.rspiceUiWasmJitAbiVersion()) {
+    throw new Error("WASM JIT kernel module has an incompatible ABI version.");
+  }
+  if (emitterVersion !== workerModule.rspiceUiWasmJitEmitterVersion()) {
+    throw new Error("WASM JIT kernel module has an incompatible emitter version.");
+  }
+  if (!Number.isInteger(kernels) || kernels < 1 || kernels > 0xffff_ffff) {
+    throw new Error("WASM JIT kernel module has an invalid kernel count.");
+  }
+  const cached = wasmJitKernelCache.get(cacheKey);
+  if (cached) {
+    wasmJitKernelCache.delete(cacheKey);
+    wasmJitKernelCache.set(cacheKey, cached);
+    return cached.handle;
+  }
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw new Error("WASM JIT kernel module has no bytes.");
+  }
+  if (bytes.byteLength > WASM_JIT_CACHE_MAX_BYTES) {
+    throw new Error(
+      `WASM JIT kernel module is ${bytes.byteLength} bytes, outside the kernel cache budget.`,
+    );
+  }
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+    rspice_jit: wasmJitImports(primaryWasmExports),
+  });
+  const entries = [];
+  for (let index = 0; index < kernels; index += 1) {
+    const name = `rspice_wasm_jit_value_${index.toString(16).padStart(8, "0")}`;
+    if (typeof instance.exports[name] !== "function") {
+      throw new Error(`WASM JIT kernel module is missing export ${name}.`);
+    }
+    entries.push(instance.exports[name]);
+  }
+  while (wasmJitKernelCacheBytes + bytes.byteLength > WASM_JIT_CACHE_MAX_BYTES) {
+    const oldestKey = wasmJitKernelCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    const oldest = wasmJitKernelCache.get(oldestKey);
+    wasmJitKernelCache.delete(oldestKey);
+    wasmJitKernelCacheBytes -= oldest.moduleBytes;
+    wasmJitKernelModules[oldest.handle] = null;
+  }
+  const handle = wasmJitKernelModules.length;
+  wasmJitKernelModules.push(entries);
+  wasmJitKernelCache.set(cacheKey, { handle, moduleBytes: bytes.byteLength });
+  wasmJitKernelCacheBytes += bytes.byteLength;
+  return handle;
+}
+
+// One compiled expression kernel's call: the handle and index the solver
+// holds, and the frame it lends, all integers its wasm-bindgen import passes
+// through unboxed. An evicted or unknown module answers a status no kernel
+// returns, on which the solver installs the module again once.
+function dispatchWasmJitKernel(handle, index, frameOffset) {
+  const kernel = wasmJitKernelModules[handle]?.[index];
+  if (typeof kernel !== "function") {
+    return WASM_JIT_STATUS_UNKNOWN_KERNEL;
+  }
+  return kernel(frameOffset);
+}
+
 async function initializeWorkerModule() {
   const [module, { loadWasm }] = await Promise.all([
     import(executableAsset("rspice-ui-worker.js").href),
@@ -442,6 +530,9 @@ async function initializeWorkerModule() {
   }
   if (typeof module.installRspiceUiWasmJitDispatcher !== "function") {
     throw new Error("RSpice worker package is missing its WASM JIT dispatcher installer.");
+  }
+  if (typeof module.installRspiceUiWasmJitKernelDispatcher !== "function") {
+    throw new Error("RSpice worker package is missing its WASM JIT kernel dispatcher installer.");
   }
   if (typeof module.runRspiceUiVerilogACompileRequest !== "function") {
     throw new Error("RSpice worker package is missing its Verilog-A compiler executor.");
@@ -473,6 +564,8 @@ async function initializeWorkerModule() {
   runModelFitRequest = module.runRspiceUiModelFitRequest;
   runResultsStoreRequest = module.runRspiceUiResultsStoreRequest;
   module.installRspiceUiWasmJitDispatcher(dispatchWasmJitEntry);
+  globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel;
+  module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule);
   wasmJitCapability = await qualifyWasmJitArchitecture(module, wasmExports);
 }
 
@@ -492,6 +585,10 @@ async function ensureReady() {
       workerModule = null;
       wasmJitModelCache.clear();
       wasmJitCacheBytes = 0;
+      // Kernel modules are bound to the failed package's memory.
+      wasmJitKernelCache.clear();
+      wasmJitKernelModules.length = 1;
+      wasmJitKernelCacheBytes = 0;
       wasmJitCapability = {
         available: false,
         reason: asErrorMessage(error),

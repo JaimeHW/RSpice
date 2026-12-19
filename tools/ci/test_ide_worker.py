@@ -312,6 +312,24 @@ class IdeWorkerRoutingTests(unittest.TestCase):
             "simulation requests must consume the one decoded prepared request instead of copying transfer buffers twice",
         )
 
+        # Compiled behavioural expressions install when the solver compiles
+        # them, mid-run included, so their modules compile synchronously in
+        # the worker; each call names its kernel by numbers alone, and a
+        # module is bound to the primary module's raw exports like a model's.
+        self.assertIn(
+            "function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion)",
+            worker,
+        )
+        self.assertIn("new WebAssembly.Instance(new WebAssembly.Module(bytes), {", worker)
+        self.assertIn("abiVersion !== workerModule.rspiceUiWasmJitAbiVersion()", worker)
+        self.assertIn("emitterVersion !== workerModule.rspiceUiWasmJitEmitterVersion()", worker)
+        self.assertIn("wasmJitKernelModules[oldest.handle] = null", worker)
+        self.assertIn("function dispatchWasmJitKernel(handle, index, frameOffset)", worker)
+        self.assertIn("globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel", worker)
+        self.assertIn(
+            "module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule)", worker
+        )
+
         qualification = Path(__file__).with_name("wasm-jit-qualification.html").read_text(
             encoding="utf-8"
         )
@@ -326,7 +344,10 @@ class IdeWorkerRoutingTests(unittest.TestCase):
             re.compile(
                 r"initializeWorkerModule\(\)\.catch\(\(error\) => \{"
                 r".*wasmJitModelCache\.clear\(\);"
-                r".*wasmJitCacheBytes\s*=\s*0;",
+                r".*wasmJitCacheBytes\s*=\s*0;"
+                r".*wasmJitKernelCache\.clear\(\);"
+                r".*wasmJitKernelModules\.length\s*=\s*1;"
+                r".*wasmJitKernelCacheBytes\s*=\s*0;",
                 re.S,
             ),
             "worker initialization failure must discard every compiled model and byte charge",
