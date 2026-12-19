@@ -460,8 +460,8 @@ pub fn activate_netlist_run_input(
         Some(point) => crate::workbench::documents::netlist_document::open_executed_deck_in(
             model, netlist, runs, run, point,
         ),
-        None => crate::workbench::documents::netlist_document::open_run_deck_snapshot_in(
-            model, netlist, runs,
+        None => crate::workbench::documents::netlist_document::show_manual_run_input_in(
+            model, netlist, runs, run,
         ),
     }
 }
@@ -491,6 +491,7 @@ pub fn close_netlist_generated(netlist: &mut NetlistDocumentState) {
 pub fn close_netlist_run_input(model: &mut Model, netlist: &mut NetlistDocumentState) {
     if !crate::workbench::documents::netlist_document::close_run_deck_snapshot(model, netlist) {
         netlist.open_run_input = None;
+        netlist.manual_run_input = None;
         netlist.executed_deck_view = None;
     }
 }

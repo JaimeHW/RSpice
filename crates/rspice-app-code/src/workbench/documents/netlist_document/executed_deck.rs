@@ -14,7 +14,6 @@
 // Through the parent rather than `crate::workbench`: the module's edge onto
 // `app_state` is being retired, and a submodule of it does not need its own.
 use super::{Model, NetlistDocumentState};
-use rspice_app_runs::workbench::slots::runs::RunsState;
 
 /// The text the run-snapshot document is showing right now.
 ///
@@ -25,21 +24,16 @@ use rspice_app_runs::workbench::slots::runs::RunsState;
 ///
 /// An executed deck this session no longer holds resolves to nothing rather
 /// than to the manual baseline. Silently substituting a different document
-/// under the same header is the one outcome worse than an empty viewer. It
-/// reads the model, the netlist editor's state and the runs that sealed the
-/// deck.
-pub(crate) fn run_snapshot_source_in(
-    model: &Model,
-    netlist: &NetlistDocumentState,
-    runs: &RunsState,
-) -> String {
+/// under the same header is the one outcome worse than an empty viewer. A
+/// manual run's input is the text taken when its tab opened. It reads the
+/// model and the netlist editor's state.
+pub(crate) fn run_snapshot_source_in(model: &Model, netlist: &NetlistDocumentState) -> String {
     let Some(selection) = netlist.executed_deck_view else {
-        return runs
-            .manual_run
-            .last_run_buffer
-            .as_deref()
-            .unwrap_or_default()
-            .to_owned();
+        return netlist
+            .manual_run_input
+            .as_ref()
+            .map(|(_, text)| text.as_str().to_owned())
+            .unwrap_or_default();
     };
     model
         .simulation

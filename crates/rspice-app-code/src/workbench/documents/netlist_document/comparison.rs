@@ -170,7 +170,10 @@ fn side_text(
             ))
         }
         CompareSide::RunInput(run) => Ok((
-            run_input_text(model, runs, run, messages)?,
+            match &netlist.manual_run_input {
+                Some((held, text)) if *held == run => text.as_str().to_owned(),
+                _ => run_input_text(model, runs, run, messages)?,
+            },
             messages.format(
                 MessageId::NetlistRunSnapshotDocument,
                 &[("id", &run.to_string())],
@@ -342,9 +345,33 @@ pub fn open_run_deck_snapshot_in(
     if run_deck_snapshot_run_id_in(runs).is_none() {
         return false;
     }
+    netlist.manual_run_input = None;
     netlist.executed_deck_view = None;
     project_run_snapshot_in(model, netlist, runs);
     true
+}
+
+/// Bring the input tab of manual run `run` back to the front, with the text
+/// that run read though later runs have run since; the newest run's input
+/// opens when the tab holds none. It writes the model and the netlist
+/// editor's state, and reads the runs.
+pub fn show_manual_run_input_in(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    runs: &RunsState,
+    run: u64,
+) -> bool {
+    if netlist
+        .manual_run_input
+        .as_ref()
+        .is_some_and(|(held, _)| *held == run)
+    {
+        netlist.executed_deck_view = None;
+        project_run_snapshot_in(model, netlist, runs);
+        return true;
+    }
+    run_deck_snapshot_run_id_in(runs) == Some(run)
+        && open_run_deck_snapshot_in(model, netlist, runs)
 }
 
 /// Open the source one point of a completed run was actually handed.
@@ -442,10 +469,19 @@ fn project_run_snapshot_in(
     if !netlist.front.is_run_input() {
         netlist.run_input_return = netlist.front.clone();
     }
-    let source = super::run_snapshot_source_in(model, netlist, runs);
+    // A manual run's input tab takes the newest manual run's text when it
+    // holds none, and keeps it while it stays open.
+    if netlist.executed_deck_view.is_none() && netlist.manual_run_input.is_none() {
+        netlist.manual_run_input =
+            run_deck_snapshot_run_id_in(runs).zip(runs.manual_run.last_run_buffer.clone());
+    }
+    let source = super::run_snapshot_source_in(model, netlist);
     let (run, point) = match netlist.executed_deck_view {
         Some(selection) => (selection.run_id, Some(selection.point)),
-        None => (runs.manual_run.last_run_id.unwrap_or_default(), None),
+        None => (
+            netlist.manual_run_input.as_ref().map_or(0, |(run, _)| *run),
+            None,
+        ),
     };
     netlist.set_front(NetlistTab::RunInput { run, point });
     netlist.open_run_input = Some((run, point));
@@ -465,6 +501,7 @@ pub fn close_run_deck_snapshot(model: &mut Model, netlist: &mut NetlistDocumentS
         return false;
     }
     netlist.executed_deck_view = None;
+    netlist.manual_run_input = None;
     netlist.open_run_input = None;
     let root = netlist.run_input_return.clone();
     return_to_working_deck(model, netlist, &root);
@@ -487,8 +524,12 @@ pub fn compare_run_deck_snapshot_in(
         // would report every one of those as an edit.
         return Err(messages.text(MessageId::NetlistPointInputNotCompared));
     }
-    let run_id = run_deck_snapshot_run_id_in(runs)
-        .ok_or_else(|| messages.text(MessageId::NetlistNoRunToCompare))?;
+    // The run whose input is in front, else the newest manual run.
+    let run_id = match &netlist.manual_run_input {
+        Some((run, _)) if netlist.front.is_run_input() => *run,
+        _ => run_deck_snapshot_run_id_in(runs)
+            .ok_or_else(|| messages.text(MessageId::NetlistNoRunToCompare))?,
+    };
     // The deck or generated netlist the run input was opened over, else the
     // one in front.
     let working = if netlist.front.is_run_input() {

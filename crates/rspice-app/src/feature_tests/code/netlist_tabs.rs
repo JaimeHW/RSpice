@@ -424,6 +424,39 @@ fn closing_the_deck_tab_that_runs_makes_the_plan_what_runs() {
     assert_eq!(press_run(&mut app), "plan");
 }
 
+/// A manual run's input tab keeps the text its run read: after a later run,
+/// it holds the same text through the frames and when the reader leaves it
+/// and comes back.
+#[test]
+fn a_manual_run_input_keeps_its_runs_text_after_a_later_run() {
+    const FIRST: &str = "first run\nV1 1 0 1\nR1 1 0 1k\n.op\n.end\n";
+    const SECOND: &str = "second run\nV1 1 0 1\nR1 1 0 2k\n.op\n.end\n";
+    let mut app = plan_and_deck_session();
+    app.state.runs.manual_run.last_run_buffer = Some(FIRST.into());
+    app.state.runs.manual_run.last_run_id = Some(1);
+    let state = &mut app.state;
+    assert!(netlist_document::open_run_deck_snapshot_in(
+        &mut state.model,
+        &mut state.code.netlist,
+        &state.runs
+    ));
+    application_frame(&mut app);
+
+    app.state.runs.manual_run.last_run_buffer = Some(SECOND.into());
+    app.state.runs.manual_run.last_run_id = Some(2);
+    application_frame(&mut app);
+    assert_eq!(app.state.model.simulation.source.netlist_content, FIRST);
+
+    let deck = tab_labelled(&app, "deck.cir").id;
+    assert!(activate_document(&mut app.state, &deck));
+    application_frame(&mut app);
+    let input = tab_labelled(&app, "Run 1 input").id;
+    assert!(activate_document(&mut app.state, &input));
+    application_frame(&mut app);
+    assert_eq!(app.state.model.simulation.source.netlist_content, FIRST);
+    assert!(tab_labelled(&app, "Run 1 input").active);
+}
+
 /// A run's input opened from Results is a tab named for the run, holding
 /// the text the run read through the frames after, and the inspector says
 /// which run it is and what that run ran.

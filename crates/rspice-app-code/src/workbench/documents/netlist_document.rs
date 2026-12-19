@@ -47,7 +47,7 @@ pub use comparison::{close_revision_comparison, reveal_executed_deck};
 pub use comparison::{
     close_run_deck_snapshot, compare_run_deck_snapshot_in, open_executed_deck_in,
     open_netlist_comparison, open_run_deck_snapshot_in, run_deck_snapshot_artifact_name_in,
-    run_deck_snapshot_run_id_in,
+    run_deck_snapshot_run_id_in, show_manual_run_input_in,
 };
 pub use comparison::{compare, compare_generated_revision, diff_line_counts};
 pub use diagnostics::DiagnosticSeverity;
@@ -1323,6 +1323,10 @@ pub struct NetlistDocumentState {
     /// point of a completed run was actually handed — a different artifact,
     /// for a different question, with nothing to diff it against.
     pub executed_deck_view: Option<ExecutedDeckSelection>,
+    /// The manual run whose input tab is open and the text that run read,
+    /// taken when the tab opened: a later run leaves the tab on its own
+    /// run's text.
+    pub manual_run_input: Option<(u64, crate::state::RevisedText)>,
     /// The run input whose tab is open, by run and point, while it is.
     pub open_run_input: Option<(u64, Option<usize>)>,
     /// Zero-based line containing the caret.

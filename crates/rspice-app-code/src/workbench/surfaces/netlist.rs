@@ -594,7 +594,7 @@ pub fn run_strip_projection(
         // for.
         let run_id = match netlist.executed_deck_view {
             Some(selection) => selection.run_id,
-            None => runs.manual_run.last_run_id?,
+            None => netlist.manual_run_input.as_ref().map(|(run, _)| *run)?,
         };
         (run_id, RunStripPhase::Snapshot)
     } else {

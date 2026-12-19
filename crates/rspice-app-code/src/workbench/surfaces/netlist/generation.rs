@@ -114,7 +114,6 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
             crate::workbench::documents::netlist_document::run_snapshot_source_in(
                 cx.model,
                 &cx.state.netlist,
-                cx.runs,
             ),
         ),
     });

@@ -393,7 +393,7 @@ fn bring_to_front(
                 super::comparison::open_executed_deck_in(model, netlist, runs, *run, *point);
             }
             None => {
-                super::comparison::open_run_deck_snapshot_in(model, netlist, runs);
+                super::comparison::show_manual_run_input_in(model, netlist, runs, *run);
             }
         },
         NetlistTab::Compare { .. } => {
