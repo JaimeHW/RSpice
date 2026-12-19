@@ -18,6 +18,23 @@ use crate::workbench::documents::netlist_tabs::RunTarget;
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::text_editor::virtual_text_editor::EditorView;
 
+/// The left panel's two sections and the split between them, as the reader
+/// left them: kept with the project's session.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct NetlistPanelLayout {
+    /// The Netlists list is closed to its header.
+    #[serde(default)]
+    pub list_closed: bool,
+    /// The outline is closed to its header.
+    #[serde(default)]
+    pub outline_closed: bool,
+    /// The share of the panel's height the list takes over the outline,
+    /// once the reader moved the split; until then the list is as tall as
+    /// its rows, up to two fifths of the panel.
+    #[serde(default)]
+    pub list_share: Option<f32>,
+}
+
 /// The Netlist workspace as a session keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +60,8 @@ pub struct NetlistSession {
     run_deck: Option<DeckId>,
     /// Each open document's view in its editor.
     views: Vec<(NetlistTab, EditorView)>,
+    /// The left panel's sections and the split between them.
+    panel: NetlistPanelLayout,
 }
 
 impl NetlistSession {
@@ -98,6 +117,7 @@ impl NetlistSession {
                 RunTarget::Plan => None,
             },
             views: Vec::new(),
+            panel: netlist.panel,
         };
         // The views of the documents drawn since launch, then those of the
         // documents still to be drawn as the last launch left them.
@@ -144,7 +164,14 @@ impl NetlistSession {
 
 /// Hold `session` for the Netlist page to reopen the next time it prepares.
 pub fn restore(netlist: &mut NetlistDocumentState, session: NetlistSession) {
-    netlist.pending_session = (session != NetlistSession::default()).then_some(session);
+    // The panel is as it was left from the first frame; the tabs wait for
+    // the page.
+    netlist.panel = session.panel;
+    let tabs = NetlistSession {
+        panel: NetlistPanelLayout::default(),
+        ..session.clone()
+    };
+    netlist.pending_session = (tabs != NetlistSession::default()).then_some(session);
 }
 
 /// Whether a restored session waits for the page to reopen a deck: the

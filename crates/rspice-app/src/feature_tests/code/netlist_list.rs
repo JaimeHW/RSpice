@@ -176,3 +176,30 @@ fn the_generated_netlist_row_names_the_test_when_there_are_several_and_opens_its
         netlist_document::NetlistTab::Generated
     );
 }
+
+#[test]
+fn the_list_and_the_outline_close_to_their_headers_and_the_session_keeps_them() {
+    let (_folder, mut replay) = three_decks();
+    replay.click("Netlists", Role::Heading);
+    assert!(replay.app.state.code.netlist.panel.list_closed);
+    assert_eq!(rows(&replay.frames(Vec::new())), Vec::<String>::new());
+    replay.click("main.cir", Role::Heading);
+    assert!(replay.app.state.code.netlist.panel.outline_closed);
+
+    let state = &replay.app.state;
+    let session = rspice_app_code::workbench::documents::netlist_document::NetlistSession::of(
+        &state.code.netlist,
+        &state.code.netlist_open_documents,
+        None,
+    );
+    let mut restored = replay.app.state.code.clone();
+    restored.netlist.panel = Default::default();
+    restored.restore_netlist_session(session);
+    assert_eq!(restored.netlist.panel, replay.app.state.code.netlist.panel);
+
+    replay.click("Netlists", Role::Heading);
+    assert_eq!(
+        rows(&replay.frames(Vec::new())),
+        ["a.cir", "main.cir", "main.cir"]
+    );
+}

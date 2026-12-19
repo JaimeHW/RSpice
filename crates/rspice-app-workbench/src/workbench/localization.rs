@@ -1582,6 +1582,8 @@ define_messages! {
     // its file is not where the project says.
     NetlistNavigatorDeckUnsavedSpoken => "{name}, unsaved",
     NetlistNavigatorDeckMissingSpoken => "{name}, not found",
+    // The band between the list and the outline, which moves the split.
+    NetlistNavigatorSplit => "Split between the list and the outline",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

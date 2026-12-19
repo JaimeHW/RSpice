@@ -96,37 +96,47 @@ pub(crate) struct NetlistNavigatorAsked {
     pub(crate) use_section: Option<LibSectionRewrite>,
 }
 
+/// The left panel of the Netlist page: the Netlists list over the outline
+/// of the netlist in front.
 pub(in crate::workbench) fn netlist(
     ui: &mut Ui,
     parts: &mut NetlistNavigator<'_>,
 ) -> NetlistNavigatorAsked {
+    decks::panel(ui, parts)
+}
+
+/// The outline of the netlist in front, under the header the panel draws
+/// for it: nothing when no netlist is open or the deck's file is missing,
+/// which the header says.
+fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsked {
     let mut asked = NetlistNavigatorAsked::default();
+    if parts.netlist.shows_nothing() {
+        return asked;
+    }
     if parts.netlist.front.is_comparison() {
         netlist_diff(ui, parts);
         return asked;
     }
     if crate::workbench::documents::deck_files::reading_deck_in_front(parts.netlist) {
-        reading_outline(ui, parts, &mut asked, true);
+        reading_outline(ui, parts, true);
         return asked;
     }
-    if let Some(missing) =
-        crate::workbench::documents::deck_files::missing_deck_in_front(parts.model, parts.netlist)
+    if crate::workbench::documents::deck_files::missing_deck_in_front(parts.model, parts.netlist)
+        .is_some()
     {
-        missing_deck_outline(ui, parts, &missing, &mut asked);
         return asked;
     }
     if parts.netlist.shown_language_off() {
-        reading_outline(ui, parts, &mut asked, false);
+        reading_outline(ui, parts, false);
         return asked;
     }
-    let heading = outline_heading(parts.model, parts.netlist, parts.runs, parts.messages);
     let messages = parts.messages;
     let Some(index) = crate::workbench::documents::netlist_document::visible_source_index_in(
         ui.ctx(),
         parts.model,
         parts.netlist,
     ) else {
-        reading_outline(ui, parts, &mut asked, true);
+        reading_outline(ui, parts, true);
         return asked;
     };
     lib_sections::refresh(parts.model, parts.netlist, parts.source_editing);
@@ -200,7 +210,6 @@ pub(in crate::workbench) fn netlist(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            decks::list(ui, parts, height, &mut asked);
 
             // A search lists what it finds, file by file, the deck's first.
             if let Some(search) = &search {
@@ -245,9 +254,6 @@ pub(in crate::workbench) fn netlist(
                 return;
             }
 
-            // The file in front heads what it declares. No line count: the
-            // editor's own gutter numbers every line of it.
-            section_header(ui, &heading, None);
             for group in &projection.groups {
                 if outline_group_row(ui, group, &index, active_line, height) {
                     toggled = Some(group.section);
@@ -617,52 +623,19 @@ pub(in crate::workbench) fn netlist(
     asked
 }
 
-/// The outline of a deck whose file is missing: the project's decks, then
-/// just the missing file, said to be not found, its last path on hover.
-/// There is no text to outline or map back to its source.
-fn missing_deck_outline(
-    ui: &mut Ui,
-    parts: &mut NetlistNavigator<'_>,
-    missing: &crate::workbench::documents::deck_files::MissingDeck,
-    asked: &mut NetlistNavigatorAsked,
-) {
-    let messages = parts.messages;
-    let height = outline_row_height(ui);
-    let path = missing.path.display().to_string();
-    let not_found = messages.text(MessageId::NetlistNavigatorDeckMissing);
-    ScrollArea::vertical()
-        .id_salt("workbench.netlist.navigator")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            decks::list(ui, parts, height, asked);
-            // The file's heading says it was not found, and where it was
-            // looked for last on hover.
-            crate::ui::panels::section_header_explained(ui, &missing.name, &not_found, &path);
-        });
-}
-
 /// The outline while the text in front is read for the first time
-/// (`reading`): the decks, the heading named for the file and a busy line
-/// where the rows will be, so the navigator says the text is being read rather than
+/// (`reading`): a busy line where the rows will be, under the header named
+/// for the file, so the navigator says the text is being read rather than
 /// that it is empty. Else the deck's language features are off, and the line
 /// says so.
-fn reading_outline(
-    ui: &mut Ui,
-    parts: &mut NetlistNavigator<'_>,
-    asked: &mut NetlistNavigatorAsked,
-    reading: bool,
-) {
+fn reading_outline(ui: &mut Ui, parts: &NetlistNavigator<'_>, reading: bool) {
     let messages = parts.messages;
     let height = outline_row_height(ui);
-    let heading = outline_heading(parts.model, parts.netlist, parts.runs, messages);
     ScrollArea::vertical()
         .id_salt("workbench.netlist.navigator")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            decks::list(ui, parts, height, asked);
-            section_header(ui, &heading, None);
             // Laid as a row: the mark in the rows' icon column.
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), height),

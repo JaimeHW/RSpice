@@ -38,7 +38,7 @@ mod source_index;
 mod value_at_caret;
 pub use navigation::{open_diagnostic_location, open_source_location};
 pub use references::open_deck_place;
-pub use session::NetlistSession;
+pub use session::{NetlistPanelLayout, NetlistSession};
 pub use value_at_caret::{SayAtCaret, ShowValueAtCaret, say_at_caret};
 
 pub use super::netlist_tabs::{CompareSide, NetlistRoot, NetlistTab};
@@ -1225,6 +1225,9 @@ pub struct NetlistDocumentState {
     /// Whether the reader closed the generated netlist's tab: it stays
     /// closed until the reader opens it again ([`Self::shows_nothing`]).
     pub(crate) generated_closed: bool,
+    /// The left panel's sections and the split between them, as the reader
+    /// left them.
+    pub panel: session::NetlistPanelLayout,
     /// Whether initial active-document selection has been reconciled with a
     /// just-opened project's deck.
     pub active_document_initialized: bool,
