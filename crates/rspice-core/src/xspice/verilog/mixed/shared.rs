@@ -19,7 +19,7 @@ use rspice_veriloga::canonical_ir::digital_link::{
     DigitalLinkedInstance, link_digital_plans,
 };
 use rspice_veriloga_runtime::absdelta::AbsDeltaState;
-use views::{ViewReaders, ViewsSynced};
+use views::{TrialHosts, ViewReaders, ViewRollback, ViewsSynced};
 
 /// An analog model observes resolved values; it owns no process, driver or queue.
 #[derive(Clone)]
@@ -315,6 +315,10 @@ pub struct MixedDigitalCoordinator {
     views_synced_at_open: ViewsSynced,
     /// The instances one refresh visits. Scratch.
     view_visits: Vec<u32>,
+    /// The instances that take every trial past time zero, and the views of
+    /// the others a rollback puts back; see `views.rs`.
+    trial_hosts: TrialHosts,
+    view_rollback: ViewRollback,
 }
 
 /// A module instance RSpice wrote for a PSpice device: the device's card,
@@ -807,6 +811,8 @@ impl MixedDigitalCoordinator {
             views_synced: ViewsSynced::default(),
             views_synced_at_open: ViewsSynced::default(),
             view_visits: Vec::new(),
+            trial_hosts: TrialHosts::every(hosts.len()),
+            view_rollback: ViewRollback::default(),
         })
     }
 
@@ -919,6 +925,8 @@ impl MixedDigitalCoordinator {
             views_synced: ViewsSynced::default(),
             views_synced_at_open: ViewsSynced::default(),
             view_visits: Vec::new(),
+            trial_hosts: self.trial_hosts.clone(),
+            view_rollback: ViewRollback::default(),
         }
     }
 
@@ -1464,6 +1472,7 @@ impl MixedDigitalCoordinator {
             scheduled_activation,
         };
         self.trial_open = true;
+        self.view_rollback.open();
         Ok(cursor)
     }
 }
@@ -1693,6 +1702,8 @@ impl DeferredHost for EndpointSettle<'_> {
 struct CircuitAnalogParticipant<'a, 'p> {
     hosts: &'a mut [MixedSignalHost],
     maps: &'a [DigitalLinkedInstance],
+    /// The instances that can hold an analog probe; see [`TrialHosts`].
+    takers: &'a [u32],
     solution: &'a [f64],
     external: Option<&'p mut dyn DigitalActiveParticipant>,
 }
@@ -1722,7 +1733,11 @@ impl DigitalActiveParticipant for CircuitAnalogParticipant<'_, '_> {
     ) -> Result<(), DigitalRunError> {
         let requested = exchange.analog_sample_requests();
         let mut samples = Vec::new();
-        for (host, map) in self.hosts.iter_mut().zip(self.maps) {
+        for &index in self.takers {
+            let index = index as usize;
+            let (Some(host), Some(map)) = (self.hosts.get_mut(index), self.maps.get(index)) else {
+                continue;
+            };
             let mut producer = AnalogModelParticipant {
                 instance: &host.instance,
                 analog: &mut host.analog,
@@ -1811,7 +1826,18 @@ impl MixedDigitalCoordinator {
     ) -> Result<(), MixedSignalError> {
         let coordinator = self;
         let pass = &mut super::SolutionPass::default();
-        for (host, map) in hosts.iter().zip(&coordinator.maps) {
+        // An instance that takes no trial refuses a solution only for one that
+        // does not reach its nodes, and would have refused it in its place.
+        if solution.len() < coordinator.trial_hosts.skipped_max_node() {
+            for host in hosts.iter() {
+                host.validate_solution(solution, pass)?;
+            }
+        }
+        for &index in coordinator.trial_hosts.taking() {
+            let index = index as usize;
+            let (Some(host), Some(map)) = (hosts.get(index), coordinator.maps.get(index)) else {
+                continue;
+            };
             host.validate_solution(solution, pass)?;
             for (probe, global) in host.analog_probes.iter().zip(&map.analog_probes) {
                 coordinator.probes[usize::from(*global)] = probe.sample(solution);
@@ -1821,6 +1847,7 @@ impl MixedDigitalCoordinator {
         let mut participant = CircuitAnalogParticipant {
             hosts,
             maps: &coordinator.maps,
+            takers: coordinator.trial_hosts.taking(),
             solution,
             external: participant,
         };
@@ -1903,6 +1930,7 @@ impl MixedDigitalCoordinator {
         let mut participant = CircuitAnalogParticipant {
             hosts,
             maps: &self.maps,
+            takers: self.trial_hosts.taking(),
             solution,
             external: Some(external),
         };
@@ -1945,7 +1973,11 @@ impl MixedDigitalCoordinator {
         let trial_tick = cursor.tick;
         let coordinator = self;
         coordinator.publications.clear();
-        for (index, host) in hosts.iter().enumerate() {
+        for &index in coordinator.trial_hosts.taking() {
+            let index = index as usize;
+            let Some(host) = hosts.get(index) else {
+                continue;
+            };
             // An endpoint-dated transition names no tick of its own — see
             // `settle_into`. Rounding this trial's own timestamp here would
             // publish the shared bank one tick past the instant the
@@ -2078,6 +2110,7 @@ impl MixedDigitalCoordinator {
             let mut active = CircuitAnalogParticipant {
                 hosts: &mut *hosts,
                 maps: &coordinator.maps,
+                takers: coordinator.trial_hosts.taking(),
                 solution,
                 external,
             };
@@ -2111,7 +2144,11 @@ impl MixedDigitalCoordinator {
         // Preserve each instance's source occurrence order, including different
         // cells and equal-value writes. Unrelated instances use elaborated order.
         let mut targets = Vec::new();
-        for (host, map) in hosts.iter_mut().zip(&self.maps) {
+        for &index in self.trial_hosts.taking() {
+            let index = index as usize;
+            let (Some(host), Some(map)) = (hosts.get_mut(index), self.maps.get(index)) else {
+                continue;
+            };
             targets.extend(
                 host.analog_event_targets(solution)?
                     .into_iter()
@@ -2141,12 +2178,17 @@ impl MixedDigitalCoordinator {
         // this endpoint's tick first would only be undone, and anything they
         // refuse — a zero-delay loop the event enables — would be refused at
         // a tick that depends on the step rather than the event. The
-        // observation lane holds back the same way.
-        let refining = hosts.iter().any(|host| {
-            host.trial
-                .as_ref()
-                .is_some_and(|trial| trial.observation_refinement.is_some())
-        });
+        // observation lane holds back the same way. An interpolated
+        // observation marks every instance's trial and the cursor alike, and
+        // an analog event only the trial of an instance taking every trial.
+        let refining = cursor.observation_refinement.is_some()
+            || self.trial_hosts.taking().iter().any(|&index| {
+                hosts.get(index as usize).is_some_and(|host| {
+                    host.trial
+                        .as_ref()
+                        .is_some_and(|trial| trial.observation_refinement.is_some())
+                })
+            });
         if !targets.is_empty() && !refining {
             let tick = hdl_tick(cursor.time, |at| at.nearest_tick(self.resolution))?;
             cursor.published_tick = cursor.published_tick.max(tick);
@@ -2161,6 +2203,7 @@ impl MixedDigitalCoordinator {
                 let mut active = CircuitAnalogParticipant {
                     hosts: &mut *hosts,
                     maps: &self.maps,
+                    takers: self.trial_hosts.taking(),
                     solution,
                     external,
                 };
@@ -2195,6 +2238,7 @@ impl MixedDigitalCoordinator {
         self.accepted_observers = std::mem::take(&mut cursor.observers);
         self.accepted_observation_probes = std::mem::take(&mut cursor.observation_probes);
         self.trial_open = false;
+        self.view_rollback.close();
         if let Some(image) = cursor.rollback.take() {
             image.retire(&mut self.spare);
         }
@@ -2272,6 +2316,7 @@ impl MixedDigitalCoordinator {
         self.accepted_observers = std::mem::take(&mut cursor.observers);
         self.accepted_observation_probes = std::mem::take(&mut cursor.observation_probes);
         self.trial_open = false;
+        self.view_rollback.close();
         cursor.rollback = None;
         held
     }
@@ -2348,8 +2393,10 @@ impl MixedDigitalCoordinator {
             std::mem::replace(&mut self.digital, rollback).retire(&mut self.spare);
         }
         // The views go back with the store: each instance restores the view
-        // its trial opened on.
+        // its trial opened on, and the circuit has put back the views of the
+        // instances that took none (`Self::restore_untried_views`).
         self.views_synced.0 = self.views_synced_at_open.0;
         self.trial_open = false;
+        self.view_rollback.close();
     }
 }

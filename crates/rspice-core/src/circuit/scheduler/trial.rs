@@ -21,6 +21,15 @@
 //! the first: with the instances out of the circuit, that path sees no mixed
 //! module and promotes only the analog devices.
 //!
+//! # Which instances it is open on
+//!
+//! Every instance at time zero. Past it, an instance that is no more than its
+//! view of the shared store (`MixedSignalHost::is_view_only`) takes no trial:
+//! the trial would settle, stamp and accept nothing for it, and the
+//! coordinator refreshes its view and puts it back on a rollback without one.
+//! What a timepoint costs then follows the instances that meet an equation
+//! and the views that move, not the size of the design.
+//!
 //! # What a trial gives back
 //!
 //! Every exit is [`Drop`]. It rejects any instance trial still open, hands the
@@ -48,7 +57,7 @@ use crate::xspice::verilog::{
 };
 use crate::{SimulationError, Value};
 
-use super::{shared_error, swap_candidate_ledgers};
+use super::{shared_error, swap_candidate_ledgers_of};
 
 /// How many times one trial may re-settle its boundary before the engine gives
 /// up on it.
@@ -218,6 +227,8 @@ pub(in crate::circuit) struct Trial<'a> {
     coordinator: Option<MixedDigitalCoordinator>,
     /// The mixed instances, taken out of the circuit for the life of the trial.
     hosts: Vec<MixedSignalHost>,
+    /// The instances among them the trial is open on.
+    participants: Participants,
     /// This trial's place on the wheel. `None` once committed or rolled back.
     cursor: Option<SharedTrialCursor>,
     /// The code-model image a speculative kind restores itself.
@@ -235,6 +246,38 @@ pub(in crate::circuit) struct Trial<'a> {
     hosts_active: bool,
 }
 
+/// The instances a trial is open on: every one at time zero, and past it
+/// those that are more than a view of the circuit's store, with the first
+/// (`MixedDigitalCoordinator::trial_participants`).
+struct Participants {
+    /// Instance indices, ascending.
+    order: Arc<[u32]>,
+    /// The highest circuit node an instance outside `order` reads.
+    skipped_max_node: usize,
+}
+
+impl Participants {
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.order.iter().map(|&index| index as usize)
+    }
+
+    /// Refuse `solution` where a pass over every instance would have, when an
+    /// instance outside the trial would refuse it for not reaching a node it
+    /// reads: checked in circuit order, so the refusal names the instance
+    /// that made it before. Otherwise the instances the trial is open on make
+    /// every check a pass makes, the first of them first.
+    fn cover(&self, hosts: &[MixedSignalHost], solution: &[Value]) -> Result<(), SimulationError> {
+        if solution.len() >= self.skipped_max_node {
+            return Ok(());
+        }
+        let pass = &mut SolutionPass::default();
+        for host in hosts {
+            named(host, host.validate_solution(solution, pass))?;
+        }
+        Ok(())
+    }
+}
+
 impl CircuitData {
     /// Open one candidate on every discrete lane.
     ///
@@ -250,7 +293,7 @@ impl CircuitData {
     ) -> Result<Trial<'a>, SimulationError> {
         let integration = mixed_integration_coefficients(candidate.time, candidate.dt, companion)?;
         let bindings = self.scheduler.mixed_xspice_bindings.clone();
-        let coordinator = self
+        let mut coordinator = self
             .scheduler
             .mixed_digital_coordinator
             .take()
@@ -260,19 +303,26 @@ impl CircuitData {
                 )
             })?;
         let mut hosts = std::mem::take(&mut self.mixed_signal_hosts);
-        // Lend every instance the candidate ledger the scheduler parked for it.
-        // The swap leaves the instances' place-holders in the parked vector,
-        // and the trial's `Drop` swaps them back.
+        let (order, skipped_max_node) = coordinator.trial_participants(&hosts, candidate.time);
+        let participants = Participants {
+            order,
+            skipped_max_node,
+        };
+        // Lend every instance the trial opens on the candidate ledger the
+        // scheduler parked for it. The swap leaves the instances'
+        // place-holders in the parked vector, and the trial's `Drop` swaps
+        // them back.
         self.scheduler
             .ledgers
             .resize_with(hosts.len(), Default::default);
-        swap_candidate_ledgers(&mut hosts, &mut self.scheduler.ledgers);
+        swap_candidate_ledgers_of(&mut hosts, &mut self.scheduler.ledgers, &participants.order);
         let xspice = (kind.captures_xspice() && self.has_coupled_event_nets())
             .then(|| self.capture_xspice_acceptance());
         let mut trial = Trial {
             circuit: self,
             coordinator: Some(coordinator),
             hosts,
+            participants,
             cursor: None,
             xspice,
             outer_resources,
@@ -299,7 +349,12 @@ impl Trial<'_> {
             .map_err(shared_error)?;
         let scheduled_activation = cursor.opened_on_scheduled_activation();
         self.cursor = Some(cursor);
-        if let Some(host) = self.hosts.iter().find(|host| host.trial_active()) {
+        if let Some(host) = self
+            .participants
+            .iter()
+            .map(|index| &self.hosts[index])
+            .find(|host| host.trial_active())
+        {
             return Err(mixed_error(
                 host.instance_name(),
                 MixedSignalError::TrialProtocol {
@@ -309,7 +364,8 @@ impl Trial<'_> {
         }
         self.hosts_active = true;
         let (derivative, state) = integration.coefficients();
-        for host in self.hosts.iter_mut() {
+        for index in self.participants.iter() {
+            let host = &mut self.hosts[index];
             let (initial, final_step) = self
                 .candidate
                 .analysis_step
@@ -330,8 +386,8 @@ impl Trial<'_> {
         // accepted-flip ceiling does not count it. An enrolled instance holds
         // no queue and cannot read this for itself.
         if self.kind.may_commit() && scheduled_activation {
-            for host in self.hosts.iter_mut() {
-                host.note_scheduled_activation();
+            for index in self.participants.iter() {
+                self.hosts[index].note_scheduled_activation();
             }
         }
         // A circuit fact, told to every instance: an ideal switch that
@@ -339,8 +395,8 @@ impl Trial<'_> {
         // candidate, wherever the switch sits relative to an instance's
         // bridges. An operating point has no interval to step across.
         if self.candidate.dt > 0.0 && self.circuit.ideal_switch_stepped_since_accepted() {
-            for host in self.hosts.iter_mut() {
-                host.note_analog_step();
+            for index in self.participants.iter() {
+                self.hosts[index].note_analog_step();
             }
         }
         Ok(())
@@ -360,6 +416,19 @@ impl Trial<'_> {
     /// The instances this trial holds, in circuit registration order.
     pub(in crate::circuit) fn hosts_mut(&mut self) -> &mut [MixedSignalHost] {
         &mut self.hosts
+    }
+
+    /// Which of [`Self::hosts_mut`] the trial is open on, ascending; the
+    /// others take no trial past time zero
+    /// (`MixedSignalHost::is_view_only`).
+    pub(in crate::circuit) fn participants(&self) -> Arc<[u32]> {
+        Arc::clone(&self.participants.order)
+    }
+
+    /// Refuse `solution` as an instance this trial is not open on would
+    /// have, for not reaching a node it reads.
+    pub(in crate::circuit) fn cover(&self, solution: &[Value]) -> Result<(), SimulationError> {
+        self.participants.cover(&self.hosts, solution)
     }
 
     /// What this trial's settle published, as a record two kinds can be
@@ -399,6 +468,7 @@ impl Trial<'_> {
                 coordinator,
                 cursor,
                 hosts,
+                participants,
                 ..
             } = self;
             return settle_lanes(
@@ -406,6 +476,7 @@ impl Trial<'_> {
                 coordinator.as_mut().expect("an open trial owns its wheel"),
                 cursor.as_mut().expect("an open trial owns its cursor"),
                 hosts,
+                &participants.order,
                 solution,
                 None,
             );
@@ -415,6 +486,7 @@ impl Trial<'_> {
             coordinator,
             cursor,
             hosts,
+            participants,
             xspice,
             outer_resources,
             coefficients,
@@ -446,6 +518,7 @@ impl Trial<'_> {
             coordinator.as_mut().expect("an open trial owns its wheel"),
             cursor.as_mut().expect("an open trial owns its cursor"),
             hosts,
+            &participants.order,
             solution,
             Some(&mut participant),
         )
@@ -479,6 +552,7 @@ impl Trial<'_> {
             coordinator,
             cursor,
             hosts,
+            participants,
             outer_resources,
             coefficients,
             xyce_one_step_order2,
@@ -522,6 +596,7 @@ impl Trial<'_> {
             coordinator.as_mut().expect("an open trial owns its wheel"),
             cursor.as_mut().expect("an open trial owns its cursor"),
             hosts,
+            &participants.order,
             solution,
             Some(&mut participant),
         )?;
@@ -540,8 +615,10 @@ impl Trial<'_> {
         solution: &[Value],
         weight: Value,
     ) -> Result<(), SimulationError> {
+        self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
-        for host in self.hosts.iter_mut() {
+        for index in self.participants.iter() {
+            let host = &mut self.hosts[index];
             let stamped = host.stamp_trial_in(
                 solution,
                 pass,
@@ -574,8 +651,10 @@ impl Trial<'_> {
         solution: &[Value],
     ) -> Result<super::ModelDiscontinuity, SimulationError> {
         let mut discontinuity = super::ModelDiscontinuity::None;
+        self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
-        for host in self.hosts.iter_mut() {
+        for index in self.participants.iter() {
+            let host = &mut self.hosts[index];
             let stamped = host.stamp_in(solution, pass, |_, _, _| {}, |_, _| {});
             named(host, stamped)?;
             if host.candidate_discontinuity() {
@@ -614,11 +693,12 @@ impl Trial<'_> {
         // (`CircuitData::boundary_converter_stepped_at_accepted_point`).
         let opened_on_drive_step = converter_stepped
             || self
-                .hosts
+                .participants
                 .iter()
-                .any(MixedSignalHost::accepted_point_stepped_a_drive);
+                .any(|index| self.hosts[index].accepted_point_stepped_a_drive());
         let mut earliest: Option<Value> = None;
-        for host in self.hosts.iter() {
+        for index in self.participants.iter() {
+            let host = &self.hosts[index];
             if let Some(target) = named(
                 host,
                 host.boundary_refinement_time(minimum_timestep, opened_on_drive_step),
@@ -643,8 +723,10 @@ impl Trial<'_> {
     ) -> Result<Vec<Value>, SimulationError> {
         let mut action = vec![0.0; solution.len()];
         let mut rhs = vec![0.0; solution.len()];
+        self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
-        for host in self.hosts.iter_mut() {
+        for index in self.participants.iter() {
+            let host = &mut self.hosts[index];
             let (mut bad_matrix, mut bad_rhs) = (false, false);
             let stamped = host.stamp_static_dae_in(
                 solution,
@@ -702,11 +784,21 @@ impl Trial<'_> {
             coordinator,
             cursor,
             hosts,
+            participants,
             hosts_active,
             ..
         } = self;
-        let mut reservations = Vec::with_capacity(hosts.len());
-        for host in hosts.iter_mut() {
+        let mut reservations = Vec::with_capacity(participants.order.len());
+        let mut rest: &mut [MixedSignalHost] = hosts;
+        let mut offset = 0;
+        // Disjoint borrows of the participating instances, in circuit order.
+        for index in participants.iter() {
+            let (_, tail) = std::mem::take(&mut rest).split_at_mut(index - offset);
+            let (host, tail) = tail
+                .split_first_mut()
+                .expect("a participant is an instance");
+            rest = tail;
+            offset = index + 1;
             reservations.push(
                 host.prepare_circuit_acceptance()
                     .map_err(|(instance, error)| mixed_error(&instance, error))?,
@@ -758,11 +850,12 @@ impl Trial<'_> {
                 self.kind.describe()
             )));
         }
-        for host in self.hosts.iter() {
+        for index in self.participants.iter() {
+            let host = &self.hosts[index];
             named(host, host.validate_equilibrium())?;
         }
-        for host in self.hosts.iter_mut() {
-            host.apply_equilibrium();
+        for index in self.participants.iter() {
+            self.hosts[index].apply_equilibrium();
         }
         self.hosts_active = false;
         if let (Some(coordinator), Some(cursor)) = (self.coordinator.as_mut(), self.cursor.take()) {
@@ -781,7 +874,8 @@ impl Trial<'_> {
     /// Idempotent, so [`Self::finish`] and [`Drop`] can both call it.
     fn unwind(&mut self) {
         if self.hosts_active {
-            for host in self.hosts.iter_mut() {
+            for index in self.participants.iter() {
+                let host = &mut self.hosts[index];
                 if host.trial_active() {
                     let _ = host.reject_trial();
                 }
@@ -789,6 +883,7 @@ impl Trial<'_> {
             self.hosts_active = false;
         }
         if let (Some(coordinator), Some(cursor)) = (self.coordinator.as_mut(), self.cursor.take()) {
+            coordinator.restore_untried_views(&mut self.hosts);
             coordinator.rollback_trial(cursor);
         }
     }
@@ -812,7 +907,7 @@ impl Drop for Trial<'_> {
             log::error!("{error}");
         }
         let mut ledgers = std::mem::take(&mut self.circuit.scheduler.ledgers);
-        swap_candidate_ledgers(&mut self.hosts, &mut ledgers);
+        swap_candidate_ledgers_of(&mut self.hosts, &mut ledgers, &self.participants.order);
         self.circuit.scheduler.ledgers = ledgers;
         self.circuit.scheduler.mixed_digital_coordinator = self.coordinator.take();
         self.circuit.mixed_signal_hosts = std::mem::take(&mut self.hosts);
@@ -873,14 +968,17 @@ fn mixed_integration_coefficients(
 
 /// The settle, written once.
 ///
-/// Advance every lane to the trial's floored tick, sample every instance's
-/// bridges against the candidate solution, publish the A/D decisions in
-/// ascending crossing order and run the participants to quiet.
+/// Advance every lane to the trial's floored tick, sample the bridges of every
+/// instance the trial is open on (`open`, ascending) against the candidate
+/// solution, publish the A/D decisions in ascending crossing order and run the
+/// participants to quiet. The views of the other instances are refreshed with
+/// every instance's.
 fn settle_lanes(
     abort: &dyn crate::abort_signal::AbortSignal,
     coordinator: &mut MixedDigitalCoordinator,
     cursor: &mut SharedTrialCursor,
     hosts: &mut [MixedSignalHost],
+    open: &[u32],
     solution: &[Value],
     mut participant: Option<&mut dyn DigitalActiveParticipant>,
 ) -> Result<(), SimulationError> {
@@ -898,7 +996,8 @@ fn settle_lanes(
     // publishes can wake a process that moves another's drive, and that move
     // must be measured as the feedback it is. See
     // `MixedSignalHost::digital_feedback_into_interval`.
-    for host in hosts.iter_mut() {
+    for &index in open {
+        let host = &mut hosts[index as usize];
         let imaged = host.image_endpoint_activity();
         named(host, imaged)?;
     }
@@ -931,16 +1030,18 @@ fn settle_lanes(
         // always answers no. The first pass is preceded by the one above,
         // every later pass by the loop's own.
         let mut fed_back = false;
-        for host in hosts.iter() {
+        for &index in open {
+            let host = &hosts[index as usize];
             fed_back |= named(host, host.digital_feedback_into_interval())?;
         }
         if fed_back {
-            for host in hosts.iter_mut() {
-                host.note_shared_digital_feedback();
+            for &index in open {
+                hosts[index as usize].note_shared_digital_feedback();
             }
         }
         let mut moved = false;
-        for host in hosts.iter_mut() {
+        for &index in open {
+            let host = &mut hosts[index as usize];
             let sampled = host.sample_converter_inputs(|instance, port, element, threshold| {
                 participant.as_deref().and_then(|participant| {
                     participant.analog_threshold_sample(instance, port, element, threshold)

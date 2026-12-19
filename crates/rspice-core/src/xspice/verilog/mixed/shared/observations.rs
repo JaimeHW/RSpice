@@ -83,7 +83,13 @@ impl MixedDigitalCoordinator {
         solution: &[f64],
     ) -> Result<Vec<Option<f64>>, MixedSignalError> {
         let mut samples = vec![None; self.probes.len()];
-        for (index, (host, map)) in hosts.iter_mut().zip(&self.maps).enumerate() {
+        // An instance that takes no trial holds no analog probe and no
+        // discrete input; see `TrialHosts`.
+        for &index in self.trial_hosts.taking() {
+            let index = index as usize;
+            let (Some(host), Some(map)) = (hosts.get_mut(index), self.maps.get(index)) else {
+                continue;
+            };
             if index.is_multiple_of(16) && abort.is_aborted() {
                 return Err(MixedSignalError::Aborted);
             }
@@ -352,10 +358,17 @@ impl MixedDigitalCoordinator {
             let external_feedback = participant
                 .as_deref()
                 .is_some_and(DigitalActiveParticipant::analog_feedback_pending);
-            let feedback = hosts.iter().try_fold(external_feedback, |changed, host| {
-                host.digital_feedback_since_trial_start()
-                    .map(|value| changed || value)
-            })?;
+            // An instance that takes no trial drives nothing the analog side
+            // reads; see `TrialHosts`.
+            let feedback = self.trial_hosts.taking().iter().try_fold(
+                external_feedback,
+                |changed, &index| match hosts.get(index as usize) {
+                    Some(host) => host
+                        .digital_feedback_since_trial_start()
+                        .map(|value| changed || value),
+                    None => Ok(changed),
+                },
+            )?;
             let endpoint_window = endpoint_root_window(
                 cursor.time,
                 self.accepted_time.unwrap_or(0.0),

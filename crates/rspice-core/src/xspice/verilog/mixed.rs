@@ -6843,13 +6843,37 @@ impl MixedSignalHost {
             && self.state.bridges.dac.is_empty()
     }
 
+    /// Whether this instance is no more than its view of the circuit's store
+    /// once time has started: it meets no equation, no converter stands on
+    /// any of its ports, and its discrete half samples nothing analog. A trial
+    /// past time zero settles, stamps and accepts nothing for it — what it
+    /// does to the instance is refresh its view when a signal it reads moves,
+    /// which the coordinator does with or without a trial, putting the view
+    /// back itself when the trial is rolled back — so the circuit opens none
+    /// on it there. At time zero it takes every trial, as every instance does.
+    pub(crate) fn is_view_only(&self) -> bool {
+        self.state.digital.is_view()
+            && self.meets_no_equation()
+            && self.state.digital.plan().analog_probes.is_empty()
+            && self
+                .event_ports
+                .iter()
+                .all(|port| port.converted_bit().is_none())
+    }
+
+    /// The highest circuit node this instance reads; see
+    /// [`Self::validate_solution`].
+    pub(crate) fn max_circuit_node(&self) -> usize {
+        self.max_circuit_node
+    }
+
     /// Check a candidate solution covers every node this module reads, and,
     /// unless an earlier instance of the same pass already has, that every
     /// entry of it is finite.
     ///
     /// The highest circuit-node id occupies matrix row `id - 1`, so a solution
     /// of `n` entries covers ids up to and including `n`.
-    fn validate_solution(
+    pub(crate) fn validate_solution(
         &self,
         values: &[f64],
         pass: &mut SolutionPass,

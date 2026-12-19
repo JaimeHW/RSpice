@@ -808,6 +808,110 @@ fn a_quiet_endpoint_settle_answers_as_the_copying_one() {
 /// sources; a mixed host's D/A bridge steps the solution at an edge no source
 /// delta predicts, so it belongs on the same side of that classification even
 /// though the deck carries no XSPICE instance at all.
+/// An instance that is only a view of the shared store takes no trial past
+/// time zero, and its own delays still move it on time: its processes run on
+/// the circuit's shared wheel, which wakes the circuit at their instants, not
+/// in the trial it skips. Here nothing but those delays moves it — it has no
+/// input — and the relay ahead of it, which takes every trial, carries its
+/// outputs onto analog nets.
+#[test]
+fn an_instance_that_takes_no_trial_still_moves_at_its_own_delays() {
+    let folder = std::env::temp_dir().join(format!("rspice_view_only_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let relay = folder.join("relay.v");
+    let generator = folder.join("gen.v");
+    std::fs::write(
+        &relay,
+        "`timescale 1ns/1ps\n\
+         module relay(a, b, ya, yb);\n\
+         \x20 input a, b; output ya, yb;\n\
+         \x20 assign ya = a;\n\
+         \x20 assign yb = b;\n\
+         endmodule\n",
+    )
+    .expect("write relay");
+    std::fs::write(
+        &generator,
+        "`timescale 1ns/1ps\n\
+         module gen(q, r);\n\
+         \x20 output reg q, r;\n\
+         \x20 initial begin\n\
+         \x20   q = 0; r = 0;\n\
+         \x20   #3 q = 1;\n\
+         \x20   r <= #2.5 1'b1;\n\
+         \x20   #4 q = 0;\n\
+         \x20 end\n\
+         \x20 always @(negedge q) r <= #1.25 1'b0;\n\
+         endmodule\n",
+    )
+    .expect("write generator");
+    let spell = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    let deck = format!(
+        "* a view moved only by its own delays\n\
+         .hdl \"{}\"\n\
+         .hdl \"{}\"\n\
+         .param vcc=1\n\
+         xrelay q r ya yb relay\n\
+         xgen q r gen\n\
+         rya ya 0 1k\n\
+         ryb yb 0 1k\n\
+         .tran 10p 12n\n\
+         .end\n",
+        spell(&relay),
+        spell(&generator)
+    );
+    let netlist = crate::Netlist::parse(&deck).expect("deck parses");
+    let engine = crate::engine::Engine::default().resolved_for_netlist(&netlist);
+    let circuit = engine.build_circuit(&netlist);
+    let result = engine.run_tran(&netlist, 12e-9, 10e-12);
+    let _ = std::fs::remove_dir_all(&folder);
+    let circuit = circuit.expect("circuit builds");
+    let views: Vec<bool> = circuit
+        .mixed_signal_hosts
+        .iter()
+        .map(crate::xspice::verilog::MixedSignalHost::is_view_only)
+        .collect();
+    assert_eq!(
+        views,
+        [false, true],
+        "the relay converts; the generator is a view"
+    );
+    let result = result.expect("the run completes");
+    let edges = |node: &str| -> Vec<f64> {
+        let trace = result
+            .digital_traces
+            .iter()
+            .find(|trace| trace.node_name.eq_ignore_ascii_case(node))
+            .unwrap_or_else(|| panic!("no trace of {node}"));
+        let mut edges = Vec::new();
+        let mut last = None;
+        for point in &trace.points {
+            let state = point.value.state;
+            if last.is_some_and(|last| last != state) {
+                edges.push(point.time);
+            }
+            last = Some(state);
+        }
+        edges
+    };
+    for (node, expected) in [
+        ("q", [3e-9, 7e-9]),
+        ("ya", [3e-9, 7e-9]),
+        ("r", [5.5e-9, 8.25e-9]),
+        ("yb", [5.5e-9, 8.25e-9]),
+    ] {
+        let moved = edges(node);
+        assert!(
+            moved.len() == expected.len()
+                && moved
+                    .iter()
+                    .zip(expected)
+                    .all(|(at, want)| (at - want).abs() < 1e-15),
+            "{node} moved at {moved:?}, not {expected:?}"
+        );
+    }
+}
+
 #[test]
 fn a_mixed_host_is_an_event_driven_boundary() {
     let engine = crate::Engine::new(crate::SimulationConfig::default());

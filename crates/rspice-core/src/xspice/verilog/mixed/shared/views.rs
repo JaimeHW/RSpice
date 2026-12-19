@@ -10,6 +10,11 @@
 //! Comparing every view instead cost every instance all its signals at
 //! every refresh of every trial: a circuit of N instances paid N at each of
 //! its timepoints whether one instance moved or none did.
+//!
+//! An instance that is no more than its view takes no trial past time zero
+//! ([`MixedSignalHost::is_view_only`]): a refresh is all a trial does to
+//! it. Its view is then the coordinator's to put back when the trial is
+//! rolled back, which is what [`ViewRollback`] keeps.
 use super::*;
 
 /// Which enrolled instances read each signal of the circuit's store: the
@@ -86,6 +91,89 @@ impl Clone for ViewsSynced {
     }
 }
 
+/// The instances that take every trial past time zero, ascending: the first
+/// instance, and each that is more than a view of the store. Every instance
+/// until the circuit narrows it ([`MixedDigitalCoordinator::trial_participants`]).
+///
+/// The first takes every trial whatever it is, so the checks every instance
+/// makes of a candidate in circuit order are still made first by the one
+/// that made them first: the scan of the solution for a non-finite entry,
+/// the bridge iteration ceiling, and the refusal to accept or keep a trial
+/// an interpolated event is refining.
+#[derive(Clone, Default)]
+pub(super) struct TrialHosts {
+    taking: Arc<[u32]>,
+    every: Arc<[u32]>,
+    narrowed: bool,
+    /// The highest circuit node an instance outside `taking` reads, which a
+    /// candidate solution still has to reach.
+    skipped_max_node: usize,
+}
+
+impl TrialHosts {
+    pub(super) fn every(count: usize) -> Self {
+        let every: Arc<[u32]> = (0..count as u32).collect();
+        Self {
+            taking: Arc::clone(&every),
+            every,
+            narrowed: false,
+            skipped_max_node: 0,
+        }
+    }
+
+    /// The instances the coordinator's own passes visit: no instance outside
+    /// this list holds an analog probe, an A/D bridge or an analog event.
+    pub(super) fn taking(&self) -> &[u32] {
+        &self.taking
+    }
+
+    pub(super) fn skipped_max_node(&self) -> usize {
+        self.skipped_max_node
+    }
+}
+
+/// The views a refresh moved of instances holding no trial, as each was when
+/// the coordinator's trial opened, for a rollback to put back. A copy of the
+/// coordinator starts with none: it holds no open trial.
+#[derive(Default)]
+pub(super) struct ViewRollback {
+    images: Vec<(u32, MixedCell<MixedDigital>)>,
+    /// Per instance, the trial its image was taken in.
+    taken_in: Vec<u64>,
+    trial: u64,
+}
+
+impl Clone for ViewRollback {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl ViewRollback {
+    /// Start a trial: no view has been taken in it.
+    pub(super) fn open(&mut self) {
+        self.images.clear();
+        self.trial += 1;
+    }
+
+    /// Let go of every image: the trial is kept, or its images were put back.
+    pub(super) fn close(&mut self) {
+        self.images.clear();
+    }
+
+    /// Keep `view`, instance `index`'s, unless this trial already kept it.
+    fn keep(&mut self, index: u32, view: &MixedCell<MixedDigital>) {
+        let slot = index as usize;
+        if self.taken_in.len() <= slot {
+            self.taken_in.resize(slot + 1, 0);
+        }
+        if self.taken_in[slot] != self.trial {
+            self.taken_in[slot] = self.trial;
+            self.images.push((index, view.clone()));
+        }
+    }
+}
+
 impl MixedDigitalCoordinator {
     /// Refresh analog-facing values after shared settlement. No model view can
     /// advance a process or resolve a driver independently.
@@ -116,9 +204,15 @@ impl MixedDigitalCoordinator {
                 visit.sort_unstable();
                 visit.dedup();
                 for &index in &visit {
-                    let index = index as usize;
-                    if let (Some(host), Some(map)) = (hosts.get_mut(index), self.maps.get(index)) {
-                        changed |= refresh_view(&self.digital, host, map)?;
+                    let slot = index as usize;
+                    if let (Some(host), Some(map)) = (hosts.get_mut(slot), self.maps.get(slot)) {
+                        changed |= refresh(
+                            &self.digital,
+                            self.trial_open.then_some(&mut self.view_rollback),
+                            index,
+                            host,
+                            map,
+                        )?;
                     }
                 }
                 #[cfg(debug_assertions)]
@@ -133,8 +227,14 @@ impl MixedDigitalCoordinator {
                 self.view_visits = visit;
             }
             None => {
-                for (host, map) in hosts.iter_mut().zip(&self.maps) {
-                    changed |= refresh_view(&self.digital, host, map)?;
+                for (index, (host, map)) in hosts.iter_mut().zip(&self.maps).enumerate() {
+                    changed |= refresh(
+                        &self.digital,
+                        self.trial_open.then_some(&mut self.view_rollback),
+                        index as u32,
+                        host,
+                        map,
+                    )?;
                 }
             }
         }
@@ -145,6 +245,72 @@ impl MixedDigitalCoordinator {
                 len: log.len(),
             });
         Ok(changed)
+    }
+
+    /// Put back the views [`refresh`] kept, before the store goes back
+    /// with [`Self::rollback_trial`].
+    #[doc(hidden)]
+    pub fn restore_untried_views(&mut self, hosts: &mut [MixedSignalHost]) {
+        for (index, view) in self.view_rollback.images.drain(..) {
+            if let Some(host) = hosts.get_mut(index as usize) {
+                host.state.digital = view;
+            }
+        }
+    }
+
+    /// The instances a trial at `time` opens on: every one at time zero,
+    /// where each takes the trial, and past it the ones [`TrialHosts`]
+    /// keeps, chosen at the first trial once the circuit is built. With them,
+    /// the highest circuit node an instance it skips reads.
+    #[doc(hidden)]
+    pub fn trial_participants(
+        &mut self,
+        hosts: &[MixedSignalHost],
+        time: f64,
+    ) -> (Arc<[u32]>, usize) {
+        if !self.trial_hosts.narrowed {
+            let taking: Arc<[u32]> = hosts
+                .iter()
+                .enumerate()
+                .filter(|(index, host)| *index == 0 || !host.is_view_only())
+                .map(|(index, _)| index as u32)
+                .collect();
+            self.trial_hosts.skipped_max_node = hosts
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| taking.binary_search(&(*index as u32)).is_err())
+                .map(|(_, host)| host.max_circuit_node())
+                .max()
+                .unwrap_or(0);
+            log::debug!(
+                "{} of {} mixed instances take trials past time zero; the rest are views",
+                taking.len(),
+                hosts.len()
+            );
+            self.trial_hosts.taking = taking;
+            self.trial_hosts.narrowed = true;
+        }
+        #[cfg(debug_assertions)]
+        for (index, host) in hosts.iter().enumerate() {
+            debug_assert!(
+                host.is_view_only()
+                    || self
+                        .trial_hosts
+                        .taking
+                        .binary_search(&(index as u32))
+                        .is_ok(),
+                "{} became more than a view after its first trial",
+                host.instance
+            );
+        }
+        if time > 0.0 {
+            (
+                Arc::clone(&self.trial_hosts.taking),
+                self.trial_hosts.skipped_max_node,
+            )
+        } else {
+            (Arc::clone(&self.trial_hosts.every), 0)
+        }
     }
 
     /// Empty the store's change log once an accepted trial left every view
@@ -201,9 +367,14 @@ fn view_differs(
     (differs, edges_differ)
 }
 
-/// Bring `host`'s view up to the store, if it differs; whether it did.
-fn refresh_view(
+/// Bring `host`, instance `index`, up to the store if its view differs;
+/// whether it did. While a trial is open (`rollback`), an instance holding no
+/// trial of its own to put its view back, one that takes no trial past time
+/// zero, has its view kept first.
+fn refresh(
     digital: &DigitalHost,
+    rollback: Option<&mut ViewRollback>,
+    index: u32,
     host: &mut MixedSignalHost,
     map: &DigitalLinkedInstance,
 ) -> Result<bool, MixedSignalError> {
@@ -211,6 +382,23 @@ fn refresh_view(
     if !differs && !edges_differ {
         return Ok(false);
     }
+    if let Some(rollback) = rollback
+        && host.trial.is_none()
+    {
+        rollback.keep(index, &host.state.digital);
+    }
+    write_view(digital, host, map, edges_differ)?;
+    Ok(true)
+}
+
+/// Copy the store into `host`'s view, which differs from it, and its latched
+/// edges when `edges_differ`.
+fn write_view(
+    digital: &DigitalHost,
+    host: &mut MixedSignalHost,
+    map: &DigitalLinkedInstance,
+    edges_differ: bool,
+) -> Result<(), MixedSignalError> {
     let mut dac_moved = Vec::new();
     for (index, bridge) in host.state.bridges.dac.iter().enumerate() {
         if host
@@ -252,5 +440,5 @@ fn refresh_view(
         }
         trial.bridges_quiet = false;
     }
-    Ok(true)
+    Ok(())
 }

@@ -170,6 +170,7 @@ impl AnalogRefinement {
 /// it then does itself.
 fn record_inspection(
     hosts: &[MixedSignalHost],
+    participants: &[u32],
     refinement: Option<Value>,
     finishing: bool,
 ) -> Option<MixedCandidateInspection> {
@@ -185,7 +186,8 @@ fn record_inspection(
     }
     let mut refinement = AnalogRefinement::default();
     let mut discontinuity = false;
-    for host in hosts {
+    for &index in participants {
+        let host = &hosts[index as usize];
         discontinuity |= host.candidate_discontinuity();
         let device = host.analog_device();
         if !refinement.inspect(device).ok()?
@@ -1178,13 +1180,12 @@ impl CircuitData {
             }
             trial.stamp(matrix, rhs, voltages, weight)?;
             if let Some(Some((key, refinement, finishing))) = roots {
-                record =
-                    record_inspection(trial.hosts_mut(), refinement, finishing).map(|inspection| {
-                        MixedInspectionRecord {
-                            key,
-                            voltages: voltages.to_vec(),
-                            inspection,
-                        }
+                let participants = trial.participants();
+                record = record_inspection(trial.hosts_mut(), &participants, refinement, finishing)
+                    .map(|inspection| MixedInspectionRecord {
+                        key,
+                        voltages: voltages.to_vec(),
+                        inspection,
                     });
             }
             Ok(())
@@ -1790,8 +1791,11 @@ impl CircuitData {
                 consume(finish.analog_task_event(time));
             }
             let mut refinement = AnalogRefinement::default();
+            trial.cover(voltages)?;
             let pass = &mut crate::xspice::verilog::SolutionPass::default();
-            for host in trial.hosts_mut() {
+            let participants = trial.participants();
+            for &index in participants.iter() {
+                let host = &mut trial.hosts_mut()[index as usize];
                 let inspected = (|| {
                     host.stamp_in(voltages, pass, |_, _, _| {}, |_, _| {})?;
                     discontinuity |= host.candidate_discontinuity();

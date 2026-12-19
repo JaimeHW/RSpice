@@ -654,6 +654,22 @@ pub(in crate::circuit) fn swap_candidate_ledgers(
     }
 }
 
+/// [`swap_candidate_ledgers`] for the instances at `indices` alone: the
+/// ones a trial is open on.
+#[cfg(feature = "veriloga")]
+pub(in crate::circuit) fn swap_candidate_ledgers_of(
+    hosts: &mut [crate::xspice::verilog::MixedSignalHost],
+    parked: &mut [crate::xspice::verilog::CandidateLedger],
+    indices: &[u32],
+) {
+    for &index in indices {
+        let index = index as usize;
+        if let (Some(host), Some(ledger)) = (hosts.get_mut(index), parked.get_mut(index)) {
+            host.install_candidate_ledger(ledger);
+        }
+    }
+}
+
 /// A digital-execution failure, as the circuit reports it.
 #[cfg(feature = "veriloga")]
 pub(super) fn shared_error(
