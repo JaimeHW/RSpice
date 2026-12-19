@@ -672,6 +672,282 @@ fn capacitoric_and_inductoric_run_a_periodic_steady_state() {
     }
 }
 
+/// ngspice's `cm_smooth_corner`, as the code models evaluate it.
+fn smooth_corner(x: f64, x0: f64, y0: f64, d: f64, lower: f64, upper: f64) -> f64 {
+    let x_upper = x0 + d;
+    let y_upper = y0 + upper * d;
+    let a = ((upper - lower) / 4.0) / d;
+    let b = upper - 2.0 * a * x_upper;
+    let c = y_upper - a * x_upper * x_upper - b * x_upper;
+    a * x * x + b * x + c
+}
+
+/// The code models' limiter of `raw` between `low` and `high`, with corners
+/// of half-width `range`.
+fn limited(raw: f64, low: f64, high: f64, range: f64) -> f64 {
+    if raw < low + range {
+        if raw > low - range && range > 0.0 {
+            smooth_corner(raw, low, low, range, 0.0, 1.0)
+        } else {
+            low
+        }
+    } else if raw > high - range {
+        if raw < high + range && range > 0.0 {
+            smooth_corner(raw, high, high, range, 1.0, 0.0)
+        } else {
+            high
+        }
+    } else {
+        raw
+    }
+}
+
+/// The nonlinear code models whose output is an algebraic function of their
+/// inputs, all four in one deck, with the input swept through every branch.
+fn nonlinear_deck(source: &str) -> String {
+    format!(
+        "\
+* nonlinear code models
+vin in 0 {source}
+vb b 0 -0.7
+vu cu 0 1.5
+vl cl 0 -0.5
+amul [in b] m mul1
+.model mul1 mult(in_offset=[0.1 -0.2] in_gain=[2 0.5] out_gain=1.3 out_offset=0.2)
+rm m 0 1k
+adiv b in d div1
+.model div1 divide(num_offset=0.1 num_gain=2 den_offset=0.3 den_lower_limit=0.2
++ den_domain=0.05 out_gain=0.7 out_offset=0.1)
+rd d 0 1k
+alim in l lim1
+.model lim1 limit(gain=3 in_offset=0.1 out_lower_limit=-1 out_upper_limit=2 limit_range=0.2)
+rl l 0 1k
+acl in cu cl c cl1
+.model cl1 climit(gain=2.5 in_offset=0.05 upper_delta=0.1 lower_delta=0.2 limit_range=0.15
++ fraction=true)
+rc c 0 1k
+.end
+"
+    )
+}
+
+/// What each output of [`nonlinear_deck`] is at input `v`, as ngspice's code
+/// models compute it.
+fn nonlinear_outputs(v: f64) -> [f64; 4] {
+    let product = (v + 0.1) * (-0.7 - 0.2) * (2.0 * 0.5) * 1.3 + 0.2;
+    let numerator = (-0.7 + 0.1) * 2.0;
+    let denominator = v + 0.3;
+    // The held denominator: ngspice's corner below zero has its slopes the
+    // other way round.
+    let held = if (0.0..0.25).contains(&denominator) {
+        if denominator > 0.15 {
+            smooth_corner(denominator, 0.2, 0.2, 0.05, 0.0, 1.0)
+        } else {
+            0.2
+        }
+    } else if denominator > -0.25 && denominator < 0.0 {
+        if denominator < -0.15 {
+            smooth_corner(denominator, -0.2, -0.2, 0.05, 0.0, 1.0)
+        } else {
+            -0.2
+        }
+    } else {
+        denominator
+    };
+    let quotient = 0.7 * numerator / held + 0.1;
+    let limit = limited(3.0 * (0.1 + v), -1.0, 2.0, 0.2);
+    let (low, high) = (-0.5 + 0.2, 1.5 - 0.1);
+    let climit = limited(2.5 * (0.05 + v), low, high, 0.15 * (high - low));
+    [product, quotient, limit, climit]
+}
+
+/// The most each output of [`nonlinear_deck`] curves, |d²y/dV(in)²|, over
+/// the inputs within `delta` of `v`, or `None` where its law jumps there:
+/// ngspice's corner below zero leaves divide's held denominator at -0.2 where
+/// the raw one is -0.25.
+fn nonlinear_curvatures(v: f64, delta: f64) -> [Option<f64>; 4] {
+    let meets = |x_lo: f64, x_hi: f64, lo: f64, hi: f64| x_hi >= lo && x_lo <= hi;
+    let (v_lo, v_hi) = (v - delta, v + delta);
+    // The quotient 0.84/held of the denominator x = V(in) + 0.3 curves by
+    // 0.84·(2·held'²/|held|³ + held''/held²): in a corner held'' = 1/(2·0.05)
+    // and held' is at most 1, with |held| at least 0.2 above zero and 0.15
+    // below it; beyond the corners held = x, and 1.68/|x|³.
+    let (x_lo, x_hi) = (v_lo + 0.3, v_hi + 0.3);
+    let divide = (!meets(x_lo, x_hi, -0.25, -0.25)).then(|| {
+        let corner = |held: f64| 0.84 * (2.0 / held.powi(3) + 10.0 / held.powi(2));
+        let mut curvature: f64 = 0.0;
+        if meets(x_lo, x_hi, 0.15, 0.25) {
+            curvature = curvature.max(corner(0.2));
+        }
+        if meets(x_lo, x_hi, -0.25, -0.15) {
+            curvature = curvature.max(corner(0.15));
+        }
+        if x_hi >= 0.25 || x_lo <= -0.25 {
+            let nearest = if x_lo > 0.0 {
+                x_lo
+            } else if x_hi < 0.0 {
+                -x_hi
+            } else {
+                0.0
+            };
+            curvature = curvature.max(1.68 / nearest.max(0.25).powi(3));
+        }
+        curvature
+    });
+    // A limiter's corner of half-width r turns its slope from 0 to 1 over 2r
+    // of its raw input, gain·(V(in) + offset).
+    let limiter = |gain: f64, offset: f64, low: f64, high: f64, range: f64| {
+        let (raw_lo, raw_hi) = (gain * (v_lo + offset), gain * (v_hi + offset));
+        let cornered = meets(raw_lo, raw_hi, low - range, low + range)
+            || meets(raw_lo, raw_hi, high - range, high + range);
+        Some(if cornered {
+            gain * gain / (2.0 * range)
+        } else {
+            0.0
+        })
+    };
+    [
+        Some(0.0),
+        divide,
+        limiter(3.0, 0.1, -1.0, 2.0, 0.2),
+        limiter(2.5, 0.05, -0.3, 1.4, 0.15 * 1.7),
+    ]
+}
+
+/// The nonlinear code models become behavioural sources, so a periodic
+/// steady state runs through them, and each output follows its law at every
+/// instant, through every corner and limit.
+#[test]
+fn translated_nonlinear_code_models_run_a_periodic_steady_state() {
+    let netlist = parse(&nonlinear_deck("sin(0 1.2 1k)"));
+    let result = Engine::default()
+        .run_pss(&netlist, PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through the translations: {error}"))
+        .result;
+    let wave = |name: &str| {
+        &result
+            .waveform(1 + node(&result.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+    };
+    let input = wave("in");
+    let outputs = [wave("m"), wave("d"), wave("l"), wave("c")];
+    // Newton stops once V(in) moves by at most reltol·max(|old|, |new|) +
+    // vntol, so the iterate an output was linearized at is within `delta` of
+    // the V(in) the source fixes, and the linearization misses the law by at
+    // most half the law's curvature times delta².
+    let config = Engine::default().config().clone();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let mut checked = [0usize; 4];
+    for (index, &v) in input.iter().enumerate() {
+        let delta = (reltol * v.abs() + vntol) / (1.0 - reltol);
+        let wants = nonlinear_outputs(v);
+        let curvatures = nonlinear_curvatures(v, delta);
+        for (law, label) in ["mult", "divide", "limit", "climit"].iter().enumerate() {
+            let Some(curvature) = curvatures[law] else {
+                continue;
+            };
+            checked[law] += 1;
+            let (got, want) = (outputs[law][index], wants[law]);
+            let bound = 0.5 * curvature * delta * delta + 1e-12 * want.abs().max(1.0);
+            assert!(
+                (got - want).abs() <= bound,
+                "{label} at V(in) = {v}: {got} against {want}, beyond {bound:e}"
+            );
+        }
+    }
+    assert!(
+        checked.iter().all(|&count| count * 10 >= input.len() * 9),
+        "each law is checked at most samples: {checked:?} of {}",
+        input.len()
+    );
+}
+
+/// Inside its upper corner a `limit` is the parabola y = o − (o − 1.8)²/0.8
+/// of o = 3·(in + 0.1), so a sinusoid there gives exactly a constant, a
+/// fundamental and a second harmonic, which harmonic balance must find.
+#[test]
+fn a_translated_limit_inside_its_corner_answers_harmonic_balance_exactly() {
+    // o = 2 + 0.15·sin(ωt) stays inside the corner, 1.8 < o < 2.2.
+    let netlist = parse(&nonlinear_deck("sin(0.566666666666666667 0.05 1k)"));
+    let config = HbConfig::new(1e3);
+    let hb = Engine::default()
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance runs: {error}"));
+    assert!(hb.converged);
+    let row = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|row| row.node_name.eq_ignore_ascii_case("l"))
+        .expect("V(l) solved");
+    // With s = sin(ωt): y = 1.95 + 0.075·s − 0.028125·s², and s² = (1 − cos 2ωt)/2.
+    let want = [
+        Complex64::new(1.95 - 0.0140625, 0.0),
+        // SIN's phasor is −j.
+        Complex64::new(0.0, -0.075),
+        Complex64::new(0.0140625, 0.0),
+    ];
+    for (harmonic, want) in want.iter().enumerate() {
+        let got = row.coefficients[harmonic];
+        assert!(
+            (got - want).norm() <= config.tolerance * want.norm() + config.abstol,
+            "HB V(l) harmonic {harmonic}: {got} against {want}"
+        );
+    }
+    for (harmonic, got) in row.coefficients.iter().enumerate().skip(3) {
+        assert!(
+            got.norm() <= config.abstol,
+            "HB V(l) harmonic {harmonic} is {got}, where the parabola has none"
+        );
+    }
+}
+
+/// The expressions the translations write mean the same in every expression
+/// dialect: the operating point, with `limit` and `climit` inside a corner,
+/// is the same, bit for bit, under each.
+#[test]
+fn nonlinear_translations_mean_the_same_in_every_expression_dialect() {
+    use rspice_core::config::ExpressionDialect;
+    use rspice_core::netlist::NetlistParseOptions;
+    let deck = nonlinear_deck("dc 0.55");
+    let voltages = |expression_dialect| {
+        let netlist = Netlist::parse_with_options(
+            &deck,
+            NetlistParseOptions {
+                expression_dialect,
+                ..NetlistParseOptions::default()
+            },
+        )
+        .expect("deck parses");
+        Engine::default()
+            .run_dc_op(&netlist)
+            .expect("operating point solves")
+            .node_voltages
+    };
+    let ngspice = voltages(ExpressionDialect::Ngspice);
+    assert_eq!(ngspice, voltages(ExpressionDialect::Xyce));
+    let netlist = parse(&deck);
+    let op = Engine::default().run_dc_op(&netlist).expect("solves");
+    let at = |name: &str| op.node_voltages[node(&op.node_names, name)];
+    for (label, (name, want)) in ["mult", "divide", "limit", "climit"].iter().zip(
+        ["m", "d", "l", "c"]
+            .into_iter()
+            .zip(nonlinear_outputs(0.55)),
+    ) {
+        assert!(
+            (at(name) - want).abs() <= 1e-12 * want.abs().max(1.0),
+            "{label}: {} against {want}",
+            at(name)
+        );
+    }
+}
+
 /// A lossy `tline` (z = 50 Ω, l = 1 m, a = 3 dB) driven through 50 Ω into
 /// `load`. Its line is the one ngspice's AC implies, propagation `α + jω/c0`
 /// with `α = a·ln10/40` nepers over the metre: a distortionless line whose

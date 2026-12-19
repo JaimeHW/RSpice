@@ -15,9 +15,12 @@
 //! model's own declarations and `init`, exactly as the host does, so a deck
 //! the code model refuses is refused with the same words. An instance a
 //! translation cannot carry is refused with the reason. Only a `tline` whose
-//! attenuation is a gain, and `capacitoric` and `inductoric` under `.option
-//! ramptime`, whose ramp no native element makes, stay on the code-model
+//! attenuation is a gain, `capacitoric` and `inductoric` under `.option
+//! ramptime`, whose ramp no native element makes, and a nonlinear model
+//! whose private node names no expression can spell stay on the code-model
 //! host.
+
+mod behavioral;
 
 use super::*;
 use crate::circuit::TranslatedTransfer;
@@ -170,6 +173,10 @@ const TRANSLATED_MODELS: &[&str] = &[
     "tline",
     "capacitoric",
     "inductoric",
+    "mult",
+    "divide",
+    "limit",
+    "climit",
 ];
 
 fn translate_instance(
@@ -270,6 +277,17 @@ fn translate_instance(
         }
         "tline" => {
             if !translate_tline(&mut emitter, &ports, &instance)? {
+                return Ok(None);
+            }
+        }
+        "mult" | "divide" | "limit" | "climit" => {
+            let translate = match model_type {
+                "mult" => behavioral::translate_mult,
+                "divide" => behavioral::translate_divide,
+                "limit" => behavioral::translate_limit,
+                _ => behavioral::translate_climit,
+            };
+            if !translate(&mut emitter, &ports, &instance)? {
                 return Ok(None);
             }
         }
