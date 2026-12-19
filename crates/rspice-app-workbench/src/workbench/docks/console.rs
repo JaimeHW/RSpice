@@ -104,11 +104,11 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 }) {
                     app.execute(ids::CLEAR_CONSOLE);
                 }
-                // The transcript is prose, and keeps the inset on every side.
-                ui.add_space(CONSOLE_BODY_PADDING_TOP);
-                if prose_fits(ui) {
-                    prose(ui, |ui| transcript::console(ui, app.session_mut()));
-                }
+                // The log is a list, as the Problems table is: its rows run
+                // from the toolbar's rule to the dock's foot and from side to
+                // side, so a selected row's fill meets the dock's edges, and
+                // each row insets its own text.
+                transcript::console(ui, app.session_mut());
                 // A tab pressed this frame drew its count before the page
                 // opened; the next frame draws it without one.
                 if console_seen(app) {

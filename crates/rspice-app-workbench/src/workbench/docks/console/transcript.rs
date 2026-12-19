@@ -19,8 +19,9 @@ use egui::{Align, Align2, Key, Modifiers, Rect, ScrollArea, Sense, Ui, pos2, vec
 
 use super::log_anchor;
 use super::{
-    CONSOLE_COLUMN_GAP, CONSOLE_FONT_SIZE, CONSOLE_MARK_GUTTER, CONSOLE_ROW_MIN_HEIGHT,
-    log_message_color, log_problem, muted, paint_row_mark,
+    CONSOLE_BODY_PADDING_TOP, CONSOLE_BODY_PADDING_X, CONSOLE_COLUMN_GAP, CONSOLE_FONT_SIZE,
+    CONSOLE_MARK_GUTTER, CONSOLE_ROW_MIN_HEIGHT, log_message_color, log_problem, muted, padded,
+    paint_row_fill, paint_row_mark,
 };
 use crate::diagnostics::{LogAnchor, LogSeverity};
 use crate::io::file_exchange::{self, FileKind};
@@ -183,6 +184,11 @@ pub(super) fn collect_save(ctx: &egui::Context, state: &mut impl ConsoleHost) {
 }
 
 /// Where a row's columns stand, measured from the face they are set in.
+///
+/// A row runs from side to side of the page, as a table's does, so a
+/// selected row's fill meets the dock's edges; its mark, time and message
+/// stand in the page's text column, `CONSOLE_BODY_PADDING_X` in from each
+/// side, where they stood when the log was set as inset prose.
 #[derive(Debug, Clone, Copy)]
 pub struct Columns {
     /// Where the message starts.
@@ -201,12 +207,12 @@ impl Columns {
             )
         });
         let time = clock.size().x.ceil();
-        let message = CONSOLE_MARK_GUTTER + time + CONSOLE_COLUMN_GAP;
+        let message = CONSOLE_BODY_PADDING_X + CONSOLE_MARK_GUTTER + time + CONSOLE_COLUMN_GAP;
         Self {
             message,
             width,
             metrics: Metrics {
-                wrap: (width - message).max(time),
+                wrap: (width - message - CONSOLE_BODY_PADDING_X).max(time),
                 advance: clock.size().x / CLOCK_WIDEST.len() as f32,
                 line_height: clock.size().y,
                 row_height: CONSOLE_ROW_MIN_HEIGHT,
@@ -227,7 +233,10 @@ fn body(ui: &mut Ui, state: &impl ConsoleHost, view: &mut ConsoleView) -> Intent
     let columns = Columns::measure(ui, width);
     rows.sync_heights(source, columns.metrics);
     if rows.is_empty() {
-        muted(ui, &empty_state(source, view, &rows));
+        // The line stands where the first row's text would, under the
+        // toolbar by the body's top inset as prose is.
+        ui.add_space(CONSOLE_BODY_PADDING_TOP);
+        padded(ui, |ui| muted(ui, &empty_state(source, view, &rows)));
         rows.store(ui.ctx());
         return intent;
     }
@@ -497,16 +506,19 @@ fn row(
         node.set_role(egui::accesskit::Role::ListBoxOption);
         node.set_selected(selected);
     });
+    // The fill meets the dock's right edge, under the room kept for the
+    // scroll bar's thumb, as a Problems row's does.
+    let right = ui.max_rect().right().max(rect.right());
     if selected {
-        ui.painter()
-            .rect_filled(rect, 0.0, tokens.color.accent.linear_multiply(0.14));
+        paint_row_fill(ui, rect, right, tokens.color.accent.linear_multiply(0.14));
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, tokens.color.bg_hover);
+        paint_row_fill(ui, rect, right, tokens.color.bg_hover);
     }
-    paint_row_mark(ui, rect.left(), rect.top(), log_problem(line.severity));
+    let text_left = rect.left() + CONSOLE_BODY_PADDING_X;
+    paint_row_mark(ui, text_left, rect.top(), log_problem(line.severity));
     ui.painter().text(
         pos2(
-            rect.left() + CONSOLE_MARK_GUTTER,
+            text_left + CONSOLE_MARK_GUTTER,
             rect.top() + context.columns.metrics.row_height * 0.5,
         ),
         Align2::LEFT_CENTER,
