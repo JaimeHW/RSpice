@@ -130,10 +130,16 @@ fn verilog_a_sources_stay_out_of_the_spice_project_index() {
     );
     assert!(index.definitions_named("hidden").is_empty());
     assert!(
-        index
-            .deck()
-            .definitions()
-            .all(|symbol| !index.file_name(symbol.file()).ends_with(".va")),
+        index.deck().definitions().all(|symbol| {
+            !index
+                .file_name(
+                    symbol.file(),
+                    crate::workbench::MessageCatalog::new(
+                        crate::workbench::UiTextLocale::EnglishUnitedStates,
+                    ),
+                )
+                .ends_with(".va")
+        }),
         "find-symbol must not reach Verilog-A text"
     );
     assert_eq!(index.definitions_named("cell").len(), 1);
@@ -366,7 +372,7 @@ fn a_hover_names_the_definition_a_name_is_bound_to_and_its_references() {
         "* models\n",
     );
     let index = project_index_now(&harness.model, &mut harness.state.netlist).expect("an index");
-    let file = index.file_name(0).to_owned();
+    let file = index.file_name(0, harness.wb.messages()).into_owned();
     let at = |needle: &str| deck.find(needle).expect("the deck writes it") + 1;
 
     let messages = harness.wb.messages();
@@ -478,8 +484,8 @@ fn signature_help_shows_the_subcircuit_the_callers_scope_binds() {
     );
     let file = project_index_now(&harness.model, &mut harness.state.netlist)
         .expect("an index")
-        .file_name(0)
-        .to_owned();
+        .file_name(0, harness.wb.messages())
+        .into_owned();
 
     assert_eq!(
         signature_at(&mut harness, deck, "X2 x", 3),

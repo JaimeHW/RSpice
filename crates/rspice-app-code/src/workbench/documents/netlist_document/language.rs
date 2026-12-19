@@ -58,7 +58,6 @@ impl ProjectSymbolKind {
 pub(crate) struct ProjectSourceLocation {
     pub(crate) root: NetlistRoot,
     pub(crate) dependency_identity: Option<String>,
-    pub(crate) display_name: String,
     pub(crate) line: usize,
     pub(crate) column: usize,
 }
@@ -418,7 +417,8 @@ fn index_texts_in(
 fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
     let mut texts = vec![IndexText {
         dependency_identity: None,
-        display_name: "generated.sp".to_owned(),
+        // No file holds it: the page names it, through `file_name`.
+        display_name: String::new(),
         path: std::path::PathBuf::new(),
         text: document.source().into(),
     }];
@@ -653,7 +653,7 @@ impl NetlistProjectIndex {
             path: std::path::PathBuf::from(name),
             text: text.into(),
         };
-        let texts = std::iter::once(file(None, "generated.sp", text))
+        let texts = std::iter::once(file(None, "", text))
             .chain(
                 includes
                     .iter()
@@ -851,7 +851,7 @@ impl NetlistProjectIndex {
             .filter(|(_, hits)| !hits.is_empty())
             .map(|(file, mut hits)| {
                 hits.sort_by_key(|hit| (hit.location.line, hit.location.column));
-                let name = self.shown_file_name(file, messages).into_owned();
+                let name = self.file_name(file, messages).into_owned();
                 ProjectSearchFile { name, hits }
             })
             .collect()
@@ -863,14 +863,10 @@ impl NetlistProjectIndex {
         self.files.get(file)?.dependency_identity.as_deref()
     }
 
-    /// The name the reader knows file `file` of the index by.
-    pub(crate) fn file_name(&self, file: usize) -> &str {
-        file_name_of(&self.files, file)
-    }
-
-    /// File `file` as the page names it: the Generated netlist by that
-    /// name, every other file by its own.
-    pub(crate) fn shown_file_name(
+    /// The name the reader knows file `file` of the index by, as the page
+    /// names it: the Generated netlist by that name, every other file by
+    /// its own.
+    pub(crate) fn file_name(
         &self,
         file: usize,
         messages: MessageCatalog,
@@ -1005,7 +1001,7 @@ impl NetlistProjectIndex {
             messages.format(
                 MessageId::NetlistSymbolPlace,
                 &[
-                    ("file", self.file_name(definition.file())),
+                    ("file", &self.file_name(definition.file(), messages)),
                     ("line", &definition.line().to_string()),
                 ],
             )
@@ -1120,7 +1116,7 @@ impl NetlistProjectIndex {
         parts.push(messages.format(
             MessageId::NetlistSymbolPlace,
             &[
-                ("file", self.file_name(symbol.file())),
+                ("file", &self.file_name(symbol.file(), messages)),
                 ("line", &symbol.line().to_string()),
             ],
         ));
@@ -1226,7 +1222,7 @@ impl NetlistProjectIndex {
         .filter(|symbol| seen.insert((symbol.kind(), symbol.name().to_ascii_lowercase())))
         .filter_map(|symbol| {
             let kind = ProjectSymbolKind::of(symbol.kind())?;
-            let definition = location_in(&self.files, &symbol.location());
+            let definition = symbol.location();
             Some(super::completion::SymbolEntry {
                 name: symbol.name().into_owned(),
                 kind: kind.label(),
@@ -1235,7 +1231,7 @@ impl NetlistProjectIndex {
                     MessageId::NetlistDefinedIn,
                     &[
                         ("kind", kind.label()),
-                        ("file", &definition.display_name),
+                        ("file", &self.file_name(definition.file, messages)),
                         ("line", &definition.line.to_string()),
                     ],
                 ),
@@ -1315,9 +1311,6 @@ fn location_in(files: &[IndexedFile], location: &DeckLocation) -> ProjectSourceL
     ProjectSourceLocation {
         root: file.map_or(NetlistRoot::Generated, |file| file.root),
         dependency_identity: file.and_then(|file| file.dependency_identity.clone()),
-        display_name: file
-            .map(|file| file.display_name.clone())
-            .unwrap_or_default(),
         line: location.line,
         column: location.column,
     }

@@ -104,7 +104,7 @@ impl KeptCard {
             MessageId::NetlistDetailsUser,
             &[
                 ("name", &card.head()),
-                ("file", &self.index.shown_file_name(location.file, messages)),
+                ("file", &self.index.file_name(location.file, messages)),
                 ("line", &location.line.to_string()),
             ],
         )
@@ -292,7 +292,7 @@ impl NetlistProjectIndex {
         Some(messages.format(
             MessageId::NetlistDetailsPlace,
             &[
-                ("file", &self.shown_file_name(location.file, messages)),
+                ("file", &self.file_name(location.file, messages)),
                 ("line", &location.line.to_string()),
             ],
         ))

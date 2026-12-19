@@ -135,7 +135,7 @@ fn an_instance_of_a_subcircuit_lists_its_ports_and_where_the_subcircuit_is_defin
             rows(&[
                 ("in", "a"),
                 ("out", "out"),
-                ("Defined at", "generated.sp, line 8"),
+                ("Defined at", "Generated netlist, line 8"),
             ]),
             None,
         )])
@@ -150,7 +150,7 @@ fn a_definition_lists_what_it_is_written_as_and_the_cards_that_use_it() {
         Some(vec![(
             "dmod · diode model".to_owned(),
             rows(&[("is", "1e-14"), ("n", "1.8")]),
-            Some(words(&["D1 · generated.sp, line 5"])),
+            Some(words(&["D1 · Generated netlist, line 5"])),
         )])
     );
     assert_eq!(
@@ -160,8 +160,8 @@ fn a_definition_lists_what_it_is_written_as_and_the_cards_that_use_it() {
                 "rval · parameter".to_owned(),
                 rows(&[("Value", "1k")]),
                 Some(words(&[
-                    "R1 · generated.sp, line 4",
-                    "R1 · generated.sp, line 9",
+                    "R1 · Generated netlist, line 4",
+                    "R1 · Generated netlist, line 9",
                 ])),
             ),
             (
@@ -176,7 +176,7 @@ fn a_definition_lists_what_it_is_written_as_and_the_cards_that_use_it() {
         Some(vec![(
             "rc · subcircuit".to_owned(),
             rows(&[("Ports", "in out")]),
-            Some(words(&["X1 · generated.sp, line 6"])),
+            Some(words(&["X1 · Generated netlist, line 6"])),
         )])
     );
 }

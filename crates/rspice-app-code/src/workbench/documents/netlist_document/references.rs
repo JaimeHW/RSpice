@@ -301,8 +301,12 @@ fn line_holding(text: &str, byte: usize) -> (Range<usize>, &str) {
     (start..end, line.strip_suffix('\r').unwrap_or(line))
 }
 
-/// One row of the References page for each place `caret` names.
-pub(crate) fn reference_rows(caret: &NameAtCaret) -> Vec<crate::workbench::state::SourceReference> {
+/// One row of the References page for each place `caret` names, each
+/// under the name the page gives its file.
+pub(crate) fn reference_rows(
+    caret: &NameAtCaret,
+    messages: MessageCatalog,
+) -> Vec<crate::workbench::state::SourceReference> {
     caret
         .places()
         .into_iter()
@@ -310,7 +314,7 @@ pub(crate) fn reference_rows(caret: &NameAtCaret) -> Vec<crate::workbench::state
             let text = caret.texts.get(place.file).map_or("", String::as_str);
             let (line, column) = line_column(text, place.span.start);
             crate::workbench::state::SourceReference {
-                logical_path: caret.index.file_name(place.file).to_owned(),
+                logical_path: caret.index.file_name(place.file, messages).into_owned(),
                 include: caret.index.file_dependency(place.file).map(str::to_owned),
                 line,
                 column,
@@ -461,7 +465,7 @@ fn plan(
         messages.format(
             MessageId::NetlistSymbolPlace,
             &[
-                ("file", caret.index.file_name(file)),
+                ("file", &caret.index.file_name(file, messages)),
                 ("line", &line_column(text, byte).0.to_string()),
             ],
         )
@@ -502,7 +506,10 @@ fn plan(
         {
             return Err(messages.format(
                 MessageId::NetlistRenameIncludeNotOpen,
-                &[("file", caret.index.file_name(file)), ("old", old)],
+                &[
+                    ("file", &caret.index.file_name(file, messages)),
+                    ("old", old),
+                ],
             ));
         }
     }
@@ -712,7 +719,7 @@ pub(crate) fn find_references(
 ) -> Result<String, String> {
     let messages = workbench.messages();
     let caret = name_at_caret(model, netlist, messages)?;
-    let rows = reference_rows(&caret);
+    let rows = reference_rows(&caret, messages);
     let files = rows
         .iter()
         .map(|row| row.logical_path.as_str())
@@ -829,7 +836,6 @@ pub fn open_deck_place(
         &super::language::ProjectSourceLocation {
             root,
             dependency_identity: include.map(str::to_owned),
-            display_name: String::new(),
             line,
             column,
         },
