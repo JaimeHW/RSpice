@@ -7509,6 +7509,7 @@ impl Engine {
         )?;
         circuit.translated_transfers = translations.transfers;
         let translated_lines = translations.lines;
+        let translated_switches = translations.switches;
         let mut translated_expressions = translations.expressions;
         circuit.translated_ground_referents = translations.connecting_ground;
         geometry_scale::scale_instance_geometry(
@@ -11299,6 +11300,22 @@ impl Engine {
                     let cp = circuit.get_or_create_node(control_pos);
                     let cn = circuit.get_or_create_node(control_neg);
 
+                    // A translation's switch is ideal and noiseless in every
+                    // dialect, and has no card.
+                    if let Some(switch) = translated_switches.get(&element.name) {
+                        let mut sw =
+                            crate::device::VoltageSwitch::new(element.name.clone(), np, nn, cp, cn)
+                                .with_params(&switch.params("VT", "VH"));
+                        if let Some(state) = initial_state {
+                            sw = sw.with_initial_state(map_switch_state(*state));
+                        }
+                        circuit
+                            .noiseless_devices
+                            .insert(element.name.to_ascii_uppercase());
+                        circuit.vswitches.push(sw);
+                        continue;
+                    }
+
                     let model_def = find_model_def(netlist, model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Voltage-controlled switch '{}' references unknown model '{}'",
@@ -11454,6 +11471,26 @@ impl Engine {
                 } => {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
+
+                    if let Some(switch) = translated_switches.get(&element.name) {
+                        let mut sw = crate::device::CurrentSwitch::new(
+                            element.name.clone(),
+                            np,
+                            nn,
+                            control_element.clone(),
+                        )
+                        .with_params(&switch.params("IT", "IH"));
+                        if let Some(state) = initial_state {
+                            sw = sw.with_initial_state(map_switch_state(*state));
+                        }
+                        circuit
+                            .noiseless_devices
+                            .insert(element.name.to_ascii_uppercase());
+                        let iswitch_idx = circuit.iswitches.len();
+                        circuit.iswitches.push(sw);
+                        circuit.add_iswitch_pending(iswitch_idx, control_element.clone());
+                        continue;
+                    }
 
                     let model_def = find_model_def(netlist, model).ok_or_else(|| {
                         SimulationError::Circuit(format!(

@@ -1534,3 +1534,199 @@ pub(super) fn translate_ilimit(
     }
     Ok(())
 }
+
+/// `hyst`: the output follows one of two legs of its input, each a ramp
+/// from out_lower_limit to out_upper_limit across in_high − in_low, rounded
+/// by ngspice's corners of half-width input_domain (that fraction of
+/// in_high − in_low with `fraction`): the rising leg starts at in_low + hyst,
+/// the falling one at in_low − hyst. Each leg is the code model's own chain
+/// of branches, compared as it compares them, so a negative input_domain or
+/// a falling ramp runs as ngspice runs it.
+///
+/// The leg is a two-valued state, held by an ideal switch on the input. It
+/// turns on, onto the falling leg, where the rising leg takes its last
+/// branch, past max(in_low, in_high) + hyst + |input_domain|, and off, onto
+/// the rising leg, where the falling leg takes its last, below
+/// min(in_low, in_high) − hyst − |input_domain|; between the two it holds,
+/// so an input that turns back inside the band stays on its leg. Past
+/// either edge both legs give the same output, so a change of leg leaves
+/// the output where it is. The switch carries 1 A from a private node, which
+/// reads 1 V on the falling leg and 2 V on the rising one, and the output
+/// reads which. The code model starts on the leg its first evaluation
+/// picks, at the solver's first iterate of zero: the falling leg where
+/// in_high + hyst + input_domain is not above zero. The switch starts there.
+pub(super) fn translate_hyst(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "hyst", "in", ports.input("in"))?;
+    let output = ports.require(owner, "hyst", "out", ports.output("out"))?;
+    let (in_low, in_high) = (instance.param("in_low"), instance.param("in_high"));
+    let hyst = instance.param("hyst").max(0.0);
+    let (lower, upper) = (
+        instance.param("out_lower_limit"),
+        instance.param("out_upper_limit"),
+    );
+    let domain = finite(
+        owner,
+        "hyst",
+        "input_domain times in_high - in_low",
+        if instance.param("fraction") > 0.5 {
+            instance.param("input_domain") * (in_high - in_low)
+        } else {
+            instance.param("input_domain")
+        },
+    )?;
+    let slope = finite(
+        owner,
+        "hyst",
+        "the output span over in_high - in_low",
+        (upper - lower) / (in_high - in_low),
+    )?;
+    let (rise_linear, rise_zero) = (in_low + hyst, in_high + hyst);
+    let (fall_linear, fall_zero) = (in_high - hyst, in_low - hyst);
+    let on = rise_linear.max(rise_zero) + domain.abs();
+    let off = fall_linear.min(fall_zero) - domain.abs();
+    for (what, value) in [
+        ("in_low + hyst", rise_linear),
+        ("in_high + hyst", rise_zero),
+        ("in_high - hyst", fall_linear),
+        ("in_low - hyst", fall_zero),
+        ("the upper edge of its band", on),
+        ("the lower edge of its band", off),
+    ] {
+        finite(owner, "hyst", what, value)?;
+    }
+    let (threshold, hysteresis) = switch_band(off, on).ok_or_else(|| {
+        SimulationError::Circuit(format!(
+            "XSPICE instance '{owner}' (hyst): in_low and in_high leave its band no width a \
+             switch holds"
+        ))
+    })?;
+
+    let control = emitter.control(&input);
+    let x = match &control {
+        Control::Voltage(pos, neg) if neg == "0" => Expr::voltage(pos.clone()),
+        Control::Voltage(pos, neg) => Expr::voltage(pos.clone()) - Expr::voltage(neg.clone()),
+        Control::Branch(branch) => Expr::current(branch.clone()),
+    };
+    let leg = emitter.hidden_name("leg");
+    let bias = emitter.hidden_name("bias");
+    emitter.push(
+        bias,
+        vec!["0".to_string(), leg.clone()],
+        ElementKind::CurrentSource(SourceSpec::Dc(1.0)),
+        CodeModelTranslationRole::Helper,
+    );
+    let switch = emitter.hidden_name("switch");
+    // The code model's first evaluation reads its input at zero.
+    let initial_state = Some(if 0.0 < rise_zero + domain {
+        crate::netlist::SwitchState::Off
+    } else {
+        crate::netlist::SwitchState::On
+    });
+    let kind = match control {
+        Control::Voltage(pos, neg) => ElementKind::VSwitch {
+            control_pos: pos,
+            control_neg: neg,
+            model: switch.clone(),
+            initial_state,
+        },
+        Control::Branch(branch) => ElementKind::ISwitch {
+            control_element: branch,
+            model: switch.clone(),
+            initial_state,
+        },
+    };
+    emitter.push(
+        switch.clone(),
+        vec![leg.clone(), "0".to_string()],
+        kind,
+        CodeModelTranslationRole::Helper,
+    );
+    emitter.switches.push((
+        switch,
+        TranslatedSwitch {
+            threshold,
+            hysteresis,
+        },
+    ));
+
+    let below = |at: f64| binary(BinaryOp::Le, x.clone(), constant(at));
+    let above = |at: f64| binary(BinaryOp::Ge, x.clone(), constant(at));
+    let ramp = |from: f64| plus((x.clone() - constant(from)) * constant(slope), lower);
+    let width = constant(domain);
+    // The code model rounds a corner only where input_domain is positive;
+    // otherwise no input reaches one.
+    let rounded = domain > 0.0;
+    let corner_at = |at: f64, level: f64, before: f64, after: f64| {
+        corner(&x, &constant(at), &constant(level), &width, before, after)
+    };
+    let top = if rounded {
+        choose(
+            below(rise_zero + domain),
+            corner_at(rise_zero, upper, slope, 0.0),
+            constant(upper),
+        )
+    } else {
+        constant(upper)
+    };
+    let mut rising = choose(below(rise_zero - domain), ramp(rise_linear), top);
+    if rounded {
+        rising = choose(
+            below(rise_linear + domain),
+            corner_at(rise_linear, lower, 0.0, slope),
+            rising,
+        );
+    }
+    let rising = choose(below(rise_linear - domain), constant(lower), rising);
+    let bottom = if rounded {
+        choose(
+            above(fall_zero - domain),
+            corner_at(fall_zero, lower, 0.0, slope),
+            constant(lower),
+        )
+    } else {
+        constant(lower)
+    };
+    let mut falling = choose(above(fall_zero + domain), ramp(fall_zero), bottom);
+    if rounded {
+        falling = choose(
+            above(fall_linear - domain),
+            corner_at(fall_linear, upper, slope, 0.0),
+            falling,
+        );
+    }
+    let falling = choose(above(fall_linear + domain), constant(upper), falling);
+    let on_falling_leg = binary(BinaryOp::Lt, Expr::voltage(leg), constant(1.5));
+    emitter.drive_behavioral(&output, choose(on_falling_leg, falling, rising));
+    Ok(())
+}
+
+/// The threshold and hysteresis of an ideal switch whose band runs from
+/// `lower` to `upper`: the switch sums them into its band's edges, and of
+/// the doubles nearest the midpoint and the half-width, a pair whose sum
+/// and difference are the two edges to the bit is taken where there is one.
+/// `None` when no positive half-width is left.
+fn switch_band(lower: f64, upper: f64) -> Option<(f64, f64)> {
+    let (threshold, hysteresis) = (upper / 2.0 + lower / 2.0, upper / 2.0 - lower / 2.0);
+    let near = |value: f64| {
+        let (mut up, mut down) = (value, value);
+        let mut values = vec![value];
+        for _ in 0..4 {
+            up = up.next_up();
+            down = down.next_down();
+            values.extend([up, down]);
+        }
+        values
+    };
+    let exact = near(threshold).into_iter().find_map(|t| {
+        near(hysteresis)
+            .into_iter()
+            .find(|&h| h > 0.0 && t + h == upper && t - h == lower)
+            .map(|h| (t, h))
+    });
+    exact.or((hysteresis > 0.0).then_some((threshold, hysteresis)))
+}

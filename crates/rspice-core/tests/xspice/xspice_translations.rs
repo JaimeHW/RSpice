@@ -2004,3 +2004,377 @@ fn a_dozen_translated_memristors_driven_past_threshold_run_their_transient() {
         }
     }
 }
+
+/// One `hyst` instance as the code model reads it, its smoothing half-width
+/// already scaled by `fraction`.
+#[derive(Clone, Copy)]
+struct Hyst {
+    in_low: f64,
+    in_high: f64,
+    hyst: f64,
+    lower: f64,
+    upper: f64,
+    domain: f64,
+}
+
+/// The settings of `hy` in the hyst decks below.
+const HY: Hyst = Hyst {
+    in_low: 0.0,
+    in_high: 1.0,
+    hyst: 0.2,
+    lower: 0.0,
+    upper: 10.0,
+    domain: 0.01,
+};
+
+impl Hyst {
+    /// The leg its first evaluation picks, at the solver's first iterate of
+    /// zero: rising (`true`) where in_high + hyst + input_domain is above it.
+    fn starts_rising(self) -> bool {
+        0.0 < self.in_high + self.hyst + self.domain
+    }
+
+    /// The code model's output at `x` on the leg it held, rising or not, and
+    /// the leg it holds after: its branches, compared as it compares them.
+    fn step(self, rising: bool, x: f64) -> (f64, bool) {
+        let slope = (self.upper - self.lower) / (self.in_high - self.in_low);
+        let d = self.domain;
+        if rising {
+            let (linear, zero) = (self.in_low + self.hyst, self.in_high + self.hyst);
+            if x <= linear - d {
+                (self.lower, true)
+            } else if d > 0.0 && x <= linear + d {
+                (smooth_corner(x, linear, self.lower, d, 0.0, slope), true)
+            } else if x <= zero - d {
+                ((x - linear) * slope + self.lower, true)
+            } else if d > 0.0 && x <= zero + d {
+                (smooth_corner(x, zero, self.upper, d, slope, 0.0), true)
+            } else {
+                (self.upper, false)
+            }
+        } else {
+            let (linear, zero) = (self.in_high - self.hyst, self.in_low - self.hyst);
+            if x >= linear + d {
+                (self.upper, false)
+            } else if d > 0.0 && x >= linear - d {
+                (smooth_corner(x, linear, self.upper, d, slope, 0.0), false)
+            } else if x >= zero + d {
+                ((x - zero) * slope + self.lower, false)
+            } else if d > 0.0 && x >= zero - d {
+                (smooth_corner(x, zero, self.lower, d, 0.0, slope), false)
+            } else {
+                (self.lower, true)
+            }
+        }
+    }
+
+    /// The input past which the rising leg turns to the falling one, and the
+    /// one below which the falling leg turns back.
+    fn edges(self) -> (f64, f64) {
+        let d = self.domain.abs();
+        let on = (self.in_low + self.hyst).max(self.in_high + self.hyst) + d;
+        let off = (self.in_high - self.hyst).min(self.in_low - self.hyst) - d;
+        (on, off)
+    }
+}
+
+/// The node a translated hyst holds its leg on: 1 V on the falling leg and
+/// 2 V on the rising one.
+fn hyst_leg(names: &[String], owner: &str) -> usize {
+    node(names, &format!("{owner}.__leg1"))
+}
+
+/// A translated `hyst` is its code model at every accepted point of a
+/// transient whose input turns back inside the band on both legs: each
+/// output is the leg the code model held, at the input there, through its
+/// rounded corners, with an absolute and a fractional smoothing domain, a
+/// negative one, reversed thresholds and a current input; and the leg
+/// changes at the point the code model's does. The outputs follow their
+/// input algebraically, so each is solved to the deck's Newton bound,
+/// reltol·|v| + vntol.
+#[test]
+fn a_translated_hyst_keeps_its_leg_through_reversals_inside_its_band() {
+    let deck = "\
+* hyst turned back inside its band
+.options reltol=1e-6 vntol=1e-9
+vin in 0 dc 0 pwl(0 0 1m 0.9 2m 0.4 3m 1.0 4m 1.5 5m 0.6 6m 1.1 7m 0.2 8m 0.7 9m -0.5 10m 0.5)
+a1 in o1 hy
+a2 in o2 hyf
+a3 in o3 hyn
+a4 in o4 hyr
+rin in ic 1
+a5 %i ic o5 hy
+.model hy hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.01 fraction=false)
+.model hyf hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.05 fraction=true)
+.model hyn hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=-0.05 fraction=false)
+.model hyr hyst (in_low=0.8 in_high=-0.2 hyst=0.05 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.02 fraction=false)
+r1 o1 0 1k
+r2 o2 0 1k
+r3 o3 0 1k
+r4 o4 0 1k
+r5 o5 0 1k
+.end
+";
+    let (reltol, vntol) = (1e-6, 1e-9);
+    let result = Engine::default()
+        .run_tran(&parse(deck), 10e-3, 12e-6)
+        .unwrap_or_else(|error| panic!("transient: {error}"));
+    let input = &result.voltages[node(&result.node_names, "in")];
+    let instances = [
+        ("a1", "o1", HY),
+        ("a2", "o2", Hyst { domain: 0.05, ..HY }),
+        (
+            "a3",
+            "o3",
+            Hyst {
+                domain: -0.05,
+                ..HY
+            },
+        ),
+        (
+            "a4",
+            "o4",
+            Hyst {
+                in_low: 0.8,
+                in_high: -0.2,
+                hyst: 0.05,
+                domain: 0.02,
+                ..HY
+            },
+        ),
+        ("a5", "o5", HY),
+    ];
+    for (owner, out, hyst) in instances {
+        let output = &result.voltages[node(&result.node_names, out)];
+        let leg = &result.voltages[hyst_leg(&result.node_names, owner)];
+        let mut rising = hyst.starts_rising();
+        let mut changes = 0;
+        for (index, &x) in input.iter().enumerate() {
+            let (want, after) = hyst.step(rising, x);
+            let time = result.time[index];
+            assert!(
+                (output[index] - want).abs() <= reltol * want.abs() + vntol,
+                "{owner}: V({out}) {} at {time:e}, input {x}, against {want}",
+                output[index]
+            );
+            let held = if after { 2.0 } else { 1.0 };
+            assert!(
+                (leg[index] - held).abs() <= reltol * held + vntol,
+                "{owner}: leg {} at {time:e}, input {x}, where the code model holds {}",
+                leg[index],
+                if after {
+                    "the rising leg"
+                } else {
+                    "the falling leg"
+                }
+            );
+            changes += usize::from(after != rising);
+            rising = after;
+        }
+        // Up past the band at 3.5 ms and below it at 8.9 ms; o4's falling
+        // leg is its first, which it leaves only below the band.
+        let expected = if owner == "a4" { 1 } else { 2 };
+        assert_eq!(changes, expected, "{owner}: leg changes");
+    }
+}
+
+/// A translated `hyst` changes leg at the first accepted point past its
+/// band's edge, as the code model does, and an ideal switch's step control
+/// lands that point close to the edge: each step that approaches it changes
+/// the input by at most three quarters of the remaining distance plus a
+/// margin of 1e-3·max(|VT| + |VH|, 1), as predicted from the step before,
+/// which the sine's curvature, at most ω²·A, can exceed by ω²·A·h² over
+/// steps of at most h. So the point overshoots the edge by at most the
+/// margin plus that, and comes after the input's crossing by at most that
+/// over the input's slope there. The output's edges through 5 V, on the
+/// ramps of the two legs, fall within linear interpolation's error of their
+/// exact instants: h²/8·|y''| over the slope |y'| across the step.
+#[test]
+fn a_translated_hyst_changes_leg_at_the_first_step_past_its_band() {
+    let deck = "\
+* hyst through its band each period
+vin in 0 sin(0.5 1 1k)
+a1 in o1 hy
+.model hy hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.01 fraction=false)
+r1 o1 0 1k
+.end
+";
+    let (amplitude, omega) = (1.0, 2.0 * std::f64::consts::PI * 1e3);
+    let input = |time: f64| 0.5 + amplitude * (omega * time).sin();
+    let slope = |time: f64| amplitude * omega * (omega * time).cos();
+    let h = 2e-6;
+    let result = Engine::default()
+        .run_tran(&parse(deck), 2e-3, h)
+        .unwrap_or_else(|error| panic!("transient: {error}"));
+    let leg = &result.voltages[hyst_leg(&result.node_names, "a1")];
+    let output = &result.voltages[node(&result.node_names, "o1")];
+    let (on, off) = HY.edges();
+    let (threshold, hysteresis) = (on / 2.0 + off / 2.0, on / 2.0 - off / 2.0);
+    let margin = 1e-3 * (threshold.abs() + hysteresis.abs()).max(1.0);
+    let overshoot = margin + amplitude * omega * omega * h * h;
+    let mut changes = Vec::new();
+    for index in 1..result.time.len() {
+        let (before, after) = (leg[index - 1] > 1.5, leg[index] > 1.5);
+        if before == after {
+            continue;
+        }
+        let (t0, t1) = (result.time[index - 1], result.time[index]);
+        let edge = if before { on } else { off };
+        // The input's crossing of the edge inside the step, by bisection.
+        let (mut low, mut high) = (t0, t1);
+        for _ in 0..200 {
+            let middle = 0.5 * (low + high);
+            if (input(middle) - edge) * (input(t0) - edge) > 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let crossing = 0.5 * (low + high);
+        let bound = overshoot / slope(crossing).abs();
+        assert!(
+            t1 - crossing <= bound,
+            "leg changed at {t1:e}, {:e} after the input crossed {edge} at {crossing:e}, \
+             beyond {bound:e}",
+            t1 - crossing
+        );
+        changes.push(t1);
+    }
+    assert_eq!(changes.len(), 4, "two leg changes a period: {changes:?}");
+
+    // The rising leg crosses 5 V at an input of 0.7, the falling one at 0.3.
+    let mut edges = 0;
+    for index in 1..result.time.len() {
+        let (y0, y1) = (output[index - 1] - 5.0, output[index] - 5.0);
+        if y0 == 0.0 || y0.signum() == y1.signum() {
+            continue;
+        }
+        let (t0, t1) = (result.time[index - 1], result.time[index]);
+        let at = t0 + (t1 - t0) * y0 / (y0 - y1);
+        let level: f64 = if y1 > y0 { 0.7 } else { 0.3 };
+        let phase = (level - 0.5).asin();
+        let period = 1e-3;
+        let base = if y1 > y0 {
+            phase / omega
+        } else {
+            (std::f64::consts::PI - phase) / omega
+        };
+        let exact = base + ((at - base) / period).round() * period;
+        // |y''| ≤ 10·ω²·(|sin| + ωh) and |y'| ≥ 10·ω·(|cos| − ωh) across the
+        // step, from their values at its exact crossing.
+        let wh = omega * (t1 - t0);
+        let sine = (omega * exact).sin().abs() + wh;
+        let cosine = (omega * exact).cos().abs() - wh;
+        let bound = (t1 - t0).powi(2) / 8.0 * omega * sine / cosine;
+        assert!(
+            (at - exact).abs() <= bound,
+            "V(o1) crossed 5 V at {at:e}, {:e} from its exact {exact:e}, beyond {bound:e}",
+            at - exact
+        );
+        edges += 1;
+    }
+    assert_eq!(edges, 4, "two output edges a period");
+}
+
+/// A translated `hyst` runs a periodic steady state, which its code model
+/// refuses: through an RC of τ = T/2π its output is the law of its legs at
+/// each sample, and the filtered node is a long transient's last period.
+/// The shooting certifies its orbit to the default reltol (1e-3) of the
+/// 10 V span plus vntol (1e-6). The transient's trapezoid, on steps of at
+/// most h, leaves (h²/12)·max|v'''|·(τ + h), since each step's error decays
+/// at least as e^{-h/τ}; v' = (u - v)/τ with u the hyst's output gives
+/// |v'| ≤ span/τ, |v''| ≤ (S·Aω + span/τ)/τ and |v'''| ≤ (|u''| + |v''|)/τ,
+/// with |u''| ≤ S/(2d)·(Aω)² + S·Aω² in a corner of half-width d and ramp
+/// slope S. Each restart at a change of leg, at most two a period and the
+/// start, adds an order-one step's (h²/2)·|v''|, decayed by e^{-T/τ} a
+/// period, so three in all; interpolating between samples adds (h²/8)·|v''|.
+#[test]
+fn a_translated_hyst_runs_a_periodic_steady_state() {
+    let deck = "\
+* hyst into an RC, periodic
+vin in 0 sin(0.5 1 1k)
+a1 in o hy
+.model hy hyst (in_low=0 in_high=1 hyst=0.2 out_lower_limit=0 out_upper_limit=10
++ input_domain=0.01 fraction=false)
+r1 o c 1k
+c1 c 0 159.15494309189535n
+.end
+";
+    let netlist = parse(deck);
+    let engine = Engine::default();
+    let frequency = 1e3;
+    let period = 1.0 / frequency;
+    let (amplitude, omega) = (1.0, 2.0 * std::f64::consts::PI * frequency);
+    let tau = 1e3 * 159.154_943_091_895_35e-9;
+    let input = |time: f64| 0.5 + amplitude * (omega * time).sin();
+    let span = HY.upper - HY.lower;
+    let slope = span / (HY.in_high - HY.in_low);
+
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(frequency).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through the translated hyst: {error}"))
+        .result;
+    let wave = |name: &str| {
+        pss.waveform(1 + node(&pss.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+            .clone()
+    };
+    let (out, filtered) = (wave("o"), wave("c"));
+    let pss_bound = 1e-3 * span + 1e-6;
+    // On the orbit the falling leg runs from the input's rise past the
+    // band's upper edge to its fall below the lower one.
+    let (on, off) = HY.edges();
+    let rise_past = (on - 0.5).asin() / omega;
+    let fall_below = (std::f64::consts::PI - (off - 0.5).asin()) / omega;
+    for (&time, &got) in pss.time.iter().zip(&out) {
+        let phase = time.rem_euclid(period);
+        let rising = !(rise_past < phase && phase <= fall_below);
+        let want = HY.step(rising, input(time)).0;
+        assert!(
+            (got - want).abs() <= pss_bound,
+            "PSS V(o) {got} at {time:e} against {want}"
+        );
+    }
+
+    let h = period / 1000.0;
+    let periods = 5.0;
+    let tran = engine
+        .run_tran(&netlist, periods * period, h)
+        .expect("transient runs");
+    let node_c = &tran.voltages[node(&tran.node_names, "c")];
+    let last: Vec<(f64, f64)> = tran
+        .time
+        .iter()
+        .zip(node_c)
+        .filter(|(time, _)| **time >= (periods - 1.0) * period)
+        .map(|(&time, &value)| (time - (periods - 1.0) * period, value))
+        .collect();
+    let v1 = span / tau;
+    let v2 = (slope * amplitude * omega + v1) / tau;
+    let u2 =
+        slope / (2.0 * HY.domain) * (amplitude * omega).powi(2) + slope * amplitude * omega * omega;
+    let v3 = (u2 + v2) / tau;
+    let trapezoid = h * h / 12.0 * v3 * (tau + h);
+    let restarts = 3.0 * h * h / 2.0 * v2;
+    let between = h * h / 8.0 * v2;
+    let bound = pss_bound + trapezoid + restarts + between;
+    for (&time, &got) in pss.time.iter().zip(&filtered) {
+        let phase = time.rem_euclid(period);
+        let after = last
+            .partition_point(|&(sample, _)| sample < phase)
+            .clamp(1, last.len() - 1);
+        let ((t0, y0), (t1, y1)) = (last[after - 1], last[after]);
+        let tran_value = y0 + (y1 - y0) * (phase - t0) / (t1 - t0);
+        assert!(
+            (got - tran_value).abs() <= bound,
+            "PSS V(c) {got} at {time:e} against the transient's last period {tran_value}, \
+             beyond {bound:e}"
+        );
+    }
+}

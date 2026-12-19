@@ -73,6 +73,32 @@ pub(super) struct Translations {
     /// by element name. The build compiles these rather than the elements'
     /// text, which only describes them.
     pub(super) expressions: HashMap<String, crate::expr::Expr>,
+    /// The switches translations hold a state with, by element name: the
+    /// model card each would otherwise need.
+    pub(super) switches: HashMap<String, TranslatedSwitch>,
+}
+
+/// An ideal switch a translation holds a two-valued state with: on above
+/// `threshold + hysteresis`, off below `threshold - hysteresis`, holding its
+/// state between, exactly 1 Ω on and 2 Ω off whatever the dialect's switch
+/// cards do, and noiseless.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TranslatedSwitch {
+    pub(super) threshold: f64,
+    pub(super) hysteresis: f64,
+}
+
+impl TranslatedSwitch {
+    /// Its model parameters, with its threshold and hysteresis under the
+    /// names its family gives them: VT and VH, or IT and IH.
+    pub(super) fn params(self, threshold: &str, hysteresis: &str) -> HashMap<String, f64> {
+        HashMap::from([
+            (threshold.to_string(), self.threshold),
+            (hysteresis.to_string(), self.hysteresis),
+            ("RON".to_string(), 1.0),
+            ("ROFF".to_string(), 2.0),
+        ])
+    }
 }
 
 /// Rewrite every A-card in `elements` whose code model translates into its
@@ -123,6 +149,7 @@ pub(super) fn translate_code_models(
                 translations.lines.insert(element.name.clone(), line);
             }
             translations.expressions.extend(translated.expressions);
+            translations.switches.extend(translated.switches);
             translations.name_ground |= super::ground_reference::names_ground(element);
             if translated.connects_ground {
                 translations.connecting_ground.push(element.name.clone());
@@ -152,6 +179,8 @@ struct TranslatedInstance {
     line: Option<TransmissionLineModelParams>,
     /// The expression trees of its behavioural sources, by element name.
     expressions: Vec<(String, crate::expr::Expr)>,
+    /// The switches it holds a state with, by element name.
+    switches: Vec<(String, TranslatedSwitch)>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
 }
@@ -219,6 +248,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "d_dt",
     "memristor",
     "ilimit",
+    "hyst",
 ];
 
 fn translate_instance(
@@ -344,6 +374,7 @@ fn translate_instance(
             translate(&mut emitter, &ports, &instance)?;
         }
         "memristor" => behavioral::translate_memristor(&mut emitter, &ports, &instance, newton)?,
+        "hyst" => behavioral::translate_hyst(&mut emitter, &ports, &instance)?,
         "core" => {
             if !behavioral::translate_core(&mut emitter, &ports, &instance)? {
                 return Ok(None);
@@ -362,6 +393,7 @@ fn translate_instance(
         transfer: emitter.transfer,
         line: emitter.line,
         expressions: emitter.expressions,
+        switches: emitter.switches,
         connects_ground,
     }))
 }
@@ -685,6 +717,8 @@ struct Emitter<'a> {
     line: Option<TransmissionLineModelParams>,
     /// The trees of the behavioural sources it emits, by element name.
     expressions: Vec<(String, crate::expr::Expr)>,
+    /// The switches it emits, by element name.
+    switches: Vec<(String, TranslatedSwitch)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -697,6 +731,7 @@ impl<'a> Emitter<'a> {
             transfer: None,
             line: None,
             expressions: Vec::new(),
+            switches: Vec::new(),
         }
     }
 
