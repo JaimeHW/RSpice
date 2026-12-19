@@ -239,6 +239,9 @@ pub enum Knots {
 }
 
 impl Knots {
+    /// Every place, read back from a call's code by the back ends that
+    /// decode one.
+    #[cfg(any(feature = "native", target_arch = "wasm32", test))]
     const ALL: [Self; 3] = [Self::Operands, Self::Instance, Self::Variables];
 }
 
