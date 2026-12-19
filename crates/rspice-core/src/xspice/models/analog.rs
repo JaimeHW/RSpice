@@ -3632,6 +3632,9 @@ mod tests {
                 ("fall_delay", ParamType::Real, 1.0e-9, false),
                 ("fall_time", ParamType::Real, 1.0e-9, false),
                 ("retrig", ParamType::Boolean, 0.0, false),
+                // RSpice's own, after ngspice-46's eleven: off by default, so
+                // an ngspice deck keeps ngspice's power-up.
+                ("clk_from_op", ParamType::Boolean, 0.0, false),
             ]
         );
         assert_eq!(
