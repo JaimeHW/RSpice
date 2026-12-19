@@ -20,12 +20,29 @@ pub(super) fn comparison_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sour
     let mut dialog = cx.state.netlist.comparison_dialog.clone();
     let messages = cx.wb.messages();
     dialog.selected_history_index = dialog.selected_history_index.min(history_len - 1);
+    // Each earlier build by when it was shown and what the build after it
+    // changed, so two builds read apart.
+    let builds = &cx.state.generated;
     let revision_label = |artifact: &crate::state::GeneratedArtifact| {
-        let revision = artifact.provenance().input().revision().get().to_string();
-        messages.format(
-            MessageId::NetlistGeneratedRevisionChoice,
-            &[("revision", &revision)],
-        )
+        let earlier = builds.earlier_build(artifact);
+        let time = earlier
+            .filter(|earlier| earlier.built_at != 0)
+            .and_then(|earlier| rspice_app_state::time_compat::local_date_time(earlier.built_at))
+            .map_or_else(
+                || messages.text(MessageId::NetlistEarlierBuildUnknownTime),
+                |at| format!("{:02}:{:02}:{:02}", at.hour(), at.minute(), at.second()),
+            );
+        match earlier.and_then(|earlier| earlier.lines_changed) {
+            Some(count) => messages.format(
+                if count == 1 {
+                    MessageId::NetlistEarlierBuildChangedSingular
+                } else {
+                    MessageId::NetlistEarlierBuildChanged
+                },
+                &[("time", &time), ("count", &count.to_string())],
+            ),
+            None => time,
+        }
     };
     let selected_label =
         revision_label(&cx.state.netlist.generated_history[dialog.selected_history_index]);
@@ -44,8 +61,6 @@ pub(super) fn comparison_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sour
         None => transaction,
     };
     let choice = transaction.show_with_initial_body_focus(ctx, |ui| {
-        ui.label(messages.text(MessageId::NetlistComparisonGeneratedPrompt));
-        ui.add_space(8.0);
         ui.label(messages.text(MessageId::NetlistPriorRevision));
         let revision =
             crate::ui::widgets::Combo::from_id_salt("rspice.code.compare-revision-select")

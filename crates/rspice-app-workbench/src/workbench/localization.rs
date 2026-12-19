@@ -241,11 +241,9 @@ define_messages! {
     NetlistDeckIndexAnyway => "Index anyway",
     NetlistDeckLanguageOffShort => "Off: too little memory is free.",
     NetlistComparisonGeneratedTitle => "Compare with earlier build",
-    NetlistCompareRevisions => "Compare revisions",
+    NetlistCompareRevisions => "Compare",
     NetlistComparisonGeneratedDescription => "Choose an earlier build of the generated netlist to compare with the current one.",
-    NetlistComparisonGeneratedPrompt => "Choose an earlier build to compare with the current generated netlist.",
     NetlistPriorRevision => "Earlier build",
-    NetlistGeneratedRevisionChoice => "Revision {revision}",
     NetlistExportDeck => "Export\u{2026}",
     NetlistExportTitle => "Export generated netlist",
     NetlistExportDescription => "Export the generated netlist as a deck, or as a .zip with its includes and a checksum list. The project does not change.",
@@ -1413,6 +1411,9 @@ define_messages! {
     NetlistExportPlainDeck => "Deck (.spice)",
     NetlistExportReadInPlaceSingular => "The deck reads 1 file by its full path. The .zip takes it along.",
     NetlistExportReadInPlace => "The deck reads {count} files by their full path. The .zip takes them along.",
+    NetlistEarlierBuildChangedSingular => "{time} \u{b7} 1 line changed",
+    NetlistEarlierBuildChanged => "{time} \u{b7} {count} lines changed",
+    NetlistEarlierBuildUnknownTime => "Earlier build",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

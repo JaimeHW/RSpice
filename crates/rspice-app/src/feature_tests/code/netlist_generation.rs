@@ -603,7 +603,10 @@ fn the_generated_netlist_shows_the_designs_notes_and_follows_their_edit() {
 }
 
 /// Compare generated revisions opens its dialog on the build before the
-/// one shown: the last the page kept as the design changed.
+/// one shown: the last the page kept as the design changed. Each entry
+/// reads apart by what the build after it changed, and builds made at one
+/// revision of the project are each kept: edits to the open drawing leave
+/// the revision where it was.
 #[test]
 fn compare_generated_revisions_opens_on_the_build_before_the_one_shown() {
     use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
@@ -622,9 +625,28 @@ fn compare_generated_revisions_opens_on_the_build_before_the_one_shown() {
     build(&mut app, "1");
     app.execute_command_key(SourceCommand::GenerateNetlist.key());
     build(&mut app, "2");
-    build(&mut app, "3");
+    build(&mut app, "3\n.ic v(out)=0");
     let history = app.state.code.netlist.generated_history.len();
     assert_eq!(history, 2, "the builds of 1 and 2 are kept");
+    let labels = app
+        .state
+        .code
+        .netlist
+        .generated_history
+        .iter()
+        .map(|kept| {
+            app.state
+                .code
+                .generated
+                .earlier_build(kept)
+                .and_then(|earlier| earlier.lines_changed)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [Some(1), Some(2)],
+        "each says how many lines the build after it changed"
+    );
     assert_eq!(
         app.command_availability(SourceCommand::CompareGeneratedRevisions.key()),
         CommandAvailability::Available
@@ -638,4 +660,31 @@ fn compare_generated_revisions_opens_on_the_build_before_the_one_shown() {
     assert_eq!(dialog.selected_history_index, history - 1);
     let kept = app.state.code.netlist.generated_history[history - 1].source();
     assert!(kept.contains(".nodeset v(out)=2"), "{kept}");
+
+    app.state.code.netlist.comparison_dialog.open = false;
+
+    // The reference temperature is the plan's, not the project's: the two
+    // builds it makes are at one revision, and both are kept.
+    let revision = |app: &RSpiceApp| {
+        app.state
+            .model
+            .netlist_artifacts
+            .generated_document
+            .as_ref()
+            .and_then(|document| document.generated_artifact())
+            .map(|artifact| artifact.provenance().input().revision())
+    };
+    let before = revision(&app);
+    for temperature in [40.0, 50.0] {
+        app.state
+            .model
+            .sim_setup
+            .set_reference_pvt(temperature)
+            .expect("a temperature");
+        frame(&ctx, &mut app, DESKTOP);
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    assert_eq!(revision(&app), before, "the project's revision stays");
+    let history = app.state.code.netlist.generated_history.len();
+    assert_eq!(history, 4, "the builds of 3 and at 40 degrees join them");
 }

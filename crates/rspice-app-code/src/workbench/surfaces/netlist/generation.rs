@@ -216,8 +216,15 @@ pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
     }
     let build = match next_generated_revision(cx.model, &cx.state.generated)
         .map_err(GeneratedRefusal::Kept)
-        .and_then(|revision| GeneratedDeckBuild::of(cx.model, key, revision, cx.wb.messages()))
-    {
+        .and_then(|revision| {
+            GeneratedDeckBuild::of(
+                cx.model,
+                key,
+                revision,
+                cx.state.generated.shown_text.clone(),
+                cx.wb.messages(),
+            )
+        }) {
         Ok(build) => build,
         Err(refusal) => {
             cx.state.generated.let_go();
@@ -313,10 +320,18 @@ fn land(
     ) && previous.content_digest() != current.content_digest()
     {
         let predecessor = previous.clone();
-        keep_earlier_build(&mut cx.state.netlist, predecessor);
+        keep_earlier_build(
+            &mut cx.state.netlist,
+            &mut cx.state.generated,
+            predecessor,
+            built.lines_changed,
+        );
     }
+    cx.state.generated.shown_at =
+        Some(rspice_app_state::time_compat::checked_unix_time_ms().unwrap_or(0));
     cx.state.generated.last_revision = Some(generated_document.revision());
     cx.state.generated.shown_files = Some(built.files);
+    cx.state.generated.shown_text = built.text;
     let Some(generated_artifact) = generated_document.generated_artifact() else {
         let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
         return failed(cx, GeneratedRefusal::Kept(error));
@@ -330,10 +345,17 @@ fn land(
 }
 
 /// Keep `artifact` among the earlier builds Compare reads, the newest last,
-/// unless it is the newest kept already.
+/// unless it is the newest kept already, with when it was shown and how
+/// many lines `lines_changed` the build after it changed.
+///
+/// Every build that differs is kept, even at one revision of the project:
+/// an edit to the open drawing leaves the project's revision where it was
+/// until it is saved, so a revision names a whole session of edits, not one.
 fn keep_earlier_build(
     netlist: &mut crate::workbench::documents::netlist_document::NetlistDocumentState,
+    builds: &mut GeneratedBuilds,
     artifact: GeneratedArtifact,
+    lines_changed: Option<usize>,
 ) {
     if netlist
         .generated_history
@@ -342,6 +364,13 @@ fn keep_earlier_build(
     {
         return;
     }
+    builds.earlier.insert(
+        artifact.content_digest(),
+        EarlierBuild {
+            built_at: builds.shown_at.unwrap_or(0),
+            lines_changed,
+        },
+    );
     netlist.generated_history.push(artifact);
     const RETAINED_GENERATED_REVISIONS: usize = 16;
     let excess = netlist
@@ -351,6 +380,12 @@ fn keep_earlier_build(
     if excess > 0 {
         netlist.generated_history.drain(..excess);
     }
+    builds.earlier.retain(|digest, _| {
+        netlist
+            .generated_history
+            .iter()
+            .any(|kept| kept.content_digest() == *digest)
+    });
 }
 
 /// Let go of the Generated netlist a test's design with nothing to netlist
@@ -361,8 +396,15 @@ fn let_go_of_generated(cx: &mut Cx<'_, SourceFeature>) {
         return;
     };
     if let Some(artifact) = document.generated_artifact() {
-        keep_earlier_build(&mut cx.state.netlist, artifact.clone());
+        keep_earlier_build(
+            &mut cx.state.netlist,
+            &mut cx.state.generated,
+            artifact.clone(),
+            None,
+        );
     }
+    cx.state.generated.shown_at = None;
+    cx.state.generated.shown_text = None;
     cx.model.netlist_artifacts.generated_source.clear();
     cx.model.netlist_artifacts.generated_input_digest = None;
     cx.state.generated.shown_files = None;
@@ -490,7 +532,21 @@ impl std::fmt::Display for GeneratedRefusal {
 pub struct GeneratedDeck {
     document: NetlistDocument,
     files: GeneratedDeckFiles,
+    /// How many lines it changes from the deck shown when it was taken.
+    lines_changed: Option<usize>,
+    /// Its text, which the next build counts the lines it changes from.
+    text: Option<Arc<str>>,
     warnings: Vec<String>,
+}
+
+/// What Compare says of an earlier build: when it was shown, and how many
+/// lines the build after it changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlierBuild {
+    /// When the build was shown, in milliseconds since the epoch; zero when
+    /// that is not known.
+    pub built_at: u64,
+    pub lines_changed: Option<usize>,
 }
 
 /// What the Generated netlist is written with when it leaves the project,
@@ -526,6 +582,9 @@ pub struct GeneratedDeckBuild {
     veriloga: Vec<BoundVerilogA>,
     input: GenerationInput,
     revision: crate::product::ObjectRevision,
+    /// The deck shown when the build was taken, which the build says how
+    /// many lines it changes from.
+    shown: Option<Arc<str>>,
     messages: MessageCatalog,
 }
 
@@ -545,6 +604,7 @@ impl GeneratedDeckBuild {
         model: &Model,
         key: crate::product::ContentDigest,
         revision: crate::product::ObjectRevision,
+        shown: Option<Arc<str>>,
         messages: MessageCatalog,
     ) -> Result<Self, GeneratedRefusal> {
         Ok(Self {
@@ -553,6 +613,7 @@ impl GeneratedDeckBuild {
             veriloga: bound_veriloga(model, messages).map_err(GeneratedRefusal::Kept)?,
             input: GenerationInput::new(model.workspace.content.project.revision(), key),
             revision,
+            shown,
             messages,
         })
     }
@@ -561,6 +622,15 @@ impl GeneratedDeckBuild {
     /// document that shows them: away from the frame, on any thread.
     pub fn answer(self) -> GeneratedDeckAnswer {
         let deck = self.request.build().map_err(GeneratedRefusal::Run)?;
+        // Counted here, away from the frame. The browser builds in the
+        // frame, so it counts nothing and keeps no text to count from.
+        let off_frame = cfg!(not(target_arch = "wasm32"));
+        let lines_changed = self
+            .shown
+            .as_deref()
+            .filter(|_| off_frame)
+            .map(|shown| changed_lines(shown, &deck.netlist));
+        let text = off_frame.then(|| Arc::from(deck.netlist.as_str()));
         let kept = |error: String| GeneratedRefusal::Kept(error);
         let provenance = GeneratedProvenance::try_new("rspice-netlist-generator/v1", self.input)
             .map_err(|error| kept(error.to_string()))?;
@@ -612,9 +682,33 @@ impl GeneratedDeckBuild {
         Ok(GeneratedDeck {
             document,
             files,
+            lines_changed,
+            text,
             warnings: deck.warnings,
         })
     }
+}
+
+/// How many lines `after` changes from `before`: each run of lines it
+/// removes, adds or replaces counts its longer side. Made away from the
+/// frame; a diff that would take long is cut short and counted roughly.
+fn changed_lines(before: &str, after: &str) -> usize {
+    let mut config = similar::TextDiff::configure();
+    #[cfg(not(target_arch = "wasm32"))]
+    config.deadline(std::time::Instant::now() + std::time::Duration::from_millis(250));
+    config
+        .diff_lines(before, after)
+        .ops()
+        .iter()
+        .map(|op| match *op {
+            similar::DiffOp::Equal { .. } => 0,
+            similar::DiffOp::Delete { old_len, .. } => old_len,
+            similar::DiffOp::Insert { new_len, .. } => new_len,
+            similar::DiffOp::Replace {
+                old_len, new_len, ..
+            } => old_len.max(new_len),
+        })
+        .sum()
 }
 
 /// The Generated netlist's build under way, and how builds are made.
@@ -639,6 +733,13 @@ pub struct GeneratedBuilds {
     /// What the Generated netlist shown is written with when it leaves the
     /// project.
     shown_files: Option<GeneratedDeckFiles>,
+    /// When the Generated netlist shown was shown.
+    shown_at: Option<u64>,
+    /// The text of the Generated netlist shown, made with it away from the
+    /// frame, which the next build counts the lines it changes from.
+    shown_text: Option<Arc<str>>,
+    /// What Compare says of each earlier build kept, by its deck.
+    earlier: std::collections::HashMap<crate::product::ContentDigest, EarlierBuild>,
 }
 
 // Derivable only in a desktop build without test support: tests and the
@@ -654,11 +755,20 @@ impl Default for GeneratedBuilds {
             reveal_selection: false,
             last_revision: None,
             shown_files: None,
+            shown_at: None,
+            shown_text: None,
+            earlier: std::collections::HashMap::new(),
         }
     }
 }
 
 impl GeneratedBuilds {
+    /// What Compare says of the earlier build `artifact`.
+    #[must_use]
+    pub fn earlier_build(&self, artifact: &GeneratedArtifact) -> Option<EarlierBuild> {
+        self.earlier.get(&artifact.content_digest()).copied()
+    }
+
     /// What `document` is written with when it leaves the project, when it
     /// is the Generated netlist shown.
     #[must_use]
