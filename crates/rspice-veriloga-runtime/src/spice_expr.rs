@@ -36,7 +36,8 @@ pub use power::{
 };
 pub use random::{DEFAULT_RANDOM_SEED, SeededRandom, seeded_random};
 pub use rounding::{
-    binary_rounding_bound, limit_rounding_bound, sdt_rounding_bound, unary_rounding_bound,
+    LIBM_ULPS, ROUNDING_BOUND_STEP_ULPS, binary_rounding_bound, limit_rounding_bound,
+    rounding_bound_inflation, sdt_rounding_bound, unary_rounding_bound,
 };
 pub use smoothed::{SmoothedLaw, SmoothedPwl};
 pub use waveform::{
