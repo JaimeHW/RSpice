@@ -96,7 +96,12 @@ impl ProjectRead {
         let parsed = match parsed {
             Ok(project) => Ok(project),
             Err(error) if error.is_io() => return Err(ProjectIoError::Io(error.to_string())),
-            Err(error) => Err(ProjectIoError::unreadable_json(&error)),
+            // The file is read again, as text, only to say which removed
+            // parts kept it from reading.
+            Err(error) => Err(source_path
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|contents| ProjectIoError::removed_parts_in(&contents))
+                .unwrap_or_else(|| ProjectIoError::unreadable_json(&error))),
         };
         // What the parser left unread is part of the file and its digest.
         io::copy(&mut stream, &mut io::sink())?;

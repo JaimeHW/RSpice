@@ -1358,6 +1358,9 @@ pub enum ProjectIoError {
     SerializeError(String),
     InvalidData(String),
     Io(String),
+    /// The file places parts this RSpice no longer has: what each was and
+    /// what replaces it, the whole message.
+    RemovedParts(String),
 }
 
 impl std::fmt::Display for ProjectIoError {
@@ -1388,6 +1391,7 @@ impl std::fmt::Display for ProjectIoError {
             Self::SerializeError(error) => write!(f, "Project serialize error: {}", error),
             Self::InvalidData(error) => write!(f, "Project data error: {}", error),
             Self::Io(error) => write!(f, "Project I/O error: {}", error),
+            Self::RemovedParts(message) => f.write_str(message),
         }
     }
 }
@@ -1408,6 +1412,14 @@ impl ProjectIoError {
             damage,
             cause: error.to_string(),
         }
+    }
+
+    /// A file `contents` holds that did not read as a project because, as
+    /// its JSON shows, it places parts this RSpice no longer has; None for
+    /// any other file, whose reader's error says what is wrong with it.
+    pub fn removed_parts_in(contents: &str) -> Option<Self> {
+        rspice_design::schematic::removed_parts::removed_parts_refusal(contents)
+            .map(Self::RemovedParts)
     }
 
     /// The technical cause behind the message, for the log: what the
@@ -1550,7 +1562,10 @@ pub fn decode_project_text(
         Some(folders) => rspice_results::store_reader::reading_segments_from(folders, parse),
         None => parse(),
     }
-    .map_err(|error| ProjectIoError::unreadable_json(&error))?;
+    .map_err(|error| {
+        ProjectIoError::removed_parts_in(contents)
+            .unwrap_or_else(|| ProjectIoError::unreadable_json(&error))
+    })?;
     finish_decoding(project, source_path)
 }
 
@@ -1593,6 +1608,20 @@ pub(crate) fn finish_decoding(
     mut project: ProjectFile,
     source_path: Option<&Path>,
 ) -> Result<DecodedProject, ProjectIoError> {
+    // A file that reads can still bind catalog cells this build no longer
+    // has; it is refused as one holding a removed kind is, and left as it is.
+    let removed = rspice_design::schematic::removed_parts::removed_placements_in(
+        project
+            .workspace
+            .schematic_buffers
+            .values()
+            .map(|schematic| schematic.document()),
+    );
+    if !removed.is_empty() {
+        return Err(ProjectIoError::RemovedParts(
+            rspice_design::schematic::removed_parts::removed_parts_message(&removed),
+        ));
+    }
     let mut load_repairs = Vec::new();
     // A linked model file is found from the folder the file is read from,
     // or, for a file read from no folder, the one it was saved in.

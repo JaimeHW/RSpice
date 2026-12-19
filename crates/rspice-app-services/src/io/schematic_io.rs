@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::state::SchematicState;
+use rspice_design::schematic::removed_parts::{
+    removed_parts_message, removed_parts_refusal, removed_placements_in,
+};
 
 // =============================================================================
 // File Format Version
@@ -160,6 +163,9 @@ pub enum SchematicIoError {
     SerializeError(String),
     /// Generic I/O error
     Io(String),
+    /// The file places parts this RSpice no longer has: what each was and
+    /// what replaces it, the whole message.
+    RemovedParts(String),
 }
 
 impl std::fmt::Display for SchematicIoError {
@@ -184,6 +190,7 @@ impl std::fmt::Display for SchematicIoError {
             SchematicIoError::ParseError(msg) => write!(f, "Parse error: {}", msg),
             SchematicIoError::SerializeError(msg) => write!(f, "Serialize error: {}", msg),
             SchematicIoError::Io(msg) => write!(f, "I/O error: {}", msg),
+            SchematicIoError::RemovedParts(message) => f.write_str(message),
         }
     }
 }
@@ -394,8 +401,12 @@ pub fn load_schematic_text(
     contents: &str,
     source_path: Option<&Path>,
 ) -> Result<SchematicState, SchematicIoError> {
-    let file: SchematicFile =
-        serde_json::from_str(contents).map_err(|e| SchematicIoError::ParseError(e.to_string()))?;
+    let file: SchematicFile = serde_json::from_str(contents).map_err(|error| {
+        removed_parts_refusal(contents).map_or_else(
+            || SchematicIoError::ParseError(error.to_string()),
+            SchematicIoError::RemovedParts,
+        )
+    })?;
     prepare_loaded_schematic(file, source_path)
 }
 
@@ -404,6 +415,14 @@ fn prepare_loaded_schematic(
     source_path: Option<&Path>,
 ) -> Result<SchematicState, SchematicIoError> {
     file.validate()?;
+    // A file that reads can still bind catalog cells this build no longer
+    // has; it is refused as one holding a removed kind is, and left as it is.
+    let removed = removed_placements_in([file.schematic.document()]);
+    if !removed.is_empty() {
+        return Err(SchematicIoError::RemovedParts(removed_parts_message(
+            &removed,
+        )));
+    }
 
     for note in &file.schematic.document().design_notes {
         note.validate().map_err(|error| {
@@ -459,7 +478,15 @@ pub fn load_schematic_file(path: &Path) -> Result<SchematicFile, SchematicIoErro
         if error.is_io() {
             SchematicIoError::Io(error.to_string())
         } else {
-            SchematicIoError::ParseError(error.to_string())
+            // The file is read again, as text, only to say which removed
+            // parts kept it from reading.
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|contents| removed_parts_refusal(&contents))
+                .map_or_else(
+                    || SchematicIoError::ParseError(error.to_string()),
+                    SchematicIoError::RemovedParts,
+                )
         }
     })
 }

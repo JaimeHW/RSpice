@@ -290,6 +290,150 @@ pub fn removed_code_model(library: &str, cell: &str, view: &str) -> Option<&'sta
         .flatten()
 }
 
+/// One placement of a removed part: the reference it is known by and the
+/// part it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedPlacement {
+    pub reference: String,
+    pub part: &'static RemovedPart,
+}
+
+/// Every placement of a removed part in a file's JSON, wherever in it a
+/// schematic is kept: an object naming a removed `kind`, or bound through
+/// `library_cell` to a removed code model, with the `name` it is referred
+/// to by. A file holding a removed kind does not read at all, so its JSON
+/// is all there is to read it from.
+pub fn removed_placements(file: &serde_json::Value) -> Vec<RemovedPlacement> {
+    let mut found = Vec::new();
+    let mut pending = vec![file];
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::Object(object) => {
+                if let Some(part) = removed_part_of(object) {
+                    let reference = object
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    found.push(placement(reference, part));
+                }
+                pending.extend(object.values());
+            }
+            serde_json::Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    in_reading_order(found)
+}
+
+/// Every placement of a removed code model among the components of
+/// `documents`: a file that reads can still bind a catalog cell this build
+/// no longer has.
+pub fn removed_placements_in<'a>(
+    documents: impl IntoIterator<Item = &'a super::document::SchematicDocument>,
+) -> Vec<RemovedPlacement> {
+    let found = documents
+        .into_iter()
+        .flat_map(|document| &document.components)
+        .filter_map(|component| {
+            let binding = component.library_cell.as_ref()?;
+            let part = removed_code_model(&binding.library, &binding.cell, &binding.view)?;
+            Some(placement(&component.name, part))
+        })
+        .collect();
+    in_reading_order(found)
+}
+
+fn placement(reference: &str, part: &'static RemovedPart) -> RemovedPlacement {
+    RemovedPlacement {
+        reference: reference.to_owned(),
+        part,
+    }
+}
+
+/// `found` in the order a reader looks references up, each once.
+fn in_reading_order(mut found: Vec<RemovedPlacement>) -> Vec<RemovedPlacement> {
+    found.sort_by(|left, right| {
+        rspice_vocabulary::natural_order::natural_cmp(&left.reference, &right.reference)
+    });
+    found.dedup();
+    found
+}
+
+/// The removed part the stored component `object` was, if any.
+fn removed_part_of(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&'static RemovedPart> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    object.get("name")?;
+    if let Some(part) = object
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .and_then(removed_kind)
+    {
+        return Some(part);
+    }
+    let binding = object.get("library_cell")?;
+    removed_code_model(
+        &text(binding, "library")?,
+        &text(binding, "cell")?,
+        &text(binding, "view")?,
+    )
+}
+
+/// What a reader is told of the stored file `contents` when it places
+/// removed parts; None when it places none or is not JSON at all.
+pub fn removed_parts_refusal(contents: &str) -> Option<String> {
+    let file = serde_json::from_str::<serde_json::Value>(contents).ok()?;
+    let placements = removed_placements(&file);
+    (!placements.is_empty()).then(|| removed_parts_message(&placements))
+}
+
+/// What a reader is told of a file holding removed parts: that it was not
+/// opened or changed, how to open it, and what each part was and what
+/// replaces it, the placements of one part in one sentence.
+pub fn removed_parts_message(placements: &[RemovedPlacement]) -> String {
+    let mut by_part: Vec<(&RemovedPart, Vec<&str>)> = Vec::new();
+    for placement in placements {
+        match by_part.iter_mut().find(|(part, _)| *part == placement.part) {
+            Some((_, references)) => references.push(&placement.reference),
+            None => by_part.push((placement.part, vec![&placement.reference])),
+        }
+    }
+    let mut message = String::from(
+        "This file was not opened because it uses parts RSpice no longer has, and it was not \
+         changed. To open it here, delete those parts in the RSpice that saved it, save it, \
+         and place their replacements once it opens.",
+    );
+    for (part, references) in by_part {
+        let (verb, place) = if references.len() == 1 {
+            ("was", "its")
+        } else {
+            ("were each", "their")
+        };
+        message.push_str(&format!(
+            " {} {verb} the {}; use {} in {place} place.",
+            and_list(&references),
+            part.name,
+            part.replacement
+        ));
+    }
+    message
+}
+
+/// `items` joined as a sentence lists them.
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -416,6 +560,61 @@ mod tests {
 
     /// No kind this build has is listed as removed, so a file is refused
     /// only for a part this build cannot open.
+    /// One sentence per part, naming every reference it had, after the
+    /// sentences that say the file was neither opened nor changed.
+    #[test]
+    fn the_message_names_each_part_once_with_every_reference_it_had() {
+        let gate = removed_kind("XspiceAndGate").expect("a removed kind");
+        let divider = removed_code_model("rspice", "d_fdiv", "xspice").expect("a removed model");
+        let message = removed_parts_message(&[
+            placement("A1", gate),
+            placement("A2", divider),
+            placement("A3", gate),
+        ]);
+        assert_eq!(
+            message,
+            format!(
+                "This file was not opened because it uses parts RSpice no longer has, and it was \
+                 not changed. To open it here, delete those parts in the RSpice that saved it, \
+                 save it, and place their replacements once it opens. A1 and A3 were each the \
+                 {}; use {} in their place. A2 was the {}; use {} in its place.",
+                gate.name, gate.replacement, divider.name, divider.replacement
+            )
+        );
+    }
+
+    /// A stored component is found by its kind or by its catalog binding,
+    /// wherever in the file it is kept, and read in reference order.
+    #[test]
+    fn placements_are_found_by_kind_and_by_binding_in_reference_order() {
+        let file = serde_json::json!({
+            "workspace": {"schematic_buffers": {"user/top/schematic": {"components": [
+                {"name": "A10", "kind": "XspiceSummer"},
+                {"name": "R1", "kind": "Resistor"},
+                {"name": "A2", "kind": "CellInstance",
+                 "library_cell": {"library": "rspice", "cell": "d_fdiv", "view": "xspice"}},
+                {"name": "X1", "kind": "CellInstance",
+                 "library_cell": {"library": "rspice", "cell": "RSPICE_FN_POT", "view": "functional"}},
+            ]}}}
+        });
+        let found = removed_placements(&file)
+            .into_iter()
+            .map(|placement| (placement.reference, placement.part.stored))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            vec![
+                ("A2".to_owned(), "d_fdiv"),
+                ("A10".to_owned(), "XspiceSummer")
+            ]
+        );
+        assert_eq!(removed_parts_refusal("not json"), None);
+        assert_eq!(
+            removed_parts_refusal(r#"{"name": "R1", "kind": "Resistor"}"#),
+            None
+        );
+    }
+
     #[test]
     fn no_kind_this_build_has_is_listed_as_removed() {
         for kind in ComponentType::ALL {

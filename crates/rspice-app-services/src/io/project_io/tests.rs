@@ -1181,6 +1181,7 @@ mod hierarchy_map;
 mod instance_masters;
 mod model_source_receipt;
 mod persisted_results;
+mod removed_parts;
 mod result_storage;
 mod run_timing;
 mod solver_reports;
