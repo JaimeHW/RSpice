@@ -62,6 +62,7 @@ impl AppState {
         }) {
             Ok(job) => job,
             Err(why) => {
+                let why = why.text(self.workbench.messages());
                 project_lifecycle::cancel_transaction_if(&mut self.platform, id);
                 self.report_failure("Project save failed", why.clone());
                 return Some(SaveRequestOutcome::Failed(why));

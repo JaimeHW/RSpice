@@ -171,7 +171,18 @@ impl DeckDrafts {
         None
     }
 
-    fn checkpoint(deck: OpenDeck, dir: PathBuf, cancel: Cancel) -> Result<Generation, JobError> {
+    fn checkpoint(
+        deck: OpenDeck,
+        dir: PathBuf,
+        cancel: Cancel,
+        messages: MessageCatalog,
+    ) -> Result<Generation, JobError> {
+        let not_kept = |error: &dyn std::fmt::Display| {
+            messages.format(
+                MessageId::NetlistDraftNotKept,
+                &[("error", &error.to_string())],
+            )
+        };
         let draft = Draft {
             root: deck.root.path.clone(),
             edits: std::iter::once(&deck.root)
@@ -187,19 +198,19 @@ impl DeckDrafts {
                 .collect(),
         };
         cancel.check()?;
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dir).map_err(|e| not_kept(&e))?;
         let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-        let lease = Lease::acquire(path.clone()).map_err(|e| e.to_string())?;
+        let lease = Lease::acquire(path.clone()).map_err(|e| not_kept(&e))?;
         let temp = path.with_extension("writing");
         let result = (|| -> Result<(), JobError> {
             // serde emits many tiny writes. Buffer those before sync_all.
             let mut output =
-                std::io::BufWriter::new(File::create_new(&temp).map_err(|e| e.to_string())?);
-            serde_json::to_writer(&mut output, &draft).map_err(|e| e.to_string())?;
+                std::io::BufWriter::new(File::create_new(&temp).map_err(|e| not_kept(&e))?);
+            serde_json::to_writer(&mut output, &draft).map_err(|e| not_kept(&e))?;
             output
                 .flush()
                 .and_then(|_| output.get_ref().sync_all())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| not_kept(&e))?;
             drop(output);
             cancel.check()
         })();
@@ -211,7 +222,7 @@ impl DeckDrafts {
         Ok(Generation { lease: Some(lease) })
     }
 
-    fn poll_checkpoint(&mut self, deck: &OpenDeck) -> Result<(), String> {
+    fn poll_checkpoint(&mut self, deck: &OpenDeck, messages: MessageCatalog) -> Result<(), String> {
         if let Some(outcome) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             // A cancelled look or checkpoint is let go: nothing came of it
@@ -219,7 +230,7 @@ impl DeckDrafts {
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(JobError::Cancelled) => return Ok(()),
-                Err(JobError::Failed(why)) => return Err(why),
+                Err(error) => return Err(error.text(messages)),
             };
             match outcome {
                 Checkpoint::Found(offer) => {
@@ -231,9 +242,15 @@ impl DeckDrafts {
                     let lease = generation
                         .lease
                         .as_ref()
-                        .ok_or("The checkpoint was discarded.")?;
-                    fs::rename(lease.path.with_extension("writing"), &lease.path)
-                        .map_err(|e| e.to_string())?;
+                        .ok_or_else(|| messages.text(MessageId::NetlistDraftThrownAway))?;
+                    fs::rename(lease.path.with_extension("writing"), &lease.path).map_err(
+                        |error| {
+                            messages.format(
+                                MessageId::NetlistDraftNotKept,
+                                &[("error", &error.to_string())],
+                            )
+                        },
+                    )?;
                     if let Some(previous) = self.own.take() {
                         previous.retire();
                     }
@@ -251,6 +268,7 @@ impl DeckDrafts {
         interval: Duration,
         now: Instant,
         ctx: &egui::Context,
+        messages: MessageCatalog,
     ) -> Result<(), String> {
         let Some(deck) = deck.filter(|d| !d.is_stored() && d.root.disk.is_some()) else {
             self.discard_owned();
@@ -271,12 +289,13 @@ impl DeckDrafts {
             if deck.unsaved().is_none()
                 && let Some(dir) = folder(&root)
             {
-                self.job = Some(Job::start(move |_| {
-                    Ok(Checkpoint::Found(Self::look(&root, &dir)))
-                })?);
+                self.job = Some(
+                    Job::start(move |_| Ok(Checkpoint::Found(Self::look(&root, &dir))))
+                        .map_err(|error| error.text(messages))?,
+                );
             }
         }
-        self.poll_checkpoint(deck)?;
+        self.poll_checkpoint(deck, messages)?;
         if self.offering() || self.recovering.is_some() {
             return Ok(());
         }
@@ -307,13 +326,17 @@ impl DeckDrafts {
         if revisions == self.saved {
             return Ok(());
         }
-        let dir = folder(&deck.root.path).ok_or("No local folder for deck recovery.")?;
+        let dir = folder(&deck.root.path)
+            .ok_or_else(|| messages.text(MessageId::NetlistDraftNoFolder))?;
         let snapshot = deck.clone();
-        self.job = Some(Job::start(move |cancel| {
-            let generation = Self::checkpoint(snapshot, dir, cancel)?;
-            Ok(Checkpoint::Written(generation, revisions))
-        })?);
-        self.poll_checkpoint(deck)
+        self.job = Some(
+            Job::start(move |cancel| {
+                let generation = Self::checkpoint(snapshot, dir, cancel, messages)?;
+                Ok(Checkpoint::Written(generation, revisions))
+            })
+            .map_err(|error| error.text(messages))?,
+        );
+        self.poll_checkpoint(deck, messages)
     }
 
     pub fn answer(
@@ -338,10 +361,11 @@ impl DeckDrafts {
             .open_deck
             .clone()
             .filter(|d| d.root.path == draft.root && d.unsaved().is_none())
-            .ok_or("The deck changed before recovery. Reopen it to review the draft.")?;
-        self.recovering = Some(Job::start(move |_| {
-            Ok(Self::read_edits(lease, draft, original, messages)?)
-        })?);
+            .ok_or_else(|| messages.text(MessageId::NetlistDraftDeckChanged))?;
+        self.recovering = Some(
+            Job::start(move |_| Ok(Self::read_edits(lease, draft, original, messages)?))
+                .map_err(|error| error.text(messages))?,
+        );
         self.poll_recovery(model, netlist, documents, messages)
     }
 
@@ -423,12 +447,15 @@ impl DeckDrafts {
             .as_ref()
             .is_some_and(|now| now.same_revision(&original) && now.unsaved().is_none())
         {
-            return Err("The deck changed before recovery. Reopen it to review the draft.".into());
+            return Err(messages.text(MessageId::NetlistDraftDeckChanged));
         }
         netlist.open_deck = Some(restored);
-        if let Err(error) =
-            super::super::netlist_document::apply_deck_replacements(model, netlist, edits)
-        {
+        if let Err(error) = super::super::netlist_document::apply_deck_replacements_as(
+            model,
+            netlist,
+            edits,
+            messages.text(MessageId::NetlistRestoredEditsStep),
+        ) {
             netlist.open_deck = Some(original);
             return Err(error.text(messages));
         }

@@ -1142,13 +1142,18 @@ impl RSpiceApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let state = &mut self.state;
+            use rspice_app_workbench::workbench::localization::MessageId;
+            let messages = state.workbench.messages();
             if let Err(error) = state.code.deck_drafts.poll_recovery(
                 &mut state.model,
                 &mut state.code.netlist,
                 &mut state.code.netlist_open_documents,
-                state.workbench.messages(),
+                messages,
             ) {
-                state.report_failure("Draft not restored", error);
+                state.report_failure(
+                    messages.text(MessageId::NetlistEditsNotRestoredTitle),
+                    error,
+                );
             }
             let minutes = state.platform.autosave_minutes;
             if let Err(error) = state.code.deck_drafts.tick(
@@ -1156,8 +1161,9 @@ impl RSpiceApp {
                 std::time::Duration::from_secs(u64::from(minutes) * 60),
                 std::time::Instant::now(),
                 ctx,
+                messages,
             ) {
-                state.report_failure("Deck autosave failed", error);
+                state.report_failure(messages.text(MessageId::NetlistEditsNotKeptTitle), error);
             }
         }
         autosave::project_autosave_tick(&mut self.state, ctx);

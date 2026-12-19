@@ -214,6 +214,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
                 period,
                 time,
                 &ctx,
+                app.state.workbench.messages(),
             )
             .unwrap();
     };
@@ -383,7 +384,13 @@ fn native_nested_file_timings() {
             app.state
                 .code
                 .deck_drafts
-                .tick(deck, Duration::from_secs(1), now, &ctx)
+                .tick(
+                    deck,
+                    Duration::from_secs(1),
+                    now,
+                    &ctx,
+                    app.state.workbench.messages(),
+                )
                 .unwrap();
             let start = Instant::now();
             app.state
@@ -394,6 +401,7 @@ fn native_nested_file_timings() {
                     Duration::from_secs(1),
                     now + Duration::from_secs(1),
                     &ctx,
+                    app.state.workbench.messages(),
                 )
                 .unwrap();
             let draft = start.elapsed();

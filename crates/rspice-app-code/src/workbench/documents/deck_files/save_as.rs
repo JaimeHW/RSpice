@@ -129,7 +129,8 @@ impl Pending {
                     .publish(&search, messages, &cancel)
                     .map(Outcome::Published)
             }
-        })?;
+        })
+        .map_err(|error| error.text(messages))?;
         Ok(Self {
             original,
             search,
@@ -179,7 +180,8 @@ fn cancelled(outcome: &Result<Outcome, JobError>, cancel_asked: bool) -> bool {
     match outcome {
         Err(JobError::Cancelled) => true,
         Ok(Outcome::Picker | Outcome::Form(_) | Outcome::Review(_)) => cancel_asked,
-        Ok(Outcome::Cancelled | Outcome::Published(_)) | Err(JobError::Failed(_)) => false,
+        Ok(Outcome::Cancelled | Outcome::Published(_))
+        | Err(JobError::Busy | JobError::Stopped | JobError::Failed(_)) => false,
     }
 }
 
@@ -708,8 +710,8 @@ fn stage_and_publish_with(
                     let _ = std::fs::remove_file(backup);
                 }
                 return Err(match error {
-                    JobError::Cancelled => JobError::Cancelled,
                     JobError::Failed(error) => format!("{} · {error}", path.display()).into(),
+                    error => error,
                 });
             }
             ask_to_save(path);

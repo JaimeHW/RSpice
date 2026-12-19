@@ -917,6 +917,15 @@ define_messages! {
     // The deck's files: what reading and writing them, Save As and the
     // recovery of unsaved edits say.
     NetlistFileWorkCancelled => "The read or write was cancelled before it finished.",
+    NetlistFileWorkersBusy => "Too many files are being read or written at once. Try again in a moment.",
+    NetlistFileWorkStopped => "The read or write stopped before it finished.",
+    NetlistDraftNotKept => "Your unsaved edits could not be kept for recovery: {error}",
+    NetlistDraftThrownAway => "The copy of your unsaved edits kept for recovery was thrown away before it was finished.",
+    NetlistDraftNoFolder => "There is no folder on this computer to keep unsaved edits in for recovery.",
+    NetlistDraftDeckChanged => "The deck changed before your unsaved edits could be put back. Open the deck again to be asked about them again.",
+    NetlistRestoredEditsStep => "the restored edits",
+    NetlistEditsNotRestoredTitle => "Edits not restored",
+    NetlistEditsNotKeptTitle => "Edits not kept for recovery",
     // Save, Don't save or Cancel, asked before unsaved work in the open
     // deck's files would be left behind: the question's title for one file
     // and for several, its sentence, and the title of a file that could not

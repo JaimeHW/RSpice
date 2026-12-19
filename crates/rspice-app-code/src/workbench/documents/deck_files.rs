@@ -898,6 +898,7 @@ fn look_at_disk(
     match job {
         Ok(job) => looks.checking = Some(job),
         Err(error) => {
+            let error = error.text(messages);
             looks.failure = Some(error.clone());
             return vec![error];
         }
@@ -1830,7 +1831,7 @@ pub struct QueuedFiles {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl QueuedFiles {
-    fn read(search: Search, deck: OpenDeck) -> Result<jobs::Job<[u8; 32]>, String> {
+    fn read(search: Search, deck: OpenDeck) -> Result<jobs::Job<[u8; 32]>, jobs::JobError> {
         jobs::Job::start(move |cancel| {
             use sha2::Digest as _;
             let mut hash = sha2::Sha256::new();
@@ -1852,7 +1853,7 @@ impl QueuedFiles {
         })
     }
 
-    pub fn begin(model: &Model, deck: &OpenDeck) -> Result<Self, String> {
+    pub fn begin(model: &Model, deck: &OpenDeck) -> Result<Self, jobs::JobError> {
         let search = Search::capture(model);
         let job = Self::read(search.clone(), deck.clone())?;
         Ok(Self {
@@ -2061,14 +2062,17 @@ pub fn sync_before_run(
                 } else if reads_away() {
                     let deck = deck.clone();
                     let search = Search::capture(model);
-                    looks.resolving = Some(jobs::Job::start(move |_| {
-                        let paths = run_paths(&search.chain(), &deck, messages)?;
-                        Ok(Resolved {
-                            deck,
-                            search,
-                            paths,
+                    looks.resolving = Some(
+                        jobs::Job::start(move |_| {
+                            let paths = run_paths(&search.chain(), &deck, messages)?;
+                            Ok(Resolved {
+                                deck,
+                                search,
+                                paths,
+                            })
                         })
-                    })?);
+                        .map_err(|error| error.text(messages))?,
+                    );
                 } else {
                     paths = run_paths(&model.include_search_chain(), deck, messages)?;
                 }

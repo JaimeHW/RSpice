@@ -60,7 +60,11 @@ pub(super) fn cleanup(work: impl FnOnce() + Send + 'static) {
 /// change of wording can make one look like a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobError {
+    /// So many files are being read and written that it could not start.
+    Busy,
     Cancelled,
+    /// The worker running it stopped before it gave a result.
+    Stopped,
     Failed(String),
 }
 
@@ -69,7 +73,9 @@ impl JobError {
     #[must_use]
     pub fn text(self, messages: MessageCatalog) -> String {
         match self {
+            Self::Busy => messages.text(MessageId::NetlistFileWorkersBusy),
             Self::Cancelled => messages.text(MessageId::NetlistFileWorkCancelled),
+            Self::Stopped => messages.text(MessageId::NetlistFileWorkStopped),
             Self::Failed(why) => why,
         }
     }
@@ -117,7 +123,7 @@ impl<T> Clone for Job<T> {
 impl<T: Send + 'static> Job<T> {
     pub fn start(
         task: impl FnOnce(Cancel) -> Result<T, JobError> + Send + 'static,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, JobError> {
         let cancel = Cancel::default();
         let flag = cancel.clone();
         let (send, receive) = std::sync::mpsc::channel();
@@ -137,7 +143,7 @@ impl<T: Send + 'static> Job<T> {
                 let result = flag.check().and_then(|()| task(flag));
                 let _ = send.send(result);
             }))
-            .map_err(|_| "File workers are busy. Try again shortly.".to_owned())?;
+            .map_err(|_| JobError::Busy)?;
         } else {
             let _ = send.send(task(flag));
         }
@@ -157,7 +163,7 @@ impl<T: Send + 'static> Job<T> {
         match self.read.landed(false) {
             Landed::Read(result) => Some(result),
             Landed::Reading => None,
-            Landed::Lost => Some(Err("The file worker stopped unexpectedly.".into())),
+            Landed::Lost => Some(Err(JobError::Stopped)),
         }
     }
 }

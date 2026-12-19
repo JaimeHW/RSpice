@@ -207,8 +207,7 @@ impl NetlistEditJournalEntry {
 /// What a step of the netlist page's history did, as Undo and Redo name it.
 #[derive(Debug, Clone)]
 enum EditDescription {
-    /// A step its maker gave no name: a file read again from disk, a draft
-    /// recovered.
+    /// A step its maker gave no name: a file read again from disk.
     Unnamed,
     /// A step its maker named, such as a rename.
     Named(String),
@@ -349,6 +348,22 @@ pub(crate) fn apply_deck_replacements(
     replacements: Vec<OwnedNetlistReplacement>,
 ) -> Result<usize, DeckEditRefusal> {
     replace_deck_files_impl(model, netlist, replacements, Some(EditDescription::Unnamed))
+}
+
+/// [`apply_deck_replacements`] as a step of the page's history named
+/// `description`.
+pub(crate) fn apply_deck_replacements_as(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    replacements: Vec<OwnedNetlistReplacement>,
+    description: String,
+) -> Result<usize, DeckEditRefusal> {
+    replace_deck_files_impl(
+        model,
+        netlist,
+        replacements,
+        Some(EditDescription::Named(description)),
+    )
 }
 
 /// [`replace_deck_files`] as a step of the page's history named

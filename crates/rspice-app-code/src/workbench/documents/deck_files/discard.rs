@@ -348,6 +348,7 @@ pub struct Reread {
     /// save).
     undoable: bool,
     job: Job<DiskChange>,
+    messages: MessageCatalog,
 }
 
 impl Reread {
@@ -394,7 +395,8 @@ impl Reread {
                 line_ending,
                 stamp,
             })
-        })?;
+        })
+        .map_err(|error| error.text(messages))?;
         Ok(Self {
             deck: deck.id,
             include: include.map(str::to_owned),
@@ -402,6 +404,7 @@ impl Reread {
             revision: file.text.revision(),
             undoable,
             job,
+            messages,
         })
     }
 
@@ -424,7 +427,7 @@ impl Reread {
             // A cancelled read is never taken in, and there is nothing to
             // tell.
             Err(JobError::Cancelled) => return Some(Ok(())),
-            Err(JobError::Failed(why)) => return Some(Err(why)),
+            Err(error) => return Some(Err(error.text(self.messages))),
         };
         let current = netlist
             .open_deck

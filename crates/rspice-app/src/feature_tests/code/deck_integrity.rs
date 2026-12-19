@@ -459,6 +459,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
                 period,
                 time,
                 &context,
+                app.state.workbench.messages(),
             )
             .unwrap();
     }
@@ -469,7 +470,13 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
     state
         .code
         .deck_drafts
-        .tick(state.code.netlist.open_deck.as_ref(), period, now, &context)
+        .tick(
+            state.code.netlist.open_deck.as_ref(),
+            period,
+            now,
+            &context,
+            state.workbench.messages(),
+        )
         .unwrap();
     assert!(state.code.deck_drafts.offering());
     state

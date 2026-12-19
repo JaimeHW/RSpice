@@ -80,7 +80,8 @@ impl FileSave {
             .collect();
         let edits = requested.clone();
         let snapshot = deck.clone();
-        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel, several))?;
+        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel, several))
+            .map_err(|error| error.text(messages))?;
         for edit in &requested {
             if let Some(file) = deck.file_mut(edit.include.as_deref()) {
                 file.pending_save = Some(edit.save);
