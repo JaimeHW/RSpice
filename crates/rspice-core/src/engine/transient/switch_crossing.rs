@@ -252,6 +252,7 @@ impl<'c> Controls<'c> {
 }
 
 /// One end of the bracket: its time and the switches' controls there.
+#[derive(Clone)]
 struct End {
     time: Value,
     controls: Vec<Value>,
@@ -266,6 +267,8 @@ struct Search {
     before: Option<End>,
     /// The latest end past it.
     after: End,
+    /// The latest end past it whose step converged.
+    past: Option<End>,
     /// Whether the side kept last was `after`.
     kept_after: bool,
     /// The end the next attempt solves to.
@@ -534,6 +537,16 @@ impl SwitchCrossings {
     /// candidate that converged. Halving reaches one that does, short of the
     /// crossing or just past it, and the search lands there as it would
     /// have.
+    ///
+    /// Just past the crossing there may be no such end. A phase detector
+    /// pumping the loop filter that tunes the oscillator feeding it stops
+    /// once its input crosses, and stopping moves that input back by what the
+    /// pump adds over the step's end: 5e-8 V for a 0.47 ns step of a PLL. An
+    /// end within that band past the crossing has no solution with the pump
+    /// on or off, and halving toward the end short of the crossing meets it
+    /// with no end past the crossing between. Once the sides have met, or the
+    /// search has tried every end it may, the step lands on the end short of
+    /// the crossing, as it does when the end past it converged.
     pub(super) fn fail(
         &mut self,
         circuit: &CircuitData,
@@ -563,20 +576,36 @@ impl SwitchCrossings {
             .map_or((resolution.max(least_resolution(step_time)), 0), |search| {
                 (search.resolution, search.ends)
             });
-        if ends >= SEARCH_ENDS || step_time - lower < 2.0 * resolution {
-            return false;
-        }
         let after = End {
             time: step_time,
             controls: (0..controls_of.count())
                 .map(|index| read(iterate, index, true))
                 .collect(),
         };
+        if ends >= SEARCH_ENDS || step_time - lower < 2.0 * resolution {
+            let Some(mut search) = current.filter(|search| search.before.is_some()) else {
+                return false;
+            };
+            // An end past the crossing whose step converged dates it, unless
+            // this iterate carries a control across itself.
+            if crosses {
+                search.after = after;
+            } else if let Some(past) = search.past.clone() {
+                search.after = past;
+            }
+            search.target = lower;
+            search.closing = true;
+            search.ends = ends + 1;
+            self.search = Some(search);
+            return true;
+        }
+        let (before, past) = current.map_or((None, None), |search| (search.before, search.past));
         self.search = Some(Search {
             from: t,
             target: estimate((lower, step_time), None, None, resolution),
-            before: current.and_then(|search| search.before),
+            before,
             after,
+            past,
             kept_after: true,
             resolution,
             ends: ends + 1,
@@ -665,6 +694,7 @@ impl SwitchCrossings {
             self.search = Some(Search {
                 from: t,
                 before: current.and_then(|search| search.before),
+                past: Some(after.clone()),
                 after,
                 kept_after: true,
                 target,

@@ -1307,6 +1307,124 @@ fn a_current_mode_buck_reaches_the_steady_state_of_a_long_transient() {
     );
 }
 
+/// A charge-pump PLL locked to a 100 kHz reference: a phase detector pumps
+/// 400 uA into 100 pF beside 3.9 kOhm and 8 nF, 250 kOhm bleeds the filter,
+/// and its voltage tunes a modulator from 80 kHz at 0 V to 120 kHz at 1 V.
+const MODULATOR_PLL: &str = "* charge-pump PLL with a modulator VCO
+VREF ref 0 PULSE(0 1 0 10n 10n 4.99u 10u)
+A1 ref vco 0 0 0 0 ctl 0 PHASEDET IOUT=400u
+CP ctl 0 100p
+RZ ctl z 3.9k
+CZ z 0 8n
+RL ctl 0 250k
+A2 ctl 0 0 0 0 vco 0 0 MODULATOR mark=120k space=80k
+RV vco 0 1k
+.options reltol=1e-6
+.end
+";
+
+/// How far the VCO's rising edge lags the reference's in the period from
+/// `from`, both through 0.5 V, reduced to within half a period.
+fn pll_lag(time: &[f64], reference: &[f64], vco: &[f64], from: f64, period: f64) -> f64 {
+    let ref_rise = edges_in_period(time, reference, 0.5, from, period).1;
+    let vco_rise = edges_in_period(time, vco, 0.5, from, period).1;
+    let lag = (vco_rise - ref_rise).rem_euclid(period);
+    if lag > period / 2.0 {
+        lag - period
+    } else {
+        lag
+    }
+}
+
+/// Event shooting locks the PLL: the modulator's phase is an angle the loop
+/// pulls back, and the detector's pump stops where the oscillator crosses.
+///
+/// Locked, the modulator turns once a period. Its phase is the trapezoid of
+/// its frequency over the orbit's points, so the trapezoid mean of the
+/// control is 0.5 V but for the angle's closure over 2π·40 kHz·T: TOL of a
+/// phase that runs under 4π. The pump's charge is what the bleed draws,
+/// 250 kOhm beside the detector's 10 GOhm, so the pump runs T·mean·G/IOUT
+/// but for the charge the two capacitors' closures leave, VNTOL each. The
+/// orbit meets both. Sixty periods of transient settle on it to the change
+/// halving their step made, their last period's motion, and the orbit's own
+/// closure, which moves its lag by the capacitors' charge and the mean's
+/// closure through the bleed.
+#[test]
+fn a_charge_pump_pll_with_a_modulator_locks_where_its_charge_balances() {
+    let period = 1e-5;
+    let config = rspice_core::analysis::PssConfig::new(1e5).with_tstab(40.0 * period);
+    let (tolerance, abstol) = (config.tolerance, config.abstol);
+    let analysis = Engine::default()
+        .run_pss(&parse(MODULATOR_PLL), config)
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let result = &analysis.result;
+    let node = |name: &str| {
+        let index = result
+            .node_names
+            .iter()
+            .position(|candidate| candidate.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} solved"));
+        &result.waveforms[index].values
+    };
+    let t0 = result.time[0];
+    let lag = pll_lag(&result.time, node("ref"), node("vco"), t0, period);
+    let mean = mean_in_period(&result.time, node("ctl"), t0, period);
+    let (iout, cp, cz, vntol) = (400e-6, 100e-12, 8e-9, 1e-6);
+    let bleed = 1.0 / 250e3 + 1.0 / 1e10;
+    let sweep = std::f64::consts::TAU * 40e3;
+    let mean_closure = (tolerance * 2.0 * std::f64::consts::TAU).max(abstol) / (sweep * period);
+    let charge_closure = (cp + cz) * vntol / iout;
+    let balanced = period * mean * bleed / iout;
+    eprintln!("pll: lag {lag:.9e} s against {balanced:.9e} s balanced, mean control {mean:.9} V");
+    assert!(
+        (mean - 0.5).abs() <= mean_closure,
+        "the mean control is {mean:.9} V, not 0.5 V within {mean_closure:e} V"
+    );
+    assert!(
+        (lag - balanced).abs() <= charge_closure,
+        "the pump runs {lag:.9e} s, not the {balanced:.9e} s its charge balances, within \
+         {charge_closure:e} s"
+    );
+    // Sixty periods of transient: the lag and mean of their last period and
+    // of the one before it.
+    let settled = |step: f64| {
+        let tran = transient(MODULATOR_PLL, 60.0 * period, step);
+        let (reference, vco, ctl) = (
+            waveform(&tran, "ref"),
+            waveform(&tran, "vco"),
+            waveform(&tran, "ctl"),
+        );
+        let at = |k: f64| {
+            (
+                pll_lag(&tran.time, reference, vco, k * period, period),
+                mean_in_period(&tran.time, ctl, k * period, period),
+            )
+        };
+        (at(59.0), at(58.0))
+    };
+    let ((coarse, _), (fine, earlier)) = (settled(5e-9), settled(2.5e-9));
+    let lag_closure = charge_closure + bleed * period * mean_closure / iout;
+    for (quantity, orbit, coarse, fine, earlier, closure) in [
+        ("lag", lag, coarse.0, fine.0, earlier.0, lag_closure),
+        (
+            "mean control",
+            mean,
+            coarse.1,
+            fine.1,
+            earlier.1,
+            mean_closure,
+        ),
+    ] {
+        let bound = (coarse - fine).abs() + (fine - earlier).abs() + closure;
+        assert!(
+            (orbit - fine).abs() <= bound,
+            "the {quantity} is {orbit:.9e} over the PSS period and {fine:.9e} over the \
+             transient's ({coarse:.9e} at twice the step): {:e} apart, more than {bound:e}",
+            (orbit - fine).abs()
+        );
+    }
+}
+
 /// A 555 monostable a 10 kHz pulse train retriggers: each trigger starts an
 /// output pulse that ends when 10 kOhm has charged 4.7 nF to the threshold.
 const MONOSTABLE_555: &str = "* 555 monostable retriggered by a pulse train
