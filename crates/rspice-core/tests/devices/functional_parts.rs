@@ -596,7 +596,7 @@ fn every_functional_subcircuit_parses_and_its_default_instance_solves() {
         for port in &subcircuit.ports {
             match port.to_ascii_uppercase().as_str() {
                 "VP" | "VCC" => nodes.push("sup".to_owned()),
-                "VN" | "GND" => nodes.push("0".to_owned()),
+                "VN" | "GND" | "VSS" => nodes.push("0".to_owned()),
                 _ => {
                     let node = format!("n_{port}");
                     deck.push_str(&format!("R_{port} {node} 0 100k\n"));
