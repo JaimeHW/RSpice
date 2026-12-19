@@ -22,8 +22,6 @@ pub enum SaveScope {
 #[derive(Debug, Clone)]
 pub struct FileSave {
     pub transaction: Option<TransactionId>,
-    /// The decks whose files the save writes.
-    decks: Vec<DeckId>,
     requested: Vec<EditedFile>,
     result: Job<SavedBeforeRun>,
     messages: MessageCatalog,
@@ -100,7 +98,6 @@ impl FileSave {
         }
         Ok(Self {
             transaction,
-            decks,
             requested,
             result,
             messages,
@@ -244,7 +241,10 @@ impl crate::workbench::slots::code::SourceState {
     }
 
     /// Apply a completion only to the same document and requested revision.
-    /// A newer edit keeps its dirty flag and gets the new baseline.
+    /// A newer edit keeps its dirty flag and gets the new baseline. A file
+    /// whose tab closed during the save is left out: the files still open
+    /// take in what the save wrote, and the save fails only where a file did
+    /// not write.
     pub fn poll_file_save(&mut self) -> Option<Result<Vec<String>, String>> {
         let result = self.file_save.as_ref()?.result.poll()?;
         let request = *self.file_save.take()?;
@@ -262,15 +262,7 @@ impl crate::workbench::slots::code::SourceState {
             .map(file_name)
             .collect::<Vec<_>>()
             .join(", ");
-        let changed = request
-            .decks
-            .iter()
-            .any(|deck| !self.netlist.decks.contains(*deck));
-        let error = if changed {
-            Some(request.messages.text(MessageId::NetlistSaveDeckChanged))
-        } else {
-            land_saved_before_run(&mut self.netlist, saved)
-        };
+        let error = land_saved_before_run(&mut self.netlist, saved);
         Some(match error {
             None => Ok(paths),
             Some(error) if paths.is_empty() => Err(error),

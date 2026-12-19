@@ -931,3 +931,63 @@ mod canonical {
         assert_eq!(on_disk(&folder), "Keep open");
     }
 }
+
+/// Save All writing the edited deck's file when another deck's tab,
+/// one holding no edits, closes takes in what it wrote: the edited file
+/// holds no edits, is not still being saved, and the save does not fail.
+#[test]
+fn native_save_all_lands_for_the_decks_still_open_when_another_closes() {
+    let (mut app, folder) = setup(SOURCE);
+    let other = folder.write("B/other.cir", SOURCE);
+    assert!(app.state.open_deck_at(&other, false));
+    let ids: Vec<_> = app
+        .state
+        .code
+        .netlist
+        .decks
+        .iter()
+        .map(|deck| deck.id)
+        .collect();
+    let [edited, clean] = ids[..] else {
+        panic!("two decks are open: {ids:?}");
+    };
+    let state = &mut app.state;
+    assert!(deck_files::show_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        edited
+    ));
+    edit(&mut app, EDIT);
+    deck_files::read_decks_away_here();
+    let blocked = deck_files::hold_next_file_task();
+    app.execute_command_key(ProjectCommand::SaveAll.key());
+    assert!(app.state.code.file_save.is_some());
+    assert!(root(&app).pending_save.is_some());
+
+    let state = &mut app.state;
+    deck_files::close_deck_tab(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        clean,
+    );
+    drop(blocked);
+    until_ready(&mut app, |app| {
+        app.state.code.file_save.is_none() && app.state.shell.project_save.is_none()
+    });
+
+    assert_eq!(
+        fs::read_to_string(folder.0.join("A/main.cir")).unwrap(),
+        EDIT
+    );
+    let file = root(&app);
+    assert!(
+        file.pending_save.is_none() && !file.dirty,
+        "the saved file is taken in"
+    );
+    let notices = super::super::notices_said(&mut app);
+    assert!(
+        !notices.iter().any(|(title, _)| title == "Files not saved"),
+        "the save does not fail: {notices:?}"
+    );
+}

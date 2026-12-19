@@ -935,7 +935,6 @@ define_messages! {
     NetlistFileNotSavedEither => "{name} was not saved either.",
     NetlistFilesNotSavedEither => "{names} were not saved either.",
     NetlistSaveInProgress => "A file is still being saved. Try again once it has finished.",
-    NetlistSaveDeckChanged => "The deck was closed, or another took its place, during the save.",
     NetlistSavedSomeFiles => "Saved {names}. {error}",
     NetlistSavedDeckAsWithCopies => "Saved the deck as {name}, with copies of the files it includes; it is read from there now.",
     NetlistSavedDeckAsWithOriginals => "Saved the deck as {name}; it is read from there now, and the files it includes are still read from where they were.",
