@@ -107,6 +107,7 @@ impl AppState {
         let published = match answer {
             Err(_) if cancelled => return Some(SaveContinuationEvent::Cancelled(id)),
             Err(why) => {
+                let why = why.text(self.workbench.messages());
                 self.report_failure("Project save failed", why.clone());
                 return Some(SaveContinuationEvent::Failed(id, why));
             }

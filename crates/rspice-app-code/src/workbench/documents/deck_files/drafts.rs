@@ -64,7 +64,7 @@ impl Lease {
     }
 }
 
-use super::jobs::{Cancel, Job};
+use super::jobs::{Cancel, Job, JobError};
 
 /// A generation is invisible to recovery until the owning frame accepts
 /// it. A cancelled worker can only leave an unclaimed staging file.
@@ -171,7 +171,7 @@ impl DeckDrafts {
         None
     }
 
-    fn checkpoint(deck: OpenDeck, dir: PathBuf, cancel: Cancel) -> Result<Generation, String> {
+    fn checkpoint(deck: OpenDeck, dir: PathBuf, cancel: Cancel) -> Result<Generation, JobError> {
         let draft = Draft {
             root: deck.root.path.clone(),
             edits: std::iter::once(&deck.root)
@@ -191,7 +191,7 @@ impl DeckDrafts {
         let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
         let lease = Lease::acquire(path.clone()).map_err(|e| e.to_string())?;
         let temp = path.with_extension("writing");
-        let result = (|| {
+        let result = (|| -> Result<(), JobError> {
             // serde emits many tiny writes. Buffer those before sync_all.
             let mut output =
                 std::io::BufWriter::new(File::create_new(&temp).map_err(|e| e.to_string())?);
@@ -214,7 +214,14 @@ impl DeckDrafts {
     fn poll_checkpoint(&mut self, deck: &OpenDeck) -> Result<(), String> {
         if let Some(outcome) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            match outcome? {
+            // A cancelled look or checkpoint is let go: nothing came of it
+            // to take in or to tell.
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(JobError::Cancelled) => return Ok(()),
+                Err(JobError::Failed(why)) => return Err(why),
+            };
+            match outcome {
                 Checkpoint::Found(offer) => {
                     if deck.unsaved().is_none() {
                         self.offer = offer;
@@ -333,7 +340,7 @@ impl DeckDrafts {
             .filter(|d| d.root.path == draft.root && d.unsaved().is_none())
             .ok_or("The deck changed before recovery. Reopen it to review the draft.")?;
         self.recovering = Some(Job::start(move |_| {
-            Self::read_edits(lease, draft, original, messages)
+            Ok(Self::read_edits(lease, draft, original, messages)?)
         })?);
         self.poll_recovery(model, netlist, documents, messages)
     }
@@ -410,7 +417,7 @@ impl DeckDrafts {
             restored,
             edits,
             tabs,
-        } = result?;
+        } = result.map_err(|error| error.text(messages))?;
         if !netlist
             .open_deck
             .as_ref()

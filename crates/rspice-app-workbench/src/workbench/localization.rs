@@ -914,6 +914,9 @@ define_messages! {
     NetlistExportNeedsStoredDeck => "Open a deck kept in the project to export it.",
     NetlistSaveBeforeRemoving => "Save {file} before removing {name} from the project.",
     NetlistSaveNotADeckFile => "Only a deck file or an include it reads is saved on its own.",
+    // The deck's files: what reading and writing them, Save As and the
+    // recovery of unsaved edits say.
+    NetlistFileWorkCancelled => "The read or write was cancelled before it finished.",
     // Save, Don't save or Cancel, asked before unsaved work in the open
     // deck's files would be left behind: the question's title for one file
     // and for several, its sentence, and the title of a file that could not

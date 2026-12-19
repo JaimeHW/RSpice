@@ -2,7 +2,7 @@
 //! workers and polls them on frame wake. A host without a frame loop (CLI
 //! or a headless test) executes the same operation inline.
 
-use super::{Landed, ReadAway, reads_away};
+use super::{Landed, MessageCatalog, MessageId, ReadAway, reads_away};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -55,13 +55,45 @@ pub(super) fn cleanup(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Why a file job gave no result: it was cancelled, or it failed for the
+/// reason its sentence gives. A cancel is told apart by its kind, so no
+/// change of wording can make one look like a failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobError {
+    Cancelled,
+    Failed(String),
+}
+
+impl JobError {
+    /// What to tell the user.
+    #[must_use]
+    pub fn text(self, messages: MessageCatalog) -> String {
+        match self {
+            Self::Cancelled => messages.text(MessageId::NetlistFileWorkCancelled),
+            Self::Failed(why) => why,
+        }
+    }
+}
+
+impl From<String> for JobError {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for JobError {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.to_owned())
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);
 
 impl Cancel {
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), JobError> {
         if self.0.load(Ordering::Acquire) {
-            return Err("File operation cancelled.".to_owned());
+            return Err(JobError::Cancelled);
         }
         Ok(())
     }
@@ -69,7 +101,7 @@ impl Cancel {
 
 #[derive(Debug)]
 pub struct Job<T> {
-    read: ReadAway<Result<T, String>>,
+    read: ReadAway<Result<T, JobError>>,
     cancel: Cancel,
 }
 
@@ -84,7 +116,7 @@ impl<T> Clone for Job<T> {
 
 impl<T: Send + 'static> Job<T> {
     pub fn start(
-        task: impl FnOnce(Cancel) -> Result<T, String> + Send + 'static,
+        task: impl FnOnce(Cancel) -> Result<T, JobError> + Send + 'static,
     ) -> Result<Self, String> {
         let cancel = Cancel::default();
         let flag = cancel.clone();
@@ -121,7 +153,7 @@ impl<T: Send + 'static> Job<T> {
         self.cancel.0.load(Ordering::Acquire)
     }
 
-    pub fn poll(&self) -> Option<Result<T, String>> {
+    pub fn poll(&self) -> Option<Result<T, JobError>> {
         match self.read.landed(false) {
             Landed::Read(result) => Some(result),
             Landed::Reading => None,

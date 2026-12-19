@@ -2,7 +2,7 @@
 //! One explicit save at a time per editor. Save All writes dependencies
 //! first so a failed include cannot publish a changed root.
 
-use super::jobs::{Cancel, Job};
+use super::jobs::{Cancel, Job, JobError};
 use super::*;
 use crate::product::TransactionId;
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ pub struct FileSave {
     deck: DeckId,
     requested: Vec<EditedFile>,
     result: Job<SavedBeforeRun>,
+    messages: MessageCatalog,
 }
 
 impl FileSave {
@@ -90,6 +91,7 @@ impl FileSave {
             deck: deck.id,
             requested,
             result,
+            messages,
         })
     }
 
@@ -104,7 +106,7 @@ fn save(
     messages: MessageCatalog,
     cancel: Cancel,
     several: bool,
-) -> Result<SavedBeforeRun, String> {
+) -> Result<SavedBeforeRun, JobError> {
     let mut seen = HashMap::new();
     for file in std::iter::once(&snapshot.root).chain(&snapshot.includes) {
         if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
@@ -113,7 +115,8 @@ fn save(
             return Err(format!(
                 "Two editors disagree about {}. Compare the files before saving.",
                 file.path.display()
-            ));
+            )
+            .into());
         }
     }
     let _guard = hold_deck_files();
@@ -128,7 +131,7 @@ fn save(
         } else {
             let result = cancel.check().and_then(|()| {
                 if save_order(&file.path, |_| {}).operation != file.save {
-                    return Err("Another save superseded this one.".to_owned());
+                    return Err("Another save superseded this one.".into());
                 }
                 write_edited_file(&mut file, messages, &cancel)
             });
@@ -138,6 +141,7 @@ fn save(
                     Some(wrote)
                 }
                 Err(why) => {
+                    let why = why.text(messages);
                     saved.refusal = Some(if several {
                         format!("Stopped at {}. {why}", file.path.display())
                     } else {
@@ -183,7 +187,7 @@ impl crate::workbench::slots::code::SourceState {
         let request = *self.file_save.take()?;
         let saved = result.unwrap_or_else(|error| {
             let mut failed = SavedBeforeRun::canceled(request.requested);
-            failed.refusal = Some(error);
+            failed.refusal = Some(error.text(request.messages));
             failed
         });
         let paths = saved

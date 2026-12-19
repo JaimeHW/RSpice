@@ -932,7 +932,7 @@ pub fn land_disk_looks(
     messages: crate::workbench::MessageCatalog,
 ) -> Vec<String> {
     if let Some(result) = looks.resolving.as_ref().and_then(jobs::Job::poll) {
-        looks.resolved = Some(result);
+        looks.resolved = Some(result.map_err(|error| error.text(messages)));
         looks.resolving = None;
     }
     let Some(result) = looks.checking.as_ref().and_then(jobs::Job::poll) else {
@@ -942,6 +942,7 @@ pub fn land_disk_looks(
     let (changes, moved) = match result {
         Ok(found) => found,
         Err(error) => {
+            let error = error.text(messages);
             looks.failure = Some(error.clone());
             return vec![error];
         }
@@ -1229,7 +1230,7 @@ pub fn compare_with_disk(
 /// what this machine can read to tell.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), String> {
-    save_file_with(file, messages, &jobs::Cancel::default())
+    save_file_with(file, messages, &jobs::Cancel::default()).map_err(|error| error.text(messages))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1237,15 +1238,17 @@ fn save_file_with(
     file: &mut OpenFile,
     messages: MessageCatalog,
     cancel: &jobs::Cancel,
-) -> Result<(), String> {
+) -> Result<(), jobs::JobError> {
     let _files = hold_deck_files();
     let save = ask_to_save(&file.path);
     file.pending_save = None;
     if file.disk_change.is_some() {
-        return Err(messages.format(
-            MessageId::NetlistSaveChangedOnDisk,
-            &[("name", &file.name())],
-        ));
+        return Err(messages
+            .format(
+                MessageId::NetlistSaveChangedOnDisk,
+                &[("name", &file.name())],
+            )
+            .into());
     }
     let mut edit = EditedFile::capture(None, file, save);
     match write_edited_file(&mut edit, messages, cancel) {
@@ -1315,7 +1318,7 @@ fn save_stored_deck_as_files(
     path: &Path,
     messages: MessageCatalog,
     cancel: &jobs::Cancel,
-) -> Result<OpenDeck, String> {
+) -> Result<OpenDeck, jobs::JobError> {
     let mut writes = vec![(
         path.to_path_buf(),
         deck.root
@@ -1336,22 +1339,26 @@ fn save_stored_deck_as_files(
             if *other == bytes {
                 continue;
             }
-            return Err(messages.format(
-                MessageId::NetlistSaveAsFilesTwice,
-                &[
-                    ("name", &deck.root.name()),
-                    ("path", &at.display().to_string()),
-                ],
-            ));
+            return Err(messages
+                .format(
+                    MessageId::NetlistSaveAsFilesTwice,
+                    &[
+                        ("name", &deck.root.name()),
+                        ("path", &at.display().to_string()),
+                    ],
+                )
+                .into());
         }
         if std::fs::read(&at).is_ok_and(|there| there != bytes) {
-            return Err(messages.format(
-                MessageId::NetlistSaveAsFilesTaken,
-                &[
-                    ("path", &at.display().to_string()),
-                    ("name", &deck.root.name()),
-                ],
-            ));
+            return Err(messages
+                .format(
+                    MessageId::NetlistSaveAsFilesTaken,
+                    &[
+                        ("path", &at.display().to_string()),
+                        ("name", &deck.root.name()),
+                    ],
+                )
+                .into());
         }
         writes.push((at, bytes));
     }
@@ -1360,21 +1367,23 @@ fn save_stored_deck_as_files(
         match std::fs::read(&at) {
             Ok(existing) if existing == bytes => continue,
             Ok(_) => {
-                return Err(messages.format(
-                    MessageId::NetlistSaveAsFilesTaken,
-                    &[
-                        ("path", &at.display().to_string()),
-                        ("name", &deck.root.name()),
-                    ],
-                ));
+                return Err(messages
+                    .format(
+                        MessageId::NetlistSaveAsFilesTaken,
+                        &[
+                            ("path", &at.display().to_string()),
+                            ("name", &deck.root.name()),
+                        ],
+                    )
+                    .into());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 outputs.push(save_as::Output::new(at, bytes)?)
             }
-            Err(e) => return Err(not_saved(messages, &file_name(&at), &e)),
+            Err(e) => return Err(not_saved(messages, &file_name(&at), &e).into()),
         }
     }
-    save_as::stage_and_publish(&outputs, cancel)?;
+    save_as::stage_and_publish(&outputs, messages, cancel)?;
     Ok(OpenDeck {
         id: deck.id,
         root: read_file(path, messages)?,
@@ -2303,7 +2312,7 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
                     Some(written)
                 }
                 Err(why) => {
-                    saved.refusal = Some(why);
+                    saved.refusal = Some(why.text(messages));
                     None
                 }
             }
@@ -2320,7 +2329,7 @@ fn write_edited_file(
     file: &mut EditedFile,
     messages: MessageCatalog,
     cancel: &jobs::Cancel,
-) -> Result<(DiskStamp, LineEnding), String> {
+) -> Result<(DiskStamp, LineEnding), jobs::JobError> {
     let name = file_name(&file.path);
     // A file that had one line and no separator takes the editor's.
     let line_ending = match file.line_ending {
@@ -2352,9 +2361,11 @@ fn write_edited_file(
         .and_then(|()| output.sync_all())
         .map_err(|error| not_saved(messages, &name, &error))
         .and_then(|()| validate_write(file, &target, messages))
+        .map_err(jobs::JobError::from)
         .and_then(|()| {
             cancel.check()?;
-            std::fs::rename(&temporary, &target).map_err(|error| not_saved(messages, &name, &error))
+            std::fs::rename(&temporary, &target)
+                .map_err(|error| not_saved(messages, &name, &error).into())
         });
     // Its lock is held until it is renamed over the file, or removed.
     drop(output);

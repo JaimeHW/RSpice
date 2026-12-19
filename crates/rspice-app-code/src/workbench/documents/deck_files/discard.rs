@@ -2,7 +2,7 @@
 //! the open deck's files would be left behind, by a tab closing or by
 //! another deck taking the open one's place, and letting that work go.
 
-use super::jobs::Job;
+use super::jobs::{Job, JobError};
 use super::*;
 
 /// What goes on once the question is answered with Save or Don't save.
@@ -421,7 +421,10 @@ impl Reread {
     ) -> Option<Result<(), String>> {
         let change = match self.job.poll()? {
             Ok(change) => change,
-            Err(why) => return Some(Err(why)),
+            // A cancelled read is never taken in, and there is nothing to
+            // tell.
+            Err(JobError::Cancelled) => return Some(Ok(())),
+            Err(JobError::Failed(why)) => return Some(Err(why)),
         };
         let current = netlist
             .open_deck

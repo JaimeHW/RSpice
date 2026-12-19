@@ -6,7 +6,7 @@ use sha2::Digest as _;
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 
-use super::jobs::{Cancel, Job};
+use super::jobs::{Cancel, Job, JobError};
 use rspice_simulation::netlist_preparation::IncludeSearchChain;
 use std::collections::HashMap;
 
@@ -39,6 +39,7 @@ pub struct Pending {
     original: OpenDeck,
     search: Search,
     job: Job<Outcome>,
+    messages: MessageCatalog,
 }
 
 impl Pending {
@@ -133,6 +134,7 @@ impl Pending {
             original,
             search,
             job,
+            messages,
         })
     }
 
@@ -146,14 +148,10 @@ impl Pending {
         netlist: &NetlistDocumentState,
     ) -> Option<Result<Outcome, String>> {
         let outcome = self.job.poll()?;
-        if self.job.cancelled()
-            && (matches!(
-                &outcome,
-                Ok(Outcome::Picker | Outcome::Form(_) | Outcome::Review(_))
-            ) || matches!(&outcome, Err(error) if error == "File operation cancelled."))
-        {
+        if cancelled(&outcome, self.job.cancelled()) {
             return Some(Ok(Outcome::Cancelled));
         }
+        let outcome = outcome.map_err(|error| error.text(self.messages));
         if !netlist
             .open_deck
             .as_ref()
@@ -170,6 +168,18 @@ impl Pending {
             }));
         }
         Some(outcome)
+    }
+}
+
+/// Whether a Save As job that ended with `outcome` was cancelled: it
+/// stopped because it was, or it was cancelled (`cancel_asked`) before the
+/// question it came back with could be asked. A file it published stays
+/// published, and a failure whose rollback has something to say is told.
+fn cancelled(outcome: &Result<Outcome, JobError>, cancel_asked: bool) -> bool {
+    match outcome {
+        Err(JobError::Cancelled) => true,
+        Ok(Outcome::Picker | Outcome::Form(_) | Outcome::Review(_)) => cancel_asked,
+        Ok(Outcome::Cancelled | Outcome::Published(_)) | Err(JobError::Failed(_)) => false,
     }
 }
 
@@ -440,7 +450,7 @@ impl Review {
         chain: &IncludeSearchChain,
         messages: MessageCatalog,
         cancel: &Cancel,
-    ) -> Result<Published, String> {
+    ) -> Result<Published, JobError> {
         let deck = &self.original;
         if dependencies_with(chain, deck)? != self.dependencies {
             return Err("The deck or its dependencies changed. Review Save As again.".into());
@@ -491,7 +501,8 @@ impl Review {
                 return Err(format!(
                     "Two files would share {}. Keep original links or choose a different folder.",
                     dest.target.display()
-                ));
+                )
+                .into());
             }
             let tab = tabs.get(&old).copied();
             let mut file = if root {
@@ -520,7 +531,7 @@ impl Review {
                 next.includes[i] = file;
             }
         }
-        stage_and_publish(&outputs, cancel)?;
+        stage_and_publish(&outputs, messages, cancel)?;
         let written: HashMap<_, _> = outputs.iter().map(|o| (&o.path, &o.bytes)).collect();
         for file in std::iter::once(&mut next.root).chain(&mut next.includes) {
             if let Some(bytes) = written.get(&file.path) {
@@ -597,23 +608,28 @@ impl Output {
 
 /// The root is first in the plan and last to publish. Keep previous
 /// versions alongside their files until every rename has succeeded.
-pub(super) fn stage_and_publish(outputs: &[Output], cancel: &Cancel) -> Result<(), String> {
-    stage_and_publish_with(outputs, cancel, |temp, target| {
+pub(super) fn stage_and_publish(
+    outputs: &[Output],
+    messages: MessageCatalog,
+    cancel: &Cancel,
+) -> Result<(), JobError> {
+    stage_and_publish_with(outputs, messages, cancel, |temp, target| {
         std::fs::rename(temp, target)
     })
 }
 
 fn stage_and_publish_with(
     outputs: &[Output],
+    messages: MessageCatalog,
     cancel: &Cancel,
     mut publish: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> Result<(), String> {
+) -> Result<(), JobError> {
     let _guard = hold_deck_files();
     // Each staged file and backup is held open, locked, until it is renamed
     // over its destination or removed ([`staging::create`]).
     let mut staged = Vec::new();
     let mut published = Vec::new();
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), JobError> {
         for Output {
             path,
             bytes,
@@ -623,12 +639,12 @@ fn stage_and_publish_with(
         {
             cancel.check()?;
             if destination_identity(path)? != *identity || bytes_at(path)? != *baseline {
-                return Err(format!("{} changed since review.", path.display()));
+                return Err(format!("{} changed since review.", path.display()).into());
             }
             if let Ok(metadata) = std::fs::metadata(path)
                 && metadata.permissions().readonly()
             {
-                return Err(format!("{} is read-only.", path.display()));
+                return Err(format!("{} is read-only.", path.display()).into());
             }
             let parent = path.parent().ok_or("The file has no folder.")?;
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -650,7 +666,7 @@ fn stage_and_publish_with(
             let (path, baseline, identity, digest) = (*path, *baseline, *identity, *digest);
             cancel.check()?;
             if destination_identity(path)? != *identity || bytes_at(path)? != *baseline {
-                return Err(format!("{} changed during Save As.", path.display()));
+                return Err(format!("{} changed during Save As.", path.display()).into());
             }
             let backup = if baseline.is_some() {
                 let (backup, mut output) = staging::create(path, staging::Purpose::BeforeSaveAs)
@@ -661,7 +677,7 @@ fn stage_and_publish_with(
                 if let Err(error) = saved {
                     drop(output);
                     let _ = std::fs::remove_file(&backup);
-                    return Err(format!("Cannot back up {} · {error}", path.display()));
+                    return Err(format!("Cannot back up {} · {error}", path.display()).into());
                 }
                 // Read through its own handle: where locks hold, no other
                 // handle reads a locked file.
@@ -669,10 +685,9 @@ fn stage_and_publish_with(
                 if copied != *baseline || bytes_at(path)? != *baseline {
                     drop(output);
                     let _ = std::fs::remove_file(&backup);
-                    return Err(format!(
-                        "{} changed while creating a backup.",
-                        path.display()
-                    ));
+                    return Err(
+                        format!("{} changed while creating a backup.", path.display()).into(),
+                    );
                 }
                 Some((backup, output))
             } else {
@@ -680,9 +695,9 @@ fn stage_and_publish_with(
             };
             let replace = cancel.check().and_then(|()| {
                 if destination_identity(path)? != *identity {
-                    return Err("The destination changed during Save As.".to_string());
+                    return Err("The destination changed during Save As.".into());
                 }
-                publish(temp, path).map_err(|e| e.to_string())
+                publish(temp, path).map_err(|e| e.to_string().into())
             });
             // Renamed over its destination or about to be removed, the
             // staged file is let go.
@@ -692,14 +707,19 @@ fn stage_and_publish_with(
                     drop(output);
                     let _ = std::fs::remove_file(backup);
                 }
-                return Err(format!("{} · {error}", path.display()));
+                return Err(match error {
+                    JobError::Cancelled => JobError::Cancelled,
+                    JobError::Failed(error) => format!("{} · {error}", path.display()).into(),
+                });
             }
             ask_to_save(path);
             published.push((path, backup, digest, identity));
         }
         Ok(())
     })();
-    if let Err(mut why) = result {
+    if let Err(error) = result {
+        // What the rollback leaves to review, said after why it was needed.
+        let mut why = String::new();
         for (_, temp, writer, _, _, _) in staged {
             drop(writer);
             let _ = std::fs::remove_file(temp);
@@ -737,7 +757,11 @@ fn stage_and_publish_with(
                 ));
             }
         }
-        return Err(why);
+        return Err(if why.is_empty() {
+            error
+        } else {
+            JobError::Failed(error.text(messages) + &why)
+        });
     }
     for (_, backup, _, _) in published {
         if let Some((backup, output)) = backup {
@@ -751,6 +775,35 @@ fn stage_and_publish_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn messages() -> MessageCatalog {
+        MessageCatalog::new(Default::default())
+    }
+
+    #[test]
+    fn a_cancelled_pick_is_told_apart_by_its_kind() {
+        // A job cancelled before it ran ends as a cancel, and Save As takes
+        // it as one.
+        super::super::read_decks_away_here();
+        let held = super::super::jobs::hold_next_file_task();
+        let job = Job::start(|_| Ok(Outcome::Picker)).unwrap();
+        job.cancel();
+        drop(held);
+        let outcome = loop {
+            if let Some(outcome) = job.poll() {
+                break outcome;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(matches!(outcome, Err(JobError::Cancelled)));
+        assert!(cancelled(&outcome, job.cancelled()));
+        // A failure is told as one, even in the very words of a cancel.
+        let worded = JobError::Cancelled.text(messages());
+        assert!(!cancelled(&Err(JobError::Failed(worded)), true));
+        // A question the job came back with after a cancel is not asked.
+        assert!(cancelled(&Ok(Outcome::Picker), true));
+        assert!(!cancelled(&Ok(Outcome::Picker), false));
+    }
 
     #[test]
     fn storage_full_at_every_replace_restores_backups_and_removes_new_files() {
@@ -770,13 +823,15 @@ mod tests {
             outputs.push(output);
         }
         for target in &outputs {
-            let error = stage_and_publish_with(&outputs, &Cancel::default(), |temp, dest| {
-                if *dest == target.path {
-                    return Err(io::ErrorKind::StorageFull.into());
-                }
-                std::fs::rename(temp, dest)
-            })
-            .unwrap_err();
+            let error =
+                stage_and_publish_with(&outputs, messages(), &Cancel::default(), |temp, dest| {
+                    if *dest == target.path {
+                        return Err(io::ErrorKind::StorageFull.into());
+                    }
+                    std::fs::rename(temp, dest)
+                })
+                .unwrap_err()
+                .text(messages());
             assert!(
                 error.contains(&target.path.display().to_string()),
                 "{error}"
@@ -799,14 +854,16 @@ mod tests {
         output.baseline = bytes_at(&dependency).unwrap();
         let root = folder.join("main.cir");
         let outputs = [Output::new(root.clone(), vec![]).unwrap(), output];
-        let error = stage_and_publish_with(&outputs, &Cancel::default(), |temp, dest| {
-            if *dest == root {
-                std::fs::write(&dependency, b"external")?;
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            std::fs::rename(temp, dest)
-        })
-        .unwrap_err();
+        let error =
+            stage_and_publish_with(&outputs, messages(), &Cancel::default(), |temp, dest| {
+                if *dest == root {
+                    std::fs::write(&dependency, b"external")?;
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                std::fs::rename(temp, dest)
+            })
+            .unwrap_err()
+            .text(messages());
         let backup = std::fs::read_dir(&folder)
             .unwrap()
             .map(|entry| entry.unwrap().path())
