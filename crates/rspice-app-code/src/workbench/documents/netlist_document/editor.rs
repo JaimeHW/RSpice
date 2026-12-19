@@ -1688,6 +1688,8 @@ struct CheckedIncludes {
 struct IncludedSource {
     /// Where the parse found it.
     path: PathBuf,
+    /// The file whose line first read it, and that line, from 1.
+    included_at: (PathBuf, usize),
     /// The inline sections the `.lib` lines that read it select.
     sections: Vec<String>,
     /// All of it.
@@ -1729,7 +1731,12 @@ fn read_includes(
                     || crate::state::RevisedText::new(text.into_owned()),
                     |kept| kept.text.clone(),
                 );
-            Some(ReadInclude { path, text, seen })
+            Some(ReadInclude {
+                path,
+                text,
+                seen,
+                included_at: source.included_at.clone(),
+            })
         })
         .collect::<Vec<_>>();
     let unchanged = read.len() == before.len()
@@ -1737,6 +1744,7 @@ fn read_includes(
             now.path == then.path
                 && now.text.revision() == then.text.revision()
                 && now.seen == then.seen
+                && now.included_at == then.included_at
         });
     if unchanged {
         Arc::clone(before)
@@ -1760,6 +1768,7 @@ fn checked_includes(netlist: &rspice_core::Netlist) -> CheckedIncludes {
             None => {
                 sources.push(IncludedSource {
                     path: edge.resolved_path().to_path_buf(),
+                    included_at: (edge.owner_path().to_path_buf(), edge.directive_line()),
                     sections: Vec::new(),
                     text: Arc::from(edge.source()),
                 });

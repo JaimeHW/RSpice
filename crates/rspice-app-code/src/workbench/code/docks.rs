@@ -178,23 +178,39 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         && netlist.front.shows_deck()
         && netlist.front.root_kind() == NetlistRoot::Deck
         && active_dependency_in(cx.model, netlist).is_none();
-    let facts = if deck_in_front {
-        root_deck_facts(cx, ui.ctx())
+    let messages = cx.wb.messages();
+    // The deck's index, and what Netlist details shows of the card under
+    // the caret, read again only when the caret reaches another card.
+    let index = if deck_in_front {
+        crate::workbench::documents::netlist_document::language::project_index_in(
+            ui.ctx(),
+            cx.model,
+            &mut cx.state.netlist,
+        )
     } else {
         None
     };
+    let netlist = &cx.state.netlist;
+    let card = index.as_ref().and_then(|index| {
+        crate::workbench::documents::netlist_document::language::kept_card(
+            ui.ctx(),
+            index,
+            netlist.front.include(),
+            netlist.cursor_line + 1,
+            messages,
+        )
+    });
     source_editing_inspector(
         ui,
         &SourceInspector {
             model: cx.model,
-            netlist: &cx.state.netlist,
-            deck_facts: facts.as_ref(),
-            // A deck with its language features off has no index to read
-            // facts from: the band says so, and nothing is being read.
-            reading_deck: deck_in_front
-                && facts.is_none()
-                && !cx.state.netlist.shown_language_off(),
-            messages: cx.wb.messages(),
+            netlist,
+            index: index.as_deref(),
+            card: card.as_deref(),
+            // A deck with its language features off has no index: the band
+            // says so, and nothing is being read.
+            reading_deck: deck_in_front && index.is_none() && !netlist.shown_language_off(),
+            messages,
         },
     );
 }

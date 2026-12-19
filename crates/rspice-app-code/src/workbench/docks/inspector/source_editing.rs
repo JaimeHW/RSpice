@@ -1,17 +1,25 @@
-//! The Netlist workspace's inspector: where the text in front comes from:
-//! the deck's file, an include, the generated netlist's design, or the run a
-//! run input is of. Its findings are listed in Problems, not here.
+//! The Netlist workspace's inspector: the card under the caret and the
+//! file in front, the generated netlist's design, or the run a run input is
+//! of. Its findings are listed in Problems, not here.
+
+use std::ops::Range;
+use std::path::Path;
 
 use egui::Ui;
 use rspice_ui_kit::panels::{Problem, section_header};
 
+use crate::workbench::documents::deck_files::OpenFile;
+use crate::workbench::documents::netlist_document::language::{KeptCard, NetlistProjectIndex};
 use crate::workbench::documents::netlist_document::{
     NetlistDocumentState, active_deck_file_in, active_dependency_in,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_state::workbench::app_state::model::Model;
 
-use super::super::super::design_system::{Fact, fact_rows, property_row, property_row_problem};
+use super::super::super::design_system::{
+    Fact, fact_label_width, fact_rows, fact_rows_on, property_row, property_row_height,
+    property_row_problem,
+};
 
 /// What the Netlist workspace's inspector reads: the model, the netlist
 /// editor's state and the message catalogue.
@@ -19,10 +27,12 @@ use super::super::super::design_system::{Fact, fact_rows, property_row, property
 pub(crate) struct SourceInspector<'a> {
     pub(crate) model: &'a Model,
     pub(crate) netlist: &'a NetlistDocumentState,
-    /// The deck's facts while the deck's own file is in front.
-    pub(crate) deck_facts: Option<&'a crate::workbench::code::netlist_first::DeckFacts>,
-    /// Whether the deck's own file is in front and read for the first time,
-    /// so it has no facts yet.
+    /// The deck's index, while the deck or an include of it is in front.
+    pub(crate) index: Option<&'a NetlistProjectIndex>,
+    /// What Netlist details shows of the card under the caret.
+    pub(crate) card: Option<&'a KeptCard>,
+    /// Whether the deck or an include of it is in front and its index is
+    /// not built yet.
     pub(crate) reading_deck: bool,
     pub(crate) messages: MessageCatalog,
 }
@@ -230,8 +240,8 @@ fn comparison_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
     );
 }
 
-/// The file in front, the deck or one of its includes: where it is, and the
-/// encoding and line endings Save writes it back in.
+/// The deck or one of its includes in front: the card under the caret, then
+/// the file.
 fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
     let messages = reads.messages;
     let Some(file) = active_deck_file_in(reads.netlist) else {
@@ -255,27 +265,144 @@ fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
         }
         return;
     };
-    let encoding = messages.text(MessageId::NetlistEncoding);
-    let line_endings = messages.text(MessageId::SourceLineEndings);
-    let line_ending = file.line_ending.label(messages);
-    let save = [
-        Fact::new(&encoding, file.encoding.label()),
-        Fact::new(&line_endings, &line_ending),
-    ];
-    if let Some(facts) = reads.deck_facts {
-        // The rows every deck page's inspector lists, then how Save writes
-        // the file back, in the same list.
-        crate::workbench::code::netlist_first::deck_fact_rows(ui, facts, &save, messages);
-        return;
+    if let Some(card) = reads.card {
+        card_sections(ui, card, messages);
     }
-    let file_label = messages.text(MessageId::SourceFileFile);
-    let path = file.path.display().to_string();
-    let mut rows = vec![Fact::path(&file_label, &path)];
-    rows.extend_from_slice(&save);
-    fact_rows(ui, &rows);
+    file_section(ui, reads, file);
     if reads.reading_deck {
         crate::workbench::code::netlist_first::reading_line(ui, messages);
     }
+}
+
+/// The card under the caret: a section for what it is and for each name it
+/// defines, read once for the card. Only the rows in view are drawn, so a
+/// model a thousand devices use costs a frame what a screen of rows costs.
+fn card_sections(ui: &mut Ui, card: &KeptCard, messages: MessageCatalog) {
+    let used_by = messages.text(MessageId::NetlistDetailsUsedBy);
+    let nothing = messages.text(MessageId::NetlistDetailsUsedByNothing);
+    let pitch = property_row_height(ui) + ui.spacing().item_spacing.y;
+    for section in &card.sections {
+        section_header(ui, &section.heading, None);
+        let users = section.used_by.as_deref();
+        let label_width = fact_label_width(
+            ui,
+            section
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .chain(users.map(|_| used_by.as_str())),
+        );
+        let shown = rows_in_view(ui, section.rows.len(), pitch);
+        let facts = section.rows[shown.clone()]
+            .iter()
+            .map(|row| {
+                if row.code {
+                    Fact::code(&row.label, &row.value)
+                } else {
+                    Fact::new(&row.label, &row.value)
+                }
+            })
+            .collect::<Vec<_>>();
+        spaced_rows(ui, &facts, shown, section.rows.len(), pitch, label_width);
+        match users {
+            None => {}
+            Some([]) => {
+                let _ = fact_rows_on(ui, &[Fact::new(&used_by, &nothing)], label_width);
+            }
+            Some(users) => {
+                let shown = rows_in_view(ui, users.len(), pitch);
+                let words = users[shown.clone()]
+                    .iter()
+                    .map(|user| card.user_words(*user, messages))
+                    .collect::<Vec<_>>();
+                let facts = words
+                    .iter()
+                    .zip(shown.clone())
+                    .map(|(words, at)| Fact::new(if at == 0 { &used_by } else { "" }, words))
+                    .collect::<Vec<_>>();
+                spaced_rows(ui, &facts, shown, users.len(), pitch, label_width);
+            }
+        }
+    }
+}
+
+/// Which of `count` rows `pitch` apart, the first at the cursor, the
+/// panel's view shows.
+fn rows_in_view(ui: &Ui, count: usize, pitch: f32) -> Range<usize> {
+    let top = ui.cursor().top();
+    let view = ui.clip_rect();
+    let first = (((view.top() - top) / pitch).floor().max(0.0) as usize).min(count);
+    let end = (((view.bottom() - top) / pitch).ceil().max(0.0) as usize).clamp(first, count);
+    first..end
+}
+
+/// `facts`, rows `shown` of `count` rows `pitch` apart, with the room the
+/// rows before and after them take left empty.
+fn spaced_rows(
+    ui: &mut Ui,
+    facts: &[Fact<'_>],
+    shown: Range<usize>,
+    count: usize,
+    pitch: f32,
+    label_width: f32,
+) {
+    ui.add_space(shown.start as f32 * pitch);
+    let _ = fact_rows_on(ui, facts, label_width);
+    ui.add_space((count - shown.end) as f32 * pitch);
+}
+
+/// The file in front: where it is, the line that includes it, how many
+/// lines it has, and the encoding and line endings Save writes it back in.
+fn file_section(ui: &mut Ui, reads: &SourceInspector<'_>, file: &OpenFile) {
+    let messages = reads.messages;
+    let include = reads.netlist.front.include();
+    section_header(ui, &messages.text(MessageId::SourceFileFile), None);
+    let path_label = messages.text(MessageId::NetlistDetailsPath);
+    let path = file.path.display().to_string();
+    let included_label = messages.text(MessageId::NetlistDetailsIncluded);
+    let included = include.and_then(|_| included_from(reads.netlist, &file.path, messages));
+    let lines_label = messages.text(MessageId::NetlistFirstLines);
+    let lines = reads
+        .index
+        .and_then(|index| index.line_count_of(include))
+        .map(|count| count.to_string());
+    let encoding = messages.text(MessageId::NetlistEncoding);
+    let line_endings = messages.text(MessageId::SourceLineEndings);
+    let line_ending = file.line_ending.label(messages);
+    let mut rows = vec![Fact::path(&path_label, &path)];
+    if let Some(included) = &included {
+        rows.push(Fact::new(&included_label, included));
+    }
+    if let Some(lines) = &lines {
+        rows.push(Fact::code(&lines_label, lines));
+    }
+    rows.push(Fact::new(&encoding, file.encoding.label()));
+    rows.push(Fact::new(&line_endings, &line_ending));
+    fact_rows(ui, &rows);
+}
+
+/// The line of the deck that reads the file at `path`, as the deck's last
+/// check found it: "main.cir, line 2", the first if several do.
+fn included_from(
+    netlist: &NetlistDocumentState,
+    path: &Path,
+    messages: MessageCatalog,
+) -> Option<String> {
+    let read = netlist
+        .open_deck
+        .as_ref()?
+        .read_includes
+        .iter()
+        .find(|read| crate::workbench::documents::deck_files::same_file_path(&read.path, path))?;
+    let (owner, line) = &read.included_at;
+    let owner = owner.file_name().map_or_else(
+        || owner.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Some(messages.format(
+        MessageId::NetlistDetailsPlace,
+        &[("file", &owner), ("line", &line.to_string())],
+    ))
 }
 
 fn dependency_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {

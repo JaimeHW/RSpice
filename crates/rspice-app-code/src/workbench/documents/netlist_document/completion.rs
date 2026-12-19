@@ -562,7 +562,7 @@ struct PinHelp {
 
 /// The terminals an element of this letter connects, in the order its
 /// line writes them.
-fn device_terminals(letter: char) -> &'static [MessageId] {
+pub(super) fn device_terminals(letter: char) -> &'static [MessageId] {
     use MessageId::{
         NetlistTerminalAnode as ANODE, NetlistTerminalBase as BASE, NetlistTerminalBulk as BULK,
         NetlistTerminalCathode as CATHODE, NetlistTerminalCollector as COLLECTOR,

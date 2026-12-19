@@ -396,6 +396,8 @@ pub struct ReadInclude {
     /// The file's length and time on disk when the check read it: a look
     /// at the disk that finds either moved has the deck checked again.
     pub seen: Option<(u64, Option<std::time::SystemTime>)>,
+    /// The file whose line first reads it, and that line, from 1.
+    pub included_at: (PathBuf, usize),
 }
 
 impl ReadInclude {

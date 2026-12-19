@@ -22,6 +22,10 @@ use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
+mod details;
+
+pub(crate) use details::{KeptCard, kept_card};
+
 #[derive(Debug, Clone, Default)]
 pub struct NetlistSignatureHelpState {
     pub open: bool,
