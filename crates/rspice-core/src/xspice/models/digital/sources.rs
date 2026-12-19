@@ -12,23 +12,25 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 #[derive(Debug, Default)]
 pub struct DigitalSource;
 
-const D_SOURCE_NO_ROW: i64 = -1;
+pub(super) const D_SOURCE_NO_ROW: i64 = -1;
 const D_SOURCE_BEFORE_FIRST_ROW: i64 = -2;
-const D_SOURCE_EMITTED_ROW: usize = 0;
-const D_SOURCE_SCHEDULED_ROW: usize = 1;
+pub(super) const D_SOURCE_EMITTED_ROW: usize = 0;
+pub(super) const D_SOURCE_SCHEDULED_ROW: usize = 1;
 const D_SOURCE_ROWS_RESOURCE: &str = "xspice.d_source.rows";
 const D_STATE_TABLE_RESOURCE: &str = "xspice.d_state.table";
 
 #[derive(Debug, Clone)]
-struct DSourceRow {
-    time: Value,
+pub(super) struct DSourceRow {
+    pub(super) time: Value,
 }
 
+/// A stimulus as rows of output values, each from its own time: d_source's
+/// file, or a PSpice STIM program expanded.
 #[derive(Debug, Clone)]
-struct DSourceRows {
-    width: usize,
-    rows: Vec<DSourceRow>,
-    values: Vec<DigitalValue>,
+pub(super) struct DSourceRows {
+    pub(super) width: usize,
+    pub(super) rows: Vec<DSourceRow>,
+    pub(super) values: Vec<DigitalValue>,
 }
 
 impl DSourceRows {
@@ -42,7 +44,7 @@ impl DSourceRows {
         self.rows.first()
     }
 
-    fn row_values(&self, index: usize) -> &[DigitalValue] {
+    pub(super) fn row_values(&self, index: usize) -> &[DigitalValue] {
         let start = index * self.width;
         &self.values[start..start + self.width]
     }
@@ -632,7 +634,7 @@ fn d_source_scan_start(rows: &[DSourceRow], ctx: &CmContext, emitted_row: i64) -
 /// The row in force at the current instant and the one after it. A row the
 /// clock is within the landing window of is in force
 /// ([`CmContext::is_due`]); it is emitted at its own time either way.
-fn d_source_row_indices(
+pub(super) fn d_source_row_indices(
     rows: &[DSourceRow],
     ctx: &CmContext,
     emitted_row: i64,
@@ -641,6 +643,45 @@ fn d_source_row_indices(
     let upper = rows[start..].partition_point(|row| ctx.is_due(row.time));
     let next = start + upper;
     (next.checked_sub(1), (next < rows.len()).then_some(next))
+}
+
+/// Drive `out` from `rows`: the row in force now, once the clock passes the
+/// one last emitted, and the next row ahead of its time, so it lands on its
+/// own instant. Before the first row the outputs are unknown. The cursors
+/// are not committed during a probe that may be rolled back. Returns the
+/// row this pass newly scheduled, if any.
+pub(super) fn d_source_play_rows(
+    ctx: &mut CmContext,
+    rows: &DSourceRows,
+    width: usize,
+) -> CmResult<Option<usize>> {
+    let emitted_row = ctx.int_state(D_SOURCE_EMITTED_ROW);
+    let scheduled_row = ctx.int_state(D_SOURCE_SCHEDULED_ROW);
+    let (active_idx, next_idx) = d_source_row_indices(&rows.rows, ctx, emitted_row);
+
+    if let Some(idx) = active_idx {
+        if emitted_row != idx as i64 {
+            let row = &rows.rows[idx];
+            d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
+            d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, idx as i64);
+        }
+    } else if emitted_row != D_SOURCE_BEFORE_FIRST_ROW {
+        d_source_set_unknown_output(ctx, width)?;
+        d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, D_SOURCE_BEFORE_FIRST_ROW);
+    }
+
+    let mut scheduled = None;
+    if let Some(idx) = next_idx {
+        if scheduled_row != idx as i64 {
+            let row = &rows.rows[idx];
+            d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
+            d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, idx as i64);
+            scheduled = Some(idx);
+        }
+    } else if scheduled_row != D_SOURCE_NO_ROW {
+        d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
+    }
+    Ok(scheduled)
 }
 
 fn d_source_set_output(ctx: &mut CmContext, values: &[DigitalValue], delay: Value) {
@@ -753,31 +794,7 @@ impl CodeModel for DigitalSource {
             d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
             return Ok(());
         }
-        let emitted_row = ctx.int_state(D_SOURCE_EMITTED_ROW);
-        let scheduled_row = ctx.int_state(D_SOURCE_SCHEDULED_ROW);
-        let (active_idx, next_idx) = d_source_row_indices(&rows.rows, ctx, emitted_row);
-
-        if let Some(idx) = active_idx {
-            if emitted_row != idx as i64 {
-                let row = &rows.rows[idx];
-                d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
-                d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, idx as i64);
-            }
-        } else if emitted_row != D_SOURCE_BEFORE_FIRST_ROW {
-            d_source_set_unknown_output(ctx, width)?;
-            d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, D_SOURCE_BEFORE_FIRST_ROW);
-        }
-
-        if let Some(idx) = next_idx {
-            if scheduled_row != idx as i64 {
-                let row = &rows.rows[idx];
-                d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
-                d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, idx as i64);
-            }
-        } else if scheduled_row != D_SOURCE_NO_ROW {
-            d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
-        }
-
+        d_source_play_rows(ctx, &rows, width)?;
         Ok(())
     }
 

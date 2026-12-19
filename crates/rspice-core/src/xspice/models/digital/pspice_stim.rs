@@ -31,6 +31,10 @@
 //! front-end/back-end contract break, not a user mistake. User mistakes are
 //! rejected with typed parse errors before a program is ever emitted.
 
+use super::sources::{
+    D_SOURCE_EMITTED_ROW, D_SOURCE_NO_ROW, D_SOURCE_SCHEDULED_ROW, DSourceRow, DSourceRows,
+    d_source_play_rows,
+};
 use super::*;
 use crate::Value;
 use crate::xspice::{CmError, EvaluationPhase, InputDataFileParameter, data_file};
@@ -47,10 +51,6 @@ pub(crate) struct PspiceDigitalStimulus;
 const STIM_PROGRAM_PARAM: &str = "stim_program";
 
 const STIM_ROWS_RESOURCE: &str = "xspice.pspice_d_stim.rows";
-const STIM_NO_ROW: i64 = -1;
-const STIM_BEFORE_FIRST_ROW: i64 = -2;
-const STIM_EMITTED_ROW: usize = 0;
-const STIM_SCHEDULED_ROW: usize = 1;
 /// How far past the horizon a transition still counts as at it, when the
 /// program is expanded. Not a test of the clock: a row a little past the stop
 /// time is expanded and never reached, which costs one row.
@@ -523,36 +523,22 @@ fn transition_state(state: char) -> String {
 // Expansion
 //=============================================================================
 
-#[derive(Debug, Clone, PartialEq)]
-struct StimRows {
-    width: usize,
-    times: Vec<Value>,
-    values: Vec<DigitalValue>,
-}
-
-impl StimRows {
-    fn row_values(&self, index: usize) -> &[DigitalValue] {
-        let start = index * self.width;
-        &self.values[start..start + self.width]
-    }
-}
-
 #[derive(Debug)]
 struct StimRowsResource {
     program: String,
     horizon: Value,
-    rows: Arc<StimRows>,
+    rows: Arc<DSourceRows>,
 }
 
 /// Expand `program` into every transition at or before `horizon`.
 ///
 /// `max_rows` bounds the table; a program that would emit more is a resource
 /// refusal, not a truncation, so a deck never silently loses stimulus.
-fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmResult<StimRows> {
+fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmResult<DSourceRows> {
     let width = program.width;
-    let mut rows = StimRows {
+    let mut rows = DSourceRows {
         width,
-        times: Vec::new(),
+        rows: Vec::new(),
         values: Vec::new(),
     };
     let mut bits = vec![StimBit::Unknown; width];
@@ -649,13 +635,18 @@ fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmR
     Ok(rows)
 }
 
-fn push_row(rows: &mut StimRows, time: Value, bits: &[StimBit], max_rows: usize) -> CmResult<()> {
-    if rows.times.len() >= max_rows {
+fn push_row(
+    rows: &mut DSourceRows,
+    time: Value,
+    bits: &[StimBit],
+    max_rows: usize,
+) -> CmResult<()> {
+    if rows.rows.len() >= max_rows {
         return Err(stim_program_error(format!(
             "stimulus program expands past the {max_rows}-transition resource limit"
         )));
     }
-    rows.times.try_reserve(1).map_err(|error| {
+    rows.rows.try_reserve(1).map_err(|error| {
         stim_program_error(format!("unable to reserve a stimulus transition: {error}"))
     })?;
     rows.values.try_reserve(bits.len()).map_err(|error| {
@@ -663,7 +654,7 @@ fn push_row(rows: &mut StimRows, time: Value, bits: &[StimBit], max_rows: usize)
             "unable to reserve stimulus transition values: {error}"
         ))
     })?;
-    rows.times.push(time);
+    rows.rows.push(DSourceRow { time });
     rows.values
         .extend(bits.iter().map(|bit| bit.digital_value()));
     Ok(())
@@ -759,7 +750,7 @@ fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
     decode_stimulus_file(&text, file, &signals)
 }
 
-fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<StimRows>> {
+fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<DSourceRows>> {
     let program = stim_source_key(ctx);
     let horizon = stim_horizon(ctx);
     if let Some(resource) = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE)
@@ -783,41 +774,6 @@ fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<StimRows>> {
         }),
     );
     Ok(rows)
-}
-
-/// Index of the row in effect at the current instant, and of the next row
-/// after it. A row the clock is within the landing window of is in effect
-/// ([`CmContext::is_due`]); it is emitted at its own time either way.
-///
-/// The scan restarts from the beginning whenever the emitted cursor is ahead of
-/// the clock, so a rejected step that rewinds the clock re-derives the correct
-/// row instead of holding a value the circuit has not reached yet.
-fn row_indices(
-    times: &[Value],
-    ctx: &CmContext,
-    emitted_row: i64,
-) -> (Option<usize>, Option<usize>) {
-    let start = match usize::try_from(emitted_row)
-        .ok()
-        .filter(|index| *index < times.len())
-    {
-        Some(index) if ctx.is_due(times[index]) => index.saturating_add(1),
-        _ => 0,
-    };
-    let upper = times[start..].partition_point(|row| ctx.is_due(*row));
-    let next = start + upper;
-    (next.checked_sub(1), (next < times.len()).then_some(next))
-}
-
-fn set_row_state(ctx: &mut CmContext, index: usize, value: i64) {
-    if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
-        ctx.set_int_state(index, value);
-    }
-}
-
-fn set_unknown_output(ctx: &mut CmContext, width: usize) -> CmResult<()> {
-    let value = DigitalValue::new(DigitalState::Unknown, DigitalStrength::Undetermined);
-    ctx.set_output_digital_vector_from_context_fn("out", width, 0.0, |_, _| value)
 }
 
 impl CodeModel for PspiceDigitalStimulus {
@@ -855,53 +811,26 @@ impl CodeModel for PspiceDigitalStimulus {
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_int_states(2);
-        ctx.set_int_state(STIM_EMITTED_ROW, STIM_NO_ROW);
-        ctx.set_int_state(STIM_SCHEDULED_ROW, STIM_NO_ROW);
+        ctx.set_int_state(D_SOURCE_EMITTED_ROW, D_SOURCE_NO_ROW);
+        ctx.set_int_state(D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
         Ok(())
     }
 
+    /// The rows play as d_source's do; `transient_breakpoints` publishes
+    /// their times.
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let rows = load_rows(ctx)?;
-        let width = rows.width;
-        let emitted_row = ctx.int_state(STIM_EMITTED_ROW);
-        let scheduled_row = ctx.int_state(STIM_SCHEDULED_ROW);
-        let (active, next) = row_indices(&rows.times, ctx, emitted_row);
-
-        match active {
-            Some(index) if emitted_row != index as i64 => {
-                let delay = rows.times[index] - ctx.time;
-                ctx.set_output_digital_vector_from_slice("out", rows.row_values(index), delay);
-                set_row_state(ctx, STIM_EMITTED_ROW, index as i64);
-            }
-            Some(_) => {}
-            None if emitted_row != STIM_BEFORE_FIRST_ROW => {
-                set_unknown_output(ctx, width)?;
-                set_row_state(ctx, STIM_EMITTED_ROW, STIM_BEFORE_FIRST_ROW);
-            }
-            None => {}
+        let scheduled = d_source_play_rows(ctx, &rows, rows.width)?;
+        // Asking for the breakpoint as well as publishing it through
+        // `transient_breakpoints` keeps the stimulus correct even if the
+        // breakpoint pass ever runs without a known stop time. Doing it here
+        // rather than on every evaluation makes it one request per row, and a
+        // rewind that resets the cursor re-requests.
+        if let Some(index) = scheduled
+            && ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe
+        {
+            ctx.request_breakpoint(rows.rows[index].time);
         }
-
-        match next {
-            Some(index) if scheduled_row != index as i64 => {
-                let delay = rows.times[index] - ctx.time;
-                ctx.set_output_digital_vector_from_slice("out", rows.row_values(index), delay);
-                set_row_state(ctx, STIM_SCHEDULED_ROW, index as i64);
-                // Asking for the breakpoint as well as publishing it through
-                // `transient_breakpoints` keeps the stimulus correct even if the
-                // breakpoint pass ever runs without a known stop time. Doing it
-                // here rather than on every evaluation makes it one request per
-                // row, and a rewind that resets the cursor re-requests.
-                if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
-                    ctx.request_breakpoint(rows.times[index]);
-                }
-            }
-            Some(_) => {}
-            None if scheduled_row != STIM_NO_ROW => {
-                set_row_state(ctx, STIM_SCHEDULED_ROW, STIM_NO_ROW);
-            }
-            None => {}
-        }
-
         Ok(())
     }
 
@@ -911,10 +840,10 @@ impl CodeModel for PspiceDigitalStimulus {
             && resource.program == stim_source_key(ctx)
             && resource.horizon == horizon
         {
-            return Ok(resource.rows.times.clone());
+            return Ok(resource.rows.rows.iter().map(|row| row.time).collect());
         }
         let rows = expand_program(&decode_source(ctx)?, horizon, stim_max_rows(ctx))?;
-        Ok(rows.times)
+        Ok(rows.rows.iter().map(|row| row.time).collect())
     }
 }
 
@@ -922,7 +851,7 @@ impl CodeModel for PspiceDigitalStimulus {
 mod tests {
     use super::*;
 
-    fn expand(program: &str, horizon: Value) -> StimRows {
+    fn expand(program: &str, horizon: Value) -> DSourceRows {
         expand_program(
             &decode_program(program).expect("program decodes"),
             horizon,
@@ -937,7 +866,7 @@ mod tests {
     /// accumulates in floating point exactly as PSpice's does: three 10 ns
     /// steps land one ULP off 30 ns. That drift is the arithmetic, not a
     /// defect, and it is orders of magnitude below the scheduler's own epsilon.
-    fn assert_rows(rows: &StimRows, expected: &[(Value, &str)]) {
+    fn assert_rows(rows: &DSourceRows, expected: &[(Value, &str)]) {
         let actual = tokens(rows);
         assert_eq!(actual.len(), expected.len(), "row count: {actual:?}");
         for (index, ((time, bits), (expected_time, expected_bits))) in
@@ -951,9 +880,10 @@ mod tests {
         }
     }
 
-    fn tokens(rows: &StimRows) -> Vec<(Value, String)> {
-        rows.times
+    fn tokens(rows: &DSourceRows) -> Vec<(Value, String)> {
+        rows.rows
             .iter()
+            .map(|row| &row.time)
             .enumerate()
             .map(|(index, time)| {
                 let bits = rows
@@ -981,8 +911,12 @@ mod tests {
     fn finite_goto_repeats_its_body_the_requested_number_of_times() {
         // Body runs once, then the GOTO takes the jump twice: three passes.
         let rows = expand("W1 V:A:0.0:0 V:R:1e-8:1 V:R:1e-8:0 G:R:0.0:1:2", 1.0e-6);
-        assert_eq!(rows.times.len(), 7);
-        let last = rows.times.last().copied().expect("a final transition");
+        assert_eq!(rows.rows.len(), 7);
+        let last = rows
+            .rows
+            .last()
+            .map(|row| row.time)
+            .expect("a final transition");
         assert!(
             (last - 6.0e-8).abs() <= 1.0e-18,
             "final transition at {last:e}"
@@ -1095,14 +1029,20 @@ mod tests {
 
     #[test]
     fn row_lookup_rewinds_when_the_clock_goes_backwards() {
-        let times = [0.0, 1.0e-8, 2.0e-8];
+        let times = [0.0, 1.0e-8, 2.0e-8].map(|time| DSourceRow { time });
         let at = |time: Value| {
             let mut ctx = CmContext::new();
             ctx.time = time;
             ctx
         };
-        assert_eq!(row_indices(&times, &at(2.0e-8), 1), (Some(2), None));
+        assert_eq!(
+            super::super::sources::d_source_row_indices(&times, &at(2.0e-8), 1),
+            (Some(2), None)
+        );
         // A rejected step rewound the clock: the cursor must not stay ahead.
-        assert_eq!(row_indices(&times, &at(0.5e-8), 2), (Some(0), Some(1)));
+        assert_eq!(
+            super::super::sources::d_source_row_indices(&times, &at(0.5e-8), 2),
+            (Some(0), Some(1))
+        );
     }
 }
