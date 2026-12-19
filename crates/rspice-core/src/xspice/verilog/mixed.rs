@@ -1823,6 +1823,10 @@ pub struct MixedSignalHost {
     >,
     /// The solver inputs [`Self::analog`] is currently holding.
     analog_inputs: AnalogSolverInputs,
+    /// Whether the module's continuous half executes nothing: no
+    /// contribution, branch, assignment, filter or noise source, and no
+    /// internal node. Fixed by the compile.
+    analog_idle: bool,
     state: MixedState,
     standalone: Option<Box<StandaloneExecution>>,
     /// The working vectors of the trial machinery, kept across trials.
@@ -2171,6 +2175,13 @@ impl MixedSignalHost {
             return Err(MixedSignalError::Compile { detail });
         }
 
+        let analog_idle = model.assignment_steps.is_empty()
+            && model.stamp_programs.is_empty()
+            && model.branch_sources.is_empty()
+            && model.internal_nodes == 0
+            && model.laplace_filters.is_empty()
+            && model.zi_filters.is_empty()
+            && model.noise_sources.is_empty();
         // The same backend selection the device builder makes. A mixed module
         // is one more Verilog-A instance as far as the continuous half is
         // concerned, so it must not reach a different runtime than the analog
@@ -2329,6 +2340,7 @@ impl MixedSignalHost {
             source_digest,
             resolution,
             analog: MixedCell::new(analog),
+            analog_idle,
             small_signal: Default::default(),
             noise: Default::default(),
             analog_inputs: AnalogSolverInputs::analysis_start(2),
@@ -4614,6 +4626,9 @@ impl MixedSignalHost {
         self.active_tick()?;
         self.validate_solution(circuit_voltages, pass)?;
         self.advance_trial_digital(circuit_voltages)?;
+        if self.meets_no_equation() {
+            return Ok(());
+        }
         self.sample_discrete_inputs()?;
         if self
             .analog_probes
@@ -4673,6 +4688,9 @@ impl MixedSignalHost {
             return Err(MixedSignalError::TrialProtocol {
                 detail: "static history requires a settled mixed boundary".into(),
             });
+        }
+        if self.meets_no_equation() {
+            return Ok(());
         }
         self.analog
             .make_mut()
@@ -6807,6 +6825,22 @@ impl MixedSignalHost {
             });
         }
         Ok((id, width))
+    }
+
+    /// Whether this instance adds nothing to a Newton assembly, a residual
+    /// evaluation or a static history stamp: its continuous half executes
+    /// nothing, it has no A/D or D/A bridge, no analog probe and no discrete
+    /// value the continuous half reads, and its discrete half runs in the
+    /// shared coordinator. Every port of such an instance is an event net.
+    /// The stamps still make their protocol checks for it, and nothing more,
+    /// so its cost per trial does not grow with the circuit.
+    fn meets_no_equation(&self) -> bool {
+        self.analog_idle
+            && self.standalone.is_none()
+            && self.analog_probes.is_empty()
+            && self.discrete_inputs.is_empty()
+            && self.state.bridges.adc.is_empty()
+            && self.state.bridges.dac.is_empty()
     }
 
     /// Check a candidate solution covers every node this module reads, and,

@@ -1495,6 +1495,61 @@ fn an_hdl_edge_driving_a_transition_and_a_dac_bridge_is_one_breakpoint() {
     );
 }
 
+/// An instance whose ports are all event nets meets no equation, so the
+/// Newton stamps skip it, and still exchanges events with the code models on
+/// its nets: the A/D bridge's decisions reach it and its drive reaches the
+/// D/A bridge.
+///
+/// `in` crosses 0.5 V a picosecond after 10 ns and back after 30 ns; the A/D
+/// publishes each crossing 1 ns later, the inverter answers at once, and the
+/// D/A ramps over 1 ns. So `out` is 1 V until 11 ns, 0 V from 12 ns to 31 ns,
+/// and 1 V again from 32 ns.
+#[test]
+fn an_event_only_instance_still_drives_and_reads_its_code_models() {
+    let source = AmsFile::new(
+        "`timescale 1ns/1ps\n\
+         module inv(i, o);\n\
+           input i; output o;\n\
+           assign o = ~i;\n\
+         endmodule\n",
+    );
+    let text = format!(
+        "event-only instance between two bridges\n\
+         .hdl \"{}\"\n\
+         vin in 0 pulse(0 1 10n 1p 1p 20n 100n)\n\
+         aadc [in] [i] adcm\n\
+         .model adcm adc_bridge(in_low=0.5 in_high=0.5 rise_delay=1n fall_delay=1n)\n\
+         xinv i o inv\n\
+         adac [o] [out] dacm\n\
+         .model dacm dac_bridge(out_low=0 out_high=1 t_rise=1n t_fall=1n)\n\
+         rl out 0 1k\n\
+         .tran 0.1n 60n\n\
+         .end\n",
+        source.path()
+    );
+    let deck = Netlist::parse(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    let result = Engine::default().run_tran(&deck, 60e-9, 0.1e-9).unwrap();
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .unwrap();
+    let mut checked = 0;
+    for (&time, &voltage) in result.time.iter().zip(&result.voltages[out]) {
+        let expected = match time {
+            t if (1e-9..=10e-9).contains(&t) || (33e-9..=60e-9).contains(&t) => 1.0,
+            t if (13e-9..=30e-9).contains(&t) => 0.0,
+            _ => continue,
+        };
+        assert!(
+            (voltage - expected).abs() < 1e-6,
+            "at {time:e}: {voltage} vs {expected}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 100, "{checked} points checked");
+}
+
 /// A solver floor near the precision itself moves no code-model event by
 /// more than the coincidence cap, a thousandth of a tick. The converter's
 /// 1.0004 ns delay puts `clk` 0.4 ps past the image of the instant it
