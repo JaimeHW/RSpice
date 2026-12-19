@@ -83,13 +83,17 @@ impl Entries {
     pub(super) const VALUE: Self = Self(1 << Entry::Value as u8);
     /// A derivative along a direction alone.
     pub(super) const DIRECTION: Self = Self(1 << Entry::Direction as u8);
-    /// The physical event derivatives alone.
-    pub(super) const PHYSICAL: Self = Self(1 << Entry::Physical as u8);
     /// The value's rounding bound alone.
     pub(super) const ROUNDING: Self = Self(1 << Entry::Rounding as u8);
     /// A behavioural source's: a source's, and the rounding bound of its
-    /// value, which its residual check reads.
+    /// value, which its residual check reads. That one compiles on the
+    /// check's first call, since the check rarely asks.
     pub(super) const BEHAVIORAL_SOURCE: Self = Self::SOURCE.with(Self::ROUNDING);
+
+    /// `entry` alone.
+    pub(super) const fn only(entry: Entry) -> Self {
+        Self(1 << entry as u8)
+    }
 
     pub(super) fn has(self, entry: Entry) -> bool {
         self.0 & 1 << entry as u8 != 0
@@ -98,6 +102,11 @@ impl Entries {
     /// These entries and `other`'s.
     pub(super) const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// These entries less `other`'s.
+    pub(super) const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 }
 

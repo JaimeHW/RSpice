@@ -3,8 +3,8 @@
 //! derivative evaluator's value, abandonment, every Newton partial and its
 //! derivative along a direction.
 
-use super::install::{Refusal, Site, install};
-use super::lower::{Entries, Entry};
+use super::install::{Refusal, Site, compiles_alone, install};
+use super::lower::{Entries, Entry, lower};
 use super::set_behavioral_kernels;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{
@@ -738,6 +738,76 @@ fn the_rounding_companion_matches_the_vm_walk_bit_for_bit() {
     assert!(bounded > 0);
 }
 
+/// A behavioural source's kernel compiles without its rounding companion:
+/// the first rounding-bound call compiles it, once for all the workers that
+/// ask at once, whether they share the source or each hold another of its
+/// shape.
+#[test]
+fn the_rounding_companion_compiles_once_on_its_first_call() {
+    // One shape: only the literals differ.
+    let trees = [
+        "v(a)*1.25+sin(v(b))*0.375-v(a)/(v(b)+2.5)",
+        "v(a)*3.5+sin(v(b))*0.625-v(a)/(v(b)+4.75)",
+    ]
+    .iter()
+    .map(|text| crate::expr::parse_expression_strict(text).expect("parses"))
+    .collect();
+    let cases = cases(trees);
+    let (dialect, domain) = (cases[0].dialect, cases[0].domain);
+    let [first, second] = [0, 1].map(|tree| {
+        cases
+            .iter()
+            .filter(|case| case.dialect == dialect && case.domain == domain)
+            .nth(tree)
+            .expect("each tree in each dialect and domain")
+    });
+    let shape = |program: &CompiledExpr| {
+        let lowered = lower(
+            program,
+            program.source().expect("its source tree"),
+            dialect,
+            domain,
+            Entries::ROUNDING,
+        )
+        .expect("the companion lowers");
+        let kernel = lowered.kernels[Entry::Rounding as usize]
+            .as_ref()
+            .expect("a companion");
+        (kernel.shape().to_vec(), lowered.layout)
+    };
+    assert!(shape(&first.compiled) == shape(&second.compiled));
+    assert_eq!(
+        compiles_alone(&first.compiled, dialect, domain, Entry::Rounding),
+        0,
+        "the circuit's kernels compiled the companion"
+    );
+
+    let voltages = [0.3, 0.8];
+    let mut context = Context::transient(&voltages, &[], 0.0).with_expression_dialect(dialect);
+    if domain == LogarithmDomain::Ieee {
+        context = context.with_ieee_logarithm();
+    }
+    let workers = 8;
+    let start = std::sync::Barrier::new(workers);
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (case, start, context) = ([first, second][worker % 2], &start, &context);
+            scope.spawn(move || {
+                start.wait();
+                let vm = Vm::new();
+                let bound = vm.rounding_bound(&case.compiled, context);
+                let walked = vm.rounding_bound(&case.plain, context);
+                assert!(bound.is_some());
+                assert_eq!(bound.map(f64::to_bits), walked.map(f64::to_bits));
+            });
+        }
+    });
+    assert_eq!(
+        compiles_alone(&first.compiled, dialect, domain, Entry::Rounding),
+        1
+    );
+}
+
 /// A table of computed knots compiles whatever its size. One of more knots
 /// than a call takes as operands reads them from the kernel's variables,
 /// where the kernel stores each as it computes it; both agree with the
@@ -1403,7 +1473,7 @@ R3 x 0 1k
             .expect("transient runs")
     });
     assert!(
-        installed.contains(&("Physical event", Entries::PHYSICAL)),
+        installed.contains(&("Physical event", Entries::only(Entry::Physical))),
         "{installed:?}"
     );
     assert_eq!(

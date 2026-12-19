@@ -1,7 +1,7 @@
 //! The kernel installed on one behavioural expression's program.
 
 use super::Kernels;
-use super::install::compile_physical;
+use super::install::{compile_physical, compile_rounding};
 use super::lower::{Abandon, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
@@ -38,7 +38,11 @@ pub(super) struct InstalledKernel {
     /// solve first asks for them: few circuits take one. `None` where the
     /// expression has none.
     pub(super) physical: OnceLock<Option<Box<InstalledKernel>>>,
-    /// The shared cache budget that kernel compiles within.
+    /// The kernel of the value's rounding bound, compiled when the owner's
+    /// residual check first asks for it, which it rarely does. `None` where
+    /// the owner reads no bound.
+    pub(super) rounding: Option<OnceLock<Option<Box<InstalledKernel>>>>,
+    /// The shared cache budget those kernels compile within.
     pub(super) cache_bytes: usize,
 }
 
@@ -572,10 +576,34 @@ impl ExpressionKernel for InstalledKernel {
         context: &Context<'_>,
         sdt: &[SdtState],
     ) -> Option<Value> {
-        let entry = self.entry(Entry::Rounding)?;
+        let Some(rounding) = &self.rounding else {
+            record_kernel_decline(KernelDecline::Family);
+            return None;
+        };
         if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
             return None;
         }
+        let kernel = rounding.get_or_init(|| {
+            compile_rounding(program, self.dialect, self.domain, self.cache_bytes).map(Box::new)
+        });
+        let Some(kernel) = kernel else {
+            record_kernel_decline(KernelDecline::Family);
+            return None;
+        };
+        kernel.bound(program, context, sdt)
+    }
+}
+
+impl InstalledKernel {
+    /// The rounding bound of `program`'s value at `context`, from `sdt`'s
+    /// accepted history, by this kernel's own rounding entry.
+    fn bound(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &[SdtState],
+    ) -> Option<Value> {
+        let entry = self.entry(Entry::Rounding)?;
         let layout = *self.layout();
         self.run(
             entry,

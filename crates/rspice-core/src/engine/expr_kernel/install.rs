@@ -21,7 +21,7 @@ use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
 use rspice_veriloga::spice_kernel::{JitError, Kernel};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 /// A shape: its kernels' operations, by [`Entry`], and the layout they
 /// share.
@@ -55,6 +55,27 @@ impl ShapeKey {
 /// Every compiled shape the shared cache budget keeps, oldest first out.
 static SHAPES: LazyLock<Mutex<BoundedCache<ShapeKey, Arc<CompiledShape>>>> =
     LazyLock::new(Default::default);
+
+/// A shape compiled on its first call, while it compiles.
+type Compiling = Arc<OnceLock<Option<Arc<CompiledShape>>>>;
+
+/// The shapes compiling on their first call: a caller that finds its shape
+/// here waits for that compile, so a shape compiles once however many
+/// workers ask for it at once.
+static COMPILING: LazyLock<Mutex<FxHashMap<ShapeKey, Compiling>>> = LazyLock::new(Default::default);
+
+/// How many times each shape compiled on its first call, for the tests to
+/// see that workers asking at once share one compile.
+#[cfg(test)]
+static COMPILES: LazyLock<Mutex<FxHashMap<ShapeKey, usize>>> = LazyLock::new(Default::default);
+
+/// `mutex`'s guard, even after a holder panicked: no value these locks
+/// guard is ever left half written.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(true) };
@@ -438,12 +459,13 @@ pub(super) fn install(
                 "an expression compiled without its source tree".into(),
             )));
         };
+        // The rounding bound compiles on its first call.
         Some(lower(
             program,
             source,
             site.dialect,
             site.domain,
-            site.entries,
+            site.entries.without(Entries::ROUNDING),
         ))
     });
     let lowered = lowered
@@ -546,6 +568,7 @@ pub(super) fn install(
             dialect: site.dialect,
             domain: site.domain,
             physical: OnceLock::new(),
+            rounding: site.entries.has(Entry::Rounding).then(OnceLock::new),
             cache_bytes,
         }));
     }
@@ -561,42 +584,98 @@ pub(super) fn compile_physical(
     domain: LogarithmDomain,
     cache_bytes: usize,
 ) -> Option<InstalledKernel> {
+    compile_alone(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entry::Physical,
+        "Physical event",
+    )
+}
+
+/// The kernel of the rounding bound of `program`'s value in `dialect` and
+/// `domain`, from the compiled shapes or compiled now within `cache_bytes`;
+/// `None` where it does not compile.
+pub(super) fn compile_rounding(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    cache_bytes: usize,
+) -> Option<InstalledKernel> {
+    compile_alone(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entry::Rounding,
+        "Behavioural source",
+    )
+}
+
+/// The kernel of `program`'s `entry` alone, an expression of `owner`'s, in
+/// `dialect` and `domain`: from the compiled shapes, or from a compile of the
+/// same shape another worker has under way, or compiled now within
+/// `cache_bytes`. `None` where it has none or it does not compile.
+fn compile_alone(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    cache_bytes: usize,
+    entry: Entry,
+    owner: &'static str,
+) -> Option<InstalledKernel> {
     let source = program.source()?;
-    let lowered = lower(program, source, dialect, domain, Entries::PHYSICAL).ok()?;
+    let lowered = lower(program, source, dialect, domain, Entries::only(entry)).ok()?;
+    let kernel = lowered.kernels[entry as usize].as_ref()?;
     let key = ShapeKey::of(&lowered);
-    let cached = SHAPES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_cloned(&key);
-    let shape = match cached {
-        Some(shape) => shape,
-        None => {
-            let kernel = lowered.kernels[Entry::Physical as usize].as_ref()?;
-            let kernels = Arc::new(compile_kernels(&[kernel], || vec!["Physical event"]).ok()?);
-            let mut entries = [None; Entry::ALL.len()];
-            entries[Entry::Physical as usize] = Some(0);
-            let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
-                8 * key.words(),
-                kernels.code_bytes() + std::mem::size_of::<CompiledShape>(),
-            );
-            let shape = Arc::new(CompiledShape {
-                kernels,
-                entries,
-                layout: lowered.layout,
-                sdt: lowered.sdt.into_boxed_slice(),
-            });
-            SHAPES
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert_or_get(key, shape, bytes, cache_bytes)
+    // Under the lock of the shapes compiling, a shape is compiled, or
+    // compiling, or this caller's to compile: a compile caches its shape
+    // before it leaves the shapes compiling.
+    let found = {
+        let mut compiling = locked(&COMPILING);
+        match locked(&SHAPES).get_cloned(&key) {
+            Some(shape) => Ok(shape),
+            None => Err(Arc::clone(compiling.entry(key.clone()).or_default())),
+        }
+    };
+    let shape = match found {
+        Ok(shape) => shape,
+        Err(compile) => {
+            let shape = compile
+                .get_or_init(|| {
+                    #[cfg(test)]
+                    {
+                        *locked(&COMPILES).entry(key.clone()).or_default() += 1;
+                    }
+                    let kernels = Arc::new(compile_kernels(&[kernel], || vec![owner]).ok()?);
+                    let mut entries = [None; Entry::ALL.len()];
+                    entries[entry as usize] = Some(0);
+                    let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
+                        8 * key.words(),
+                        kernels.code_bytes() + std::mem::size_of::<CompiledShape>(),
+                    );
+                    let shape = Arc::new(CompiledShape {
+                        kernels,
+                        entries,
+                        layout: lowered.layout,
+                        sdt: lowered.sdt.clone().into_boxed_slice(),
+                    });
+                    Some(locked(&SHAPES).insert_or_get(key.clone(), shape, bytes, cache_bytes))
+                })
+                .clone();
+            let mut compiling = locked(&COMPILING);
+            if compiling
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &compile))
+            {
+                compiling.remove(&key);
+            }
+            shape?
         }
     };
     #[cfg(test)]
-    INSTALLED.with(|installed| {
-        installed
-            .borrow_mut()
-            .push(("Physical event", Entries::PHYSICAL))
-    });
+    INSTALLED.with(|installed| installed.borrow_mut().push((owner, Entries::only(entry))));
     Some(InstalledKernel {
         shape,
         pool: lowered.pool.into_boxed_slice(),
@@ -604,6 +683,25 @@ pub(super) fn compile_physical(
         dialect,
         domain,
         physical: OnceLock::new(),
+        rounding: None,
         cache_bytes,
     })
+}
+
+/// How many times the shape of `program`'s `entry` alone in `dialect` and
+/// `domain` compiled on its first call.
+#[cfg(test)]
+pub(super) fn compiles_alone(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    entry: Entry,
+) -> usize {
+    let source = program.source().expect("a program with its source tree");
+    let lowered =
+        lower(program, source, dialect, domain, Entries::only(entry)).expect("the entry lowers");
+    locked(&COMPILES)
+        .get(&ShapeKey::of(&lowered))
+        .copied()
+        .unwrap_or(0)
 }
