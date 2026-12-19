@@ -1057,7 +1057,10 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         SCHMITT_PARAMETERS,
     ),
     logic::D_FLIP_FLOP,
+    logic::JK_FLIP_FLOP,
+    logic::T_FLIP_FLOP,
     logic::SR_LATCH,
+    logic::ONE_SHOT,
     FunctionalPartDescriptor {
         preset: Some(TIMER_PRESET),
         block: Some(TIMER_BLOCK),
