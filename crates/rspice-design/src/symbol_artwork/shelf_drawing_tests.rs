@@ -102,7 +102,6 @@ fn names(listed: &[&str], part: &str) -> bool {
 /// element as its runs, each filled mark (a dot, an arrowhead, a contact) as
 /// its outline, and the terminals its leads must reach.
 struct Drawing {
-    name: String,
     elements: Vec<Vec<Vec<Xy>>>,
     marks: Vec<Vec<Vec<Xy>>>,
     terminals: Vec<(String, Xy)>,
@@ -191,7 +190,7 @@ fn xy(point: Point) -> Xy {
 
 /// What the canvas draws for `component`: its own artwork with any lead it
 /// carries out to a terminal, a primitive's symbol, or a converter's block.
-fn drawing(name: String, component: &Component, library: &SymbolLibrary) -> Drawing {
+fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawing {
     let terminals = component
         .terminal_positions()
         .into_iter()
@@ -264,7 +263,6 @@ fn drawing(name: String, component: &Component, library: &SymbolLibrary) -> Draw
         }
     }
     Drawing {
-        name,
         elements,
         marks,
         terminals,
@@ -400,7 +398,7 @@ fn every_shelf_part_draws_each_lead_one_pin_length_onto_its_body() {
     let parts = shelf_parts();
     let (mut uneven, mut open) = (Vec::new(), Vec::new());
     for (name, component) in &parts {
-        let drawing = drawing(name.clone(), component, &library);
+        let drawing = drawing(name, component, &library);
         for (pin, terminal) in &drawing.terminals {
             let Some((length, meets)) = lead(&drawing, *terminal) else {
                 panic!("{name}: {pin} has no lead");
