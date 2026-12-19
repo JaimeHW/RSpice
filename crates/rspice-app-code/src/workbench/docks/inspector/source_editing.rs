@@ -61,6 +61,10 @@ pub(in crate::workbench) fn source_editing_inspector(
 ) -> SourceInspectorAsked {
     use crate::workbench::documents::netlist_document::NetlistRoot;
     let mut asked = SourceInspectorAsked::default();
+    // With every tab closed nothing is in front to state anything of.
+    if reads.netlist.shows_nothing() {
+        return asked;
+    }
     if active_dependency_in(reads.model, reads.netlist).is_some() {
         dependency_provenance(ui, reads);
         return asked;

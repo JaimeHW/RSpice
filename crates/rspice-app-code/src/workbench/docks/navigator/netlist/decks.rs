@@ -126,14 +126,19 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
         parts.netlist.panel.list_closed = !layout.list_closed;
     }
     let header = band.rect.height();
+    // With every tab closed there is nothing to outline: the list takes the
+    // panel and the outline has no section.
+    let outlined = !parts.netlist.shows_nothing();
+    let outline_closed = layout.outline_closed || !outlined;
     if !layout.list_closed {
         let natural = if rows.is_empty() {
             height * 2.0
         } else {
             rows.len() as f32 * height
         };
-        let room = (total - header * 2.0).max(height);
-        let list_height = if layout.outline_closed {
+        let headers = if outlined { 2.0 } else { 1.0 };
+        let room = (total - header * headers).max(height);
+        let list_height = if outline_closed {
             room
         } else {
             layout
@@ -158,9 +163,12 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
                     list_rows(ui, parts, &rows, &actions, height, &mut listed);
                 });
         });
-        if !layout.outline_closed {
+        if !outline_closed {
             split(ui, parts, top + header, total);
         }
+    }
+    if !outlined {
+        return listed;
     }
 
     let (title, words, path) = outline_title(parts);

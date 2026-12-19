@@ -298,7 +298,10 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     if !dropped.is_empty() {
         cx.wb.outbox.push(SourceRequest::OpenDroppedDeck(dropped));
     }
-    toolbar::code_toolbar(ui, cx);
+    // With every tab closed the strip has no document to speak of.
+    if !cx.state.netlist.shows_nothing() {
+        toolbar::code_toolbar(ui, cx);
+    }
     // A run held for more memory than is free asks above the deck, where the
     // run's band speaks: Run anyway, or Stop, which Stop's command carries
     // out as it stops any run.

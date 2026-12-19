@@ -383,8 +383,11 @@ const NETLIST: &[ToolbarEntry<SourceFeature>] = &[
     ),
 ];
 
+/// The generated netlist's tab, or an include of it, is in front: with every
+/// tab closed the page has no document and the toolbar no verbs.
 fn generated_netlist_in_front(reads: &Reads<'_, SourceFeature>) -> bool {
-    reads.state.netlist.front.shows_generated()
+    let netlist = &reads.state.netlist;
+    netlist.front.shows_generated() && !netlist.shows_nothing()
 }
 
 /// The open deck is in front.
