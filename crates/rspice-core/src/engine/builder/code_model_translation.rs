@@ -15,9 +15,9 @@
 //! model's own declarations and `init`, exactly as the host does, so a deck
 //! the code model refuses is refused with the same words. An instance a
 //! translation cannot carry is refused with the reason. Only a `tline` whose
-//! attenuation is a gain, and `capacitoric` and `inductoric` under `.option
-//! ramptime`, whose ramp no native element makes, stay on the code-model
-//! host.
+//! attenuation is a gain, `capacitoric` and `inductoric` under `.option
+//! ramptime`, whose ramp no native element makes, and a `core` in its
+//! hysteresis mode, which has state, stay on the code-model host.
 
 mod behavioral;
 
@@ -187,6 +187,9 @@ const TRANSLATED_MODELS: &[&str] = &[
     "divide",
     "limit",
     "climit",
+    "pwl",
+    "pwlts",
+    "core",
 ];
 
 fn translate_instance(
@@ -290,14 +293,21 @@ fn translate_instance(
                 return Ok(None);
             }
         }
-        "mult" | "divide" | "limit" | "climit" => {
+        "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" => {
             let translate = match model_type {
                 "mult" => behavioral::translate_mult,
                 "divide" => behavioral::translate_divide,
                 "limit" => behavioral::translate_limit,
-                _ => behavioral::translate_climit,
+                "climit" => behavioral::translate_climit,
+                "pwl" => behavioral::translate_pwl,
+                _ => behavioral::translate_pwlts,
             };
             translate(&mut emitter, &ports, &instance)?;
+        }
+        "core" => {
+            if !behavioral::translate_core(&mut emitter, &ports, &instance)? {
+                return Ok(None);
+            }
         }
         _ => return Ok(None),
     }
@@ -568,6 +578,30 @@ impl Ports<'_> {
                 if spec.default_type == PortType::DifferentialConductance =>
             {
                 Some((self.names.name(*pos), self.names.name(*neg)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The two nodes a conductance port connects: `%gd`'s pair, or `%g`'s
+    /// node and ground.
+    fn conductance(&self, port: &str) -> Option<(String, String)> {
+        match self.connection(port)? {
+            (spec, PortConnection::Differential(pos, neg))
+                if matches!(
+                    spec.default_type,
+                    PortType::Conductance | PortType::DifferentialConductance
+                ) =>
+            {
+                Some((self.names.name(*pos), self.names.name(*neg)))
+            }
+            (spec, PortConnection::Analog(node))
+                if matches!(
+                    spec.default_type,
+                    PortType::Conductance | PortType::DifferentialConductance
+                ) =>
+            {
+                Some((self.names.name(*node), "0".to_string()))
             }
             _ => None,
         }

@@ -9,7 +9,7 @@
 //! names hold; nothing is spelled as text and parsed back.
 
 use super::*;
-use crate::expr::{BinaryOp, Expr, Function};
+use crate::expr::{BinaryOp, Expr, Function, LookupTable};
 
 fn constant(value: f64) -> Expr {
     Expr::Const(value)
@@ -105,6 +105,7 @@ fn describe(expression: &Expr) -> String {
             args.iter().map(describe).collect::<Vec<_>>().join(", ")
         ),
         Expr::Time => "time".to_string(),
+        Expr::LookupTable { input, .. } => format!("table({})", describe(input)),
         other => format!("{other:?}"),
     }
 }
@@ -448,4 +449,140 @@ pub(super) fn translate_climit(
     );
     emitter.drive_behavioral(&output, expression);
     Ok(())
+}
+
+/// A lookup's corner half-width as the code models clamp it.
+fn input_domain(instance: &XspiceInstance) -> f64 {
+    instance.param("input_domain").clamp(1.0e-12, 0.5)
+}
+
+/// The (x, y) points of two arrays the code model's `init` has checked are
+/// as long as each other, finite and, but for core's, strictly increasing.
+fn points(instance: &XspiceInstance, x: &str, y: &str) -> Vec<(f64, f64)> {
+    let x = instance.real_vector_param(x).unwrap_or(&[]);
+    let y = instance.real_vector_param(y).unwrap_or(&[]);
+    x.iter().copied().zip(y.iter().copied()).collect()
+}
+
+/// ngspice's pwl law over the instance's table, for `pwl` and `pwlts`. A
+/// table whose corners overlap runs, as ngspice runs it, and says so once.
+fn pwl_table(
+    owner: &str,
+    model: &str,
+    instance: &XspiceInstance,
+) -> Result<LookupTable, SimulationError> {
+    let points = points(instance, "x_array", "y_array");
+    let domain = input_domain(instance);
+    let law = LookupTable::smoothed_pwl(
+        &points,
+        domain,
+        instance.param("fraction") > 0.5,
+        instance.param("limit") > 0.5,
+    )
+    .map_err(|message| {
+        SimulationError::Circuit(format!("XSPICE instance '{owner}' ({model}): {message}"))
+    })?;
+    if law.breaks_half_rule
+        && let Some(pair) = points
+            .windows(2)
+            .find(|pair| pair[1].0 - pair[0].0 < 0.999999999 * (2.0 * domain))
+    {
+        let (from, to) = (pair[0].0, pair[1].0);
+        let stated = crate::log_scope::warn_line!(
+            "{}",
+            crate::notice::overlapping_corners_message(owner, domain, from, to)
+        );
+        crate::notice::record(
+            crate::notice::EngineNotice::OverlappingCorners {
+                element: owner.to_string(),
+                input_domain: domain,
+                from,
+                to,
+            },
+            stated,
+        );
+    }
+    Ok(law.table)
+}
+
+/// `pwl`: the smoothed piecewise-linear law of its input. Its AC is the
+/// law's slope at the operating point.
+pub(super) fn translate_pwl(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "pwl", "in", ports.input("in"))?;
+    let output = ports.require(owner, "pwl", "out", ports.output("out"))?;
+    let table = pwl_table(owner, "pwl", instance)?;
+    let input = emitter.read(&input);
+    emitter.drive_behavioral(
+        &output,
+        Expr::LookupTable {
+            input: Box::new(input),
+            table,
+        },
+    );
+    Ok(())
+}
+
+/// `pwlts`: the pwl law of time. The operating point reads it at zero, AC
+/// sees no input, and a transient run lands on each corner past zero; its
+/// output is left out of the voltage truncation estimate, as the code
+/// model's is.
+pub(super) fn translate_pwlts(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let output = ports.require(owner, "pwlts", "out", ports.output("out"))?;
+    let table = pwl_table(owner, "pwlts", instance)?;
+    emitter.drive_behavioral(
+        &output,
+        Expr::LookupTable {
+            input: Box::new(Expr::Time),
+            table,
+        },
+    );
+    Ok(())
+}
+
+/// `core` in its pwl mode: the current B(H)·area through its port, where
+/// H = V/length and B is ngspice's core law over (h_array, b_array). Its
+/// hysteresis mode has state and stays on the code-model host. A table the
+/// code model has no answer for, not strictly increasing in H or, with an
+/// absolute input_domain, with a segment shorter than two corners, is
+/// refused by name where the code model gives 0.
+pub(super) fn translate_core(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<bool, SimulationError> {
+    // The code model's `init` has checked `mode` is an integer; it rounds
+    // and clamps it to 1 (pwl) or 2 (hysteresis).
+    if instance.param("mode").round() >= 2.0 {
+        return Ok(false);
+    }
+    let owner = emitter.owner;
+    let (pos, neg) = ports.require(owner, "core", "mc", ports.conductance("mc"))?;
+    let table = LookupTable::smoothed_core(
+        &points(instance, "h_array", "b_array"),
+        input_domain(instance),
+        instance.param("fraction") > 0.5,
+    )
+    .map_err(|message| {
+        SimulationError::Circuit(format!("XSPICE instance '{owner}' (core): {message}"))
+    })?;
+    let voltage = emitter.read(&Signal::Voltage {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    });
+    let flux = Expr::LookupTable {
+        input: Box::new(voltage / constant(instance.param("length"))),
+        table,
+    } * constant(instance.param("area"));
+    emitter.drive_behavioral(&Drive::Current { pos, neg }, flux);
+    Ok(true)
 }

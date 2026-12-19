@@ -9,7 +9,9 @@
 use rspice_core::Complex64;
 use rspice_core::analysis::{HbConfig, PacConfig, PacSweepType, PssConfig};
 use rspice_core::engine::Engine;
+use rspice_core::expr::{LookupInterpolation, LookupTable, SmoothedLaw};
 use rspice_core::netlist::Netlist;
+use rspice_core::notice::{EngineNotice, NoticeCollector};
 
 fn parse(deck: &str) -> Netlist {
     Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
@@ -1195,6 +1197,347 @@ fn a_matched_lossy_tline_runs_a_periodic_steady_state() {
         assert!(
             (got - tran_value).abs() <= pss_bound + tran_bound + between,
             "PSS V(p2) {got} at {time:e} against the transient's last period {tran_value}"
+        );
+    }
+}
+
+/// The smoothed law a lookup translation compiles, for comparing against.
+fn smoothed(table: &LookupTable) -> &SmoothedLaw {
+    match &table.interpolation {
+        LookupInterpolation::Smoothed(law) => law,
+        other => panic!("{other:?} is not a smoothed law"),
+    }
+}
+
+/// A behavioural voltage source stamps its linearization at the last
+/// Newton iterate v: out − s·in = f(v) − s·v. With its input already at v,
+/// the solve rounds s·v twice, the difference and the sum, so the output is
+/// f(v) within 2ε(|f| + |s·v|).
+fn linearized_bound(value: f64, slope: f64, input: f64) -> f64 {
+    2.0 * f64::EPSILON * (value.abs() + (slope * input).abs())
+}
+
+/// A translated pwl is ngspice's smoothed law of its settings: its output at
+/// each operating point is the law at its input, and its AC gain the law's
+/// slope there. The law itself is checked against ngspice where it is
+/// built; this checks the settings reach it, input_domain clamped to
+/// [1e-12, 0.5] as the code model clamps it.
+#[test]
+fn a_translated_pwl_is_the_smoothed_law_of_its_settings() {
+    let points = [(0.0, 0.0), (1.0, 1.0), (2.0, 1.5), (4.0, 0.5)];
+    let inputs = [
+        -3.0, -0.5, -0.1, -0.05, 0.0, 0.05, 0.1, 0.5, 0.9, 0.95, 1.0, 1.05, 1.1, 1.9, 1.95, 2.0,
+        2.05, 2.1, 3.0, 3.9, 4.0, 4.1, 4.2, 5.0, 7.0,
+    ];
+    // (input_domain as written, as the code model clamps it, fraction, limit)
+    let settings = [
+        ("0.1", 0.1, true, false),
+        ("0.1", 0.1, true, true),
+        ("0.2", 0.2, false, true),
+        ("3", 0.5, true, false),
+        ("0", 1e-12, false, false),
+    ];
+    let engine = Engine::default();
+    for (written, domain, fraction, limit) in settings {
+        let mut deck = String::from("* pwl laws\n");
+        for (index, x) in inputs.iter().enumerate() {
+            deck.push_str(&format!(
+                "vin{index} in{index} 0 dc {x:e} ac 1\napwl{index} in{index} out{index} lut\n\
+                 rout{index} out{index} 0 1k\n"
+            ));
+        }
+        deck.push_str(&format!(
+            ".model lut pwl(x_array=[0 1 2 4] y_array=[0 1 1.5 0.5] input_domain={written} \
+             fraction={fraction} limit={limit})\n.end\n"
+        ));
+        let netlist = parse(&deck);
+        let table = LookupTable::smoothed_pwl(&points, domain, fraction, limit)
+            .unwrap()
+            .table;
+        let law = smoothed(&table);
+        let op = engine.run_dc_op(&netlist).expect("operating point");
+        let ac = engine.run_ac(&netlist, &[1e3]).expect("AC").remove(0);
+        for index in 0..inputs.len() {
+            let input = op.try_voltage_named(&format!("in{index}")).unwrap();
+            let output = op.try_voltage_named(&format!("out{index}")).unwrap();
+            let (value, slope) = law.evaluate(input);
+            assert!(
+                (output - value).abs() <= linearized_bound(value, slope, input),
+                "input_domain={written}, fraction={fraction}, limit={limit}: \
+                 pwl({input}) = {output}, the law gives {value}"
+            );
+            let gain = ac.voltages[node(&ac.node_names, &format!("out{index}"))];
+            assert!(
+                gain.im == 0.0 && (gain.re - slope).abs() <= 2.0 * f64::EPSILON * slope.abs(),
+                "input_domain={written}, fraction={fraction}, limit={limit}: \
+                 AC at {input} is {gain}, the law's slope {slope}"
+            );
+        }
+    }
+}
+
+/// A table whose corners overlap runs, as ngspice runs it, and says once
+/// where its corners overlap.
+#[test]
+fn a_pwl_whose_corners_overlap_runs_and_says_so_once() {
+    let deck = "* overlapping corners\nvin in 0 dc 1.07\napwl in out lut\nrout out 0 1k\n\
+                .model lut pwl(x_array=[0 1 1.15] y_array=[0 1 0] input_domain=0.1 \
+                fraction=false limit=true)\n.end\n";
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let op = Engine::default()
+        .run_dc_op(&parse(deck))
+        .expect("operating point");
+    // Corner 1's region, below the midpoint 1.075, cut where corner 1.15's
+    // begins.
+    let points = [(0.0, 0.0), (1.0, 1.0), (1.15, 0.0)];
+    let table = LookupTable::smoothed_pwl(&points, 0.1, false, true)
+        .unwrap()
+        .table;
+    let input = op.try_voltage_named("in").unwrap();
+    let (want, slope) = smoothed(&table).evaluate(input);
+    let output = op.try_voltage_named("out").unwrap();
+    assert!(
+        (output - want).abs() <= linearized_bound(want, slope, input),
+        "{output} against {want}"
+    );
+    let notices: Vec<_> = collector
+        .take()
+        .into_iter()
+        .map(|recorded| recorded.notice)
+        .filter(|notice| matches!(notice, EngineNotice::OverlappingCorners { .. }))
+        .collect();
+    assert_eq!(
+        notices,
+        [EngineNotice::OverlappingCorners {
+            element: "APWL".to_string(),
+            input_domain: 0.1,
+            from: 1.0,
+            to: 1.15,
+        }]
+    );
+}
+
+/// A translated pwlts is the pwl law of time: the operating point reads it
+/// at zero, AC sees nothing, and a transient run lands on each corner's
+/// edges and point past zero and follows the law between.
+#[test]
+fn a_translated_pwlts_is_the_smoothed_law_of_time() {
+    let deck = "* pwlts\nvx x 0 dc 0 ac 1\nrx x 0 1k\napw out lut\nrout out 0 1k\n\
+                .model lut pwlts(x_array=[0.5n 1n 2n 4n] y_array=[0.25 1 1.5 0.5] \
+                input_domain=0.1 fraction=true limit=false)\n.end\n";
+    let netlist = parse(deck);
+    let points = [(0.5e-9, 0.25), (1e-9, 1.0), (2e-9, 1.5), (4e-9, 0.5)];
+    let table = LookupTable::smoothed_pwl(&points, 0.1, true, false)
+        .unwrap()
+        .table;
+    let law = smoothed(&table);
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&netlist).expect("operating point");
+    let (at_zero, _) = law.evaluate(0.0);
+    let output = op.try_voltage_named("out").unwrap();
+    assert!(
+        (output - at_zero).abs() <= 2.0 * f64::EPSILON * at_zero.abs(),
+        "{output} at the operating point, the law at zero {at_zero}"
+    );
+    let ac = engine.run_ac(&netlist, &[1e3]).expect("AC").remove(0);
+    assert_eq!(
+        ac.voltages[node(&ac.node_names, "out")],
+        Complex64::new(0.0, 0.0)
+    );
+    let result = engine.run_tran(&netlist, 5e-9, 0.5e-9).expect("transient");
+    let out = node(&result.node_names, "out");
+    for &corner in law.breakpoints() {
+        assert!(
+            result
+                .time
+                .iter()
+                .any(|&time| (time - corner).abs() <= 16.0 * f64::EPSILON * corner),
+            "the run does not land on {corner}"
+        );
+    }
+    for (step, &time) in result.time.iter().enumerate() {
+        let (value, _) = law.evaluate(time);
+        let output = result.voltages[out][step];
+        assert!(
+            (output - value).abs() <= 2.0 * f64::EPSILON * value.abs(),
+            "{output} at {time}, the law gives {value}"
+        );
+    }
+}
+
+/// A translated core in its pwl mode draws B(H)·area through its port,
+/// H = V/length, ngspice's sign: at V = -150 its source carries
+/// +1.6667e-4 A, as ngspice-46 prints. Its AC conductance is
+/// dB/dH·area/length.
+#[test]
+fn a_translated_core_draws_its_flux_through_its_port() {
+    let points = [(-1000.0, -1.5), (-100.0, -1.2), (100.0, 1.2), (1000.0, 1.5)];
+    let voltages = [
+        -150.0, -55.0, -11.0, -10.0, -9.0, 0.0, 9.0, 9.95, 10.0, 10.025, 11.0, 150.0,
+    ];
+    for (written, domain, fraction) in [("0.1", 0.1, true), ("3", 0.5, false)] {
+        let mut deck = String::from("* core\n");
+        for (index, voltage) in voltages.iter().enumerate() {
+            deck.push_str(&format!(
+                "vm{index} m{index} 0 dc {voltage:e} ac 1\nacore{index} m{index} 0 iron\n"
+            ));
+        }
+        deck.push_str(&format!(
+            ".model iron core(h_array=[-1000 -100 100 1000] b_array=[-1.5 -1.2 1.2 1.5] \
+             area=1e-4 length=0.1 input_domain={written} fraction={fraction} mode=1)\n.end\n"
+        ));
+        let netlist = parse(&deck);
+        let table = LookupTable::smoothed_core(&points, domain, fraction).unwrap();
+        let law = smoothed(&table);
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&netlist).expect("operating point");
+        let ac = engine.run_ac(&netlist, &[1e3]).expect("AC").remove(0);
+        for index in 0..voltages.len() {
+            let voltage = op.try_voltage_named(&format!("m{index}")).unwrap();
+            let h = voltage / 0.1;
+            let (flux_density, slope) = law.evaluate(h);
+            // The source carries what the core draws, the other way round.
+            let want = -flux_density * 1e-4;
+            let current = op.branch_current_named(&format!("vm{index}")).unwrap();
+            // The output current is f(v) − g·v + g·V, rounded as a voltage
+            // source's is, plus the roundings of V/length and B·area.
+            let conductance = slope * 1e-4 / 0.1;
+            let bound = linearized_bound(want, conductance, voltage)
+                + 2.0 * f64::EPSILON * (want.abs() + (slope * h * 1e-4).abs());
+            assert!(
+                (current - want).abs() <= bound,
+                "input_domain={written}: at {voltage} V the source carries {current}, the law {want}"
+            );
+            let branch = ac
+                .branch_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(&format!("vm{index}")))
+                .unwrap();
+            let gain = ac.currents[branch];
+            assert!(
+                gain.im == 0.0
+                    && (gain.re + conductance).abs() <= 4.0 * f64::EPSILON * conductance.abs(),
+                "input_domain={written}: AC at {voltage} V is {gain}, -dB/dH·area/length {}",
+                -conductance
+            );
+        }
+    }
+    let ngspice = 1.6666666666666666e-4;
+    let deck = "* core sign\nvm m 0 dc -150\nacore m 0 iron\n.model iron core(\
+                h_array=[-1000 -100 100 1000] b_array=[-1.5 -1.2 1.2 1.5] area=1e-4 length=0.1 \
+                input_domain=0.1 fraction=true mode=1)\n.end\n";
+    let current = Engine::default()
+        .run_dc_op(&parse(deck))
+        .expect("operating point")
+        .branch_current_named("vm")
+        .unwrap();
+    assert!(
+        (current - ngspice).abs() <= 4.0 * f64::EPSILON * ngspice,
+        "{current}"
+    );
+}
+
+/// A core table the code model has no answer for is refused by name.
+#[test]
+fn a_core_table_with_overlapping_corners_is_refused_by_name() {
+    let deck = "* core 50% rule\nvm m 0 dc 1\nacore m 0 iron\n.model iron core(\
+                h_array=[0 1 1.5] b_array=[0 1 1.2] area=1e-4 length=0.1 input_domain=0.3 \
+                fraction=false mode=1)\n.end\n";
+    let message = Engine::default()
+        .run_dc_op(&parse(deck))
+        .expect_err("the table is refused")
+        .to_string();
+    assert!(
+        message.contains("'ACORE' (core)")
+            && message.contains(
+                "input_domain=0.3 is more than half of the h_array segment from 1 to 1.5"
+            ),
+        "{message}"
+    );
+}
+
+/// A translated pwl and a translated core are behavioural sources, so a
+/// periodic steady state runs through them, and each follows its law at
+/// every instant, through every corner.
+#[test]
+fn translated_lookups_run_a_periodic_steady_state() {
+    let deck = "\
+* lookups in a periodic steady state
+vin in 0 sin(0 1.2 1k)
+apwl in out lut
+.model lut pwl(x_array=[-1 0 0.5 1] y_array=[0.5 0 1 0.8] input_domain=0.1 fraction=true
++ limit=true)
+rout out 0 1k
+vm m 0 sin(0 15 1k)
+acore m 0 iron
+.model iron core(h_array=[-1000 -100 100 1000] b_array=[-1.5 -1.2 1.2 1.5] area=1e-4
++ length=0.1 input_domain=0.1 fraction=true mode=1)
+hm hc 0 vm 1
+.end
+";
+    let result = Engine::default()
+        .run_pss(&parse(deck), PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through the translations: {error}"))
+        .result;
+    let wave = |name: &str| {
+        &result
+            .waveform(1 + node(&result.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+    };
+    let pwl = LookupTable::smoothed_pwl(
+        &[(-1.0, 0.5), (0.0, 0.0), (0.5, 1.0), (1.0, 0.8)],
+        0.1,
+        true,
+        true,
+    )
+    .unwrap()
+    .table;
+    let core = LookupTable::smoothed_core(
+        &[(-1000.0, -1.5), (-100.0, -1.2), (100.0, 1.2), (1000.0, 1.5)],
+        0.1,
+        true,
+    )
+    .unwrap();
+    // Each corner's curvature is its turn of slope over its width, (su −
+    // sl)/(2d); the most of them bounds a law's curvature anywhere. pwl's
+    // phantom ends make corners of its end points: at -1 a turn of 0.5 over
+    // 0.2, at 0 of 2.5 over 0.1, at 0.5 of 2.4 over 0.1 and at 1 of 0.4 over
+    // 0.1. core's at ±100 A/m turn from 1/3000 to 3/250 T·m/A over 40 A/m,
+    // and H = V/0.1, the current B·1e-4.
+    let pwl_curvature: f64 = 25.0;
+    let core_curvature = (3.0 / 250.0 - 1.0 / 3000.0) / 40.0 / (0.1 * 0.1) * 1e-4;
+    // Newton stops once a node moves by at most reltol·|v| + vntol, so the
+    // iterate a law was linearized at is within `delta` of the input its
+    // source fixes, and the linearization misses the law by at most half
+    // its curvature times delta².
+    let config = Engine::default().config().clone();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let delta = |v: f64| (reltol * v.abs() + vntol) / (1.0 - reltol);
+    let (input, output) = (wave("in"), wave("out"));
+    for (&v, &got) in input.iter().zip(output) {
+        let (want, _) = smoothed(&pwl).evaluate(v);
+        let bound = 0.5 * pwl_curvature * delta(v).powi(2) + 1e-12 * want.abs().max(1.0);
+        assert!(
+            (got - want).abs() <= bound,
+            "pwl at {v}: {got} against {want}, beyond {bound:e}"
+        );
+    }
+    let (voltage, current) = (wave("m"), wave("hc"));
+    for (&v, &got) in voltage.iter().zip(current) {
+        let (flux_density, _) = smoothed(&core).evaluate(v / 0.1);
+        // The source carries what the core draws, the other way round.
+        let want = -flux_density * 1e-4;
+        let bound = 0.5 * core_curvature * delta(v).powi(2) + 1e-12 * want.abs().max(1.0);
+        assert!(
+            (got - want).abs() <= bound,
+            "core at {v} V: {got} against {want}, beyond {bound:e}"
         );
     }
 }

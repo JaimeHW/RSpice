@@ -62,6 +62,19 @@ pub enum EngineNotice {
         /// Whether any of them has an IC= voltage of its own.
         initial_voltages: bool,
     },
+    /// A pwl table whose corners overlap: with an absolute input_domain, a
+    /// segment of x_array is shorter than two corner half-widths, so the
+    /// output jumps at that segment's midpoint. ngspice runs it and warns
+    /// "Violation of 50% rule in breakpoints".
+    OverlappingCorners {
+        /// The pwl or pwlts instance, as the engine names it.
+        element: String,
+        /// The corner half-width, after the code model's clamp.
+        input_domain: f64,
+        /// The first such segment's ends.
+        from: f64,
+        to: f64,
+    },
     /// A converter sampled with its high reference at or below its low one,
     /// so its word clamped and its over-range flag went high.
     ConverterReference {
@@ -125,6 +138,15 @@ pub fn held_capacitors_message(
             if one { "it starts" } else { "they start" }
         )
     }
+}
+
+/// What [`EngineNotice::OverlappingCorners`] says.
+pub fn overlapping_corners_message(element: &str, input_domain: f64, from: f64, to: f64) -> String {
+    format!(
+        "{element}: input_domain={input_domain} is more than half of the x_array segment from \
+         {from} to {to}, so neighbouring corners overlap and the output jumps at the \
+         segment's midpoint"
+    )
 }
 
 /// Where a boundary's unstated supply came from.
@@ -253,6 +275,9 @@ enum NoticeKey {
     HeldCapacitors {
         capacitors: Vec<String>,
     },
+    OverlappingCorners {
+        element: String,
+    },
     ConverterReference {
         element: String,
     },
@@ -292,6 +317,9 @@ impl EngineNotice {
                     .iter()
                     .map(|name| name.to_ascii_uppercase())
                     .collect(),
+            },
+            Self::OverlappingCorners { element, .. } => NoticeKey::OverlappingCorners {
+                element: element.to_ascii_uppercase(),
             },
             Self::ConverterReference { element, .. } => NoticeKey::ConverterReference {
                 element: element.to_ascii_uppercase(),

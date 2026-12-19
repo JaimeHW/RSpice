@@ -19,7 +19,7 @@ use std::hash::Hash;
 use rspice_core::ContinuationAid;
 use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
-    held_capacitors_message,
+    held_capacitors_message, overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
 
@@ -61,6 +61,7 @@ pub const SUPPLY_DEFAULTED_CODE: &str = "RUN-BOUNDARY-SUPPLY-DEFAULTED";
 const SUPPLY_TEMPLATE_CODE: &str = "RUN-BOUNDARY-SUPPLY-TEMPLATE-STATIC";
 const DC_INDUCTOR_LOOP_CODE: &str = "RUN-DC-INDUCTOR-LOOP";
 const HELD_CAPACITORS_CODE: &str = "RUN-IC-HELD-CAPACITORS";
+const OVERLAPPING_CORNERS_CODE: &str = "RUN-PWL-OVERLAPPING-CORNERS";
 pub const STORAGE_FULL_CODE: &str = "RUN-RESULTS-STORAGE-FULL";
 pub const STORAGE_BUDGET_CODE: &str = "RUN-RESULTS-STORAGE-BUDGET";
 pub const COLUMN_UNREADABLE_CODE: &str = "RUN-RESULTS-COLUMN-UNREADABLE";
@@ -69,7 +70,7 @@ const DEFAULT_INTERFACES_CODE: &str = "RUN-PSPICE-DEFAULT-INTERFACES";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 15] = [
+const NOTICE_CODES: [&str; 16] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -80,6 +81,7 @@ const NOTICE_CODES: [&str; 15] = [
     SUPPLY_TEMPLATE_CODE,
     DC_INDUCTOR_LOOP_CODE,
     HELD_CAPACITORS_CODE,
+    OVERLAPPING_CORNERS_CODE,
     STORAGE_FULL_CODE,
     STORAGE_BUDGET_CODE,
     COLUMN_UNREADABLE_CODE,
@@ -528,6 +530,20 @@ impl Model {
                         fallback,
                     )
                 }
+                EngineNotice::OverlappingCorners {
+                    element,
+                    input_domain,
+                    from,
+                    to,
+                } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = overlapping_corners_message(&object, *input_domain, *from, *to);
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Warning, object, located, message, fallback)
+                }
                 EngineNotice::ConverterReference { element, time } => {
                     let located = locate(Some(element));
                     let object = located
@@ -780,6 +796,11 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
                 TIMESTEP_PRODUCER,
                 HELD_CAPACITORS_CODE,
                 capacitors.join("\u{1f}").to_ascii_uppercase(),
+            ),
+            EngineNotice::OverlappingCorners { element, .. } => (
+                MODEL_PRODUCER,
+                OVERLAPPING_CORNERS_CODE,
+                element.to_ascii_uppercase(),
             ),
             EngineNotice::ConverterReference { element, .. } => (
                 CONVERTER_PRODUCER,
