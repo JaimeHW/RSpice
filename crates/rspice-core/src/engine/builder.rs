@@ -6007,23 +6007,6 @@ fn add_planned_xspice_auto_bridge(
         && let Some(execution) = selected.execution.as_deref()
         && let connect_execution::ConnectExecution::Authored(body) = execution
     {
-        // An authored module converts against one supply from ground and
-        // has no way to be told a swing that starts elsewhere.
-        if let Some(low) = boundary_supply::driven_low(bridge)
-            && let Some(boundary_supply::SupplyDerivation::Driven { part, high, .. }) =
-                bridge.supply.as_ref()
-        {
-            let names = node_names
-                .map(<[String]>::to_vec)
-                .unwrap_or_else(|| circuit.node_names_sorted());
-            return Err(SimulationError::Circuit(format!(
-                "boundary net '{}' is driven by {part} between {low} V and {high} V, and connect \
-                 module '{}' converts against one supply from ground, so it cannot be told that \
-                 swing. Give its connect statement a vsup, or set the part's VLOW to 0 V.",
-                xspice_auto_bridge_node_label(Some(&names), bridge.node),
-                selected.name
-            )));
-        }
         return connect_execution::materialize(
             circuit,
             bridge,

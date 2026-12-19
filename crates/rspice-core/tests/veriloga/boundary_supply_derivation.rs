@@ -815,3 +815,51 @@ fn a_verilog_input_reads_a_driving_part_at_its_midpoint() {
         assert_eq!(parameter_of(&record, "vtlo"), threshold, "{deck}");
     }
 }
+
+/// An authored connect module converts by its own body: its thresholds are
+/// its own, and a supply it reads comes through a port bound to a net, never
+/// the level the build resolves. So a part's swing off ground has nothing to
+/// be told to it, and the boundary runs: 0.5 V to 1.5 V crosses the body's
+/// own 1.2 V and 0.8 V.
+#[test]
+fn an_authored_connect_module_reads_a_swing_off_ground_by_its_own_body() {
+    let directory = TempDirectory::new("driven-authored");
+    let source = directory.write(
+        "rx.vams",
+        "`include \"disciplines.vams\"\n\
+         `timescale 1ns/1ps\n\
+         module rx(in, o); input in; output o; reg o; initial o = 0; always @(in) o = in; endmodule\n\
+         connectmodule a2d_h(a, d); input a; output d; electrical a; logic d; reg d;\n\
+         \x20 parameter real vhi = 1.2, vlo = 0.8;\n\
+         \x20 initial d = 0;\n\
+         \x20 always @(cross(V(a) - vhi, +1)) d = 1;\n\
+         \x20 always @(cross(V(a) - vlo, -1)) d = 0;\n\
+         endmodule\n\
+         connectmodule d2a_s(d, a); input d; output a; logic d; electrical a;\n\
+         \x20 analog V(a) <+ transition(d ? 2.0 : 0.0, 0, 1n);\n\
+         endmodule\n\
+         connectrules mine; connect a2d_h; connect d2a_s; endconnectrules\n",
+    );
+    let deck = format!(
+        "* a functional swing off ground into an authored connect module\n\
+         .hdl \"{}\" module=rx\n\
+         .options connectrules=mine\n\
+         V1 a 0 PULSE(0.5 1.5 10n 1n 1n 50n 100n)\n\
+         X1 a y RSPICE_FN_BUF VHIGH=1.5 VLOW=0.5 TD=0 TRISE=1n TFALL=1n\n\
+         X2 y o rx\n\
+         RO o 0 1meg\n\
+         .end\n",
+        slashed(&source)
+    );
+    let result = run(&deck, 150e-9, 0.5e-9);
+    assert_near(
+        "output while the part is high",
+        value_at(&result, "o", 50e-9),
+        2.0,
+    );
+    assert_near(
+        "output while the part is low",
+        value_at(&result, "o", 90e-9),
+        0.0,
+    );
+}
