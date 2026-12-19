@@ -48,7 +48,7 @@ fn compile_kernels(
 }
 
 #[doc(hidden)]
-pub use install::set_behavioral_kernels;
+pub use install::{install_behavioral_source_kernels, set_behavioral_kernels};
 
 #[cfg(test)]
 mod tests;

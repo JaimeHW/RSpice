@@ -84,7 +84,7 @@ use crate::analysis::error;
 /// Whether circuits built on this thread get compiled behavioural kernels.
 #[cfg(behavioral_kernels)]
 #[doc(hidden)]
-pub use expr_kernel::set_behavioral_kernels;
+pub use expr_kernel::{install_behavioral_source_kernels, set_behavioral_kernels};
 mod hb;
 mod health;
 mod matrix;

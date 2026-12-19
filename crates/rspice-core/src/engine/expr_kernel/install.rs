@@ -575,6 +575,32 @@ pub(super) fn install(
     Ok(())
 }
 
+/// Install on each of `programs` the kernels a behavioural source's
+/// expression gets in a circuit build, in its dialect and logarithm domain:
+/// for the tests that hold them to the evaluators in a WebAssembly engine,
+/// where the engine's own tests do not run. `false`, and nothing installed,
+/// where this host compiles no kernels or one does not compile.
+#[doc(hidden)]
+pub fn install_behavioral_source_kernels(
+    programs: &mut [(Arc<CompiledExpr>, ExpressionDialect, LogarithmDomain)],
+) -> bool {
+    if !super::kernels_available() {
+        return false;
+    }
+    let sites = programs
+        .iter_mut()
+        .map(|(program, dialect, domain)| Site {
+            owner: "Behavioural source",
+            name: "",
+            program: program.into(),
+            dialect: *dialect,
+            domain: *domain,
+            entries: Entries::BEHAVIORAL_SOURCE,
+        })
+        .collect();
+    install(sites, usize::MAX, 1).is_ok()
+}
+
 /// The kernel of `program`'s physical event derivatives in `dialect` and
 /// `domain`, from the compiled shapes or compiled now within `cache_bytes`;
 /// `None` where it has none.

@@ -934,6 +934,13 @@ jobs:
           WASM_BINDGEN_TEST_TIMEOUT: '900'
         run: >-
           python3 tools/ci/wasm_tests.py wasm_engine_numerics
+      - name: Test compiled behavioural expressions in a WebAssembly worker
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
+        env:
+          WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
+          WASM_BINDGEN_TEST_TIMEOUT: '600'
+        run: >-
+          python3 tools/ci/wasm_tests.py wasm_expression_kernels
       - name: Parser and solver smoke tests in a dedicated worker
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:

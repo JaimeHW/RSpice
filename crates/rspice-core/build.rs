@@ -37,6 +37,11 @@ fn main() {
     if native || browser {
         println!("cargo::rustc-cfg=behavioral_kernels");
     }
+    // The browser tests install compiled expressions in the function table,
+    // as the worker does, so it must grow.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        println!("cargo::rustc-link-arg-tests=--growable-table");
+    }
     if env::var_os("CARGO_FEATURE_VERILOGA").is_some() {
         emit_veriloga_compiler_identity();
     }

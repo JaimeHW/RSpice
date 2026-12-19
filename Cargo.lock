@@ -5766,6 +5766,7 @@ dependencies = [
  "faer",
  "flate2",
  "getrandom 0.4.3",
+ "js-sys",
  "libc",
  "libm",
  "log",
@@ -5788,6 +5789,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wasm-bindgen",
  "wasm-bindgen-test",
  "windows-sys 0.61.2",
 ]

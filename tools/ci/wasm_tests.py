@@ -9,7 +9,7 @@ import subprocess
 import time
 
 CORE = ("netlist", "analyses", "xspice", "transient", "engine", "periodic", "devices",
-        "small_signal", "wasm_engine_numerics")
+        "small_signal", "wasm_engine_numerics", "wasm_expression_kernels")
 SMOKE = {
     "netlist": "forward_parameters::forward_root_aliases_preserve_complex_values_and_drive_the_circuit",
     "analyses": "control_dc::nested_dc_run_matches_direct_and_independent_resistor_equations",

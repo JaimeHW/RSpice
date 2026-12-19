@@ -638,6 +638,9 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"], optio
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Register the same public-core regressions with the workspace's WASM runner.
 wasm-bindgen-test.workspace = true
+# `wasm_expression_kernels` installs compiled expressions as the worker does.
+js-sys.workspace = true
+wasm-bindgen.workspace = true
 
 [build-dependencies]
 blake3 = { version = "1.5", features = ["pure"] }
