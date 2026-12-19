@@ -1,8 +1,8 @@
 //! The generated netlist on the Netlist page knows every model and
-//! subcircuit a run of it is given: its own lines name no file, and a run
-//! looks a name up in the project's model files, in the sections the test
-//! reads, and in the RSpice library. A name none of them defines is still
-//! an unknown model or subcircuit.
+//! subcircuit a run of it is given: it is the deck Run runs, which carries
+//! the cards the project's model files define in the sections the test
+//! reads, and a name is also looked up in the RSpice library. A name none of
+//! them defines is still an unknown model or subcircuit.
 
 use std::path::Path;
 
@@ -55,8 +55,9 @@ fn open_generated_netlist(e: &mut Engineer) {
 
 /// Diodes naming a vendor's card, a card only a section the test does not
 /// read defines, and a card nothing defines: before the file is added each
-/// name is unknown. Models > Add file… adds it, which leaves the generated
-/// netlist's text as it was, and the netlist page then finds the card its
+/// name is unknown. Models > Add file… adds it, the generated netlist, the
+/// deck Run runs, then carries the card the file's `tt` section defines, and
+/// the netlist page finds the card its
 /// `tt` section defines, as a run of the netlist does, and still finds the
 /// other two unknown.
 #[test]
@@ -93,7 +94,6 @@ fn the_generated_netlist_knows_what_the_projects_model_files_define() {
             "with no model file, {name} is unknown: {before:?}"
         );
     }
-    let revision = e.replay.app.state.code.netlist.revision;
 
     assert_eq!(
         e.add_model_file(&file.0),
@@ -108,9 +108,21 @@ fn the_generated_netlist_knows_what_the_projects_model_files_define() {
         "the test reads the file's tt section"
     );
     open_generated_netlist(&mut e);
-    assert_eq!(
-        e.replay.app.state.code.netlist.revision, revision,
-        "adding a model file leaves the generated netlist's text as it was"
+    let deck = e
+        .replay
+        .app
+        .state
+        .model
+        .netlist_artifacts
+        .generated_source
+        .to_ascii_lowercase();
+    assert!(
+        deck.contains(".model vd4148"),
+        "the deck Run runs carries the card the tt section defines:\n{deck}"
+    );
+    assert!(
+        !deck.contains(".model vdfast"),
+        "and no card from the ff section, which the test does not read:\n{deck}"
     );
     let after = unknown(&e);
     assert!(
