@@ -102,11 +102,7 @@ pub(super) fn translate_code_models(
             if let Some(line) = translated.line {
                 translations.lines.insert(element.name.clone(), line);
             }
-            if let Some(expression) = translated.expression {
-                translations
-                    .expressions
-                    .insert(element.name.clone(), expression);
-            }
+            translations.expressions.extend(translated.expressions);
             translations.name_ground |= super::ground_reference::names_ground(element);
             if translated.connects_ground {
                 translations.connecting_ground.push(element.name.clone());
@@ -134,8 +130,8 @@ struct TranslatedInstance {
     elements: Vec<Element>,
     transfer: Option<TranslatedTransfer>,
     line: Option<TransmissionLineModelParams>,
-    /// The expression tree of the behavioural source that drives the output.
-    expression: Option<crate::expr::Expr>,
+    /// The expression trees of its behavioural sources, by element name.
+    expressions: Vec<(String, crate::expr::Expr)>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
 }
@@ -199,6 +195,8 @@ const TRANSLATED_MODELS: &[&str] = &[
     "pswitch",
     "sidiode",
     "spice2poly",
+    "int",
+    "d_dt",
 ];
 
 fn translate_instance(
@@ -303,7 +301,7 @@ fn translate_instance(
             }
         }
         "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener"
-        | "pswitch" | "sidiode" | "spice2poly" => {
+        | "pswitch" | "sidiode" | "spice2poly" | "int" | "d_dt" => {
             let translate = match model_type {
                 "mult" => behavioral::translate_mult,
                 "divide" => behavioral::translate_divide,
@@ -315,7 +313,9 @@ fn translate_instance(
                 "zener" => behavioral::translate_zener,
                 "pswitch" => behavioral::translate_pswitch,
                 "sidiode" => behavioral::translate_sidiode,
-                _ => behavioral::translate_spice2poly,
+                "spice2poly" => behavioral::translate_spice2poly,
+                "int" => behavioral::translate_int,
+                _ => behavioral::translate_d_dt,
             };
             translate(&mut emitter, &ports, &instance)?;
         }
@@ -336,7 +336,7 @@ fn translate_instance(
         elements: emitter.elements,
         transfer: emitter.transfer,
         line: emitter.line,
-        expression: emitter.expression,
+        expressions: emitter.expressions,
         connects_ground,
     }))
 }
@@ -658,8 +658,8 @@ struct Emitter<'a> {
     /// The rational transfer an `s_xfer` realizes.
     transfer: Option<TranslatedTransfer>,
     line: Option<TransmissionLineModelParams>,
-    /// The tree of the behavioural source that drives the output.
-    expression: Option<crate::expr::Expr>,
+    /// The trees of the behavioural sources it emits, by element name.
+    expressions: Vec<(String, crate::expr::Expr)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -671,7 +671,7 @@ impl<'a> Emitter<'a> {
             counters: HashMap::new(),
             transfer: None,
             line: None,
-            expression: None,
+            expressions: Vec::new(),
         }
     }
 

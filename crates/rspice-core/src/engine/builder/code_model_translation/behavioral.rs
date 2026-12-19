@@ -142,6 +142,24 @@ impl Emitter<'_> {
 
     /// Drive `output` with `expression`: the principal element.
     fn drive_behavioral(&mut self, output: &Drive, expression: Expr) {
+        let owner = self.owner.to_string();
+        self.behavioral(
+            owner,
+            CodeModelTranslationRole::Principal,
+            output,
+            expression,
+        );
+    }
+
+    /// A behavioural source named `name` that drives `output` with
+    /// `expression`.
+    fn behavioral(
+        &mut self,
+        name: String,
+        role: CodeModelTranslationRole,
+        output: &Drive,
+        expression: Expr,
+    ) {
         let text = describe(&expression);
         let (pos, neg, kind) = match output {
             Drive::Voltage { pos, neg } => (
@@ -168,13 +186,8 @@ impl Emitter<'_> {
             ),
         };
         let nodes = vec![pos.clone(), neg.clone()];
-        self.push(
-            self.owner.to_string(),
-            nodes,
-            kind,
-            CodeModelTranslationRole::Principal,
-        );
-        self.expression = Some(expression);
+        self.push(name.clone(), nodes, kind, role);
+        self.expressions.push((name, expression));
     }
 }
 
@@ -349,6 +362,14 @@ pub(super) fn translate_limit(
     }
     let read = emitter.read(&input);
     let raw = constant(instance.param("gain")) * (constant(instance.param("in_offset")) + read);
+    let expression = clamp(raw, low, high, range);
+    emitter.drive_behavioral(&output, expression);
+    Ok(())
+}
+
+/// `raw` held between `low` and `high`, rounded by ngspice's smooth corner
+/// within `range` of each, as `limit` holds its output.
+fn clamp(raw: Expr, low: f64, high: f64, range: f64) -> Expr {
     let (low_value, high_value, width) = (constant(low), constant(high), constant(range));
     let (below, above) = if range > 0.0 {
         (
@@ -366,7 +387,7 @@ pub(super) fn translate_limit(
     } else {
         (low_value, high_value)
     };
-    let expression = choose(
+    choose(
         binary(BinaryOp::Lt, raw.clone(), constant(low + range)),
         below,
         choose(
@@ -374,9 +395,7 @@ pub(super) fn translate_limit(
             above,
             raw,
         ),
-    );
-    emitter.drive_behavioral(&output, expression);
-    Ok(())
+    )
 }
 
 /// `climit`: `limit` with its limits read from inputs, cntl_lower +
@@ -994,5 +1013,175 @@ pub(super) fn translate_spice2poly(
         sum = sum * constant(multiplier);
     }
     emitter.drive_behavioral(&output, sum);
+    Ok(())
+}
+
+/// The limits of `int` and `d_dt`, the lower first as their code models
+/// order them.
+fn output_limits(instance: &XspiceInstance) -> (f64, f64) {
+    let (lower, upper) = (
+        instance.param("out_lower_limit"),
+        instance.param("out_upper_limit"),
+    );
+    if lower <= upper {
+        (lower, upper)
+    } else {
+        (upper, lower)
+    }
+}
+
+/// `int`: a held state, a 1 F capacitor whose voltage starts at out_ic at
+/// every operating point, charged by gain·(in + in_offset), and an output
+/// that is the state held between the limits as `limit` holds it. ngspice
+/// clamps its stored integral at a limit, so the output leaves a limit as
+/// soon as the input turns back; the charging here fades to nothing across
+/// limit_range below the upper limit while it rises, and above the lower
+/// one while it falls, so the state stops at a limit and the output leaves
+/// it as ngspice's does, up to the time the state takes to cross
+/// limit_range. The AC answer is gain/s wherever the state is clear of
+/// the limits, as ngspice's is everywhere.
+pub(super) fn translate_int(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "int", "in", ports.input("in"))?;
+    let output = ports.require(owner, "int", "out", ports.output("out"))?;
+    let (lower, upper) = output_limits(instance);
+    let range = instance.param("limit_range");
+    let state = emitter.hidden_name("state");
+    let integrator = emitter.hidden_name("integrator");
+    emitter.push(
+        integrator,
+        vec![state.clone(), "0".to_string()],
+        ElementKind::Capacitor {
+            value: 1.0,
+            value_expr: None,
+            initial_voltage: Some(instance.param("out_ic")),
+            model: None,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::HeldState,
+    );
+    let level = Expr::voltage(state.clone());
+    let rate =
+        constant(instance.param("gain")) * plus(emitter.read(&input), instance.param("in_offset"));
+    // The share of the rate that still charges the state: all of it clear
+    // of a limit, falling to none at the limit it heads for.
+    let share = |toward_upper: bool| {
+        let (edge, distance) = if toward_upper {
+            (upper, constant(upper) - level.clone())
+        } else {
+            (lower, level.clone() - constant(lower))
+        };
+        if range > 0.0 {
+            choose(
+                binary(BinaryOp::Ge, distance.clone(), constant(range)),
+                constant(1.0),
+                choose(
+                    binary(BinaryOp::Gt, distance.clone(), constant(0.0)),
+                    distance / constant(range),
+                    constant(0.0),
+                ),
+            )
+        } else {
+            let past = if toward_upper {
+                BinaryOp::Lt
+            } else {
+                BinaryOp::Gt
+            };
+            choose(
+                binary(past, level.clone(), constant(edge)),
+                constant(1.0),
+                constant(0.0),
+            )
+        }
+    };
+    let charging = rate.clone()
+        * choose(
+            binary(BinaryOp::Gt, rate, constant(0.0)),
+            share(true),
+            share(false),
+        );
+    let feed = emitter.hidden_name("feed");
+    emitter.behavioral(
+        feed,
+        CodeModelTranslationRole::Helper,
+        &Drive::Current {
+            pos: "0".to_string(),
+            neg: state,
+        },
+        charging,
+    );
+    emitter.drive_behavioral(&output, clamp(level, lower, upper, range));
+    Ok(())
+}
+
+/// `d_dt`: the input follows onto a private node across a 1 F capacitor,
+/// whose current is its derivative, and the output is gain times that plus
+/// out_offset, held between the limits as `limit` holds it. Its operating
+/// point is the held zero without the offset, as ngspice's is, and its AC
+/// answer is s·gain wherever that zero is clear of the limits.
+pub(super) fn translate_d_dt(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let input = ports.require(owner, "d_dt", "in", ports.input("in"))?;
+    let output = ports.require(owner, "d_dt", "out", ports.output("out"))?;
+    let (lower, upper) = output_limits(instance);
+    let range = instance.param("limit_range");
+    let follower = emitter.hidden_name("follow");
+    let node = emitter.hidden_name("copy");
+    let kind = match emitter.control(&input) {
+        Control::Voltage(pos, neg) => ElementKind::Vcvs {
+            gain: 1.0,
+            gain_expr: None,
+            control_nodes: (pos, neg),
+        },
+        Control::Branch(branch) => ElementKind::Ccvs {
+            transresistance: 1.0,
+            transresistance_expr: None,
+            control_element: branch,
+        },
+    };
+    emitter.push(
+        follower.clone(),
+        vec![node.clone(), "0".to_string()],
+        kind,
+        CodeModelTranslationRole::Helper,
+    );
+    let derivative = emitter.hidden_name("derivative");
+    emitter.push(
+        derivative,
+        vec![node, "0".to_string()],
+        ElementKind::Capacitor {
+            value: 1.0,
+            value_expr: None,
+            initial_voltage: None,
+            model: None,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::Helper,
+    );
+    // The follower supplies the capacitor's current, so its own current is
+    // minus the derivative.
+    let slope = constant(-instance.param("gain")) * Expr::current(follower);
+    let offset = instance.param("out_offset");
+    let raw = if offset == 0.0 {
+        slope
+    } else {
+        slope
+            + choose(
+                binary(BinaryOp::Gt, Expr::Time, constant(0.0)),
+                constant(offset),
+                constant(0.0),
+            )
+    };
+    emitter.drive_behavioral(&output, clamp(raw, lower, upper, range));
     Ok(())
 }
