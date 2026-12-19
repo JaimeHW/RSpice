@@ -131,15 +131,16 @@ const D_FLIP_FLOP_PINS: &[FunctionalPin] = &[
 ];
 
 /// D and the clock left, preset and clear on the upper and lower edges, Q
-/// and its complement right.
+/// and its complement right, the block tall enough that PRE and CLR stand a
+/// letter height clear of the side names.
 const D_FLIP_FLOP_BLOCK: FunctionalBlock = FunctionalBlock {
     width: GENERATED_WIDTH,
-    height: 60,
+    height: 80,
     pins: &[
         (SymbolPinSide::Left, -30, -10),
         (SymbolPinSide::Left, -30, 10),
-        (SymbolPinSide::Top, 0, -30),
-        (SymbolPinSide::Bottom, 0, 30),
+        (SymbolPinSide::Top, 0, -40),
+        (SymbolPinSide::Bottom, 0, 40),
         (SymbolPinSide::Right, 30, -10),
         (SymbolPinSide::Right, 30, 10),
     ],
@@ -180,13 +181,13 @@ const JK_FLIP_FLOP_PINS: &[FunctionalPin] = &[
 /// Q beside J and its complement beside K.
 const JK_FLIP_FLOP_BLOCK: FunctionalBlock = FunctionalBlock {
     width: GENERATED_WIDTH,
-    height: 80,
+    height: 100,
     pins: &[
         (SymbolPinSide::Left, -30, -20),
         (SymbolPinSide::Left, -30, 0),
         (SymbolPinSide::Left, -30, 20),
-        (SymbolPinSide::Top, 0, -40),
-        (SymbolPinSide::Bottom, 0, 40),
+        (SymbolPinSide::Top, 0, -50),
+        (SymbolPinSide::Bottom, 0, 50),
         (SymbolPinSide::Right, 30, -20),
         (SymbolPinSide::Right, 30, 20),
     ],

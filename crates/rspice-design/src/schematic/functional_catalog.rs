@@ -605,10 +605,11 @@ const TIMER_PINS: &[FunctionalPin] = &[
 
 /// Three pins down each side, the supply on the upper edge and ground on the
 /// lower, the block wide and tall enough that every pin's name stands inside
-/// it clear of the others.
+/// it clear of the others: the supply's and ground's names a letter height
+/// clear of the side names.
 const TIMER_BLOCK: FunctionalBlock = FunctionalBlock {
     width: 80,
-    height: 80,
+    height: 100,
     pins: &[
         (SymbolPinSide::Left, -40, -20),
         (SymbolPinSide::Left, -40, 0),
@@ -616,8 +617,8 @@ const TIMER_BLOCK: FunctionalBlock = FunctionalBlock {
         (SymbolPinSide::Right, 40, -20),
         (SymbolPinSide::Right, 40, 0),
         (SymbolPinSide::Right, 40, 20),
-        (SymbolPinSide::Top, 0, -40),
-        (SymbolPinSide::Bottom, 0, 40),
+        (SymbolPinSide::Top, 0, -50),
+        (SymbolPinSide::Bottom, 0, 50),
     ],
 };
 
