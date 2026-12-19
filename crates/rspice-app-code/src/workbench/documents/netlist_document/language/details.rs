@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rspice_core::netlist::{DeckCard, DeckCardKind, DeckSymbolKind, DeckToken, DeckTokenKind};
 
@@ -60,9 +61,39 @@ pub(crate) struct KeptCard {
     card: usize,
     messages: MessageCatalog,
     pub(crate) sections: Vec<CardSection>,
+    /// "Used by", and what it says of a name nothing uses.
+    used_by: (String, String),
+    /// The width the rows' labels need and the pixels per point it was
+    /// measured at, as bits, high and low; nothing measured yet while 0.
+    label_width: AtomicU64,
 }
 
 impl KeptCard {
+    /// The label of a section's first Used by row.
+    pub(crate) fn used_by_label(&self) -> &str {
+        &self.used_by.0
+    }
+
+    /// What a Used by row says of a name no card uses.
+    pub(crate) fn used_by_nothing(&self) -> &str {
+        &self.used_by.1
+    }
+
+    /// The width the label column of the rows needs at `points` pixels a
+    /// point: measured by `measure` the first time, and kept.
+    pub(crate) fn label_width(&self, points: f32, measure: impl FnOnce() -> f32) -> f32 {
+        let kept = self.label_width.load(Ordering::Relaxed);
+        if kept != 0 && (kept >> 32) as u32 == points.to_bits() {
+            return f32::from_bits(kept as u32);
+        }
+        let width = measure();
+        self.label_width.store(
+            (u64::from(points.to_bits()) << 32) | u64::from(width.to_bits()),
+            Ordering::Relaxed,
+        );
+        width
+    }
+
     /// How card `card` is named in a "Used by" row: "D1 · main.cir, line 6".
     pub(crate) fn user_words(&self, card: usize, messages: MessageCatalog) -> String {
         let Some(card) = self.index.deck.card(card) else {
@@ -107,6 +138,11 @@ pub(crate) fn kept_card(
         index: Arc::clone(index),
         card,
         messages,
+        used_by: (
+            messages.text(MessageId::NetlistDetailsUsedBy),
+            messages.text(MessageId::NetlistDetailsUsedByNothing),
+        ),
+        label_width: AtomicU64::new(0),
     });
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&kept)));
     Some(kept)
