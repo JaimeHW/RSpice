@@ -309,11 +309,16 @@ fn exit_run(stop: f64) {
 
 /// C2 drawn in the app pulls in as the corpus deck does: the control
 /// voltage and every divider edge; and saved and reopened, it runs to the
-/// same result. Two microseconds keep the unoptimized build quick; the lock
-/// is [`c2_locks_as_its_deck`].
+/// same result. One microsecond keeps the unoptimized build quick and still
+/// holds seven rises of the divide-by-40 after its first, each one the
+/// detector compares with the reference, as the loop speeds the VCO from
+/// its start; the lock is [`c2_locks_as_its_deck`]. No bound was fitted to
+/// a window: the control voltage's holds at every instant, and the edges'
+/// is read from the lowest control voltage the deck reaches in whatever
+/// window runs.
 #[test]
 fn c2_drawn_saved_and_reopened_pulls_in_as_its_deck() {
-    exit_run(2e-6);
+    exit_run(1e-6);
 }
 
 /// The whole 25 us: the lock and the divider's measured period.

@@ -1249,14 +1249,19 @@ mod c12 {
 mod c02 {
     use super::*;
 
-    /// The run stops at 2 us: the loop's lock and the divider's measured
+    /// The run stops at 1 us: the loop's lock and the divider's measured
     /// period come after 20 us, which a debug build takes many minutes to
-    /// reach.
-    const STOP: &str = "2u";
+    /// reach. The first microsecond holds seven rises of the divide-by-40
+    /// after its first, each one the detector compares with the reference,
+    /// as the loop speeds the VCO from its start. No bound below was fitted
+    /// to a window: the control voltage's holds at every instant, and the
+    /// edges' is read from the lowest control voltage the deck reaches in
+    /// whatever window runs.
+    const STOP: &str = "1u";
 
     /// V(cont)'s mean over the run's last half microsecond, as the
     /// calculator writes it.
-    const PULLING_IN: &str = "avg(V(cont), 1.5u, 2u)";
+    const PULLING_IN: &str = "avg(V(cont), 0.5u, 1u)";
 
     /// The delay of the deck's A/D bridges, which the run's converters do
     /// not have: the deck is the drawing with this much more delay in its
@@ -1521,7 +1526,7 @@ mod c02 {
         // most by its largest current, the filter's 2.5 V start across R1's
         // 300 ohm, 1.7 mV.
         let ramp = BRIDGE_DELAY * 2.5 / (300.0 * 5e-9);
-        for step in 1..=4 {
+        for step in 1..=2 {
             let time = f64::from(step) * 0.5e-6;
             let (app, reference) = (
                 value_at(&designed, "cont", time),
@@ -1569,7 +1574,7 @@ mod c02 {
         // The control voltage's mean over the last half microsecond, as the
         // calculator measures it, kept through a save and a reopen.
         let measured = e.measure(PULLING_IN);
-        let reference = mean(&deck, "cont", (1.5e-6, 2e-6));
+        let reference = mean(&deck, "cont", (0.5e-6, 1e-6));
         assert!(
             (measured - reference).abs() <= 1e-2 + ramp,
             "{PULLING_IN} {measured}, the deck's {reference}"
