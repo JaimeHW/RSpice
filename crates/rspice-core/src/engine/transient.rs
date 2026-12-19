@@ -3581,33 +3581,6 @@ impl Engine {
         Ok(retained_result_values)
     }
 
-    /// Row 0 of a capacitor with `IC=` reports the capacitor's current once
-    /// the first step is accepted; row 0 is still open in the sink then.
-    fn backfill_initial_linear_capacitor_branch_currents(
-        rows: &mut TransientRows<'_>,
-        circuit: &crate::circuit::CircuitData,
-        derived_branches: &[DerivedTransientBranchCurrent],
-    ) -> Result<(), SimulationError> {
-        if rows.points() != 1 {
-            return Ok(());
-        }
-
-        let solved_branch_count = circuit.num_branches();
-        for (derived_index, branch) in derived_branches.iter().enumerate() {
-            if !matches!(
-                branch.kind,
-                DerivedTransientBranchCurrentKind::LinearCapacitor
-            ) || circuit.capacitors.ic[branch.index].is_none()
-            {
-                continue;
-            }
-            if let Some(current) = circuit.initial_capacitor_lead_current(branch.index) {
-                rows.amend_first_current(solved_branch_count + derived_index, current)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Run transient time-domain analysis
     ///
     /// Uses adaptive integration with automatic method switching (TrapGear).
@@ -13457,11 +13430,6 @@ impl Engine {
                         ),
                     };
                     let output_start = DiagnosticTimer::start(diagnostic_timing_enabled);
-                    Self::backfill_initial_linear_capacitor_branch_currents(
-                        &mut rows,
-                        row_circuit,
-                        &derived_branch_currents,
-                    )?;
                     retained_result_values = retained_result_values.saturating_add(
                         self.record_transient_solution_sample(
                             &mut result,
@@ -14321,11 +14289,6 @@ impl Engine {
                 ),
             };
             let output_start = DiagnosticTimer::start(diagnostic_timing_enabled);
-            Self::backfill_initial_linear_capacitor_branch_currents(
-                &mut rows,
-                row_circuit,
-                &derived_branch_currents,
-            )?;
             retained_result_values =
                 retained_result_values.saturating_add(self.record_transient_solution_sample(
                     &mut result,

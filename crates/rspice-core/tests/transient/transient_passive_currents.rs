@@ -320,6 +320,57 @@ c1 n 0 1u ic=1
     }
 }
 
+/// Row 0 holds the t=0 state, never the first accepted step's current. A
+/// ramp from 0 V into an uncharged RC carries no current at t=0: I(R1) is
+/// (0 - 0) / 1k, and C1 is reached only through R1. LTspice and Xyce print
+/// I(C1) = 0 there. Copying the first accepted current back made row 0 depend
+/// on the step ceiling (2 uA under 100 ns, 1 uA under 1 ns), with `IC=0` or
+/// without `UIC` alike.
+#[test]
+fn time_zero_capacitor_current_is_the_initial_state_not_the_first_step() {
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        for capacitor in ["c1 out 0 1u ic=0", "c1 out 0 1u"] {
+            for startup in [" uic", ""] {
+                for max_step in [100.0e-9, 1.0e-9] {
+                    let deck = format!(
+                        "* ramp into an uncharged RC\n\
+                         v1 in 0 pwl(0 0 1u 1 20u 1)\n\
+                         r1 in out 1k\n\
+                         {capacitor}\n\
+                         .tran 1u 20u 0 {max_step}{startup}\n\
+                         .end\n"
+                    );
+                    let netlist = Netlist::parse(&deck).expect("deck parses");
+                    let result = Engine::new(SimulationConfig {
+                        spice_dialect: dialect,
+                        ..SimulationConfig::default()
+                    })
+                    .run_tran(&netlist, 20.0e-6, max_step)
+                    .expect("transient solves");
+                    let case = format!("{dialect:?}, {capacitor},{startup} TMAX={max_step:e}");
+                    let r1 = result.try_branch_current_waveform_named("r1").unwrap();
+                    let c1 = result.try_branch_current_waveform_named("c1").unwrap();
+                    assert_eq!(result.time[0], 0.0, "{case}");
+                    assert_eq!(r1[0], 0.0, "{case}: I(R1) at t=0");
+                    assert_eq!(c1[0], 0.0, "{case}: I(C1) at t=0");
+                    let scale = r1[1].abs().max(1.0e-12);
+                    assert!(
+                        (c1[1] - r1[1]).abs() <= 1.0e-9 * scale,
+                        "{case}: first accepted point t={} carries I(R1)={} into I(C1)={}",
+                        result.time[1],
+                        r1[1],
+                        c1[1]
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn transient_records_linear_capacitor_ic_startup_branch_current() {
     let deck = "\

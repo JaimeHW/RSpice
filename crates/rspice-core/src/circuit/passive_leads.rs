@@ -235,24 +235,4 @@ impl CircuitData {
             Some(&lead) => self.real_lead(lead, solution, base, true),
         }
     }
-
-    pub(crate) fn initial_capacitor_lead_current(&self, index: usize) -> Option<Value> {
-        let base = self.capacitors.i_prev[index];
-        let Some(lead) = self
-            .passive_leads
-            .as_ref()
-            .and_then(|p| p.capacitors.get(&index))
-        else {
-            return Some(base);
-        };
-        if lead.series.is_some() || lead.resistor_branch.is_some() {
-            // Preserve the actual solved current in the initial row.
-            return None;
-        }
-        Some(
-            base + lead.resistance.map_or(0., |i| {
-                self.resistors.output_conductance(i) * self.capacitors.ic[index].unwrap_or_default()
-            }) + lead.capacitance.map_or(0., |i| self.capacitors.i_prev[i]),
-        )
-    }
 }
