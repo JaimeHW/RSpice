@@ -727,3 +727,76 @@ fn a_xyce_vbic_history_carries_no_companion_rounding_into_a_floating_supply() {
         );
     }
 }
+
+/// A memristor's rate, `5e7·v − 2.5e7·(|v+1.6| − |v−1.6|)`, cancels to zero
+/// below its threshold, but in floating point its large terms leave their
+/// rounding, about 1e-8 A, in the row of the LAPLACE integrator it drives,
+/// where the matrix's own rounding floor counts none of it. The ngspice
+/// dialect's residual test refused candidates over that noise that the update
+/// test had accepted, and a dozen such cells cut the step hundreds of times
+/// in their first 0.1 ms, each refused attempt running Newton to its limit.
+/// With each behavioral row allowed the rounding of its values, Newton
+/// converges a step attempt in no more iterations, on average, than on a twin
+/// whose rate is written without the cancellation and carries no noise;
+/// without it, it takes more.
+#[test]
+fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
+    use rspice_core::config::PhaseTimings;
+    let deck = |rate: &dyn Fn(usize) -> String| {
+        let mut deck = String::from(
+            "* a dozen memristor rates on LAPLACE integrators\nvin in 0 sin(0 3 1k)\n",
+        );
+        for i in 1..=12 {
+            let rate = rate(i);
+            deck += &format!(
+                "r{i} in m{i} {}\n\
+                 e{i} s{i} 0 laplace {{({rate})*if({rate}>0, \
+                 if(3000-v(s{i})>=10,1,if(3000-v(s{i})>0,(3000-v(s{i}))/10,0)), \
+                 if(v(s{i})+6000>=1,1,if(v(s{i})+6000>0,(v(s{i})+6000)/1,0)))}} = {{1/s}}\n\
+                 bm{i} m{i} 0 i=v(m{i})/(7000+v(s{i}))\n",
+                1000 + i
+            );
+        }
+        Netlist::parse(&(deck + ".end\n")).unwrap()
+    };
+    let cancelling = deck(&|i| format!("5e7*v(m{i})-2.5e7*(abs(v(m{i})+1.6)-abs(v(m{i})-1.6))"));
+    let exact = deck(&|i| format!("5e7*(v(m{i})-max(-1.6,min(1.6,v(m{i}))))"));
+    // The interpreter's bound is the one in force wherever no compiled kernel
+    // supplies its own.
+    #[cfg(feature = "veriloga-native")]
+    rspice_core::engine::set_behavioral_kernels(false);
+    let run = |netlist: &Netlist, floor: bool| {
+        rspice_core::engine::set_behavioral_rounding_floor(floor);
+        let timings = Arc::new(PhaseTimings::default());
+        let engine = Engine::new(SimulationConfig {
+            phase_timings: Some(Arc::clone(&timings)),
+            ..SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice)
+        });
+        engine
+            .run_tran(netlist, 2e-4, 1e-6)
+            .unwrap_or_else(|error| panic!("transient: {error}"));
+        let work = timings.take();
+        (
+            work.transient_newton_iterations,
+            work.transient_accepted_steps + work.transient_rejected_steps,
+        )
+    };
+    // Whether `a` took more Newton iterations a step attempt than `b`.
+    let more = |a: (u64, u64), b: (u64, u64)| a.0 * b.1 > b.0 * a.1;
+    let twin = run(&exact, false);
+    let noisy = run(&cancelling, false);
+    let floored = run(&cancelling, true);
+    rspice_core::engine::set_behavioral_rounding_floor(false);
+    #[cfg(feature = "veriloga-native")]
+    rspice_core::engine::set_behavioral_kernels(true);
+    assert!(
+        more(noisy, twin),
+        "without the floor the cancelling rate takes {noisy:?} (Newton iterations, step \
+         attempts), the twin {twin:?}"
+    );
+    assert!(
+        !more(floored, twin),
+        "with the floor the cancelling rate takes {floored:?} (Newton iterations, step \
+         attempts), the twin {twin:?}"
+    );
+}
