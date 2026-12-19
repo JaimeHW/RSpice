@@ -11300,12 +11300,13 @@ impl Engine {
                     let cp = circuit.get_or_create_node(control_pos);
                     let cn = circuit.get_or_create_node(control_neg);
 
-                    // A translation's switch is ideal and noiseless in every
-                    // dialect, and has no card.
+                    // A translation's switch is ideal, undated and noiseless
+                    // in every dialect, and has no card.
                     if let Some(switch) = translated_switches.get(&element.name) {
                         let mut sw =
                             crate::device::VoltageSwitch::new(element.name.clone(), np, nn, cp, cn)
-                                .with_params(&switch.params("VT", "VH"));
+                                .with_params(&switch.params("VT", "VH"))
+                                .undated();
                         if let Some(state) = initial_state {
                             sw = sw.with_initial_state(map_switch_state(*state));
                         }
@@ -11479,7 +11480,8 @@ impl Engine {
                             nn,
                             control_element.clone(),
                         )
-                        .with_params(&switch.params("IT", "IH"));
+                        .with_params(&switch.params("IT", "IH"))
+                        .undated();
                         if let Some(state) = initial_state {
                             sw = sw.with_initial_state(map_switch_state(*state));
                         }

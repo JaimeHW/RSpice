@@ -101,6 +101,15 @@ pub(super) fn switch_count(circuit: &CircuitData) -> usize {
     circuit.vswitches.len() + circuit.iswitches.len()
 }
 
+/// Whether a free-running transient dates the `index`th ideal switch's
+/// changes; see [`crate::device::VoltageSwitch::undated`].
+pub(super) fn switch_dates_changes(circuit: &CircuitData, index: usize) -> bool {
+    match index.checked_sub(circuit.vswitches.len()) {
+        None => circuit.vswitches[index].dates_changes(),
+        Some(index) => circuit.iswitches[index].dates_changes(),
+    }
+}
+
 /// The fraction of the chord from `from` to `to` at which the `index`th
 /// ideal switch's control crosses the threshold that changes its accepted
 /// state.

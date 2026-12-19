@@ -1552,9 +1552,12 @@ pub(super) fn translate_ilimit(
 /// either edge both legs give the same output, so a change of leg leaves
 /// the output where it is. The switch carries 1 A from a private node, which
 /// reads 1 V on the falling leg and 2 V on the rising one, and the output
-/// reads which. The code model starts on the leg its first evaluation
-/// picks, at the solver's first iterate of zero: the falling leg where
-/// in_high + hyst + input_domain is not above zero. The switch starts there.
+/// reads which. The switch changes at the first accepted point past an
+/// edge, as the code model does, and the transient does not date its change,
+/// which moves nothing. The code model starts on the leg its first
+/// evaluation picks, at the solver's first iterate of zero: the falling leg
+/// where in_high + hyst + input_domain is not above zero. The switch starts
+/// there.
 pub(super) fn translate_hyst(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,

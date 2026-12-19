@@ -60,7 +60,7 @@
 //! jump on as an alternation that the controller then resolved in steps a
 //! hundredth of a nanosecond long.
 
-use super::switch_crossing::{crossing, switch_control, switch_count};
+use super::switch_crossing::{crossing, switch_control, switch_count, switch_dates_changes};
 use super::*;
 use crate::circuit::CircuitData;
 
@@ -266,6 +266,9 @@ impl ConductionChanges {
 
         let resolution = switch_resolution.max(hard_min_dt);
         for index in 0..self.switches {
+            if !switch_dates_changes(circuit, index) {
+                continue;
+            }
             let from = switch_control(circuit, solution, index, false);
             let to = switch_control(circuit, candidate_solution, index, true);
             let Some(fraction) = crossing(circuit, index, from, to) else {

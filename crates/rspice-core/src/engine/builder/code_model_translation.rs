@@ -81,7 +81,9 @@ pub(super) struct Translations {
 /// An ideal switch a translation holds a two-valued state with: on above
 /// `threshold + hysteresis`, off below `threshold - hysteresis`, holding its
 /// state between, exactly 1 Ω on and 2 Ω off whatever the dialect's switch
-/// cards do, and noiseless.
+/// cards do, and noiseless. Its changes are undated
+/// ([`crate::device::VoltageSwitch::undated`]): the state is read only where
+/// both of its values give the same output.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TranslatedSwitch {
     pub(super) threshold: f64,

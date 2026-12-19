@@ -841,6 +841,9 @@ pub struct VoltageSwitch {
     /// for the parameter values they were computed from; see
     /// [`SwitchParameterCheck`].
     parameter_check: std::cell::Cell<Option<SwitchParameterCheck>>,
+    /// Whether the transient dates this switch's changes; see
+    /// [`Self::undated`].
+    dates_changes: bool,
 }
 
 /// Where a one-way level 2 switch starts to conduct, as LTspice 26.1.1 runs
@@ -1020,6 +1023,7 @@ impl VoltageSwitch {
             initial_load_started: false,
             initial_load_pending: false,
             parameter_check: std::cell::Cell::new(None),
+            dates_changes: true,
         }
     }
 
@@ -1213,6 +1217,24 @@ impl VoltageSwitch {
         self
     }
 
+    /// A switch whose changes the transient does not date: one that holds a
+    /// state for an output both of its states give alike wherever it
+    /// changes, as a translated `hyst`'s leg does, so its change moves
+    /// nothing the circuit integrates. It changes at the first accepted
+    /// point past its threshold, as the code model it stands for does,
+    /// without the threshold approach and the landing that date an ideal
+    /// switch's change.
+    pub fn undated(mut self) -> Self {
+        self.dates_changes = false;
+        self
+    }
+
+    /// Whether the transient dates this switch's changes; see
+    /// [`Self::undated`].
+    pub fn dates_changes(&self) -> bool {
+        self.dates_changes
+    }
+
     fn install_initial_state(&mut self, state: SwitchState) {
         self.state = state;
         self.in_hysteresis_band = false;
@@ -1329,7 +1351,7 @@ impl VoltageSwitch {
         candidate: &[Value],
         dt: Value,
     ) -> Option<Value> {
-        if !self.is_ideal() {
+        if !self.is_ideal() || !self.dates_changes {
             return None;
         }
         let control = |solution: &[Value]| {
@@ -1845,6 +1867,8 @@ pub struct CurrentSwitch {
     authored_initial_state: Option<SwitchState>,
     initial_load_started: bool,
     initial_load_pending: bool,
+    /// See [`VoltageSwitch::undated`].
+    dates_changes: bool,
 }
 
 impl CurrentSwitch {
@@ -1873,6 +1897,7 @@ impl CurrentSwitch {
             authored_initial_state: None,
             initial_load_started: false,
             initial_load_pending: false,
+            dates_changes: true,
         }
     }
 
@@ -1986,6 +2011,17 @@ impl CurrentSwitch {
         self
     }
 
+    /// See [`VoltageSwitch::undated`].
+    pub fn undated(mut self) -> Self {
+        self.dates_changes = false;
+        self
+    }
+
+    /// See [`VoltageSwitch::dates_changes`].
+    pub fn dates_changes(&self) -> bool {
+        self.dates_changes
+    }
+
     fn install_initial_state(&mut self, state: SwitchState) {
         self.state = state;
         self.in_hysteresis_band = false;
@@ -2086,7 +2122,7 @@ impl CurrentSwitch {
         candidate: &[Value],
         dt: Value,
     ) -> Option<Value> {
-        if !self.is_ideal() {
+        if !self.is_ideal() || !self.dates_changes {
             return None;
         }
         let now = self.control_current(candidate);

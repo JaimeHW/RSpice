@@ -2183,16 +2183,13 @@ r5 o5 0 1k
 }
 
 /// A translated `hyst` changes leg at the first accepted point past its
-/// band's edge, as the code model does, and an ideal switch's step control
-/// lands that point close to the edge: each step that approaches it changes
-/// the input by at most three quarters of the remaining distance plus a
-/// margin of 1e-3·max(|VT| + |VH|, 1), as predicted from the step before,
-/// which the sine's curvature, at most ω²·A, can exceed by ω²·A·h² over
-/// steps of at most h. So the point overshoots the edge by at most the
-/// margin plus that, and comes after the input's crossing by at most that
-/// over the input's slope there. The output's edges through 5 V, on the
-/// ramps of the two legs, fall within linear interpolation's error of their
-/// exact instants: h²/8·|y''| over the slope |y'| across the step.
+/// band's edge, as the code model does: the input is short of the edge at
+/// the point before and past it at that point, so the change comes after
+/// the input's exact crossing by less than that step, at most the step
+/// ceiling h. The change moves nothing, so nothing dates it closer. The
+/// output's edges through 5 V, on the ramps of the two legs, fall within
+/// linear interpolation's error of their exact instants: h²/8·|y''| over the
+/// slope |y'| across the step.
 #[test]
 fn a_translated_hyst_changes_leg_at_the_first_step_past_its_band() {
     let deck = "\
@@ -2206,7 +2203,6 @@ r1 o1 0 1k
 ";
     let (amplitude, omega) = (1.0, 2.0 * std::f64::consts::PI * 1e3);
     let input = |time: f64| 0.5 + amplitude * (omega * time).sin();
-    let slope = |time: f64| amplitude * omega * (omega * time).cos();
     let h = 2e-6;
     let result = Engine::default()
         .run_tran(&parse(deck), 2e-3, h)
@@ -2214,9 +2210,6 @@ r1 o1 0 1k
     let leg = &result.voltages[hyst_leg(&result.node_names, "a1")];
     let output = &result.voltages[node(&result.node_names, "o1")];
     let (on, off) = HY.edges();
-    let (threshold, hysteresis) = (on / 2.0 + off / 2.0, on / 2.0 - off / 2.0);
-    let margin = 1e-3 * (threshold.abs() + hysteresis.abs()).max(1.0);
-    let overshoot = margin + amplitude * omega * omega * h * h;
     let mut changes = Vec::new();
     for index in 1..result.time.len() {
         let (before, after) = (leg[index - 1] > 1.5, leg[index] > 1.5);
@@ -2225,6 +2218,16 @@ r1 o1 0 1k
         }
         let (t0, t1) = (result.time[index - 1], result.time[index]);
         let edge = if before { on } else { off };
+        let (x0, x1) = (input(t0), input(t1));
+        assert!(
+            if before {
+                x0 <= edge && x1 > edge
+            } else {
+                x0 >= edge && x1 < edge
+            },
+            "leg changed over [{t0:e}, {t1:e}], input {x0} to {x1}, not at the first point \
+             past {edge}"
+        );
         // The input's crossing of the edge inside the step, by bisection.
         let (mut low, mut high) = (t0, t1);
         for _ in 0..200 {
@@ -2236,12 +2239,12 @@ r1 o1 0 1k
             }
         }
         let crossing = 0.5 * (low + high);
-        let bound = overshoot / slope(crossing).abs();
         assert!(
-            t1 - crossing <= bound,
+            t1 - crossing <= t1 - t0 && t1 - t0 <= h * (1.0 + 1e-12),
             "leg changed at {t1:e}, {:e} after the input crossed {edge} at {crossing:e}, \
-             beyond {bound:e}",
-            t1 - crossing
+             in a step of {:e}",
+            t1 - crossing,
+            t1 - t0
         );
         changes.push(t1);
     }
