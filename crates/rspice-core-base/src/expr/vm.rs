@@ -7,8 +7,9 @@ use super::kernel::ExprKernelRef;
 use crate::Value;
 use crate::config::ExpressionDialect;
 use rspice_veriloga_runtime::spice_expr::{
-    self, DEFAULT_RANDOM_SEED, LogarithmDomain, SeededRandom, SpiceWaveform,
-    lookup_table_interpolate_with_derivative, spice_exp_parameters, spice_waveform_parameters,
+    self, DEFAULT_RANDOM_SEED, LogarithmDomain, SeededRandom, SpiceOp, SpiceWaveform,
+    binary_rounding_bound, limit_rounding_bound, lookup_table_interpolate_with_derivative,
+    sdt_rounding_bound, spice_exp_parameters, spice_waveform_parameters, unary_rounding_bound,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -514,6 +515,235 @@ impl Vm {
         self.interpret(program, ctx)
     }
 
+    /// The running rounding-error bound of `program`'s raw value at `ctx`:
+    /// `mu` such that the value [`Self::execute_raw`] returns differs from the
+    /// exact value of the same program on the same inputs by at most
+    /// `u * mu` to first order, `u` being the unit roundoff. Every input is
+    /// exact; each instruction applies the rule of
+    /// [`spice_expr::unary_rounding_bound`] and its kind, as the program's
+    /// installed kernel does when it has the compiled companion.
+    ///
+    /// `None` when there is no finite bound: an instruction without a rule
+    /// (a table, a source waveform or seeded noise) on the path to the value,
+    /// an infinite slope, or a non-finite value. With a kernel installed the
+    /// answer is the kernel's alone, and `None` from a kernel without the
+    /// companion; the bytecode runs only where it is the evaluator. Changes
+    /// no state.
+    #[doc(hidden)]
+    pub fn rounding_bound(&self, program: &CompiledExpr, ctx: &Context) -> Option<Value> {
+        if let Some(kernel) = &program.kernel {
+            return kernel
+                .rounding_bound(program, ctx, &self.sdt_states)
+                .filter(|mu| mu.is_finite());
+        }
+        let (value, mu) = self.bounded_value(program, ctx)?;
+        (value.is_finite() && mu.is_finite()).then_some(mu)
+    }
+
+    /// The bytecode's value at `ctx` and its running rounding bound, the two
+    /// carried together instruction by instruction; `None` where the
+    /// bytecode is malformed.
+    fn bounded_value(&self, program: &CompiledExpr, ctx: &Context) -> Option<(Value, Value)> {
+        let mut stack: Vec<(Value, Value)> = Vec::with_capacity(16);
+        let dialect = ctx.expression_dialect;
+        let domain = ctx.logarithm_domain;
+        let unary = |stack: &mut Vec<(Value, Value)>, op: SpiceOp| -> Option<()> {
+            let (a, mu_a) = stack.pop()?;
+            let r = op.eval(&[a]);
+            stack.push((r, unary_rounding_bound(op, a, r, mu_a)));
+            Some(())
+        };
+        let binary = |stack: &mut Vec<(Value, Value)>, op: SpiceOp| -> Option<()> {
+            let (b, mu_b) = stack.pop()?;
+            let (a, mu_a) = stack.pop()?;
+            let r = op.eval(&[a, b]);
+            stack.push((r, binary_rounding_bound(op, a, b, r, mu_a, mu_b)));
+            Some(())
+        };
+        // An instruction without a rule: its value as the bytecode gives it,
+        // and no bound.
+        let unbounded =
+            |stack: &mut Vec<(Value, Value)>, count: usize, value: Value| -> Option<()> {
+                let start = stack.len().checked_sub(count)?;
+                stack.truncate(start);
+                stack.push((value, Value::INFINITY));
+                Some(())
+            };
+        for instruction in &program.instructions {
+            let exact = |value: Value| (value, 0.0);
+            match instruction {
+                Instruction::PushConst(value) => stack.push(exact(*value)),
+                Instruction::PushTime => stack.push(exact(ctx.time)),
+                Instruction::Dup => stack.push(stack.last().copied().unwrap_or((0.0, 0.0))),
+                Instruction::PushFreq => stack.push(exact(ctx.frequency)),
+                Instruction::PushTemperature => stack.push(exact(ctx.temperature)),
+                Instruction::PushThermalVoltage => {
+                    stack.push(exact(crate::constants::thermal_voltage(
+                        crate::constants::celsius_to_kelvin(ctx.temperature),
+                    )))
+                }
+                Instruction::PushGmin => stack.push(exact(ctx.gmin)),
+                Instruction::LoadVoltage(index) => {
+                    stack.push(exact(ctx.voltages.get(*index).copied().unwrap_or(0.0)))
+                }
+                Instruction::LoadCurrent(index) => {
+                    stack.push(exact(ctx.currents.get(*index).copied().unwrap_or(0.0)))
+                }
+                Instruction::Add => binary(&mut stack, SpiceOp::Add)?,
+                Instruction::Sub => binary(&mut stack, SpiceOp::Subtract)?,
+                Instruction::Mul => binary(&mut stack, SpiceOp::Multiply)?,
+                Instruction::Div => binary(&mut stack, SpiceOp::Divide)?,
+                Instruction::Pow | Instruction::FunctionPow => binary(&mut stack, SpiceOp::Pow)?,
+                Instruction::Lt => binary(&mut stack, SpiceOp::Less)?,
+                Instruction::Le => binary(&mut stack, SpiceOp::LessEqual)?,
+                Instruction::Gt => binary(&mut stack, SpiceOp::Greater)?,
+                Instruction::Ge => binary(&mut stack, SpiceOp::GreaterEqual)?,
+                Instruction::Eq => binary(&mut stack, SpiceOp::Equal)?,
+                Instruction::Ne => binary(&mut stack, SpiceOp::NotEqual)?,
+                Instruction::And => binary(&mut stack, SpiceOp::And)?,
+                Instruction::Or => binary(&mut stack, SpiceOp::Or)?,
+                Instruction::Neg => unary(&mut stack, SpiceOp::Negate)?,
+                Instruction::Not => unary(&mut stack, SpiceOp::Not)?,
+                Instruction::Abs => unary(&mut stack, SpiceOp::Abs)?,
+                Instruction::Sqrt => unary(&mut stack, SpiceOp::Sqrt)?,
+                Instruction::Exp => unary(&mut stack, SpiceOp::Exp)?,
+                Instruction::Log => unary(&mut stack, SpiceOp::log(dialect, domain))?,
+                Instruction::Ln => unary(&mut stack, SpiceOp::ln(domain))?,
+                Instruction::Log10 => unary(&mut stack, SpiceOp::log10(domain))?,
+                Instruction::Sin => unary(&mut stack, SpiceOp::Sin)?,
+                Instruction::Cos => unary(&mut stack, SpiceOp::Cos)?,
+                Instruction::Tan => unary(&mut stack, SpiceOp::Tan)?,
+                Instruction::Asin => unary(&mut stack, SpiceOp::Asin)?,
+                Instruction::Acos => unary(&mut stack, SpiceOp::Acos)?,
+                Instruction::Atan => unary(&mut stack, SpiceOp::Atan)?,
+                Instruction::Atan2 => binary(&mut stack, SpiceOp::Atan2)?,
+                Instruction::Sinh => unary(&mut stack, SpiceOp::Sinh)?,
+                Instruction::Cosh => unary(&mut stack, SpiceOp::Cosh)?,
+                Instruction::Tanh => unary(&mut stack, SpiceOp::tanh(dialect))?,
+                Instruction::Asinh => unary(&mut stack, SpiceOp::Asinh)?,
+                Instruction::Acosh => unary(&mut stack, SpiceOp::Acosh)?,
+                Instruction::Atanh => unary(&mut stack, SpiceOp::atanh(dialect))?,
+                Instruction::Trunc => unary(&mut stack, SpiceOp::Trunc)?,
+                Instruction::Floor => unary(&mut stack, SpiceOp::Floor)?,
+                Instruction::Ceil => unary(&mut stack, SpiceOp::Ceil)?,
+                Instruction::Round => unary(&mut stack, SpiceOp::Round)?,
+                Instruction::Sqr => unary(&mut stack, SpiceOp::Sqr)?,
+                Instruction::Sign => unary(&mut stack, SpiceOp::Sign)?,
+                Instruction::HspiceSign => binary(&mut stack, SpiceOp::HspiceSign)?,
+                Instruction::Uramp => unary(&mut stack, SpiceOp::Uramp)?,
+                Instruction::Stp => unary(&mut stack, SpiceOp::Stp)?,
+                Instruction::Ustep => unary(&mut stack, SpiceOp::Ustep)?,
+                Instruction::U2 => unary(&mut stack, SpiceOp::U2)?,
+                Instruction::Eq0 => unary(&mut stack, SpiceOp::Eq0)?,
+                Instruction::Ne0 => unary(&mut stack, SpiceOp::Ne0)?,
+                Instruction::Gt0 => unary(&mut stack, SpiceOp::Gt0)?,
+                Instruction::Lt0 => unary(&mut stack, SpiceOp::Lt0)?,
+                Instruction::Ge0 => unary(&mut stack, SpiceOp::Ge0)?,
+                Instruction::Le0 => unary(&mut stack, SpiceOp::Le0)?,
+                Instruction::Min(count) | Instruction::Max(count) => {
+                    let op = if matches!(instruction, Instruction::Min(_)) {
+                        SpiceOp::Min
+                    } else {
+                        SpiceOp::Max
+                    };
+                    let start = stack.len().checked_sub(*count)?;
+                    let mut operands = stack.drain(start..);
+                    let first = operands.next()?;
+                    let folded = operands.fold(first, |(a, mu_a), (b, mu_b)| {
+                        let r = op.eval(&[a, b]);
+                        (r, binary_rounding_bound(op, a, b, r, mu_a, mu_b))
+                    });
+                    stack.push(folded);
+                }
+                Instruction::Pwr => binary(&mut stack, SpiceOp::pwr(dialect))?,
+                Instruction::Pwrs => binary(&mut stack, SpiceOp::Pwrs)?,
+                Instruction::Mod => binary(&mut stack, SpiceOp::Modulo)?,
+                Instruction::Table(count) | Instruction::Pwl(count) => {
+                    if *count < 3 {
+                        return None;
+                    }
+                    let start = stack.len().checked_sub(*count)?;
+                    let args: Vec<Value> = stack[start..].iter().map(|&(value, _)| value).collect();
+                    let value = if matches!(instruction, Instruction::Table(_)) {
+                        spice_expr::table_interpolate_from_args(args[0], &args[1..])
+                    } else {
+                        spice_expr::pwl_interpolate_from_args(args[0], &args[1..])
+                    };
+                    unbounded(&mut stack, *count, value)?;
+                }
+                Instruction::LookupTable(index) => {
+                    let (x, _) = *stack.last()?;
+                    let value = program
+                        .lookup_tables
+                        .get(*index)
+                        .map(|table| lookup_table_interpolate_with_derivative(x, table, dialect).0)
+                        .unwrap_or(0.0);
+                    unbounded(&mut stack, 1, value)?;
+                }
+                Instruction::SpicePulse(count)
+                | Instruction::SpiceSin(count)
+                | Instruction::SpiceExp(count)
+                | Instruction::SpiceSffm(count) => {
+                    let waveform = match instruction {
+                        Instruction::SpicePulse(_) => SpiceWaveform::Pulse,
+                        Instruction::SpiceSin(_) => SpiceWaveform::Sin,
+                        Instruction::SpiceExp(_) => SpiceWaveform::Exp,
+                        _ => SpiceWaveform::Sffm,
+                    };
+                    let start = stack.len().checked_sub(*count)?;
+                    let args: Vec<Value> = stack[start..].iter().map(|&(value, _)| value).collect();
+                    unbounded(&mut stack, *count, waveform.value(ctx.time, &args))?;
+                }
+                Instruction::SeededRandom(function, count) => {
+                    let seed = if *count == 2 {
+                        stack.last()?.0
+                    } else {
+                        DEFAULT_RANDOM_SEED
+                    };
+                    let x = stack.get(stack.len().checked_sub(*count)?)?.0;
+                    unbounded(&mut stack, *count, seeded_random(*function, seed, x).0)?;
+                }
+                Instruction::Sdt(index) => {
+                    let (input, mu_input) = stack.pop()?;
+                    let state = self.sdt_states.get(*index).copied().unwrap_or_default();
+                    let dt = if ctx.time == 0.0 {
+                        0.0
+                    } else {
+                        (ctx.time - state.accepted_time).max(0.0)
+                    };
+                    let r = state.accepted_integral + 0.5 * (state.accepted_input + input) * dt;
+                    let mu = sdt_rounding_bound(state.accepted_input, input, dt, r, mu_input);
+                    stack.push((r, mu));
+                }
+                Instruction::Limit(count) => match count {
+                    2 => {
+                        let nominal = stack.get(stack.len().checked_sub(2)?).copied()?;
+                        stack.truncate(stack.len() - 2);
+                        stack.push(nominal);
+                    }
+                    3 => {
+                        let (upper, mu_upper) = stack.pop()?;
+                        let (lower, mu_lower) = stack.pop()?;
+                        let (value, mu_value) = stack.pop()?;
+                        let r = spice_expr::limit(dialect, value, lower, upper);
+                        let mu = limit_rounding_bound(
+                            dialect, value, lower, upper, mu_value, mu_lower, mu_upper,
+                        );
+                        stack.push((r, mu));
+                    }
+                    _ => return None,
+                },
+                Instruction::IfElse => {
+                    let otherwise = stack.pop()?;
+                    let then = stack.pop()?;
+                    let (condition, _) = stack.pop()?;
+                    stack.push(if condition != 0.0 { then } else { otherwise });
+                }
+            }
+        }
+        stack.pop()
+    }
+
     /// Run `program`'s bytecode.
     fn interpret(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         self.stack.clear();
@@ -935,6 +1165,80 @@ pub fn spice_waveform_is_periodic(
 mod tests {
     use super::*;
     use crate::expr::{LOGARITHM_MIN_ARGUMENT, compile, parse_expression_strict};
+
+    fn program(expression: &str) -> CompiledExpr {
+        compile(
+            &parse_expression_strict(expression)
+                .unwrap_or_else(|error| panic!("parse `{expression}` failed: {error}")),
+        )
+    }
+
+    /// The bound's walk computes the very value the bytecode does, bit for
+    /// bit, in every instruction family it has a rule for and the ones it
+    /// has none for.
+    #[test]
+    fn the_rounding_bound_walks_the_bytecode_value() {
+        let expressions = [
+            "5e7*v(a)-2.5e7*(abs(v(a)+1.6)-abs(v(a)-1.6))",
+            "v(a)/v(b) + v(a)%v(b) - v(a)**v(b) + pow(v(a), 3) + pwr(v(a), 0.5) + pwrs(v(a), 1.5)",
+            "sqrt(v(a)) + exp(v(b)) + ln(v(a)) + log(v(a)) + log10(v(b)) + sin(v(a))*cos(v(b))",
+            "tan(v(a)) + asin(v(b)/4) + acos(v(b)/4) + atan(v(a)) + atan2(v(a), v(b))",
+            "sinh(v(a)) + cosh(v(b)) + tanh(v(a)) + asinh(v(b)) + acosh(v(a)+2) + atanh(v(b)/4)",
+            "floor(v(a)) + ceil(v(b)) + round(v(a)) + int(v(b)) + sqr(v(a)) + sgn(v(b)) + sign(v(a), v(b))",
+            "uramp(v(a)) + stp(v(b)) + u(v(a)) + u2(v(b)) + min(v(a), v(b), 0.3) + max(v(a), v(b))",
+            "limit(v(a), -0.5, 0.5) + (v(a) > v(b) ? v(a)*2 : v(b)/3) + (v(a) <= 1 && v(b) != 0)",
+            "table(v(a), -1, 0, 0, 1, 2, 3) + pwl(v(b), 0, 0, 1, 2) + sdt(v(a))",
+            "rand(v(a)) + time + temper",
+        ];
+        for expression in expressions {
+            let program = program(expression);
+            for &(a, b) in &[(0.124, -1.7), (1.25, 0.5), (-0.75, 2.5), (0.0, 3.0)] {
+                for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
+                    let voltages = [a, b];
+                    let ctx =
+                        Context::transient(&voltages, &[], 1.0e-6).with_expression_dialect(dialect);
+                    let raw = Vm::new().execute_raw(&program, &ctx);
+                    let (walked, _) = Vm::new()
+                        .bounded_value(&program, &ctx)
+                        .unwrap_or_else(|| panic!("`{expression}` has no walk"));
+                    assert!(
+                        walked.to_bits() == raw.to_bits() || (walked.is_nan() && raw.is_nan()),
+                        "`{expression}` at ({a}, {b}) in {dialect:?}: walk {walked:e}, bytecode {raw:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The memristor rate cancels to rounding noise below its threshold:
+    /// the bound covers the noise and is the size of the cancelled terms;
+    /// a table on the path leaves no bound.
+    #[test]
+    fn the_rounding_bound_covers_a_cancelling_rate() {
+        let rate = program("5e7*v(a)-2.5e7*(abs(v(a)+1.6)-abs(v(a)-1.6))");
+        let unit_roundoff = Value::EPSILON / 2.0;
+        for &a in &[0.124, 0.5, -1.2, 1.599_999] {
+            let voltages = [a];
+            let ctx = Context::dc(&voltages, &[]);
+            let value = Vm::new().execute_raw(&rate, &ctx);
+            let mu = Vm::new().rounding_bound(&rate, &ctx).expect("bounded");
+            assert!(
+                value.abs() <= unit_roundoff * mu,
+                "{value:e} at {a} beyond u*mu {mu:e}"
+            );
+            assert!(mu > 4.0e7 && mu < 4.0e8, "mu {mu:e} at {a}");
+        }
+        let tabled = program("table(v(a), 0, 0, 1, 1) + v(a)");
+        assert_eq!(
+            Vm::new().rounding_bound(&tabled, &Context::dc(&[0.5], &[])),
+            None
+        );
+        let exact = program("v(a)");
+        assert_eq!(
+            Vm::new().rounding_bound(&exact, &Context::dc(&[0.5], &[])),
+            Some(0.0)
+        );
+    }
 
     fn eval(expression: &str, voltage: Value, dialect: ExpressionDialect) -> Value {
         let program = compile(

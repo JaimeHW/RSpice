@@ -77,6 +77,24 @@ pub trait ExpressionKernel: Debug + Send + Sync {
         record_kernel_decline(KernelDecline::Family);
         None
     }
+
+    /// The running rounding-error bound of [`Self::execute_raw`]'s value at
+    /// `context`, by the rules [`Vm::rounding_bound`](super::Vm::rounding_bound)
+    /// applies instruction by instruction, from a companion compiled with
+    /// the kernel. `sdt` is the accepted state, read and never written.
+    ///
+    /// `None`, the default, from a kernel compiled without the companion: the
+    /// caller then has no bound and adds no rounding floor, and never falls
+    /// back to the bytecode.
+    fn rounding_bound(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &[SdtState],
+    ) -> Option<Value> {
+        let _ = (program, context, sdt);
+        None
+    }
 }
 
 /// What [`ExpressionKernel::linearize`] computed.
