@@ -39,8 +39,11 @@ mod lib_sections;
 /// empty so their icons line up with the groups' rather than sliding left.
 const NETLIST_OUTLINE_CARET_COLUMN: f32 = 13.0;
 const NETLIST_OUTLINE_CARET_SIZE: f32 = 9.0;
-/// Indent of a declaration under its group, past the guide line.
-const NETLIST_OUTLINE_CHILD_INDENT: f32 = 12.0;
+/// How far each level of the outline sits in from the one above: one caret
+/// column, so a child's caret sits under the start of its parent's label,
+/// and a row that does not open lines its label up with the labels of the
+/// rows beside it that do.
+const NETLIST_OUTLINE_LEVEL_STEP: f32 = NETLIST_OUTLINE_CARET_COLUMN;
 
 /// The Netlist page's outline over what it reads and writes in place, and
 /// what it asks of the whole application.
@@ -2449,10 +2452,10 @@ pub(super) enum NetlistOutlineRowShape {
     Leaf,
     /// A caret stating the current disclosure, then icon and label.
     Group { expanded: bool },
-    /// A declaration under a group: guide line, indent, monospaced label.
+    /// A declaration under a group, one level in: monospaced label.
     Child,
-    /// A row that opens, or one beneath an opened row: a child's, indented
-    /// `depth` steps further, with a caret before its label when it opens
+    /// A row that opens, or one beneath an opened row: a child's, `depth`
+    /// levels further in, with a caret before its label when it opens
     /// (`open` says whether it is open).
     Nested { depth: usize, open: Option<bool> },
     /// A semantic-index row: label and count only, flush to the panel edge.
@@ -2483,30 +2486,27 @@ impl NetlistOutlineRowShape {
     pub(super) fn label_left(self) -> f32 {
         match self {
             Self::Index => NETLIST_OUTLINE_PADDING_X,
+            // A group's caret is the first level's; its icon starts the
+            // label, under which its children's carets sit.
             Self::Leaf | Self::Group { .. } => {
-                NETLIST_OUTLINE_PADDING_X
-                    + NETLIST_OUTLINE_CARET_COLUMN
-                    + NETLIST_OUTLINE_ICON_SIZE
-                    + NETLIST_OUTLINE_ICON_GAP
+                level_left(1) + NETLIST_OUTLINE_ICON_SIZE + NETLIST_OUTLINE_ICON_GAP
             }
-            Self::Child => {
-                NETLIST_OUTLINE_PADDING_X
-                    + NETLIST_OUTLINE_CARET_COLUMN
-                    + NETLIST_OUTLINE_ICON_SIZE
-                    + NETLIST_OUTLINE_ICON_GAP
-                    + NETLIST_OUTLINE_CHILD_INDENT
-            }
-            Self::Nested { depth, .. } => {
-                Self::Child.label_left() + depth as f32 * NETLIST_OUTLINE_CARET_COLUMN
-            }
+            Self::Child => level_left(2),
+            Self::Nested { depth, .. } => level_left(depth + 2),
         }
     }
 
     /// Where the caret of an opening row is centred, from the row's left
-    /// edge: in the indent before its label.
+    /// edge: in the caret column before its label.
     fn caret_center(self) -> f32 {
-        self.label_left() - NETLIST_OUTLINE_CHILD_INDENT * 0.5
+        self.label_left() - NETLIST_OUTLINE_LEVEL_STEP * 0.5
     }
+}
+
+/// Where the caret column of a row `level` levels in starts, from the row's
+/// left edge; the label of a row that has no icon starts a level further.
+fn level_left(level: usize) -> f32 {
+    NETLIST_OUTLINE_PADDING_X + level as f32 * NETLIST_OUTLINE_LEVEL_STEP
 }
 
 /// Whether a press on an opening row was on its caret, left of its label,
@@ -2597,44 +2597,23 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
             t.color.text_faint,
         );
     }
-    if matches!(
-        row.shape,
-        NetlistOutlineRowShape::Child | NetlistOutlineRowShape::Nested { .. }
-    ) {
-        ui.painter().vline(
-            icon_center_x,
-            rect.y_range(),
-            egui::Stroke::new(1.0, t.color.border),
+    if let NetlistOutlineRowShape::Nested {
+        open: Some(open), ..
+    } = row.shape
+    {
+        let caret = if open {
+            WorkbenchIcon::ChevronDown
+        } else {
+            WorkbenchIcon::ChevronRight
+        };
+        caret.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + row.shape.caret_center(), rect.center().y),
+                egui::Vec2::splat(NETLIST_OUTLINE_CARET_SIZE),
+            ),
+            t.color.text_faint,
         );
-    }
-    if let NetlistOutlineRowShape::Nested { depth, open } = row.shape {
-        // A row beneath an opened one hangs from its caret's line.
-        if depth > 0 {
-            let parent = NetlistOutlineRowShape::Nested {
-                depth: depth - 1,
-                open: None,
-            };
-            ui.painter().vline(
-                rect.left() + parent.caret_center(),
-                rect.y_range(),
-                egui::Stroke::new(1.0, t.color.border),
-            );
-        }
-        if let Some(open) = open {
-            let caret = if open {
-                WorkbenchIcon::ChevronDown
-            } else {
-                WorkbenchIcon::ChevronRight
-            };
-            caret.paint(
-                ui.painter(),
-                egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + row.shape.caret_center(), rect.center().y),
-                    egui::Vec2::splat(NETLIST_OUTLINE_CARET_SIZE),
-                ),
-                t.color.text_faint,
-            );
-        }
     }
     if let Some(icon) = row.icon {
         icon.paint(
