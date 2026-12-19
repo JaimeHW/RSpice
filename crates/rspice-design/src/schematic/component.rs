@@ -1185,13 +1185,22 @@ impl Component {
     /// Artwork is authored against the nominal block. A body widened to
     /// print long pin names must therefore stretch the leads that reach it,
     /// never the drawing — otherwise every extra character of a port name
-    /// would distort the glyph a little further.
+    /// would distort the glyph a little further. A functional part that
+    /// places its own pins is authored against its own block, whatever its
+    /// width, so it is drawn in that block.
     pub fn artwork_dimensions(&self) -> (i32, i32) {
         if let Some(glyph) = self.device_glyph() {
             return glyph.artwork_size();
         }
         if let Some(artwork) = self.catalog_artwork() {
             return artwork.artwork_size();
+        }
+        if let Some(block) = self
+            .library_cell
+            .as_ref()
+            .and_then(super::functional_catalog::functional_block_symbol)
+        {
+            return block.dimensions();
         }
         let (width, height) = self.symbol_dimensions();
         (width.min(crate::symbol_generation::GENERATED_WIDTH), height)

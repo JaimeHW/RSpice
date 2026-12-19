@@ -2124,10 +2124,13 @@ mod tests {
                     compatible_builtin_xspice_asset(&component, &library).is_some(),
                     "{name}: its artwork must end its leads on the part's terminals"
                 );
-                let (_, height) = component.symbol_dimensions();
+                let asset = component
+                    .builtin_artwork()
+                    .and_then(|asset| library.get_asset(asset))
+                    .expect("an embedded asset");
                 assert_eq!(
                     component.artwork_dimensions(),
-                    (rspice_design::symbol_generation::GENERATED_WIDTH, height),
+                    (asset.width() as i32, asset.height() as i32),
                     "{name}: its artwork must be drawn in the box it was authored for"
                 );
             }
