@@ -146,6 +146,9 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
             egui::ScrollArea::vertical()
                 .id_salt("workbench.netlist.list")
                 .auto_shrink([false, false])
+                // A scroll area is 64 points high at the least, which would
+                // leave a list of one row standing over blank room.
+                .min_scrolled_height(list_height)
                 .max_height(list_height)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
