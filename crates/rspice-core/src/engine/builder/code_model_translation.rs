@@ -39,6 +39,21 @@ pub(super) struct TranslationSettings {
     pub(super) spice_dialect: SpiceDialect,
     /// Whether `.option ramptime` ramps the code models' held values.
     pub(super) ramp_active: bool,
+    /// The tolerance Newton holds every node voltage to.
+    pub(super) newton: NewtonTolerance,
+}
+
+/// Newton's tolerance on a node voltage v: reltol·|v| + vntol.
+#[derive(Clone, Copy)]
+pub(super) struct NewtonTolerance {
+    pub(super) reltol: f64,
+    pub(super) vntol: f64,
+}
+
+impl NewtonTolerance {
+    fn at(self, voltage: f64) -> f64 {
+        self.reltol * voltage.abs() + self.vntol
+    }
 }
 
 /// What the translation pass leaves for the rest of the build.
@@ -92,9 +107,14 @@ pub(super) fn translate_code_models(
         if settings.ramp_active && matches!(model_type, "capacitoric" | "inductoric") {
             continue;
         }
-        if let Some(translated) =
-            translate_instance(netlist, registry, element, model_type, &mut meter_readings)?
-        {
+        if let Some(translated) = translate_instance(
+            netlist,
+            registry,
+            element,
+            model_type,
+            &mut meter_readings,
+            settings.newton,
+        )? {
             let nodes = authored_nodes.get_or_insert_with(|| node_names(elements));
             reject_hidden_node_collisions(&translated.elements, nodes)?;
             replacements.push((index, translated.elements));
@@ -197,6 +217,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "spice2poly",
     "int",
     "d_dt",
+    "memristor",
 ];
 
 fn translate_instance(
@@ -205,6 +226,7 @@ fn translate_instance(
     element: &Element,
     model_type: &'static str,
     meter_readings: &mut XspiceMeterReadings<'_, '_>,
+    newton: NewtonTolerance,
 ) -> Result<Option<TranslatedInstance>, SimulationError> {
     let ElementKind::Xspice {
         model,
@@ -319,6 +341,7 @@ fn translate_instance(
             };
             translate(&mut emitter, &ports, &instance)?;
         }
+        "memristor" => behavioral::translate_memristor(&mut emitter, &ports, &instance, newton)?,
         "core" => {
             if !behavioral::translate_core(&mut emitter, &ports, &instance)? {
                 return Ok(None);

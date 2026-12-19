@@ -398,6 +398,29 @@ fn clamp(raw: Expr, low: f64, high: f64, range: f64) -> Expr {
     )
 }
 
+/// [`clamp`]'s value at `raw`.
+fn limited(raw: f64, low: f64, high: f64, range: f64) -> f64 {
+    let corner_at = |edge: f64, lower: f64, upper: f64| {
+        let u = raw - edge + range;
+        edge + lower * (raw - edge) + (upper - lower) * u * u / (4.0 * range)
+    };
+    if raw < low + range {
+        if range > 0.0 && raw > low - range {
+            corner_at(low, 0.0, 1.0)
+        } else {
+            low
+        }
+    } else if raw > high - range {
+        if range > 0.0 && raw < high + range {
+            corner_at(high, 1.0, 0.0)
+        } else {
+            high
+        }
+    } else {
+        raw
+    }
+}
+
 /// `climit`: `limit` with its limits read from inputs, cntl_lower +
 /// lower_delta and cntl_upper − upper_delta, and its range a fraction of
 /// their span with `fraction`. Limits that leave no linear range give 0, as
@@ -1016,6 +1039,44 @@ pub(super) fn translate_spice2poly(
     Ok(())
 }
 
+/// `held` in the small-signal analyses (AC, noise, S-parameters, stability,
+/// pole-zero, distortion and sensitivity), where smallsig() reads 1 at the
+/// operating point they linearize at as well, and `live` everywhere else.
+fn small_signal(held: Expr, live: Expr) -> Expr {
+    choose(
+        Expr::Function {
+            func: Function::SmallSig,
+            args: Vec::new(),
+        },
+        held,
+        live,
+    )
+}
+
+/// The share of a held state's charging left at `distance` from the bound
+/// it heads for: all of it from `width` away, falling in proportion to
+/// none at the bound, and none past it.
+fn fade(distance: Expr, width: f64) -> Expr {
+    let ahead = choose(
+        binary(BinaryOp::Gt, distance.clone(), constant(0.0)),
+        if width > 0.0 {
+            distance.clone() / constant(width)
+        } else {
+            constant(1.0)
+        },
+        constant(0.0),
+    );
+    if width > 0.0 {
+        choose(
+            binary(BinaryOp::Ge, distance, constant(width)),
+            constant(1.0),
+            ahead,
+        )
+    } else {
+        ahead
+    }
+}
+
 /// The limits of `int` and `d_dt`, the lower first as their code models
 /// order them.
 fn output_limits(instance: &XspiceInstance) -> (f64, f64) {
@@ -1038,8 +1099,9 @@ fn output_limits(instance: &XspiceInstance) -> (f64, f64) {
 /// limit_range below the upper limit while it rises, and above the lower
 /// one while it falls, so the state stops at a limit and the output leaves
 /// it as ngspice's does, up to the time the state takes to cross
-/// limit_range. The AC answer is gain/s wherever the state is clear of
-/// the limits, as ngspice's is everywhere.
+/// limit_range. In the small-signal analyses the state charges at
+/// gain·(in + in_offset) and the output follows it from its operating
+/// point, so the answer is gain/s wherever the state is, as ngspice's is.
 pub(super) fn translate_int(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
@@ -1071,37 +1133,16 @@ pub(super) fn translate_int(
     // The share of the rate that still charges the state: all of it clear
     // of a limit, falling to none at the limit it heads for.
     let share = |toward_upper: bool| {
-        let (edge, distance) = if toward_upper {
-            (upper, constant(upper) - level.clone())
+        let distance = if toward_upper {
+            constant(upper) - level.clone()
         } else {
-            (lower, level.clone() - constant(lower))
+            level.clone() - constant(lower)
         };
-        if range > 0.0 {
-            choose(
-                binary(BinaryOp::Ge, distance.clone(), constant(range)),
-                constant(1.0),
-                choose(
-                    binary(BinaryOp::Gt, distance.clone(), constant(0.0)),
-                    distance / constant(range),
-                    constant(0.0),
-                ),
-            )
-        } else {
-            let past = if toward_upper {
-                BinaryOp::Lt
-            } else {
-                BinaryOp::Gt
-            };
-            choose(
-                binary(past, level.clone(), constant(edge)),
-                constant(1.0),
-                constant(0.0),
-            )
-        }
+        fade(distance, range)
     };
     let charging = rate.clone()
         * choose(
-            binary(BinaryOp::Gt, rate, constant(0.0)),
+            binary(BinaryOp::Gt, rate.clone(), constant(0.0)),
             share(true),
             share(false),
         );
@@ -1113,17 +1154,25 @@ pub(super) fn translate_int(
             pos: "0".to_string(),
             neg: state,
         },
-        charging,
+        small_signal(rate, charging),
     );
-    emitter.drive_behavioral(&output, clamp(level, lower, upper, range));
+    // The state sits at out_ic at every operating point.
+    let initial = instance.param("out_ic");
+    let held =
+        constant(limited(initial, lower, upper, range)) + (level.clone() - constant(initial));
+    emitter.drive_behavioral(
+        &output,
+        small_signal(held, clamp(level, lower, upper, range)),
+    );
     Ok(())
 }
 
 /// `d_dt`: the input follows onto a private node across a 1 F capacitor,
 /// whose current is its derivative, and the output is gain times that plus
 /// out_offset, held between the limits as `limit` holds it. Its operating
-/// point is the held zero without the offset, as ngspice's is, and its AC
-/// answer is s·gain wherever that zero is clear of the limits.
+/// point is the held zero without the offset, as ngspice's is, and in the
+/// small-signal analyses the output follows the derivative from there, so
+/// the answer is s·gain wherever the limits are, as ngspice's is.
 pub(super) fn translate_d_dt(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
@@ -1173,15 +1222,87 @@ pub(super) fn translate_d_dt(
     let slope = constant(-instance.param("gain")) * Expr::current(follower);
     let offset = instance.param("out_offset");
     let raw = if offset == 0.0 {
-        slope
+        slope.clone()
     } else {
-        slope
+        slope.clone()
             + choose(
                 binary(BinaryOp::Gt, Expr::Time, constant(0.0)),
                 constant(offset),
                 constant(0.0),
             )
     };
-    emitter.drive_behavioral(&output, clamp(raw, lower, upper, range));
+    let held = constant(limited(0.0, lower, upper, range)) + slope;
+    emitter.drive_behavioral(&output, small_signal(held, clamp(raw, lower, upper, range)));
+    Ok(())
+}
+
+/// `memristor`: a resistance between its port's nodes, held as a state, a
+/// 1 F capacitor whose voltage is the resistance and starts at rinit at
+/// every operating point. It moves at the code model's rate,
+/// beta·v + ½(alpha − beta)(|v + vt| − |v − vt|), and stops at rmax while
+/// it rises and at rmin while it falls. The code model stops it by
+/// checking the last accepted value; here the rate fades out over the last
+/// reltol·|bound| + vntol before each bound, the tolerance Newton already
+/// holds the state's node to, so the state stops at its bound within what
+/// Newton resolves. In the small-signal analyses the resistance holds its
+/// operating-point value, rinit, as ngspice's does.
+pub(super) fn translate_memristor(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+    newton: NewtonTolerance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let (pos, neg) = ports.require(owner, "memristor", "memris", ports.conductance("memris"))?;
+    let (rmin, rmax) = (instance.param("rmin"), instance.param("rmax"));
+    let (alpha, beta, vt) = (
+        instance.param("alpha"),
+        instance.param("beta"),
+        instance.param("vt"),
+    );
+    let state = emitter.hidden_name("state");
+    let integrator = emitter.hidden_name("integrator");
+    emitter.push(
+        integrator,
+        vec![state.clone(), "0".to_string()],
+        ElementKind::Capacitor {
+            value: 1.0,
+            value_expr: None,
+            initial_voltage: Some(instance.param("rinit")),
+            model: None,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::HeldState,
+    );
+    let resistance = Expr::voltage(state.clone());
+    let v = emitter.read(&Signal::Voltage {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    });
+    let magnitude = |argument: Expr| Expr::Function {
+        func: Function::Abs,
+        args: vec![argument],
+    };
+    let rate = constant(beta) * v.clone()
+        + constant(0.5 * (alpha - beta))
+            * (magnitude(v.clone() + constant(vt)) - magnitude(v.clone() - constant(vt)));
+    let charging = rate.clone()
+        * choose(
+            binary(BinaryOp::Gt, rate, constant(0.0)),
+            fade(constant(rmax) - resistance.clone(), newton.at(rmax)),
+            fade(resistance.clone() - constant(rmin), newton.at(rmin)),
+        );
+    let feed = emitter.hidden_name("feed");
+    emitter.behavioral(
+        feed,
+        CodeModelTranslationRole::Helper,
+        &Drive::Current {
+            pos: "0".to_string(),
+            neg: state,
+        },
+        small_signal(constant(0.0), charging),
+    );
+    emitter.drive_behavioral(&Drive::Current { pos, neg }, v / resistance);
     Ok(())
 }

@@ -1794,3 +1794,95 @@ rp p 0 1k
         }
     }
 }
+
+/// A memristor driven up into rmax, held there, driven down into rmin and
+/// held there, with the input that does it: +1 V for 1 ms, −1 V for 1 ms,
+/// then 0 V, so at beta = 2e6 Ω/V/s it reaches rmax at 0.25 ms and rmin at
+/// 1.5 ms when its bounds are 1k and 2k.
+fn memristor_rail_deck(rmin: f64, rmax: f64) -> String {
+    format!(
+        "* memristor driven into both bounds and held there\n\
+         vin in 0 dc 0 pwl(0 0 1u 1 1m 1 1.001m -1 2m -1 2.001m 0 3m 0)\n\
+         am in 0 mem\n\
+         .model mem memristor(rmin={rmin} rmax={rmax} rinit=1500 alpha=0 beta=2e6 vt=0)\n\
+         .end\n"
+    )
+}
+
+/// The translated memristor stops at each bound within the tolerance
+/// Newton holds its state to, and stays there. Reaching a bound costs no
+/// rejected step, and at most two more Newton iterations at each step the
+/// state spends within its fade, one for each kink of the fade its
+/// predictor can land beyond, than a run that never reaches a bound.
+#[test]
+fn a_translated_memristor_stops_at_its_bounds_within_newtons_tolerance() {
+    use rspice_core::config::PhaseTimings;
+    use rspice_core::engine::SimulationConfig;
+    use std::sync::Arc;
+    let run = |rmin: f64, rmax: f64| {
+        let timings = Arc::new(PhaseTimings::default());
+        let engine = Engine::new(SimulationConfig {
+            phase_timings: Some(Arc::clone(&timings)),
+            ..SimulationConfig::default()
+        });
+        let result = engine
+            .run_tran(&parse(&memristor_rail_deck(rmin, rmax)), 3e-3, 1e-6)
+            .unwrap_or_else(|error| panic!("transient: {error}"));
+        (result, timings.take())
+    };
+    let config = SimulationConfig::default();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let (railed, railed_work) = run(1000.0, 2000.0);
+    let input = &railed.voltages[node(&railed.node_names, "in")];
+    let branch = railed
+        .branch_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("vin"))
+        .expect("I(vin)");
+    let current = &railed.branch_currents[branch];
+    // The source carries what the memristor draws, the other way round.
+    let resistance = |index: usize| -input[index] / current[index];
+    let mut fading = 0;
+    for (window, bound) in [((0.4e-3, 1.0e-3), 2000.0), ((1.6e-3, 2.0e-3), 1000.0)] {
+        let width = reltol * f64::abs(bound) + vntol;
+        let mut seen = 0;
+        for (index, &time) in railed.time.iter().enumerate() {
+            if input[index].abs() != 1.0 {
+                continue;
+            }
+            let r = resistance(index);
+            if (r - bound).abs() < width {
+                fading += 1;
+            }
+            if time < window.0 || time > window.1 {
+                continue;
+            }
+            assert!(
+                (r - bound).abs() <= width + 1e-12 * bound,
+                "R {r} at {time:e} against its bound {bound}, beyond {width}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 0, "samples on the {bound} bound");
+    }
+    let (_, free_work) = run(1.0, 1.0e5);
+    assert!(
+        railed_work.transient_rejected_steps <= free_work.transient_rejected_steps,
+        "rejected steps: {} reaching the bounds against {} clear of them",
+        railed_work.transient_rejected_steps,
+        free_work.transient_rejected_steps
+    );
+    assert!(
+        railed_work.transient_newton_iterations
+            <= free_work.transient_newton_iterations + 2 * fading,
+        "Newton iterations: {} reaching the bounds against {} clear of them, {} steps fading",
+        railed_work.transient_newton_iterations,
+        free_work.transient_newton_iterations,
+        fading
+    );
+}

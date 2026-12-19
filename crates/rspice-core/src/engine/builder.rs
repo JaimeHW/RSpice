@@ -7480,6 +7480,10 @@ impl Engine {
                 temperature: self.config.temperature,
                 spice_dialect: self.config.spice_dialect,
                 ramp_active: self.config.ramptime.is_finite() && self.config.ramptime > 0.0,
+                newton: code_model_translation::NewtonTolerance {
+                    reltol: self.voltage_reltol(),
+                    vntol: self.voltage_abstol(),
+                },
             },
         )?;
         circuit.translated_transfers = translations.transfers;
