@@ -501,14 +501,33 @@ impl BehavioralVoltageSource {
             .map_err(|e| format!("Invalid behavioral expression '{}': {}", expression, e))?;
         let ast = resolve_file_lookup_functions_with_limits(ast, source_path, resource_limits)
             .map_err(|e| format!("Invalid behavioral expression '{}': {}", expression, e))?;
+        Ok(Self::from_expression(
+            name,
+            node_pos,
+            node_neg,
+            branch_ordinal,
+            ast,
+        ))
+    }
+
+    /// A behavioural voltage source whose value is `expression`, an
+    /// expression tree built in code rather than parsed: a code model's
+    /// translation, say, with its lookup tables already resolved.
+    pub fn from_expression(
+        name: String,
+        node_pos: usize,
+        node_neg: usize,
+        branch_ordinal: usize,
+        expression: Expr,
+    ) -> Self {
         let transient_voltage_lte_excluded =
-            expression_excludes_voltage_output_from_transient_lte(&ast);
-        let frequency_dependent = expression_depends_on_frequency(&ast);
-        let ast = Arc::new(ast);
+            expression_excludes_voltage_output_from_transient_lte(&expression);
+        let frequency_dependent = expression_depends_on_frequency(&expression);
+        let ast = Arc::new(expression);
         let program = compile_shared(&ast);
         let integral_equations = integrals::IntegralEquations::new(&ast, &program);
 
-        Ok(Self {
+        Self {
             name,
             node_pos,
             node_neg,
@@ -534,7 +553,7 @@ impl BehavioralVoltageSource {
             constant_partials: ConstantPartials::default(),
             analytic_partials: partials::AnalyticPartials::default(),
             jacobian: true,
-        })
+        }
     }
 
     /// Resolve V(...) and I(...) references against circuit node/branch indices.
@@ -1869,12 +1888,24 @@ impl BehavioralCurrentSource {
             .map_err(|e| format!("Invalid behavioral expression '{}': {}", expression, e))?;
         let ast = resolve_file_lookup_functions_with_limits(ast, source_path, resource_limits)
             .map_err(|e| format!("Invalid behavioral expression '{}': {}", expression, e))?;
-        let frequency_dependent = expression_depends_on_frequency(&ast);
-        let ast = Arc::new(ast);
+        Ok(Self::from_expression(name, node_pos, node_neg, ast))
+    }
+
+    /// A behavioural current source whose value is `expression`, an
+    /// expression tree built in code rather than parsed: a code model's
+    /// translation, say, with its lookup tables already resolved.
+    pub fn from_expression(
+        name: String,
+        node_pos: usize,
+        node_neg: usize,
+        expression: Expr,
+    ) -> Self {
+        let frequency_dependent = expression_depends_on_frequency(&expression);
+        let ast = Arc::new(expression);
         let program = compile_shared(&ast);
         let integral_equations = integrals::IntegralEquations::new(&ast, &program);
 
-        Ok(Self {
+        Self {
             name,
             node_pos,
             node_neg,
@@ -1898,7 +1929,7 @@ impl BehavioralCurrentSource {
             constant_partials: ConstantPartials::default(),
             analytic_partials: partials::AnalyticPartials::default(),
             jacobian: true,
-        })
+        }
     }
 
     /// Resolve V(...) and I(...) references against circuit node/branch indices.
