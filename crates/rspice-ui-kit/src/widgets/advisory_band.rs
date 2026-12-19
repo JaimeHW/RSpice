@@ -37,6 +37,9 @@ pub fn advisory_band(ui: &mut Ui, problem: Option<Problem>, contents: impl FnOnc
                         egui::Sense::hover(),
                     );
                     paint_problem_mark(ui.painter(), mark, problem);
+                    // Every band's words keep this gap from its mark, the
+                    // gap a run band's dot keeps, however they are laid out.
+                    ui.add_space(BAND_MARK_GAP);
                 }
                 contents(ui);
             });
@@ -86,8 +89,6 @@ pub fn held_run_band(ui: &mut Ui, band: &HeldRunBand<'_>) -> Option<HeldRunAnswe
             }
             ui.add_space(BAND_GAP);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // The mark keeps the gap from the words a run band's dot does.
-                ui.add_space(BAND_MARK_GAP);
                 match band.caution {
                     Some((clause, why)) => ui
                         .add(egui::Label::new(format!("{} {clause}", band.numbers)).truncate())
@@ -108,8 +109,6 @@ pub fn held_run_band(ui: &mut Ui, band: &HeldRunBand<'_>) -> Option<HeldRunAnswe
 pub fn refused_run_band(ui: &mut Ui, numbers: &str, message: &str) {
     advisory_band(ui, Some(Problem::Failure), |ui| {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            // The mark keeps the gap from the words a run band's dot does.
-            ui.add_space(BAND_MARK_GAP);
             ui.add(egui::Label::new(numbers).truncate())
                 .on_hover_text(message);
         });

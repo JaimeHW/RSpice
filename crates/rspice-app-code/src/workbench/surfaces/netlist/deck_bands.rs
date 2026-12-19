@@ -303,13 +303,12 @@ enum MissingAnswer {
     Cancel,
 }
 
-/// One band's row after its mark: the words on the left, cut short with the
-/// whole on hover when the row is too narrow for them, and the buttons kept
-/// whole on the right, each as wide as the widest of them. The button
-/// pressed, if one was.
+/// One band's row after its mark, which keeps its own gap: the words on
+/// the left, cut short with the whole on hover when the row is too narrow
+/// for them, and the buttons kept whole on the right, each as wide as the
+/// widest of them. The button pressed, if one was.
 fn band_row<T: Copy>(ui: &mut Ui, words: &str, buttons: &[(T, String)]) -> Option<T> {
     let mut pressed = None;
-    ui.add_space(MARK_GAP);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_GAP;
         let column = buttons
@@ -336,9 +335,6 @@ fn band_row<T: Copy>(ui: &mut Ui, words: &str, buttons: &[(T, String)]) -> Optio
 
 /// The air between a band's buttons, and between its words and the first.
 const BUTTON_GAP: f32 = 8.0;
-
-/// The air between a band's mark and its words.
-const MARK_GAP: f32 = 6.0;
 
 /// When the page last drew, and whether the window had the focus then.
 #[derive(Debug, Clone, Copy)]
