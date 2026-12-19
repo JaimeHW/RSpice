@@ -76,9 +76,7 @@ pub mod workbench {
             pub mod veriloga_build_settings;
         }
 
-        pub(crate) use dialogs::source_document::{
-            open_source_document_dialog_in, source_document_dialog_refusal,
-        };
+        pub(crate) use dialogs::source_document::source_document_dialog_refusal;
         pub(crate) use dialogs::veriloga_build_settings::{
             VerilogABuildSettingsDraft, veriloga_build_settings_available,
         };

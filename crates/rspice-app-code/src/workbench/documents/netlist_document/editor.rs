@@ -475,6 +475,36 @@ pub fn show(
     // The buffer was taken at the beginning of the frame. What the guard
     // refuses is shown until the next frame draws the project's deck again.
     model.simulation.source.netlist_content = buffer;
+    // Signature help asked for from a menu opens at the caret once the menu
+    // has closed and the keyboard is back in the editor, which it is given;
+    // it reads the deck, so not before the buffer is back. The hint shows
+    // from the next frame.
+    if workbench
+        .outbox
+        .peek::<super::language::ShowSignatureAtCaret>()
+        .is_some()
+        && !crate::workbench::text_editor::virtual_text_editor::context_menu_open(
+            ui.ctx(),
+            editor_id,
+        )
+    {
+        if anchor.focused {
+            let _ = workbench
+                .outbox
+                .take::<super::language::ShowSignatureAtCaret>();
+            match super::language::show_signature_help_at_cursor(
+                model,
+                netlist,
+                workbench.messages(),
+            ) {
+                Ok(said) => workbench.prompt(said),
+                Err(refusal) => super::say_at_caret(workbench, refusal),
+            }
+        } else {
+            ui.ctx()
+                .memory_mut(|memory| memory.request_focus(editor_id));
+        }
+    }
     // What the caret stands on is read once it has moved, so the editor's
     // menu and the commands it offers read the name rather than the deck.
     super::cross_probe::follow_caret(ui.ctx(), model, netlist, cursor_line, cursor_column);

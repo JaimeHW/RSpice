@@ -105,6 +105,15 @@ pub enum SourceCommand {
     GoToDefinition,
     FindReferences,
     RenameSymbol,
+    /// The signature of the directive or call at the caret of the netlist in
+    /// front, shown at the caret.
+    SignatureHelp,
+    /// Find a name or a line in every file of the deck: the navigator's
+    /// search, with the keyboard in it.
+    WorkspaceSymbols,
+    /// Apply the fix the check offers first for the finding at the caret of
+    /// the deck in front.
+    ApplyQuickFix,
     CompareGeneratedRevisions,
     CompileVerilogA,
     CancelVerilogACompile,
@@ -481,7 +490,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 53] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -526,6 +535,9 @@ impl SourceCommand {
         Self::GoToDefinition,
         Self::FindReferences,
         Self::RenameSymbol,
+        Self::SignatureHelp,
+        Self::WorkspaceSymbols,
+        Self::ApplyQuickFix,
         Self::CompareGeneratedRevisions,
         Self::CompileVerilogA,
         Self::CancelVerilogACompile,
@@ -581,6 +593,9 @@ impl SourceCommand {
             Self::GoToDefinition => CommandKey::new("go-to-definition"),
             Self::FindReferences => CommandKey::new("find-references"),
             Self::RenameSymbol => CommandKey::new("rename-symbol"),
+            Self::SignatureHelp => CommandKey::new("signature-help"),
+            Self::WorkspaceSymbols => CommandKey::new("workspace-symbols"),
+            Self::ApplyQuickFix => CommandKey::new("apply-quick-fix"),
             Self::CompareGeneratedRevisions => CommandKey::new("compare-generated-revisions"),
             Self::CompileVerilogA => ids::COMPILE_VERILOG_A,
             Self::CancelVerilogACompile => CommandKey::new("veriloga-cancel"),
@@ -677,6 +692,9 @@ impl SourceCommand {
             | Self::GoToDefinition
             | Self::FindReferences
             | Self::RenameSymbol
+            | Self::SignatureHelp
+            | Self::WorkspaceSymbols
+            | Self::ApplyQuickFix
             | Self::ShowInSchematic
             | Self::PlotNodeVoltage
             | Self::PlotDeviceCurrent
@@ -791,6 +809,9 @@ impl SourceCommand {
             Self::GoToDefinition => ("Go to definition", "Code", says),
             Self::FindReferences => ("Find references", "Code", says),
             Self::RenameSymbol => ("Rename symbol\u{2026}", "Code", says),
+            Self::SignatureHelp => ("Signature help", "Code", says),
+            Self::WorkspaceSymbols => ("Find symbol\u{2026}", "Code", says),
+            Self::ApplyQuickFix => ("Apply quick fix", "Code", says),
             Self::CompareGeneratedRevisions => {
                 ("Compare with earlier build\u{2026}", "Netlist", palette)
             }

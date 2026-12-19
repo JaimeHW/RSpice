@@ -126,14 +126,7 @@ define_messages! {
     EditorAccessibleTabMovesFocus => "Tab moves focus; {shortcut} makes it indent again.",
     EditorAccessibleTabIndents => "Tab indents; {shortcut} makes it move focus.",
     EditorTabMovesFocusBadge => "Tab moves focus",
-    NetlistFindActiveDocument => "Find in this document",
-    NetlistSearchUnavailable => "Open a deck or generate the netlist before searching.",
-    NetlistLanguageToolsUnavailable => "Open a deck or generate the netlist to use the language tools; a comparison has none.",
     NetlistTopDeck => "Deck",
-    NetlistErrorCountSingular => "{count} error",
-    NetlistErrorCount => "{count} errors",
-    NetlistWarningSingular => "{count} warning",
-    NetlistWarnings => "{count} warnings",
     NetlistIncludeProvenance => "Include",
     NetlistDisplayName => "Name",
     NetlistLogicalIdentity => "Include",
@@ -254,7 +247,6 @@ define_messages! {
     NetlistControlRegionDisposition => ".control not executed",
     NetlistControlRegionCounts => "{promoted} promoted · {dropped} dropped",
     NetlistControlRegionDetail => "RSpice runs SPICE cards and has no .control interpreter. Of this deck's .control commands, {promoted} became directives and {dropped} were read and ignored.",
-    NetlistDialect => "Dialect",
     NetlistDialectRspice => "RSpice",
     NetlistDialectNgspice => "ngspice",
     NetlistDialectLtspice => "LTspice",
@@ -274,15 +266,6 @@ define_messages! {
     NetlistNavigatorDeckStored => "in project",
     NetlistNavigatorDeckMissing => "not found",
     NetlistReadingText => "Reading…",
-    NetlistLanguageTools => "SPICE language tools",
-    NetlistSignatureHelp => "Signature help",
-    NetlistGoToDeclaration => "Go to declaration",
-    NetlistGoToDefinition => "Go to definition",
-    NetlistFindReferences => "Find references",
-    NetlistRenameSymbol => "Rename symbol…",
-    NetlistWorkspaceSymbols => "Find symbol…",
-    NetlistCodeActions => "Fix and format",
-    NetlistApplyQuickFix => "Apply quick fix",
     NetlistFormatDocument => "Format document",
     NetlistNavigatorNoMatches => "No name, card or line matches this filter.",
     NetlistNavigatorDependencyError => "error",
@@ -361,7 +344,6 @@ define_messages! {
     SourceNavigatorUsedIn => "Used in",
     NetlistManageDeckTitle => "Deck and include folders",
     NetlistManageDeckDescription => "Where {document} is, its line endings, and the folders its includes are searched in.",
-    SourceReadOnlyDocument => "Read-only document",
     SourceReadOnlyDocumentDetail => "This cell is read-only, so its files can't change.",
     SourceCurrentDocument => "Current document",
     SourceLineEndings => "Line endings",
@@ -1448,10 +1430,7 @@ define_messages! {
     NetlistOpenInDesign => "Open in Design",
     NetlistBuilding => "Building the netlist…",
     NetlistNothingOpen => "Open a netlist from the list.",
-    NetlistUpdating => "Updating…",
-    NetlistCannotBuild => "Cannot build",
     NetlistCannotBeBuiltTitle => "The netlist cannot be built",
-    NetlistShowingLastBuilt => "Showing the last netlist that built. {reason}",
     NetlistShowCause => "Show where to fix it",
     NetlistStateNoParts => "No parts",
     NetlistStateCannotBeBuilt => "Cannot be built",
@@ -1747,11 +1726,11 @@ mod tests {
     #[test]
     fn pseudolocalization_expands_literals_but_preserves_engineering_arguments() {
         let message = MessageCatalog::new(UiTextLocale::PseudoExpanded)
-            .format(MessageId::NetlistErrorCount, &[("count", "12345")]);
+            .format(MessageId::NetlistInspectorLineCount, &[("count", "12345")]);
         assert!(message.starts_with("[!! "));
         assert!(message.ends_with(" !!]"));
         assert!(message.contains("12345"));
-        assert!(message.len() > "12345 errors".len() * 3 / 2);
+        assert!(message.len() > "12345 lines".len() * 3 / 2);
     }
 
     #[test]

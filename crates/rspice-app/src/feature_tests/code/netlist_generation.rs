@@ -442,7 +442,6 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
             .refused_sentence()
             .expect("a refused build's reason"),
         messages.text(MessageId::NetlistShowCause),
-        messages.text(MessageId::NetlistCannotBuild),
     ] {
         assert!(
             painted.lines().any(|line| line == expected),
@@ -460,8 +459,8 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
 }
 
 /// A deck built before an edit the design cannot be built after stays on
-/// the page with nothing over it: the toolbar says it cannot build, and
-/// Problems states why once, in Run's words, going where it is mended. Run's
+/// the page with nothing over it: Netlist details say it cannot be built,
+/// and Problems states why once, in Run's words, going where it is mended. Run's
 /// own check stating the same cause leaves it one finding.
 #[test]
 fn a_deck_the_design_has_moved_past_says_why_on_problems() {
@@ -489,8 +488,8 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
     assert!(
         painted
             .lines()
-            .any(|line| line == messages.text(MessageId::NetlistCannotBuild)),
-        "the toolbar says it cannot build:\n{painted}"
+            .any(|line| line == messages.text(MessageId::NetlistStateCannotBeBuilt)),
+        "the details say it cannot be built:\n{painted}"
     );
     assert!(
         !painted

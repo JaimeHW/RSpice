@@ -500,6 +500,23 @@ fn a_right_click_on_a_name_draws_only_the_menu() {
     );
 }
 
+/// The menu's Signature help, chosen over the call, opens the hint on it
+/// once the menu has closed.
+#[test]
+fn the_menus_signature_help_opens_the_hint_on_the_call() {
+    let mut replay = deck_page();
+    open_menu_on_the_call(&mut replay);
+    choose(&mut replay, "Signature help");
+    replay.frames(Vec::new());
+    assert!(
+        replay.app.state.code.netlist.signature_help.open,
+        "the hint is open on the call; the caret is at {} on line {} and the status line says {:?}",
+        replay.app.state.code.netlist.cursor_char_index,
+        caret_line(&replay),
+        replay.app.state.prompt_text()
+    );
+}
+
 /// Opening the menu over the name the signature hint is open for closes the
 /// hint. Shift+F10 opens it, so the caret stays where the hint was opened
 /// and nothing else would close the hint.
@@ -606,48 +623,6 @@ fn the_decks_menu_and_keys_offer_find_references_and_rename() {
     assert_eq!(
         replay.app.state.model.simulation.source.netlist_content,
         DECK
-    );
-}
-
-/// The page's language-tools menu lists Find references and Rename symbol
-/// beside Go to definition, as the deck's own menu does: with the caret on
-/// the call, Find references lists the places the subcircuit is written,
-/// and Rename symbol opens the rename on its name.
-#[test]
-fn the_language_tools_menu_finds_references_and_renames() {
-    let mut replay = deck_page();
-    click_the_call(&mut replay);
-    let rows = labels(
-        &replay.click("SPICE language tools", Role::Button),
-        Role::Button,
-    );
-    for offered in ["Go to definition", FIND_REFERENCES, RENAME_SYMBOL] {
-        assert!(rows.iter().any(|row| row == offered), "{offered}: {rows:?}");
-    }
-
-    replay.click(FIND_REFERENCES, Role::Button);
-    let listed = replay
-        .app
-        .state
-        .workbench
-        .source_references
-        .as_ref()
-        .map(|list| list.rows.iter().map(|row| row.line).collect::<Vec<_>>());
-    assert_eq!(
-        listed,
-        Some(vec![2, 5]),
-        "the definition and the call; the status line says {:?}",
-        replay.app.state.prompt_text()
-    );
-
-    click_the_call(&mut replay);
-    replay.click("SPICE language tools", Role::Button);
-    let shown = replay.click(RENAME_SYMBOL, Role::Button);
-    assert!(
-        shown
-            .iter()
-            .any(|control| control.label == "New name" && control.value == NAME),
-        "Rename symbol opens the rename of {NAME}"
     );
 }
 

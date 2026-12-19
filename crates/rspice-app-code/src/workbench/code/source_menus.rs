@@ -80,6 +80,14 @@ const LANGUAGE: &[MenuEntry] = &[
     code(SourceCommand::FormatDocument).access('O'),
 ];
 
+/// What the deck's language service answers beside: the signature at the
+/// caret, a name found in any file of the deck, and the check's fix.
+const DECK_LANGUAGE: &[MenuEntry] = &[
+    code(SourceCommand::SignatureHelp).access('S'),
+    code(SourceCommand::WorkspaceSymbols).access('F'),
+    code(SourceCommand::ApplyQuickFix).access('Q'),
+];
+
 /// The problems the language finds in the document.
 const PROBLEMS: &[MenuEntry] = &[
     code(SourceCommand::NextProblem).access('X'),
@@ -127,12 +135,14 @@ pub const SOURCE_VIEW_ROWS: &[MenuEntry] = &[
 ];
 
 /// The source editor's right-click menu: the language group first, as the
-/// name under the pointer is what a right-click most often asks about, then
+/// name under the pointer is what a right-click most often asks about, with
+/// the deck's own language tools after it on the Netlist page, then
 /// the way to the schematic and the waveforms, the history, the clipboard,
 /// and the line's comment. Every page that draws a source editor is the code
 /// feature's: the deck and a Verilog-A view.
 pub const SOURCE_EDITOR_MENU: &[MenuEntry] = &[
     group(LANGUAGE),
+    MenuEntry::Only(MenuContext::DeckEditor, DECK_LANGUAGE),
     Separator,
     group(CROSS_PROBE),
     Separator,

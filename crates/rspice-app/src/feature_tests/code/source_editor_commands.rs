@@ -630,9 +630,10 @@ fn on_a_read_only_source_the_menu_disables_cut_and_paste() {
 }
 
 /// Every command the source editor answers, the source feature's and the
-/// workbench's edit commands alike, has a row in a menu the editor shows:
-/// Edit, View's Folding or the editor's right-click menu. The two command
-/// tables are walked, so a command added to either without a row fails.
+/// workbench's edit commands alike, has a row in a menu the editor shows on
+/// a Verilog-A file or a deck: Edit, View's Folding or the editor's
+/// right-click menu. The two command tables are walked, so a command added
+/// to either without a row fails.
 #[test]
 fn every_source_editor_command_has_a_row_in_a_menu() {
     use rspice_app_state::state::command_catalog::{CommandKey, CommandPlatform};
@@ -660,19 +661,30 @@ fn every_source_editor_command_has_a_row_in_a_menu() {
             .is_some_and(|editor| editor.navigable),
         "a source editor its language service answers for is in front"
     );
+    // A deck's editor on the Netlist page, whose menu adds the deck's
+    // language tools.
+    let mut deck = RSpiceApp::test_instance();
+    deck.state.seed_test_deck("deck\nR1 1 0 1k\n.op\n.end\n");
+    deck.state.workbench.activate(Workspace::Netlist);
+    let ctx = themed_context();
+    frame(&ctx, &mut deck, DESKTOP);
+    frame(&ctx, &mut deck, DESKTOP);
+    assert!(deck.state.workbench.active_source_editor.is_some());
     let mut shown = Vec::new();
-    for entries in [
-        app.menu_entries(ApplicationMenu::Edit),
-        app.menu_entries(ApplicationMenu::View),
-        app.source_editor_menu(),
-    ] {
-        let rows = resolve_menu_rows(
-            entries,
-            &app,
-            CommandPlatform::Desktop,
-            egui::os::OperatingSystem::Windows,
-        );
-        keys(&rows, &mut shown);
+    for app in [&app, &deck] {
+        for entries in [
+            app.menu_entries(ApplicationMenu::Edit),
+            app.menu_entries(ApplicationMenu::View),
+            app.source_editor_menu(),
+        ] {
+            let rows = resolve_menu_rows(
+                entries,
+                app,
+                CommandPlatform::Desktop,
+                egui::os::OperatingSystem::Windows,
+            );
+            keys(&rows, &mut shown);
+        }
     }
     let missing: Vec<&str> = SourceCommand::ALL
         .into_iter()

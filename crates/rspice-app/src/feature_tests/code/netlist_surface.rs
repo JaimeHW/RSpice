@@ -6,7 +6,6 @@ use egui::vec2;
 use rspice_app_code::workbench::surfaces::netlist::fixtures::seal_manual_run;
 use rspice_app_code::workbench::surfaces::netlist::{
     RunStripPhase, reveal_in_netlist, run_strip_projection, show_prepared, step_netlist_problem,
-    toolbar,
 };
 
 /// F8 in the netlist editor goes to the deck's next finding, on its
@@ -153,14 +152,10 @@ fn run_strip_band(
                 show_prepared(ui, &mut features::cx_with_menu_answers(&mut app, |_| false));
             });
     });
-    // The run's band is at least an advisory row high: these are the first
-    // points under the toolbar.
+    // The run's band is at least an advisory row high and stands first on
+    // the page: these are its points.
     const BAND_PROBE: f32 = 24.0;
-    let toolbar_height = toolbar::code_toolbar_height(vec2(width, 520.0));
-    let band = egui::Rect::from_min_max(
-        egui::pos2(0.0, toolbar_height + 1.0),
-        egui::pos2(width, toolbar_height + BAND_PROBE - 1.0),
-    );
+    let band = egui::Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(width, BAND_PROBE - 1.0));
     let pixels = canvas
         .pixels_in(band)
         .flat_map(|pixel| pixel.to_array())

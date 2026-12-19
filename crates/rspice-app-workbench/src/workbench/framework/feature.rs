@@ -643,9 +643,10 @@ pub struct ForeignAvailability {
 
 impl ForeignAvailability {
     /// The most commands a feature may declare it reads, its menus'
-    /// included. Each answer is held whole, reason and all, in the context
-    /// the shell lends.
-    pub const CAPACITY: usize = 16;
+    /// included: room for the source editor's menu, the longest, with the
+    /// deck's language tools in it. Each answer is held whole, reason and
+    /// all, in the context the shell lends.
+    pub const CAPACITY: usize = 24;
 
     /// The answers `availability` gives for `keys`, in order.
     pub fn take(

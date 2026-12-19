@@ -70,6 +70,9 @@ impl Feature for SourceFeature {
         SourceCommand::FindReferences.key(),
         SourceCommand::RenameSymbol.key(),
         SourceCommand::FormatDocument.key(),
+        SourceCommand::SignatureHelp.key(),
+        SourceCommand::WorkspaceSymbols.key(),
+        SourceCommand::ApplyQuickFix.key(),
         SourceCommand::ShowInSchematic.key(),
         SourceCommand::PlotNodeVoltage.key(),
         SourceCommand::PlotDeviceCurrent.key(),
@@ -485,6 +488,32 @@ impl CommandSet for SourceCommand {
                 }
                 (navigable, "the document is read-only")
             }
+            // A directive's signature needs no index: a press says why there
+            // is none at the caret.
+            Self::SignatureHelp => (netlist_page_on_screen(reads), UNAVAILABLE),
+            Self::WorkspaceSymbols => {
+                if let Some(reason) = deck_index_refusal(reads, self) {
+                    return CommandAvailability::refused(reason);
+                }
+                (netlist_page_on_screen(reads), UNAVAILABLE)
+            }
+            Self::ApplyQuickFix => {
+                let netlist = &reads.state.netlist;
+                if !netlist_page_on_screen(reads)
+                    || !crate::workbench::documents::netlist_document::active_netlist_source_is_editable_in(
+                        model, netlist,
+                    )
+                {
+                    (false, "the document is read-only")
+                } else {
+                    (
+                        crate::workbench::documents::netlist_document::language::preferred_quick_fix_available(
+                            netlist,
+                        ),
+                        "there is no fix at the caret",
+                    )
+                }
+            }
             Self::CompareGeneratedRevisions => (
                 netlist_page_on_screen(reads)
                     && !reads.state.netlist.generated_history.is_empty()
@@ -703,6 +732,23 @@ impl CommandSet for SourceCommand {
             Self::GoToDefinition => cx.wb.outbox.push(SourceRequest::GoToDefinition),
             Self::FindReferences => cx.wb.outbox.push(SourceRequest::FindReferences),
             Self::RenameSymbol => cx.wb.outbox.push(SourceRequest::RenameSymbol),
+            // The deck editor on screen opens the hint at its caret as it
+            // draws, once the menu that asked has closed.
+            Self::SignatureHelp => cx
+                .wb
+                .outbox
+                .push(crate::workbench::documents::netlist_document::language::ShowSignatureAtCaret),
+            Self::WorkspaceSymbols => {
+                match crate::workbench::documents::netlist_document::language::open_workspace_symbols(
+                    cx.model,
+                    &mut cx.state.netlist,
+                    cx.wb,
+                ) {
+                    Ok(said) => cx.wb.prompt(said),
+                    Err(refusal) => cx.wb.prompt_warning(refusal),
+                }
+            }
+            Self::ApplyQuickFix => cx.wb.outbox.push(SourceRequest::ApplyNetlistQuickFix),
             Self::CompileVerilogA => cx.wb.outbox.push(SourceRequest::CompileVerilogA),
             Self::VerilogABuildSettings => {
                 cx.wb.outbox.push(SourceRequest::VerilogABuildSettings);
@@ -936,8 +982,8 @@ fn netlist_page_on_screen(reads: &Reads<'_, SourceFeature>) -> bool {
     reads.wb.workspace == Workspace::Netlist
 }
 
-/// Why Go to definition, Find references or Rename symbol (`command`) is
-/// greyed on the Netlist page: the deck's language features are off, or
+/// Why Go to definition, Find references, Rename symbol or Find symbol
+/// (`command`) is greyed on the Netlist page: the deck's language features are off, or
 /// there is no index of the text shown, said in that command's words.
 /// `None` elsewhere, and while there is an index to read.
 fn deck_index_refusal(reads: &Reads<'_, SourceFeature>, command: SourceCommand) -> Option<String> {
@@ -945,7 +991,9 @@ fn deck_index_refusal(reads: &Reads<'_, SourceFeature>, command: SourceCommand) 
         return None;
     }
     let none = match command {
-        SourceCommand::GoToDefinition => MessageId::NetlistSignatureNoIndex,
+        SourceCommand::GoToDefinition | SourceCommand::WorkspaceSymbols => {
+            MessageId::NetlistSignatureNoIndex
+        }
         _ => MessageId::NetlistFollowNoNames,
     };
     crate::workbench::documents::netlist_document::language::index_refusal(

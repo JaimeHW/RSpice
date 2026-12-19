@@ -1990,15 +1990,14 @@ pub fn go_to_definition_at_cursor_in(
     }
 }
 
-pub(crate) fn go_to_declaration_at_cursor(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
-    workbench: &mut rspice_app_workbench::workbench::state::WorkbenchSession,
-) -> Result<String, String> {
-    go_to_definition_at_cursor_in(model, netlist, open_documents, runs, workbench)
-        .map(|message| message.replace("definition", "declaration"))
+/// Signature help, raised by its command for the deck editor on screen,
+/// which opens the hint at its caret as it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowSignatureAtCaret;
+
+impl crate::workbench::framework::requests::Request for ShowSignatureAtCaret {
+    const DRAIN: crate::workbench::framework::requests::Drain =
+        crate::workbench::framework::requests::Drain::SourceEditor;
 }
 
 /// Show the signature of the directive or call at the caret: a directive's

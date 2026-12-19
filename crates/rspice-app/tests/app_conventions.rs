@@ -1199,7 +1199,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/surfaces/netlist.rs", "fixtures"),
             ("workbench/surfaces/netlist.rs", "generation"),
             ("workbench/surfaces/netlist.rs", "source_menu"),
-            ("workbench/surfaces/netlist.rs", "toolbar"),
             ("workbench/surfaces/netlist.rs", "transfer"),
         ],
     ),

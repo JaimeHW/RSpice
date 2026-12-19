@@ -1,8 +1,9 @@
 //! Mockup-owned Netlist document surface.
 //!
-//! The center well is deliberately flat: one 33-point document toolbar over
-//! an exact-entry editor. Generated and owned source are independent retained
-//! documents and switching between them never deletes either one.
+//! The center well is deliberately flat: an exact-entry editor under the
+//! page's bands, with no toolbar of its own. Generated and owned source are
+//! independent retained documents and switching between them never deletes
+//! either one.
 //!
 //! This module owns the surface's frame — reconciliation entry, the review
 //! banner, file drop, deterministic formatting, and the readiness predicates
@@ -13,11 +14,10 @@
 
 mod comparison_view;
 mod deck_bands;
-mod dialect_chip;
+mod dialect_hint;
 pub mod generation;
 mod revision;
 pub mod source_menu;
-pub mod toolbar;
 pub mod transfer;
 
 use egui::Ui;
@@ -301,10 +301,6 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     if !dropped.is_empty() {
         cx.wb.outbox.push(SourceRequest::OpenDroppedDeck(dropped));
     }
-    // With every tab closed the strip has no document to speak of.
-    if !cx.state.netlist.shows_nothing() {
-        toolbar::code_toolbar(ui, cx);
-    }
     // A run held for more memory than is free asks above the deck, where the
     // run's band speaks: Run anyway, or Stop, which Stop's command carries
     // out as it stops any run.
@@ -384,7 +380,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         None => {}
     }
     deck_bands::show(ui, cx);
-    dialect_chip::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
+    dialect_hint::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
     control_disposition_band(ui, &cx.state.netlist, cx.wb.messages());
     if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
         ui,
@@ -1182,124 +1178,6 @@ fn generated_primary_ready_in(model: &crate::workbench::app_state::Model) -> boo
         && !model.netlist_artifacts.generated_source.is_empty()
 }
 
-fn active_document_available(
-    model: &crate::workbench::app_state::Model,
-    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
-    runs: &rspice_app_runs::workbench::slots::runs::RunsState,
-) -> bool {
-    if netlist.front.include().is_some() {
-        return crate::workbench::documents::netlist_document::active_dependency_in(model, netlist)
-            .is_some()
-            || crate::workbench::documents::netlist_document::active_deck_file_in(netlist)
-                .is_some();
-    }
-    match netlist.front.root_kind() {
-        NetlistRoot::Generated => generated_primary_ready_in(model),
-        NetlistRoot::Deck => netlist.front_deck().is_some(),
-        NetlistRoot::Comparison => !netlist.generated_diff_source.is_empty(),
-        NetlistRoot::RunInput => {
-            crate::workbench::documents::netlist_document::run_deck_snapshot_run_id_in(runs)
-                .is_some()
-        }
-    }
-}
-
-/// What the toolbar says of the document in front, beside the dialect chip.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DocumentStatus {
-    pub(super) label: String,
-    /// The problem it marks; none for news that is not a problem.
-    pub(super) problem: Option<Problem>,
-    /// Whether the reader presses it to list its findings on Problems: a
-    /// count of the check's findings, or why the netlist cannot be built.
-    pub(super) opens_problems: bool,
-    /// What it says when the pointer rests on it.
-    pub(super) tooltip: Option<String>,
-    /// The finding Problems opens at when it is pressed.
-    pub(super) finding: Option<uuid::Uuid>,
-}
-
-/// What the toolbar says of the active document, or `None` when it has
-/// nothing to say.
-///
-/// A deck that parses, a comparison that is ready and a sealed run snapshot
-/// are the ordinary cases, and the tab already names the document. The
-/// Generated netlist says it cannot be built when it cannot, why when the
-/// pointer rests on it, and opens Problems at the finding when pressed; it
-/// says it is updating while a build replaces the deck shown. Otherwise the
-/// status speaks only when the check found errors: how many, of every kind.
-/// Warnings stay in the Problems list and out of the count.
-fn document_status(
-    model: &crate::workbench::app_state::Model,
-    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
-    building: bool,
-    messages: crate::workbench::MessageCatalog,
-) -> Option<DocumentStatus> {
-    if matches!(
-        netlist.front.root_kind(),
-        NetlistRoot::Comparison | NetlistRoot::RunInput
-    ) {
-        return None;
-    }
-    if netlist.front.shows_generated() {
-        let ready = generated_primary_ready_in(model);
-        match &model.netlist_artifacts.generation_refusal {
-            Some(refusal @ crate::state::GenerationRefusal::Refused { .. }) => {
-                let reason = refusal.refused_sentence().unwrap_or_default();
-                return Some(DocumentStatus {
-                    label: messages.text(MessageId::NetlistCannotBuild),
-                    problem: Some(Problem::Failure),
-                    opens_problems: true,
-                    tooltip: Some(if ready {
-                        messages.format(MessageId::NetlistShowingLastBuilt, &[("reason", &reason)])
-                    } else {
-                        reason
-                    }),
-                    finding: model.generated_netlist_refusal_finding(),
-                });
-            }
-            Some(crate::state::GenerationRefusal::NothingToNetlist { .. }) => return None,
-            None if building && ready => {
-                return Some(DocumentStatus {
-                    label: messages.text(MessageId::NetlistUpdating),
-                    problem: None,
-                    opens_problems: false,
-                    tooltip: None,
-                    finding: None,
-                });
-            }
-            None if !ready => return None,
-            None => {}
-        }
-    }
-    let errors = netlist
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            diagnostic.is_current()
-                && diagnostic.severity
-                    == crate::workbench::documents::netlist_document::DiagnosticSeverity::Error
-        })
-        .count();
-    if errors > 0 {
-        let count = errors.to_string();
-        return Some(DocumentStatus {
-            label: messages.format(
-                if errors == 1 {
-                    MessageId::NetlistErrorCountSingular
-                } else {
-                    MessageId::NetlistErrorCount
-                },
-                &[("count", &count)],
-            ),
-            problem: Some(Problem::Failure),
-            opens_problems: true,
-            tooltip: None,
-            finding: None,
-        });
-    }
-    None
-}
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 #[cfg(test)]
@@ -1512,18 +1390,8 @@ mod tests {
         }
     }
 
-    fn cannot_build(harness: &SourceHarness, tooltip: String) -> Option<DocumentStatus> {
-        Some(DocumentStatus {
-            label: harness.wb.messages().text(MessageId::NetlistCannotBuild),
-            problem: Some(Problem::Failure),
-            opens_problems: true,
-            tooltip: Some(tooltip),
-            finding: None,
-        })
-    }
-
     #[test]
-    fn a_refused_build_with_nothing_kept_says_it_cannot_build() {
+    fn a_refused_build_with_nothing_kept_leaves_nothing_to_show() {
         let mut harness = harness();
         harness.state.netlist.set_front(NetlistTab::Generated);
         harness.model.netlist_artifacts.generation_refusal = Some(refused());
@@ -1533,19 +1401,10 @@ mod tests {
             &harness.state.netlist
         ));
         assert!(!generated_primary_ready_in(&harness.model));
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                false,
-                harness.wb.messages()
-            ),
-            cannot_build(&harness, "The model nmos is not in the project.".to_owned())
-        );
     }
 
     #[test]
-    fn a_refused_build_over_a_kept_deck_says_it_cannot_build() {
+    fn a_refused_build_over_a_kept_deck_keeps_showing_it() {
         let mut harness = harness();
         retain_generated(
             &mut harness.model,
@@ -1560,56 +1419,6 @@ mod tests {
             &harness.state.netlist
         ));
         assert!(generated_primary_ready_in(&harness.model));
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                false,
-                harness.wb.messages()
-            ),
-            cannot_build(
-                &harness,
-                "Showing the last netlist that built. The model nmos is not in the project."
-                    .to_owned()
-            )
-        );
-    }
-
-    /// A build under way over the deck shown says so, unmarked: it is news,
-    /// not a problem. A first build says nothing here; the page says it.
-    #[test]
-    fn a_build_under_way_over_a_kept_deck_says_it_is_updating() {
-        let mut harness = harness();
-        harness.state.netlist.set_front(NetlistTab::Generated);
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                true,
-                harness.wb.messages()
-            ),
-            None
-        );
-        retain_generated(
-            &mut harness.model,
-            &mut harness.state.netlist,
-            "retained\n.end\n",
-        );
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                true,
-                harness.wb.messages()
-            ),
-            Some(DocumentStatus {
-                label: harness.wb.messages().text(MessageId::NetlistUpdating),
-                problem: None,
-                opens_problems: false,
-                tooltip: None,
-                finding: None,
-            })
-        );
     }
 
     #[test]
@@ -1630,61 +1439,6 @@ mod tests {
             &harness.state.netlist
         ));
         assert!(!generated_primary_ready_in(&harness.model));
-        assert!(!active_document_available(
-            &harness.model,
-            &harness.state.netlist,
-            &harness.runs
-        ));
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                false,
-                harness.wb.messages()
-            ),
-            None
-        );
-    }
-
-    /// The header counts the errors the check found, of every kind: an
-    /// unknown model or subcircuit is an error, not a syntax error, and a
-    /// warning is not one of them.
-    #[test]
-    fn the_header_counts_errors_of_every_kind_and_leaves_warnings_out() {
-        use crate::state::netlist_diagnostics::{Diagnostic, NetlistDiagnosticCollection};
-        let deck = "* amp\nQ1 c b 0 nosuch\nX1 a b nosub\nR1 a 0 1k\n.op\n.end\n";
-        let mut harness = harness();
-        open_test_deck(&mut harness, deck);
-        let mut warning = Diagnostic::error("R1 has one connection.").with_line(Some(3));
-        warning.severity =
-            crate::workbench::documents::netlist_document::DiagnosticSeverity::Warning;
-        harness.state.netlist.diagnostics = std::sync::Arc::new(
-            NetlistDiagnosticCollection::try_new(
-                vec![
-                    Diagnostic::error("Unknown model 'nosuch' in this deck.").with_line(Some(1)),
-                    Diagnostic::error("Unknown subcircuit `nosub`.").with_line(Some(2)),
-                    warning,
-                ],
-                deck,
-            )
-            .unwrap(),
-        );
-
-        assert_eq!(
-            document_status(
-                &harness.model,
-                &harness.state.netlist,
-                false,
-                harness.wb.messages()
-            ),
-            Some(DocumentStatus {
-                label: "2 errors".to_owned(),
-                problem: Some(Problem::Failure),
-                opens_problems: true,
-                tooltip: None,
-                finding: None,
-            })
-        );
     }
 
     fn ran_owned_deck(deck: &str) -> SourceHarness {
