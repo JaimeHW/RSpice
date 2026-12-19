@@ -396,6 +396,14 @@ impl SourceStep {
         }
     }
 
+    /// What the balance `stamp` adds reads of `adjoint`: the transpose of
+    /// [`SourceStep::stamp`] for a unit `q`.
+    fn stamp_transposed(&self, adjoint: &[Value]) -> Value {
+        let positive = self.rows.0.map_or(0.0, |row| adjoint[row]);
+        let negative = self.rows.1.map_or(0.0, |row| adjoint[row]);
+        self.conductance * (negative - positive)
+    }
+
     /// `end·δx`.
     fn read_end(&self, x: &[Value]) -> Value {
         self.end
@@ -537,7 +545,7 @@ impl Orbit<'_> {
 
     /// [`Orbit::admits_variational`], and where `carrying`, with the code
     /// models event shooting carries whose every move the recurrence
-    /// states. Only the period map's own Jacobian carries them yet.
+    /// states.
     fn admits_recurrence(&self, image: &CapturedTransientState, carrying: bool) -> bool {
         // The continuous stamp alone omits the digital scheduler. Difference
         // full, signature-preserving traversals of a mixed orbit instead.
@@ -571,7 +579,7 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
     ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
-        match self.linearize_traversal(image, z, mesh, None, true)? {
+        match self.linearize_with_noise(image, z, mesh, None)? {
             Some(linearized) => Ok(Some(linearized.recurrence.monodromy()?)),
             None => Ok(None),
         }
@@ -598,20 +606,7 @@ impl Orbit<'_> {
         mesh: &[Value],
         noise: Option<&NoiseCatalog>,
     ) -> Result<Option<Linearized>, SimulationError> {
-        self.linearize_traversal(image, z, mesh, noise, false)
-    }
-
-    /// [`Orbit::linearize_with_noise`], carrying the code models event
-    /// shooting carries where `carrying`.
-    fn linearize_traversal(
-        &self,
-        image: &CapturedTransientState,
-        z: &[Value],
-        mesh: &[Value],
-        noise: Option<&NoiseCatalog>,
-        carrying: bool,
-    ) -> Result<Option<Linearized>, SimulationError> {
-        if !self.admits_recurrence(image, carrying) {
+        if !self.admits_recurrence(image, true) {
             return Ok(None);
         }
         let start = self.basis.write(image, z)?;
@@ -1371,6 +1366,8 @@ pub(super) struct Adjoints {
     latest: Option<usize>,
     /// What a step that starts with no change takes and drops.
     unused: Vec<Value>,
+    /// With respect to `δq` of each code model source.
+    sources: Vec<Value>,
 }
 
 impl Adjoints {
@@ -1410,6 +1407,12 @@ pub(super) struct Work {
 impl Recurrence {
     pub(super) fn dimension(&self) -> usize {
         self.n
+    }
+
+    /// How many coordinates the period's state has: the circuit's unknowns,
+    /// then each code model coordinate of `z`.
+    pub(super) fn state_dimension(&self) -> usize {
+        self.n + self.coordinates.len()
     }
 
     /// How many steps the traversal took.
@@ -1453,8 +1456,42 @@ impl Recurrence {
     }
 
     /// The variations a period starts from, `δx_0` for each of `count`.
+    #[cfg(test)]
     pub(super) fn start(&self, x: Vec<Value>, count: usize) -> Variations {
         self.start_with_sources(x, vec![0.0; self.sources * count], count)
+    }
+
+    /// The variations a period starts from, `count` states of
+    /// [`Recurrence::state_dimension`] values apiece: `δx_0`, then each code
+    /// model coordinate's `δq_0`. A source that is no coordinate of `z` is
+    /// dated inside the period and starts from zero.
+    pub(super) fn start_state(&self, state: &[Value], count: usize) -> Variations {
+        let (n, m) = (self.n, self.sources);
+        let mut x = Vec::with_capacity(n * count);
+        let mut sources = vec![0.0; m * count];
+        for (j, column) in state.chunks_exact(self.state_dimension()).enumerate() {
+            x.extend_from_slice(&column[..n]);
+            for (&source, &value) in self.coordinates.iter().zip(&column[n..]) {
+                sources[j * m + source] = value;
+            }
+        }
+        self.start_with_sources(x, sources, count)
+    }
+
+    /// Each variation's state where `variations` stands, as
+    /// [`Recurrence::start_state`] takes it.
+    pub(super) fn state(&self, variations: &Variations) -> Vec<Value> {
+        let (n, m) = (self.n, self.sources);
+        let mut state = Vec::with_capacity(self.state_dimension() * variations.count);
+        for j in 0..variations.count {
+            state.extend_from_slice(&variations.x[j * n..(j + 1) * n]);
+            state.extend(
+                self.coordinates
+                    .iter()
+                    .map(|&source| variations.sources[j * m + source]),
+            );
+        }
+        state
     }
 
     /// [`Recurrence::start`], with the code model sources' `δq_0`.
@@ -1753,10 +1790,19 @@ impl Recurrence {
         self.steps[index].weights.3
     }
 
-    /// The adjoints at the period's end of the functionals `ȳ·δx_N`, one per
-    /// `n` values of `x`.
-    pub(super) fn end_adjoints(&self, x: Vec<Value>, count: usize) -> Adjoints {
-        let n = self.n;
+    /// The adjoints at the period's end of the functionals of the state
+    /// there, one per [`Recurrence::state_dimension`] values of `state`:
+    /// `δx_N`, then each code model coordinate's `δq_N`.
+    pub(super) fn end_adjoints(&self, state: &[Value], count: usize) -> Adjoints {
+        let (n, m) = (self.n, self.sources);
+        let mut x = Vec::with_capacity(n * count);
+        let mut sources = vec![0.0; m * count];
+        for (j, column) in state.chunks_exact(self.state_dimension()).enumerate() {
+            x.extend_from_slice(&column[..n]);
+            for (&source, &value) in self.coordinates.iter().zip(&column[n..]) {
+                sources[j * m + source] = value;
+            }
+        }
         Adjoints {
             count,
             x,
@@ -1769,20 +1815,30 @@ impl Recurrence {
                 .checked_sub(1)
                 .and_then(|last| self.instant(last)),
             unused: Vec::new(),
+            sources,
         }
     }
 
-    /// The gradient of each functional with respect to `δx_0`, from its
-    /// adjoints at the period's start.
+    /// The gradient of each functional with respect to the period's start
+    /// state, as [`Recurrence::start_state`] takes it, from its adjoints at
+    /// the period's start.
     pub(super) fn start_gradient(&self, adjoints: &Adjoints) -> Vec<Value> {
-        let n = self.n;
-        let mut gradient = adjoints.x.clone();
-        for (earlier, gradient) in adjoints
-            .earlier
+        let (n, m) = (self.n, self.sources);
+        let mut gradient = Vec::with_capacity(self.state_dimension() * adjoints.count);
+        for (j, (x, earlier)) in adjoints
+            .x
             .chunks_exact(n)
-            .zip(gradient.chunks_exact_mut(n))
+            .zip(adjoints.earlier.chunks_exact(n))
+            .enumerate()
         {
-            multiply_transposed(&self.positions, &self.c0, earlier, gradient);
+            let at = gradient.len();
+            gradient.extend_from_slice(x);
+            multiply_transposed(&self.positions, &self.c0, earlier, &mut gradient[at..]);
+            gradient.extend(
+                self.coordinates
+                    .iter()
+                    .map(|&source| adjoints.sources[j * m + source]),
+            );
         }
         gradient
     }
@@ -1798,15 +1854,9 @@ impl Recurrence {
         forcing: &mut Vec<Value>,
         work: &mut Work,
     ) -> Result<(), SimulationError> {
-        let n = self.n;
+        let (n, m) = (self.n, self.sources);
         let count = adjoints.count;
         let step = &self.steps[index];
-        if !step.sources.is_empty() {
-            return Err(SimulationError::Circuit(format!(
-                "the period map's transposed recurrence does not carry the code model \
-                 sources of its step {index}"
-            )));
-        }
         let (g, v1, v2, i1) = step.weights;
         let Adjoints {
             x,
@@ -1814,6 +1864,7 @@ impl Recurrence {
             rate,
             delays,
             latest,
+            sources,
             ..
         } = adjoints;
         let dot = |a: &[Value], b: &[Value]| -> Value { a.iter().zip(b).map(|(a, b)| a * b).sum() };
@@ -1835,6 +1886,29 @@ impl Recurrence {
             multiply_transposed(&self.positions, &step.c, &rate[range.clone()], product);
             for (value, added) in total[range.clone()].iter_mut().zip(product.iter()) {
                 *value += g * added;
+            }
+        }
+        // `δq_end = δq_e + end·δx` with every coupling's `δx += ζ·(end·δx)/(1
+        // − end·ζ)` before it, in reverse: the sources at the step's end read
+        // its final `δx`, and each coupling is transposed last to first.
+        let next = &mut work.sources;
+        next.clone_from(sources);
+        if m > 0 {
+            for j in 0..count {
+                let end = &mut total[j * n..(j + 1) * n];
+                for (s, source) in step.sources.iter().enumerate() {
+                    for &(row, partial) in &source.end {
+                        end[row] += partial * next[j * m + s];
+                    }
+                }
+                for source in step.sources.iter().rev() {
+                    if let Some((response, remaining)) = &source.coupling {
+                        let shift = dot(response, end) / remaining;
+                        for &(row, partial) in &source.end {
+                            end[row] += partial * shift;
+                        }
+                    }
+                }
             }
         }
         let rhs = &mut work.rhs;
@@ -1862,6 +1936,13 @@ impl Recurrence {
         for (b, f) in rhs.iter_mut().zip(forcing.iter()) {
             *b += f;
         }
+        // Each source's current enters the balance the forcing does.
+        for j in 0..count {
+            let balance = &forcing[j * n..(j + 1) * n];
+            for (s, source) in step.sources.iter().enumerate() {
+                next[j * m + s] += source.stamp_transposed(balance);
+            }
+        }
         // `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_p·δτ_p`.
         for (instant, moved) in &step.moves {
             for (delay, rhs) in delays[*instant].iter_mut().zip(rhs.chunks_exact(n)) {
@@ -1881,15 +1962,32 @@ impl Recurrence {
         for (charge, x) in charge.chunks_exact(n).zip(x.chunks_exact_mut(n)) {
             multiply_transposed(&self.positions, charges, charge, x);
         }
+        // `δq_e = carried·δq + Σ rate_p·δτ_p + start·δx_k`.
+        sources.clear();
+        sources.resize(m * count, 0.0);
+        for j in 0..count {
+            for (s, source) in step.sources.iter().enumerate() {
+                let weight = next[j * m + s];
+                sources[j * m + s] = source.carried * weight;
+                for &(instant, rate) in &source.instants {
+                    delays[instant][j] += rate * weight;
+                }
+                for &(row, partial) in &source.start {
+                    x[j * n + row] += partial * weight;
+                }
+            }
+        }
         if let Some(saltation) = &step.saltation {
             let dated = &mut delays[saltation.instant];
             for (j, delay) in dated.iter_mut().enumerate() {
                 let delay = std::mem::take(delay);
                 let range = j * n..(j + 1) * n;
-                // `r = δQ̇_k + history·δτ` and `q = C_k·δx_k + charge·δτ`.
+                // `r = δQ̇_k + history·δτ`, `q = C_k·δx_k + charge·δτ` and
+                // `δq = δq_k + sources·δτ`.
                 let delay = delay
                     + dot(&saltation.history, &rate[range.clone()])
-                    + dot(&saltation.charge, &charge[range.clone()]);
+                    + dot(&saltation.charge, &charge[range.clone()])
+                    + dot(&saltation.sources, &sources[j * m..(j + 1) * m]);
                 // `δτ = ℓ·δx_k`.
                 for &(row, weight) in &saltation.gradient {
                     x[j * n + row] -= weight / saltation.rate * delay;

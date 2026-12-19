@@ -2505,7 +2505,7 @@ c2 x 0 300p
             .fold(moved, |m, d| m.max(d.abs()));
     }
     assert!(moved > 0.0, "the changes move with the start");
-    let mut adjoints = recurrence.end_adjoints(functional.clone(), count);
+    let mut adjoints = recurrence.end_adjoints(&functional, count);
     let mut gradients = vec![Vec::new(); steps];
     for index in (0..steps).rev() {
         recurrence
@@ -2765,10 +2765,31 @@ impl NoisyPeriod {
 /// its edge term included: on the buck's period, whose turn-off moves with
 /// Vc, a random excitation plus Vc's, read at sidebands −2..2 of V(out) and
 /// of the switch node over V(out), which jumps at each change, gives the
-/// same sideband forward and through the transposed periodic response.
+/// same sideband forward and through the transposed periodic response. So
+/// does the peak current-mode buck's, whose comparator and flip-flop the
+/// period carries as code model sources, with VCTL's excitation and the
+/// flip-flop's output over V(out).
 #[test]
 fn the_pnoise_adjoint_is_the_exact_transpose_of_pacs_read() {
-    let case = noisy_period(&buck(2.0), 100.0e3, 100.0e-6, &["Vc"]);
+    let cases = [
+        (buck(2.0), 100.0e-6, "Vc", "sw"),
+        (PEAK_CURRENT_MODE_BUCK.to_owned(), 200.0e-6, "VCTL", "q"),
+    ];
+    let mut worst: Value = 0.0;
+    for (deck, tstab, input, jumping) in cases {
+        let case = noisy_period(&deck, 100.0e3, tstab, &[input]);
+        worst = worst.max(transpose_miss(&case, jumping));
+    }
+    assert!(
+        worst <= 1.0e-12,
+        "the transpose misses the read by {worst:e}"
+    );
+}
+
+/// The largest miss, against the response's own size, between PAC's read
+/// and its transpose of a random excitation plus the case's input, at
+/// sidebands −2..2 of V(out) and of the node `jumping` over V(out).
+fn transpose_miss(case: &NoisyPeriod, jumping: &str) -> Value {
     let n = case.timed.dimension();
     let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
     let mut draw = || {
@@ -2779,7 +2800,7 @@ fn the_pnoise_adjoint_is_the_exact_transpose_of_pacs_read() {
     };
     let excitation: Vec<Value> = case.inputs[0].iter().map(|value| value + draw()).collect();
     assert_eq!(excitation.len(), n);
-    let (out, sw) = (case.unknown("out"), case.unknown("sw"));
+    let (out, sw) = (case.unknown("out"), case.unknown(jumping));
     let mut worst: Value = 0.0;
     for frequency in [1.0e3, 40.0e3] {
         let omega = std::f64::consts::TAU * frequency;
@@ -2802,17 +2823,15 @@ fn the_pnoise_adjoint_is_the_exact_transpose_of_pacs_read() {
             }
         }
     }
-    assert!(
-        worst <= 1.0e-12,
-        "the transpose misses the read by {worst:e}"
-    );
+    worst
 }
 
 /// Every device noise source's transfer to V(out), as PNOISE forms it, is
 /// PAC's from that source, on the buck, boost and discontinuous boost (with
 /// Vc, which moves their turn-off), the closed-loop buck (whose divider and
-/// amplifier noise moves its switch through the loop) and the buck whose
-/// comparator control carries a resistor's noise.
+/// amplifier noise moves its switch through the loop), the buck whose
+/// comparator control carries a resistor's noise, and the peak current-mode
+/// buck, whose noise moves its switch through a comparator and a flip-flop.
 #[test]
 fn every_noise_sources_transfer_through_a_converter_is_pacs() {
     let cases = [
@@ -2836,6 +2855,12 @@ fn every_noise_sources_transfer_through_a_converter_is_pacs() {
             noisy_control_buck(),
             100.0e-6,
             &[][..],
+        ),
+        (
+            "peak current-mode buck",
+            PEAK_CURRENT_MODE_BUCK.to_owned(),
+            200.0e-6,
+            &["VCTL", "VIN"][..],
         ),
     ];
     for (label, deck, tstab, inputs) in cases {
@@ -4033,22 +4058,25 @@ fn a_carried_event_orbit_is_formed_again_under_its_pss_limits() {
 
 /// A peak current-mode buck: its comparator resets the flip-flop that drives
 /// the switch where the sensed current reaches the control, so an input that
-/// reaches the comparator moves the switch's opening. Steps that hold every
-/// instant cannot follow that, and they once answered as though the duty
-/// cycle were fixed: 0 from the control to the output at 1 kHz and
-/// 0.33 − 0.05j from the line, where a transient with a small sine on each
-/// measures 3.469 − 0.937j and −0.0160 + 0.0048j. Held, PAC now refuses an
-/// input that reaches the comparator's input at its change, and PNOISE
-/// refuses noise that does, naming the comparator.
+/// reaches the comparator moves the switch's opening.
+const PEAK_CURRENT_MODE_BUCK: &str = "current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
+     VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+     .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
+     D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
+     RL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+     A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
+
+/// Steps that hold every instant cannot follow the peak current-mode buck's
+/// moving opening, and they once answered as though its duty cycle were
+/// fixed: 0 from the control to the output at 1 kHz and 0.33 − 0.05j from
+/// the line, where a transient with a small sine on each measures
+/// 3.469 − 0.937j and −0.0160 + 0.0048j. Held, as where the PSS rejected
+/// the recurrence, PAC now refuses an input that reaches the comparator's
+/// input at its change, and PNOISE refuses noise that does, naming the
+/// comparator.
 #[test]
 fn held_steps_refuse_an_input_that_moves_a_comparators_change() {
-    let deck = "current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
-         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
-         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
-         D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
-         RL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
-         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
-    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let netlist = Netlist::parse(PEAK_CURRENT_MODE_BUCK).expect("the deck parses");
     let engine = Engine::new(SimulationConfig::default());
     let point = engine
         .run_pss_operating_point_with_abort(
@@ -4058,36 +4086,94 @@ fn held_steps_refuse_an_input_that_moves_a_comparators_change() {
         )
         .expect("the orbit certifies");
     let rejected = point.clone().with_rejected_recurrence();
-    for point in [&point, &rejected] {
-        for input in ["vctl", "vin"] {
-            let config = crate::analysis::PacConfig::new()
-                .with_sweep(1.0e3, 1.0e3, 1)
-                .with_sweep_type(crate::analysis::PacSweepType::Linear)
-                .with_sidebands(0, 0)
-                .with_input_source(input)
-                .with_output_node("out");
-            let refusal = engine
-                .run_pac_from_pss_with_abort(&netlist, config, point, &NoAbort)
-                .expect_err("the input moves the comparator's change")
-                .to_string();
-            assert!(
-                refusal.contains("PAC cannot follow X1.A1"),
-                "{input}: {refusal}"
-            );
-        }
+    for input in ["vctl", "vin"] {
+        let config = crate::analysis::PacConfig::new()
+            .with_sweep(1.0e3, 1.0e3, 1)
+            .with_sweep_type(crate::analysis::PacSweepType::Linear)
+            .with_sidebands(0, 0)
+            .with_input_source(input)
+            .with_output_node("out");
         let refusal = engine
-            .run_pnoise_from_pss_with_abort(
-                &netlist,
-                &[1.0e3],
-                "out",
-                None,
-                Some("vctl"),
-                0,
-                point,
-                &NoAbort,
-            )
-            .expect_err("noise moves the comparator's change")
+            .run_pac_from_pss_with_abort(&netlist, config, &rejected, &NoAbort)
+            .expect_err("the input moves the comparator's change")
             .to_string();
-        assert!(refusal.contains("PNOISE cannot follow X1.A1"), "{refusal}");
+        assert!(
+            refusal.contains("PAC cannot follow X1.A1"),
+            "{input}: {refusal}"
+        );
     }
+    let refusal = engine
+        .run_pnoise_from_pss_with_abort(
+            &netlist,
+            &[1.0e3],
+            "out",
+            None,
+            Some("vctl"),
+            0,
+            &rejected,
+            &NoAbort,
+        )
+        .expect_err("noise moves the comparator's change")
+        .to_string();
+    assert!(refusal.contains("PNOISE cannot follow X1.A1"), "{refusal}");
+}
+
+/// PNOISE on the orbit of the peak current-mode buck with the filter a
+/// current-mode controller puts on its sense voltage, 1 kΩ and 10 pF,
+/// referred to VCTL, carries the comparator and the flip-flop through its
+/// transposed periodic response. Without a filter, the white noise of the
+/// sense resistor, the switch and the diode reaches the comparator's
+/// threshold through nodes that hold no charge, and the instant the
+/// comparator changes samples it: its spread has no bound, and no mesh
+/// settles it. The gain from VCTL that divides the output noise is the
+/// control's transfer, whose square a transient with a small sine on VCTL
+/// measures as |3.468029 − 0.936539j|² = 12.9043 at 1 kHz (5 mV and 10 mV
+/// sines on 12.5 ns and 25 ns steps agree within 3.2e-6). The transfer converges at
+/// first order with the mesh (the unfiltered buck's is 4.4e-4 off its
+/// transient's on the orbit's own mesh, and half that at each halving), so
+/// on the meshes PNOISE runs it is within the relative tolerance, 1e-3, and
+/// its square within (1 + 1e-3 + 3.2e-6/|H|)² − 1.
+#[test]
+fn event_pnoise_refers_a_peak_current_mode_bucks_noise_through_its_comparator() {
+    let deck = PEAK_CURRENT_MODE_BUCK.replace(
+        "ECS cs 0 s1 sw 50\n",
+        "ECS csr 0 s1 sw 50\nRF csr cs 1k\nCF cs 0 10p\n",
+    );
+    assert_ne!(deck, PEAK_CURRENT_MODE_BUCK, "the filter is in the deck");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(200.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let noise = engine
+        .run_pnoise_from_pss_with_abort(
+            &netlist,
+            &[1.0e3],
+            "out",
+            None,
+            Some("vctl"),
+            0,
+            &point,
+            &NoAbort,
+        )
+        .expect("PNOISE follows the comparator's change");
+    let input = noise.input_noise.as_ref().expect("PNOISE refers to VCTL");
+    let gain = noise.output_noise[0] / input[0];
+    let transfer = Complex64::new(3.468029, -0.936539);
+    let reltol = crate::analysis::PacConfig::new().reltol;
+    let bound = (1.0 + reltol + 3.2e-6 / transfer.norm()).powi(2) - 1.0;
+    let miss = (gain / transfer.norm_sqr() - 1.0).abs();
+    eprintln!(
+        "PNOISE's gain {gain:.6}, the transient's {:.6}, miss {miss:.2e} of {bound:.2e}",
+        transfer.norm_sqr()
+    );
+    assert!(
+        miss <= bound,
+        "PNOISE's gain {gain} against {}",
+        transfer.norm_sqr()
+    );
 }

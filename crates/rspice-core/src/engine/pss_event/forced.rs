@@ -196,7 +196,7 @@ impl Orbit<'_> {
         } else {
             recurrence.monodromy()?
         };
-        let n = recurrence.dimension();
+        let n = recurrence.state_dimension();
         let flat = phi.into_iter().flatten().collect();
         Ok(Some(ForcedPeriod {
             recurrence,
@@ -219,7 +219,7 @@ impl Orbit<'_> {
         z: &[Value],
         retained: &[Vec<Value>],
     ) -> Result<Option<Value>, SimulationError> {
-        let n = recurrence.dimension();
+        let n = recurrence.state_dimension();
         if retained.len() != n || retained.iter().any(|row| row.len() != n) {
             return Ok(None);
         }
@@ -233,22 +233,23 @@ impl Orbit<'_> {
                 draw * self.basis.unit(index).scale(z[index])
             })
             .collect();
-        let mut variations = recurrence.start(direction.clone(), 1);
+        let mut variations = recurrence.start_state(&direction, 1);
         let mut work = Work::default();
         for index in 0..recurrence.len() {
             recurrence.advance(index, &mut variations, None, &mut work)?;
         }
+        let end = recurrence.state(&variations);
         let predicted: Vec<Value> = retained
             .iter()
             .map(|row| row.iter().zip(&direction).map(|(a, b)| a * b).sum())
             .collect();
         let scale = predicted
             .iter()
-            .chain(&variations.x)
+            .chain(&end)
             .fold(Value::MIN_POSITIVE, |m, value| m.max(value.abs()));
         let miss = predicted
             .iter()
-            .zip(&variations.x)
+            .zip(&end)
             .fold(0.0, |m: Value, (a, b)| m.max((a - b).abs()));
         Ok(Some(miss / scale))
     }
@@ -256,11 +257,12 @@ impl Orbit<'_> {
 
 impl ForcedPeriod {
     /// One sweep of the recurrence for a block of inputs `u(t) = e^{jωt}`
-    /// driving `excitation`, one per `omegas`, from `starts` (`n` values per
-    /// input), offering every step's index, the block's `δx` before and
-    /// after it (input `i`'s real part in column `2i`, its imaginary part in
-    /// `2i + 1`) and the step's switch delays to `visit`; returns the block
-    /// at the period's end.
+    /// driving `excitation`, one per `omegas`, from `starts` (a state of
+    /// [`Recurrence::state_dimension`] values per input), offering every
+    /// step's index, the block's `δx` before and after it (input `i`'s real
+    /// part in column `2i`, its imaginary part in `2i + 1`) and the step's
+    /// switch delays to `visit`; returns the block's states at the period's
+    /// end.
     fn sweep(
         &self,
         excitation: &[Value],
@@ -268,13 +270,16 @@ impl ForcedPeriod {
         starts: &[Complex64],
         mut visit: impl FnMut(usize, &[Value], &Variations),
     ) -> Result<Vec<Complex64>, SimulationError> {
-        let n = self.recurrence.dimension();
+        let (n, d) = (
+            self.recurrence.dimension(),
+            self.recurrence.state_dimension(),
+        );
         let count = 2 * omegas.len();
-        let mut x = vec![0.0; n * count];
-        for (input, start) in starts.chunks_exact(n).enumerate() {
+        let mut state = vec![0.0; d * count];
+        for (input, start) in starts.chunks_exact(d).enumerate() {
             for (row, value) in start.iter().enumerate() {
-                x[2 * input * n + row] = value.re;
-                x[(2 * input + 1) * n + row] = value.im;
+                state[2 * input * d + row] = value.re;
+                state[(2 * input + 1) * d + row] = value.im;
             }
         }
         let rows: Vec<(usize, Value)> = excitation
@@ -283,7 +288,7 @@ impl ForcedPeriod {
             .enumerate()
             .filter(|(_, value)| *value != 0.0)
             .collect();
-        let mut variations = self.recurrence.start(x, count);
+        let mut variations = self.recurrence.start_state(&state, count);
         let mut forcing = vec![0.0; n * count];
         let mut before = Vec::with_capacity(n * count);
         let mut work = Work::default();
@@ -301,7 +306,8 @@ impl ForcedPeriod {
                 .advance(index, &mut variations, Some(&forcing), &mut work)?;
             visit(index, &before, &variations);
         }
-        Ok(complex_columns(&variations.x, n, omegas.len()))
+        let end = self.recurrence.state(&variations);
+        Ok(complex_columns(&end, d, omegas.len()))
     }
 
     /// Each input's periodic start `x(t₀) = (e^{jωT}I − Φ)⁻¹·r(ω)`, from a
@@ -311,11 +317,11 @@ impl ForcedPeriod {
         excitation: &[Value],
         omegas: &[Value],
     ) -> Result<Vec<Complex64>, SimulationError> {
-        let n = self.recurrence.dimension();
-        let rest = vec![Complex64::new(0.0, 0.0); n * omegas.len()];
+        let d = self.recurrence.state_dimension();
+        let rest = vec![Complex64::new(0.0, 0.0); d * omegas.len()];
         let ends = self.sweep(excitation, omegas, &rest, |_, _, _| {})?;
         let mut starts = Vec::with_capacity(ends.len());
-        for (&omega, r) in omegas.iter().zip(ends.chunks_exact(n)) {
+        for (&omega, r) in omegas.iter().zip(ends.chunks_exact(d)) {
             let rotation = Complex64::from_polar(1.0, omega * self.period);
             let x0 = self
                 .monodromy
@@ -400,10 +406,10 @@ impl ForcedPeriod {
         Ok(spectra)
     }
 
-    /// Where a steady unit of `excitation` leaves every unknown at the
-    /// period's end, its start held.
+    /// Where a steady unit of `excitation` leaves every coordinate of the
+    /// state at the period's end, its start held.
     pub(super) fn driven_end(&self, excitation: &[Value]) -> Result<Vec<Value>, SimulationError> {
-        let rest = vec![Complex64::new(0.0, 0.0); self.recurrence.dimension()];
+        let rest = vec![Complex64::new(0.0, 0.0); self.recurrence.state_dimension()];
         let end = self.sweep(excitation, &[0.0], &rest, |_, _, _| {})?;
         Ok(end.iter().map(|value| value.re).collect())
     }
@@ -508,7 +514,10 @@ impl ForcedPeriod {
         singular: impl Fn(Value) -> SimulationError,
         mut visit: impl FnMut(usize, &[Complex64], &[Complex64]),
     ) -> Result<(), SimulationError> {
-        let n = self.recurrence.dimension();
+        let (n, d) = (
+            self.recurrence.dimension(),
+            self.recurrence.state_dimension(),
+        );
         let steps = self.recurrence.len();
         let count = 2 * functionals.len();
         let inject_points = |point: usize, x: &mut [Value]| {
@@ -531,7 +540,7 @@ impl ForcedPeriod {
         let mut sweep = |end: Vec<Value>,
                          visit: &mut StepVisit<'_>|
          -> Result<Vec<Complex64>, SimulationError> {
-            let mut adjoints = self.recurrence.end_adjoints(end, count);
+            let mut adjoints = self.recurrence.end_adjoints(&end, count);
             inject_points(steps, &mut adjoints.x);
             if let Some(index) = steps.checked_sub(1) {
                 inject_delays(index, adjoints.delays_mut());
@@ -547,19 +556,19 @@ impl ForcedPeriod {
                 }
             }
             let gradient = self.recurrence.start_gradient(&adjoints);
-            Ok(complex_columns(&gradient, n, inputs))
+            Ok(complex_columns(&gradient, d, inputs))
         };
-        let starts = sweep(vec![0.0; n * count], &mut |_, _, _| {})?;
-        let mut end = vec![0.0; n * count];
-        for (p, (&omega, start)) in omegas.iter().zip(starts.chunks_exact(n)).enumerate() {
+        let starts = sweep(vec![0.0; d * count], &mut |_, _, _| {})?;
+        let mut end = vec![0.0; d * count];
+        for (p, (&omega, start)) in omegas.iter().zip(starts.chunks_exact(d)).enumerate() {
             let rotation = Complex64::from_polar(1.0, omega * self.period);
             let closed = self
                 .monodromy
                 .solve(rotation, start.to_vec(), true)
                 .ok_or_else(|| singular(omega))?;
             for (row, value) in closed.iter().enumerate() {
-                end[2 * p * n + row] = value.re;
-                end[(2 * p + 1) * n + row] = value.im;
+                end[2 * p * d + row] = value.re;
+                end[(2 * p + 1) * d + row] = value.im;
             }
         }
         sweep(end, &mut visit)?;
