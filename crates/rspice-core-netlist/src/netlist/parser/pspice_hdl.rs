@@ -2174,7 +2174,14 @@ impl Device {
             None => body.line(format!("on = {data};")),
         }
         body.line(format!("g{index} = g{index} + 32'd1;"));
-        body.open(format!("if (on !== o{index}) begin"));
+        // The bias point solves every digital device in zero delay, and the
+        // run starts from its states (PSpice User's Guide, "Execution order
+        // for standard analyses"): at time zero the output takes its level
+        // at once, rather than staying unknown for its first delay.
+        body.open("if (now == 0) begin");
+        body.line(format!("o{index} = on; m{index} = 0;"));
+        body.close("end");
+        body.open(format!("else if (on !== o{index}) begin"));
         body.line(format!("oc = o{index};"));
         let rule = output
             .rule

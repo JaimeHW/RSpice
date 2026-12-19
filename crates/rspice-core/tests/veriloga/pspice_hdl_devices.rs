@@ -222,9 +222,9 @@ fn freq_waits_for_a_valid_period_and_stops_at_its_error_limit() {
     assert_eq!(warnings(&records), [report(40)]);
 }
 
-/// The event transitions of a digital net after it is first driven, as
-/// (picoseconds, ngspice token). A PINDLY output is unknown, `Us`, until
-/// its first transition lands.
+/// The event transitions of a digital net from when it is first driven, as
+/// (picoseconds, ngspice token). A PINDLY output starts at the level the
+/// bias point gives it, at time zero.
 fn transitions(result: &TransientResult, node: &str) -> Vec<(i64, String)> {
     result
         .digital_trace_named(node)
@@ -252,8 +252,8 @@ fn expect(rows: &[(i64, &str)]) -> Vec<(i64, String)> {
 /// 5 ns otherwise. IN rises alone at 10 ns, and OUT 5 ns later; IN falls as
 /// REF rises at 40 ns, and OUT 18 ns later; IN rises as REF falls at 80 ns,
 /// unclocked; IN falls as REF rises at 100 ns; IN rises as REF rises at
-/// 130 ns, and OUT 13 ns later. OUT first goes low 5 ns after IN is first
-/// driven. DIGMNTYMX=3 takes the maximum delays, 24, 27 and 8 ns, instead.
+/// 130 ns, and OUT 13 ns later. OUT starts low, IN's level at the bias
+/// point. DIGMNTYMX=3 takes the maximum delays, 24, 27 and 8 ns, instead.
 #[test]
 fn a_pindly_case_picks_each_transitions_delay() {
     let deck = |options: &str| {
@@ -274,7 +274,7 @@ fn a_pindly_case_picks_each_transitions_delay() {
     assert_eq!(
         transitions(&result, "OUT"),
         expect(&[
-            (5, "0s"),
+            (0, "0s"),
             (15, "1s"),
             (58, "0s"),
             (85, "1s"),
@@ -286,7 +286,7 @@ fn a_pindly_case_picks_each_transitions_delay() {
     assert_eq!(
         transitions(&result, "OUT"),
         expect(&[
-            (8, "0s"),
+            (0, "0s"),
             (18, "1s"),
             (67, "0s"),
             (88, "1s"),
@@ -297,9 +297,8 @@ fn a_pindly_case_picks_each_transitions_delay() {
 }
 
 /// A PINDLY delay is inertial: a 5 ns pulse through a 10 ns delay never
-/// reaches the output, and a 20 ns one arrives whole, 10 ns late. IN's
-/// first level, held exactly the 10 ns delay before IN rises, lands as IN
-/// rises.
+/// reaches the output, and a 20 ns one arrives whole, 10 ns late. OUT starts
+/// low, IN's level at the bias point.
 #[test]
 fn a_pindly_drops_a_pulse_shorter_than_its_delay() {
     let (result, _) = run(
@@ -313,13 +312,14 @@ fn a_pindly_drops_a_pulse_shorter_than_its_delay() {
     );
     assert_eq!(
         transitions(&result, "OUT"),
-        expect(&[(10, "0s"), (40, "1s"), (60, "0s")])
+        expect(&[(0, "0s"), (40, "1s"), (60, "0s")])
     );
 }
 
 /// A TRISTATE output is Z while its enable is not active, and each
 /// transition to or from Z takes its own delay: Z to 1 7 ns, Z to 0 6 ns,
-/// 1 to Z 4 ns, 0 to Z 3 ns, any other 10 ns. ngspice spells Z `Uz`.
+/// 1 to Z 4 ns, 0 to Z 3 ns, any other 10 ns. OUT starts at Z, since EN is
+/// low at the bias point. ngspice spells Z `Uz`.
 /// Nothing else is on OUT, which stays a digital net, as it is in PSpice:
 /// no converter puts it in the analog system to float while it is Z.
 #[test]
@@ -338,7 +338,7 @@ fn a_pindly_tristate_output_takes_each_z_transitions_delay() {
     assert_eq!(
         transitions(&result, "OUT"),
         expect(&[
-            (10, "Uz"),
+            (0, "Uz"),
             (27, "1s"),
             (50, "0s"),
             (63, "Uz"),
