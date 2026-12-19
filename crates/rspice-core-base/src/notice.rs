@@ -61,6 +61,18 @@ pub enum EngineNotice {
         /// that are not solved yet.
         time: f64,
     },
+    /// PSpice U-devices whose pins at analog nodes convert through RSpice's
+    /// default converters, at each device's DPWR supply, because the deck
+    /// does not define the interface PSpice would put there.
+    DefaultInterfaces {
+        /// The devices, as the engine names them.
+        devices: Vec<String>,
+        /// The I/O models and interface subcircuits they name that the deck
+        /// does not define.
+        missing: Vec<String>,
+        /// The devices among them that name no I/O model.
+        unnamed: Vec<String>,
+    },
 }
 
 /// Where a boundary's unstated supply came from.
@@ -189,6 +201,9 @@ enum NoticeKey {
     ConverterReference {
         element: String,
     },
+    DefaultInterfaces {
+        devices: Vec<String>,
+    },
 }
 
 impl EngineNotice {
@@ -219,6 +234,12 @@ impl EngineNotice {
             },
             Self::ConverterReference { element, .. } => NoticeKey::ConverterReference {
                 element: element.to_ascii_uppercase(),
+            },
+            Self::DefaultInterfaces { devices, .. } => NoticeKey::DefaultInterfaces {
+                devices: devices
+                    .iter()
+                    .map(|name| name.to_ascii_uppercase())
+                    .collect(),
             },
         }
     }
@@ -537,6 +558,30 @@ pub fn boundary_supply(
             kind,
             level,
             from: from.map(str::to_owned),
+        },
+        stated,
+    );
+}
+
+/// Record that the pins of the PSpice U-devices `devices` at analog nodes
+/// convert through RSpice's default converters, because the deck does not
+/// define `missing` and `unnamed` name no I/O model, as the line `stated`
+/// says in prose.
+#[doc(hidden)]
+pub fn default_interfaces(
+    devices: &[String],
+    missing: &[String],
+    unnamed: &[String],
+    stated: LogLine,
+) {
+    if !collecting() {
+        return;
+    }
+    record(
+        EngineNotice::DefaultInterfaces {
+            devices: devices.to_vec(),
+            missing: missing.to_vec(),
+            unnamed: unnamed.to_vec(),
         },
         stated,
     );

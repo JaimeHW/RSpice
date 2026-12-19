@@ -63,10 +63,11 @@ pub const STORAGE_FULL_CODE: &str = "RUN-RESULTS-STORAGE-FULL";
 pub const STORAGE_BUDGET_CODE: &str = "RUN-RESULTS-STORAGE-BUDGET";
 pub const COLUMN_UNREADABLE_CODE: &str = "RUN-RESULTS-COLUMN-UNREADABLE";
 pub const CONVERTER_REFERENCE_CODE: &str = "RUN-CONVERTER-REFERENCE";
+const DEFAULT_INTERFACES_CODE: &str = "RUN-PSPICE-DEFAULT-INTERFACES";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 13] = [
+const NOTICE_CODES: [&str; 14] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -80,6 +81,7 @@ const NOTICE_CODES: [&str; 13] = [
     STORAGE_BUDGET_CODE,
     COLUMN_UNREADABLE_CODE,
     CONVERTER_REFERENCE_CODE,
+    DEFAULT_INTERFACES_CODE,
 ];
 
 /// The analyses, or the sweep points, one record names. Past this many, it
@@ -518,6 +520,21 @@ impl Model {
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, object, located, message, fallback)
                 }
+                EngineNotice::DefaultInterfaces {
+                    devices,
+                    missing,
+                    unnamed,
+                } => {
+                    let located = locate(devices.first().map(String::as_str));
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (
+                        DiagnosticLevel::Info,
+                        devices.join(", "),
+                        located,
+                        default_interfaces_message(devices, missing, unnamed),
+                        fallback,
+                    )
+                }
             },
             RunNotice::TruncationExceeded { first_time, .. } => (
                 DiagnosticLevel::Warning,
@@ -743,6 +760,11 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
                 CONVERTER_REFERENCE_CODE,
                 element.to_ascii_uppercase(),
             ),
+            EngineNotice::DefaultInterfaces { devices, .. } => (
+                BOUNDARY_PRODUCER,
+                DEFAULT_INTERFACES_CODE,
+                devices.join("\u{1f}").to_ascii_uppercase(),
+            ),
         },
         // One condition of the run's stepping, however many analyses and
         // points it covers: the record counts them.
@@ -840,6 +862,47 @@ fn boundary_supply_message(
             from.unwrap_or("its auto-bridge template")
         ),
     }
+}
+
+/// Why the pins of PSpice U-devices at analog nodes convert through RSpice's
+/// default converters rather than the interfaces PSpice would put there.
+fn default_interfaces_message(
+    devices: &[String],
+    missing: &[String],
+    unnamed: &[String],
+) -> String {
+    let listed = |names: &[String], conjunction: &str| match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} {conjunction} {last}", first.join(", ")),
+    };
+    let mut reasons = Vec::new();
+    if !missing.is_empty() {
+        reasons.push(format!(
+            "the deck does not define {}",
+            listed(missing, "or")
+        ));
+    }
+    if !unnamed.is_empty() {
+        reasons.push(format!(
+            "{} {} no I/O model",
+            listed(unnamed, "and"),
+            if unnamed.len() == 1 { "names" } else { "name" }
+        ));
+    }
+    let (devices, supply) = if devices.len() == 1 {
+        (format!("PSpice U-device {}", devices[0]), "its DPWR supply")
+    } else {
+        (
+            format!("PSpice U-devices {}", listed(devices, "and")),
+            "each device's DPWR supply",
+        )
+    };
+    format!(
+        "The pins of {devices} at analog nodes convert through RSpice's default converters, at \
+         {supply}, because {}",
+        reasons.join(", and ")
+    )
 }
 
 /// Where and how often the condition was raised, and the engine's own name
