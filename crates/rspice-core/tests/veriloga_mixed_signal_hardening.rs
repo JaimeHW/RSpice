@@ -579,9 +579,16 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // minimum the cases are written for, with the clock's 250 or 400
         // toggles after a nanosecond of quiet: one point per toggle, 250 and
         // 400, and 38 points over the quiet rest of each.
+        //
+        // Both grids re-measured when the clocks moved back to time zero,
+        // once the first step stopped running over an activation inside the
+        // floor of the origin (these clocks' first toggles, at 20 and 50 fs,
+        // are not inside it). The counts hold: the origin, one point per
+        // toggle (251 and 401 points through the last toggle), and 38 quiet
+        // points after it.
         Pinned::Grid {
             points: 289,
-            grid_hash: 0x84cd_2aba_a928_6fc9,
+            grid_hash: 0x0f47_077d_1f18_7f1b,
         },
     ),
     (
@@ -589,7 +596,7 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         "hardening_toggling_five_minimums",
         Pinned::Grid {
             points: 439,
-            grid_hash: 0x8d67_447b_49df_dc8a,
+            grid_hash: 0x049d_44eb_0757_0450,
         },
     ),
 ];
@@ -6112,13 +6119,10 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
 /// inside the steps that contain it and owes the stepper no point at all: only
 /// an activation the analog side can see is landed on.
 ///
-/// It starts a nanosecond in. The first step of a transient is not shortened
-/// for an activation less than one minimum step after time zero: it runs its
-/// full tenth of a microsecond here and takes every activation inside it with
-/// it, a hundred million of these before the guard below could count one. A
-/// first sample five femtoseconds in is lost that way and one nine
-/// femtoseconds in is landed on the floor, so a nanosecond of quiet keeps the
-/// case about the minimum step rather than the first one.
+/// It starts at time zero. Its first activation, a femtosecond in, is landed
+/// on the floor (see
+/// [`an_activation_inside_the_floor_after_the_origin_lands_on_the_floor`]),
+/// and from there the schedule holds the stepper as it would from any point.
 const FEMTOSECOND_FREE_RUNNING: &str = r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
@@ -6129,14 +6133,159 @@ module femtosecond_free_running(p, n, q);
     reg q;
     integer ticks;
     initial begin q = 1'b0; ticks = 0; end
-    initial begin #1000; forever #0.001 ticks = ticks + (V(p, n) > 1.0); end
+    always #0.001 ticks = ticks + (V(p, n) > 1.0);
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
 "#;
 
+/// A module that samples the solution `samples` times, fifteen femtoseconds
+/// apart from six femtoseconds in, and prints each reading beside the
+/// instant it is due at.
+fn first_step_cadence(samples: usize) -> String {
+    format!(
+        r#"
+`timescale 1ps/1fs
+`include "disciplines.vams"
+module first_step_cadence(p, n, q);
+    inout p, n;
+    electrical p, n;
+    output q;
+    reg q;
+    initial q = 1'b0;
+    initial begin
+        #0.006;
+        repeat ({samples}) begin
+            $display("%.17e %.17e", $abstime, V(p, n));
+            #0.015;
+        end
+    end
+    analog I(p, n) <+ V(p, n) / 1000000.0;
+endmodule
+"#
+    )
+}
+
+/// **Property 4, case e.** An activation less than one floor after the
+/// origin is landed on the floor, and the first step no longer runs over it.
+///
+/// A millisecond run puts the solver's floor at ten femtoseconds, and the
+/// first sample is due six femtoseconds in. After any other point an
+/// activation that close is landed on the floor; at the origin it was not,
+/// because the runtime breakpoint list hides everything within its merge
+/// tolerance of time zero and the fold that lands an activation dropped one
+/// inside the floor. The first step ran its whole 20 ps over this sample and
+/// the three after it, and each read the solution at 20 ps.
+///
+/// `p` is a 1 V/ns ramp, so a reading names the instant it was taken at. The
+/// first sample runs at the floor and reads the solution there. Each later
+/// one is due fifteen femtoseconds after the one before, less than two
+/// floors, so the stepper reaches it in one step at its own instant and the
+/// sample reads the solution there. Up to the last sample the run accepts the
+/// origin, the floor and one point per later sample: `SAMPLES + 1` points.
+#[test]
+fn an_activation_inside_the_floor_after_the_origin_lands_on_the_floor() {
+    const SAMPLES: u64 = 4;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
+    // `delmin = 1e-11 * tmax`, restated because the floor is not observable
+    // from a result.
+    const FLOOR: f64 = 1.0e-14;
+    // The ramp's slope, from `PWL(0 0 2n 2)`.
+    const SLOPE: f64 = 1.0e9;
+
+    let model = ModelFile::new("first_step_cadence", &first_step_cadence(SAMPLES as usize));
+    let deck = format!(
+        "* a sample inside the floor of the origin\n\
+         x1 p 0 q first_step_cadence\n\
+         vp p 0 PWL(0 0 2n 2)\n\
+         rq q 0 10k\n\
+         .va \"{}\" first_step_cadence\n\
+         .tran 1e-4 {TSTOP:e} 0 {MAX_STEP:e}\n\
+         .end\n",
+        model.deck_path()
+    );
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let collector = std::sync::Arc::new(rspice_core::config::HdlOutputCollector::new());
+    let mut config = SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    let result = Engine::new(config)
+        .run_tran(&netlist, TSTOP, MAX_STEP)
+        .expect("the deck runs");
+
+    let femtoseconds = TimeResolution::new(-15).expect("a femtosecond resolution is declarable");
+    let due: Vec<f64> = (0..SAMPLES)
+        .map(|sample| {
+            femtoseconds
+                .ticks_to_seconds(6 + 15 * sample)
+                .expect("a femtosecond tick")
+        })
+        .collect();
+    let last = *due.last().expect("samples are due");
+    let window: Vec<f64> = result
+        .time
+        .iter()
+        .copied()
+        .filter(|time| *time <= last)
+        .collect();
+    assert_eq!(
+        window.len() as u64,
+        SAMPLES + 1,
+        "the origin, the floor and one point per later sample, saw {window:?}"
+    );
+    assert_eq!(window[0], 0.0);
+    assert!(
+        (window[1] - FLOOR).abs() <= 4.0 * f64::EPSILON * FLOOR,
+        "the first sample, due at {:e}s, must be landed on the {FLOOR:e}s floor, saw {:e}s",
+        due[0],
+        window[1]
+    );
+    for (landed, due) in window[2..].iter().zip(&due[1..]) {
+        assert_eq!(
+            landed.to_bits(),
+            due.to_bits(),
+            "every later sample is a point at its own instant: {landed:e}s against {due:e}s"
+        );
+    }
+
+    let readings: Vec<(f64, f64)> = collector
+        .take()
+        .into_iter()
+        .map(|record| {
+            let mut fields = record.text.split_whitespace().map(|field| {
+                field
+                    .parse::<f64>()
+                    .unwrap_or_else(|_| panic!("a printed number: {}", record.text))
+            });
+            let at = fields.next().expect("the instant");
+            let value = fields.next().expect("the reading");
+            (at, value)
+        })
+        .collect();
+    assert_eq!(
+        readings.len() as u64,
+        SAMPLES,
+        "one line per sample: {readings:?}"
+    );
+    for (index, ((at, value), point)) in readings.iter().zip(&window[1..]).enumerate() {
+        assert_eq!(
+            at.to_bits(),
+            due[index].to_bits(),
+            "sample {index} keeps its own tick, {:e}s, and read {at:e}s",
+            due[index]
+        );
+        // The source interpolates its ramp with a few roundings of its own.
+        let expected = SLOPE * point;
+        assert!(
+            (value - expected).abs() <= 8.0 * f64::EPSILON * expected,
+            "sample {index} must read the solution at {point:e}s, {expected:e} V, and read \
+             {value:e} V"
+        );
+    }
+}
+
 /// The same cadence, interrupted: a run of femtosecond activations the solver
-/// cannot resolve, then one picosecond gap it can, for `cycles` cycles after
-/// the same nanosecond of quiet.
+/// cannot resolve, then one picosecond gap it can, for `cycles` cycles from
+/// time zero.
 ///
 /// The gap is a hundred times the ten-femtosecond minimum, so the run advances
 /// a picosecond per cycle and reaches any horizon. Nothing here is
@@ -6157,7 +6306,7 @@ endmodule
 fn interrupted_femtosecond_cadence(sub_minimum_run: usize, cycles: usize) -> String {
     // Each activation samples the solution, as [`FEMTOSECOND_FREE_RUNNING`]'s
     // does, so each is one the stepper lands on.
-    let ticks = "            #0.001 ticks = ticks + (V(p, n) > 1.0);\n".repeat(sub_minimum_run);
+    let ticks = "        #0.001 ticks = ticks + (V(p, n) > 1.0);\n".repeat(sub_minimum_run);
     format!(
         r#"
 `timescale 1ps/1fs
@@ -6169,11 +6318,8 @@ module interrupted_femtosecond_cadence(p, n, q);
     reg q;
     integer ticks;
     initial begin q = 1'b0; ticks = 0; end
-    initial begin
-        #1000;
-        repeat ({cycles}) begin
-{ticks}            #1 ticks = ticks + 1;
-        end
+    initial repeat ({cycles}) begin
+{ticks}        #1 ticks = ticks + 1;
     end
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
@@ -6303,7 +6449,7 @@ fn a_free_running_sub_minimum_schedule_is_refused_by_naming_the_module_that_hold
 /// a single point and no outcome of the run depended on it.
 ///
 /// See [`free_running_deck`] for the millisecond run this configuration
-/// needs. The cadence fills the 1.5 ns after its first nanosecond.
+/// needs. The cadence fills the first 1.5 ns.
 #[test]
 fn a_resolvable_interval_keeps_an_interrupted_sub_minimum_cadence_running() {
     // One cycle is `SUB_MINIMUM_RUN` femtoseconds of unresolvable schedule
@@ -6704,13 +6850,12 @@ fn a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs() {
 /// the boundary and the analog half is one linear resistor: every movement of
 /// `q` is the schedule's, which is what makes the refusals below attributable.
 /// Given a count of `toggles`, the clock stops after them, so a run that has
-/// to reach `tstop` spends the rest of it in a few long steps. It starts after
-/// a nanosecond of quiet analog time, for the reason [`FEMTOSECOND_FREE_RUNNING`]
-/// gives.
+/// to reach `tstop` spends the rest of it in a few long steps. It starts at
+/// time zero.
 fn toggling_clock_source(delay_ps: &str, toggles: Option<usize>) -> String {
     let clock = toggles.map_or_else(
-        || format!("initial begin #1000; forever #{delay_ps} q = ~q; end"),
-        |toggles| format!("initial begin #1000; repeat ({toggles}) #{delay_ps} q = ~q; end"),
+        || format!("initial forever #{delay_ps} q = ~q;"),
+        |toggles| format!("initial repeat ({toggles}) #{delay_ps} q = ~q;"),
     );
     format!(
         r#"

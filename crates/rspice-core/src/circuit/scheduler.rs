@@ -106,6 +106,17 @@ impl Activation<'_> {
 ///   at the floor. The code-model queue is not filtered that way: a coupled
 ///   event is landed whatever the floor is, and where it lands is
 ///   `landed_veriloga_event_time`'s question rather than this one's.
+/// - The landing target at a run's origin ([`Self::origin_landing`]) takes the
+///   HDL activations inside the floor as well. After a landing, the runtime
+///   breakpoint list carries an activation that close, and the step is cut
+///   onto it. At the origin no breakpoint has been solved, and the list hides
+///   everything within its merge tolerance (ten floors) of time zero. The
+///   first step then ran its full length over the activation and every one
+///   after it. A module sampling the solution every 20 fs from 6 fs, in a run
+///   whose floor is 10 fs, took all four samples inside a 20 ps first step.
+///   Each read the solution at 20 ps. Landed here, the activation is put on
+///   the floor (`landed_veriloga_event_time`), as one inside the floor after
+///   any other point is.
 /// - The sub-minimum schedule bound ([`Self::scheduled`]) asks whose schedule
 ///   is pacing the accepted points, so *both* lanes are filtered by one rule
 ///   instead: an activation is only one at all if it is strictly after the
@@ -130,6 +141,9 @@ pub(crate) enum ActivationLanes {
         accepted_time: Value,
         hard_min_dt: Value,
     },
+    /// Every coupled code-model event, and every HDL activation strictly after
+    /// the run's origin, the ones inside the floor included.
+    OriginLanding { accepted_time: Value },
 }
 
 impl ActivationLanes {
@@ -146,10 +160,17 @@ impl ActivationLanes {
         }
     }
 
+    /// The lanes the fold at a run's origin must land a point on.
+    pub(crate) const fn origin_landing(accepted_time: Value) -> Self {
+        Self::OriginLanding { accepted_time }
+    }
+
     /// Whether an HDL activation at `seconds` is one this question counts.
     fn admits_hdl(self, seconds: Value) -> bool {
         match self {
-            Self::Scheduled { accepted_time } => seconds > accepted_time,
+            Self::Scheduled { accepted_time } | Self::OriginLanding { accepted_time } => {
+                seconds > accepted_time
+            }
             Self::Landing {
                 accepted_time,
                 hard_min_dt,
@@ -162,7 +183,7 @@ impl ActivationLanes {
     fn admits_xspice(self, seconds: Value) -> bool {
         match self {
             Self::Scheduled { accepted_time } => seconds > accepted_time,
-            Self::Landing { .. } => true,
+            Self::Landing { .. } | Self::OriginLanding { .. } => true,
         }
     }
 }

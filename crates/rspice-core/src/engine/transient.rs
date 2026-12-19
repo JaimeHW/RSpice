@@ -241,10 +241,13 @@ fn xyce_iteration_retry_timestep(rejected_dt: Value, hard_min_dt: Value, max_dt:
 /// event owns it rather than a discrete activation
 /// ([`BreakpointLanding::AnalogModelEvent`]), and whether a discrete activation
 /// is among the instants it serves.
+///
+/// `origin` is the fresh run's fold at time zero, where an HDL activation
+/// inside the floor is landed too (`circuit::ActivationLanes::origin_landing`).
 fn accepted_veriloga_event_time(
     circuit: &mut crate::circuit::CircuitData,
     floor_grid: &mut FloorLandingGrid,
-    accepted_time: Value,
+    (accepted_time, origin): (Value, bool),
     hard_min_dt: Value,
     (stop_time, max_step): (Value, Value),
     next_breakpoint: Option<Value>,
@@ -280,7 +283,11 @@ fn accepted_veriloga_event_time(
     // The scheduler answers for both lanes on one rule, which is where the
     // reachability filter and the coupling test now live: see
     // `circuit::ActivationLanes::landing`.
-    let lanes = crate::circuit::ActivationLanes::landing(accepted_time, hard_min_dt);
+    let lanes = if origin {
+        crate::circuit::ActivationLanes::origin_landing(accepted_time)
+    } else {
+        crate::circuit::ActivationLanes::landing(accepted_time, hard_min_dt)
+    };
     let activation = circuit
         .next_activation(lanes)?
         .map(crate::circuit::Activation::seconds);
@@ -6895,7 +6902,7 @@ impl Engine {
                 ) = accepted_veriloga_event_time(
                     &mut circuit,
                     &mut veriloga_floor_grid,
-                    resume_time,
+                    (resume_time, true),
                     timestep.hard_min_dt(),
                     (tstop, max_step),
                     breakpoints.next_after(resume_time),
@@ -7522,7 +7529,7 @@ impl Engine {
             ) = accepted_veriloga_event_time(
                 &mut circuit,
                 &mut veriloga_floor_grid,
-                resume_time,
+                (resume_time, false),
                 timestep.hard_min_dt(),
                 (tstop, max_step),
                 breakpoints.next_after(resume_time),
@@ -7544,7 +7551,7 @@ impl Engine {
             ) = accepted_veriloga_event_time(
                 &mut circuit,
                 &mut veriloga_floor_grid,
-                resume_time,
+                (resume_time, false),
                 timestep.hard_min_dt(),
                 (tstop, max_step),
                 breakpoints.next_after(resume_time),
@@ -13287,7 +13294,7 @@ impl Engine {
                     ) = accepted_veriloga_event_time(
                         &mut circuit,
                         &mut veriloga_floor_grid,
-                        t,
+                        (t, false),
                         timestep.hard_min_dt(),
                         (tstop, max_step),
                         breakpoints.next_after(t),
@@ -14131,7 +14138,7 @@ impl Engine {
             ) = accepted_veriloga_event_time(
                 &mut circuit,
                 &mut veriloga_floor_grid,
-                t,
+                (t, false),
                 timestep.hard_min_dt(),
                 (tstop, max_step),
                 breakpoints.next_after(t),
