@@ -441,7 +441,13 @@ impl Reread {
             });
         if current {
             if self.undoable {
-                take_disk_text(model, netlist, self.include.as_deref(), change);
+                take_disk_text(
+                    model,
+                    netlist,
+                    self.include.as_deref(),
+                    change,
+                    self.messages,
+                );
             } else {
                 self.replace_text(model, netlist, change);
             }

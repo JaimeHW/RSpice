@@ -207,7 +207,7 @@ impl NetlistEditJournalEntry {
 /// What a step of the netlist page's history did, as Undo and Redo name it.
 #[derive(Debug, Clone)]
 enum EditDescription {
-    /// A step its maker gave no name: a file read again from disk.
+    /// A step its maker gave no name.
     Unnamed,
     /// A step its maker named, such as a rename.
     Named(String),

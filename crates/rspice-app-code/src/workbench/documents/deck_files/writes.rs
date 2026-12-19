@@ -62,7 +62,6 @@ impl FileSave {
             }
             SaveScope::Unsaved => unsaved(&|_| true),
         };
-        let several = scope != SaveScope::Front;
         for (_, file) in &files {
             if file.pending_save.is_some() {
                 return Err(
@@ -82,7 +81,7 @@ impl FileSave {
             .collect();
         let edits = requested.clone();
         let snapshot = deck.clone();
-        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel, several))
+        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel))
             .map_err(|error| error.text(messages))?;
         for edit in &requested {
             if let Some(file) = deck.file_mut(edit.include.as_deref()) {
@@ -108,7 +107,6 @@ fn save(
     edits: Vec<EditedFile>,
     messages: MessageCatalog,
     cancel: Cancel,
-    several: bool,
 ) -> Result<SavedBeforeRun, JobError> {
     let mut seen = HashMap::new();
     for file in std::iter::once(&snapshot.root).chain(&snapshot.includes) {
@@ -123,6 +121,7 @@ fn save(
     let _guard = hold_deck_files();
     let mut saved = SavedBeforeRun::default();
     let mut written = HashMap::new();
+    let mut stopped_at = None;
     for mut file in edits {
         let key = file_identity(&file.path);
         let result = if saved.refusal.is_some() {
@@ -147,15 +146,14 @@ fn save(
                     Some(wrote)
                 }
                 Err(why) => {
-                    let why = why.text(messages);
-                    saved.refusal = Some(if several {
-                        messages.format(
-                            MessageId::NetlistSaveStoppedAt,
-                            &[("name", &file_name(&file.path)), ("why", &why)],
-                        )
-                    } else {
-                        why
+                    // Every other reason names the file; a cancel does not.
+                    saved.refusal = Some(match why {
+                        JobError::Cancelled => {
+                            not_saved(messages, &file_name(&file.path), &why.text(messages))
+                        }
+                        why => why.text(messages),
                     });
+                    stopped_at = Some((saved.files.len(), key));
                     None
                 }
             }
@@ -164,6 +162,33 @@ fn save(
             mark_committed(&file.path, file.save, stamp);
         }
         saved.files.push((file, result));
+    }
+    // The files the stop left unsaved, each named once: a file written
+    // under another path was saved.
+    if let (Some((at, stopped)), Some(refusal)) = (stopped_at, saved.refusal.as_mut()) {
+        let mut named = std::collections::HashSet::from([stopped]);
+        let unsaved: Vec<_> = saved.files[at + 1..]
+            .iter()
+            .filter(|(file, _)| {
+                let key = file_identity(&file.path);
+                !written.contains_key(&key) && named.insert(key)
+            })
+            .map(|(file, _)| file_name(&file.path))
+            .collect();
+        let either = match unsaved.as_slice() {
+            [] => None,
+            [name] => {
+                Some(messages.format(MessageId::NetlistFileNotSavedEither, &[("name", name)]))
+            }
+            names => Some(messages.format(
+                MessageId::NetlistFilesNotSavedEither,
+                &[("names", &names.join(", "))],
+            )),
+        };
+        if let Some(either) = either {
+            refusal.push(' ');
+            refusal.push_str(&either);
+        }
     }
     Ok(saved)
 }

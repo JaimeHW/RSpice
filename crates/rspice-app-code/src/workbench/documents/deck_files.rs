@@ -1036,7 +1036,7 @@ fn take_look(
         OnDisk::Changed(change) => {
             file.deleted = false;
             let name = file.name();
-            take_disk_text(model, netlist, include, change);
+            take_disk_text(model, netlist, include, change, messages);
             Some(messages.format(MessageId::NetlistDeckReloadedChanged, &[("name", &name)]))
         }
     }
@@ -1104,6 +1104,7 @@ fn take_disk_text(
     netlist: &mut NetlistDocumentState,
     include: Option<&str>,
     change: DiskChange,
+    messages: MessageCatalog,
 ) {
     let Some(original) = netlist
         .open_deck
@@ -1122,10 +1123,11 @@ fn take_disk_text(
     // The tab's text and the text read, shared: what the tab held is what
     // Undo puts back, and nothing of either is copied.
     let replacement = OwnedNetlistReplacement::of_texts(include, original, text, 1);
-    let _ = crate::workbench::documents::netlist_document::apply_deck_replacements(
+    let _ = crate::workbench::documents::netlist_document::apply_deck_replacements_as(
         model,
         netlist,
         vec![replacement],
+        messages.text(MessageId::NetlistRereadStep),
     );
     if let Some(file) = netlist
         .open_deck
@@ -1163,7 +1165,7 @@ pub fn reload_from_disk(
         .disk_change
         .take()
         .ok_or_else(|| nothing_newer(messages, file))?;
-    take_disk_text(model, netlist, include, *change);
+    take_disk_text(model, netlist, include, *change, messages);
     Ok(())
 }
 

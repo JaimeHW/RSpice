@@ -542,13 +542,13 @@ impl RSpiceApp {
             .as_deref()
             .filter(|choice| choice.answer.is_none())
         {
-            let (title, sentence, names) =
-                choice.words(&self.state.code.netlist, self.state.workbench.messages());
+            let messages = self.state.workbench.messages();
+            let (title, sentence, names) = choice.words(&self.state.code.netlist, messages);
             if choice.reverts() {
-                let answer = Dialog::new(title, "Revert")
+                let answer = Dialog::new(title, messages.text(MessageId::CommonRevert))
                     .description(sentence.clone())
                     .size(DialogSize::Confirmation)
-                    .ghost("Cancel")
+                    .ghost(messages.text(MessageId::CommonCancel))
                     .show(_ctx, |ui| deck_question(ui, &sentence, &names));
                 match answer {
                     DialogChoice::Primary => {
@@ -565,12 +565,12 @@ impl RSpiceApp {
             }
             // The question every save prompt in the application asks, in
             // its words.
-            let answer = Dialog::new(title, "Save")
+            let answer = Dialog::new(title, messages.text(MessageId::CommonSave))
                 .description(sentence.clone())
                 .size(DialogSize::Confirmation)
-                .secondary("Don't save")
+                .secondary(messages.text(MessageId::CommonDontSave))
                 .secondary_leading()
-                .ghost("Cancel")
+                .ghost(messages.text(MessageId::CommonCancel))
                 .show(_ctx, |ui| deck_question(ui, &sentence, &names));
             match answer {
                 DialogChoice::Primary => self.state.answer_deck_choice(DeckAnswer::Save),
@@ -621,7 +621,7 @@ fn show_save_as(
     use rspice_ui_kit::widgets::{Button, DialogHintTone, DialogInitialFocus};
     let mut dialog = Dialog::new(
         messages.text(MessageId::NetlistSaveDeckAsTitle),
-        messages.text(MessageId::NetlistSaveAsSave),
+        messages.text(MessageId::CommonSave),
     )
     .description(messages.text(MessageId::NetlistSaveAsFormDescription))
     .size(DialogSize::CommandFormColumns)

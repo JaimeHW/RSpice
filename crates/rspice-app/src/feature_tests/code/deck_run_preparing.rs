@@ -255,7 +255,7 @@ fn block_the_save(folder: &Folder) -> String {
     let mut read_only = std::fs::metadata(&path).expect("the deck").permissions();
     read_only.set_readonly(true);
     std::fs::set_permissions(&path, read_only).expect("read-only");
-    "amp.cir was not saved: The destination is read-only.".to_owned()
+    "amp.cir was not saved. The destination is read-only.".to_owned()
 }
 
 /// Run saves the deck's edits away from the press: the file is as it was
