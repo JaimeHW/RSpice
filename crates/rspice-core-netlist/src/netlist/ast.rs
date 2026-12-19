@@ -1023,10 +1023,11 @@ impl ElectronicLoadMode {
     }
 }
 
-/// The LTspice special-function devices, named by the model token of their
-/// `A` line. LTspice accepts exactly these names there; its symbol names
-/// (`INV`, `SCHMTINV`, `DIFFSCHMITT`, ...) select a device and its terminals
-/// but are not model tokens.
+/// The special-function devices, named by the model token of their `A`
+/// line: LTspice's, which LTspice accepts exactly there (its symbol names,
+/// `INV`, `SCHMTINV`, `DIFFSCHMITT`, ..., select a device and its terminals
+/// but are not model tokens), and RSpice's own D, JK and T flip-flops, which
+/// the functional library's flip-flops run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecialFunction {
     Buf,
@@ -1042,10 +1043,16 @@ pub enum SpecialFunction {
     Modulator,
     Varistor,
     Ota,
+    /// RSpice's D flip-flop, `DFF`.
+    Dff,
+    /// RSpice's JK flip-flop, `JKFF`.
+    Jkff,
+    /// RSpice's T flip-flop, `TFF`.
+    Tff,
 }
 
 impl SpecialFunction {
-    const ALL: [SpecialFunction; 13] = [
+    const ALL: [SpecialFunction; 16] = [
         Self::Buf,
         Self::And,
         Self::Or,
@@ -1059,10 +1066,13 @@ impl SpecialFunction {
         Self::Modulator,
         Self::Varistor,
         Self::Ota,
+        Self::Dff,
+        Self::Jkff,
+        Self::Tff,
     ];
 
-    /// The model token LTspice reads for this device.
-    pub fn ltspice_name(self) -> &'static str {
+    /// The model token an `A` line names this device by.
+    pub fn model_token(self) -> &'static str {
         match self {
             Self::Buf => "BUF",
             Self::And => "AND",
@@ -1077,6 +1087,9 @@ impl SpecialFunction {
             Self::Modulator => "MODULATOR",
             Self::Varistor => "VARISTOR",
             Self::Ota => "OTA",
+            Self::Dff => "DFF",
+            Self::Jkff => "JKFF",
+            Self::Tff => "TFF",
         }
     }
 
@@ -1092,7 +1105,7 @@ impl SpecialFunction {
     pub(crate) fn from_model_token(token: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
-            .find(|function| token.eq_ignore_ascii_case(function.ltspice_name()))
+            .find(|function| token.eq_ignore_ascii_case(function.model_token()))
     }
 
     /// Whether instance parameter `name` is a noise density, which the noise

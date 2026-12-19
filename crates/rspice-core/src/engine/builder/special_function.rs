@@ -1,4 +1,5 @@
-//! Elaboration of the LTspice special-function devices.
+//! Elaboration of the special-function devices: LTspice's, and RSpice's own
+//! D, JK and T flip-flops.
 //!
 //! Each instance runs as an analog behavioral model on the code-model host.
 //! Inputs are differential voltage ports against the device common. Each
@@ -193,7 +194,10 @@ pub(super) fn build(
         | SpecialFunction::Schmitt
         | SpecialFunction::DFlop
         | SpecialFunction::SrFlop
-        | SpecialFunction::Counter => {
+        | SpecialFunction::Counter
+        | SpecialFunction::Dff
+        | SpecialFunction::Jkff
+        | SpecialFunction::Tff => {
             let (model, ports) = logic_device(element, &terminals, function, params)?;
             let cout = model.stage.cout;
             Hosted {
@@ -488,22 +492,25 @@ enum Decision {
 mod slot {
     /// The output word the device's inputs call for.
     pub(super) const DESIRED: usize = 0;
-    /// When that word took hold.
+    /// When `Q`'s level in that word was called for.
     pub(super) const SINCE: usize = 1;
     /// The output word the outputs are driven toward.
     pub(super) const LEVEL: usize = 2;
     /// The `Q` and `_Q` source positions above the common.
     pub(super) const Q: usize = 3;
     pub(super) const QB: usize = 4;
-    /// A flip-flop's Q or a counter's count.
+    /// A flip-flop's Q (and a JKFF's or TFF's latch) or a counter's count.
     pub(super) const STATE: usize = 5;
     /// Each input's value, for edges and threshold crossings.
     pub(super) const INPUTS: usize = 6;
-    /// When the word the outputs last switched to took hold: their edge is
-    /// `Td` after it, and a later word that has not reached its own edge
-    /// leaves it as it was.
+    /// When `Q`'s level it last switched to was called for: its edge is `Td`
+    /// after it, and a later level that has not reached its own edge leaves
+    /// it as it was.
     pub(super) const SWITCHED: usize = INPUTS + 5;
-    pub(super) const COUNT: usize = SWITCHED + 1;
+    /// `_Q`'s own [`SINCE`] and [`SWITCHED`].
+    pub(super) const SINCE_QB: usize = SWITCHED + 1;
+    pub(super) const SWITCHED_QB: usize = SWITCHED + 2;
+    pub(super) const COUNT: usize = SWITCHED + 3;
 }
 
 const INPUT_PORTS: [&str; 5] = ["in1", "in2", "in3", "in4", "in5"];
@@ -517,6 +524,49 @@ fn bits(word: Value) -> (bool, bool) {
     (word % 2.0 >= 1.0, word >= 2.0)
 }
 
+/// One output of a logic device: its ports and the slots its source and its
+/// timing live in. Each output switches `Td` after its own level was called
+/// for, so `Q` and `_Q` time their edges apart when they change apart, as a
+/// D flip-flop's do as its preset and clear overlap.
+#[derive(Clone, Copy)]
+struct Output {
+    sense: &'static str,
+    drive: &'static str,
+    /// Whether this is `Q` (terminal 7) rather than `_Q` (terminal 6).
+    q: bool,
+    source: usize,
+    since: usize,
+    switched: usize,
+}
+
+impl Output {
+    /// This output's level in an output word.
+    fn bit(self, word: Value) -> bool {
+        let (q, qb) = bits(word);
+        if self.q { q } else { qb }
+    }
+}
+
+/// `_Q` and `Q`, in terminal order.
+const OUTPUTS: [Output; 2] = [
+    Output {
+        sense: "vqb",
+        drive: "qb",
+        q: false,
+        source: slot::QB,
+        since: slot::SINCE_QB,
+        switched: slot::SWITCHED_QB,
+    },
+    Output {
+        sense: "vq",
+        drive: "q",
+        q: true,
+        source: slot::Q,
+        since: slot::SINCE,
+        switched: slot::SWITCHED,
+    },
+];
+
 struct LogicModel {
     name: &'static str,
     decision: Decision,
@@ -526,9 +576,42 @@ struct LogicModel {
 }
 
 impl LogicModel {
+    /// The value input `index` reads against its threshold: a DFF's, JKFF's
+    /// or TFF's PRE and CLR as `Pclevel` reads them, any other input as its
+    /// voltage.
+    fn read_input(&self, ctx: &CmContext, index: usize) -> Value {
+        let voltage = ctx.input(INPUT_PORTS[index]);
+        match &self.decision {
+            Decision::Sequential { device, .. } if self.reads_preset_clear(index) => {
+                device.preset_clear(voltage)
+            }
+            _ => voltage,
+        }
+    }
+
+    /// Whether input `index` is a DFF's, JKFF's or TFF's PRE or CLR.
+    fn reads_preset_clear(&self, index: usize) -> bool {
+        matches!(
+            &self.decision,
+            Decision::Sequential { device, .. }
+                if index >= 3 && matches!(device.function, SequentialFunction::Clocked(_))
+        )
+    }
+
+    /// The logic level of each used input among `inputs`, as a sequential
+    /// device reads them; `None` for an unused one.
+    fn levels(device: &Sequential, used: [bool; 5], inputs: &[Value; 5]) -> [Option<bool>; 5] {
+        let mut levels = [None; 5];
+        for index in (0..5).filter(|&index| used[index]) {
+            levels[index] = Some(inputs[index] >= device.reference);
+        }
+        levels
+    }
+
     /// The input values, the output word and the sequential state, given the
     /// accepted word and state. A flip-flop or counter keeps its initial
-    /// state through the operating point.
+    /// state through the operating point, and there a DFF's, JKFF's or
+    /// TFF's outputs show that state whatever PRE and CLR say.
     fn decide(
         &self,
         ctx: &CmContext,
@@ -555,22 +638,23 @@ impl LogicModel {
                 (inputs, word(high, !high), 0.0)
             }
             Decision::Sequential { device, used } => {
-                let (mut before, mut now) = ([None; 5], [None; 5]);
-                for (index, port) in INPUT_PORTS.iter().enumerate() {
-                    if used[index] {
-                        inputs[index] = ctx.input(port);
-                        let previous = ctx.state_prev(slot::INPUTS + index);
-                        before[index] = Some(previous >= device.reference);
-                        now[index] = Some(inputs[index] >= device.reference);
-                    }
+                let mut previous = [0.0; 5];
+                for index in (0..5).filter(|&index| used[index]) {
+                    inputs[index] = self.read_input(ctx, index);
+                    previous[index] = ctx.state_prev(slot::INPUTS + index);
                 }
-                let state = if operating_point {
-                    u32::from(self.stage.initial == Some(true))
+                let now = Self::levels(device, *used, &inputs);
+                let (state, both) = if operating_point {
+                    (device.initial_state(), false)
                 } else {
-                    device.next(state as u32, before, now)
+                    let before = Self::levels(device, *used, &previous);
+                    (
+                        device.next(state as u32, before, now),
+                        device.both_active(now),
+                    )
                 };
                 let (q, qb) = device.outputs(state);
-                (inputs, word(q, qb), Value::from(state))
+                (inputs, word(q || both, qb || both), Value::from(state))
             }
         }
     }
@@ -613,13 +697,13 @@ impl LogicModel {
         latest
     }
 
-    /// The used outputs as (sense port, drive port, is `Q`).
-    fn output_ports(&self) -> impl Iterator<Item = (&'static str, &'static str, bool)> + '_ {
-        [("vqb", "qb", false), ("vq", "q", true)]
+    /// The used outputs.
+    fn output_ports(&self) -> impl Iterator<Item = Output> + '_ {
+        OUTPUTS
             .into_iter()
             .zip(self.outputs)
             .filter(|(_, used)| *used)
-            .map(|(ports, _)| ports)
+            .map(|(output, _)| output)
     }
 
     /// Whether the source at `x`, moving toward the `high` level, is still on
@@ -662,9 +746,10 @@ impl CodeModel for LogicModel {
                 .iter()
                 .map(|name| PortSpec::input(*name, PortType::DifferentialVoltage).nullable())
                 .collect();
-            for (sense, drive) in [("vqb", "qb"), ("vq", "q")] {
-                ports.push(PortSpec::input(sense, PortType::DifferentialVoltage).nullable());
-                ports.push(PortSpec::output(drive, PortType::DifferentialCurrent).nullable());
+            for output in OUTPUTS {
+                ports.push(PortSpec::input(output.sense, PortType::DifferentialVoltage).nullable());
+                ports
+                    .push(PortSpec::output(output.drive, PortType::DifferentialCurrent).nullable());
             }
             ports
         })
@@ -713,27 +798,27 @@ impl CodeModel for LogicModel {
         let mut reals = Vec::new();
         let mut busy = desired != level;
         let slews = self.stage.trise > 0.0 || self.stage.tfall > 0.0;
-        let (high, high_b) = bits(level);
-        for (_, _, true_output) in self.output_ports() {
-            let (name, ramp, source, high) = if true_output {
-                ("Q", "Q ramping", slot::Q, high)
+        for output in self.output_ports() {
+            let (name, ramp) = if output.q {
+                ("Q", "Q ramping")
             } else {
-                ("_Q", "_Q ramping", slot::QB, high_b)
+                ("_Q", "_Q ramping")
             };
-            let ramping = self.ramping(ctx.state_prev(source), high);
+            let ramping = self.ramping(ctx.state_prev(output.source), output.bit(level));
             busy |= ramping;
             words.push((ramp, u64::from(ramping)));
             if slews {
-                reals.push((name, source, None));
+                reals.push((name, output.source, None));
             }
         }
         Some(XspiceEventState { words, reals, busy })
     }
 
     fn restart_event_inputs(&self, ctx: &mut CmContext) {
-        for (index, port) in INPUT_PORTS.iter().enumerate() {
+        for index in 0..5 {
             if self.used_inputs()[index] {
-                ctx.set_initial_state(slot::INPUTS + index, ctx.input(port));
+                let value = self.read_input(ctx, index);
+                ctx.set_initial_state(slot::INPUTS + index, value);
             }
         }
     }
@@ -742,13 +827,24 @@ impl CodeModel for LogicModel {
         let desired = ctx.state_prev(slot::DESIRED);
         let accepted = |index: usize| ctx.state_prev(slot::INPUTS + index);
         // Each used input whose crossing alone would change the decision, with
-        // the way it crosses from the accepted side.
+        // the way it crosses from the accepted side. A PRE or CLR read
+        // reflected (`Pclevel` below 0.5) crosses its voltage the other way,
+        // and one read at no level (0.5) changes nothing.
         let mut thresholds = Vec::new();
         let mut push = |index: usize, level: Value| {
+            let mut rising = accepted(index) < level;
+            if let Decision::Sequential { device, .. } = &self.decision
+                && self.reads_preset_clear(index)
+            {
+                if device.preset_clear_level == 0.5 {
+                    return;
+                }
+                rising ^= device.preset_clear_level < 0.5;
+            }
             thresholds.push(XspiceInputThreshold {
                 port: INPUT_PORTS[index],
                 level,
-                rising: Some(accepted(index) < level),
+                rising: Some(rising),
             });
         };
         match &self.decision {
@@ -785,7 +881,13 @@ impl CodeModel for LogicModel {
                 };
                 let before = levels(None);
                 for index in (0..5).filter(|&index| used[index]) {
-                    if device.next(state, before, levels(Some(index))) != state {
+                    let now = levels(Some(index));
+                    let next = device.next(state, before, now);
+                    let (q, qb) = device.outputs(next);
+                    let both = device.both_active(now);
+                    // The reference reads as itself through `Pclevel`, so a
+                    // PRE or CLR crosses its voltage there too.
+                    if next != state || word(q || both, qb || both) != desired {
                         push(index, device.reference);
                     }
                 }
@@ -803,20 +905,16 @@ impl CodeModel for LogicModel {
         let stage = &self.stage;
         let read = |state: &[Value], slot: usize| state.get(slot).copied().unwrap_or(0.0);
         let (was_level, level) = (read(start, slot::LEVEL), read(end, slot::LEVEL));
-        // The output switched inside the step where its word changed, at its
-        // edge: the delay after the instant its change was dated from.
-        let switched = level != was_level;
-        let since = read(end, slot::SWITCHED);
-        let edge = since + stage.delay;
-        let ((from, from_b), (to, to_b)) = (bits(was_level), bits(level));
         self.output_ports()
-            .map(|(_, drive, true_output)| {
-                let (slot, from, to) = if true_output {
-                    (slot::Q, from, to)
-                } else {
-                    (slot::QB, from_b, to_b)
-                };
-                let x = read(start, slot);
+            .map(|output| {
+                // The output switched inside the step where its level changed,
+                // at its edge: the delay after the instant its change was
+                // dated from.
+                let (from, to) = (output.bit(was_level), output.bit(level));
+                let switched = from != to;
+                let since = read(end, output.switched);
+                let edge = since + stage.delay;
+                let x = read(start, output.source);
                 let (carried, intervals) = if switched {
                     let (moved, at_moved, before) = stage.slew_partials(x, from, edge - from_time);
                     let (_, carried, after) = stage.slew_partials(moved, to, to_time - edge);
@@ -839,8 +937,8 @@ impl CodeModel for LogicModel {
                     )
                 };
                 XspiceEventSource {
-                    drives: vec![(drive, stage.source_conductance(to))],
-                    slot,
+                    drives: vec![(output.drive, stage.source_conductance(to))],
+                    slot: output.source,
                     carried,
                     intervals,
                     dated: switched.then_some(since),
@@ -853,33 +951,34 @@ impl CodeModel for LogicModel {
     fn event_moves(&self, state: &[Value], time: Value) -> Option<Value> {
         let stage = &self.stage;
         let read = |slot: usize| state.get(slot).copied().unwrap_or(0.0);
-        let (level, since) = (read(slot::LEVEL), read(slot::SINCE));
-        let edge = since + stage.delay;
-        // The edge the outputs last left from, which a later word still
-        // short of its own edge does not move.
-        let switched = read(slot::SWITCHED);
-        let left = switched + stage.delay;
         let tripdt = stage.tripdt.unwrap_or(0.0);
         let longest = stage.delay.max(stage.trise).max(stage.tfall).max(tripdt);
         let resolution = (RAMP_RESOLUTION * longest).max(64.0 * Value::EPSILON * time.abs());
         let near = |at: Value| (time - at).abs() <= resolution;
-        // The edge, where the output changes `Td` after its input crossed,
-        // and the breakpoint `Tripdt` after it.
-        if stage.delay > 0.0 && near(edge) {
-            return Some(since);
+        // Each output's edge, where it changes `Td` after its inputs crossed,
+        // and the breakpoint `Tripdt` after the edge it last left from, which
+        // a later level still short of its own edge does not move.
+        if stage.delay > 0.0
+            && let Some(output) = OUTPUTS
+                .into_iter()
+                .find(|output| near(read(output.since) + stage.delay))
+        {
+            return Some(read(output.since));
         }
-        if stage.tripdt.is_some() && near(left + tripdt) {
-            return Some(switched);
+        if stage.tripdt.is_some()
+            && let Some(output) = OUTPUTS
+                .into_iter()
+                .find(|output| near(read(output.switched) + stage.delay + tripdt))
+        {
+            return Some(read(output.switched));
         }
         // A ramp's end, a full ramp after an edge that left the other level,
         // and an edge a source with no ramp jumps from.
-        let (high, high_b) = bits(level);
-        for (_, _, true_output) in self.output_ports() {
-            let (source, high) = if true_output {
-                (read(slot::Q), high)
-            } else {
-                (read(slot::QB), high_b)
-            };
+        let level = read(slot::LEVEL);
+        for output in self.output_ports() {
+            let (source, high) = (read(output.source), output.bit(level));
+            let switched = read(output.switched);
+            let left = switched + stage.delay;
             let Some(full) = stage.ramp_duration(stage.level(!high), high) else {
                 if source != stage.level(high) && near(left) {
                     return Some(switched);
@@ -931,8 +1030,10 @@ impl CodeModel for LogicModel {
             ctx.set_initial_state(slot::QB, qb);
             ctx.set_initial_state(slot::STATE, state);
             let since = if held.is_some() { 0.0 } else { Value::MIN };
-            ctx.set_initial_state(slot::SINCE, since);
-            ctx.set_initial_state(slot::SWITCHED, since);
+            for output in OUTPUTS {
+                ctx.set_initial_state(output.since, since);
+                ctx.set_initial_state(output.switched, since);
+            }
             for (index, input) in self.operating_point_inputs(inputs).into_iter().enumerate() {
                 ctx.set_initial_state(slot::INPUTS + index, input);
             }
@@ -941,73 +1042,104 @@ impl CodeModel for LogicModel {
             let (start, now) = (ctx.time_prev, ctx.time);
             let was_desired = ctx.state_prev(slot::DESIRED);
             let was_level = ctx.state_prev(slot::LEVEL);
-            let (inputs, desired, state) =
+            let (inputs, desired, mut state) =
                 self.decide(ctx, was_desired, ctx.state_prev(slot::STATE), false);
-            let since = if desired == was_desired {
-                ctx.state_prev(slot::SINCE)
-            } else {
-                self.crossing(ctx, &inputs, was_desired)
-            };
-            let edge = since + stage.delay;
-            let switches = desired != was_level && edge <= now;
-            let level = if switches { desired } else { was_level };
-            let advance = |x: Value, from: bool, to: bool| {
-                if switches {
-                    stage.slew(stage.slew(x, from, edge - start), to, now - edge)
+            // When the inputs called for a new word, if they did; each output
+            // whose level in it changed takes its edge `Td` after then.
+            let crossed =
+                (desired != was_desired).then(|| self.crossing(ctx, &inputs, was_desired));
+            let mut highs = [false; 2];
+            let mut sources = [0.0; 2];
+            let mut pending = [None; 2];
+            let mut trips = [None; 2];
+            for (index, output) in OUTPUTS.into_iter().enumerate() {
+                let (wanted, held) = (output.bit(desired), output.bit(was_level));
+                let since = match crossed {
+                    Some(at) if wanted != output.bit(was_desired) => at,
+                    _ => ctx.state_prev(output.since),
+                };
+                let edge = since + stage.delay;
+                let switches = wanted != held && edge <= now;
+                let high = if switches { wanted } else { held };
+                let x = ctx.state_prev(output.source);
+                let x = if switches {
+                    stage.slew(stage.slew(x, held, edge - start), wanted, now - edge)
                 } else {
-                    stage.slew(x, from, now - start)
-                }
-            };
-            let ((from, from_b), (to, to_b)) = (bits(was_level), bits(level));
-            let q = advance(ctx.state_prev(slot::Q), from, to);
-            let qb = advance(ctx.state_prev(slot::QB), from_b, to_b);
+                    stage.slew(x, held, now - start)
+                };
+                let switched = if switches {
+                    since
+                } else {
+                    ctx.state_prev(output.switched)
+                };
+                ctx.set_state(output.since, since);
+                ctx.set_state(output.switched, switched);
+                ctx.set_state(output.source, x);
+                highs[index] = high;
+                sources[index] = x;
+                pending[index] = (wanted != high).then_some(edge);
+                trips[index] = stage
+                    .tripdt
+                    .filter(|_| switches)
+                    .map(|tripdt| edge + tripdt);
+            }
+            let ([high_b, high], [qb, q]) = (highs, sources);
+            let level = word(high, high_b);
+            // A JKFF's or TFF's latch reads the outputs this step ends at.
+            if let Decision::Sequential { device, used } = &self.decision {
+                let past_middle = |x: Value| {
+                    (x - 0.5 * (stage.vhigh + stage.vlow)) * (stage.vhigh - stage.vlow) >= 0.0
+                };
+                let now_levels = Self::levels(device, *used, &inputs);
+                state = Value::from(device.latch(
+                    state as u32,
+                    now_levels,
+                    past_middle(q),
+                    past_middle(qb),
+                ));
+            }
             ctx.set_state(slot::DESIRED, desired);
-            ctx.set_state(slot::SINCE, since);
-            let switched = if switches {
-                since
-            } else {
-                ctx.state_prev(slot::SWITCHED)
-            };
-            ctx.set_state(slot::SWITCHED, switched);
             ctx.set_state(slot::LEVEL, level);
-            ctx.set_state(slot::Q, q);
-            ctx.set_state(slot::QB, qb);
             ctx.set_state(slot::STATE, state);
             for (index, input) in inputs.into_iter().enumerate() {
                 ctx.set_state(slot::INPUTS + index, input);
             }
             if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
-                if desired != level {
-                    ctx.request_breakpoint(edge);
-                }
-                if switches && let Some(tripdt) = stage.tripdt {
-                    ctx.request_breakpoint(edge + tripdt);
-                }
-                for (x, high) in [(q, to), (qb, to_b)] {
-                    if let Some(ramp) = stage.ramp_duration(x, high).filter(|ramp| *ramp > 0.0) {
-                        ctx.request_breakpoint(now + ramp);
+                // Each instant once: complementary outputs share their edges.
+                let mut requested: Vec<Value> = Vec::with_capacity(6);
+                let ramps = [(q, high), (qb, high_b)].map(|(x, high)| {
+                    stage
+                        .ramp_duration(x, high)
+                        .filter(|ramp| *ramp > 0.0)
+                        .map(|ramp| now + ramp)
+                });
+                for time in pending.into_iter().chain(trips).chain(ramps).flatten() {
+                    if !requested.contains(&time) {
+                        requested.push(time);
+                        ctx.request_breakpoint(time);
                     }
                 }
             }
             (level, q, qb)
         };
         let (high, high_b) = bits(level);
-        for (sense, drive, true_output) in self.output_ports() {
-            let (high, source) = if true_output { (high, q) } else { (high_b, qb) };
-            let (current, _) = stage.output_current(high, source, ctx.input(sense));
-            ctx.set_output(drive, current);
+        for output in self.output_ports() {
+            let (high, source) = if output.q { (high, q) } else { (high_b, qb) };
+            let (current, _) = stage.output_current(high, source, ctx.input(output.sense));
+            ctx.set_output(output.drive, current);
         }
         Ok(())
     }
 
     fn output_input_partials(&self, ctx: &CmContext, output_port: &str) -> Vec<(String, Value)> {
-        let (high, high_b) = bits(ctx.state(slot::LEVEL));
+        let level = ctx.state(slot::LEVEL);
         self.output_ports()
-            .find(|(_, drive, _)| output_port.eq_ignore_ascii_case(drive))
-            .map(|(sense, _, true_output)| {
-                let high = if true_output { high } else { high_b };
-                let (_, slope) = self.stage.output_current(high, 0.0, ctx.input(sense));
-                vec![(sense.to_string(), slope)]
+            .find(|output| output_port.eq_ignore_ascii_case(output.drive))
+            .map(|output| {
+                let (_, slope) =
+                    self.stage
+                        .output_current(output.bit(level), 0.0, ctx.input(output.sense));
+                vec![(output.sense.to_string(), slope)]
             })
             .unwrap_or_default()
     }
@@ -1017,7 +1149,8 @@ impl CodeModel for LogicModel {
 /// others.
 fn sequential_inputs(function: SpecialFunction) -> &'static [usize] {
     match function {
-        SpecialFunction::DFlop => &[1, 3, 4, 5],
+        SpecialFunction::DFlop | SpecialFunction::Dff | SpecialFunction::Tff => &[1, 3, 4, 5],
+        SpecialFunction::Jkff => &[1, 2, 3, 4, 5],
         _ => &[1, 2],
     }
 }
@@ -1028,7 +1161,7 @@ fn logic_device(
     function: SpecialFunction,
     params: &[(String, Value)],
 ) -> Result<(LogicModel, Vec<XspicePort>), SimulationError> {
-    let name = function.ltspice_name();
+    let name = function.model_token();
     let error = |error| device_error(element, error);
     let gate_function = match function {
         SpecialFunction::Buf | SpecialFunction::Or => Some(GateFunction::Or),

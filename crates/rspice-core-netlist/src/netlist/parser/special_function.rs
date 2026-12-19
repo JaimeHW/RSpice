@@ -13,6 +13,9 @@
 //! names in that position and never binds them to a `.model` card, while an
 //! XSPICE line names its own `.model` card and marks vector and typed ports
 //! with brackets or `%`, so every XSPICE deck keeps its XSPICE reading.
+//!
+//! RSpice's own flip-flops, `DFF`, `JKFF` and `TFF`, are written the same
+//! way; the functional library's D, JK and T flip-flops run on them.
 
 use super::*;
 use crate::netlist::{SpecialFunction, XspicePort};
@@ -79,7 +82,7 @@ pub(super) fn parse_special_function(
             if function != SpecialFunction::Varistor {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: format!("{} {name} takes no table", function.ltspice_name()),
+                    message: format!("{} {name} takes no table", function.model_token()),
                 });
             }
             // `table(x1 y1 x2 y2 ...)`: one parameter per entry.
@@ -112,7 +115,7 @@ pub(super) fn parse_special_function(
                     line: line_num,
                     message: format!(
                         "Expected value for {} parameter '{}' of {}",
-                        function.ltspice_name(),
+                        function.model_token(),
                         raw_name,
                         name
                     ),
@@ -218,7 +221,7 @@ pub(super) fn restore_xspice_readings(
         };
         let Some(model) = models
             .iter()
-            .find(|model| model.name.eq_ignore_ascii_case(function.ltspice_name()))
+            .find(|model| model.name.eq_ignore_ascii_case(function.model_token()))
         else {
             continue;
         };

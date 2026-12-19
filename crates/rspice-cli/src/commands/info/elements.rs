@@ -331,7 +331,7 @@ impl<'a> ElementDetails<'a> {
                 instance_params,
                 deferred_params,
             } => {
-                let function = function.ltspice_name();
+                let function = function.model_token();
                 let parameters = scalar_parameters(instance_params, deferred_params, &[]);
                 record!("special_function", function, parameters)
             }
