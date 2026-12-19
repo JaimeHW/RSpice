@@ -28,6 +28,10 @@ pub enum LookupInterpolation {
     Wodicka { coefficients: Arc<[[Value; 3]]> },
     /// First-form barycentric Lagrange interpolation weights.
     Barycentric { weights: Arc<[Value]> },
+    /// ngspice's smoothed piecewise-linear law, of its pwl, pwlts or core
+    /// code model; its own points, phantom ends included, replace
+    /// [`LookupTable::points`] for evaluation.
+    Smoothed(Arc<super::SmoothedLaw>),
 }
 
 /// Evaluate a precomputed lookup table and its derivative with respect to `x`.
@@ -40,6 +44,9 @@ pub fn lookup_table_interpolate_with_derivative(
     table: &LookupTable,
     expression_dialect: ExpressionDialect,
 ) -> (Value, Value) {
+    if let LookupInterpolation::Smoothed(law) = &table.interpolation {
+        return law.evaluate(x);
+    }
     let points = table.points.as_ref();
     match points {
         [] => (0.0, 0.0),
@@ -159,6 +166,8 @@ pub fn lookup_table_interpolate_with_derivative(
                     };
                     (value, derivative)
                 }
+                // Taken above, before the knots are searched.
+                LookupInterpolation::Smoothed(law) => law.evaluate(x),
             }
         }
     }

@@ -228,7 +228,9 @@ impl Function {
     }
 }
 
-pub use rspice_veriloga_runtime::spice_expr::{LookupInterpolation, LookupTable};
+pub use rspice_veriloga_runtime::spice_expr::{
+    LookupInterpolation, LookupTable, SmoothedLaw, SmoothedPwl,
+};
 
 #[allow(clippy::should_implement_trait)]
 impl Expr {

@@ -20,7 +20,9 @@ mod time_derivatives;
 mod time_enclosure;
 mod vm;
 
-pub use ast::{BinaryOp, Expr, Function, LookupInterpolation, LookupTable, UnaryOp};
+pub use ast::{
+    BinaryOp, Expr, Function, LookupInterpolation, LookupTable, SmoothedLaw, SmoothedPwl, UnaryOp,
+};
 pub use compiler::compile;
 #[doc(hidden)]
 pub use compiler::compile_shared;

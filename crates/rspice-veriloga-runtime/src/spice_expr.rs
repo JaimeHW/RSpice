@@ -19,6 +19,7 @@ mod derivative;
 mod lookup;
 mod power;
 mod random;
+mod smoothed;
 mod waveform;
 
 pub use derivative::{Derivative, derivative_pair};
@@ -33,6 +34,7 @@ pub use power::{
     real_function_pwrs_with_derivative, real_pow, real_pow_with_derivative,
 };
 pub use random::{DEFAULT_RANDOM_SEED, SeededRandom, seeded_random};
+pub use smoothed::{SmoothedLaw, SmoothedPwl};
 pub use waveform::{
     SpiceWaveform, spice_exp_parameters, spice_waveform_parameters,
     spice_waveform_value_and_time_derivative,
