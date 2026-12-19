@@ -2445,6 +2445,10 @@ fn oneshot_params() -> &'static [ParamSpec] {
                 .with_description("Delay from pulse-width end to falling edge"),
             ParamSpec::real("fall_time", 1.0e-9).with_description("Output fall time"),
             ParamSpec::boolean("retrig", false).with_description("Allow retriggering"),
+            ParamSpec::boolean("clk_from_op", false).with_description(
+                "Take the clock's operating-point value as its level before the first time \
+                 point, not 0 V, so a clock resting past clk_trig does not fire at power-up",
+            ),
         ]
     })
 }
@@ -2825,6 +2829,7 @@ impl CodeModel for AnalogOneShot {
         }
         analog_boolean_param(ctx, "oneshot", "pos_edge_trig")?;
         analog_boolean_param(ctx, "oneshot", "retrig")?;
+        analog_boolean_param(ctx, "oneshot", "clk_from_op")?;
         ctx.allocate_states(ONESHOT_STATE_COUNT);
         reset_oneshot_state(ctx, output_low);
         for index in 0..ONESHOT_STATE_COUNT {
@@ -2862,12 +2867,19 @@ impl CodeModel for AnalogOneShot {
         let mut state = ctx.state_prev(ONESHOT_STATE) > 0.5;
         let mut locked = ctx.state_prev(ONESHOT_LOCKED) > 0.5;
         let previous_output = ctx.state_prev(ONESHOT_OUTPUT_OLD);
+        let clock = ctx.input("clk");
+        // Before its first accepted point the one-shot has no previous clock.
+        // ngspice takes 0 V there, so a clock resting past `clk_trig` fires
+        // at power-up. With `clk_from_op` the clock at that point, the
+        // operating point's, is its own previous value: a resting clock is
+        // no edge, and the first step compares against it.
         let old_clock = if ctx.state_prev(ONESHOT_TRAN_INIT) > 0.5 {
             ctx.state_prev(ONESHOT_CLOCK)
+        } else if analog_boolean_param(ctx, "oneshot", "clk_from_op")? {
+            clock
         } else {
             0.0
         };
-        let clock = ctx.input("clk");
         let commit_state = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
         let mut trigger_time = None;
 

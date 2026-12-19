@@ -3270,6 +3270,55 @@ rload out 0 1meg
     }
 }
 
+/// ngspice takes the clock to have been at 0 V before the first time point,
+/// so a clock resting past `clk_trig` fires the one-shot at power-up; that
+/// stays the default. With `clk_from_op` the clock's operating-point value
+/// is its previous level instead, so the resting clock is no edge, and a
+/// later edge still fires it.
+#[test]
+fn oneshot_fires_at_power_up_like_ngspice_unless_its_clock_starts_from_the_operating_point() {
+    let deck = "\
+* XSPICE oneshot power-up edge
+vclk clk 0 pwl(0 1 1n 1 1.1n 0 2n 0 2.1n 1)
+adefault clk null null out_default os
+aop clk null null out_op os_op
+.model os oneshot (cntl_array=[0 1] pw_array=[0.5n 0.5n] clk_trig=0.5 out_low=0 out_high=5 rise_delay=0.1n rise_time=0.1n fall_delay=0.1n fall_time=0.1n)
+.model os_op oneshot (cntl_array=[0 1] pw_array=[0.5n 0.5n] clk_trig=0.5 out_low=0 out_high=5 rise_delay=0.1n rise_time=0.1n fall_delay=0.1n fall_time=0.1n clk_from_op=true)
+rdefault out_default 0 1meg
+rop out_op 0 1meg
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let result = Engine::default()
+        .run_tran(&netlist, 3.0e-9, 0.05e-9)
+        .expect("transient solves");
+    let default = transient_node_series(&result, "out_default");
+    let from_op = transient_node_series(&result, "out_op");
+    // A trigger at time t: high from t+0.2 ns to t+0.7 ns, low again by
+    // t+0.9 ns. The clock rests at 1 V from the start and rises through
+    // clk_trig at 2.05 ns.
+    for (name, out, fires_at_power_up) in
+        [("default", default, true), ("clk_from_op", from_op, false)]
+    {
+        let power_up = value_at_time(&result.time, out, 0.45e-9);
+        let expected = if fires_at_power_up { 5.0 } else { 0.0 };
+        assert!(
+            (power_up - expected).abs() < 1e-6,
+            "{name}: output at 0.45 ns is {power_up}, expected {expected}"
+        );
+        let between = value_at_time(&result.time, out, 1.5e-9);
+        assert!(
+            between.abs() < 1e-6,
+            "{name}: output at 1.5 ns is {between}"
+        );
+        let edge = value_at_time(&result.time, out, 2.5e-9);
+        assert!(
+            (edge - 5.0).abs() < 1e-6,
+            "{name}: output at 2.5 ns, after the clock edge, is {edge}"
+        );
+    }
+}
+
 #[test]
 fn oneshot_clear_resets_active_pulse_low() {
     let deck = "\
