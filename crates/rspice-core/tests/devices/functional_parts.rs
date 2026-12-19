@@ -2315,9 +2315,9 @@ fn jk_and_t_flip_flop_edges_come_their_delay_and_half_their_edge_after_the_cause
     // dates the crossing exactly by interpolating across that step. The
     // edge then starts TD later, at a breakpoint, and ramps linearly through
     // the middle and through 10% and 90% of the swing: the ramp settles over
-    // only its last 0.1*TRISE*TFALL/(TRISE+TFALL) of slope, under 6% of
-    // either family's swing. So every time is exact up to the clock's
-    // rounding.
+    // only the part of the swing its slope covers in
+    // 0.1*TRISE*TFALL/(TRISE+TFALL), at most 6% of it in either family. So
+    // every time is exact up to the clock's rounding.
     for family in FAMILIES {
         let card = family.level_card("PCLEVEL");
         let deck = format!(
