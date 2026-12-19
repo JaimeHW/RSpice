@@ -104,6 +104,7 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
             shadowed_by: None,
             sections: Vec::new(),
             refusal: None,
+            file: None,
         },
         IncludeRowFacts {
             line: None,
@@ -114,6 +115,7 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
             shadowed_by: None,
             sections: Vec::new(),
             refusal: None,
+            file: None,
         },
     ];
     let projection = NetlistNavigatorProjection::from_index(
@@ -567,6 +569,7 @@ fn an_include_row_states_the_chain_stage_it_resolved_through() {
             shadowed_by: None,
             sections: Vec::new(),
             refusal: None,
+            file: None,
         };
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(source),
@@ -639,6 +642,7 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
         shadowed_by: Some("/opt/pdk/second/models.lib".to_owned()),
         sections: Vec::new(),
         refusal: None,
+        file: None,
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(source),
@@ -729,6 +733,7 @@ fn library_facts(locator: &str) -> IncludeRowFacts {
         shadowed_by: None,
         sections: corner_sections(),
         refusal: None,
+        file: None,
     }
 }
 
@@ -877,6 +882,7 @@ fn an_x_row_opens_one_level_and_a_subcircuit_within_itself_stops() {
     let rows = |open: &[&str]| {
         let open = OpenRows {
             instances: open.iter().map(|path| (*path).to_owned()).collect(),
+            ..OpenRows::default()
         };
         Opened::of(&projection, &index, &project, &open, None, english())
             .instances
@@ -910,5 +916,58 @@ fn an_x_row_opens_one_level_and_a_subcircuit_within_itself_stops() {
             ("X2".to_owned(), some("leaf"), 1, Some(true)),
             ("R2".to_owned(), some("2k"), 2, None),
         ]
+    );
+}
+
+/// An include row opens into what its file defines outside every
+/// subcircuit, read from the deck's index once the row is opened.
+#[test]
+fn an_include_row_opens_into_what_its_file_defines() {
+    let deck = "deck\n.include models.inc\nD1 a 0 dmod\n.end\n";
+    let models = ".model dmod d is=1e-14\n.subckt amp a b\n.model inner d\nR1 a b 1k\n.ends amp\n.param gain=2\n";
+    let facts = IncludeRowFacts {
+        file: Some("models.inc".to_owned()),
+        sections: Vec::new(),
+        ..library_facts("models.inc")
+    };
+    let index = netlist_index(deck);
+    let projection = NetlistNavigatorProjection::from_index(
+        &index,
+        true,
+        &std::collections::BTreeSet::new(),
+        std::slice::from_ref(&facts),
+        english(),
+    );
+    let project = NetlistProjectIndex::of_generated_texts(deck, &[("models.inc", models)]);
+    let rows = |lines: &[usize]| {
+        let open = OpenRows {
+            includes: lines.iter().copied().collect(),
+            ..OpenRows::default()
+        };
+        Opened::of(&projection, &index, &project, &open, None, english())
+            .includes
+            .into_iter()
+            .map(|(position, rows)| {
+                (
+                    position,
+                    rows.into_iter()
+                        .map(|row| (row.label, row.meta, row.location.line))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(rows(&[]).is_empty(), "nothing is read ahead");
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        rows(&[2]),
+        [(
+            0,
+            vec![
+                ("dmod".to_owned(), some("model d"), 1),
+                ("amp".to_owned(), some("subcircuit 2 ports"), 2),
+                ("gain".to_owned(), some("parameter 2"), 6),
+            ]
+        )]
     );
 }

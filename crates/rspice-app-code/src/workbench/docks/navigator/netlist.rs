@@ -20,7 +20,7 @@ use egui::{Response, ScrollArea, Ui};
 
 use crate::state::OutlineEntry;
 use crate::state::{OutlineSection, OutlineSectionKind};
-use crate::ui::panels::{WorkbenchIcon, section_header, section_header_words};
+use crate::ui::panels::{WorkbenchIcon, section_header};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::documents::netlist_document::language::{
@@ -171,6 +171,7 @@ pub(in crate::workbench) fn netlist(
         messages,
     );
     let mut toggle_open = None;
+    let mut toggle_include = None;
 
     let mut goto = None;
     let mut goto_project_location = None;
@@ -322,14 +323,48 @@ pub(in crate::workbench) fn netlist(
             }
 
             if !projection.include_rows.is_empty() {
+                // Includes is a group as the others are: its count, or what
+                // is wrong with its files, and each row opens into what its
+                // file defines.
                 let dependency_status = netlist_dependency_status(parts.model, parts.netlist)
                     .map(|id| messages.text(id));
-                section_header_words(
+                let expanded = !parts
+                    .outline_collapsed
+                    .contains(&OutlineSectionKind::Dependencies);
+                let count = projection.include_rows.len().to_string();
+                let response = netlist_outline_row(
                     ui,
-                    &messages.text(MessageId::NetlistNavigatorIncludes),
-                    dependency_status.as_deref(),
+                    OutlineRowVisual {
+                        label: &messages.text(MessageId::NetlistNavigatorIncludes),
+                        meta: Some(dependency_status.as_deref().unwrap_or(&count)),
+                        meta_tone: dependency_status
+                            .as_ref()
+                            .map(|_| Tokens::get(ui.ctx()).color.warn),
+                        icon: Some(netlist_outline_icon(NetlistNavigatorRowKind::Include)),
+                        shape: NetlistOutlineRowShape::Group { expanded },
+                        selected: !expanded
+                            && projection
+                                .include_rows
+                                .iter()
+                                .any(|row| row.contains_line(active_line)),
+                        enabled: true,
+                        height,
+                        hover: None,
+                        path: false,
+                    },
                 );
-                for row in &projection.include_rows {
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_expanded(expanded);
+                });
+                if response.clicked() {
+                    toggled = Some(OutlineSectionKind::Dependencies);
+                }
+                for (position, row) in projection
+                    .include_rows
+                    .iter()
+                    .enumerate()
+                    .filter(|_| expanded)
+                {
                     // A `.veriloga` card naming a cell view's module is that
                     // view's source: the row names the view and opens its tab
                     // in Design, the one place a module is edited.
@@ -355,8 +390,8 @@ pub(in crate::workbench) fn netlist(
                                 label: &label,
                                 meta: Some(&action),
                                 meta_tone: Some(Tokens::get(ui.ctx()).color.accent),
-                                icon: Some(WorkbenchIcon::VerilogA),
-                                shape: NetlistOutlineRowShape::Leaf,
+                                icon: None,
+                                shape: NetlistOutlineRowShape::Child,
                                 selected: row.contains_line(active_line),
                                 enabled: true,
                                 height,
@@ -376,6 +411,16 @@ pub(in crate::workbench) fn netlist(
                         .sections
                         .as_ref()
                         .map(|_| section_selector_width(ui.available_width()));
+                    let opening = row.file.as_ref().map(|_| {
+                        row.target_line
+                            .is_some_and(|line| open.includes.contains(&line))
+                    });
+                    let shape = opening.map_or(NetlistOutlineRowShape::Child, |open| {
+                        NetlistOutlineRowShape::Nested {
+                            depth: 0,
+                            open: Some(open),
+                        }
+                    });
                     let response = netlist_outline_row_beside(
                         ui,
                         OutlineRowVisual {
@@ -385,8 +430,8 @@ pub(in crate::workbench) fn netlist(
                                 .as_deref()
                                 .filter(|_| selector.is_none() || row.shadowed),
                             meta_tone: row.shadowed.then(|| Tokens::get(ui.ctx()).color.warn),
-                            icon: Some(netlist_outline_icon(row.kind)),
-                            shape: NetlistOutlineRowShape::Leaf,
+                            icon: None,
+                            shape,
                             selected: row.contains_line(active_line),
                             enabled: row.target_line.is_some() && row.refusal.is_none(),
                             height,
@@ -413,9 +458,38 @@ pub(in crate::workbench) fn netlist(
                             &mut use_section,
                         );
                     }
-                    if response.clicked() {
+                    if let Some(open) = opening {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_expanded(open);
+                        });
+                    }
+                    if opening.is_some() && pressed_caret(&response, shape) {
+                        toggle_include = row.target_line;
+                    } else if response.clicked() {
                         open_include = Some(row.label.clone());
                     }
+                    let beneath = opened
+                        .includes
+                        .iter()
+                        .find(|(at, _)| *at == position)
+                        .map_or(&[][..], |(_, rows)| rows.as_slice());
+                    // A library defines thousands of names and a frame shows
+                    // forty of them.
+                    uniform_rows(ui, height, beneath.len(), |ui, at| {
+                        let Some(nested) = beneath.get(at) else {
+                            return;
+                        };
+                        if let Some(NestedPress::Row) = nested_row(
+                            ui,
+                            nested,
+                            front_root,
+                            front_include.as_deref(),
+                            active_line,
+                            height,
+                        ) {
+                            goto_project_location = Some(nested.location.clone());
+                        }
+                    });
                 }
             }
 
@@ -440,12 +514,18 @@ pub(in crate::workbench) fn netlist(
     if let Some(path) = toggle_open {
         // A row closed closes what was open beneath it: opening it again
         // opens one level.
-        let mut open = open;
+        let mut open = open.clone();
         if open.instances.remove(&path) {
             let beneath = format!("{path}/");
             open.instances.retain(|kept| !kept.starts_with(&beneath));
         } else {
             open.instances.insert(path);
+        }
+        ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
+    } else if let Some(line) = toggle_include {
+        let mut open = open;
+        if !open.includes.remove(&line) {
+            open.includes.insert(line);
         }
         ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
     }
@@ -648,15 +728,18 @@ fn kept_projection(
 
 /// The rows the reader opened beneath the outline's rows, for the file in
 /// front: `X` rows of the Instances group, by the path of instance names
-/// from the file's top level, in lower case ("x1", "x1/xbuf").
+/// from the file's top level, in lower case ("x1", "x1/xbuf"), and include
+/// rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct OpenRows {
     pub(super) instances: BTreeSet<String>,
+    /// Include rows, by the line that writes them.
+    pub(super) includes: BTreeSet<usize>,
 }
 
 impl OpenRows {
     fn is_empty(&self) -> bool {
-        self.instances.is_empty()
+        self.instances.is_empty() && self.includes.is_empty()
     }
 }
 
@@ -670,7 +753,8 @@ fn open_rows_id(netlist: &NetlistDocumentState) -> egui::Id {
     ))
 }
 
-/// A row beneath an opened row: an instance its subcircuit writes.
+/// A row beneath an opened row: an instance its subcircuit writes, or a
+/// name its include's file defines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NestedRow {
     pub(super) label: String,
@@ -689,12 +773,14 @@ pub(super) struct NestedRow {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Opened {
     pub(super) instances: Vec<(usize, Vec<NestedRow>)>,
+    /// Beneath the include row at a position: what its file defines.
+    pub(super) includes: Vec<(usize, Vec<NestedRow>)>,
 }
 
 impl Opened {
-    /// What `open` shows of the Instances group of `projection`, the
-    /// outline of `index`, read from `project`: one level beneath each open
-    /// row, and nothing beneath a closed one.
+    /// What `open` shows of the Instances group and the include rows of
+    /// `projection`, the outline of `index`, read from `project`: one level
+    /// beneath each open row, and nothing beneath a closed one.
     pub(super) fn of(
         projection: &NetlistNavigatorProjection,
         index: &crate::state::NetlistSourceIndex,
@@ -743,7 +829,49 @@ impl Opened {
             }
             instances.sort_by_key(|(position, _)| *position);
         }
-        Self { instances }
+        let includes = projection
+            .include_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.target_line
+                    .is_some_and(|line| open.includes.contains(&line))
+            })
+            .filter_map(|(position, row)| {
+                let rows = project
+                    .definitions_in(row.file.as_deref()?)
+                    .into_iter()
+                    .map(|definition| {
+                        let kind = messages.text(
+                            crate::workbench::documents::netlist_document::references::kind_words(
+                                definition.kind,
+                            )
+                            .0,
+                        );
+                        NestedRow {
+                            label: definition.name,
+                            meta: Some(if definition.detail.is_empty() {
+                                kind
+                            } else {
+                                messages.format(
+                                    MessageId::NetlistNavigatorDefinedAs,
+                                    &[("kind", &kind), ("detail", &definition.detail)],
+                                )
+                            }),
+                            depth: 1,
+                            path: String::new(),
+                            open: None,
+                            location: definition.location,
+                        }
+                    })
+                    .collect();
+                Some((position, rows))
+            })
+            .collect();
+        Self {
+            instances,
+            includes,
+        }
     }
 }
 
@@ -1136,6 +1264,9 @@ pub(super) struct IncludeRowFacts {
     /// the file and where the search looked: the greyed row's reason, said
     /// once.
     pub(super) refusal: Option<String>,
+    /// The file the deck's index knows it by, once it was read: its row
+    /// opens into what that file defines.
+    pub(super) file: Option<String>,
 }
 
 /// Whether `path`, where the check read an include, is a file kept with the
@@ -1467,6 +1598,7 @@ pub(super) fn retained_include_facts(
                 sections: Vec::new(),
                 locator: named.trim_matches(['\'', '"']).to_owned(),
                 refusal: Some(finding.message.clone()),
+                file: None,
             })
         });
         return netlist
@@ -1497,6 +1629,15 @@ pub(super) fn retained_include_facts(
                 sections: include.sections.to_vec(),
                 locator: include.requested.clone(),
                 refusal: None,
+                // Named as the index names it: a file kept with a deck the
+                // project keeps as text by its path from the deck.
+                file: Some(if kept_with_deck(netlist, &include.path) {
+                    std::path::PathBuf::from(rspice_design::deck::stored_file_path(&include.path))
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    include.path.to_string_lossy().into_owned()
+                }),
             })
             .chain(missing)
             .collect();
@@ -1534,6 +1675,10 @@ pub(super) fn retained_include_facts(
                             .map(|candidate| candidate.path().display().to_string())
                     }),
                     sections: lib_sections::declared(source_editing, &locator),
+                    file: dependency
+                        .source()
+                        .is_some()
+                        .then(|| dependency.locator().logical_identity().to_owned()),
                     locator,
                     refusal: None,
                 }
@@ -1788,6 +1933,8 @@ pub(super) struct NetlistNavigatorRow {
     /// Why the row opens nothing, though it names a line: an include whose
     /// file was not found, said as its press said it.
     pub(super) refusal: Option<String>,
+    /// The file an include row opens into, as the deck's index knows it.
+    pub(super) file: Option<String>,
 }
 
 /// The section an include card selects, against the sections its library
@@ -2031,6 +2178,7 @@ impl NetlistNavigatorProjection {
                         target_line: Some(entry.line()),
                         source_ranges: vec![(entry.line(), entry.end_line())],
                         refusal: None,
+                        file: None,
                     };
                 };
                 // Which section the card binds comes from the card, not from
@@ -2120,6 +2268,7 @@ impl NetlistNavigatorProjection {
                     label,
                     target_line: Some(entry.line()),
                     source_ranges: vec![(entry.line(), entry.end_line())],
+                    file: facts.file.clone().filter(|_| refusal.is_none()),
                     refusal,
                 }
             })
@@ -2169,6 +2318,7 @@ fn outline_group(
             // frame to settle one question about one line.
             source_ranges: Vec::new(),
             refusal: None,
+            file: None,
         },
         section: spec.section,
         entries: std::sync::Arc::clone(declared),

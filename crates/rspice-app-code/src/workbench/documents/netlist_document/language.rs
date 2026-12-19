@@ -84,6 +84,18 @@ pub(crate) struct ProjectInstance {
     pub(crate) opens: Option<usize>,
 }
 
+/// A name a file defines at its top level, as the outline lists it beneath
+/// the file's include row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectDefinition {
+    pub(crate) name: String,
+    pub(crate) kind: DeckSymbolKind,
+    /// A model's type, a subcircuit's port count, a parameter's value or a
+    /// function's formals.
+    pub(crate) detail: String,
+    pub(crate) location: ProjectSourceLocation,
+}
+
 /// One row of the outline's search: a name a file of the deck defines or
 /// reads, or a line found by its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -624,15 +636,56 @@ impl NetlistProjectIndex {
     /// The index of `text`, read as a generated netlist with no includes.
     #[cfg(test)]
     pub(crate) fn of_generated_text(text: &str) -> Self {
-        Self::build(
-            NetlistRoot::Generated,
-            &[IndexText {
-                dependency_identity: None,
-                display_name: "generated.sp".to_owned(),
-                path: std::path::PathBuf::new(),
-                text: text.into(),
-            }],
-        )
+        Self::of_generated_texts(text, &[])
+    }
+
+    /// The index of `text`, read as a generated netlist that includes
+    /// `includes`, each by its name and text.
+    #[cfg(test)]
+    pub(crate) fn of_generated_texts(text: &str, includes: &[(&str, &str)]) -> Self {
+        let file = |identity: Option<&str>, name: &str, text: &str| IndexText {
+            dependency_identity: identity.map(str::to_owned),
+            display_name: name.to_owned(),
+            path: std::path::PathBuf::from(name),
+            text: text.into(),
+        };
+        let texts = std::iter::once(file(None, "generated.sp", text))
+            .chain(
+                includes
+                    .iter()
+                    .map(|(name, text)| file(Some(name), name, text)),
+            )
+            .collect::<Vec<_>>();
+        Self::build(NetlistRoot::Generated, &texts)
+    }
+
+    /// The names the source `dependency_identity` names defines outside
+    /// every subcircuit, in the order written: its subcircuits, models,
+    /// parameters and functions. Read once its include row is opened.
+    pub(crate) fn definitions_in(&self, dependency_identity: &str) -> Vec<ProjectDefinition> {
+        let Some(file) = self
+            .files
+            .iter()
+            .position(|file| file.dependency_identity.as_deref() == Some(dependency_identity))
+        else {
+            return Vec::new();
+        };
+        self.deck
+            .definitions()
+            .filter(|symbol| {
+                symbol.file() == file
+                    && self
+                        .deck
+                        .scope(symbol.scope())
+                        .is_some_and(|scope| scope.name().is_none())
+            })
+            .map(|symbol| ProjectDefinition {
+                name: symbol.name().into_owned(),
+                kind: symbol.kind(),
+                detail: symbol.detail().into_owned(),
+                location: location_in(&self.files, &symbol.location()),
+            })
+            .collect()
     }
 
     /// The subcircuit the instance `name`, written on `line` of the source

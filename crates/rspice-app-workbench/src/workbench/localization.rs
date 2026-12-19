@@ -1410,6 +1410,8 @@ define_messages! {
     // An instance of a subcircuit beneath an instance of the same one: its
     // row stops there.
     NetlistNavigatorInstanceRecursive => "{name} (recursive)",
+    // A name an include defines, beneath the include's row: "model d".
+    NetlistNavigatorDefinedAs => "{kind} {detail}",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
