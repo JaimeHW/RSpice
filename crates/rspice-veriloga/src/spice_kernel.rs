@@ -1230,6 +1230,20 @@ mod wasm {
     }
 
     impl WasmKernels {
+        /// Whether this host installs kernel modules: a browser worker whose
+        /// WebAssembly JIT qualified. Nothing else compiles them, and keeps
+        /// the evaluator, as every unqualified host does.
+        pub fn available() -> bool {
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::wasm_jit::kernel_installer_present()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                false
+            }
+        }
+
         /// Compile `kernels`, the expressions of `owners`, into one module, in
         /// order, and install it in the browser worker.
         pub fn compile(kernels: &[&Kernel], owners: &[&'static str]) -> Result<Self, JitError> {

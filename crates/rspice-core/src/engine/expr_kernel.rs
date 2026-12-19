@@ -17,6 +17,20 @@ use rspice_veriloga::spice_kernel::NativeKernels as Kernels;
 #[cfg(not(feature = "veriloga-native"))]
 use rspice_veriloga::spice_kernel::WasmKernels as Kernels;
 
+/// Whether this host compiles kernels: always natively, and in the browser
+/// where its worker's WebAssembly JIT qualified. An unqualified host keeps
+/// the evaluator.
+fn kernels_available() -> bool {
+    #[cfg(feature = "veriloga-native")]
+    {
+        true
+    }
+    #[cfg(not(feature = "veriloga-native"))]
+    {
+        Kernels::available()
+    }
+}
+
 /// Compile `kernels`, the expressions of the owners `owners` names, in order.
 fn compile_kernels(
     kernels: &[&rspice_veriloga::spice_kernel::Kernel],

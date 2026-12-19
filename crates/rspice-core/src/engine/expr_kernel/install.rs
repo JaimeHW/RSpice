@@ -271,7 +271,7 @@ impl Engine {
     /// keeping compiled shapes within the shared cache budget, across the
     /// engine's workers when there are enough sites to share.
     fn install_kernels(&self, sites: Vec<Site<'_>>) -> Result<(), SimulationError> {
-        if !ENABLED.with(Cell::get) || sites.is_empty() {
+        if !ENABLED.with(Cell::get) || !super::kernels_available() || sites.is_empty() {
             return Ok(());
         }
         #[cfg(test)]

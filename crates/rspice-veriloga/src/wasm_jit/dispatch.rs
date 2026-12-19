@@ -47,6 +47,13 @@ pub fn install_browser_kernel_dispatcher(
     KERNEL_FAILURE.with(|slot| slot.set(Some(fail)));
 }
 
+/// Whether the worker installs modules of compiled expressions: it does once
+/// its WebAssembly JIT qualified. A host without one keeps the evaluator, as
+/// every unqualified host does.
+pub(crate) fn kernel_installer_present() -> bool {
+    KERNEL_INSTALLER.with(|slot| slot.borrow().is_some())
+}
+
 /// End the run: a kernel call broke the contract, as `message` says.
 #[cold]
 pub(crate) fn fail_kernel_call(message: &str) -> ! {

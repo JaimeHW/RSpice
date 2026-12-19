@@ -565,8 +565,12 @@ async function initializeWorkerModule() {
   runResultsStoreRequest = module.runRspiceUiResultsStoreRequest;
   module.installRspiceUiWasmJitDispatcher(dispatchWasmJitEntry);
   globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel;
-  module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule);
   wasmJitCapability = await qualifyWasmJitArchitecture(module, wasmExports);
+  // Behavioural expressions compile only where the JIT qualified; an
+  // unqualified browser keeps their evaluator.
+  if (wasmJitCapability.available) {
+    module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule);
+  }
 }
 
 async function ensureReady() {

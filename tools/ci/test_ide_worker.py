@@ -326,8 +326,14 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn("wasmJitKernelModules[oldest.handle] = null", worker)
         self.assertIn("function dispatchWasmJitKernel(handle, index, frameOffset)", worker)
         self.assertIn("globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel", worker)
-        self.assertIn(
-            "module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule)", worker
+        self.assertRegex(
+            worker,
+            re.compile(
+                r"wasmJitCapability = await qualifyWasmJitArchitecture\(module, wasmExports\);"
+                r"\s*(//[^\n]*\s*)*if \(wasmJitCapability\.available\) \{"
+                r"\s*module\.installRspiceUiWasmJitKernelDispatcher\(installWasmJitKernelModule\);",
+            ),
+            "behavioural expressions compile only in a worker whose JIT qualified",
         )
 
         qualification = Path(__file__).with_name("wasm-jit-qualification.html").read_text(
