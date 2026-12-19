@@ -28,6 +28,10 @@ const TAB_MARK_SIZE: f32 = 16.0;
 const TAB_MARK_PADDING: f32 = 4.0;
 const TAB_DIRTY_SIZE: f32 = 6.0;
 const TAB_ACTIVE_EDGE: f32 = 2.0;
+/// The padlock before the name of a tab whose document cannot be edited,
+/// and its gap to the name.
+const TAB_LOCK_SIZE: f32 = 12.0;
+const TAB_LOCK_GAP: f32 = 4.0;
 const STRIP_FADE_WIDTH: f32 = 24.0;
 /// The width of Results' "+" button, which makes a new result document,
 /// and the side of its glyph.
@@ -91,6 +95,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 egui::Stroke::new(1.0, t.color.border),
             );
             let closable = closable_documents(app.session(), &documents);
+            let messages = app.workbench().messages();
             let widths = documents
                 .iter()
                 .zip(&closable)
@@ -195,6 +200,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                                     closable: &closable,
                                                     widths: &drawn,
                                                     menu: tab_menu.as_deref(),
+                                                    messages,
                                                 },
                                                 height,
                                             );
@@ -449,7 +455,9 @@ pub struct TabWidth {
 impl TabWidth {
     /// The widths of `document`'s tab, which has a close if `closable`.
     pub fn of(painter: &egui::Painter, document: &WorkspaceDocument, closable: bool) -> Self {
-        let whole = natural_tab_width(painter, &document.label(), document.dirty, closable);
+        let whole = (natural_tab_width(painter, &document.label(), document.dirty, closable)
+            + lock_width(document))
+        .min(TAB_MAX_WIDTH);
         let font = theme::sans(tokens::FS_1, FontWeight::Regular);
         let kept = match document.name.char_indices().nth(CUT_NAME_KEEPS) {
             Some((end, _)) => format!("{}\u{2026}", &document.name[..end]),
@@ -462,6 +470,7 @@ impl TabWidth {
         // A point to spare, so the cut the tab paints in this room keeps
         // every one of those characters.
         let floor = TAB_PADDING_X
+            + lock_width(document)
             + text_width(painter, kept, &font)
             + kind
             + mark_width(painter.ctx(), document.dirty, closable)
@@ -533,7 +542,9 @@ fn hug_cut_tabs(
     let font = theme::sans(tokens::FS_1, FontWeight::Regular);
     // Half a point to spare, so the tab paints the same cut in that room.
     let hugged = |index: usize, width: f32| {
-        let around = TAB_PADDING_X + mark_width(ui.ctx(), documents[index].dirty, closable[index]);
+        let around = TAB_PADDING_X
+            + lock_width(&documents[index])
+            + mark_width(ui.ctx(), documents[index].dirty, closable[index]);
         let text = cut_label(ui, &documents[index], &font, width - around);
         (around + text_width(ui.painter(), text, &font) + 0.5).min(width)
     };
@@ -1114,6 +1125,8 @@ struct StripTabs<'a> {
     widths: &'a [f32],
     /// The rows of a result document's tab menu, in Results.
     menu: Option<&'a [super::title_bar::menu_entries::MenuRow]>,
+    /// What a read-only tab is called to a screen reader.
+    messages: crate::workbench::localization::MessageCatalog,
 }
 
 /// Draw every tab as the strip's fit has them share it, and return where
@@ -1135,6 +1148,7 @@ fn document_tabs(
         closable,
         widths,
         menu: tab_menu,
+        messages,
     } = tabs;
     let active = authoritative_active_document(state, documents);
     let mut menu = None;
@@ -1169,6 +1183,7 @@ fn document_tabs(
                         selected,
                         closable: closable[index],
                         size,
+                        messages,
                     },
                 )
             })
@@ -1550,6 +1565,17 @@ struct DocumentTabPresentation<'a> {
     selected: bool,
     closable: bool,
     size: Vec2,
+    messages: crate::workbench::localization::MessageCatalog,
+}
+
+/// The room before a tab's name that its padlock takes, on the tab of a
+/// document that cannot be edited: the generated netlist's.
+fn lock_width(document: &WorkspaceDocument) -> f32 {
+    if document.id.reads_only() {
+        TAB_LOCK_SIZE + TAB_LOCK_GAP
+    } else {
+        0.0
+    }
 }
 
 /// The width a tab takes showing `label` whole, up to [`TAB_MAX_WIDTH`]:
@@ -1625,8 +1651,20 @@ fn document_tab(
         selected,
         closable,
         size,
+        messages,
     } = presentation;
     let label = document.label();
+    // A document that cannot be edited says so by its padlock, and to a
+    // screen reader in its name.
+    let lock = lock_width(document);
+    let spoken = if lock > 0.0 {
+        messages.format(
+            crate::workbench::localization::MessageId::DocumentTabReadOnlySpoken,
+            &[("name", &label)],
+        )
+    } else {
+        label.clone()
+    };
     let dirty = document.dirty;
     #[cfg(any(test, feature = "test-support"))]
     TABS_LAID_OUT.with(|tabs| tabs.set(tabs.get() + 1));
@@ -1642,7 +1680,7 @@ fn document_tab(
             egui::WidgetType::SelectableLabel,
             ui.is_enabled(),
             selected,
-            &label,
+            &spoken,
         )
     });
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -1686,7 +1724,7 @@ fn document_tab(
     } else {
         t.color.text_dim
     };
-    let label_left = rect.left() + TAB_PADDING_X;
+    let label_left = rect.left() + TAB_PADDING_X + lock;
     let label_right = rect.right() - mark_width(ui.ctx(), dirty, closable);
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(label_left, rect.top()),
@@ -1704,6 +1742,19 @@ fn document_tab(
         galley,
         ink,
     );
+    if lock > 0.0 {
+        crate::ui::icons::Icon::Lock.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(
+                    label_left + spare - lock + TAB_LOCK_SIZE * 0.5,
+                    rect.center().y,
+                ),
+                Vec2::splat(TAB_LOCK_SIZE),
+            ),
+            ink,
+        );
+    }
 
     // The box at the tab's end that holds its dot or its close.
     let mark = egui::Rect::from_center_size(

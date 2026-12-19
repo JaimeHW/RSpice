@@ -42,7 +42,8 @@ fn deck_project_on_its_generated_netlist() -> (Replay, Vec<Control>) {
 #[test]
 fn the_decks_tab_stands_beside_the_generated_netlist_and_brings_the_deck_back() {
     let (mut replay, shown) = deck_project_on_its_generated_netlist();
-    only(&shown, "Generated netlist", Role::Tab);
+    // Its tab is named read-only to a screen reader, as its padlock says.
+    only(&shown, "Generated netlist, read-only", Role::Tab);
     only(&shown, "front_end.sp", Role::Tab);
 
     replay.click("front_end.sp", Role::Tab);

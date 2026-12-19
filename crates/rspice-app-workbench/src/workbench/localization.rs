@@ -267,7 +267,6 @@ define_messages! {
     NetlistDialectHint => "Written by {program}? {marker} on line {line}.",
     NetlistDialectHintRead => "Read as {program}",
     NetlistDialectHintDismiss => "Dismiss",
-    NetlistReadOnly => "Read-only",
     NetlistNavigatorTitle => "Netlist navigator",
     NetlistNavigatorFilterHint => "Find a name or line…",
     NetlistNavigatorIncludes => "Includes",
@@ -1596,6 +1595,9 @@ define_messages! {
     // A deck's tab when another open deck has its name: the name, then the
     // end of its folder's path that tells the two apart.
     NetlistTabNameInFolder => "{name} \u{b7} {folder}",
+    // What a screen reader calls the tab of a document that cannot be
+    // edited, whose padlock says so on screen.
+    DocumentTabReadOnlySpoken => "{name}, read-only",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

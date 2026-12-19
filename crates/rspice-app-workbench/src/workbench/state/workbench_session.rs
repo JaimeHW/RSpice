@@ -135,6 +135,12 @@ impl WorkspaceDocumentId {
         matches!(self, Self::ResultDataset(_))
     }
 
+    /// Whether the document cannot be edited and its tab carries a padlock:
+    /// the generated netlist, written from the design.
+    pub const fn reads_only(&self) -> bool {
+        matches!(self, Self::NetlistGenerated(_))
+    }
+
     /// Whether the document's tab closes though it is first on its strip:
     /// every tab of the Netlist page does, which stands with none open.
     pub const fn closes_when_first(&self) -> bool {
