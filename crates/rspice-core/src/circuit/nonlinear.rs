@@ -647,24 +647,15 @@ impl CircuitData {
     /// model that keeps no state and whose partials are the exact derivatives
     /// of its outputs (an OTA's or a varistor's, which put their capacitance
     /// on ordinary capacitors) stores nothing at all, and its stamp at each
-    /// point is the derivative of what the step integrates. A device whose
+    /// point is the derivative of what the step integrates. A code model whose
+    /// state event shooting carries, and whose every move the period map's
+    /// recurrence states, is the recurrence's to carry. Any other device whose
     /// state is a coordinate of its own or that the start leaves as the image
     /// held it does not: a Verilog-A or code model's integrator and event
     /// state, a core's magnetization, a memristor's internal state, a thermal
     /// resistor's temperature, and the B3SOI FD/PD models, which keep their
     /// charges and limiter state inside the device.
-    pub(crate) fn segment_takes_every_charge_from_its_start(&self) -> bool {
-        self.segment_takes_charges_from_its_start(false)
-    }
-
-    /// [`Self::segment_takes_every_charge_from_its_start`], but for the code
-    /// models whose state event shooting carries and whose every move the
-    /// period map's recurrence states.
     pub(crate) fn segment_takes_every_other_charge_from_its_start(&self) -> bool {
-        self.segment_takes_charges_from_its_start(true)
-    }
-
-    fn segment_takes_charges_from_its_start(&self, carried: bool) -> bool {
         let semiconductors = self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
             && self.resistors.thermal.iter().all(Option::is_none);
@@ -672,8 +663,7 @@ impl CircuitData {
             && self.jiles_atherton_inductors.is_empty()
             && self.xyce_core_groups.is_empty()
             && self.xspice_instances.iter().all(|instance| {
-                instance.is_differentiable_memoryless()
-                    || (carried && instance.event_sources_are_complete())
+                instance.is_differentiable_memoryless() || instance.event_sources_are_complete()
             });
         #[cfg(feature = "veriloga-builtins-base")]
         let models = models && !self.has_generated_veriloga_devices();

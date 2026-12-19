@@ -4235,3 +4235,112 @@ fn event_pnoise_refers_a_peak_current_mode_bucks_noise_through_its_comparator() 
         transfer.norm_sqr()
     );
 }
+
+/// [`PEAK_CURRENT_MODE_BUCK`] under its own loop: an integrator of 0.81 mS
+/// into 100 nF sets the control from half the output, through the probe
+/// VPROBE, against a reference ramped to 1.8 V.
+const CLOSED_LOOP_CURRENT_MODE_BUCK: &str = "closed-loop current-mode buck\nVIN in 0 12\n\
+     VCC vcc 0 5\nVCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVref ref 0 PWL(0 0 200u 1.8)\n\
+     Vprobe out outp 0\nRf1 outp fb 10k\nRf2 fb 0 10k\nG1 0 vc ref fb 0.81m\n\
+     Ccomp vc 0 100n\nRo vc 0 10Meg\nS1 in s1 q 0 swmod\n\
+     .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
+     D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
+     RL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
+     A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
+
+/// PSTB carries the comparator and the flip-flop round the current-mode
+/// buck's own loop. Middlebrook's injection of a 5 mV or 10 mV sine at VPROBE
+/// in a transient on 12.5 ns or 25 ns steps, read over a whole period after
+/// 3 ms as −V(out)/V(outp), measures the loop gain at each frequency (the
+/// four agree within 2.1e-6 of it). Injected as a voltage, the gain carries
+/// `(1 + 1/|T|)·Zs/Zl` beside the return ratio, with Zs, the output's
+/// impedance, at most RL = 2 Ω, and Zl, the divider's, 20 kΩ. PSTB settles the
+/// gain to its relative tolerance, so each frequency is held to
+/// `ε = reltol + 1e-4·(1 + 1/|T|) + 2.1e-6` of the transient's. The crossover
+/// and the margin are interpolated alike between 2 kHz and 2.5 kHz, ln|T| and
+/// the phase each a line in ln f: the crossover moves by `ε` over ln|T|'s
+/// slope there, and the margin by `ε` in radians and the phase's slope times
+/// the crossover's move.
+#[test]
+fn event_pstb_carries_a_current_mode_bucks_comparator_round_its_loop() {
+    let engine = Engine::new(SimulationConfig::default());
+    let netlist = Netlist::parse(CLOSED_LOOP_CURRENT_MODE_BUCK).expect("the deck parses");
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(1.0e-3),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let references = [
+        (1.0e3, Complex64::new(-0.6076696, -2.2465416)),
+        (1.25e3, Complex64::new(-0.5870528, -1.7332144)),
+        (2.0e3, Complex64::new(-0.5115753, -0.9374507)),
+        (2.5e3, Complex64::new(-0.4573050, -0.6661906)),
+        (4.0e3, Complex64::new(-0.3135415, -0.2776774)),
+    ];
+    let mut gains = Vec::new();
+    for (start, stop) in [(1.0e3, 4.0e3), (1.25e3, 2.5e3)] {
+        let mut config = crate::analysis::stb::StbConfig::new()
+            .with_sweep(start, stop, 1)
+            .with_sweep_type(crate::analysis::stb::StbSweepType::Octave)
+            .with_probe("Vprobe");
+        config.carrier = crate::netlist::StbCarrier::Shooting;
+        let stb = engine
+            .run_stb_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+            .expect("PSTB follows the comparator round the loop");
+        gains.extend(
+            stb.frequencies
+                .iter()
+                .copied()
+                .zip(stb.loop_gains.iter().copied()),
+        );
+    }
+    gains.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(gains.len(), references.len(), "{gains:?}");
+    let reltol = SimulationConfig::default()
+        .convergence_config
+        .voltage_reltol;
+    let epsilon = |gain: Complex64| reltol + 1.0e-4 * (1.0 + 1.0 / gain.norm()) + 2.1e-6;
+    for (&(frequency, got), &(at, reference)) in gains.iter().zip(&references) {
+        assert!((frequency / at - 1.0).abs() <= 1.0e-12, "{frequency} Hz");
+        let miss = (got - reference).norm() / reference.norm();
+        eprintln!(
+            "loop gain {frequency} Hz: PSTB {got:.7}, transient {reference:.7}, miss {miss:.2e} of \
+             {:.2e}",
+            epsilon(reference)
+        );
+        assert!(
+            miss <= epsilon(reference),
+            "{frequency} Hz: {got} against {reference}"
+        );
+    }
+    let crossing = |below: (Value, Complex64), above: (Value, Complex64)| {
+        let (low, high) = (below.1.norm().ln(), above.1.norm().ln());
+        let share = low / (low - high);
+        let crossover = (below.0.ln() + share * (above.0.ln() - below.0.ln())).exp();
+        let phase = below.1.arg() + share * (above.1.arg() - below.1.arg());
+        (crossover, 180.0 + phase.to_degrees())
+    };
+    let (crossover, margin) = crossing(gains[2], gains[3]);
+    let (expected_crossover, expected_margin) = crossing(references[2], references[3]);
+    let span = (references[3].0 / references[2].0).ln();
+    let slope = (references[2].1.norm() / references[3].1.norm()).ln() / span;
+    let worst = epsilon(references[2].1).max(epsilon(references[3].1));
+    let crossover_bound = worst / slope;
+    let phase_slope = (references[3].1.arg() - references[2].1.arg()).abs() / span;
+    let margin_bound = (worst + phase_slope * crossover_bound).to_degrees();
+    eprintln!(
+        "crossover {crossover:.3} Hz against {expected_crossover:.3} Hz (within {:.3} Hz), margin \
+         {margin:.4}° against {expected_margin:.4}° (within {margin_bound:.4}°)",
+        crossover_bound * expected_crossover
+    );
+    assert!(
+        (crossover / expected_crossover).ln().abs() <= crossover_bound,
+        "crossover {crossover} Hz against {expected_crossover} Hz"
+    );
+    assert!(
+        (margin - expected_margin).abs() <= margin_bound,
+        "margin {margin}° against {expected_margin}°"
+    );
+}

@@ -538,15 +538,9 @@ fn sample_switches(
 
 impl Orbit<'_> {
     /// Whether the recurrence is the exact derivative of this circuit's
-    /// traversals, before any is linearized.
+    /// traversals, before any is linearized, with the code models event
+    /// shooting carries whose every move the recurrence states.
     pub(super) fn admits_variational(&self, image: &CapturedTransientState) -> bool {
-        self.admits_recurrence(image, false)
-    }
-
-    /// [`Orbit::admits_variational`], and where `carrying`, with the code
-    /// models event shooting carries whose every move the recurrence
-    /// states.
-    fn admits_recurrence(&self, image: &CapturedTransientState, carrying: bool) -> bool {
         // The continuous stamp alone omits the digital scheduler. Difference
         // full, signature-preserving traversals of a mixed orbit instead.
         #[cfg(feature = "veriloga")]
@@ -554,14 +548,8 @@ impl Orbit<'_> {
             return false;
         }
         let circuit = &image.circuit;
-        let (sources, charges) = if carrying {
-            (
-                self.basis.code_model_slots().len(),
-                circuit.segment_takes_every_other_charge_from_its_start(),
-            )
-        } else {
-            (0, circuit.segment_takes_every_charge_from_its_start())
-        };
+        let sources = self.basis.code_model_slots().len();
+        let charges = circuit.segment_takes_every_other_charge_from_its_start();
         // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
         // derivative no charge at either end carries; its law joins the
         // operators of a forced period instead.
@@ -606,7 +594,7 @@ impl Orbit<'_> {
         mesh: &[Value],
         noise: Option<&NoiseCatalog>,
     ) -> Result<Option<Linearized>, SimulationError> {
-        if !self.admits_recurrence(image, true) {
+        if !self.admits_variational(image) {
             return Ok(None);
         }
         let start = self.basis.write(image, z)?;
