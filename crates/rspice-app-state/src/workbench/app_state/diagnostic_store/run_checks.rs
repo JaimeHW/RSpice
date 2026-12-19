@@ -5,9 +5,13 @@
 //! wanting. So each record a run's checks left is a finding of its own, with
 //! what Xcelium, Questa and Spectre state for one: the severity, the
 //! simulation time, the scope that reported it, and the source line it was
-//! written on. One row per HDL severity-task record, per `.ASSERT` that was
-//! violated or could not be evaluated, and for a `$fatal` or `$stop` that
-//! ended the run before its stop point.
+//! written on. One row per HDL severity-task call that reported, stating its
+//! first report and how many there were; one per `.ASSERT` that was violated
+//! or could not be evaluated; and one for a `$fatal` or `$stop` that ended
+//! the run before its stop point.
+//!
+//! A call in a module RSpice wrote for a PSpice CONSTRAINT or PINDLY device
+//! is stated as the device's, at the device's card.
 //!
 //! The rows stand in the run's own batch, as its notices do, and are
 //! superseded by the next run of the design the same way.
@@ -132,10 +136,32 @@ impl Model {
         let place = |kind: &str, object: &str, file: &str, line: u32| {
             format!("{analysis} · {kind} · {object} · {file}:{line}")
         };
-        let mut rows: Vec<CheckRow> = checks
-            .hdl
-            .iter()
-            .map(|record| {
+        // A call that reports again and again, as a check a clock violates
+        // every cycle does, is one finding: its first report, and how many
+        // there were. A record no call site wrote stands alone.
+        let mut calls: Vec<(&HdlDiagnostic, usize)> = Vec::new();
+        let mut sites: std::collections::HashMap<(&str, &str, &str, u32), usize> =
+            std::collections::HashMap::new();
+        for record in &checks.hdl {
+            let origin = &record.origin;
+            if !origin.file.is_empty() && origin.line > 0 {
+                let site = (
+                    record.severity.label(),
+                    origin.scope.as_str(),
+                    origin.file.as_str(),
+                    origin.line,
+                );
+                if let Some(&call) = sites.get(&site) {
+                    calls[call].1 += 1;
+                    continue;
+                }
+                sites.insert(site, calls.len());
+            }
+            calls.push((record, 1));
+        }
+        let mut rows: Vec<CheckRow> = calls
+            .into_iter()
+            .map(|(record, count)| {
                 let HdlDiagnostic {
                     severity,
                     text,
@@ -149,6 +175,46 @@ impl Model {
                     HdlSeverity::Fatal => (DiagnosticLevel::Error, HDL_FATAL_CODE),
                 };
                 let task = format!("${}", severity.label().to_ascii_lowercase());
+                let text = text.trim_end_matches(['\r', '\n']);
+                let message = match count {
+                    1 => format!("{task} {}: {text}", hdl_point(point)),
+                    count => format!(
+                        "{task} {}, the first of {count} times: {text}",
+                        hdl_point(point)
+                    ),
+                };
+                let (object, source_line, details, route) = match &origin.card {
+                    // The card is a line of the deck the run read, so it is
+                    // repaired there, as an `.ASSERT` card is.
+                    Some(card) => {
+                        let in_deck = card
+                            .path
+                            .as_deref()
+                            .is_none_or(|path| deck_path == Some(std::path::Path::new(path)));
+                        (
+                            card.device.clone(),
+                            match card.path.as_deref() {
+                                Some(path) => source_line(path, card.line),
+                                None => Some(format!("line {}", card.line)),
+                            },
+                            format!(
+                                "Reported by PSpice device {} during {analysis}",
+                                card.device
+                            ),
+                            in_deck.then_some(DiagnosticRoute::Repair(
+                                PreflightRemediation::NetlistSource {
+                                    line: usize::try_from(card.line).ok().filter(|line| *line > 0),
+                                },
+                            )),
+                        )
+                    }
+                    None => (
+                        scope_name(&origin.scope, analysis),
+                        source_line(&origin.file, origin.line),
+                        format!("Reported by {task} during {analysis}"),
+                        self.hdl_source_route(&origin.file, origin.line, manual_deck),
+                    ),
+                };
                 CheckRow {
                     key: FindingKey::new(
                         HDL_PRODUCER,
@@ -157,15 +223,11 @@ impl Model {
                         place("hdl", &origin.scope, &origin.file, origin.line),
                     ),
                     level,
-                    object: scope_name(&origin.scope, analysis),
-                    source_line: source_line(&origin.file, origin.line),
-                    message: format!(
-                        "{task} {}: {}",
-                        hdl_point(point),
-                        text.trim_end_matches(['\r', '\n'])
-                    ),
-                    details: format!("Reported by {task} during {analysis}"),
-                    route: self.hdl_source_route(&origin.file, origin.line, manual_deck),
+                    object,
+                    source_line,
+                    message,
+                    details,
+                    route,
                 }
             })
             .collect();

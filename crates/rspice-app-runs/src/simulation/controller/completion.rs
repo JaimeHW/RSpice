@@ -1372,6 +1372,67 @@ mod tests {
         );
     }
 
+    /// A call that reports again and again is one row, stating its first
+    /// report and how many there were. A call in the module RSpice wrote for
+    /// a PSpice CONSTRAINT is the device's, at the device's card, and is
+    /// repaired there.
+    #[test]
+    fn a_repeated_call_is_one_row_and_a_pspice_device_s_is_at_its_card() {
+        use rspice_app_state::workbench::app_state::diagnostic_store::{
+            DiagnosticLevel, DiagnosticRoute,
+        };
+        use rspice_core::config::{HdlCard, HdlSeverity};
+
+        let setup = "D changed 1 ns before CLK rose; the setup time is 3 ns.";
+        let device = |time: f64| {
+            let mut record = hdl_record(HdlSeverity::Warning, time, 41, setup);
+            record.origin.scope = "U2".to_owned();
+            record.origin.file = "rspice_pspice_constraint_00000000000000a1.v".to_owned();
+            record.origin.card = Some(HdlCard {
+                device: "U2".to_owned(),
+                path: None,
+                line: 7,
+            });
+            record
+        };
+        let checks = rspice_simulation::results::SimulationChecks {
+            hdl: vec![
+                hdl_record(HdlSeverity::Warning, 2.0e-9, 11, "slow edge"),
+                device(20.0e-9),
+                hdl_record(HdlSeverity::Warning, 4.0e-9, 11, "slow edge"),
+                device(40.0e-9),
+                hdl_record(HdlSeverity::Warning, 6.0e-9, 11, "slow edge"),
+            ],
+            assertions: Vec::new(),
+            finish: None,
+            soa: Vec::new(),
+        };
+        let (state, run_sequence) = complete_with_checks(checks);
+        assert_eq!(
+            check_rows(&state, run_sequence),
+            [
+                (
+                    "HDL-WARNING".to_owned(),
+                    DiagnosticLevel::Warning,
+                    "tb".to_owned(),
+                    Some("tb.v:11".to_owned()),
+                    "$warning at t = 2ns, the first of 3 times: slow edge".to_owned(),
+                    None,
+                ),
+                (
+                    "HDL-WARNING".to_owned(),
+                    DiagnosticLevel::Warning,
+                    "U2".to_owned(),
+                    Some("line 7".to_owned()),
+                    format!("$warning at t = 20ns, the first of 2 times: {setup}"),
+                    Some(DiagnosticRoute::Repair(
+                        crate::state::PreflightRemediation::NetlistSource { line: Some(7) },
+                    )),
+                ),
+            ]
+        );
+    }
+
     /// A run whose checks reported nothing files no row and claims no
     /// verdict: having checked nothing, it has passed nothing.
     #[test]

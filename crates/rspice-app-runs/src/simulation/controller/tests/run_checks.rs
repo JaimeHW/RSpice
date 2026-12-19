@@ -281,13 +281,14 @@ fn analog_control_tasks_retain_output_checks_and_the_last_sample() {
 /// Corpus design C12, variant fail, run as a manual deck through the prepared
 /// route the app takes: the testbench flags codes 1 to 15 with `$error` at
 /// line 40, 99 us into each 100 us slot, and ends on `$finish`. The Problems
-/// page lists exactly those fifteen records, each with the scope, line, time
-/// and text the CLI prints for the same deck; the run completes with its
-/// results kept and its checks fail. The deck's `.hdl` file is a file on
-/// disk no editor of the app holds, so no row offers a jump.
+/// page lists that call once: its scope and line, and the time and text of
+/// its first report as the CLI prints it, with the count of fifteen. The run
+/// completes with its results kept and its checks fail. The deck's `.hdl`
+/// file is a file on disk no editor of the app holds, so the row offers no
+/// jump.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn corpus_c12_fail_files_one_row_per_testbench_error_as_the_cli_prints_them() {
+fn corpus_c12_fail_files_one_row_for_the_testbench_s_error_call_as_the_cli_prints_it() {
     use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticLevel;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/mixed-corpus/c12-ldo-tb/deck/fail.tran.cir");
@@ -313,8 +314,10 @@ fn corpus_c12_fail_files_one_row_per_testbench_error_as_the_cli_prints_them() {
         .iter()
         .filter(|record| record.canonical.code.starts_with("HDL-"))
         .collect();
-    assert_eq!(checks.len(), 15, "one row per $error: {rows:#?}");
-    for (code, record) in (1..=15).zip(&checks) {
+    assert_eq!(checks.len(), 1, "one row for the $error call: {rows:#?}");
+    // The first report flags code 1.
+    {
+        let (code, record) = (1, checks[0]);
         assert_eq!(record.canonical.code.as_ref(), "HDL-ERROR");
         assert_eq!(record.level, DiagnosticLevel::Error);
         assert_eq!(record.subject.object, "xtb");
@@ -328,9 +331,9 @@ fn corpus_c12_fail_files_one_row_per_testbench_error_as_the_cli_prints_them() {
             )
         );
         assert!(
-            record
-                .message
-                .starts_with(&format!("$error at t = {time}: code {code}: step ")),
+            record.message.starts_with(&format!(
+                "$error at t = {time}, the first of 15 times: code {code}: step "
+            )),
             "{}",
             record.message
         );
