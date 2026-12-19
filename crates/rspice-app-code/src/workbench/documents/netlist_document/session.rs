@@ -1,7 +1,8 @@
-//! What a session keeps of the Netlist workspace: the tabs open, the one in
-//! front, and each document's view in its editor. The next launch opens the
-//! same tabs, each as it was left; a deck whose file has gone opens as the
-//! band that says where the project expected it.
+//! What a session keeps of the Netlist workspace: the tabs open, every
+//! deck's among them, the one in front, whether the generated netlist's tab
+//! was closed, each document's view in its editor and the left panel. The
+//! next launch opens the same tabs, each as it was left; a deck whose file
+//! has gone opens as the band that says where the project expected it.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -39,11 +40,14 @@ pub struct NetlistPanelLayout {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetlistSession {
-    /// The project's deck open in front in the workspace, or the one that
-    /// could not be read.
-    deck: Option<DeckId>,
-    /// The files open beside the deck, by the path the deck reads them by.
-    deck_includes: Vec<String>,
+    /// The project's decks open in the workspace, in the order of their
+    /// tabs, those that could not be read among them.
+    decks: Vec<DeckId>,
+    /// The files open beside each deck, by the deck and the path it reads
+    /// them by.
+    deck_includes: Vec<(DeckId, String)>,
+    /// The reader closed the generated netlist's tab.
+    generated_closed: bool,
     /// The files open beside the generated netlist, by the name it reads
     /// them by.
     generated_includes: Vec<String>,
@@ -78,15 +82,17 @@ impl NetlistSession {
         if let Some(pending) = &netlist.pending_session {
             return pending.clone();
         }
-        let deck = netlist
-            .front_deck_id()
-            .filter(|id| netlist.decks.contains(*id))
-            .or_else(|| netlist.decks.first().map(|deck| deck.id))
-            .or_else(|| netlist.unreadable_decks.first().copied())
-            .or_else(|| netlist.reading_decks.first().map(|reading| reading.id));
-        let deck_root = deck
-            .filter(|id| netlist.decks.contains(*id))
-            .map(crate::workbench::documents::deck_files::deck_tab_id);
+        let mut decks = netlist.decks.iter().map(|deck| deck.id).collect::<Vec<_>>();
+        for id in netlist
+            .unreadable_decks
+            .iter()
+            .copied()
+            .chain(netlist.reading_decks.iter().map(|reading| reading.id))
+        {
+            if !decks.contains(&id) {
+                decks.push(id);
+            }
+        }
         let includes_of = |owner: Option<NetlistDocumentId>| {
             let mut paths = open_documents
                 .iter()
@@ -101,9 +107,20 @@ impl NetlistSession {
             paths.sort();
             paths
         };
+        let deck_includes = netlist
+            .decks
+            .iter()
+            .flat_map(|deck| {
+                let tab = crate::workbench::documents::deck_files::deck_tab_id(deck.id);
+                includes_of(Some(tab))
+                    .into_iter()
+                    .map(move |path| (deck.id, path))
+            })
+            .collect();
         let mut session = Self {
-            deck,
-            deck_includes: includes_of(deck_root),
+            decks,
+            deck_includes,
+            generated_closed: netlist.generated_closed,
             generated_includes: includes_of(generated),
             run_input: netlist.open_run_input,
             comparison: netlist.comparison_sides,
@@ -133,11 +150,14 @@ impl NetlistSession {
     fn keeps(&self, tab: &NetlistTab) -> bool {
         match tab {
             NetlistTab::Generated => true,
-            NetlistTab::Deck(deck) => self.deck == Some(*deck),
+            NetlistTab::Deck(deck) => self.decks.contains(deck),
             NetlistTab::Include {
                 deck: Some(deck),
                 path,
-            } => self.deck == Some(*deck) && self.deck_includes.contains(path),
+            } => self
+                .deck_includes
+                .iter()
+                .any(|(holder, kept)| holder == deck && kept == path),
             NetlistTab::Include { deck: None, path } => self.generated_includes.contains(path),
             NetlistTab::RunInput { run, point } => self.run_input == Some((*run, *point)),
             // A comparison is a list of lines: there is no editor to keep.
@@ -174,14 +194,14 @@ pub fn restore(netlist: &mut NetlistDocumentState, session: NetlistSession) {
     netlist.pending_session = (tabs != NetlistSession::default()).then_some(session);
 }
 
-/// Whether a restored session waits for the page to reopen a deck: the
-/// page then opens that deck rather than the project's first.
+/// Whether a restored session waits for the page to reopen its decks: the
+/// page then opens those rather than the project's first.
 #[must_use]
 pub fn restores_a_deck(netlist: &NetlistDocumentState) -> bool {
     netlist
         .pending_session
         .as_ref()
-        .is_some_and(|session| session.deck.is_some())
+        .is_some_and(|session| !session.decks.is_empty())
 }
 
 /// Reopen the session the page was restored with, once: its deck and the
@@ -202,45 +222,41 @@ pub fn reopen(
     };
     // A deck the reader opened since the launch, before the page was shown,
     // is the reader's choice: it stays in front, and the last launch's tabs
-    // give way to it.
-    if netlist
-        .decks
-        .iter()
-        .any(|open| Some(open.id) != session.deck)
+    // give way to it. So is a deck the reader opened from the list while
+    // the last launch's were read.
+    let chosen = |id: DeckId| !session.decks.contains(&id);
+    if netlist.decks.iter().any(|open| chosen(open.id))
+        || netlist
+            .reading_decks
+            .iter()
+            .any(|reading| chosen(reading.id))
     {
         return;
     }
-    // So is a deck the reader opened from the list while it was read.
-    if session.deck.is_some_and(|deck| {
-        netlist
-            .reading_decks
-            .iter()
-            .any(|reading| reading.id != deck)
-    }) {
-        return;
-    }
     let mut refusals = Vec::new();
-    if let Some(deck) = session.deck {
-        // The last launch's includes reopen over the deck, so the deck is
-        // read before they are.
+    // Each deck is read, in its tab's order, before the includes reopen
+    // over it; a deck read away from the frame holds the rest until it
+    // lands.
+    for deck in session.decks.clone() {
         if !reopen_deck(model, netlist, open_documents, runs, deck, messages) {
             netlist.pending_session = Some(session);
             return;
         }
-        if netlist.decks.contains(deck) {
-            for path in &session.deck_includes {
-                if let Err(refusal) = crate::workbench::documents::deck_files::show_include(
-                    model,
-                    netlist,
-                    open_documents,
-                    runs,
-                    deck,
-                    Path::new(path),
-                    messages,
-                ) {
-                    refusals.push(refusal);
-                }
-            }
+    }
+    for (deck, path) in &session.deck_includes {
+        if !netlist.decks.contains(*deck) {
+            continue;
+        }
+        if let Err(refusal) = crate::workbench::documents::deck_files::show_include(
+            model,
+            netlist,
+            open_documents,
+            runs,
+            *deck,
+            Path::new(path),
+            messages,
+        ) {
+            refusals.push(refusal);
         }
     }
     for path in &session.generated_includes {
@@ -280,6 +296,7 @@ pub fn reopen(
         Some(run) if deck(run) => RunTarget::Deck(run),
         _ => RunTarget::Plan,
     };
+    netlist.generated_closed = session.generated_closed;
     netlist.comparison_return = session.comparison_return;
     netlist.run_input_return = session.run_input_return;
     netlist.restore_views = session.views;
@@ -307,7 +324,7 @@ fn reopen_deck(
             .iter()
             .any(|reading| reading.id == deck)
     };
-    if !netlist.decks.is_empty() || netlist.unreadable_decks.contains(&deck) {
+    if netlist.decks.contains(deck) || netlist.unreadable_decks.contains(&deck) {
         return true;
     }
     if !reading(netlist)
@@ -434,7 +451,7 @@ mod tests {
         restore(
             &mut harness.state.netlist,
             NetlistSession {
-                deck: Some(restored),
+                decks: vec![restored],
                 front: Some(NetlistTab::Deck(restored)),
                 ..NetlistSession::default()
             },

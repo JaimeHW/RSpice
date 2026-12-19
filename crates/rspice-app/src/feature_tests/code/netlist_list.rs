@@ -312,3 +312,93 @@ fn removing_a_deck_asks_first_about_unsaved_edits_and_never_deletes_its_file() {
     assert!(folder.0.join("a.cir").exists());
     assert_eq!(rows(&replay.frames(Vec::new())), ["main.cir"]);
 }
+
+#[test]
+fn the_page_reopens_every_decks_tab_and_its_includes_with_the_project() {
+    use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+    let folder = Folder::new();
+    folder.write("models.inc", ".model dmod d\n");
+    let a = folder.write(
+        "a.cir",
+        "* a\n.include models.inc\nV1 in 0 1\nD1 in 0 dmod\n.op\n.end\n",
+    );
+    let b = folder.write("b.cir", DECK);
+    let mut app = app_with_deck(&a);
+    assert!(app.state.open_deck_at(&b, false));
+    // The project lists both decks as it is saved.
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("decks.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    let names = |app: &RSpiceApp| {
+        app.state
+            .code
+            .netlist
+            .decks
+            .iter()
+            .map(|deck| deck.root.name())
+            .collect::<Vec<_>>()
+    };
+    let includes = |app: &RSpiceApp| {
+        let mut open = app
+            .state
+            .code
+            .netlist_open_documents
+            .iter()
+            .filter(|document| matches!(document, WorkspaceDocumentId::NetlistDependency { .. }))
+            .cloned()
+            .collect::<Vec<_>>();
+        open.sort_by_key(|document| format!("{document:?}"));
+        open
+    };
+    let state = &mut app.state;
+    let ids = state
+        .code
+        .netlist
+        .decks
+        .iter()
+        .map(|deck| deck.id)
+        .collect::<Vec<_>>();
+    let [first, second] = ids[..] else {
+        panic!("two decks are open: {ids:?}");
+    };
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        first,
+        &folder.0.join("models.inc"),
+        state.workbench.messages(),
+    )
+    .expect("the include opens");
+    assert!(deck_files::show_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        second
+    ));
+    assert_eq!(names(&app), ["a.cir", "b.cir"]);
+    let left = includes(&app);
+    assert_eq!(left.len(), 1);
+
+    let mut reopened = super::netlist_session::relaunch(&mut app);
+    let ctx = crate::workbench::app::veriloga_design_tests::themed_context();
+    for _ in 0..100 {
+        if names(&reopened).len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        crate::workbench::app::veriloga_design_tests::frame(
+            &ctx,
+            &mut reopened,
+            crate::workbench::app::veriloga_design_tests::DESKTOP,
+        );
+    }
+    assert_eq!(names(&reopened), ["a.cir", "b.cir"]);
+    assert_eq!(includes(&reopened), left);
+    assert_eq!(
+        reopened.state.code.netlist.front,
+        netlist_document::NetlistTab::Deck(second)
+    );
+}
