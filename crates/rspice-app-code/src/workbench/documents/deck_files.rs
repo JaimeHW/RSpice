@@ -2084,7 +2084,13 @@ pub fn sync_before_run(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(missing) = missing_deck(model, netlist) {
+        // Another deck's missing file is that deck's: only the deck Run
+        // runs holds the run.
+        let run_deck = match netlist.run_target() {
+            super::netlist_tabs::RunTarget::Deck(id) => Some(id),
+            super::netlist_tabs::RunTarget::Plan => None,
+        };
+        if let Some(missing) = run_deck.and_then(|id| missing_deck_of(model, netlist, id)) {
             return Err(messages.format(
                 MessageId::NetlistDeckMissing,
                 &[

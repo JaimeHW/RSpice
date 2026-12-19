@@ -700,3 +700,127 @@ fn run_and_check_leave_problems_current_after_an_edit() {
     replay.frames(Vec::new());
     assert_eq!(control_at(&replay.app), ["line 7"], "and Problems stays so");
 }
+
+/// `a.cir` and `b.cir` open in one project on the Netlist workspace, `b.cir`
+/// in front, then launched again with the deck files `gone` removed in
+/// between: the folder, the reopened application and each deck's id.
+#[cfg(not(target_arch = "wasm32"))]
+fn two_decks_relaunched(
+    gone: &[&str],
+) -> (
+    super::netlist_workflow::Folder,
+    RSpiceApp,
+    rspice_app_state::state::DeckId,
+    rspice_app_state::state::DeckId,
+) {
+    let folder = super::netlist_workflow::Folder::new();
+    let a = folder.write("a.cir", DECK);
+    let b = folder.write("b.cir", DECK);
+    let mut app = super::netlist_workflow::app_with_deck(&a);
+    assert!(app.state.open_deck_at(&b, false));
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("decks.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    let id = |name: &str| {
+        app.state
+            .model
+            .workspace
+            .content
+            .decks
+            .iter()
+            .find(|deck| deck.name() == name)
+            .unwrap_or_else(|| panic!("the project lists {name}"))
+            .id
+    };
+    let (a_id, b_id) = (id("a.cir"), id("b.cir"));
+    for name in gone {
+        std::fs::remove_file(folder.0.join(name)).expect("the deck's file goes");
+    }
+    let reopened = super::netlist_session::relaunch(&mut app);
+    (folder, reopened, a_id, b_id)
+}
+
+/// Another deck's missing file does not hold Run: with `b.cir` gone, Run on
+/// `a.cir` in front runs it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_missing_deck_beside_the_one_that_runs_does_not_hold_run() {
+    use rspice_app_code::workbench::documents::deck_files;
+
+    let (_folder, mut app, a, b) = two_decks_relaunched(&["b.cir"]);
+    assert!(
+        deck_files::missing_deck_of(&app.state.model, &app.state.code.netlist, b).is_some(),
+        "b.cir reopens as missing"
+    );
+    assert!(deck_files::show_deck(
+        &mut app.state.model,
+        &mut app.state.code.netlist,
+        a
+    ));
+
+    press_run(&mut app);
+
+    assert!(
+        deck_run_started(&app),
+        "a.cir runs: {:?}",
+        app.state.prompt_text()
+    );
+}
+
+/// With both decks' files gone, Save deck on the missing deck in front says,
+/// on hover, where that deck was looked for, not where the first one was.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_deck_on_a_missing_deck_names_the_deck_in_front() {
+    let (_folder, app, _a, b) = two_decks_relaunched(&["a.cir", "b.cir"]);
+    assert_eq!(
+        app.state.code.netlist.front,
+        rspice_app_code::workbench::documents::netlist_document::NetlistTab::Deck(b)
+    );
+    let mut replay = crate::feature_tests::replay::Replay::of(app);
+    let save = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.label.starts_with("Save deck"))
+        .expect("Save deck is on the toolbar")
+        .center;
+
+    replay.frame(vec![egui::Event::PointerMoved(save)]);
+    let mut painted = Vec::new();
+    for _ in 0..10 {
+        painted = painted_text(&replay.frame(Vec::new()));
+    }
+
+    let said = |name: &str| {
+        painted
+            .iter()
+            .any(|text| text.starts_with(&format!("{name} is not at ")))
+    };
+    assert!(
+        said("b.cir") && !said("a.cir"),
+        "the hover names b.cir: {painted:?}"
+    );
+}
+
+/// Every text a frame painted.
+#[cfg(not(target_arch = "wasm32"))]
+fn painted_text(output: &egui::FullOutput) -> Vec<String> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}

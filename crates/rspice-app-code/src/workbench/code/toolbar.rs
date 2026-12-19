@@ -412,17 +412,18 @@ fn missing_deck_save(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
         WorkbenchIcon::Save,
         cx.wb.messages().text(MessageId::NetlistSaveDeck),
     );
-    let reason = crate::workbench::documents::deck_files::missing_deck(cx.model, &cx.state.netlist)
-        .map(|missing| {
-            cx.wb.messages().format(
-                MessageId::NetlistDeckMissing,
-                &[
-                    ("name", &missing.name),
-                    ("path", &missing.path.display().to_string()),
-                ],
-            )
-        })
-        .unwrap_or_default();
+    let reason =
+        crate::workbench::documents::deck_files::missing_deck_in_front(cx.model, &cx.state.netlist)
+            .map(|missing| {
+                cx.wb.messages().format(
+                    MessageId::NetlistDeckMissing,
+                    &[
+                        ("name", &missing.name),
+                        ("path", &missing.path.display().to_string()),
+                    ],
+                )
+            })
+            .unwrap_or_default();
     let response = ui.add_enabled_ui(false, |ui| {
         if layout.toolbar_labels {
             labeled_icon_button_sized(
