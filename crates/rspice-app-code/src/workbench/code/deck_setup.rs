@@ -201,7 +201,11 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
             .or(response.activate)
             .and_then(|row| cards.get(row))
         {
-            action = Some(NetlistFirstAction::OpenAtLine(card.line));
+            // The rows are those of the deck the index was read from.
+            action = Some(NetlistFirstAction::OpenAtLine {
+                deck: cx.state.netlist.root_deck().map(|deck| deck.id),
+                line: card.line,
+            });
         }
     } else {
         let name = deck_name(cx.model, &cx.state.netlist, messages);

@@ -7,8 +7,11 @@ use crate::workbench::features::{self, Registered};
 use egui::{Rect, Ui, Vec2, vec2};
 use rspice_app_code::workbench::code::SourceFeature;
 use rspice_app_code::workbench::code::netlist_first::*;
-use rspice_app_code::workbench::documents::netlist_document::root_deck_source_index_now;
+use rspice_app_code::workbench::documents::netlist_document::{
+    NetlistTab, root_deck_source_index_now,
+};
 use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
+use rspice_app_state::state::DeckId;
 use rspice_app_state::workbench::workspace::Workspace;
 
 const DECK: &str = "Precision front-end bench\n\
@@ -33,6 +36,33 @@ pub(super) fn netlist_first_app() -> RSpiceApp {
     );
     assert!(app.state.is_netlist_first_without_schematic());
     app
+}
+
+/// A second deck of the project, its analysis on line 4.
+const SECOND: &str = "Second bench\nV2 a 0 1\nR2 a 0 2k\n.tran 2n 2u\n.end\n";
+
+/// [`netlist_first_app`] with a second deck, `second.sp`, opened beside the
+/// first and in front, so Run runs it: the two decks' ids, the first's first.
+pub(super) fn two_deck_app() -> (RSpiceApp, DeckId, DeckId) {
+    let mut app = netlist_first_app();
+    assert!(
+        app.state
+            .open_test_deck(SECOND.to_owned(), None, "second.sp")
+    );
+    let ids: Vec<DeckId> = app
+        .state
+        .code
+        .netlist
+        .decks
+        .iter()
+        .map(|deck| deck.id)
+        .collect();
+    let [first, second] = ids[..] else {
+        panic!("two decks are open: {ids:?}");
+    };
+    assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(second));
+    assert!(app.state.is_netlist_first_without_schematic());
+    (app, first, second)
 }
 
 /// One pass of the landing the source feature registers, drawn over `app` in

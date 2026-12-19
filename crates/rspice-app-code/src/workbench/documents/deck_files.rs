@@ -3409,9 +3409,10 @@ fn open_project_deck_by_id(
     }
 }
 
-/// Bring the project's deck to the front: the open deck; else the deck
-/// whose file could not be read, in its missing state; else the project's
-/// first deck, read now.
+/// Bring the project's deck to the front: the deck Run runs, open, being
+/// read or missing; else the first open deck; else the deck whose file
+/// could not be read, in its missing state; else the project's first deck,
+/// read now.
 pub fn show_project_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -3419,6 +3420,30 @@ pub fn show_project_deck(
     runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
+    let runs_now = match netlist.run_target() {
+        super::netlist_tabs::RunTarget::Deck(id) => Some(id),
+        super::netlist_tabs::RunTarget::Plan => None,
+    };
+    show_this_project_deck(model, netlist, open_documents, runs, runs_now, messages);
+}
+
+/// [`show_project_deck`], with the deck `wanted` first when the page holds
+/// it, open, being read or missing: the deck a row of its setup belongs to.
+pub fn show_this_project_deck(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    wanted: Option<DeckId>,
+    messages: MessageCatalog,
+) {
+    if wanted.is_some_and(|id| {
+        show_deck(model, netlist, id)
+            || show_deck_being_read(netlist, id)
+            || show_missing_deck(model, netlist, id)
+    }) {
+        return;
+    }
     let open = netlist.decks.first().map(|deck| deck.id);
     let reading = netlist.reading_decks.first().map(|reading| reading.id);
     if open.is_some_and(|id| show_deck(model, netlist, id))

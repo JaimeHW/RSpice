@@ -12,7 +12,7 @@
 
 use egui::Ui;
 
-use crate::state::{NetlistSourceIndex, OutlineSectionKind};
+use crate::state::{DeckId, NetlistSourceIndex, OutlineSectionKind};
 use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
@@ -27,8 +27,13 @@ use crate::workbench::{MessageCatalog, MessageId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetlistFirstAction {
     OpenNetlistWorkspace,
-    /// The deck in the Netlist workspace with the caret on this 1-based line.
-    OpenAtLine(usize),
+    /// The deck `deck` in the Netlist workspace with the caret on the
+    /// 1-based `line`: the deck the row of its setup belongs to, else the
+    /// project's deck.
+    OpenAtLine {
+        deck: Option<DeckId>,
+        line: usize,
+    },
     CreateSchematic,
 }
 
@@ -38,7 +43,7 @@ pub enum NetlistFirstAction {
 /// Open SPICE deck does; creating a schematic runs its command.
 pub fn raise_netlist_first_action(wb: &mut WorkbenchSession, action: NetlistFirstAction) {
     match action {
-        NetlistFirstAction::OpenNetlistWorkspace | NetlistFirstAction::OpenAtLine(_) => {
+        NetlistFirstAction::OpenNetlistWorkspace | NetlistFirstAction::OpenAtLine { .. } => {
             wb.outbox.push(ShowProjectDeck);
         }
         NetlistFirstAction::CreateSchematic => wb.outbox.push(Execute(ids::NEW_CELL)),
@@ -78,17 +83,20 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
 }
 
 /// [`raise_netlist_first_action`], with the caret put on the line an
-/// [`NetlistFirstAction::OpenAtLine`] names once the deck is in front.
+/// [`NetlistFirstAction::OpenAtLine`] names once its deck is in front.
 pub(super) fn carry_out(cx: &mut Cx<'_, SourceFeature>, action: NetlistFirstAction) {
-    if let NetlistFirstAction::OpenAtLine(line) = action {
+    if let NetlistFirstAction::OpenAtLine { deck, line } = action {
         #[cfg(not(target_arch = "wasm32"))]
-        crate::workbench::documents::deck_files::show_project_deck(
+        crate::workbench::documents::deck_files::show_this_project_deck(
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
             cx.runs,
+            deck,
             cx.wb.messages(),
         );
+        #[cfg(target_arch = "wasm32")]
+        let _ = deck;
         cx.state.netlist.cursor_line = line.saturating_sub(1);
         cx.state.netlist.requested_line = Some(line);
     }

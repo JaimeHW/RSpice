@@ -5,7 +5,7 @@
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, vec2};
 
-use super::netlist_first::netlist_first_app;
+use super::netlist_first::{netlist_first_app, two_deck_app};
 use crate::feature_tests::replay::Replay;
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{frame, themed_context};
@@ -116,6 +116,25 @@ fn a_row_opens_the_deck_in_the_netlist_workspace_at_its_line() {
         "the deck is in front of Netlist"
     );
     assert_eq!(replay.app.state.code.netlist.cursor_line, 10);
+}
+
+/// With two decks open, Simulate lists the setup of the one in front, and
+/// its row puts the caret in that deck, not in the first deck open.
+#[test]
+fn a_row_opens_the_deck_it_belongs_to_at_its_line() {
+    let (app, _first, second) = two_deck_app();
+    let mut replay = Replay::of(app);
+    replay.app.state.workbench.activate(Workspace::Simulate);
+    replay.frames(Vec::new());
+
+    replay.click("Line: 4, Statement: .tran, Arguments: 2n 2u", Role::Row);
+
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Netlist);
+    assert_eq!(
+        replay.app.state.code.netlist.front,
+        NetlistTab::Deck(second)
+    );
+    assert_eq!(replay.app.state.code.netlist.cursor_line, 3);
 }
 
 #[test]

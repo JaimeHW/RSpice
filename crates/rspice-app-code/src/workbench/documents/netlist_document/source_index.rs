@@ -131,7 +131,7 @@ fn now_in(
 /// The file the deck is read from: the open deck's, else the project's first
 /// deck's. Its extension tells a `.scs` deck from a SPICE one.
 pub(super) fn root_deck_path(model: &Model, netlist: &NetlistDocumentState) -> PathBuf {
-    if let Some(deck) = netlist.front_deck().or_else(|| netlist.decks.first()) {
+    if let Some(deck) = netlist.root_deck() {
         return deck.root.path.clone();
     }
     let content = &model.workspace.content;
@@ -215,11 +215,7 @@ fn root_deck_apart(
     model: &Model,
     netlist: &NetlistDocumentState,
 ) -> Option<(ShownSource, RevisedText)> {
-    let deck = &netlist
-        .front_deck()
-        .or_else(|| netlist.decks.first())?
-        .root
-        .text;
+    let deck = &netlist.root_deck()?.root.text;
     if netlist
         .root_deck_shown
         .same(deck, &model.simulation.source.netlist_content)

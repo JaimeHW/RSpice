@@ -5,7 +5,7 @@
 
 use egui::accesskit::Role;
 
-use super::netlist_first::netlist_first_app;
+use super::netlist_first::{netlist_first_app, two_deck_app};
 use super::netlist_session::relaunch;
 use crate::feature_tests::replay::Replay;
 use crate::workbench::RSpiceApp;
@@ -82,6 +82,28 @@ fn run_away_from_the_netlist_workspace_runs_the_deck() {
             "Run stays where it was pressed"
         );
     }
+}
+
+/// With two decks open and the second in front, Run from Design names the
+/// second and runs it, not the first deck open.
+#[test]
+fn run_away_from_the_netlist_workspace_runs_the_deck_run_names_not_the_first() {
+    let (mut app, _first, second) = two_deck_app();
+    app.state.workbench.activate(Workspace::Design);
+    let (label, _) = run_control(&mut app).expect("Design draws the run control");
+    assert!(
+        label.starts_with("Run the deck second.sp"),
+        "Run names the deck in front: {label}"
+    );
+
+    app.execute_command_key(ids::RUN_SIMULATION);
+
+    assert!(deck_run_started(&app), "Run runs a deck");
+    assert_eq!(
+        app.state.code.netlist.run_deck().map(|deck| deck.id),
+        Some(second),
+        "the deck Run named is the one it ran"
+    );
 }
 
 /// A launch that reopens away from the Netlist workspace has the deck's

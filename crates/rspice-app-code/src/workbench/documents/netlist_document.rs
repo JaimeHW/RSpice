@@ -1425,6 +1425,13 @@ impl NetlistDocumentState {
         self.decks.get(self.front_deck_id()?)
     }
 
+    /// The deck the pages away from the Netlist workspace read, Simulate's
+    /// setup among them: [`Self::front_deck`], else the first open deck.
+    #[must_use]
+    pub fn root_deck(&self) -> Option<&super::deck_files::OpenDeck> {
+        self.front_deck().or_else(|| self.decks.first())
+    }
+
     /// [`Self::front_deck`], to change.
     pub fn front_deck_mut(&mut self) -> Option<&mut super::deck_files::OpenDeck> {
         let id = self.front_deck_id()?;
