@@ -1,3 +1,7 @@
+//! Netlist details read from a deck that includes a file of models: the
+//! rows each kind of card shows, the cards that use what a card defines,
+//! a card continued on a `+` line, and the lines that are no card.
+
 use std::sync::Arc;
 
 use super::{KeptCard, kept_card};
