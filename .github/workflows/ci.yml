@@ -760,6 +760,28 @@ jobs:
       - name: Test core transient suite through the native JIT
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         run: cargo test --locked -p rspice-core --features veriloga-native --test veriloga_transient -- --test-threads=1
+      # Every activation of the digital process suite, compiled for this
+      # architecture and interpreted, compared value for value.
+      - name: Verify both digital executors run and disagreement is detected
+        if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
+          RUST_MIN_STACK: "16777216"
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=2
+          --require rspice_veriloga=digital_oracle_compares_compiled_and_interpreted_activations
+          --require rspice_veriloga=digital_oracle_rejects_an_incorrect_interpreted_write --
+          cargo test --locked -p rspice-veriloga --features digital-oracle
+          --lib -- digital_oracle_ --nocapture --test-threads=1
+      - name: Compare compiled and interpreted digital processes
+        if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
+          RUST_MIN_STACK: "16777216"
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require digital_process_execution --
+          cargo test --locked -p rspice-veriloga --features digital-oracle
+          --test digital_process_execution
       # Every SPICE expression operation, compiled for this architecture,
       # against the bytecode VM and the derivative evaluator bit for bit.
       - name: Test compiled behavioural expressions through the native JIT
