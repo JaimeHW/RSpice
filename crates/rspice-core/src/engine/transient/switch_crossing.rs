@@ -269,6 +269,10 @@ struct Search {
     /// Whether `target` is the end short of the crossing, solved again to
     /// land there.
     closing: bool,
+    /// How far before the end short of the crossing the latest re-solve
+    /// lies: zero until that end crosses after all, then doubled with every
+    /// re-solve that crosses too ([`SwitchCrossings::back_off`]).
+    backed: Value,
 }
 
 /// The accepted point a crossing was landed short of.
@@ -343,6 +347,60 @@ impl SwitchCrossings {
             resolved: RESOLVED_SHARE * span,
             ..Self::default()
         }
+    }
+
+    /// Back off from the end short of the crossing that `search` closed on,
+    /// whose re-solve from `t` to `step_time`, with `controls` there,
+    /// crossed after all.
+    ///
+    /// Newton leaves a control anywhere within its tolerance of the exact
+    /// value. So an end where the control lies within that tolerance of its
+    /// level can be solved short once and past once, as the iterate it
+    /// starts from falls. Let δ be the time the control takes to move by
+    /// that tolerance.
+    /// - The end the search closed on was solved both ways, so it lies within
+    ///   δ of the crossing.
+    /// - An end more than 2δ before that end lies more than δ before the
+    ///   crossing. There the control is short of its level by more than the
+    ///   tolerance, so the end is solved short whatever Newton converges to.
+    /// - The back-off solves the end a resolution before the closed-on end,
+    ///   then two, four and so on. Since each try doubles the last, the first
+    ///   end it is sure to find short lies less than 4δ before the closed-on
+    ///   end, and within 5δ of the crossing, or a resolution when δ is
+    ///   shorter.
+    ///
+    /// The search lands on the first end found short. A landing on the end
+    /// that crossed would leave the switch changed inside the accepted step,
+    /// whose trapezoid averages the slopes either side of the change over
+    /// the whole step. A back-off that reaches within two resolutions of the
+    /// step's start dates the change there, as a crossing within a resolution
+    /// of the accepted point is.
+    fn back_off(
+        &mut self,
+        mut search: Search,
+        t: Value,
+        (step_time, controls): (Value, Vec<Value>),
+    ) -> SwitchCrossingStep {
+        let resolution = search.resolution;
+        let Some(closed_on) = search.before.as_ref().map(|end| end.time) else {
+            return SwitchCrossingStep::Accept;
+        };
+        if step_time - t < 2.0 * resolution {
+            return SwitchCrossingStep::Accept;
+        }
+        search.backed = if search.backed > 0.0 {
+            2.0 * search.backed
+        } else {
+            resolution
+        };
+        search.target = (closed_on - search.backed).max(t + resolution);
+        search.after = End {
+            time: step_time,
+            controls,
+        };
+        search.ends += 1;
+        self.search = Some(search);
+        SwitchCrossingStep::Retry
     }
 
     /// The end the next attempt from `t` solves to, while a search from `t`
@@ -515,6 +573,7 @@ impl SwitchCrossings {
             resolution,
             ends: ends + 1,
             closing: false,
+            backed: 0.0,
         });
         true
     }
@@ -531,7 +590,9 @@ impl SwitchCrossings {
     /// is once the search has tried [`SEARCH_ENDS`] ends, wherever between
     /// the sides the crossing lies: no switch changes inside an accepted
     /// step, whose trapezoid would average the slopes either side of the
-    /// change over the whole step.
+    /// change over the whole step. A re-solve of that end that crosses after
+    /// all backs off from it to an end short of the crossing
+    /// ([`Self::back_off`]).
     ///
     /// An end may hold a control on its threshold exactly. The switch changes
     /// past the threshold, not on it, so that end is short of the crossing,
@@ -559,9 +620,10 @@ impl SwitchCrossings {
         let controls = || -> Vec<Value> { (0..controls_of.count()).map(to).collect() };
         if let Some(from_start) = controls_of.earliest(start, to) {
             // The end short of the crossing, solved again to land on, crossed
-            // after all: nothing short of it is left to land on.
+            // after all.
             if current.as_ref().is_some_and(|search| search.closing) {
-                return SwitchCrossingStep::Accept;
+                let search = current.expect("a closing search");
+                return self.back_off(search, t, (step_time, controls()));
             }
             let fraction = before.map_or(Some(from_start), |end| {
                 controls_of.dating(start, &end.controls, &controls())
@@ -605,6 +667,7 @@ impl SwitchCrossings {
                 resolution,
                 ends: ends + 1,
                 closing,
+                backed: 0.0,
             });
             return SwitchCrossingStep::Retry;
         }
@@ -871,6 +934,52 @@ mod tests {
             "the accepted point and six ends: {}",
             candidates.get()
         );
+    }
+
+    /// S1's control falls through 0.25 on its own path, as in
+    /// [`a_step_lands_just_short_of_the_threshold`], but over the last 1e-8
+    /// before the crossing Newton leaves it within its tolerance of the
+    /// level. An end there solved a second time, as the search solves again
+    /// the end it closes on, comes out just past the level, and so does every
+    /// end there solved after that, from the iterate past it.
+    ///
+    /// The search backs off from the end it closed on by one resolution,
+    /// then two, four, eight and sixteen. It lands on the first end short of
+    /// the band, and S1 opens there. The closed-on end lies within two
+    /// resolutions of the crossing, and the first back-off past the band is
+    /// less than twice the band. So the landing lies more than 1e-8 and less
+    /// than 2e-8 plus two resolutions before the crossing. Landing on the
+    /// end that crossed would have left S1 changed inside the step.
+    #[test]
+    fn a_re_solve_that_crosses_after_all_backs_off_short_of_the_crossing() {
+        let crossing = 0.5 * (3.0_f64.sqrt() - 1.0);
+        let (band, resolution) = (1.0e-8, 1.0e-9);
+        let solved = std::cell::RefCell::new(Vec::new());
+        let past = std::cell::Cell::new(false);
+        let (time, crossed, _) = land_resolved(
+            1.0,
+            resolution,
+            |time| {
+                let again = solved.borrow().contains(&time);
+                solved.borrow_mut().push(time);
+                let in_band = time < crossing && crossing - time <= band;
+                past.set(past.get() || (in_band && again));
+                let control = if in_band && past.get() {
+                    0.25 - 1.0e-12
+                } else {
+                    0.3 - 0.1 * time * (1.0 + time)
+                };
+                [control, 1.0]
+            },
+            |_| true,
+        );
+        assert!(past.get(), "an end in the band was solved again");
+        assert!(
+            crossing - time > band && crossing - time < 2.0 * band + 2.0 * resolution,
+            "lands {:e} before the crossing",
+            crossing - time
+        );
+        assert_eq!(crossed.first(), Some(&true), "S1 opens at the landing");
     }
 
     /// Newton fails on every step that reaches more than 0.01 past the
