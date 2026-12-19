@@ -253,11 +253,9 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
     let content = &parts.model.workspace.content;
     let netlist = &*parts.netlist;
     let mut rows = Vec::new();
-    let nothing_to_netlist = matches!(
-        parts.model.netlist_artifacts.generation_refusal,
-        Some(crate::state::GenerationRefusal::NothingToNetlist { .. })
-    );
-    if !nothing_to_netlist {
+    // The generated netlist's row stands where its tab would: a design with
+    // nothing in it has the row while no deck is open, and its page says so.
+    if crate::workbench::chrome::document_bar::code::generated_listed(parts.model, netlist) {
         let generated = messages.text(MessageId::CodeGeneratedNetlist);
         let catalog = &parts.model.sim_setup;
         // With more than one test, the row says which test it is of.
