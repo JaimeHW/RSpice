@@ -1790,9 +1790,10 @@ impl CircuitData {
                 consume(finish.analog_task_event(time));
             }
             let mut refinement = AnalogRefinement::default();
+            let pass = &mut crate::xspice::verilog::SolutionPass::default();
             for host in trial.hosts_mut() {
                 let inspected = (|| {
-                    host.stamp(voltages, |_, _, _| {}, |_, _| {})?;
+                    host.stamp_in(voltages, pass, |_, _, _| {}, |_, _| {})?;
                     discontinuity |= host.candidate_discontinuity();
                     let requested = refinement.inspect(host.analog_device()).map_err(|error| {
                         crate::xspice::verilog::MixedSignalError::Analog {

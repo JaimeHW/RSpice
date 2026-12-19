@@ -109,7 +109,7 @@ pub use mixed::{
     HdlSignalSource, HdlVariable, HostEquilibriumImage, MixedDigitalCoordinator,
     PreparedMixedAcceptance, SharedTrialCursor, SignalWriters,
 };
-pub use mixed::{MixedSignalCheckpoint, MixedSignalError, MixedSignalHost};
+pub use mixed::{MixedSignalCheckpoint, MixedSignalError, MixedSignalHost, SolutionPass};
 
 /// What one tick of the digital host's clock is, and why it is not read from
 /// the source.

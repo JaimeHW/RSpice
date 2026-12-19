@@ -44,7 +44,7 @@ use crate::xspice::ResourceTransaction;
 use crate::xspice::verilog::host::DigitalActiveParticipant;
 use crate::xspice::verilog::{
     MixedDigitalCoordinator, MixedSignalError, MixedSignalHost, PreparedMixedAcceptance,
-    SharedTrialCursor,
+    SharedTrialCursor, SolutionPass,
 };
 use crate::{SimulationError, Value};
 
@@ -540,9 +540,11 @@ impl Trial<'_> {
         solution: &[Value],
         weight: Value,
     ) -> Result<(), SimulationError> {
+        let pass = &mut SolutionPass::default();
         for host in self.hosts.iter_mut() {
-            let stamped = host.stamp_trial(
+            let stamped = host.stamp_trial_in(
                 solution,
+                pass,
                 |row, col, value| {
                     if matrix.get_index(row, col).is_some() {
                         matrix.add(row, col, weight * value);
@@ -572,8 +574,9 @@ impl Trial<'_> {
         solution: &[Value],
     ) -> Result<super::ModelDiscontinuity, SimulationError> {
         let mut discontinuity = super::ModelDiscontinuity::None;
+        let pass = &mut SolutionPass::default();
         for host in self.hosts.iter_mut() {
-            let stamped = host.stamp(solution, |_, _, _| {}, |_, _| {});
+            let stamped = host.stamp_in(solution, pass, |_, _, _| {}, |_, _| {});
             named(host, stamped)?;
             if host.candidate_discontinuity() {
                 discontinuity = discontinuity.max(if host.candidate_steps_only_sampled_holds() {
@@ -640,10 +643,12 @@ impl Trial<'_> {
     ) -> Result<Vec<Value>, SimulationError> {
         let mut action = vec![0.0; solution.len()];
         let mut rhs = vec![0.0; solution.len()];
+        let pass = &mut SolutionPass::default();
         for host in self.hosts.iter_mut() {
             let (mut bad_matrix, mut bad_rhs) = (false, false);
-            let stamped = host.stamp_static_dae(
+            let stamped = host.stamp_static_dae_in(
                 solution,
+                pass,
                 |row, col, value| {
                     if let (Some(slot), Some(voltage)) = (action.get_mut(row), solution.get(col)) {
                         *slot += value * voltage;
@@ -897,6 +902,7 @@ fn settle_lanes(
         let imaged = host.image_endpoint_activity();
         named(host, imaged)?;
     }
+    let pass = &mut SolutionPass::default();
     for _ in 0..MAX_BOUNDARY_SETTLE_PASSES {
         // The coordinator ran the wheel for every enrolled instance at
         // once, so whether that run moved something the analog equations
@@ -941,7 +947,7 @@ fn settle_lanes(
                 })
             });
             named(host, sampled)?;
-            let settled = host.settle_analog_bridges(solution);
+            let settled = host.settle_analog_bridges_in(solution, pass);
             moved |= named(host, settled)?;
             if let Some(participant) = participant.as_deref_mut() {
                 host.hand_located_crossings(|instance, port, element, threshold, crossing| {

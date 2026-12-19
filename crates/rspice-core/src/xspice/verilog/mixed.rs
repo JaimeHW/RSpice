@@ -4540,7 +4540,25 @@ impl MixedSignalHost {
         M: FnMut(usize, usize, f64),
         R: FnMut(usize, f64),
     {
-        self.stamp_classified(circuit_voltages, matrix_add, rhs_add, analog_accepted_error)
+        let pass = &mut SolutionPass::default();
+        self.stamp_in(circuit_voltages, pass, matrix_add, rhs_add)
+    }
+
+    /// [`Self::stamp`] as one instance of a pass over every instance.
+    #[doc(hidden)]
+    pub fn stamp_in<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
+        matrix_add: M,
+        rhs_add: R,
+    ) -> Result<(), MixedSignalError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
+        let classify = analog_accepted_error;
+        self.stamp_classified(circuit_voltages, pass, matrix_add, rhs_add, classify)
     }
 
     /// The same stamp at a Newton TRIAL point, where a non-finite analog value
@@ -4560,12 +4578,31 @@ impl MixedSignalHost {
         M: FnMut(usize, usize, f64),
         R: FnMut(usize, f64),
     {
-        self.stamp_classified(circuit_voltages, matrix_add, rhs_add, analog_trial_error)
+        let pass = &mut SolutionPass::default();
+        self.stamp_trial_in(circuit_voltages, pass, matrix_add, rhs_add)
+    }
+
+    /// [`Self::stamp_trial`] as one instance of a pass over every instance.
+    #[doc(hidden)]
+    pub fn stamp_trial_in<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
+        matrix_add: M,
+        rhs_add: R,
+    ) -> Result<(), MixedSignalError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
+        let classify = analog_trial_error;
+        self.stamp_classified(circuit_voltages, pass, matrix_add, rhs_add, classify)
     }
 
     fn stamp_classified<M, R>(
         &mut self,
         circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
         mut matrix_add: M,
         mut rhs_add: R,
         classify: AnalogRefusal,
@@ -4575,7 +4612,7 @@ impl MixedSignalHost {
         R: FnMut(usize, f64),
     {
         self.active_tick()?;
-        self.validate_solution(circuit_voltages)?;
+        self.validate_solution(circuit_voltages, pass)?;
         self.advance_trial_digital(circuit_voltages)?;
         self.sample_discrete_inputs()?;
         if self
@@ -4605,6 +4642,24 @@ impl MixedSignalHost {
     pub fn stamp_static_dae<M, R>(
         &mut self,
         circuit_voltages: &[f64],
+        matrix_add: M,
+        rhs_add: R,
+    ) -> Result<(), MixedSignalError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
+        let pass = &mut SolutionPass::default();
+        self.stamp_static_dae_in(circuit_voltages, pass, matrix_add, rhs_add)
+    }
+
+    /// [`Self::stamp_static_dae`] as one instance of a pass over every
+    /// instance.
+    #[doc(hidden)]
+    pub fn stamp_static_dae_in<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
         mut matrix_add: M,
         mut rhs_add: R,
     ) -> Result<(), MixedSignalError>
@@ -4613,7 +4668,7 @@ impl MixedSignalHost {
         R: FnMut(usize, f64),
     {
         self.active_tick()?;
-        self.validate_solution(circuit_voltages)?;
+        self.validate_solution(circuit_voltages, pass)?;
         if !self.trial.as_ref().is_some_and(|trial| trial.bridges_quiet) {
             return Err(MixedSignalError::TrialProtocol {
                 detail: "static history requires a settled mixed boundary".into(),
@@ -4835,11 +4890,33 @@ impl MixedSignalHost {
         self.settle_analog_bridges_with_abort(circuit_voltages, &crate::abort_signal::NoAbort)
     }
 
+    /// [`Self::settle_analog_bridges`] as one instance of a pass over every
+    /// instance.
+    #[doc(hidden)]
+    pub fn settle_analog_bridges_in(
+        &mut self,
+        circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
+    ) -> Result<bool, MixedSignalError> {
+        let abort = &crate::abort_signal::NoAbort;
+        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort)
+    }
+
     /// Settle a candidate with cooperative cancellation during interpolated
     /// observer execution. On refusal, reject the still-open trial before retry.
     pub fn settle_analog_bridges_with_abort(
         &mut self,
         circuit_voltages: &[f64],
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<bool, MixedSignalError> {
+        let pass = &mut SolutionPass::default();
+        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort)
+    }
+
+    fn settle_analog_bridges_with_abort_in(
+        &mut self,
+        circuit_voltages: &[f64],
+        pass: &mut SolutionPass,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<bool, MixedSignalError> {
         if let Some(mut standalone) = self.standalone.take() {
@@ -4866,7 +4943,7 @@ impl MixedSignalHost {
                 limit: self.max_bridge_iterations,
             });
         }
-        self.validate_solution(circuit_voltages)?;
+        self.validate_solution(circuit_voltages, pass)?;
         // Borrowed for the whole pass, so the bridge tables and the store can
         // be read while the working vectors are written. Handed back at every
         // exit — the `?`s below give up their allocations rather than their
@@ -6732,11 +6809,17 @@ impl MixedSignalHost {
         Ok((id, width))
     }
 
-    /// Check a candidate solution covers every node this module reads.
+    /// Check a candidate solution covers every node this module reads, and,
+    /// unless an earlier instance of the same pass already has, that every
+    /// entry of it is finite.
     ///
     /// The highest circuit-node id occupies matrix row `id - 1`, so a solution
     /// of `n` entries covers ids up to and including `n`.
-    fn validate_solution(&self, values: &[f64]) -> Result<(), MixedSignalError> {
+    fn validate_solution(
+        &self,
+        values: &[f64],
+        pass: &mut SolutionPass,
+    ) -> Result<(), MixedSignalError> {
         if self.max_circuit_node > values.len() {
             return Err(MixedSignalError::TrialProtocol {
                 detail: format!(
@@ -6746,13 +6829,30 @@ impl MixedSignalHost {
                 ),
             });
         }
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(MixedSignalError::Analog {
-                detail: "circuit solution contains a non-finite voltage".into(),
-            });
+        if !pass.scanned {
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(MixedSignalError::Analog {
+                    detail: "circuit solution contains a non-finite voltage".into(),
+                });
+            }
+            pass.scanned = true;
         }
         Ok(())
     }
+}
+
+/// One pass of every mixed instance over the same circuit solution.
+///
+/// Every instance refuses a solution with a non-finite entry. A pass hands
+/// each instance the same vector, borrowed unchanged for the whole pass, so
+/// the first instance's scan answers for the rest: it refuses exactly where
+/// it refused before, and an instance after it would only have found the same
+/// finite vector. Scanning per instance cost every instance every node at
+/// every assembly. A fresh pass per call is the single-instance entry.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct SolutionPass {
+    scanned: bool,
 }
 
 /// Put the bits one settle moved, their crossing times, and how each of those

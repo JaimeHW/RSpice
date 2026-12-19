@@ -1789,8 +1789,9 @@ impl MixedDigitalCoordinator {
         participant: Option<&mut dyn DigitalActiveParticipant>,
     ) -> Result<(), MixedSignalError> {
         let coordinator = self;
+        let pass = &mut super::SolutionPass::default();
         for (host, map) in hosts.iter().zip(&coordinator.maps) {
-            host.validate_solution(solution)?;
+            host.validate_solution(solution, pass)?;
             for (probe, global) in host.analog_probes.iter().zip(&map.analog_probes) {
                 coordinator.probes[usize::from(*global)] = probe.sample(solution);
             }
