@@ -204,6 +204,12 @@ impl Effects {
     const WRITE_JOURNAL: u16 = 1 << 9;
 
     pub(crate) fn for_op(op: NativeOp) -> Self {
+        // A framed derivative records into the frame only on the path the
+        // interpreter would take, and otherwise is the operator's own action.
+        let op = match op {
+            NativeOp::FramedDerivative { operator, slot } => operator.delegate(slot),
+            op => op,
+        };
         let mut bits = 0;
         if op_reads_context(op) {
             bits |= Self::READ_CONTEXT;

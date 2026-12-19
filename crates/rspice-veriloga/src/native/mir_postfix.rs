@@ -759,6 +759,14 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
             // runtime keeps, so it is refused rather than approximated.
             NativeOp::DdtState(_) => Self::unary(stack, name, |_| S::from_f64(0.0))?,
             NativeOp::DdtDerivativeState(_) => Self::binary(stack, name, |_, _| S::from_f64(0.0))?,
+            // Without a periodic frame a framed derivative is its operator's.
+            NativeOp::FramedDerivative {
+                operator: crate::jit::expr::FramedOperator::Ddt,
+                ..
+            } => {
+                stack.pop().ok_or(PostfixRefusal::Malformed(name))?;
+                Self::binary(stack, name, |_, _| S::from_f64(0.0))?
+            }
             NativeOp::IdtJacobian => {
                 Self::unary(stack, name, |_| S::from_f64(0.0))?;
             }

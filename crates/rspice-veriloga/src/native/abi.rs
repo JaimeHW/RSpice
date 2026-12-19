@@ -2467,31 +2467,93 @@ unsafe fn framed_primal(
     Some(frame.primal(site, input, initial_condition, delay))
 }
 
-/// A derivative of operator site `kind`/`slot` under the context's periodic
-/// frame, along the column `tag` encodes
-/// ([`crate::vm::periodic::encode_column`]): the frame records the input's
-/// and the parameter's derivatives and supplies the output's tangent.
-/// `None` without a frame or for a site the frame does not list.
+/// An operator derivative at a site a periodic solver may carry
+/// ([`crate::jit::expr::NativeOp::FramedDerivative`]): `operands` holds
+/// the operator's own operands, then the encoded column
+/// ([`crate::vm::encode_column`]), and `packed` the operator and its slot
+/// ([`crate::jit::expr::FramedOperator::pack`]).
+///
+/// Under a periodic frame that lists the site (and no small-signal tape,
+/// which comes first, as in the interpreter) the frame records the input's
+/// and the parameter's derivatives along the column and supplies the
+/// output's tangent, exactly as the interpreter's frame does; anywhere else
+/// the operator's own derivative helper runs on the leading operands.
 ///
 /// # Safety
-/// As [`framed_primal`].
-#[allow(dead_code)]
-unsafe fn framed_derivative(
-    ctx: &EvalContext,
-    kind: crate::vm::PeriodicOperatorKind,
-    slot: usize,
-    tag: f64,
-    input_derivative: f64,
-    parameter_derivative: f64,
-) -> Option<f64> {
-    let frame = unsafe { ctx.periodic_frame.as_mut() }?;
-    let site = frame.site(kind, slot)?;
-    Some(frame.derivative_on(
-        site,
-        crate::vm::periodic::decode_column(tag),
-        input_derivative,
-        parameter_derivative,
-    ))
+/// `operands` points to the operator's operands and the column, and `ctx`
+/// to a live evaluation context whose frame pointer is null or borrowed from
+/// the owning `VmContext` for exactly this dispatch.
+#[unsafe(export_name = "rspice_framed_derivative_native")]
+pub unsafe extern "C" fn rspice_framed_derivative_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    packed: usize,
+) -> f64 {
+    use crate::jit::expr::FramedOperator;
+    let Some((operator, slot)) = FramedOperator::unpack(packed) else {
+        set_native_context_error_ptr(ctx, "native framed derivative names no operator");
+        return 0.0;
+    };
+    if !operands.is_null()
+        && let Some(context) = unsafe { ctx.as_ref() }
+        && context.small_signal_tape.is_null()
+        && let Some(frame) = unsafe { context.periodic_frame.as_mut() }
+        && let Some(site) = frame.site(operator.kind(), slot)
+    {
+        let operands = unsafe { std::slice::from_raw_parts(operands, operator.operands() + 1) };
+        let column = crate::vm::decode_column(operands[operator.operands()]);
+        return match operator {
+            FramedOperator::Ddt => {
+                if !operands[0].is_finite() || !operands[1].is_finite() {
+                    return nonfinite_native_integration_value(
+                        context,
+                        "ddt derivative",
+                        slot,
+                        "operands must be finite",
+                    );
+                }
+                frame.derivative_on(site, column, operands[1], 0.0)
+            }
+            FramedOperator::Idt => {
+                if operands[..3].iter().any(|value| !value.is_finite()) {
+                    return nonfinite_native_integration_value(
+                        context,
+                        "integral derivative",
+                        slot,
+                        "operands must be finite",
+                    );
+                }
+                frame.derivative_on(site, column, operands[1], operands[2])
+            }
+            FramedOperator::Laplace => frame.derivative_on(site, column, operands[0], 0.0),
+            FramedOperator::AbsDelay | FramedOperator::AbsDelayMax => {
+                frame.derivative_on(site, column, operands[1], operands[3])
+            }
+            // A second-order action carries no first-order tangent.
+            FramedOperator::AbsDelayMixed | FramedOperator::AbsDelayMixedMax => 0.0,
+        };
+    }
+    unsafe {
+        match operator {
+            FramedOperator::Ddt => rspice_ddt_derivative_native(operands, ctx, slot),
+            FramedOperator::Idt => rspice_idt_derivative_state_native(operands, ctx, slot),
+            FramedOperator::Laplace => rspice_laplace_derivative_native(
+                operands.as_ref().copied().unwrap_or(f64::NAN),
+                ctx,
+                slot,
+            ),
+            FramedOperator::AbsDelay => rspice_absdelay_derivative_native(operands, ctx, slot),
+            FramedOperator::AbsDelayMax => {
+                rspice_absdelay_derivative_max_native(operands, ctx, slot)
+            }
+            FramedOperator::AbsDelayMixed => {
+                rspice_absdelay_mixed_derivative_native(operands, ctx, slot)
+            }
+            FramedOperator::AbsDelayMixedMax => {
+                rspice_absdelay_mixed_derivative_max_native(operands, ctx, slot)
+            }
+        }
+    }
 }
 
 fn invalid_native_integration_context(
@@ -4386,6 +4448,7 @@ call_helpers!(
     table_second_derivative_native,
     table_third_derivative_native,
     table_grid_native,
+    rspice_framed_derivative_native,
 );
 
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]

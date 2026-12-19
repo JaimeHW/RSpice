@@ -53,7 +53,8 @@ use crate::native::abi::{
 };
 use crate::native::abi::{NativeRuntimeStatus, OperandArrayCall, operand_array_call};
 use crate::native::abi::{
-    rspice_idt_derivative_state_native, rspice_idtmod_derivative_state_native,
+    rspice_framed_derivative_native, rspice_idt_derivative_state_native,
+    rspice_idtmod_derivative_state_native,
 };
 pub(crate) use crate::native::assignment::NativeAssignment;
 use crate::native::assignment::shareable_batch_ranges;
@@ -1390,6 +1391,12 @@ impl FunctionCompiler {
                             6,
                             rspice_idtmod_derivative_state_native,
                         )?,
+                        NativeOp::FramedDerivative { operator, slot } => self
+                            .emit_state_operand_helper(
+                                operator.pack(slot),
+                                operator.operands() + 1,
+                                rspice_framed_derivative_native,
+                            )?,
                     }
                     if self.logical_depth() != 1 {
                         return Err(JitError::Verifier {

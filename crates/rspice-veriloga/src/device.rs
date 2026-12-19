@@ -5577,13 +5577,7 @@ impl VerilogADevice {
             .model
             .variable_names
             .iter()
-            .map(|name| {
-                // Only a first-order shadow holds a first derivative.
-                if name.matches("@d").count() != 1 {
-                    return None;
-                }
-                crate::vm::shadow_axis(name).and_then(crate::vm::PeriodicOperatorAxis::of)
-            })
+            .map(|name| crate::vm::assignment_column(name))
             .collect();
         self.context.periodic_frame = Some(Box::new(crate::vm::PeriodicOperatorFrame::new(
             sites.into(),

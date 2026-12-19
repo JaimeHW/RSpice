@@ -668,6 +668,7 @@ fn lower_jacobian_program(
     jacobian: &JacobianEntry,
     limits: NativeLoweringLimits<'_>,
 ) -> JitResult<NativeProgram> {
+    let limits = limits.with_periodic_column(Some(jacobian_column(&jacobian.col_axis)));
     if let Some(mir) = canonical_mir {
         let equation_id = canonical_equation_id(model, stamp_index)?;
         let axis = canonical_derivative_axis_for_column(model, mir, &jacobian.col_axis)?;
@@ -696,6 +697,7 @@ fn lower_reactive_jacobian_program(
     reactive_jacobian: &JacobianEntry,
     limits: NativeLoweringLimits<'_>,
 ) -> JitResult<NativeProgram> {
+    let limits = limits.with_periodic_column(Some(jacobian_column(&reactive_jacobian.col_axis)));
     if let Some(reactive_mir) = canonical_reactive_mir {
         let equation_id = canonical_equation_id(model, stamp_index)?;
         let axis =
@@ -3365,7 +3367,7 @@ impl ReachingSnapshotCopies {
                     model.name.clone(),
                     EntryKind::Assignment,
                     program,
-                    limits,
+                    limits.with_periodic_column(assignment_column(model, slot)),
                 )?,
             });
         }
@@ -3693,8 +3695,14 @@ fn canonical_scalar_shadow_assignments(
             )
             .into(),
         })?;
-        let program =
-            lower_canonical_shadow_program(model, mir, expr_id, bytecode_program, axes, limits)?;
+        let program = lower_canonical_shadow_program(
+            model,
+            mir,
+            expr_id,
+            bytecode_program,
+            axes,
+            limits.with_periodic_column(assignment_column(model, var_index)),
+        )?;
         trace_assignment_program_stack(model, name, &program);
         assignments.push(NativeAssignment::Direct { var_index, program });
         Ok(())
@@ -3822,7 +3830,7 @@ fn canonical_array_shadow_assignments(
             value_expr,
             value_program,
             &shadow.axes,
-            limits,
+            limits.with_periodic_column(array_assignment_column(model, shadow.base, shadow.len)?),
         )?;
         trace_assignment_program_stack(model, &format!("{array_name}{}", shadow.suffix), &value);
         if let Some(var_index) =
@@ -4584,11 +4592,55 @@ pub(crate) fn lower_assignment_step(
     lower_assignment_step_with_limits(model, step, NativeLoweringLimits::for_model(model))
 }
 
+/// The column a periodic frame records an assignment to `slot` along.
+pub(super) fn assignment_column(
+    model: &CompiledModel,
+    slot: usize,
+) -> Option<crate::vm::PeriodicOperatorAxis> {
+    model
+        .variable_names
+        .get(slot)
+        .and_then(|name| crate::vm::assignment_column(name))
+}
+
+/// The column of an indexed assignment into `base..base + len`. Every element
+/// of one shadow array is its member's shadow along the array's axis, so the
+/// elements agree; a layout whose elements did not would have no one column.
+pub(super) fn array_assignment_column(
+    model: &CompiledModel,
+    base: usize,
+    len: usize,
+) -> JitResult<Option<crate::vm::PeriodicOperatorAxis>> {
+    let column = assignment_column(model, base);
+    if (base..base.saturating_add(len)).any(|slot| assignment_column(model, slot) != column) {
+        return Err(JitError::InvalidCanonicalIr {
+            model: model.name.clone(),
+            detail: format!(
+                "the elements of the array at variable {base} differentiate along different columns"
+            )
+            .into(),
+        });
+    }
+    Ok(column)
+}
+
+/// A Jacobian entry's column as a periodic frame records it.
+fn jacobian_column(axis: &crate::codegen::ColumnAxis) -> crate::vm::PeriodicOperatorAxis {
+    match *axis {
+        crate::codegen::ColumnAxis::Node(node) => crate::vm::PeriodicOperatorAxis::Node(node),
+        crate::codegen::ColumnAxis::Branch(branch) => {
+            crate::vm::PeriodicOperatorAxis::Branch(branch)
+        }
+    }
+}
+
 fn lower_assignment_step_with_limits(
     model: &CompiledModel,
     step: &AssignmentStep,
     limits: NativeLoweringLimits<'_>,
 ) -> JitResult<NativeAssignment> {
+    // Only an assignment's value differentiates along its target's column.
+    let limits = limits.with_periodic_column(None);
     match step {
         AssignmentStep::Initialization { .. } => Err(JitError::InvalidCanonicalIr {
             model: model.name.clone(),
@@ -4611,7 +4663,7 @@ fn lower_assignment_step_with_limits(
                 model.name.clone(),
                 EntryKind::Assignment,
                 &assignment.program,
-                limits,
+                limits.with_periodic_column(assignment_column(model, assignment.var_index)),
             )?;
             let program = program.with_analog_occurrence_source(assignment.occurrence_source);
             Ok(NativeAssignment::Direct {
@@ -4637,7 +4689,7 @@ fn lower_assignment_step_with_limits(
                 model.name.clone(),
                 EntryKind::Assignment,
                 value,
-                limits,
+                limits.with_periodic_column(array_assignment_column(model, *base, *len)?),
             )?;
             let value = value.with_analog_occurrence_source(*occurrence_source);
             if let Some(var_index) = constant_indexed_assignment_slot(&index, *base, *len, *lower) {

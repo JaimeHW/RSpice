@@ -80,7 +80,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 22 adds multidimensional table slice helper 405.
 /// Version 23 adds the SPICE expression functions: opcodes from
 /// [`codegen::SPICE_OPCODE_BASE`] on the unary, binary and slice imports.
-pub const WASM_JIT_ABI_VERSION: u32 = 23;
+/// Version 24 adds framed periodic derivative slice helper opcode 485.
+pub const WASM_JIT_ABI_VERSION: u32 = 24;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing
@@ -195,7 +196,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 23;
 /// through nested selections and checked indexed assignments.
 /// Version 72 rebuilds constants and math imports for the portable binary64
 /// kernels. The calling convention and frame layout are unchanged.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 72;
+/// Version 73 lowers each carried operator derivative through slice helper
+/// 485 with the column a periodic frame records it under.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 73;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

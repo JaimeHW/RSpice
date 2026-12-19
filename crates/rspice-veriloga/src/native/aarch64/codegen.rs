@@ -38,7 +38,8 @@ use crate::native::abi::{
 };
 use crate::native::abi::{NativeRuntimeStatus, OperandArrayCall, operand_array_call};
 use crate::native::abi::{
-    rspice_idt_derivative_state_native, rspice_idtmod_derivative_state_native,
+    rspice_framed_derivative_native, rspice_idt_derivative_state_native,
+    rspice_idtmod_derivative_state_native,
 };
 use crate::native::assignment::{NativeAssignment, shareable_batch_ranges};
 use crate::native::expr::{
@@ -1956,6 +1957,12 @@ impl FunctionCompiler {
                 6,
                 state_id,
                 rspice_idtmod_derivative_state_native as *const () as usize,
+            )?,
+            NativeOp::FramedDerivative { operator, slot } => self.emit_operand_context_helper(
+                prepared,
+                operator.operands() + 1,
+                operator.pack(slot),
+                rspice_framed_derivative_native as *const () as usize,
             )?,
             NativeOp::WhiteNoise | NativeOp::FlickerNoise => self.emit_literal(result, 0.0)?,
         }

@@ -170,6 +170,19 @@ fn state_slot(op: NativeOp) -> Option<(CanonicalStateFamily, usize)> {
         NativeOp::LaplaceState(slot) | NativeOp::LaplaceStateDerivative(slot) => {
             (CanonicalStateOperator::Laplace, slot)
         }
+        NativeOp::FramedDerivative { operator, slot } => {
+            use crate::jit::expr::FramedOperator;
+            let operator = match operator {
+                FramedOperator::Ddt => CanonicalStateOperator::Ddt,
+                FramedOperator::Idt => CanonicalStateOperator::Idt,
+                FramedOperator::Laplace => CanonicalStateOperator::Laplace,
+                FramedOperator::AbsDelay
+                | FramedOperator::AbsDelayMax
+                | FramedOperator::AbsDelayMixed
+                | FramedOperator::AbsDelayMixedMax => CanonicalStateOperator::Absdelay,
+            };
+            (operator, slot)
+        }
         NativeOp::ZiState(layout) | NativeOp::ZiStateDerivative(layout) => {
             (CanonicalStateOperator::Zi, layout.filter_id)
         }

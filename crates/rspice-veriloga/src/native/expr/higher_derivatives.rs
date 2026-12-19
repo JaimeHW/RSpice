@@ -411,14 +411,26 @@ impl Algebra {
                         count,
                     )?;
                     lowerer.depth -= count - 1;
-                    let op = match (*derivative_order, max_delay.is_some()) {
-                        (1, false) => NativeOp::AbsDelayStateDerivative(slot),
-                        (1, true) => NativeOp::AbsDelayStateDerivativeMax(slot),
-                        (2, false) => NativeOp::AbsDelayStateMixedDerivative(slot),
-                        (2, true) => NativeOp::AbsDelayStateMixedDerivativeMax(slot),
+                    let (operator, op) = match (*derivative_order, max_delay.is_some()) {
+                        (1, false) => (
+                            FramedOperator::AbsDelay,
+                            NativeOp::AbsDelayStateDerivative(slot),
+                        ),
+                        (1, true) => (
+                            FramedOperator::AbsDelayMax,
+                            NativeOp::AbsDelayStateDerivativeMax(slot),
+                        ),
+                        (2, false) => (
+                            FramedOperator::AbsDelayMixed,
+                            NativeOp::AbsDelayStateMixedDerivative(slot),
+                        ),
+                        (2, true) => (
+                            FramedOperator::AbsDelayMixedMax,
+                            NativeOp::AbsDelayStateMixedDerivativeMax(slot),
+                        ),
                         _ => return Err(lowerer.unsupported("invalid absdelay derivative action")),
                     };
-                    lowerer.ops.push(op);
+                    lowerer.push_operator_derivative(operator, slot, op);
                     Ok(())
                 }
                 other => Err(lowerer.unsupported(format!(
@@ -729,7 +741,7 @@ impl MirEquationLowerer<'_, '_> {
             "laplace_zp" | "laplace_zd" | "laplace_np" | "laplace_nd" => {
                 let slot = self.laplace_slot(expression, name, args)?;
                 self.lower_mixed_derivative(args[0], axes)?;
-                self.append_unary(NativeOp::LaplaceStateDerivative(slot))
+                self.append_laplace_derivative(slot)
             }
             _ => Err(self.unsupported(format!(
                 "mixed derivative of intrinsic function '{name}' at {expression}"

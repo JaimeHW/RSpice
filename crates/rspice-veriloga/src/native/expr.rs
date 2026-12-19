@@ -120,6 +120,115 @@ pub(crate) enum VoltageNode {
     Ground,
 }
 
+/// The operator of a [`NativeOp::FramedDerivative`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum FramedOperator {
+    Ddt = 0,
+    Idt = 1,
+    Laplace = 2,
+    AbsDelay = 3,
+    AbsDelayMax = 4,
+    AbsDelayMixed = 5,
+    AbsDelayMixedMax = 6,
+}
+
+impl FramedOperator {
+    /// Bits below a packed slot ([`Self::pack`]).
+    #[cfg(any(
+        feature = "native",
+        all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+    ))]
+    const BITS: u32 = 3;
+
+    /// The operator's own operands, before the column.
+    pub(crate) const fn operands(self) -> usize {
+        match self {
+            Self::Laplace => 1,
+            Self::Ddt => 2,
+            Self::Idt => 3,
+            Self::AbsDelay | Self::AbsDelayMixed => 4,
+            Self::AbsDelayMax | Self::AbsDelayMixedMax => 5,
+        }
+    }
+
+    /// The operation this one stands in for at `slot`: the helper it falls
+    /// through to without a frame, and so the effects it has.
+    pub(crate) const fn delegate(self, slot: usize) -> NativeOp {
+        match self {
+            Self::Ddt => NativeOp::DdtDerivativeState(slot),
+            Self::Idt => NativeOp::IdtDerivativeState(slot),
+            Self::Laplace => NativeOp::LaplaceStateDerivative(slot),
+            Self::AbsDelay => NativeOp::AbsDelayStateDerivative(slot),
+            Self::AbsDelayMax => NativeOp::AbsDelayStateDerivativeMax(slot),
+            Self::AbsDelayMixed => NativeOp::AbsDelayStateMixedDerivative(slot),
+            Self::AbsDelayMixedMax => NativeOp::AbsDelayStateMixedDerivativeMax(slot),
+        }
+    }
+
+    /// The kind of site a periodic frame lists this operator's slot under.
+    #[cfg(feature = "native")]
+    pub(crate) const fn kind(self) -> crate::vm::PeriodicOperatorKind {
+        use crate::vm::PeriodicOperatorKind as Kind;
+        match self {
+            Self::Ddt => Kind::Derivative,
+            Self::Idt => Kind::Integral,
+            Self::Laplace => Kind::Laplace,
+            Self::AbsDelay | Self::AbsDelayMax | Self::AbsDelayMixed | Self::AbsDelayMixedMax => {
+                Kind::Delay
+            }
+        }
+    }
+
+    /// The operator and `slot` as the one integer a helper call carries.
+    #[cfg(feature = "native")]
+    pub(crate) fn pack(self, slot: usize) -> usize {
+        (slot << Self::BITS) | self as usize
+    }
+
+    /// The operator and slot [`Self::pack`] wrote.
+    #[cfg(any(
+        feature = "native",
+        all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+    ))]
+    pub(crate) fn unpack(packed: usize) -> Option<(Self, usize)> {
+        let operator = match packed & ((1 << Self::BITS) - 1) {
+            0 => Self::Ddt,
+            1 => Self::Idt,
+            2 => Self::Laplace,
+            3 => Self::AbsDelay,
+            4 => Self::AbsDelayMax,
+            5 => Self::AbsDelayMixed,
+            6 => Self::AbsDelayMixedMax,
+            _ => return None,
+        };
+        Some((operator, packed >> Self::BITS))
+    }
+}
+
+/// Push operator derivative `op`, whose operands the caller has already
+/// popped from `depth` as `op` pops them, or, at a site a periodic solver may
+/// carry, the program's column and the framed derivative.
+fn push_operator_derivative(
+    ops: &mut Vec<NativeOp>,
+    depth: usize,
+    max_stack_depth: &mut usize,
+    limits: &NativeLoweringLimits<'_>,
+    operator: FramedOperator,
+    slot: usize,
+    op: NativeOp,
+) {
+    match limits.framed_column(operator, slot) {
+        Some(column) => {
+            // The column rides above the operands until the call takes it.
+            *max_stack_depth = (*max_stack_depth).max(depth + operator.operands());
+            ops.push(NativeOp::Const(column));
+            ops.push(NativeOp::FramedDerivative { operator, slot });
+        }
+        None => ops.push(op),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum NativeOp {
     /// Whether this dispatch may evaluate and capture analog task arguments.
@@ -267,6 +376,16 @@ pub(crate) enum NativeOp {
     IdtModState(usize),
     IdtDerivativeState(usize),
     IdtModDerivativeState(usize),
+    /// An operator derivative at a site a periodic solver may carry as an
+    /// unknown: the operator's own operands, then the column the program
+    /// differentiates along ([`crate::vm::encode_column`]). Under a periodic
+    /// frame listing the site, the frame records the derivative along that
+    /// column and supplies the output's tangent; anywhere else it is the
+    /// operator's own derivative.
+    FramedDerivative {
+        operator: FramedOperator,
+        slot: usize,
+    },
     /// Read one per-evaluation prelude slot.
     ///
     /// The slot array is `EvalContext::prelude_slots`: scratch a CFG prelude
@@ -532,6 +651,14 @@ pub(crate) struct NativeLoweringLimits<'a> {
     /// gain reads none of it, and every other entry of a routed model is
     /// compiled from canonical IR rather than from this bytecode.
     row_integration_reads_zero: bool,
+    /// The `ddt` slots a periodic solver carries as unknowns, when the
+    /// lowering tags the operator derivatives it may carry with their column
+    /// (every `idt`, `laplace_*` and `absdelay` site is carried); `None`
+    /// tags none.
+    periodic_derivative_slots: Option<&'a [u32]>,
+    /// The column the program differentiates along, as a periodic frame
+    /// records it: a Jacobian entry's column, a first-order shadow's axis.
+    periodic_column: Option<crate::vm::PeriodicOperatorAxis>,
 }
 
 impl<'a> NativeLoweringLimits<'a> {
@@ -573,7 +700,32 @@ impl<'a> NativeLoweringLimits<'a> {
             canonical_table_lookup_slots: &[],
             mir_prevalidated: false,
             row_integration_reads_zero: false,
+            periodic_derivative_slots: None,
+            periodic_column: None,
         }
+    }
+
+    /// The program differentiates along `column` (see
+    /// [`Self::periodic_column`]).
+    pub(crate) fn with_periodic_column(
+        self,
+        column: Option<crate::vm::PeriodicOperatorAxis>,
+    ) -> Self {
+        Self {
+            periodic_column: column,
+            ..self
+        }
+    }
+
+    /// The encoded column a derivative of `operator` at `slot` carries, or
+    /// `None` when a periodic solver never carries its site.
+    fn framed_column(&self, operator: FramedOperator, slot: usize) -> Option<f64> {
+        let carried = self.periodic_derivative_slots?;
+        let framed = match operator {
+            FramedOperator::Ddt => u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)),
+            _ => true,
+        };
+        framed.then(|| crate::vm::encode_column(self.periodic_column))
     }
 
     pub(crate) fn for_model(model: &CompiledModel) -> NativeLoweringLimits<'_> {
@@ -589,6 +741,7 @@ impl<'a> NativeLoweringLimits<'a> {
         .with_laplace_filter_count(model.laplace_filters.len())
         .with_zi_filter_count(model.zi_filters.len());
         limits.lookup_tables = &model.lookup_tables;
+        limits.periodic_derivative_slots = Some(model.periodic_derivative_slots().unwrap_or(&[]));
         limits
     }
 
@@ -1809,7 +1962,15 @@ impl NativeProgram {
                         depth,
                         1,
                     )?;
-                    ops.push(NativeOp::LaplaceStateDerivative(*filter_id));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::Laplace,
+                        *filter_id,
+                        NativeOp::LaplaceStateDerivative(*filter_id),
+                    );
                 }
                 Instruction::ZiState(layout) | Instruction::ZiStateDerivative(layout) => {
                     validate_index(
@@ -1927,7 +2088,15 @@ impl NativeProgram {
                         4,
                     )?;
                     depth -= 3;
-                    ops.push(NativeOp::AbsDelayStateDerivative(*buffer_id));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::AbsDelay,
+                        *buffer_id,
+                        NativeOp::AbsDelayStateDerivative(*buffer_id),
+                    );
                 }
                 Instruction::AbsDelayStateDerivativeMax(buffer_id) => {
                     require_stack(
@@ -1938,7 +2107,15 @@ impl NativeProgram {
                         5,
                     )?;
                     depth -= 4;
-                    ops.push(NativeOp::AbsDelayStateDerivativeMax(*buffer_id));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::AbsDelayMax,
+                        *buffer_id,
+                        NativeOp::AbsDelayStateDerivativeMax(*buffer_id),
+                    );
                 }
                 Instruction::AbsDelayStateMixedDerivative(buffer_id) => {
                     require_stack(
@@ -1949,7 +2126,15 @@ impl NativeProgram {
                         4,
                     )?;
                     depth -= 3;
-                    ops.push(NativeOp::AbsDelayStateMixedDerivative(*buffer_id));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::AbsDelayMixed,
+                        *buffer_id,
+                        NativeOp::AbsDelayStateMixedDerivative(*buffer_id),
+                    );
                 }
                 Instruction::AbsDelayStateMixedDerivativeMax(buffer_id) => {
                     require_stack(
@@ -1960,7 +2145,15 @@ impl NativeProgram {
                         5,
                     )?;
                     depth -= 4;
-                    ops.push(NativeOp::AbsDelayStateMixedDerivativeMax(*buffer_id));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::AbsDelayMixedMax,
+                        *buffer_id,
+                        NativeOp::AbsDelayStateMixedDerivativeMax(*buffer_id),
+                    );
                 }
                 Instruction::CrossState(detector_id) => {
                     require_stack(
@@ -2133,7 +2326,15 @@ impl NativeProgram {
                         2,
                     )?;
                     depth -= 1;
-                    ops.push(NativeOp::DdtDerivativeState(*index));
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        FramedOperator::Ddt,
+                        *index,
+                        NativeOp::DdtDerivativeState(*index),
+                    );
                 }
                 // The interpreter's reading of a routed row's integrated
                 // `ddt`: the operands go and a zero takes their place, which
@@ -2183,11 +2384,19 @@ impl NativeProgram {
                         arity,
                     )?;
                     depth -= arity - 1;
-                    ops.push(if wrapped {
-                        NativeOp::IdtModDerivativeState(*index)
+                    if wrapped {
+                        ops.push(NativeOp::IdtModDerivativeState(*index));
                     } else {
-                        NativeOp::IdtDerivativeState(*index)
-                    });
+                        push_operator_derivative(
+                            &mut ops,
+                            depth,
+                            &mut max_stack_depth,
+                            &limits,
+                            FramedOperator::Idt,
+                            *index,
+                            NativeOp::IdtDerivativeState(*index),
+                        );
+                    }
                 }
                 Instruction::Gt
                 | Instruction::Lt
@@ -6079,7 +6288,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.lower(expr_id)?;
         self.lower_mixed_derivative(args[0], axes)?;
         self.depth -= 1;
-        self.ops.push(NativeOp::DdtDerivativeState(slot));
+        self.push_operator_derivative(
+            FramedOperator::Ddt,
+            slot,
+            NativeOp::DdtDerivativeState(slot),
+        );
         Ok(())
     }
 
@@ -6120,11 +6333,15 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             derivative(self, args[2])?;
         }
         self.depth -= if wrapped { 5 } else { 2 };
-        self.ops.push(if wrapped {
-            NativeOp::IdtModDerivativeState(slot)
+        if wrapped {
+            self.ops.push(NativeOp::IdtModDerivativeState(slot));
         } else {
-            NativeOp::IdtDerivativeState(slot)
-        });
+            self.push_operator_derivative(
+                FramedOperator::Idt,
+                slot,
+                NativeOp::IdtDerivativeState(slot),
+            );
+        }
         Ok(())
     }
 
@@ -6346,7 +6563,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         let slot = self.laplace_slot(expr_id, name, args)?;
         self.lower_derivative(args[0], wrt)?;
-        self.append_unary(NativeOp::LaplaceStateDerivative(slot))
+        self.append_laplace_derivative(slot)
     }
 
     fn lower_laplace_call_second_derivative(
@@ -6359,7 +6576,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         let slot = self.laplace_slot(expr_id, name, args)?;
         self.lower_second_derivative(args[0], first, second)?;
-        self.append_unary(NativeOp::LaplaceStateDerivative(slot))
+        self.append_laplace_derivative(slot)
     }
 
     fn lower_zi_call_derivative(
@@ -6849,7 +7066,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 5,
             )?;
             self.depth -= 4;
-            self.ops.push(NativeOp::AbsDelayStateDerivativeMax(slot));
+            self.push_operator_derivative(
+                FramedOperator::AbsDelayMax,
+                slot,
+                NativeOp::AbsDelayStateDerivativeMax(slot),
+            );
         } else {
             require_stack(
                 self.model.clone(),
@@ -6859,7 +7080,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 4,
             )?;
             self.depth -= 3;
-            self.ops.push(NativeOp::AbsDelayStateDerivative(slot));
+            self.push_operator_derivative(
+                FramedOperator::AbsDelay,
+                slot,
+                NativeOp::AbsDelayStateDerivative(slot),
+            );
         }
         Ok(())
     }
@@ -8366,6 +8591,43 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
+    /// See the free [`push_operator_derivative`].
+    fn push_operator_derivative(&mut self, operator: FramedOperator, slot: usize, op: NativeOp) {
+        push_operator_derivative(
+            &mut self.ops,
+            self.depth,
+            &mut self.max_stack_depth,
+            &self.limits,
+            operator,
+            slot,
+            op,
+        );
+    }
+
+    /// A Laplace filter's derivative of the input derivative on the stack.
+    fn append_laplace_derivative(&mut self, slot: usize) -> JitResult<()> {
+        if self
+            .limits
+            .framed_column(FramedOperator::Laplace, slot)
+            .is_some()
+        {
+            require_stack(
+                self.model.clone(),
+                self.entry_kind,
+                "canonical Laplace derivative",
+                self.depth,
+                1,
+            )?;
+            self.push_operator_derivative(
+                FramedOperator::Laplace,
+                slot,
+                NativeOp::LaplaceStateDerivative(slot),
+            );
+            return Ok(());
+        }
+        self.append_unary(NativeOp::LaplaceStateDerivative(slot))
+    }
+
     fn append_unary(&mut self, op: NativeOp) -> JitResult<()> {
         require_stack(
             self.model.clone(),
@@ -8882,6 +9144,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::IdtModState(_) => "IdtModState",
         NativeOp::IdtDerivativeState(_) => "IdtDerivativeState",
         NativeOp::IdtModDerivativeState(_) => "IdtModDerivativeState",
+        NativeOp::FramedDerivative { .. } => "FramedDerivative",
         NativeOp::LoadPreludeSlot(_) => "LoadPreludeSlot",
         NativeOp::LoadEvaluationState(_) => "LoadEvaluationState",
         NativeOp::LoadEvaluationStateDyn => "LoadEvaluationStateDyn",
@@ -9891,6 +10154,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::AbsDelayStateDerivativeMax(_)
         | NativeOp::CrossState(_) => (5, 1),
         NativeOp::SlewStateDerivative(_) | NativeOp::IdtModDerivativeState(_) => (6, 1),
+        NativeOp::FramedDerivative { operator, .. } => (operator.operands() + 1, 1),
         NativeOp::SpiceCall(call) => (call.arity(), 1),
     }
 }

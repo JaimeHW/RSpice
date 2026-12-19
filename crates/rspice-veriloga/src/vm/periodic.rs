@@ -234,19 +234,36 @@ impl PeriodicOperatorFrame {
     }
 }
 
+/// The column a periodic frame records an assignment to the variable named
+/// `name` along: a first-order shadow's axis. Nothing else (a primal, a
+/// higher-order shadow, a noise axis) holds a first derivative along a
+/// column.
+pub(crate) fn assignment_column(name: &str) -> Option<PeriodicOperatorAxis> {
+    if name.matches("@d").count() != 1 {
+        return None;
+    }
+    shadow_axis(name).and_then(PeriodicOperatorAxis::of)
+}
+
 /// A derivative column as compiled code carries it, one `f64` operand: a node
-/// as its index, a branch `b` as `-(b + 1)`, and no column as NaN.
+/// as its index, a branch `b` as `-(b + 1)`, and no column as one half below
+/// zero, which no index encodes.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) fn encode_column(column: Option<PeriodicOperatorAxis>) -> f64 {
     match column {
         Some(PeriodicOperatorAxis::Node(node)) => node as f64,
         Some(PeriodicOperatorAxis::Branch(branch)) => -((branch + 1) as f64),
-        None => f64::NAN,
+        None => -0.5,
     }
 }
 
 /// The column [`encode_column`] wrote.
+#[cfg(any(
+    feature = "native",
+    all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+))]
 pub(crate) fn decode_column(tag: f64) -> Option<PeriodicOperatorAxis> {
-    if tag.is_nan() {
+    if tag.fract() != 0.0 {
         None
     } else if tag >= 0.0 {
         Some(PeriodicOperatorAxis::Node(tag as usize))
@@ -273,6 +290,10 @@ mod shadow_axis_tests {
     use super::{Axis, shadow_axis};
 
     #[test]
+    #[cfg(any(
+        feature = "native",
+        all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+    ))]
     fn compiled_columns_decode_to_what_they_encode() {
         use super::{PeriodicOperatorAxis, decode_column, encode_column};
         for column in [

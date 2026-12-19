@@ -2198,6 +2198,16 @@ fn emit_helper_call(
         }
         return emit_slice_helper_call(body, descriptor, operands, result);
     }
+    if let NativeOp::FramedDerivative { operator, .. } = op {
+        if operands.len() != operator.operands() + 1 {
+            return Err(WasmJitError::Encoding(format!(
+                "{op:?} lowering supplied {} operands; exactly {} are required",
+                operands.len(),
+                operator.operands() + 1
+            )));
+        }
+        return emit_slice_helper_call(body, descriptor, operands, result);
+    }
     if matches!(
         op,
         NativeOp::SlewStateDerivative(_) | NativeOp::IdtModDerivativeState(_)
@@ -2478,6 +2488,10 @@ fn helper_descriptor(op: NativeOp) -> WasmJitResult<HelperDescriptor> {
         NativeOp::IdtModState(index) => set_index(&mut descriptor, 444, index)?,
         NativeOp::IdtDerivativeState(index) => set_index(&mut descriptor, 480, index)?,
         NativeOp::IdtModDerivativeState(index) => set_index(&mut descriptor, 481, index)?,
+        NativeOp::FramedDerivative { operator, slot } => {
+            set_index(&mut descriptor, 485, slot)?;
+            descriptor.aux1 = operator as i32;
+        }
         _ => {
             return Err(WasmJitError::Encoding(format!(
                 "native op {op:?} reached helper fallback without an ABI opcode"

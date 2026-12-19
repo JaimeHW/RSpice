@@ -49,7 +49,14 @@ pub use filters::{
     SlewCheckpoint, TransitionCheckpoint, TransitionSegmentCheckpoint,
 };
 pub use filters::{CrossDetector, DelayBuffer, SlewFilter, TransitionFilter};
-pub(crate) use periodic::{Axis, PeriodicOperatorFrame, shadow_axis};
+#[cfg(any(
+    feature = "native",
+    all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+))]
+pub(crate) use periodic::decode_column;
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub(crate) use periodic::encode_column;
+pub(crate) use periodic::{Axis, PeriodicOperatorFrame, assignment_column};
 pub use periodic::{
     PeriodicOperatorAxis, PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite,
 };

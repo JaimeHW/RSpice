@@ -234,7 +234,10 @@ pub(super) fn lower(
     };
     let source_value = resolve(raw_value)?;
     let source_index = raw_index.map(resolve).transpose()?;
-    let lower_expression = |role: &ExpressionRole| -> JitResult<NativeProgram> {
+    let lower_expression = |role: &ExpressionRole,
+                            column: Option<crate::vm::PeriodicOperatorAxis>|
+     -> JitResult<NativeProgram> {
+        let limits = limits.with_periodic_column(column);
         match role {
             ExpressionRole::Index => {
                 let expression = assignment
@@ -269,7 +272,8 @@ pub(super) fn lower(
         }
     };
     let copy_or_lower = |program: &BytecodeProgram,
-                         role: &ExpressionRole|
+                         role: &ExpressionRole,
+                         column: Option<crate::vm::PeriodicOperatorAxis>|
      -> JitResult<NativeProgram> {
         if let Some(slot) = copied_slot(program, &cursor.staging_slots) {
             if !definitions.contains_key(&slot) {
@@ -278,9 +282,14 @@ pub(super) fn lower(
                     format!("copy references undefined temporary {slot}"),
                 ));
             }
-            NativeProgram::from_bytecode(model.name.clone(), EntryKind::Assignment, program, limits)
+            NativeProgram::from_bytecode(
+                model.name.clone(),
+                EntryKind::Assignment,
+                program,
+                limits.with_periodic_column(column),
+            )
         } else {
-            lower_expression(role)
+            lower_expression(role, column)
         }
     };
 
@@ -299,7 +308,7 @@ pub(super) fn lower(
                 })?;
                 lowered.push(NativeAssignment::Direct {
                     var_index: write.var_index,
-                    program: lower_expression(role)?,
+                    program: lower_expression(role, assignment_column(model, write.var_index))?,
                 });
                 emitted.push(write.var_index);
             }
@@ -311,8 +320,12 @@ pub(super) fn lower(
                 if live.get(write.var_index).copied().unwrap_or(false) {
                     lowered.push(NativeAssignment::Direct {
                         var_index: write.var_index,
-                        program: copy_or_lower(&write.program, &role)?
-                            .with_analog_occurrence_source(write.occurrence_source),
+                        program: copy_or_lower(
+                            &write.program,
+                            &role,
+                            assignment_column(model, write.var_index),
+                        )?
+                        .with_analog_occurrence_source(write.occurrence_source),
                     });
                 }
             }
@@ -325,9 +338,10 @@ pub(super) fn lower(
                 occurrence_source,
             } => {
                 if assignment_range_live(*base, *len, live) {
-                    let index = copy_or_lower(index, &ExpressionRole::Index)?;
-                    let value = copy_or_lower(value, &role)?
-                        .with_analog_occurrence_source(*occurrence_source);
+                    let index = copy_or_lower(index, &ExpressionRole::Index, None)?;
+                    let value =
+                        copy_or_lower(value, &role, array_assignment_column(model, *base, *len)?)?
+                            .with_analog_occurrence_source(*occurrence_source);
                     if let Some(var_index) =
                         constant_indexed_assignment_slot(&index, *base, *len, *lower)
                     {

@@ -507,6 +507,51 @@ pub(super) fn evaluate_sum_products_div(
     ))
 }
 
+/// A framed operator derivative: the operator's own operands, then the column
+/// the program differentiates along. The column becomes the periodic frame's
+/// (when one is installed) and the operator's derivative runs on the rest,
+/// which is how the interpreter reaches the frame's record.
+fn evaluate_framed_derivative(
+    slot: i32,
+    operator: i32,
+    reserved: i64,
+    operands: &[f64],
+    session: &mut WasmJitRuntimeSession,
+) -> Result<f64, HelperError> {
+    use crate::jit::expr::FramedOperator;
+    let decoded = u8::try_from(operator).ok().and_then(|operator| {
+        FramedOperator::unpack(usize::from(operator)).map(|(operator, _)| operator)
+    });
+    let Some(operator) = decoded.filter(|_| reserved == 0) else {
+        return Err(session.fail("WASM JIT framed derivative names no operator"));
+    };
+    let Some((column, own)) = operands
+        .split_last()
+        .filter(|(_, own)| own.len() == operator.operands())
+    else {
+        return Err(session.fail(format!(
+            "WASM JIT framed derivative requires {} operands, received {}",
+            operator.operands() + 1,
+            operands.len()
+        )));
+    };
+    if let Some(frame) = session.context.periodic_frame.as_deref_mut() {
+        frame.set_column(crate::vm::decode_column(*column));
+    }
+    let opcode = match operator {
+        FramedOperator::Ddt => 482,
+        FramedOperator::Idt => 480,
+        FramedOperator::Laplace => 432,
+        FramedOperator::AbsDelay => 448,
+        FramedOperator::AbsDelayMax => 449,
+        FramedOperator::AbsDelayMixed => 483,
+        FramedOperator::AbsDelayMixedMax => 484,
+    };
+    let mut scalar = [0.0; 5];
+    scalar[..own.len()].copy_from_slice(own);
+    evaluate_stateful_helper(opcode, slot, 0, 0, scalar, session)
+}
+
 pub(super) fn evaluate_slice_helper_with_session(
     opcode: i32,
     aux0: i32,
@@ -572,6 +617,9 @@ pub(super) fn evaluate_slice_helper_with_session(
             .record_values(kind, aux0 as u32, time, operands)
             .map(|()| 0.0)
             .map_err(|error| session.fail(format!("{kind:?}: {error}")));
+    }
+    if opcode == 485 {
+        return evaluate_framed_derivative(aux0, aux1, aux2, operands, session);
     }
     if matches!(opcode, 445 | 481) {
         if aux1 != 0 || aux2 != 0 {
@@ -1117,7 +1165,7 @@ pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
 fn is_stateful_opcode(opcode: i32) -> bool {
     matches!(
         opcode,
-        400..=429 | 432 | 440..=449 | 460..=466 | 470..=471 | 480..=484
+        400..=429 | 432 | 440..=449 | 460..=466 | 470..=471 | 480..=485
     )
 }
 

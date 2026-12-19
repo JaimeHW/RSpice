@@ -30,7 +30,10 @@ use std::sync::OnceLock;
 /// records why a noise measurement could not be compiled, where a 7 has no
 /// image for such a module at all.
 /// 9 adds a call target for the multiaxis lookup table helper.
-const STORED_IMAGE_FORMAT: u32 = 9;
+/// 10 adds a call target for the framed periodic derivative helper, and a 9
+/// lowers a carried operator derivative without the column a periodic frame
+/// records it under.
+const STORED_IMAGE_FORMAT: u32 = 10;
 
 /// A compiled native image another process can install.
 ///
