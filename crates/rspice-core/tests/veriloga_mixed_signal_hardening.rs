@@ -246,11 +246,12 @@ fn digital_points(result: &TransientResult, net: &str) -> Vec<(f64, String)> {
 /// instances: it lands on the same grid and a different analog solution,
 /// because the split gives the deck a node the joined version does not have.
 ///
-/// `hardening_ring_1p` and `hardening_ring_10p` agree for the reason their
-/// own cases explain: a one-picosecond and a ten-picosecond cadence are both
-/// coalesced onto the same ten-picosecond floor grid, so the two runs accept
-/// the same fourteen points at the same levels and differ only in how many
-/// publications the trace keeps.
+/// `hardening_ring_1p` and `hardening_ring_10p` agreed while each run ended
+/// at 1.05 ns, because a one-picosecond and a ten-picosecond cadence are both
+/// coalesced onto the same ten-picosecond floor grid. Each now runs a second
+/// with its ring disarmed after that stretch, and the two grids differ by one
+/// point: the ten-picosecond ring's fifth publication, at 1.05 ns, is
+/// delivered at the next landing instead, as its case explains.
 ///
 /// # One fixture is pinned by its point count instead
 ///
@@ -413,9 +414,17 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // `edge + 1 ps` sum is within a floor of: the same 353 points and
         // voltage hash, with 10 of QD's 19 completions one ulp onto their
         // image.
+        //
+        // Re-measured, 353 -> 371, when a maximum step longer than the run
+        // began resolving as omitted, so the solver's minimum is 1e-11 of the
+        // shorter of the two. The run is now a millisecond under a
+        // millisecond maximum step, which keeps the 10 fs minimum and 100 fs
+        // merge tolerance the case is written for, with the module's 19
+        // cycles confined to the first 20 ns: QD's 20 values at their
+        // instants, 350 points up to 20 ns and 21 over the quiet rest.
         Pinned::Grid {
-            points: 353,
-            grid_hash: 0x768f_bd6e_6faa_0c6b,
+            points: 371,
+            grid_hash: 0x25eb_5502_9cd9_3ef2,
         },
     ),
     // The three feedback decks were re-measured for the left-limit D/A drive
@@ -519,22 +528,29 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
             volt_hash: 0x468c_241b_592a_accc,
         }),
     ),
+    // Both rings were re-measured, 14 -> 25 and 14 -> 24, when a maximum
+    // step longer than the run began resolving as omitted, so the solver's
+    // minimum is 1e-11 of the shorter of the two. Each now runs a second
+    // under a one-second maximum step, which keeps the 10 ps minimum the
+    // cases are written for, with its ring disarmed after the 1.05 ns its
+    // case is about: the floor grid through 1.06 ns and 17 points over the
+    // quiet rest of the second.
     (
         "a_coupled_code_model_schedule_inside_the_floor_is_delivered_at_the_landed_points",
         "hardening_ring_1p",
         Pinned::Whole(Fingerprint {
-            points: 14,
-            grid_hash: 0x68b0_e564_ff7c_89de,
-            volt_hash: 0x7395_ae1d_67b8_cd8b,
+            points: 25,
+            grid_hash: 0xe68d_8677_017b_9303,
+            volt_hash: 0x03df_b079_bdbc_aaf9,
         }),
     ),
     (
         "a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs",
         "hardening_ring_10p",
         Pinned::Whole(Fingerprint {
-            points: 14,
-            grid_hash: 0x68b0_e564_ff7c_89de,
-            volt_hash: 0x7395_ae1d_67b8_cd8b,
+            points: 24,
+            grid_hash: 0x1044_e94b_9884_f074,
+            volt_hash: 0xd852_dcb8_7b6f_12a3,
         }),
     ),
     (
@@ -555,17 +571,25 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // the last few toggles (index 245 of 252, 405 of 407), where the
         // steps around the recorded stop-time toggle rearrange: 253 -> 252
         // and 407 -> 408 points.
+        //
+        // Both re-measured, 252 -> 289 and 408 -> 439, when a maximum step
+        // longer than the run began resolving as omitted, so the solver's
+        // minimum is 1e-11 of the shorter of the two. Each run is now a
+        // millisecond under a millisecond maximum step, which keeps the 10 fs
+        // minimum the cases are written for, with the clock's 250 or 400
+        // toggles after a nanosecond of quiet: one point per toggle, 250 and
+        // 400, and 38 points over the quiet rest of each.
         Pinned::Grid {
-            points: 252,
-            grid_hash: 0x8fb8_9469_2f68_4df3,
+            points: 289,
+            grid_hash: 0x84cd_2aba_a928_6fc9,
         },
     ),
     (
         "a_clock_five_minimum_steps_wide_is_refused_by_neither_guard",
         "hardening_toggling_five_minimums",
         Pinned::Grid {
-            points: 408,
-            grid_hash: 0xec1a_8a54_8dae_13a9,
+            points: 439,
+            grid_hash: 0x8d67_447b_49df_dc8a,
         },
     ),
 ];
@@ -4410,9 +4434,9 @@ fn a_picosecond_clock_runs_to_tstop_instead_of_ending_the_run() {
 /// hard minimum lands on the nearest analog instant it can, and the run
 /// continues.
 ///
-/// The maximum step here is a millisecond, which puts ngspice's `delmin` — and
-/// with it the solver hard minimum — at ten femtoseconds, and the breakpoint
-/// tolerance at a hundred. The module's `#0.001` is *one* femtosecond after an
+/// The run is 400 µs under a maximum step as long, which puts ngspice's
+/// `delmin` — and with it the solver hard minimum — at four femtoseconds, and
+/// the breakpoint tolerance at forty. The module's `#0.001` is *one* femtosecond after an
 /// activation the analog side just landed on, so it is below both. The digital
 /// scheduler keeps that exact tick; the analog side owes it only a timepoint at
 /// or after it, so the two activations coalesce onto neighbouring analog points
@@ -4420,13 +4444,13 @@ fn a_picosecond_clock_runs_to_tstop_instead_of_ending_the_run() {
 ///
 /// Both halves are asserted, because the analog half alone is not the claim.
 /// The recorded times come from the accepted analog point, so a follow-up
-/// landed ten femtoseconds late looks the same there as one landed on time;
+/// landed four femtoseconds late looks the same there as one landed on time;
 /// `tick_kept` is the module's own reading of `$abstime` inside the resumed
 /// branch, and it is what says the digital tick survived the landing.
 #[test]
 fn a_femtosecond_follow_up_activation_lands_instead_of_ending_the_run() {
     const TSTOP: f64 = 400.0e-6;
-    const MAX_STEP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
 
     let model = ModelFile::new("femtosecond_follow", FEMTOSECOND_FOLLOW);
     let result = run(&femtosecond_follow_deck(&model), TSTOP, MAX_STEP);
@@ -4485,7 +4509,8 @@ fn a_femtosecond_follow_up_activation_lands_instead_of_ending_the_run() {
 }
 
 /// A module whose digital half chains a fifty-femtosecond delay onto an
-/// activation of its own, rather than onto an analog crossing.
+/// activation of its own, rather than onto an analog crossing, for `cycles`
+/// nanosecond cycles and then falls quiet.
 ///
 /// `timescale 1ps/1fs` makes `#1000` a nanosecond and `#0.05` fifty
 /// femtoseconds. The nanosecond activation is one the stepper lands on
@@ -4500,7 +4525,9 @@ fn a_femtosecond_follow_up_activation_lands_instead_of_ending_the_run() {
 /// only the follow-up does. It reads `V(p, n)` instead, which is what makes it
 /// a point the stepper lands on: an activation that neither reads the analog
 /// solution nor moves a boundary runs inside the step that contains it.
-const MERGE_WINDOW_FOLLOW: &str = r#"
+fn merge_window_follow(cycles: usize) -> String {
+    format!(
+        r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
 module merge_window_follow(p, n, qd);
@@ -4509,22 +4536,24 @@ module merge_window_follow(p, n, qd);
     output qd;
     reg spin, qd;
     initial begin spin = 1'b0; qd = 1'b0; end
-    always begin
+    initial repeat ({cycles}) begin
         #1000 spin = (V(p, n) > 1.0) ? spin : ~spin;
         #0.05 qd = ~qd;
     end
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
-"#;
+"#
+    )
+}
 
-fn merge_window_deck(model: &ModelFile) -> String {
+fn merge_window_deck(model: &ModelFile, tstop: f64) -> String {
     format!(
         "* a fifty-femtosecond follow-up chained onto a nanosecond activation\n\
          x1 p 0 qd merge_window_follow\n\
          rp p 0 1meg\n\
          rqd qd 0 10k\n\
          .va \"{}\" merge_window_follow\n\
-         .tran 1n 20n\n\
+         .tran 1n {tstop:e}\n\
          .end\n",
         model.deck_path()
     )
@@ -4535,12 +4564,12 @@ fn merge_window_deck(model: &ModelFile) -> String {
 ///
 /// This is the window between the two contracts either side of it, and it used
 /// to be the one place a *correct* deck was refused. ngspice's `delmin` is
-/// `1e-11 * tmax` and its breakpoint tolerance ten times that, so a
-/// millisecond maximum step puts the floor at ten femtoseconds and the
-/// tolerance at a hundred. Fifty femtoseconds is therefore an interval the
-/// stepper can take — case (b)'s landing contract does not apply, the
-/// activation is genuinely reachable — and yet the manager treats it as
-/// coincident with the point just solved.
+/// `1e-11 * tmax` and its breakpoint tolerance ten times that, `tmax` no
+/// longer than `tstop`, so a millisecond run under a millisecond maximum step
+/// puts the floor at ten femtoseconds and the tolerance at a hundred. Fifty
+/// femtoseconds is therefore an interval the stepper can take — case (b)'s
+/// landing contract does not apply, the activation is genuinely reachable —
+/// and yet the manager treats it as coincident with the point just solved.
 ///
 /// What that cost: the activation was registered as a runtime breakpoint by
 /// the accepted point that scheduled it, and deleted by the same accepted
@@ -4555,25 +4584,32 @@ fn merge_window_deck(model: &ModelFile) -> String {
 /// The fix is a delivery-path one — a mixed module's next activation is folded
 /// into the stepper's own landing targets, where no merge tolerance can reach
 /// it — so this asserts the delivery rather than the absence of one error: the
-/// run reaches `tstop`, and every nanosecond activation has its follow-up.
+/// run reaches `tstop`, and every nanosecond activation has its follow-up. The
+/// module runs for the first twenty nanoseconds; the rest of the millisecond
+/// is quiet.
 #[test]
 fn an_activation_inside_the_breakpoint_merge_tolerance_is_delivered() {
-    const TSTOP: f64 = 20.0e-9;
-    const MAX_STEP: f64 = 1.0e-3;
+    const WINDOW: f64 = 20.0e-9;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
     const FOLLOW_UP: f64 = 50.0e-15;
 
     // The window this case is about, stated as the rules that produce it
     // rather than as the two numbers they come to.
-    let hard_minimum = MAX_STEP * 1.0e-11;
-    let merge_tolerance = MAX_STEP * 1.0e-10;
+    let hard_minimum = MAX_STEP.min(TSTOP) * 1.0e-11;
+    let merge_tolerance = MAX_STEP.min(TSTOP) * 1.0e-10;
     assert!(
         FOLLOW_UP > hard_minimum && FOLLOW_UP <= merge_tolerance,
         "the follow-up must be reachable ({hard_minimum:e}s) and inside the merge \
          tolerance ({merge_tolerance:e}s), it is {FOLLOW_UP:e}s"
     );
 
-    let model = ModelFile::new("merge_window_follow", MERGE_WINDOW_FOLLOW);
-    let result = run(&merge_window_deck(&model), TSTOP, MAX_STEP);
+    // One cycle is a nanosecond plus the follow-up delay; the window holds
+    // this many whole ones.
+    let period = 1.0e-9 + FOLLOW_UP;
+    let cycles = (WINDOW / period).floor() as usize;
+    let model = ModelFile::new("merge_window_follow", &merge_window_follow(cycles));
+    let result = run(&merge_window_deck(&model, TSTOP), TSTOP, MAX_STEP);
     pin_fixture("hardening_merge_window", &result);
 
     let last = result.time.last().copied().unwrap_or(0.0);
@@ -4581,15 +4617,12 @@ fn an_activation_inside_the_breakpoint_merge_tolerance_is_delivered() {
         last >= TSTOP - 1.0e-12,
         "the run must reach tstop {TSTOP:e}s, it stopped at {last:e}s"
     );
-    // One follow-up per period of the `always` block, which is a nanosecond
-    // plus the follow-up delay, minus the initial level the trace opens with.
-    let period = 1.0e-9 + FOLLOW_UP;
-    let expected = (TSTOP / period).floor() as usize;
+    // One follow-up per cycle, minus the initial level the trace opens with.
     let qd = digital_points(&result, "qd");
     let edges = qd.len().saturating_sub(1);
     assert_eq!(
-        edges, expected,
-        "a {period:e}s cadence over {TSTOP:e}s owes {expected} follow-ups, saw {edges}: {qd:?}"
+        edges, cycles,
+        "a {period:e}s cadence over {WINDOW:e}s owes {cycles} follow-ups, saw {edges}: {qd:?}"
     );
     // Each one is the follow-up of the nanosecond activation before it, so it
     // lands on its own tick, one period after the last.
@@ -6064,8 +6097,8 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
 ///
 /// `#0.001` on a `1ps/1fs` timescale is one unit of the declared *precision*:
 /// a free-running one-femtosecond process, a decade below the ten-femtosecond
-/// minimum step a millisecond maximum step leaves the solver (ngspice's
-/// `delmin` is `delmax * 1e-11`). Every activation is a mandatory analog
+/// minimum step a millisecond run leaves the solver (ngspice's `delmin` is
+/// `delmax * 1e-11`, `delmax` no longer than `tstop`). Every activation is a mandatory analog
 /// timepoint and the next one is issued from it, so the run advances one
 /// femtosecond per accepted point — 1e9 accepted points per microsecond of
 /// simulated time — and reaches no useful `tstop` at any wall-clock budget.
@@ -6078,6 +6111,14 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
 /// that reads nothing of the analog solution and drives nothing into it runs
 /// inside the steps that contain it and owes the stepper no point at all: only
 /// an activation the analog side can see is landed on.
+///
+/// It starts a nanosecond in. The first step of a transient is not shortened
+/// for an activation less than one minimum step after time zero: it runs its
+/// full tenth of a microsecond here and takes every activation inside it with
+/// it, a hundred million of these before the guard below could count one. A
+/// first sample five femtoseconds in is lost that way and one nine
+/// femtoseconds in is landed on the floor, so a nanosecond of quiet keeps the
+/// case about the minimum step rather than the first one.
 const FEMTOSECOND_FREE_RUNNING: &str = r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
@@ -6088,13 +6129,14 @@ module femtosecond_free_running(p, n, q);
     reg q;
     integer ticks;
     initial begin q = 1'b0; ticks = 0; end
-    always #0.001 ticks = ticks + (V(p, n) > 1.0);
+    initial begin #1000; forever #0.001 ticks = ticks + (V(p, n) > 1.0); end
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
 "#;
 
 /// The same cadence, interrupted: a run of femtosecond activations the solver
-/// cannot resolve, then one picosecond gap it can, over and over.
+/// cannot resolve, then one picosecond gap it can, for `cycles` cycles after
+/// the same nanosecond of quiet.
 ///
 /// The gap is a hundred times the ten-femtosecond minimum, so the run advances
 /// a picosecond per cycle and reaches any horizon. Nothing here is
@@ -6112,10 +6154,10 @@ endmodule
 /// total across the analysis is well past the refusal threshold, which is
 /// what makes reaching `tstop` a statement about the reset: without it these
 /// same points would end the run.
-fn interrupted_femtosecond_cadence(sub_minimum_run: usize) -> String {
+fn interrupted_femtosecond_cadence(sub_minimum_run: usize, cycles: usize) -> String {
     // Each activation samples the solution, as [`FEMTOSECOND_FREE_RUNNING`]'s
     // does, so each is one the stepper lands on.
-    let ticks = "        #0.001 ticks = ticks + (V(p, n) > 1.0);\n".repeat(sub_minimum_run);
+    let ticks = "            #0.001 ticks = ticks + (V(p, n) > 1.0);\n".repeat(sub_minimum_run);
     format!(
         r#"
 `timescale 1ps/1fs
@@ -6127,8 +6169,11 @@ module interrupted_femtosecond_cadence(p, n, q);
     reg q;
     integer ticks;
     initial begin q = 1'b0; ticks = 0; end
-    always begin
-{ticks}        #1 ticks = ticks + 1;
+    initial begin
+        #1000;
+        repeat ({cycles}) begin
+{ticks}            #1 ticks = ticks + 1;
+        end
     end
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
@@ -6138,13 +6183,13 @@ endmodule
 
 /// A femtosecond schedule beside an analog side that is not the subject.
 ///
-/// The `.tran` line states the whole configuration these two fixtures need:
-/// an explicit maximum timestep orders of magnitude *above* `tstop`. That is
-/// what puts the solver's minimum (`delmin = 1e-11 * tmax`) anywhere near a
-/// digital schedule at all, and it is not a user-facing scenario — with a
-/// maximum at or below `tstop` the minimum is `1e-11 * tstop` and a schedule
-/// under it would need `1e11` accepted points to reach any horizon, which no
-/// simulator finishes and no deck author writes on purpose.
+/// The solver's minimum is `1e-11` of its step ceiling (`delmin = 1e-11 *
+/// tmax`), and the ceiling is the maximum timestep or `tstop`, whichever is
+/// shorter, so a femtosecond schedule comes near it only in a run longer than
+/// about a tenth of a millisecond. These fixtures run a millisecond under a
+/// millisecond maximum step, which puts the minimum at ten femtoseconds. A
+/// schedule that has to reach `tstop` stops after the stretch its case is
+/// about, and the rest of the millisecond is a few long steps.
 fn free_running_deck(model: &ModelFile, module: &str, tstop: f64, max_step: f64) -> String {
     format!(
         "* a free-running digital schedule beside a quiet analog boundary\n\
@@ -6190,13 +6235,13 @@ endmodule
 /// row it has held, the maximum timestep that floor is derived from, and what
 /// reaching `tstop` would cost at that rate.
 ///
-/// See [`free_running_deck`] for why the `.tran` line carries an explicit
-/// maximum timestep seven orders of magnitude above `tstop`: without one this
-/// guard is not reachable at all.
+/// See [`free_running_deck`] for the millisecond run that puts the solver's
+/// minimum at ten femtoseconds: under a shorter one this guard is not
+/// reachable at all.
 #[test]
 fn a_free_running_sub_minimum_schedule_is_refused_by_naming_the_module_that_holds_the_stepper() {
-    const TSTOP: f64 = 1.0e-10;
-    const MAX_STEP: f64 = 1.0e-3;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
 
     let model = ModelFile::new("femtosecond_free_running", FEMTOSECOND_FREE_RUNNING);
     let error = error_for(
@@ -6257,25 +6302,27 @@ fn a_free_running_sub_minimum_schedule_is_refused_by_naming_the_module_that_hold
 /// what the one-edge-per-cycle ancestor could not say: its count left zero for
 /// a single point and no outcome of the run depended on it.
 ///
-/// See [`free_running_deck`] for the explicit maximum timestep this
-/// configuration needs.
+/// See [`free_running_deck`] for the millisecond run this configuration
+/// needs. The cadence fills the 1.5 ns after its first nanosecond.
 #[test]
 fn a_resolvable_interval_keeps_an_interrupted_sub_minimum_cadence_running() {
     // One cycle is `SUB_MINIMUM_RUN` femtoseconds of unresolvable schedule
     // plus one picosecond of resolvable gap. The analog side crosses the
     // femtosecond part one minimum step at a time, so each cycle costs about
-    // twenty-five counted points and the interval below holds enough cycles
+    // twenty-five counted points and the window below holds enough cycles
     // for roughly thirty thousand of them, against a 16384-point refusal.
     const SUB_MINIMUM_RUN: usize = 256;
-    const TSTOP: f64 = 1.5e-9;
-    const MAX_STEP: f64 = 1.0e-3;
+    const WINDOW: f64 = 1.5e-9;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
     // `delmin = 1e-11 * tmax`, restated because the controller's floor is not
     // observable from a result.
     const SOLVER_FLOOR: f64 = MAX_STEP * 1.0e-11;
+    let cycles = (WINDOW / (SUB_MINIMUM_RUN as f64 * 1.0e-15 + 1.0e-12)).floor() as usize;
 
     let model = ModelFile::new(
         "interrupted_femtosecond_cadence",
-        &interrupted_femtosecond_cadence(SUB_MINIMUM_RUN),
+        &interrupted_femtosecond_cadence(SUB_MINIMUM_RUN, cycles),
     );
     let result = run(
         &free_running_deck(&model, "interrupted_femtosecond_cadence", TSTOP, MAX_STEP),
@@ -6292,7 +6339,6 @@ fn a_resolvable_interval_keeps_an_interrupted_sub_minimum_cadence_running() {
     // minimum step at a time, and every one of those steps is a point the
     // schedule paced and the clock did not advance past the floor at — which
     // is exactly what the counter counts.
-    let cycles = (TSTOP / (SUB_MINIMUM_RUN as f64 * 1.0e-15 + 1.0e-12)).floor() as usize;
     let counted = cycles * (SUB_MINIMUM_RUN as f64 * 1.0e-15 / SOLVER_FLOOR).floor() as usize;
     assert!(
         counted > 16384,
@@ -6322,8 +6368,8 @@ fn a_resolvable_interval_keeps_an_interrupted_sub_minimum_cadence_running() {
 /// with one module there is nothing to choose between.
 #[test]
 fn a_sub_minimum_schedule_is_attributed_among_several_mixed_instances() {
-    const TSTOP: f64 = 1.0e-10;
-    const MAX_STEP: f64 = 1.0e-3;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
 
     let fast = ModelFile::new("femtosecond_free_running", FEMTOSECOND_FREE_RUNNING);
     let slow = ModelFile::new("nanosecond_free_running", NANOSECOND_FREE_RUNNING);
@@ -6356,18 +6402,24 @@ fn a_sub_minimum_schedule_is_attributed_among_several_mixed_instances() {
     );
 }
 
-/// A module that does nothing but arm a code-model ring, once, at 1 ns.
+/// A module that does nothing but arm a code-model ring at 1 ns and, given a
+/// `disarm` delay in nanoseconds, disarm it that long after.
 ///
-/// Digital-only and quiet after that single activation: its whole job is to
-/// put an HDL event net in the deck for a code model to read, which is what
-/// couples the two event domains, and to give the ring below a starting edge.
-/// A gate's first output is emitted with zero delay (XSPICE dates it at time
-/// zero), so a ring armed at time zero would be a delta-cycle loop rather than
-/// a schedule; one ns of quiet analog time first is what makes it a schedule.
-const RING_ENABLE: &str = r#"
-`timescale 1ns/1ps
-module ring_enable(en); output en; reg en; initial begin en = 1'b0; #1 en = 1'b1; end endmodule
-"#;
+/// Digital-only and quiet after those activations: its whole job is to put an
+/// HDL event net in the deck for a code model to read, which is what couples
+/// the two event domains, and to give the ring below a starting edge. A gate's
+/// first output is emitted with zero delay (XSPICE dates it at time zero), so
+/// a ring armed at time zero would be a delta-cycle loop rather than a
+/// schedule; one ns of quiet analog time first is what makes it a schedule.
+/// Disarmed, the gate copies its own output and the ring stops, so a run that
+/// has to reach `tstop` holds the ring to the stretch its case is about.
+fn ring_enable(disarm: Option<&str>) -> String {
+    let disarm = disarm.map_or_else(String::new, |delay| format!(" #{delay} en = 1'b0;"));
+    format!(
+        "`timescale 1ns/1fs\nmodule ring_enable(en); output en; reg en; \
+         initial begin en = 1'b0; #1 en = 1'b1;{disarm} end endmodule\n"
+    )
+}
 
 /// A code-model ring at the tightest cadence XSPICE permits, beside a quiet
 /// analog circuit.
@@ -6382,10 +6434,10 @@ module ring_enable(en); output en; reg en; initial begin en = 1'b0; #1 en = 1'b1
 ///
 /// Which makes the `.tran` line the other half of the fixture. A schedule is
 /// under the solver's minimum step only when that minimum is coarser than it,
-/// and the minimum is `1e-11 * tmax` — so a one-second maximum timestep, six
-/// orders of magnitude above `tstop`, is what puts a 1 ps cadence a tenth of a
-/// step wide. That is the same shape [`free_running_deck`] documents for the
-/// mixed fixtures and it is not a user-facing configuration; it is the region
+/// and the minimum is `1e-11 * tmax`, `tmax` no longer than `tstop` — so a
+/// one-second run under a one-second maximum timestep is what puts a 1 ps
+/// cadence a tenth of a step wide. That is the same shape
+/// [`free_running_deck`] documents for the mixed fixtures; it is the region
 /// the sub-minimum activation bound exists to end.
 ///
 /// `delay` spells the cadence in the model card's own units, so the same deck
@@ -6407,7 +6459,7 @@ fn code_model_ring_deck(enable: &ModelFile, delay: &str, tstop: f64, max_step: f
     )
 }
 
-/// `delmin = 1e-11 * tmax` for the `.tran` lines below, restated because the
+/// `delmin = 1e-11 * tmax` for the one-second runs below, restated because the
 /// controller's floor is not observable from a result.
 const RING_SOLVER_FLOOR: f64 = 1.0e-11;
 
@@ -6449,10 +6501,10 @@ const RING_ARMED_AT: f64 = 1.0e-9;
 /// points of it is the bound, and the run before it is what the count proves.
 #[test]
 fn a_coupled_code_model_ring_inside_the_floor_is_bounded_as_the_code_model_it_is() {
-    const TSTOP: f64 = 1.0e-6;
-    const MAX_STEP: f64 = 1.0;
+    const TSTOP: f64 = 1.0;
+    const MAX_STEP: f64 = TSTOP;
 
-    let enable = ModelFile::new("ring_enable", RING_ENABLE);
+    let enable = ModelFile::new("ring_enable", &ring_enable(None));
     let error = error_for(
         &code_model_ring_deck(&enable, "1p", TSTOP, MAX_STEP),
         TSTOP,
@@ -6502,9 +6554,9 @@ fn a_coupled_code_model_ring_inside_the_floor_is_bounded_as_the_code_model_it_is
     );
 }
 
-/// Assert that the trace records the ring's own schedule, that the analog
-/// points it was delivered at stand on the floor grid, and that the run
-/// reached `tstop`.
+/// Assert that the trace records the ring's own schedule up to `window`, that
+/// the analog points it was delivered at there stand on the floor grid, and
+/// that the run reached `tstop`.
 ///
 /// Two clocks, one claim each. The code model keeps its own times and its own
 /// ordering, and a waveform records an event at the instant it happened
@@ -6513,10 +6565,13 @@ fn a_coupled_code_model_ring_inside_the_floor_is_bounded_as_the_code_model_it_is
 /// side owes that schedule a timepoint at or after each event, and
 /// `landed_veriloga_event_time` lands a run of sub-floor activations on
 /// `origin + k * hard_min` with the enable as the origin, so every accepted
-/// point after the enable is on that grid.
+/// point between the enable and the end of the ring's stretch is on that grid.
+/// Past `window` the ring is disarmed, and the gate's evaluation of the disarm
+/// publishes once more as it stops, a delay after the disarm rather than on
+/// the ring's schedule; neither claim reaches past it.
 fn assert_ring_schedule_and_landing(
     result: &TransientResult,
-    tstop: f64,
+    (window, tstop): (f64, f64),
     delay: f64,
     publications: usize,
 ) {
@@ -6527,12 +6582,12 @@ fn assert_ring_schedule_and_landing(
     );
     let ring: Vec<(f64, String)> = digital_points(result, "rb")
         .into_iter()
-        .filter(|(time, _)| *time > RING_ARMED_AT)
+        .filter(|(time, _)| *time > RING_ARMED_AT && *time <= window)
         .collect();
     println!("{} ring publications after the enable", ring.len());
     assert!(
         ring.len() >= publications,
-        "the ring must publish {publications} times between the enable and {tstop:e}s, \
+        "the ring must publish {publications} times between the enable and {window:e}s, \
          saw {ring:?}"
     );
     for (index, (time, state)) in ring.iter().enumerate() {
@@ -6552,7 +6607,7 @@ fn assert_ring_schedule_and_landing(
         .time
         .iter()
         .copied()
-        .filter(|time| *time > RING_ARMED_AT)
+        .filter(|time| *time > RING_ARMED_AT && *time <= window)
         .collect();
     for time in &landed {
         let steps = ((time - RING_ARMED_AT) / RING_SOLVER_FLOOR).round();
@@ -6570,36 +6625,39 @@ fn assert_ring_schedule_and_landing(
 /// delivered at the timepoints the landing contract coalesces them onto,
 /// recorded at their own instants, and the run finishes.
 ///
-/// The same ring as case e over an interval a floor march crosses, so the
-/// delivery is readable from the trace instead of inferred from a count, and
-/// nothing else drives `rb`: every value in it is one the code model published
-/// inside a wave the stepper opened.
+/// The same ring as case e, disarmed 50.5 ps after it starts (between two of
+/// its publications), so a floor march crosses its stretch and the delivery is
+/// readable from the trace instead of inferred from a count, and nothing else
+/// drives `rb`: every value in it is one the code model published inside a
+/// wave the stepper opened. The rest of the second is quiet.
 ///
 /// Ten picosecond activations fall inside each ten-picosecond step, and
 /// coalescing is what the landing contract does with them on the analog side:
 /// they are drained in queue order at the one analog timepoint and the gate
-/// re-evaluates after each, so the accepted grid is the floor grid — the same
-/// fourteen points the ten-picosecond cadence of case g accepts. The digital
+/// re-evaluates after each, so the accepted grid is the floor grid, a point
+/// every ten picoseconds through the ring's stretch. The digital
 /// side keeps every one of them: each publication is recorded at the
 /// picosecond it happened at, not at the analog point that delivered it, so
 /// the trace holds the full one-picosecond oscillation.
 #[test]
 fn a_coupled_code_model_schedule_inside_the_floor_is_delivered_at_the_landed_points() {
-    const TSTOP: f64 = 1.05e-9;
-    const MAX_STEP: f64 = 1.0;
+    const WINDOW: f64 = 1.05e-9;
+    const TSTOP: f64 = 1.0;
+    const MAX_STEP: f64 = TSTOP;
 
-    let enable = ModelFile::new("ring_enable", RING_ENABLE);
+    let enable = ModelFile::new("ring_enable", &ring_enable(Some("0.0505")));
     let deck = code_model_ring_deck(&enable, "1p", TSTOP, MAX_STEP);
     let result = run(&deck, TSTOP, MAX_STEP);
     pin_fixture("hardening_ring_1p", &result);
-    assert_ring_schedule_and_landing(&result, TSTOP, 1.0e-12, 49);
+    assert_ring_schedule_and_landing(&result, (WINDOW, TSTOP), 1.0e-12, 49);
 }
 
 /// **Property 5, case g.** A cadence exactly at the solver's minimum step runs
 /// too, which it could not while the coupled guard measured an ulp.
 ///
-/// Ten picoseconds is precisely the minimum a one-second maximum timestep
-/// leaves this deck, so nothing here is finer than the analog resolution — and
+/// Ten picoseconds is precisely the minimum a one-second run under a
+/// one-second maximum timestep leaves this deck, so nothing here is finer than
+/// the analog resolution — and
 /// yet the request measures under it: `(1e-9 + 1e-11) - 1e-9` is
 /// `9.99999999999996547e-12`, a hair below the floor, for every accepted point
 /// in the decade. The code model's next event is its own running sum of those
@@ -6612,19 +6670,25 @@ fn a_coupled_code_model_schedule_inside_the_floor_is_delivered_at_the_landed_poi
 /// interval that measures under one floor had no analog instant in it, whether
 /// it is a tenth of a floor or a hair under one.
 ///
-/// One activation per step, so this is also where every landed point carries a
-/// publication and the grid is legible end to end: five toggles across the
-/// fifty picoseconds after the enable.
+/// One activation per step through the fourth publication, so every landed
+/// point there carries one and the grid is legible: five toggles across the
+/// fifty picoseconds after the enable, which disarms the ring at its sixth
+/// publication, 60 ps after it starts and on the floor grid. The fifth, a
+/// floor short of that landing, is delivered at it rather than at a point of
+/// its own (a run that stopped at 1.05 ns landed it on the stop time): at or
+/// after its instant, as the landing contract asks, and recorded at its own
+/// instant.
 #[test]
 fn a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs() {
-    const TSTOP: f64 = 1.05e-9;
-    const MAX_STEP: f64 = 1.0;
+    const WINDOW: f64 = 1.05e-9;
+    const TSTOP: f64 = 1.0;
+    const MAX_STEP: f64 = TSTOP;
 
-    let enable = ModelFile::new("ring_enable", RING_ENABLE);
+    let enable = ModelFile::new("ring_enable", &ring_enable(Some("0.06")));
     let deck = code_model_ring_deck(&enable, "10p", TSTOP, MAX_STEP);
     let result = run(&deck, TSTOP, MAX_STEP);
     pin_fixture("hardening_ring_10p", &result);
-    assert_ring_schedule_and_landing(&result, TSTOP, 1.0e-11, 5);
+    assert_ring_schedule_and_landing(&result, (WINDOW, TSTOP), 1.0e-11, 5);
 }
 
 //=============================================================================
@@ -6635,12 +6699,19 @@ fn a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs() {
 /// in units of the solver's minimum step.
 ///
 /// The declared precision is a femtosecond, so `delay_ps` spells a cadence
-/// anywhere from a tenth of the ten-femtosecond minimum a millisecond maximum
-/// step leaves the solver up to many times it. Nothing else in the module
-/// touches the boundary and the analog half is one linear resistor: every
-/// movement of `q` is the schedule's, which is what makes the refusals below
-/// attributable.
-fn toggling_clock_source(delay_ps: &str) -> String {
+/// anywhere from a tenth of the ten-femtosecond minimum a millisecond run
+/// leaves the solver up to many times it. Nothing else in the module touches
+/// the boundary and the analog half is one linear resistor: every movement of
+/// `q` is the schedule's, which is what makes the refusals below attributable.
+/// Given a count of `toggles`, the clock stops after them, so a run that has
+/// to reach `tstop` spends the rest of it in a few long steps. It starts after
+/// a nanosecond of quiet analog time, for the reason [`FEMTOSECOND_FREE_RUNNING`]
+/// gives.
+fn toggling_clock_source(delay_ps: &str, toggles: Option<usize>) -> String {
+    let clock = toggles.map_or_else(
+        || format!("initial begin #1000; forever #{delay_ps} q = ~q; end"),
+        |toggles| format!("initial begin #1000; repeat ({toggles}) #{delay_ps} q = ~q; end"),
+    );
     format!(
         r#"
 `timescale 1ps/1fs
@@ -6651,7 +6722,7 @@ module toggling_clock(p, n, q);
     output q;
     reg q;
     initial q = 1'b0;
-    always #{delay_ps} q = ~q;
+    {clock}
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
 "#
@@ -6660,11 +6731,11 @@ endmodule
 
 /// Run a toggling-clock deck at one cadence, or return the refusal.
 fn toggling_clock_run(
-    delay_ps: &str,
+    (delay_ps, toggles): (&str, Option<usize>),
     tstop: f64,
     max_step: f64,
 ) -> Result<TransientResult, String> {
-    let model = ModelFile::new("toggling_clock", &toggling_clock_source(delay_ps));
+    let model = ModelFile::new("toggling_clock", &toggling_clock_source(delay_ps, toggles));
     let deck = free_running_deck(&model, "toggling_clock", tstop, max_step);
     let netlist = Netlist::parse(&deck).expect("the deck parses");
     Engine::new(SimulationConfig::default())
@@ -6711,12 +6782,14 @@ fn assert_boundary_moved_past_the_flip_ceiling(result: &TransientResult, tstop: 
 /// per point crosses five picoseconds in two hundred and fifty of them.
 #[test]
 fn a_toggling_boundary_clock_is_not_refused_as_a_zero_delay_loop() {
-    // Two minimum steps per toggle (`delmin = 1e-11 * tmax` = 10 fs here), and
-    // an interval short enough to be crossed at that rate.
-    const TSTOP: f64 = 5.0e-12;
-    const MAX_STEP: f64 = 1.0e-3;
+    // Two minimum steps per toggle (`delmin = 1e-11 * tmax` = 10 fs here), for
+    // the five picoseconds of toggles that crossing takes at that rate.
+    const WINDOW: f64 = 5.0e-12;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
+    let toggles = (WINDOW / 20.0e-15).round() as usize;
 
-    let result = toggling_clock_run("0.02", TSTOP, MAX_STEP)
+    let result = toggling_clock_run(("0.02", Some(toggles)), TSTOP, MAX_STEP)
         .unwrap_or_else(|error| panic!("a twenty-femtosecond clock must run: {error}"));
     pin_fixture("hardening_toggling_two_minimums", &result);
     assert_boundary_moved_past_the_flip_ceiling(&result, TSTOP);
@@ -6732,13 +6805,16 @@ fn a_toggling_boundary_clock_is_not_refused_as_a_zero_delay_loop() {
 /// keys on the *realized advance* of a point, and five minimum steps of
 /// advance is progress, so it never counts one. With the flip ceiling no
 /// longer counting a scheduled move, the deck simply runs, which is the right
-/// answer: it reaches any horizon at five minimum steps per point.
+/// answer: it reaches any horizon at five minimum steps per point. It toggles
+/// for twenty picoseconds and the rest of the millisecond is quiet.
 #[test]
 fn a_clock_five_minimum_steps_wide_is_refused_by_neither_guard() {
-    const TSTOP: f64 = 2.0e-11;
-    const MAX_STEP: f64 = 1.0e-3;
+    const WINDOW: f64 = 2.0e-11;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
+    let toggles = (WINDOW / 50.0e-15).round() as usize;
 
-    let result = toggling_clock_run("0.05", TSTOP, MAX_STEP)
+    let result = toggling_clock_run(("0.05", Some(toggles)), TSTOP, MAX_STEP)
         .unwrap_or_else(|error| panic!("a fifty-femtosecond clock must run: {error}"));
     pin_fixture("hardening_toggling_five_minimums", &result);
     assert_boundary_moved_past_the_flip_ceiling(&result, TSTOP);
@@ -6755,16 +6831,16 @@ fn a_clock_five_minimum_steps_wide_is_refused_by_neither_guard() {
 /// derived from and the rate — and it no longer tells the author to break a
 /// feedback loop that does not exist.
 ///
-/// See [`free_running_deck`] for why the `.tran` line carries a maximum
-/// timestep orders of magnitude above `tstop`.
+/// See [`free_running_deck`] for the millisecond run that puts the minimum at
+/// ten femtoseconds.
 #[test]
 fn a_sub_minimum_toggling_clock_is_bounded_by_its_schedule_and_not_by_the_flip_ceiling() {
     // A tenth of the minimum per toggle; the schedule bound refuses after
     // 16384 such points, which is 1.6e-11 s of simulated time at this rate.
-    const TSTOP: f64 = 2.0e-11;
-    const MAX_STEP: f64 = 1.0e-3;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
 
-    let error = toggling_clock_run("0.001", TSTOP, MAX_STEP)
+    let error = toggling_clock_run(("0.001", None), TSTOP, MAX_STEP)
         .expect_err("a schedule ten times finer than the solver's minimum must be refused");
     let lowered = error.to_lowercase();
     assert!(

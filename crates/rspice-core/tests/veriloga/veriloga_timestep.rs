@@ -153,11 +153,13 @@ fn analog_timer_near_the_model_floor_lands_without_an_invalid_equalized_step() {
 /// analysis at that floor, and the run still reaches a round `tstop`.
 ///
 /// `timer(0, 1f)` asks for another activation a femtosecond after every point
-/// the solver lands on, and ngspice's floor for a millisecond maximum step is
-/// ten femtoseconds (`delmin = 1e-11 x tmax`), so no analog instant separates
-/// the accepted point from the target and every one of them is landed on the
-/// floor instead. Ten thousand of those floor points is exactly the hundred
-/// picoseconds this analysis runs for.
+/// the solver lands on, and ngspice's floor for a millisecond run under a
+/// millisecond maximum step is ten femtoseconds (`delmin = 1e-11 x tmax`,
+/// `tmax` no longer than `tstop`), so no analog instant separates the accepted
+/// point from the target and every one of them is landed on the floor
+/// instead. Ten thousand of those floor points is exactly the hundred
+/// picoseconds the timer stays enabled for; the rest of the millisecond is a
+/// few long steps.
 ///
 /// The timer also bounds the step it asks for, so the solver's candidate
 /// maximum is the floor as well, and that is what made this deck end three
@@ -178,17 +180,21 @@ fn analog_timer_near_the_model_floor_lands_without_an_invalid_equalized_step() {
 /// of the steps, not about anything the timer does when it fires.
 #[test]
 fn a_sub_minimum_analog_timer_marches_to_a_round_stop_time() {
-    const TSTOP: f64 = 1.0e-10;
-    const MAX_STEP: f64 = 1.0e-3;
-    // `delmin = 1e-11 x tmax`, and the analysis is exactly this many of them.
-    let floor = MAX_STEP * 1.0e-11;
-    assert_eq!(TSTOP / floor, 10_000.0);
+    const WINDOW: f64 = 1.0e-10;
+    const TSTOP: f64 = 1.0e-3;
+    const MAX_STEP: f64 = TSTOP;
+    // `delmin = 1e-11 x tmax`, and the timer's stretch is exactly this many of
+    // them.
+    let floor = MAX_STEP.min(TSTOP) * 1.0e-11;
+    assert_eq!(WINDOW / floor, 10_000.0);
 
+    // Enabled through the point on the window's end, half a floor short of
+    // the next one.
     let model = write_model(
         &format!("floor_march_{}.va", std::process::id()),
-        "module floor_march(p); inout p; electrical p; integer q; \
-         analog begin @(initial_step) q = 1; @(timer(0.0, 1.0e-15)) q = 1; V(p) <+ q; end \
-         endmodule\n",
+        "module floor_march(p); inout p; electrical p; integer q, armed; \
+         analog begin @(initial_step) q = 1; armed = $abstime < 1.00005e-10; \
+         @(timer(0.0, 1.0e-15, 0.0, armed)) q = 1; V(p) <+ q; end endmodule\n",
     );
     let deck = Netlist::parse(&format!(
         "floor march\nX1 out floor_march\nR1 out 0 1k\n.va \"{model}\" floor_march\n.end\n"
@@ -206,15 +212,20 @@ fn a_sub_minimum_analog_timer_marches_to_a_round_stop_time() {
     // One accepted point per floor step, which is what makes this a march
     // rather than a handful of landings: a different floor would show up here
     // as a different count long before the residual below.
+    let marched: Vec<f64> = result
+        .time
+        .iter()
+        .copied()
+        .filter(|time| *time <= WINDOW + 0.5 * floor)
+        .collect();
     assert!(
-        (9_000..=11_000).contains(&result.time.len()),
-        "the analysis must be paced at the {floor:e}s floor, it took {} accepted points",
-        result.time.len()
+        (9_000..=11_000).contains(&marched.len()),
+        "the timer's stretch must be paced at the {floor:e}s floor, it took {} accepted points",
+        marched.len()
     );
     // The accepted points are the floor grid the run started on, so the residual
     // against `k x delmin` never leaves the ulps of one multiply-add.
-    let drifted = result
-        .time
+    let drifted = marched
         .iter()
         .map(|time| (time, (time / floor).round()))
         .filter(|(_, index)| *index >= 1.0)
@@ -227,7 +238,7 @@ fn a_sub_minimum_analog_timer_marches_to_a_round_stop_time() {
             residual / ulp
         );
         assert!(
-            residual.abs() <= 64.0 * f64::EPSILON * TSTOP,
+            residual.abs() <= 64.0 * f64::EPSILON * WINDOW,
             "a floor march may not drift off its grid, saw {residual:+.3e}s at t={time:e}s"
         );
     }

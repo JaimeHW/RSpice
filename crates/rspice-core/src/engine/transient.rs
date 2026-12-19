@@ -8664,14 +8664,18 @@ impl Engine {
                             |instance| instance.subject(),
                         );
                     let next_activation = activation.map_or(t, |(_, target)| target);
-                    // The floor is `1e-11 * tmax`, so the maximum timestep is
-                    // the lever that moves it, and in every configuration this
-                    // guard can reach that maximum is orders of magnitude above
-                    // the interval being analysed. It goes first; the module's
-                    // own delay and the interval follow.
+                    // The floor is `1e-11` of the step ceiling, which is the
+                    // requested maximum timestep or `tstop`, whichever is
+                    // shorter, so this guard is reached only in a long run and
+                    // the ceiling is the lever that moves the floor. It goes
+                    // first, as the value the floor came from: a requested
+                    // maximum longer than `tstop` is not that value, and
+                    // naming it would point at a setting that does nothing.
+                    // The module's own delay and the interval follow.
                     let levers = format!(
-                        "Reduce the requested maximum timestep tmax={:.3e}s, which the minimum \
-                         is derived from (delmin = 1e-11 x tmax); widen the instance's finest \
+                        "Reduce the maximum timestep, tmax={:.3e}s here, which the minimum is \
+                         derived from (delmin = 1e-11 x tmax, where tmax is the requested \
+                         maximum or tstop, whichever is shorter); widen the instance's finest \
                          scheduled delay past the resulting minimum; or shorten the analysis \
                          interval",
                         hinted_max_step
