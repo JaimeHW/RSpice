@@ -242,19 +242,24 @@ A1 S R 0 0 0 QB Q 0 SRFLOP VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TR
 * alone high, is reset with K alone high and holds with both low. It is the D
 * flip-flop with D high while J is high and Q low or K is low and Q high, so
 * PRE, CLR, PCLEVEL, IC and the timing act as the D flip-flop's do: while PRE
-* and CLR are both active Q and QB are both high. The gates switch between
-* VTH-1 and VTH+1 at once and read the state behind the flip-flop's delay, so
-* a clock edge takes the state from before it; with TD, TRISE and TFALL all 0
-* the new state reaches the gates as the edge reads them. Controlled sources
-* copy the flip-flop's edges out to VHIGH and VLOW behind ROUT, so a load on Q
-* or QB never reaches the state the gates read.
+* and CLR are both active Q and QB are both high. The gates that form D
+* switch between VTH-1 and VTH+1 at once and read the state through a latch
+* that follows it while CLK is low and holds it while CLK is high, so a clock
+* edge takes D from the state before it, even with TD, TRISE and TFALL all 0,
+* when the new state reaches the gates in the solve that takes the edge. The
+* latch starts in the state IC names, as the flip-flop does. Controlled
+* sources copy the flip-flop's edges out to VHIGH and VLOW behind ROUT, so a
+* load on Q or QB never reaches the state the gates read.
 .subckt RSPICE_FN_JKFF J CLK K PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n
 + TRISE=5n TFALL=5n ROUT=50 IC=0 PCLEVEL=1
-X1 J NQB 0 0 0 NS RSPICE_FN_AND VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
-X2 K NQB 0 0 0 NR RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X1 J NFB 0 0 0 NS RSPICE_FN_AND VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X2 K NFB 0 0 0 NR RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
 X3 NS NR 0 0 0 ND RSPICE_FN_OR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
 X4 ND CLK PRE CLR NQ NQB RSPICE_FN_DFF VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD={TD}
 + TRISE={TRISE} TFALL={TFALL} IC={IC} PCLEVEL={PCLEVEL}
+X5 NQB CLK 0 0 0 NFS RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X6 NQ CLK 0 0 0 NFR RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X7 NFS NFR NF NFB RSPICE_FN_SRLATCH VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0 IC={IC}
 EQ NQ1 0 NQ 0 {(VHIGH-VLOW)/2}
 VQ NQ2 NQ1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
 RQ NQ2 Q {ROUT} NOISY=0
@@ -266,13 +271,16 @@ RQB NQB2 QB {ROUT} NOISY=0
 * T flip-flop. Pins: T CLK PRE CLR Q QB.
 * On each rising CLK edge Q toggles with T high and holds with T low. It is
 * the D flip-flop with D driven by T exclusive-or its own state, built and
-* timed as the JK flip-flop is, with PRE, CLR, PCLEVEL and IC acting as the D
-* flip-flop's do.
+* timed as the JK flip-flop is, its state read through the same latch, with
+* PRE, CLR, PCLEVEL and IC acting as the D flip-flop's do.
 .subckt RSPICE_FN_TFF T CLK PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
 + TFALL=5n ROUT=50 IC=0 PCLEVEL=1
-X1 T NQ 0 0 0 ND RSPICE_FN_XOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X1 T NF 0 0 0 ND RSPICE_FN_XOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
 X2 ND CLK PRE CLR NQ NQB RSPICE_FN_DFF VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD={TD}
 + TRISE={TRISE} TFALL={TFALL} IC={IC} PCLEVEL={PCLEVEL}
+X3 NQB CLK 0 0 0 NFS RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X4 NQ CLK 0 0 0 NFR RSPICE_FN_NOR VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0
+X5 NFS NFR NF NFB RSPICE_FN_SRLATCH VHIGH={VTH+1} VLOW={VTH-1} VTH={VTH} TD=0 TRISE=0 TFALL=0 IC={IC}
 EQ NQ1 0 NQ 0 {(VHIGH-VLOW)/2}
 VQ NQ2 NQ1 {VLOW-(VTH-1)*(VHIGH-VLOW)/2}
 RQ NQ2 Q {ROUT} NOISY=0

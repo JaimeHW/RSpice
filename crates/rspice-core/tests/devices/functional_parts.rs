@@ -2018,6 +2018,19 @@ impl Family {
         format!("{} {name}={}", self.card, u8::from(self.active_high))
     }
 
+    /// [`Family::level_card`] with no delay and no edges.
+    fn untimed_card(&self, name: &str) -> String {
+        let timed = ["TD=", "TRISE=", "TFALL="];
+        let card = self.level_card(name);
+        let kept = card
+            .split_whitespace()
+            .filter(|word| !timed.iter().any(|setting| word.starts_with(setting)));
+        format!(
+            "{} TD=0 TRISE=0 TFALL=0",
+            kept.collect::<Vec<_>>().join(" ")
+        )
+    }
+
     /// Half way between the output levels, where an edge is timed.
     fn middle(&self) -> f64 {
         0.5 * (self.vhigh + self.vlow)
@@ -2132,31 +2145,48 @@ fn clocked_changes<T: Copy>(inputs: &[T], pick: impl Fn(T) -> bool) -> Vec<(f64,
         .collect()
 }
 
+/// J and K at eight clock edges, which take a JK flip-flop that starts low
+/// through every row of its table: each J and K from each state.
+const JK_INPUTS: [(bool, bool); 8] = [
+    (false, false),
+    (true, false),
+    (false, false),
+    (true, false),
+    (true, true),
+    (false, true),
+    (true, true),
+    (false, true),
+];
+
+/// T at six clock edges, which take a T flip-flop that starts low through
+/// every row of its table: T low and high from each state.
+const T_INPUTS: [bool; 6] = [false, true, false, true, true, false];
+
 #[test]
-fn jk_flip_flop_takes_every_row_of_its_next_state_table_in_both_families() {
-    // Rising clock edges at 1 to 8 us. The J and K pairs at the eight edges
-    // take a flip-flop that starts low through every row of the table, each
-    // J and K from each state; X2 starts high and runs the same inputs. X3 is
-    // X1 with 10 Ohm on each output, which divides its levels by six: a load
-    // on Q or QB never reaches the state the flip-flop reads, so it keeps
-    // X1's states.
-    let inputs = [
-        (false, false),
-        (true, false),
-        (false, false),
-        (true, false),
-        (true, true),
-        (false, true),
-        (true, true),
-        (false, true),
-    ];
+fn jk_and_t_inputs_take_their_flip_flops_through_every_row() {
     let mut rows = std::collections::BTreeSet::new();
     let mut q = false;
-    for &(j, k) in &inputs {
+    for &(j, k) in &JK_INPUTS {
         rows.insert((j, k, q));
         q = jk_next(j, k, q);
     }
-    assert_eq!(rows.len(), 8, "X1 meets every row of the table");
+    assert_eq!(rows.len(), 8);
+    let mut rows = std::collections::BTreeSet::new();
+    let mut q = false;
+    for &t in &T_INPUTS {
+        rows.insert((t, q));
+        q ^= t;
+    }
+    assert_eq!(rows.len(), 4);
+}
+
+#[test]
+fn jk_flip_flop_takes_every_row_of_its_next_state_table_in_both_families() {
+    // Rising clock edges at 1 to 8 us, J and K at them as JK_INPUTS: X1
+    // starts low, X2 high. X3 is X1 with 10 Ohm on each output, which
+    // divides its levels by six: a load on Q or QB never reaches the state
+    // the flip-flop reads, so it keeps X1's states.
+    let inputs = JK_INPUTS;
     for family in FAMILIES {
         let card = family.level_card("PCLEVEL");
         let deck = format!(
@@ -2193,17 +2223,9 @@ RQB3 qb3 0 10
 
 #[test]
 fn t_flip_flop_takes_every_row_of_its_next_state_table_in_both_families() {
-    // Rising clock edges at 1 to 6 us. T at the edges takes a flip-flop that
-    // starts low through every row, T low and high from each state; X2
-    // starts high, and X3 is X1 loaded with 10 Ohm on each output.
-    let inputs = [false, true, false, true, true, false];
-    let mut rows = std::collections::BTreeSet::new();
-    let mut q = false;
-    for &t in &inputs {
-        rows.insert((t, q));
-        q ^= t;
-    }
-    assert_eq!(rows.len(), 4, "X1 meets every row of the table");
+    // Rising clock edges at 1 to 6 us, T at them as T_INPUTS: X1 starts low,
+    // X2 high, and X3 is X1 loaded with 10 Ohm on each output.
+    let inputs = T_INPUTS;
     for family in FAMILIES {
         let card = family.level_card("PCLEVEL");
         let deck = format!(
@@ -2233,6 +2255,63 @@ RQB3 qb3 0 10
         assert_levels(&tran, &family, "qb2", &complement(&states[1]), level);
         assert_levels(&tran, &family, "q3", &states[0], divided);
         assert_levels(&tran, &family, "qb3", &complement(&states[0]), divided);
+    }
+}
+
+#[test]
+fn jk_and_t_flip_flops_with_no_delay_or_edges_take_every_row_of_their_tables() {
+    // TD, TRISE and TFALL all 0: the new state reaches the gates that form D
+    // in the very solve whose clock edge takes D, so the flip-flop must take
+    // the D from before the edge, never the D its own new state makes.
+    // Rising clock edges at 1 us on, J and K as JK_INPUTS and T as T_INPUTS,
+    // from low (X1, X3) and from high (X2, X4). X5 (J high, K low) and X6 (T
+    // high) are clocked from time zero, so their first edge comes under a
+    // nanosecond after the operating point, while each latch still holds the
+    // state IC names.
+    for family in FAMILIES {
+        let card = family.untimed_card("PCLEVEL");
+        let deck = format!(
+            "* jk and t flip-flops with no delay or edges
+VC clk 0 PULSE({vl} {vh} 1u 1n 1n 0.5u 1u)
+VC0 clk0 0 PULSE({vl} {vh} 0 1n 1n 0.5u 1u)
+VJ j 0 {j}
+VK k 0 {k}
+VT t 0 {t}
+VH hi 0 {vh}
+VL lo 0 {vl}
+VI idle 0 {idle}
+X1 j clk k idle idle q1 qb1 RSPICE_FN_JKFF {card}
+X2 j clk k idle idle q2 qb2 RSPICE_FN_JKFF {card} IC=1
+X3 t clk idle idle q3 qb3 RSPICE_FN_TFF {card}
+X4 t clk idle idle q4 qb4 RSPICE_FN_TFF {card} IC=1
+X5 hi clk0 lo idle idle q5 qb5 RSPICE_FN_JKFF {card}
+X6 hi clk0 idle idle q6 qb6 RSPICE_FN_TFF {card}
+.end
+",
+            vl = family.vlow,
+            vh = family.vhigh,
+            j = family.steps(false, &clocked_changes(&JK_INPUTS, |(j, _)| j)),
+            k = family.steps(false, &clocked_changes(&JK_INPUTS, |(_, k)| k)),
+            t = family.steps(false, &clocked_changes(&T_INPUTS, |t| t)),
+            idle = family.pin(false),
+        );
+        let tran = transient(&deck, 9e-6, 10e-9);
+        let level = |high| family.level(high);
+        let jk = clocked_states(&JK_INPUTS, &[false, true], |(j, k), q| jk_next(j, k, q));
+        let t = clocked_states(&T_INPUTS, &[false, true], |t, q| q ^ t);
+        let set = [(0.5e-6, true), (1.5e-6, true), (2.5e-6, true)];
+        let toggled = [(0.5e-6, true), (1.5e-6, false), (2.5e-6, true)];
+        for (q, qb, states) in [
+            ("q1", "qb1", &jk[0][..]),
+            ("q2", "qb2", &jk[1][..]),
+            ("q3", "qb3", &t[0][..]),
+            ("q4", "qb4", &t[1][..]),
+            ("q5", "qb5", &set[..]),
+            ("q6", "qb6", &toggled[..]),
+        ] {
+            assert_levels(&tran, &family, q, states, level);
+            assert_levels(&tran, &family, qb, &complement(states), level);
+        }
     }
 }
 
