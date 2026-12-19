@@ -210,6 +210,8 @@ pub(in crate::workbench) fn netlist(
                                 let here = hit.location.root == front_root
                                     && hit.location.dependency_identity == front_include
                                     && hit.location.line == active_line;
+                                // Under its file's heading as the outline's
+                                // groups sit under the file in front.
                                 if netlist_outline_row(
                                     ui,
                                     OutlineRowVisual {
@@ -217,7 +219,7 @@ pub(in crate::workbench) fn netlist(
                                         meta: (!hit.meta.is_empty()).then_some(hit.meta.as_str()),
                                         meta_tone: None,
                                         icon: None,
-                                        shape: NetlistOutlineRowShape::Index,
+                                        shape: NetlistOutlineRowShape::Leaf,
                                         selected: here,
                                         enabled: true,
                                         height,
