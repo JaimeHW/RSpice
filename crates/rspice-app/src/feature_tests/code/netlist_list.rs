@@ -370,6 +370,66 @@ fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
     assert!(folder.0.join("b.cir").exists());
 }
 
+/// An open deck renamed, its case alone among the renames, saves its next
+/// edit under the new name: the save does not take the renamed file for one
+/// changed on disk.
+#[test]
+fn a_renamed_deck_saves_its_next_edit_under_the_new_name() {
+    use rspice_app_project::workbench::project::commands::ProjectCommand;
+
+    let folder = Folder::new();
+    let a = folder.write("a.cir", DECK);
+    let mut app = app_with_deck(&a);
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("decks.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    let id = app
+        .state
+        .code
+        .netlist
+        .decks
+        .first()
+        .expect("a.cir is open")
+        .id;
+    for (name, edit) in [("b.cir", "* first\n"), ("B.cir", "* second\n")] {
+        let state = &mut app.state;
+        let messages = state.workbench.messages();
+        deck_files::rename_deck(
+            &mut state.model,
+            &mut state.code.netlist,
+            id,
+            name,
+            messages,
+        )
+        .unwrap_or_else(|why| panic!("{name}: {why}"));
+        let text = format!("{DECK}{edit}");
+        assert!(netlist_document::edit_deck_file(
+            &mut state.model,
+            &mut state.code.netlist,
+            text.clone()
+        ));
+
+        app.execute_command_key(ProjectCommand::Save.key());
+
+        let notices = super::notices_said(&mut app);
+        assert!(
+            !notices.iter().any(|(title, _)| title == "Files not saved"),
+            "{name}: the save does not fail: {notices:?}"
+        );
+        assert!(
+            app.state.code.netlist.decks.unsaved(id).is_none(),
+            "{name}: the deck holds no unsaved edits"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.0.join(name)).unwrap(),
+            text,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn removing_a_deck_asks_first_about_unsaved_edits_and_never_deletes_its_file() {
     let (folder, mut replay) = three_decks();

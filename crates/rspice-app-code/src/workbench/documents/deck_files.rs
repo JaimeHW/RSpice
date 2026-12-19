@@ -2976,6 +2976,17 @@ pub fn rename_deck(
     })?;
     relocate(model, id, &to);
     if let Some(file) = netlist.decks.file_mut(id, None) {
+        // The file is the one it was, under its new name: what a save
+        // checks the disk against follows it, so the renamed file is not
+        // taken for another, a rename of its case alone included.
+        let identity = file_identity(&to);
+        for stamp in file
+            .disk
+            .iter_mut()
+            .chain(file.disk_change.as_mut().map(|change| &mut change.stamp))
+        {
+            stamp.identity.clone_from(&identity);
+        }
         file.path = to;
     }
     netlist.missing_decks.retain(|missing| *missing != id);
