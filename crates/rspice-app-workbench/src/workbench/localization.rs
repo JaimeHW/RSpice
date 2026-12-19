@@ -956,6 +956,13 @@ define_messages! {
     NetlistSaveAsBackupAt => "Its earlier contents are kept in {path}.",
     NetlistSaveAsNotPutBack => "{path} could not be put back as it was: {error}",
     NetlistSaveAsNotRemoved => "{path} could not be removed again: {error}",
+    NetlistFileStillSaving => "{name} is still being saved.",
+    NetlistFileOpenTwice => "{name} is open under two paths with different text. Compare the two before saving.",
+    NetlistSaveSuperseded => "A newer save of {name} replaced this one.",
+    NetlistSaveStoppedAt => "Saving stopped at {name}. {why}",
+    NetlistSaveInProgress => "A file is still being saved. Try again once it has finished.",
+    NetlistSaveDeckChanged => "The deck was closed, or another took its place, during the save.",
+    NetlistSavedSomeFiles => "Saved {names}. {error}",
     // Save, Don't save or Cancel, asked before unsaved work in the open
     // deck's files would be left behind: the question's title for one file
     // and for several, its sentence, and the title of a file that could not

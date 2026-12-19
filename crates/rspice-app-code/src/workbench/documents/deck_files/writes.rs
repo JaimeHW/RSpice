@@ -65,7 +65,9 @@ impl FileSave {
         let several = scope != SaveScope::Front;
         for (_, file) in &files {
             if file.pending_save.is_some() {
-                return Err(format!("{} is still being saved.", file.path.display()));
+                return Err(
+                    messages.format(MessageId::NetlistFileStillSaving, &[("name", &file.name())])
+                );
             }
             if file.disk_change.is_some() {
                 return Err(messages.format(
@@ -113,11 +115,9 @@ fn save(
         if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
             && other != &file.text
         {
-            return Err(format!(
-                "Two editors disagree about {}. Compare the files before saving.",
-                file.path.display()
-            )
-            .into());
+            return Err(messages
+                .format(MessageId::NetlistFileOpenTwice, &[("name", &file.name())])
+                .into());
         }
     }
     let _guard = hold_deck_files();
@@ -132,7 +132,12 @@ fn save(
         } else {
             let result = cancel.check().and_then(|()| {
                 if save_order(&file.path, |_| {}).operation != file.save {
-                    return Err("Another save superseded this one.".into());
+                    return Err(messages
+                        .format(
+                            MessageId::NetlistSaveSuperseded,
+                            &[("name", &file_name(&file.path))],
+                        )
+                        .into());
                 }
                 write_edited_file(&mut file, messages, &cancel)
             });
@@ -144,7 +149,10 @@ fn save(
                 Err(why) => {
                     let why = why.text(messages);
                     saved.refusal = Some(if several {
-                        format!("Stopped at {}. {why}", file.path.display())
+                        messages.format(
+                            MessageId::NetlistSaveStoppedAt,
+                            &[("name", &file_name(&file.path)), ("why", &why)],
+                        )
                     } else {
                         why
                     });
@@ -170,7 +178,7 @@ impl crate::workbench::slots::code::SourceState {
         messages: MessageCatalog,
     ) -> Result<(), String> {
         if self.file_save.is_some() || self.save_as_task.is_some() {
-            return Err("A file save is already in progress.".into());
+            return Err(messages.text(MessageId::NetlistSaveInProgress));
         }
         self.file_save = Some(Box::new(FileSave::start(
             &mut self.netlist,
@@ -193,22 +201,30 @@ impl crate::workbench::slots::code::SourceState {
         });
         let paths = saved
             .written_paths()
-            .map(|p| p.display().to_string())
+            .map(save_as::path_text)
             .collect::<Vec<_>>();
+        let names = saved
+            .written_paths()
+            .map(file_name)
+            .collect::<Vec<_>>()
+            .join(", ");
         let changed = self
             .netlist
             .open_deck
             .as_ref()
             .is_none_or(|d| d.id != request.deck);
         let error = if changed {
-            Some("The open deck changed during the save.".to_owned())
+            Some(request.messages.text(MessageId::NetlistSaveDeckChanged))
         } else {
             land_saved_before_run(&mut self.netlist, saved)
         };
         Some(match error {
             None => Ok(paths),
             Some(error) if paths.is_empty() => Err(error),
-            Some(error) => Err(format!("Saved {}. {error}", paths.join(", "))),
+            Some(error) => Err(request.messages.format(
+                MessageId::NetlistSavedSomeFiles,
+                &[("names", &names), ("error", &error)],
+            )),
         })
     }
 
