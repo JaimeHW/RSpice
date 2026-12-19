@@ -85,6 +85,10 @@ use crate::analysis::error;
 #[cfg(behavioral_kernels)]
 #[doc(hidden)]
 pub use expr_kernel::{install_behavioral_source_kernels, set_behavioral_kernels};
+/// Whether transients run on this thread allow behavioral source rows the
+/// rounding of the source's value in their residual test.
+#[doc(hidden)]
+pub use transient::set_behavioral_rounding_floor;
 mod hb;
 mod health;
 mod matrix;

@@ -8,6 +8,21 @@
 use super::state::MosfetCompanionBiasSource;
 use super::*;
 use crate::circuit::{SourceTimeSide, XyceCoreCompanionMode};
+use std::cell::Cell;
+
+thread_local! {
+    static BEHAVIORAL_ROUNDING_FLOOR: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the native residual tests of transients run on this thread allow
+/// each row a behavioral source stamps the rounding of the source's value
+/// once the plain test has refused a candidate. Off by default: it goes on
+/// with the compiled kernels' bound, so a compiled and an interpreted run of
+/// one deck are judged alike.
+#[doc(hidden)]
+pub fn set_behavioral_rounding_floor(enabled: bool) {
+    BEHAVIORAL_ROUNDING_FLOOR.set(enabled);
+}
 
 #[cfg(feature = "parallel")]
 const PARALLEL_CLASSIC_MOS_THRESHOLD: usize = 2_048;
@@ -2866,6 +2881,49 @@ impl Engine {
         })
     }
 
+    /// Whether a candidate the plain residual test refused passes once each
+    /// row a behavioral source stamps also allows the rounding of the
+    /// source's value at `solution` and `time`
+    /// ([`BehavioralSources::add_rounding_floors`](crate::device::behavioral::BehavioralSources::add_rounding_floors)).
+    /// A value computed from large terms that cancel carries their rounding,
+    /// which the matrix's own floor does not count, into its rows. Only the
+    /// native and ngspice tests take it: Xyce's is its own unscaled norm.
+    /// `correction` is the directly assembled residual when the test uses
+    /// that form.
+    fn converged_within_behavioral_rounding(
+        &self,
+        circuit: &crate::circuit::CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        solution: &[Value],
+        rhs: &[Value],
+        time: Value,
+        correction: Option<&[Value]>,
+    ) -> bool {
+        if !BEHAVIORAL_ROUNDING_FLOOR.get()
+            || self.config.spice_dialect == SpiceDialect::Xyce
+            || circuit.behavioral_sources.is_empty()
+        {
+            return false;
+        }
+        let mut floors = vec![0.0; rhs.len()];
+        circuit.behavioral_sources.add_rounding_floors(
+            solution,
+            circuit.num_nodes(),
+            time,
+            &mut floors,
+        );
+        if floors.iter().all(|&floor| floor == 0.0) {
+            return false;
+        }
+        match correction {
+            Some(correction) => self.direct_transient_residual_norm_with_floors(
+                circuit, matrix, solution, rhs, correction, &floors,
+            ),
+            None => self.residual_inf_norm_with_floors(circuit, matrix, solution, rhs, &floors),
+        }
+        .is_some_and(|norm| norm <= 1.0)
+    }
+
     /// Restamp the full system at `solution` and test the true nonlinear
     /// residual against the engine's convergence scaling.
     #[allow(clippy::too_many_arguments)]
@@ -2987,18 +3045,27 @@ impl Engine {
                 direct.then_some(&mut *correction),
             )?;
         }
-        if direct {
-            return Ok(self
-                .transient_direct_residual_converged(circuit, matrix, solution, rhs, correction));
-        }
-        Ok(self.transient_residual_convergence_met(
-            circuit,
-            matrix,
-            solution,
-            rhs,
-            ctx.xyce_one_step_order2,
-            ctx.xyce_static_history,
-        ))
+        let converged = if direct {
+            self.transient_direct_residual_converged(circuit, matrix, solution, rhs, correction)
+        } else {
+            self.transient_residual_convergence_met(
+                circuit,
+                matrix,
+                solution,
+                rhs,
+                ctx.xyce_one_step_order2,
+                ctx.xyce_static_history,
+            )
+        };
+        Ok(converged
+            || self.converged_within_behavioral_rounding(
+                circuit,
+                matrix,
+                solution,
+                rhs,
+                time,
+                direct.then_some(correction.as_slice()),
+            ))
     }
 
     #[inline]

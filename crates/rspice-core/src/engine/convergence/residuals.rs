@@ -496,6 +496,34 @@ impl Engine {
             .filter(|norm| norm.is_finite())
     }
 
+    /// [`Self::direct_transient_residual_norm`] with `floors[row]` added to
+    /// each row's absolute tolerance: the rounding the behavioral source
+    /// values stamped into the row carry
+    /// ([`BehavioralSources::add_rounding_floors`](crate::device::behavioral::BehavioralSources::add_rounding_floors)).
+    pub(in crate::engine) fn direct_transient_residual_norm_with_floors(
+        &self,
+        circuit: &CircuitData,
+        matrix: &StaticMatrix,
+        solution: &[Value],
+        rhs: &[Value],
+        correction: &[Value],
+        floors: &[Value],
+    ) -> Option<Value> {
+        let rounding_point = Self::operating_point_rounding_point(circuit, solution);
+        let abstol = self.direct_row_abstol(circuit);
+        matrix
+            .scaled_direct_residual_inf_norm_by_row(
+                correction,
+                solution,
+                &rounding_point,
+                rhs,
+                self.residual_reltol(),
+                |row| abstol(row) + floors.get(row).copied().unwrap_or(0.0),
+            )
+            .ok()
+            .filter(|norm| norm.is_finite())
+    }
+
     pub(in crate::engine::convergence) fn direct_probe_correction_converged(
         &self,
         circuit: &CircuitData,
@@ -835,6 +863,26 @@ impl Engine {
                 } else {
                     voltage_abstol
                 }
+            })
+            .ok()
+            .filter(|norm| norm.is_finite())
+    }
+
+    /// [`Self::residual_inf_norm`] with `floors[row]` added to each row's
+    /// absolute tolerance, as in
+    /// [`Self::direct_transient_residual_norm_with_floors`].
+    pub(in crate::engine) fn residual_inf_norm_with_floors(
+        &self,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &[Value],
+        rhs: &[Value],
+        floors: &[Value],
+    ) -> Option<Value> {
+        let abstol = self.direct_row_abstol(circuit);
+        matrix
+            .scaled_residual_inf_norm_by_row(solution, rhs, self.residual_reltol(), |row| {
+                abstol(row) + floors.get(row).copied().unwrap_or(0.0)
             })
             .ok()
             .filter(|norm| norm.is_finite())

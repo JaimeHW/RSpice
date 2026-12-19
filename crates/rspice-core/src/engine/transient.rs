@@ -1114,6 +1114,8 @@ pub(in crate::engine) mod noise;
 mod nox_status;
 mod rescue;
 mod residual;
+#[doc(hidden)]
+pub use residual::set_behavioral_rounding_floor;
 mod restart;
 mod startup;
 mod state;
