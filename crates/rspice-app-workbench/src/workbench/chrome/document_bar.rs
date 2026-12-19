@@ -1736,15 +1736,15 @@ fn document_tab(
         );
         // An unsaved tab's marker holds the close's place and turns into
         // the close while the pointer is over the tab, as an editor's tab
-        // does, so a tab never shows both. A finger hovers nowhere, so on
-        // touch the close stands at all times with the dot before it.
-        if dirty
-            && !dot_before_close
-            && !response.contains_pointer()
-            && !close_response.contains_pointer()
-        {
+        // does, so a tab never shows both. Any other tab shows its close
+        // only in front, with the keyboard on it or under the pointer, so
+        // a strip of tabs is not a row of closes. A finger hovers nowhere,
+        // so on touch the close stands at all times with the dot before it.
+        let pointer = response.contains_pointer() || close_response.contains_pointer();
+        let shows_close = pointer || selected || response.has_focus() || t.touch;
+        if dirty && !dot_before_close && !pointer {
             paint_dirty();
-        } else {
+        } else if shows_close {
             if close_response.hovered() {
                 ui.painter().rect_filled(mark, 2.0, t.color.bg_active);
             }
