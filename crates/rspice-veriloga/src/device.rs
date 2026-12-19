@@ -901,6 +901,74 @@ impl NegativeNoiseReports {
     }
 }
 
+/// The trailing `count` operands of a stack instruction that follows
+/// `before`, in push order, each as the instructions that push it, when
+/// every one reads only constants and parameters; `None` when any reads
+/// anything else or the operands do not resolve.
+fn parameter_only_operands(before: &[Instruction], count: usize) -> Option<Vec<&[Instruction]>> {
+    let mut end = before.len();
+    let mut operands = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut needed = 1usize;
+        let mut start = end;
+        while needed > 0 {
+            start = start.checked_sub(1)?;
+            let pops = match &before[start] {
+                Instruction::PushConst(_)
+                | Instruction::PushParam(_)
+                | Instruction::PushParamGiven(_) => 0,
+                Instruction::Neg
+                | Instruction::Abs
+                | Instruction::Sqrt
+                | Instruction::Exp
+                | Instruction::Log
+                | Instruction::Log10
+                | Instruction::Sin
+                | Instruction::Cos
+                | Instruction::Tan
+                | Instruction::Sinh
+                | Instruction::Cosh
+                | Instruction::Tanh
+                | Instruction::Asin
+                | Instruction::Acos
+                | Instruction::Atan
+                | Instruction::Asinh
+                | Instruction::Acosh
+                | Instruction::Atanh
+                | Instruction::Floor
+                | Instruction::Ceil
+                | Instruction::Not => 1,
+                Instruction::Add
+                | Instruction::Sub
+                | Instruction::Mul
+                | Instruction::Div
+                | Instruction::Pow
+                | Instruction::Mod
+                | Instruction::Min
+                | Instruction::Max
+                | Instruction::Atan2
+                | Instruction::Hypot
+                | Instruction::FnPow
+                | Instruction::Gt
+                | Instruction::Lt
+                | Instruction::Ge
+                | Instruction::Le
+                | Instruction::Eq
+                | Instruction::Ne
+                | Instruction::And
+                | Instruction::Or => 2,
+                Instruction::IfElse => 3,
+                _ => return None,
+            };
+            needed = needed - 1 + pops;
+        }
+        operands.push(&before[start..end]);
+        end = start;
+    }
+    operands.reverse();
+    Some(operands)
+}
+
 /// A Verilog-A device instance in a circuit
 ///
 /// Holds the compiled model, runtime context, and circuit connectivity.
@@ -5429,6 +5497,61 @@ impl VerilogADevice {
             }
         });
         sites.into_iter().collect()
+    }
+
+    /// Each `idtmod` integration slot, with the modulus and offset it wraps
+    /// at when every site integrating into the slot computes both from
+    /// constants and parameters alone and the sites agree; `None` for a slot
+    /// whose modulus or offset reads anything else (a variable, a probe,
+    /// time), which an analysis may move.
+    pub fn idtmod_wraps(&self) -> Vec<(usize, Option<(f64, f64)>)> {
+        let mut wraps = std::collections::BTreeMap::new();
+        let mut context = self.context.clone();
+        context.record_task_effects = false;
+        let mut vm = Vm::new(&mut context);
+        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
+            for (at, instruction) in program.instructions.iter().enumerate() {
+                let Instruction::IdtModState(slot) = instruction else {
+                    continue;
+                };
+                // The modulus and the offset are the last two operands the
+                // instruction pops.
+                let wrap =
+                    parameter_only_operands(&program.instructions[..at], 2).and_then(|operands| {
+                        let mut values = operands.into_iter().map(|operand| {
+                            vm.execute(&BytecodeProgram {
+                                instructions: operand.to_vec(),
+                            })
+                            .ok()
+                            .filter(|value| value.is_finite())
+                        });
+                        Some((values.next()??, values.next()??))
+                    });
+                wraps
+                    .entry(*slot)
+                    .and_modify(|kept: &mut Option<(f64, f64)>| {
+                        if *kept != wrap {
+                            *kept = None;
+                        }
+                    })
+                    .or_insert(wrap);
+            }
+        });
+        wraps.into_iter().collect()
+    }
+
+    /// How far the `idtmod` integral in `slot` has moved from `start` since
+    /// its origin was last reset, as the last accepted point left it: the
+    /// translation of whole moduli the origin keeps plus the wrapped value,
+    /// less `start`, rounded once. `None` for a slot that is not an
+    /// `idtmod`'s or not yet integrated.
+    pub fn idtmod_unwrapped(&self, slot: usize, start: f64) -> Option<f64> {
+        let origin = self.context.idtmod_origins.get(&slot)?;
+        if !self.context.state_initialized.get(slot).copied()? {
+            return None;
+        }
+        let value = *self.context.state_values_prev.get(slot)?;
+        origin.accepted.unwrapped_advance(value, start).ok()
     }
 
     /// Evaluate `sites` at supplied outputs from now on.

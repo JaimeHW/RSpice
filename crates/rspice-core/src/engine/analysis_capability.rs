@@ -537,7 +537,7 @@ const fn pss_admissible_veriloga() -> CellSupport {
     CellSupport::Restricted {
         gate: InstanceGate::PssAdmissibleVerilogA,
         token: PSS_VERILOGA_OPERATOR,
-        condition: "by native shooting, every Verilog-A module whose analog body is memoryless equations and `ddt` of the charges and fluxes it contributes, with no voltage contribution that stores no flux, no other `ddt`, no idt, laplace_*, absdelay, idtmod or zi_*, no transition, slew, cross, above, timer or last_crossing, no $abstime and no variable kept between time points, its charges integrated over the period from the node voltages the period starts at and each flux from its branch current; on a driven orbit, by event shooting, every other module without laplace_*, absdelay, idtmod or zi_* whose events and the values they write come back every period",
+        condition: "by native shooting, every Verilog-A module whose analog body is memoryless equations and `ddt` of the charges and fluxes it contributes, with no voltage contribution that stores no flux, no other `ddt`, no idt, laplace_*, absdelay, idtmod or zi_*, no transition, slew, cross, above, timer or last_crossing, no $abstime and no variable kept between time points, its charges integrated over the period from the node voltages the period starts at and each flux from its branch current; on a driven orbit, by event shooting, every other module without laplace_*, absdelay or zi_* whose events and the values they write come back every period, and whose idtmod has a modulus and offset built from constants and parameters",
         evidence: PSS_VERILOGA_EVIDENCE,
     }
 }
@@ -1909,8 +1909,8 @@ pub(in crate::engine) fn mixed_replay_refusal(
 }
 
 /// Native shooting's refusal of a runtime Verilog-A operator whose history
-/// event shooting does not carry either (`idtmod`, a `laplace_*` or `zi_*`
-/// filter, `absdelay`), naming the operator where the module wrote it.
+/// event shooting does not carry either (a `laplace_*` or `zi_*` filter,
+/// `absdelay`), naming the operator where the module wrote it.
 #[cfg(feature = "veriloga")]
 pub(in crate::engine) fn event_shooting_operator_refusal(
     circuit: &CircuitData,
@@ -1922,7 +1922,7 @@ pub(in crate::engine) fn event_shooting_operator_refusal(
             .map(|host| host.analog_device()),
     ) {
         let inventory = device.analog_operator_inventory();
-        let Some(operator) = ["idtmod", "laplace_*", "zi_*", "absdelay"]
+        let Some(operator) = ["laplace_*", "zi_*", "absdelay"]
             .into_iter()
             .find(|operator| inventory.contains(operator))
         else {

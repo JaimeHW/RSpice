@@ -4686,3 +4686,494 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_swept_quadrature_modulat
          error"
     );
 }
+
+/// A Verilog-A VCO whose phase, in turns, is `idtmod(f0 + kv·V(ctl), 0, 1,
+/// 0)` and whose output is `sin 2π·phase`, the LRM's own VCO.
+#[cfg(feature = "veriloga")]
+fn idtmod_vco(name: &str, modulus: &str) -> String {
+    write_module(
+        name,
+        &format!(
+            "`include \"disciplines.vams\"\n\
+             module idtmod_vco(ctl, out);\n\
+             inout ctl, out;\n\
+             electrical ctl, out;\n\
+             parameter real f0 = 1.0e6;\n\
+             parameter real kv = 0.0;\n\
+             real phase;\n\
+             analog begin\n\
+             phase = idtmod(f0 + kv * V(ctl), 0.0, {modulus}, 0.0);\n\
+             V(out) <+ sin(6.283185307179586 * phase);\n\
+             end\n\
+             endmodule\n"
+        ),
+    )
+}
+
+/// The VCO `XV` at `parameters`, its control set by `control`, into 1 kΩ.
+#[cfg(feature = "veriloga")]
+fn idtmod_vco_deck(model: &str, control: &str, parameters: &str) -> String {
+    format!(
+        "idtmod vco\n{control}\nXV ctl out idtmod_vco {parameters}\nR1 out 0 1k\n\
+         .va \"{model}\" idtmod_vco\n.end\n"
+    )
+}
+
+/// The index of the VCO's phase among an event orbit's coordinates.
+#[cfg(feature = "veriloga")]
+fn idtmod_phase(event: &super::EventPss) -> usize {
+    event
+        .basis
+        .iter()
+        .position(|name| name.contains("XV: state"))
+        .unwrap_or_else(|| panic!("the phase is a coordinate of {:?}", event.basis))
+}
+
+/// The traversal's Newton test of a node near 1 V: its relative tolerance of
+/// the volt and its fraction of VNTOL's default microvolt.
+#[cfg(feature = "veriloga")]
+const TRAVERSAL_VOLT: Value = super::TRAVERSAL_RELTOL + super::TRAVERSAL_ABSTOL_FRACTION * 1.0e-6;
+
+/// Event shooting carries an open-loop Verilog-A VCO's `idtmod` phase as an
+/// angle: at a constant 1 MHz the period of the 100 kHz fundamental holds
+/// ten turns, nothing pulls the start phase back, and it is held. Every
+/// companion formula integrates a constant exactly, so from the boundary the
+/// phase is `φ₀ + f·(t − t_b)` to the rounding its steps add, an ulp of its
+/// unwrapped peak per step, and `V(out) = sin 2π·phase` meets that to 2π
+/// times the rounding plus the traversal's Newton test of the node.
+#[cfg(feature = "veriloga")]
+#[test]
+fn event_shooting_carries_an_idtmod_phase_as_its_closed_form() {
+    let model = idtmod_vco("idtmod_vco_open", "1.0");
+    let deck = idtmod_vco_deck(&model, "VC ctl 0 0", "f0=1Meg");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("event shooting carries the idtmod phase");
+    let result = &event.analysis.result;
+    let start = event.state[idtmod_phase(&event)];
+    let boundary = event.certification.boundary_phase;
+    let tau = std::f64::consts::TAU;
+    let worst = result
+        .time
+        .iter()
+        .zip(waveform(result, "out"))
+        .map(|(&time, &value)| (value - (tau * (start + 1.0e6 * (time - boundary))).sin()).abs())
+        .fold(0.0, Value::max);
+    let rounding = result.time.len() as Value * Value::EPSILON * (start.abs() + 11.0);
+    let allowed = tau * rounding + TRAVERSAL_VOLT;
+    eprintln!(
+        "idtmod open loop: {} points, start phase {start}, |V(out) - closed form| = {worst:e} V \
+         of {allowed:e} V",
+        result.time.len()
+    );
+    assert!(
+        (0.0..1.0).contains(&start),
+        "the phase starts within its turn: {start}"
+    );
+    assert!(
+        worst <= allowed,
+        "|V(out) - closed form| = {worst:e} V, beyond the {allowed:e} V of rounding and the \
+         traversal's Newton test"
+    );
+}
+
+/// The same VCO at 1.037 MHz turns 10.37 times in a period of the 100 kHz
+/// fundamental: its phase never repeats there, and the refusal says so by
+/// its count.
+#[cfg(feature = "veriloga")]
+#[test]
+fn an_idtmod_turning_a_fraction_of_a_turn_more_than_whole_turns_is_refused_by_its_count() {
+    let model = idtmod_vco("idtmod_vco_fraction", "1.0");
+    let deck = idtmod_vco_deck(&model, "VC ctl 0 0", "f0=1.037Meg");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let refusal = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect_err("a fractional turn has no orbit")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "idtmod in 'XV' turns 10.37 times in one period of the 100 kHz fundamental, so its \
+             phase cannot repeat at that fundamental. Choose a fundamental whose period holds a \
+             whole number of its turns."
+        ),
+        "{refusal}"
+    );
+}
+
+/// The VCO swept by its control between 800 kHz and 1.2 MHz at the 100 kHz
+/// fundamental: the frequency is `1 MHz + 200 kHz·sin ω_m t`, ten turns a
+/// period, and the phase from the boundary is its integral,
+/// `φ_b + 1 MHz·Δt − (200 kHz/ω_m)·Δcos ω_m t` turns.
+///
+/// The trapezoid misses that integral by at most `h³/12·max|φ‴|` over a step
+/// `h`, with `φ‴ = 200 kHz·ω_m²·sin`; the period's first step starts the
+/// integration again by backward Euler, which misses it by `h²/2·max|φ″|`,
+/// `φ″ = 200 kHz·ω_m·cos`. The bound at each point is the sum over the steps
+/// from the boundary plus the period's closure, TOL of the peak of the
+/// unwrapped integral plus ABSTOL, times 2π, with the traversal's Newton
+/// test of the node beside it.
+#[cfg(feature = "veriloga")]
+#[test]
+fn event_shooting_follows_a_frequency_modulated_idtmod_phase_to_its_integral() {
+    let model = idtmod_vco("idtmod_vco_fm", "1.0");
+    let deck = idtmod_vco_deck(&model, "VC ctl 0 SIN(0.5 0.5 100k)", "f0=800k kv=400k");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let period = 10.0e-6;
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("event shooting carries the swept phase");
+    let result = &event.analysis.result;
+    let start = event.state[idtmod_phase(&event)];
+    let boundary = event.certification.boundary_phase;
+    let tau = std::f64::consts::TAU;
+    let omega = tau * 100.0e3;
+    let phase = |time: Value| {
+        start + 1.0e6 * (time - boundary)
+            - 200.0e3 / omega * ((omega * time).cos() - (omega * boundary).cos())
+    };
+    let (second, third) = (200.0e3 * omega, 200.0e3 * omega * omega);
+    let closure = config.tolerance * (start + 10.0) + config.abstol;
+    let mut points: Vec<(Value, Value)> = result
+        .time
+        .iter()
+        .zip(waveform(result, "out"))
+        .map(|(&time, &value)| ((time - boundary).rem_euclid(period), value))
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut previous, mut missed, mut worst) = (0.0, 0.0, (0.0, 0.0));
+    for (index, &(after, value)) in points.iter().enumerate() {
+        let h = after - previous;
+        missed += if index == 1 {
+            h * h / 2.0 * second
+        } else {
+            h * h * h / 12.0 * third
+        };
+        previous = after;
+        let allowed = tau * (missed + closure) + TRAVERSAL_VOLT;
+        let error = (value - (tau * phase(boundary + after)).sin()).abs();
+        if error / allowed > worst.0 {
+            worst = (error / allowed, error);
+        }
+    }
+    eprintln!(
+        "idtmod fm: {} points, start phase {start}, worst |V(out) - closed form| = {:e} V, {} of \
+         its bound, {missed:e} turns over the period",
+        points.len(),
+        worst.1,
+        worst.0
+    );
+    assert!(
+        worst.0 <= 1.0,
+        "V(out) misses the integral by {:e} V, {} times its bound",
+        worst.1,
+        worst.0
+    );
+}
+
+/// A start phase just below a whole turn, on a period that holds ten turns
+/// and `η = 2e-9` turn: the runtime wraps its phase past zero, and the
+/// period map reads the end as the start plus the integral's exact advance
+/// less the ten turns, so the period moves the angle by `η` and not by a
+/// turn. The frequency sets `η`; the steps add it to an ulp of the
+/// unwrapped peak each.
+#[cfg(feature = "veriloga")]
+#[test]
+fn an_idtmod_phase_is_read_across_its_wrap_in_the_chart_of_its_start() {
+    let eta = 2.0e-9;
+    let model = idtmod_vco("idtmod_vco_wrap", "1.0");
+    let frequency = 1.0e6 * (1.0 + eta / 10.0);
+    let deck = idtmod_vco_deck(&model, "VC ctl 0 0", &format!("f0={frequency:.17e}"));
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, mesh) = (&prepared.image, &prepared.mesh);
+    let mut z = prepared.basis.read(image).expect("coordinates");
+    let angle = prepared.basis.angles()[0];
+    assert_eq!(
+        angle.turns, 10.0,
+        "the stabilization counts ten turns a period"
+    );
+    z[angle.index] = 1.0 - 1.0e-9;
+    let traversal = orbit.traverse(image, &z, mesh).expect("one period");
+    let raw = prepared
+        .basis
+        .read(&traversal.end)
+        .expect("the end's coordinates")[angle.index];
+    let moved = traversal.z_end[angle.index] - z[angle.index];
+    let roundoff = traversal.accepted.len() as Value * Value::EPSILON * 11.0;
+    eprintln!(
+        "idtmod wrap: start {}, stored end {raw}, read end {}, moved {moved:e} against {eta:e}, \
+         {} turns, roundoff {roundoff:e}",
+        z[angle.index], traversal.z_end[angle.index], traversal.turns[0]
+    );
+    assert!(raw < 1.0e-6, "the runtime wraps its phase past zero: {raw}");
+    assert!(
+        (moved - eta).abs() <= roundoff,
+        "the period moves the angle by {moved:e}, not {eta:e}"
+    );
+    assert!(
+        (traversal.turns[0] - 10.0 - eta).abs() <= roundoff,
+        "{} turns",
+        traversal.turns[0]
+    );
+}
+
+/// A VCO whose control a step at the start charges through 100 µs, and
+/// still charges at the end of a 20 µs stabilization: with `kv` of 2 MHz/V its count rises by 1.6 turns from one
+/// 10 µs period to the next, so the count had not settled, and the refusal
+/// gives both counts. Each lies between the counts of the stabilization's
+/// first period and of the period after it ends: `f0·T + kv·∫V`, with
+/// `V = 1 − e^(−t/τ)`.
+#[cfg(feature = "veriloga")]
+#[test]
+fn an_idtmod_whose_turns_had_not_settled_is_refused_with_both_counts() {
+    let model = idtmod_vco("idtmod_vco_unsettled", "1.0");
+    let deck = idtmod_vco_deck(
+        &model,
+        "VS s 0 PWL(0 0 1n 1)\nRS s ctl 1k\nCS ctl 0 100n",
+        "f0=1Meg kv=2Meg",
+    );
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let refusal = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect_err("an unsettled count has no orbit yet")
+        .to_string();
+    let (head, tail) = (
+        "idtmod in 'XV' turned ",
+        " times in the last, so its turn count had not settled. Raise the stabilization time \
+         (tstab), or choose a fundamental whose period holds a whole number of its turns.",
+    );
+    let middle = " times in the second-last period of the 100 kHz fundamental and ";
+    let sentence = refusal
+        .find(head)
+        .map(|at| &refusal[at + head.len()..])
+        .and_then(|rest| rest.find(tail).map(|end| &rest[..end]))
+        .unwrap_or_else(|| panic!("{refusal}"));
+    let (earlier, last) = sentence
+        .split_once(middle)
+        .unwrap_or_else(|| panic!("{refusal}"));
+    let (earlier, last): (Value, Value) = (
+        earlier.parse().expect("a count"),
+        last.parse().expect("a count"),
+    );
+    let (period, tau) = (10.0e-6, 100.0e-6);
+    let count = |from: Value| {
+        1.0e6 * period
+            + 2.0e6 * (period - tau * ((-from / tau).exp() - (-(from + period) / tau).exp()))
+    };
+    eprintln!("idtmod unsettled: {earlier} then {last}; {refusal}");
+    assert!(last > earlier, "{refusal}");
+    for turns in [earlier, last] {
+        assert!(
+            turns >= count(0.0).floor() && turns <= count(20.0e-6).ceil(),
+            "{turns} turns lies outside [{}, {}]",
+            count(0.0),
+            count(20.0e-6)
+        );
+    }
+}
+
+/// An `idtmod` whose modulus reads a node voltage is refused before the
+/// orbit is laid out: its turns per period need a modulus fixed for the
+/// whole analysis.
+#[cfg(feature = "veriloga")]
+#[test]
+fn an_idtmod_whose_modulus_reads_a_voltage_is_refused_by_name() {
+    let model = idtmod_vco("idtmod_vco_moving_modulus", "1.0 + 0.1 * V(ctl)");
+    let deck = idtmod_vco_deck(&model, "VC ctl 0 0", "f0=1Meg");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let refusal = engine
+        .run_pss(&netlist, config)
+        .map(drop)
+        .expect_err("a moving modulus is refused")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "PSS cannot find a steady state with idtmod in 'XV' (module 'idtmod_vco'): its \
+             modulus or offset reads more than constants and parameters"
+        ),
+        "{refusal}"
+    );
+}
+
+/// The first rising zero crossing of `values` from a step that starts in
+/// `[from, from + period)`, by linear interpolation.
+#[cfg(feature = "veriloga")]
+fn rising_zero(time: &[Value], values: &[Value], from: Value, period: Value) -> Value {
+    time.windows(2)
+        .zip(values.windows(2))
+        .find(|(t, v)| t[0] >= from && t[0] < from + period && v[0] <= 0.0 && v[1] > 0.0)
+        .map(|(t, v)| t[0] + (t[1] - t[0]) * -v[0] / (v[1] - v[0]))
+        .unwrap_or_else(|| panic!("a rising zero crossing after {from:e} s"))
+}
+
+/// The trapezoid mean of `values` over `[from, from + period]`.
+#[cfg(feature = "veriloga")]
+fn trapezoid_mean(time: &[Value], values: &[Value], from: Value, period: Value) -> Value {
+    let to = from + period;
+    let at = |instant: Value| {
+        let after = time.partition_point(|&t| t < instant).min(time.len() - 1);
+        let before = after.saturating_sub(1);
+        if time[after] == time[before] {
+            return values[after];
+        }
+        values[before]
+            + (values[after] - values[before]) * (instant - time[before])
+                / (time[after] - time[before])
+    };
+    let mut points: Vec<(Value, Value)> = vec![(from, at(from))];
+    points.extend(
+        time.iter()
+            .zip(values)
+            .filter(|(t, _)| **t > from && **t < to)
+            .map(|(&t, &v)| (t, v)),
+    );
+    points.push((to, at(to)));
+    points
+        .windows(2)
+        .map(|pair| 0.5 * (pair[0].1 + pair[1].1) * (pair[1].0 - pair[0].0))
+        .sum::<Value>()
+        / period
+}
+
+/// A phase-locked loop: a multiplier compares the VCO with a 100 kHz sine,
+/// and an RC filters the product into the VCO's control, `f = 95 kHz +
+/// 20 kHz/V·V(ctl)`. Locked, the phase advances one whole turn a period, so
+/// the trapezoid mean of the control over the period is `(f_ref − f0)/kv =
+/// 0.25 V`, to the angle's closure over `kv·T`: TOL of its unwrapped peak,
+/// at most two turns, plus ABSTOL. The capacitor's charge balances over the
+/// period too: the filter's current has zero mean, so the product's mean is
+/// the control's, to `C·R/T` times the closure of the capacitor's voltage.
+/// Eighty periods of transient settle on the orbit to the change halving
+/// their step made, their last period's motion, and the orbit's closure,
+/// which moves the VCO's lag behind the reference by the angle's closure
+/// over the frequency.
+#[cfg(feature = "veriloga")]
+#[test]
+fn an_idtmod_vco_locks_where_its_phase_advances_one_turn_a_period() {
+    let model = idtmod_vco("idtmod_vco_pll", "1.0");
+    let deck = format!(
+        "idtmod pll\n\
+         VREF ref 0 SIN(0 1 100k)\n\
+         B1 pd 0 V=V(ref)*V(vco)\n\
+         RL pd ctl 10k\n\
+         CL ctl 0 2n\n\
+         XV ctl vco idtmod_vco f0=95k kv=20k\n\
+         .va \"{model}\" idtmod_vco\n\
+         .end\n"
+    );
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let period = 10.0e-6;
+    let config = PssConfig::new(100.0e3).with_tstab(600.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("event shooting locks the loop");
+    let result = &event.analysis.result;
+    let t0 = result.time[0];
+    let lag_of = |time: &[Value], reference: &[Value], vco: &[Value], from: Value| {
+        let lag = (rising_zero(time, vco, from, period)
+            - rising_zero(time, reference, from, period))
+        .rem_euclid(period);
+        if lag > period / 2.0 {
+            lag - period
+        } else {
+            lag
+        }
+    };
+    let (ctl, pd) = (waveform(result, "ctl"), waveform(result, "pd"));
+    let control = trapezoid_mean(&result.time, ctl, t0, period);
+    let product = trapezoid_mean(&result.time, pd, t0, period);
+    let lag = lag_of(
+        &result.time,
+        waveform(result, "ref"),
+        waveform(result, "vco"),
+        t0,
+    );
+    let turn_closure = config.tolerance * 2.0 + config.abstol;
+    let mean_closure = turn_closure / (20.0e3 * period);
+    let control_peak = ctl
+        .iter()
+        .fold(0.0, |peak: Value, value| peak.max(value.abs()));
+    let charge_closure = 2.0e-9 * 10.0e3 / period * (config.tolerance * control_peak + 1.0e-6);
+    eprintln!(
+        "idtmod pll: {} points, mean control {control:.12} V (closure {mean_closure:e}), mean \
+         product {product:.12} V (closure {charge_closure:e}), lag {lag:.9e} s",
+        result.time.len()
+    );
+    assert!(
+        (control - 0.25).abs() <= mean_closure,
+        "the mean control {control} V is not 0.25 V to {mean_closure:e}"
+    );
+    assert!(
+        (product - control).abs() <= charge_closure,
+        "the mean product {product} V is not the mean control {control} V to {charge_closure:e}"
+    );
+    let settled = |step: Value| {
+        let tran = engine
+            .run_tran(&netlist, 80.0 * period, step)
+            .expect("the transient runs");
+        let node = |name: &str| {
+            tran.node_index_named(name)
+                .and_then(|node| tran.try_voltage_waveform(node))
+                .unwrap_or_else(|| panic!("V({name}) is kept"))
+        };
+        let (reference, vco, ctl) = (node("ref"), node("vco"), node("ctl"));
+        // The reference rises at whole periods, so its crossing is sought
+        // half a period either side of one.
+        let at = |k: Value| {
+            (
+                lag_of(&tran.time, reference, vco, (k - 0.5) * period),
+                trapezoid_mean(&tran.time, ctl, k * period, period),
+            )
+        };
+        (at(79.0), at(78.0))
+    };
+    let ((coarse, _), (fine, earlier)) = (settled(20.0e-9), settled(10.0e-9));
+    eprintln!(
+        "idtmod pll transient: lag {:.9e} s at 20 ns, {:.9e} s at 10 ns, {:.9e} s a period \
+         earlier; mean control {:.12} V, {:.12} V, {:.12} V",
+        coarse.0, fine.0, earlier.0, coarse.1, fine.1, earlier.1
+    );
+    for (quantity, orbit, coarse, fine, earlier, closure) in [
+        (
+            "lag",
+            lag,
+            coarse.0,
+            fine.0,
+            earlier.0,
+            turn_closure / 100.0e3,
+        ),
+        (
+            "mean control",
+            control,
+            coarse.1,
+            fine.1,
+            earlier.1,
+            mean_closure,
+        ),
+    ] {
+        let bound = (coarse - fine).abs() + (fine - earlier).abs() + closure;
+        assert!(
+            (orbit - fine).abs() <= bound,
+            "the {quantity} is {orbit:.9e} over the PSS period and {fine:.9e} over the \
+             transient's ({coarse:.9e} at twice the step): {:e} apart, more than {bound:e}",
+            (orbit - fine).abs()
+        );
+    }
+}

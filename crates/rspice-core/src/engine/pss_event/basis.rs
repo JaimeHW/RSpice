@@ -22,6 +22,15 @@
 //! its end is read in the chart of its start: the start plus the turn's
 //! wrapped difference. The map is continuous there, with no jump of a whole
 //! turn, and a period that holds whole turns closes.
+//!
+//! A Verilog-A `idtmod` with a fixed modulus `M` is an angle too. Its
+//! integral `y` and its visible value `z` satisfy `y = n·M + z` (Verilog-AMS
+//! LRM 4.5.5), and the circuit sees only `z`, so moving the start by a whole
+//! modulus changes the chart, not the orbit. The coordinate is `z`. A period
+//! starts with the origin the runtime keeps of the translation reset, so the
+//! integral reads in the chart of the start, and it ends `z` plus the exact
+//! advance, less the whole turns `k` the stabilization fixed: the map has no
+//! jump, and the orbit closes where the phase advances `k·M` per period.
 
 use super::EVENT_BASIS_PREFIX;
 use crate::engine::SimulationError;
@@ -35,7 +44,8 @@ pub(super) enum CoordinateUnit {
     Ampere,
     /// A Verilog-A state or variable, in the units its module gives it.
     Model,
-    /// A code model's angle in radians, held to the card's TOL in radians.
+    /// An angle: a code model's phase in radians, or an `idtmod` phase in
+    /// its module's units, held to TOL of its unwrapped integral.
     Angle,
 }
 
@@ -59,17 +69,65 @@ fn wrapped(difference: Value, modulus: Value) -> Value {
     if reduced == -half { half } else { reduced }
 }
 
-/// A carried code model's angle coordinate.
+/// Whose state an angle coordinate is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AngleOwner {
+    /// A code model, by index among the circuit's code model instances.
+    CodeModel(usize),
+    /// A runtime Verilog-A instance's `idtmod`, by index among the carried
+    /// Verilog-A models.
+    VerilogA(usize),
+}
+
+/// An angle coordinate: a carried code model's phase or a Verilog-A
+/// `idtmod`'s.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct AngleCoordinate {
     /// Its index in `z`.
     pub(super) index: usize,
-    /// Index among the circuit's code model instances.
-    pub(super) instance: usize,
+    pub(super) owner: AngleOwner,
     /// Its accepted-state slot.
     pub(super) slot: usize,
     /// One turn.
     pub(super) modulus: Value,
+    /// Where its turn starts.
+    pub(super) offset: Value,
+    /// The whole turns an `idtmod` advances over a period, as the
+    /// stabilization fixed them; zero for a code model's angle, which is
+    /// read in the chart of its start instead.
+    pub(super) turns: Value,
+}
+
+/// An `idtmod` state's wrap.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Copy, Debug)]
+struct Wrap {
+    modulus: Value,
+    offset: Value,
+    /// The whole moduli its integral advances over a period.
+    turns: Value,
+}
+
+/// `value` as the runtime stores an `idtmod` that integrated to it from a
+/// reset origin: within `[offset, offset + modulus)`.
+#[cfg(feature = "veriloga")]
+fn within_turn(value: Value, wrap: Wrap) -> Result<Value, SimulationError> {
+    rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
+        .wrapped_value(value, wrap.modulus, wrap.offset)
+        .map_err(|error| SimulationError::Circuit(format!("an idtmod phase: {error}")))
+}
+
+/// Why the stabilization cannot fix an `idtmod`'s turns per period.
+#[derive(Clone, Debug)]
+pub(super) enum TurnsUnsettled {
+    /// The last two periods turned different whole numbers of times.
+    Changed {
+        instance: String,
+        earlier: Value,
+        last: Value,
+    },
+    /// The stabilization recorded no phase around one of the instants.
+    Unrecorded,
 }
 
 /// What an accepted point holds of the discrete state and of the events
@@ -90,6 +148,9 @@ pub(super) struct Probe {
     /// A Verilog-A instance with a `transition` or `slew` ramp in flight, or
     /// a code model with an output change pending or a ramp in flight.
     pub(super) ramping: Option<String>,
+    /// Every runtime Verilog-A `idtmod`'s integral since its origin was last
+    /// reset: its carried model's index, its slot, and the integral.
+    phases: Vec<(usize, usize, Value)>,
 }
 
 #[cfg(test)]
@@ -104,6 +165,7 @@ impl Probe {
             words: Vec::new(),
             crossings: Vec::new(),
             ramping: None,
+            phases: Vec::new(),
         }
     }
 }
@@ -123,8 +185,8 @@ struct CodeModelCoordinates {
 struct ModelCoordinates {
     /// Index among the circuit's runtime Verilog-A devices.
     device: usize,
-    /// Integrator state slots in `z`.
-    states: Vec<usize>,
+    /// Integrator state slots in `z`, each with an `idtmod`'s wrap.
+    states: Vec<(usize, Option<Wrap>)>,
     /// Real-valued retained variable slots in `z`.
     reals: Vec<usize>,
 }
@@ -185,6 +247,7 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
         words: Vec::new(),
         crossings: Vec::new(),
         ramping: None,
+        phases: Vec::new(),
     };
     probe_models(time, circuit, &mut probe)?;
     for instance in &circuit.xspice_instances {
@@ -240,8 +303,13 @@ fn probe_models(
         host.periodic_signal_words(|_, word| probe.signals.push(word));
     }
     let states = checkpoints(circuit)?;
-    for (checkpoint, live) in states.iter().zip(models(circuit)) {
+    for (device, (checkpoint, live)) in states.iter().zip(models(circuit)).enumerate() {
         let accepted = &checkpoint.accepted;
+        for &(slot, _) in &accepted.idtmod_origins {
+            if let Some(integral) = live.idtmod_unwrapped(slot, 0.0) {
+                probe.phases.push((device, slot, integral));
+            }
+        }
         for slot in retained_slots(live) {
             probe
                 .retained
@@ -396,38 +464,257 @@ impl ShootingBasis {
             .collect()
     }
 
-    /// The carried code models' angle coordinates, in `z` order.
+    /// The angle coordinates, in `z` order: the Verilog-A `idtmod` phases,
+    /// then the carried code models' angles.
     pub(super) fn angles(&self) -> Vec<AngleCoordinate> {
+        let mut angles = self.idtmod_angles();
         let first = self.dimension() - self.code_model_reals();
-        self.code_models
-            .iter()
-            .flat_map(|model| {
-                model
-                    .slots
-                    .iter()
-                    .map(move |&(slot, modulus)| (model.instance, slot, modulus))
-            })
-            .enumerate()
-            .filter_map(|(offset, (instance, slot, modulus))| {
-                Some(AngleCoordinate {
-                    index: first + offset,
-                    instance,
-                    slot,
-                    modulus: modulus?,
+        angles.extend(
+            self.code_models
+                .iter()
+                .flat_map(|model| {
+                    model
+                        .slots
+                        .iter()
+                        .map(move |&(slot, modulus)| (model.instance, slot, modulus))
                 })
-            })
-            .collect()
+                .enumerate()
+                .filter_map(|(offset, (instance, slot, modulus))| {
+                    Some(AngleCoordinate {
+                        index: first + offset,
+                        owner: AngleOwner::CodeModel(instance),
+                        slot,
+                        modulus: modulus?,
+                        offset: 0.0,
+                        turns: 0.0,
+                    })
+                }),
+        );
+        angles
     }
 
-    /// `end`, coordinates read at a period's end, with each angle read in
-    /// the chart of `start`, where the period began: the start plus the
-    /// wrapped difference.
-    pub(super) fn chart(&self, end: &mut [Value], start: &[Value]) {
+    /// The Verilog-A `idtmod` phases among the coordinates, in `z` order.
+    #[cfg(feature = "veriloga")]
+    fn idtmod_angles(&self) -> Vec<AngleCoordinate> {
+        let mut angles = Vec::new();
+        let mut index = self.unknowns;
+        for model in &self.models {
+            for &(slot, wrap) in &model.states {
+                if let Some(wrap) = wrap {
+                    angles.push(AngleCoordinate {
+                        index,
+                        owner: AngleOwner::VerilogA(model.device),
+                        slot,
+                        modulus: wrap.modulus,
+                        offset: wrap.offset,
+                        turns: wrap.turns,
+                    });
+                }
+                index += 1;
+            }
+            index += model.reals.len();
+        }
+        angles
+    }
+
+    #[cfg(not(feature = "veriloga"))]
+    fn idtmod_angles(&self) -> Vec<AngleCoordinate> {
+        Vec::new()
+    }
+
+    /// `end`, coordinates read at a period's end in `circuit`, with each
+    /// angle read in the chart of `start`, where the period began. A code
+    /// model's angle is the start plus the wrapped difference. An `idtmod`
+    /// is the start plus the exact advance of its integral over the period,
+    /// less the whole turns the stabilization fixed.
+    pub(super) fn chart(
+        &self,
+        end: &mut [Value],
+        start: &[Value],
+        circuit: &CircuitData,
+    ) -> Result<(), SimulationError> {
         for angle in self.angles() {
-            if let (Some(end), Some(&start)) = (end.get_mut(angle.index), start.get(angle.index)) {
-                *end = start + wrapped(*end - start, angle.modulus);
+            let (Some(end), Some(&start)) = (end.get_mut(angle.index), start.get(angle.index))
+            else {
+                continue;
+            };
+            *end = match angle.owner {
+                AngleOwner::CodeModel(_) => start + wrapped(*end - start, angle.modulus),
+                AngleOwner::VerilogA(_) => {
+                    start + self.idtmod_advance(&angle, start, circuit)?
+                        - angle.turns * angle.modulus
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// How far the `idtmod` `angle` advanced in `circuit` from where a period
+    /// that started at the coordinate `start` wrote it.
+    #[cfg(feature = "veriloga")]
+    fn idtmod_advance(
+        &self,
+        angle: &AngleCoordinate,
+        start: Value,
+        circuit: &CircuitData,
+    ) -> Result<Value, SimulationError> {
+        let written = within_turn(
+            start,
+            Wrap {
+                modulus: angle.modulus,
+                offset: angle.offset,
+                turns: angle.turns,
+            },
+        )?;
+        self.idtmod_integral(angle, circuit, written)
+    }
+
+    #[cfg(not(feature = "veriloga"))]
+    fn idtmod_advance(
+        &self,
+        _angle: &AngleCoordinate,
+        _start: Value,
+        _circuit: &CircuitData,
+    ) -> Result<Value, SimulationError> {
+        Err(SimulationError::Circuit(
+            "an idtmod phase needs Verilog-A".to_string(),
+        ))
+    }
+
+    /// The `idtmod` `angle`'s integral in `circuit` since the period's start
+    /// reset its origin, less `from`.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn idtmod_integral(
+        &self,
+        angle: &AngleCoordinate,
+        circuit: &CircuitData,
+        from: Value,
+    ) -> Result<Value, SimulationError> {
+        let AngleOwner::VerilogA(device) = angle.owner else {
+            return Err(SimulationError::Circuit(
+                "a code model's angle is not an idtmod".to_string(),
+            ));
+        };
+        models(circuit)
+            .nth(device)
+            .and_then(|live| live.idtmod_unwrapped(angle.slot, from))
+            .ok_or_else(|| SimulationError::Circuit("an idtmod phase left the orbit".to_string()))
+    }
+
+    #[cfg(not(feature = "veriloga"))]
+    pub(super) fn idtmod_integral(
+        &self,
+        _angle: &AngleCoordinate,
+        _circuit: &CircuitData,
+        _from: Value,
+    ) -> Result<Value, SimulationError> {
+        Err(SimulationError::Circuit(
+            "an idtmod phase needs Verilog-A".to_string(),
+        ))
+    }
+
+    /// What a refusal calls the owner of `angle` in `circuit`: "MODULATOR
+    /// 'A1'" or "idtmod in 'X1'".
+    pub(super) fn angle_subject(&self, angle: &AngleCoordinate, circuit: &CircuitData) -> String {
+        match angle.owner {
+            AngleOwner::CodeModel(instance) => circuit.xspice_instances.get(instance).map_or_else(
+                || "A code model".to_string(),
+                |instance| format!("{} '{}'", instance.model_name(), instance.name),
+            ),
+            AngleOwner::VerilogA(device) => {
+                format!("idtmod in '{}'", self.model_name(circuit, device))
             }
         }
+    }
+
+    #[cfg(feature = "veriloga")]
+    fn model_name(&self, circuit: &CircuitData, device: usize) -> String {
+        models(circuit)
+            .nth(device)
+            .map_or_else(|| "?".to_string(), |live| live.name.to_string())
+    }
+
+    #[cfg(not(feature = "veriloga"))]
+    fn model_name(&self, _circuit: &CircuitData, _device: usize) -> String {
+        "?".to_string()
+    }
+
+    /// Fix each `idtmod` phase's whole turns per period from the
+    /// stabilization's `probes`: over each of its last two periods, the one
+    /// that ends at `boundary` and the one after it, the count is the
+    /// integral's advance over `M`, and it is taken when the two agree, as
+    /// whole numbers or within the transient's own test of the integral,
+    /// `tolerance` (TOL and ABSTOL).
+    pub(super) fn count_turns(
+        &mut self,
+        probes: &[Probe],
+        boundary: Value,
+        period: Value,
+        tolerance: (Value, Value),
+        circuit: &CircuitData,
+    ) -> Result<(), TurnsUnsettled> {
+        let angles = self.idtmod_angles();
+        let mut counted = Vec::with_capacity(angles.len());
+        for angle in &angles {
+            let AngleOwner::VerilogA(device) = angle.owner else {
+                continue;
+            };
+            // The integral at each accepted instant, the later of two
+            // readings at one instant kept.
+            let mut readings: Vec<(Value, Value)> = Vec::new();
+            for probe in probes {
+                let Some(&(_, _, integral)) = probe
+                    .phases
+                    .iter()
+                    .find(|&&(owner, slot, _)| owner == device && slot == angle.slot)
+                else {
+                    continue;
+                };
+                match readings.last_mut() {
+                    Some(last) if probe.time <= last.0 => *last = (probe.time, integral),
+                    _ => readings.push((probe.time, integral)),
+                }
+            }
+            let at = |time: Value| -> Option<Value> {
+                let after = readings.partition_point(|&(instant, _)| instant < time);
+                let &(t1, y1) = readings.get(after)?;
+                if t1 == time {
+                    return Some(y1);
+                }
+                let &(t0, y0) = readings.get(after.checked_sub(1)?)?;
+                Some(y0 + (y1 - y0) * (time - t0) / (t1 - t0))
+            };
+            let (Some(first), Some(middle), Some(last)) =
+                (at(boundary - period), at(boundary), at(boundary + period))
+            else {
+                return Err(TurnsUnsettled::Unrecorded);
+            };
+            let earlier = (middle - first) / angle.modulus;
+            let latest = (last - middle) / angle.modulus;
+            let (reltol, abstol) = tolerance;
+            let test = reltol * (earlier.abs().max(latest.abs()) + 1.0) + abstol / angle.modulus;
+            if earlier.round() != latest.round() && (earlier - latest).abs() > test {
+                return Err(TurnsUnsettled::Changed {
+                    instance: self.model_name(circuit, device),
+                    earlier: earlier.round(),
+                    last: latest.round(),
+                });
+            }
+            counted.push((device, angle.slot, latest.round()));
+        }
+        #[cfg(feature = "veriloga")]
+        for model in &mut self.models {
+            for (slot, wrap) in &mut model.states {
+                if let Some(wrap) = wrap
+                    && let Some(&(_, _, turns)) = counted
+                        .iter()
+                        .find(|&&(device, counted, _)| device == model.device && counted == *slot)
+                {
+                    wrap.turns = turns;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// How many coordinates the carried code models hold.
@@ -458,12 +745,33 @@ impl ShootingBasis {
                 states: Vec::new(),
                 reals: Vec::new(),
             };
+            let wraps = if accepted.idtmod_origins.is_empty() {
+                Vec::new()
+            } else {
+                live.idtmod_wraps()
+            };
             for (slot, initialized) in accepted.state_initialized.iter().enumerate() {
                 if *initialized {
-                    coordinates.states.push(slot);
+                    // An idtmod whose modulus is not fixed is refused before
+                    // the orbit is laid out.
+                    let wrap = wraps
+                        .iter()
+                        .find(|(wrapped, _)| *wrapped == slot)
+                        .and_then(|(_, wrap)| *wrap)
+                        .filter(|&(modulus, _)| modulus > 0.0)
+                        .map(|(modulus, offset)| Wrap {
+                            modulus,
+                            offset,
+                            turns: 0.0,
+                        });
+                    coordinates.states.push((slot, wrap));
                     self.names
                         .push(format!("{EVENT_BASIS_PREFIX}{instance}: state {slot}"));
-                    self.units.push(CoordinateUnit::Model);
+                    self.units.push(if wrap.is_some() {
+                        CoordinateUnit::Angle
+                    } else {
+                        CoordinateUnit::Model
+                    });
                 }
             }
             let variable_names: Vec<&str> = live.variables().map(|(name, _)| name).collect();
@@ -616,7 +924,7 @@ impl ShootingBasis {
                     SimulationError::Circuit("a Verilog-A instance left the orbit".to_string())
                 })?
                 .accepted;
-            for &slot in &model.states {
+            for &(slot, _) in &model.states {
                 z.push(accepted.state_values_prev.get(slot).copied().unwrap_or(0.0));
             }
             for &slot in &model.reals {
@@ -684,9 +992,31 @@ impl ShootingBasis {
                     SimulationError::Circuit("a Verilog-A instance left the orbit".to_string())
                 })?
                 .accepted;
-            for &slot in &model.states {
+            for &(slot, wrap) in &model.states {
+                let Some(wrap) = wrap else {
+                    if let Some(value) = accepted.state_values_prev.get_mut(slot) {
+                        *value = z[cursor];
+                    }
+                    cursor += 1;
+                    continue;
+                };
+                // An idtmod starts the period within its turn, as the runtime
+                // keeps it, with its origin reset so that the period reads its
+                // integral in the chart of the start. The older history moves
+                // into that turn with it.
+                let written = within_turn(z[cursor], wrap)?;
                 if let Some(value) = accepted.state_values_prev.get_mut(slot) {
-                    *value = z[cursor];
+                    *value = written;
+                }
+                if let Some(older) = accepted.state_values_older.get_mut(slot) {
+                    *older += written - z[cursor];
+                }
+                if let Some((_, origin)) = accepted
+                    .idtmod_origins
+                    .iter_mut()
+                    .find(|(wrapped, _)| *wrapped == slot)
+                {
+                    *origin = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO.checkpoint();
                 }
                 cursor += 1;
             }

@@ -452,6 +452,20 @@ impl IdtModOrigin {
         Ok(candidate)
     }
 
+    /// How far the integral has moved from `start`, given its visible value
+    /// `value` under this origin: `self + value − start`, rounded once. The
+    /// translation is exact, so a period's turns read without the rounding a
+    /// difference of two rounded totals would add.
+    pub fn unwrapped_advance(&self, value: f64, start: f64) -> Result<f64, &'static str> {
+        if !value.is_finite() || !start.is_finite() {
+            return Err("circular-integrator phase is not finite");
+        }
+        let mut total = self.clone();
+        total.add(value)?;
+        total.add(-start)?;
+        total.rounded()
+    }
+
     pub fn checkpoint(&self) -> IdtModOriginCheckpoint {
         let (negative, magnitude) = self.wide();
         let Some(top) = magnitude.top_bit() else {

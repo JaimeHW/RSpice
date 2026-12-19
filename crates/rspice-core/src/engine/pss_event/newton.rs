@@ -34,7 +34,7 @@
 //!   at that fundamental and is refused by its turn count.
 
 use super::Refusal;
-use super::basis::{CoordinateUnit, DiscreteFingerprint, ShootingBasis};
+use super::basis::{AngleOwner, CoordinateUnit, DiscreteFingerprint, ShootingBasis};
 use super::boundary::{self, ObservedEvent};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::PssConfig;
@@ -138,7 +138,7 @@ pub(super) struct Traversal {
     pub(super) angle_peaks: Vec<Value>,
 }
 
-/// A code model's angle followed over a traversal's accepted points.
+/// An angle followed over a traversal's accepted points.
 #[derive(Clone, Copy, Debug, Default)]
 struct AngleTrack {
     /// The model's reading at the last accepted point, within one turn.
@@ -171,6 +171,17 @@ impl AngleTrack {
         }
         self.last = Some(now);
         self.peak = self.peak.max(self.unwrapped.abs());
+    }
+
+    /// Follow the angle to `integral`, a reading that is unwrapped already
+    /// (an `idtmod`'s integral since its origin was reset).
+    fn follow(&mut self, integral: Value) {
+        if self.last.is_none() {
+            self.first = integral;
+        }
+        self.last = Some(integral);
+        self.unwrapped = integral;
+        self.peak = self.peak.max(integral.abs());
     }
 }
 
@@ -251,8 +262,9 @@ struct Correction {
 
 impl Correction {
     /// `Φ − I` on the coordinates the map moves; `angles` are the indices of
-    /// the basis's angles.
-    fn factor(phi: &[Vec<Value>], angles: &[usize]) -> Result<Self, SimulationError> {
+    /// the basis's angles, each with how far from one its own multiplier may
+    /// read and still be one.
+    fn factor(phi: &[Vec<Value>], angles: &[(usize, Value)]) -> Result<Self, SimulationError> {
         let n = phi.len();
         let active: Vec<usize> = (0..n)
             .filter(|&row| {
@@ -260,7 +272,9 @@ impl Correction {
                     let unit = if row == column { 1.0 } else { 0.0 };
                     (value - unit).abs() <= 1.0e-12
                 });
-                let free = angles.contains(&row) && (phi[row][row] - 1.0).abs() <= 1.0e-12;
+                let free = angles.iter().any(|&(angle, resolution)| {
+                    angle == row && (phi[row][row] - 1.0).abs() <= resolution
+                });
                 !(untouched || free)
             })
             .collect();
@@ -403,10 +417,17 @@ impl Orbit<'_> {
                     *peak = peak.max(value.abs());
                 }
                 for (track, angle) in turning.borrow_mut().iter_mut().zip(&angles) {
-                    let Some(instance) = circuit.xspice_instances.get(angle.instance) else {
-                        continue;
-                    };
-                    track.read(instance.accepted_state(angle.slot), angle.modulus);
+                    match angle.owner {
+                        AngleOwner::CodeModel(instance) => {
+                            let Some(instance) = circuit.xspice_instances.get(instance) else {
+                                continue;
+                            };
+                            track.read(instance.accepted_state(angle.slot), angle.modulus);
+                        }
+                        AngleOwner::VerilogA(_) => {
+                            track.follow(self.basis.idtmod_integral(angle, circuit, 0.0)?);
+                        }
+                    }
                 }
                 Ok(())
             };
@@ -420,7 +441,7 @@ impl Orbit<'_> {
             self.abort,
         )?;
         let mut z_end = self.basis.read(&end)?;
-        self.basis.chart(&mut z_end, z);
+        self.basis.chart(&mut z_end, z, &end.circuit)?;
         let probes = probes.into_inner();
         let mut events = boundary::events(self.basis, &probes);
         boundary::order_simultaneous(&mut events, self.guard);
@@ -433,6 +454,19 @@ impl Orbit<'_> {
                 )
             })
             .collect();
+        // An idtmod's end is its start plus its exact advance less the whole
+        // turns held.
+        let turns = turning
+            .borrow()
+            .iter()
+            .zip(&angles)
+            .map(|(track, angle)| match angle.owner {
+                AngleOwner::CodeModel(_) => (track.unwrapped - track.first) / angle.modulus,
+                AngleOwner::VerilogA(_) => {
+                    (z_end[angle.index] - z[angle.index]) / angle.modulus + angle.turns
+                }
+            })
+            .collect();
         Ok(Traversal {
             end,
             z_end,
@@ -441,12 +475,7 @@ impl Orbit<'_> {
             events,
             crossings,
             peaks: peaks.into_inner(),
-            turns: turning
-                .borrow()
-                .iter()
-                .zip(&angles)
-                .map(|(track, angle)| (track.unwrapped - track.first) / angle.modulus)
-                .collect(),
+            turns,
             angle_peaks: turning.borrow().iter().map(|track| track.peak).collect(),
         })
     }
@@ -731,7 +760,9 @@ impl Orbit<'_> {
                 phi = Some(self.jacobian(image, &z, &traversal, mesh)?);
                 fresh = true;
             }
-            let correction = Correction::factor(&phi.as_ref().expect("a Jacobian").0, &angles)?;
+            let (matrix, exact) = phi.as_ref().expect("a Jacobian");
+            let correction =
+                Correction::factor(matrix, &self.free_resolutions(&z, &traversal, *exact))?;
             let delta = correction.solve(&residual);
             // A free angle that the period leaves a fraction of a turn from
             // where it started, once everything else has closed, turns a
@@ -910,6 +941,41 @@ impl Orbit<'_> {
         }
     }
 
+    /// Each angle's index, with how far from one its own multiplier may read
+    /// and still be one: `1e-12` where `Φ` is the recurrence's. Differences
+    /// read an `idtmod`'s multiplier no finer than the rounding the traversal's
+    /// steps leave in its end, an ulp of its unwrapped peak per step, over the
+    /// difference's step.
+    fn free_resolutions(
+        &self,
+        z: &[Value],
+        traversal: &Traversal,
+        exact: bool,
+    ) -> Vec<(usize, Value)> {
+        let steps = traversal.accepted.len() as Value;
+        self.basis
+            .angles()
+            .iter()
+            .enumerate()
+            .map(|(place, angle)| {
+                let resolution = match angle.owner {
+                    AngleOwner::VerilogA(_) if !exact => {
+                        let peak = traversal
+                            .angle_peaks
+                            .get(place)
+                            .copied()
+                            .unwrap_or(0.0)
+                            .max(z[angle.index].abs());
+                        let step = FD_STEP * CoordinateUnit::Angle.scale(z[angle.index]);
+                        (steps * Value::EPSILON * peak / step).max(1.0e-12)
+                    }
+                    _ => 1.0e-12,
+                };
+                (angle.index, resolution)
+            })
+            .collect()
+    }
+
     /// The refusal for a free angle, coordinate `index`, that `traversal`
     /// leaves a fraction of a turn from where it started.
     fn refuse_turning(&self, traversal: &Traversal, index: usize) -> SimulationError {
@@ -920,16 +986,13 @@ impl Orbit<'_> {
             .copied()
             .unwrap_or(0.0)
             .abs();
-        let instance = place.and_then(|place| {
-            traversal
-                .end
-                .circuit
-                .xspice_instances
-                .get(angles[place].instance)
-        });
-        let (model, name) = instance.map_or(("A code model", "?"), |instance| {
-            (instance.model_name(), instance.name.as_str())
-        });
+        let subject = place.map_or_else(
+            || "A code model".to_string(),
+            |place| {
+                self.basis
+                    .angle_subject(&angles[place], &traversal.end.circuit)
+            },
+        );
         let period = match (traversal.accepted.first(), traversal.accepted.last()) {
             (Some(first), Some(last)) => last.time - first.time,
             _ => 0.0,
@@ -944,8 +1007,8 @@ impl Orbit<'_> {
             })
             .unwrap_or_else(|| format!("{turns}"));
         SimulationError::Circuit(format!(
-            "{model} '{name}' turns {count} times in one period of the {} fundamental, so its \
-             phase cannot repeat at that fundamental. Choose a fundamental whose period holds a \
+            "{subject} turns {count} times in one period of the {} fundamental, so its phase \
+             cannot repeat at that fundamental. Choose a fundamental whose period holds a \
              whole number of its turns.",
             super::hertz(1.0 / period)
         ))

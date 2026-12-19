@@ -914,8 +914,6 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
             "a laplace_* filter"
         } else if !accepted.zi_filters.is_empty() {
             "a zi_* filter"
-        } else if !accepted.idtmod_origins.is_empty() {
-            "idtmod"
         } else {
             continue;
         };
@@ -937,7 +935,48 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
             .into(),
         );
     }
-    None
+    unfixed_idtmod_refusal(circuit)
+}
+
+/// An `idtmod` whose modulus or offset reads more than constants and
+/// parameters: event shooting carries its phase as an angle of a modulus
+/// fixed for the whole analysis, whose turns per period it holds.
+#[cfg(feature = "veriloga")]
+fn unfixed_idtmod_refusal(circuit: &CircuitData) -> Option<SimulationError> {
+    let device = circuit
+        .veriloga_devices()
+        .iter()
+        .chain(
+            circuit
+                .mixed_signal_hosts
+                .iter()
+                .map(|host| host.analog_device()),
+        )
+        .filter(|device| device.analog_operator_inventory().contains(&"idtmod"))
+        .find(|device| {
+            device
+                .idtmod_wraps()
+                .iter()
+                .any(|(_, wrap)| !wrap.is_some_and(|(modulus, _)| modulus > 0.0))
+        })?;
+    Some(
+        UnsupportedCapabilityError::new(
+            OPAQUE_MODEL_STATE,
+            format!(
+                "PSS cannot find a steady state with idtmod in '{}' (module '{}'): its modulus \
+                 or offset reads more than constants and parameters, and PSS carries an \
+                 idtmod's phase only at a positive modulus and an offset fixed for the whole \
+                 analysis. Build both from constants and parameters alone, or run a transient \
+                 analysis long enough to settle instead.",
+                device.name,
+                device.model_name()
+            ),
+        )
+        .for_analysis_kind(AnalysisKind::Pss)
+        .for_instance(device.name.to_string())
+        .for_module(device.model_name().to_owned())
+        .into(),
+    )
 }
 
 #[cfg(not(feature = "veriloga"))]
@@ -1192,7 +1231,41 @@ impl Engine {
             image.time,
         )
         .map(Box::new);
-        let basis = ShootingBasis::of(&image)?;
+        // The preflight refuses this before the stabilization; a caller
+        // that reaches the orbit without it is refused here.
+        #[cfg(feature = "veriloga")]
+        if let Some(refusal) = unfixed_idtmod_refusal(&image.circuit) {
+            return Err(refusal);
+        }
+        let mut basis = ShootingBasis::of(&image)?;
+        basis
+            .count_turns(
+                &probes,
+                boundary_time,
+                period,
+                (config.tolerance, config.abstol),
+                &image.circuit,
+            )
+            .map_err(|unsettled| match unsettled {
+                basis::TurnsUnsettled::Changed {
+                    instance,
+                    earlier,
+                    last,
+                } => Refusal::refusal(
+                    DISCRETE_STATE_NOT_PERIODIC,
+                    format!(
+                        "PSS cannot find the periodic steady state: idtmod in '{instance}' \
+                         turned {earlier} times in the second-last period of the {} fundamental \
+                         and {last} times in the last, so its turn count had not settled. Raise \
+                         the stabilization time (tstab), or choose a fundamental whose period \
+                         holds a whole number of its turns.",
+                        hertz(1.0 / period)
+                    ),
+                ),
+                basis::TurnsUnsettled::Unrecorded => SimulationError::Circuit(
+                    "PSS stabilization recorded no idtmod phase around its boundary".to_string(),
+                ),
+            })?;
         // The stabilization's own history already shows a discrete state
         // that repeats only after several periods.
         let fingerprint_at = |time: Value| {
