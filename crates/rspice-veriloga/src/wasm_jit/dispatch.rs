@@ -29,9 +29,10 @@ thread_local! {
 /// directly, without leaving WebAssembly, because an expression is evaluated
 /// far more often than a model entry, and cheaply. A slot whose module the
 /// worker evicted holds a function answering
-/// [`super::WASM_JIT_STATUS_UNKNOWN_KERNEL`], and a slot is never reused, so
-/// a call never reaches another module's kernel. `fail` ends a run whose
-/// kernel call broke the contract, with the message.
+/// [`super::WASM_JIT_STATUS_UNKNOWN_KERNEL`], and a module installed again
+/// returns to its own slots, so a call never reaches another module's
+/// kernel. `fail` ends a run whose kernel call broke the contract, with the
+/// message.
 ///
 /// Installation replaces any previous pair after a worker package reload.
 pub fn install_browser_kernel_installer(

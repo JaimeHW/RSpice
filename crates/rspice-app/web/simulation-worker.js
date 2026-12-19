@@ -60,11 +60,14 @@ let wasmJitCacheBytes = 0;
 // model the running analysis calls. A module's kernels go, in export order,
 // into fresh slots of the worker module's function table, and the solver calls
 // them there directly: an expression is evaluated far more often than a model
-// entry, and cheaply, so its call never leaves WebAssembly. An evicted
-// module's slots answer WASM_JIT_STATUS_UNKNOWN_KERNEL, on which the solver
-// installs it again from its bytes and retries the call once. A slot is never
-// reused, so a call can never reach another module's kernel.
+// entry, and cheaply, so its call never leaves WebAssembly. A module keeps
+// its slots for the worker's life: evicted, they answer
+// WASM_JIT_STATUS_UNKNOWN_KERNEL, on which the solver installs it again from
+// its bytes and retries the call once, and installed again it returns to them.
+// So a slot only ever holds its own module's kernel, and the table grows with
+// the distinct modules a worker compiles, not with how often it evicts them.
 const wasmJitKernelCache = new Map();
+const wasmJitKernelSlots = new Map();
 const WASM_JIT_STATUS_UNKNOWN_KERNEL = -4;
 let wasmJitKernelCacheBytes = 0;
 let wasmJitUnknownKernel = null;
@@ -514,7 +517,14 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
       table.set(oldest.handle + index, unknownKernel);
     }
   }
-  const handle = table.grow(kernels);
+  const slots = wasmJitKernelSlots.get(cacheKey);
+  if (slots && slots.kernels !== kernels) {
+    throw new Error("WASM JIT kernel module changed its kernel count under the same identity.");
+  }
+  const handle = slots ? slots.handle : table.grow(kernels);
+  if (!slots) {
+    wasmJitKernelSlots.set(cacheKey, { handle, kernels });
+  }
   entries.forEach((entry, index) => table.set(handle + index, entry));
   wasmJitKernelCache.set(cacheKey, { handle, kernels, moduleBytes: bytes.byteLength });
   wasmJitKernelCacheBytes += bytes.byteLength;
@@ -610,6 +620,7 @@ async function ensureReady() {
       wasmJitCacheBytes = 0;
       // Kernel modules are bound to the failed package's memory.
       wasmJitKernelCache.clear();
+      wasmJitKernelSlots.clear();
       wasmJitKernelCacheBytes = 0;
       wasmJitFunctionTable = null;
       wasmJitCapability = {

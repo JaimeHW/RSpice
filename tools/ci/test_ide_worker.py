@@ -316,8 +316,8 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         # them, mid-run included, so their modules compile synchronously in
         # the worker; their kernels go into fresh slots of the primary
         # module's function table, which the solver calls without leaving
-        # WebAssembly, and an evicted module's slots answer the unknown-kernel
-        # status instead of being reused.
+        # WebAssembly; an evicted module's slots answer the unknown-kernel
+        # status, and the module returns to them when installed again.
         self.assertIn(
             "function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion)",
             worker,
@@ -328,7 +328,7 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn("const table = wasmJitFunctionTable;", worker)
         self.assertIn("wasmJitFunctionTable = module.rspiceUiWasmJitFunctionTable();", worker)
         self.assertIn("table.set(oldest.handle + index, unknownKernel);", worker)
-        self.assertIn("const handle = table.grow(kernels);", worker)
+        self.assertIn("const handle = slots ? slots.handle : table.grow(kernels);", worker)
         self.assertNotIn("rspiceWasmJitDispatchKernel", worker)
         self.assertRegex(
             worker,
@@ -357,6 +357,7 @@ class IdeWorkerRoutingTests(unittest.TestCase):
                 r".*wasmJitModelCache\.clear\(\);"
                 r".*wasmJitCacheBytes\s*=\s*0;"
                 r".*wasmJitKernelCache\.clear\(\);"
+                r".*wasmJitKernelSlots\.clear\(\);"
                 r".*wasmJitKernelCacheBytes\s*=\s*0;"
                 r".*wasmJitFunctionTable\s*=\s*null;",
                 re.S,
