@@ -58,7 +58,7 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("switch", &["V-Switch (S)"]),
     ("s/h", &["Sample & Hold"]),
     ("microstrip", &["Microstrip Line"]),
-    ("flip flop", &["D Flip-Flop (event-driven)"]),
+    ("flip flop", &["D Flip-Flop"]),
     ("and gate", &["AND Gate"]),
     ("adc", &["ADC Bridge"]),
     ("sine", &["Sinusoidal Voltage Source"]),

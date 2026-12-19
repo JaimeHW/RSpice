@@ -4611,7 +4611,45 @@ mod tests {
     #[test]
     fn the_functional_library_lists_each_part_with_its_text() {
         let parts = functional_library();
-        assert_eq!(parts.len(), 25);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "RSPICE_FN_OPAMP",
+                "RSPICE_FN_COMPARATOR",
+                "RSPICE_FN_OTA",
+                "RSPICE_FN_INV",
+                "RSPICE_FN_BUF",
+                "RSPICE_FN_AND",
+                "RSPICE_FN_NAND",
+                "RSPICE_FN_OR",
+                "RSPICE_FN_NOR",
+                "RSPICE_FN_XOR",
+                "RSPICE_FN_XNOR",
+                "RSPICE_FN_TRISTATE",
+                "RSPICE_FN_DFF",
+                "RSPICE_FN_SRLATCH",
+                "RSPICE_FN_SCHMITT_INV",
+                "RSPICE_FN_SCHMITT_BUF",
+                "RSPICE_FN_555",
+                "RSPICE_FN_PHASEDET",
+                "RSPICE_FN_COUNTER",
+                "RSPICE_FN_VCO",
+                "RSPICE_FN_SAMPLEHOLD",
+                "RSPICE_FN_POT",
+                "RSPICE_FN_CRYSTAL",
+                "RSPICE_FN_VARISTOR",
+                "RSPICE_FN_FUSE",
+                "RSPICE_FN_RELAY",
+                "RSPICE_FN_OPTO",
+                "RSPICE_FN_DIAC",
+                "RSPICE_FN_SCR",
+                "RSPICE_FN_TRIAC",
+                "RSPICE_FN_IGBT",
+            ]
+        );
         for part in parts {
             let first = part.text.lines().next().unwrap_or_default();
             let last = part.text.lines().last().unwrap_or_default();

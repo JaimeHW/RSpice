@@ -7,7 +7,8 @@
 //! letters and digits, so `op amp`, `opamp` and `Op-Amp` are one word, and
 //! words match only from where one starts: `led` finds an LED and never
 //! `coupled`. A part's number is the exception, because `1N4148` is one
-//! word whose middle a reader may well type.
+//! word whose middle a reader may well type; a functional part goes by a
+//! label, not a number, so its name is no such exception.
 //!
 //! Of several words each must be answered, by anything the part says of
 //! itself, and the weakest answer ranks the part. What answers, best first:
@@ -403,6 +404,9 @@ type Described = (Folded, Box<[(f64, Unit)]>);
 #[derive(Debug, Clone)]
 struct PartTerms {
     name: Folded,
+    /// Whether its name is a label of words, a functional part's, which
+    /// answers only from where one of them starts, and not a part's number.
+    labelled: bool,
     /// The other name a design gives it, where the table shows it by its
     /// own: the module of a Verilog-A model.
     module: Option<Box<Folded>>,
@@ -437,6 +441,7 @@ impl PartsSearch {
             });
             search.parts.push(PartTerms {
                 name: Folded::new(&part.name),
+                labelled: part.functional.is_some(),
                 module: (part.form == PartForm::VerilogA)
                     .then(|| Box::new(Folded::new(&part.card))),
                 kind,
@@ -556,12 +561,12 @@ impl PartTerms {
     /// kind, whose words answer it in `kind`.
     fn rank_of_name(&self, kind: Option<MatchTier>, word: &Word) -> Option<WordRank> {
         let by_module = (self.module.as_deref())
-            .and_then(|module| rank_of_name(module, None, word))
+            .and_then(|module| rank_of_name(module, None, word, false))
             .map(|rank| WordRank {
                 by_keyword: true,
                 ..rank
             });
-        rank_of_name(&self.name, kind, word)
+        rank_of_name(&self.name, kind, word, self.labelled)
             .into_iter()
             .chain(by_module)
             .min()
@@ -569,8 +574,14 @@ impl PartTerms {
 }
 
 /// The rank `word` gives a part by its name, or by its kind, whose words
-/// answer it in `kind`.
-fn rank_of_name(name: &Folded, kind: Option<MatchTier>, word: &Word) -> Option<WordRank> {
+/// answer it in `kind`. A piece of the name answers unless the name is a
+/// `labelled` one.
+fn rank_of_name(
+    name: &Folded,
+    kind: Option<MatchTier>,
+    word: &Word,
+    labelled: bool,
+) -> Option<WordRank> {
     if name.text == word.text {
         return Some(WordRank::EXACT);
     }
@@ -581,6 +592,8 @@ fn rank_of_name(name: &Folded, kind: Option<MatchTier>, word: &Word) -> Option<W
         None
     } else if name.starts_a_word(&word.text) {
         Some(WordRank::new(MatchTier::WordPrefix, false, true))
+    } else if labelled {
+        None
     } else {
         Some(WordRank::new(MatchTier::PartNumberSubstring, false, true))
     };
