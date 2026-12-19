@@ -2659,6 +2659,26 @@ pub(super) fn parse_pspice_u_device(
             elements,
             params,
         ),
+        "ROM" => parse_pspice_u_memory(
+            &name,
+            &fields,
+            pspice_u_count_pair(&fields[1]),
+            false,
+            line,
+            line_num,
+            elements,
+            params,
+        ),
+        "RAM" => parse_pspice_u_memory(
+            &name,
+            &fields,
+            pspice_u_count_pair(&fields[1]),
+            true,
+            line,
+            line_num,
+            elements,
+            params,
+        ),
         "FSTIM" => Err(ParseError::UnsupportedCapability {
             origin: NetlistSourceLocation::in_memory(line_num),
             capability: "netlist.pspice.u.fstim",
@@ -2673,7 +2693,7 @@ pub(super) fn parse_pspice_u_device(
         _ => Err(urc::unbound_line(&fields, line_num).unwrap_or_else(|| ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, ADC, DAC, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, SRFF, STIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
+                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, ADC, DAC, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, RAM, ROM, SRFF, STIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
                 fields[1]
             ),
         })),
@@ -5189,6 +5209,186 @@ fn push_pspice_u_xspice_element(
     ports: Vec<XspicePort>,
 ) {
     push_pspice_u_xspice_element_with_timing(elements, name, model, ports, None);
+}
+
+/// PSpice's `ROM(<address bits>, <outputs>)` and `RAM(<address bits>,
+/// <outputs>)` as `d_ram` in its PSpice mode.
+///
+/// `ROM dpwr dgnd enable address... data... timing io` and `RAM dpwr dgnd
+/// read_enable write_enable address... write_data... read_data... timing io`,
+/// each group msb first, then `FILE=`, `DATA=`, `MNTYMXDLY=` and `IO_LEVEL=`
+/// in any order. The enable is d_ram's select; d_ram's address runs lsb
+/// first, so the address pins go in reversed. A ROM's write enable and write
+/// data are tied low, so it never writes. `DATA=<B|O|X>$<data>$` becomes
+/// `init_data` and `FILE=` becomes `init_file`, which wins over it, as in
+/// PSpice. An output left `$D_NC` still holds its bit.
+#[allow(clippy::too_many_arguments)]
+fn parse_pspice_u_memory(
+    name: &str,
+    fields: &[String],
+    shape: Option<(usize, usize)>,
+    writable: bool,
+    line: &str,
+    line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
+) -> Result<(), ParseError> {
+    let kind = if writable { "RAM" } else { "ROM" };
+    let error = |message: String| ParseError::Syntax {
+        line: line_num,
+        message: format!("PSpice {kind} U-device '{name}' {message}"),
+    };
+    let (address_width, word_width) = shape
+        .filter(|(address, word)| *address > 0 && *word > 0)
+        .ok_or_else(|| {
+            error(format!(
+                "needs {kind}(<address bits>, <outputs>) with at least one of each"
+            ))
+        })?;
+    let controls = if writable { 2 } else { 1 };
+    let data_pins = if writable { 2 * word_width } else { word_width };
+    let timing_index = controls + address_width + data_pins;
+    let pins = &fields[4.min(fields.len())..];
+    if pins.len() < timing_index + 2 {
+        return Err(error(format!(
+            "needs {controls} enable pin(s), {address_width} address pin(s), {data_pins} data \
+             pin(s), a timing model and an I/O model"
+        )));
+    }
+
+    let select = pspice_u_required_digital_node(&pins[0], "enable", fields, line_num, elements)?;
+    let write_en = if writable {
+        pspice_u_required_digital_node(&pins[1], "write enable", fields, line_num, elements)?
+    } else {
+        ensure_pspice_u_constant_driver("$D_LO", elements);
+        normalize_pspice_u_node("$D_LO")
+    };
+    let address = pins[controls..controls + address_width]
+        .iter()
+        .rev()
+        .map(|pin| pspice_u_required_digital_node(pin, "address", fields, line_num, elements))
+        .collect::<Result<Vec<_>, _>>()?;
+    let data_start = controls + address_width;
+    let data_in = if writable {
+        pins[data_start..data_start + word_width]
+            .iter()
+            .map(|pin| {
+                pspice_u_required_digital_node(pin, "write data", fields, line_num, elements)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![normalize_pspice_u_node("$D_LO"); word_width]
+    };
+    let data_out = pins[timing_index - word_width..timing_index]
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| {
+            if pspice_u_is_no_connect(pin) {
+                format!("{name}#{index}")
+            } else {
+                normalize_pspice_u_node(pin)
+            }
+        })
+        .collect();
+
+    let mut string_params = Vec::new();
+    if let Some(file) = pspice_u_assignment_value(fields, fields.len(), "FILE") {
+        if file.starts_with('|') {
+            return Err(error(
+                "names its file with a text expression, which RSpice does not evaluate; write \
+                 the file name in quotes"
+                    .to_string(),
+            ));
+        }
+        string_params.push(("init_file".to_string(), file.trim_matches('"').to_string()));
+    }
+    if let Some(bits) = pspice_u_memory_data(line).map_err(error)? {
+        string_params.push(("init_data".to_string(), bits));
+    }
+
+    elements.push(Element {
+        name: name.to_string(),
+        kind: ElementKind::Xspice {
+            model: "d_ram".to_string(),
+            pspice_u_timing: pspice_u_timing_from_token(
+                &pins[timing_index],
+                fields,
+                params,
+                line_num,
+            ),
+            ports: vec![
+                XspicePort::DigitalVector(data_in),
+                XspicePort::DigitalVector(data_out),
+                XspicePort::DigitalVector(address),
+                XspicePort::Digital(write_en),
+                XspicePort::DigitalVector(vec![select]),
+            ],
+            params: vec![("pspice".to_string(), 1.0)],
+            expr_params: Vec::new(),
+            string_params,
+            string_expr_params: Vec::new(),
+            string_vector_params: Vec::new(),
+            string_vector_expr_params: Vec::new(),
+            real_vector_params: Vec::new(),
+            real_vector_expr_params: Vec::new(),
+        },
+        nodes: Vec::new(),
+        provenance: crate::netlist::ElementProvenance::Authored,
+    });
+    Ok(())
+}
+
+/// The bits a memory line's `DATA=<radix>$<data>$` gives, from address
+/// zero's first output bit on: a binary digit is one bit, an octal digit
+/// three and a hexadecimal digit four, msb first. A closing `$` the comment
+/// rules took off the line closes the data at its end.
+fn pspice_u_memory_data(line: &str) -> Result<Option<String>, String> {
+    let upper = line.to_ascii_uppercase();
+    let Some(start) = upper
+        .match_indices("DATA")
+        .map(|(index, _)| index)
+        .find(|&index| {
+            upper[..index].ends_with(char::is_whitespace)
+                && upper[index + 4..].trim_start().starts_with('=')
+        })
+    else {
+        return Ok(None);
+    };
+    let rest = upper[start + 4..].trim_start()[1..].trim_start();
+    let mut chars = rest.chars();
+    let radix_bits = match chars.next() {
+        Some('B') => 1,
+        Some('O') => 3,
+        Some('X') => 4,
+        other => {
+            return Err(format!(
+                "has DATA with the radix flag '{}'; it takes B, O or X",
+                other.map_or_else(String::new, String::from)
+            ));
+        }
+    };
+    if chars.next() != Some('$') {
+        return Err("has DATA without the '$' that opens its data".to_string());
+    }
+    let mut bits = String::new();
+    for ch in chars {
+        if ch == '$' {
+            break;
+        }
+        if ch.is_whitespace() || ch == '+' {
+            continue;
+        }
+        let digit = ch
+            .to_digit(16)
+            .filter(|digit| *digit < 1 << radix_bits)
+            .ok_or_else(|| {
+                format!("has DATA holding '{ch}', which is no {radix_bits}-bit digit")
+            })?;
+        for shift in (0..radix_bits).rev() {
+            bits.push(if (digit >> shift) & 1 == 1 { '1' } else { '0' });
+        }
+    }
+    Ok(Some(bits))
 }
 
 fn push_pspice_u_xspice_element_with_timing(

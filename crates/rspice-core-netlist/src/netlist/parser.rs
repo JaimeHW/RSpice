@@ -4306,6 +4306,15 @@ fn pspice_u_timing_model_supported(code_model: &str, timing_model: &ModelDef) ->
             && pspice_u_delay_line_model_accepts_udly_timing(code_model))
         || (timing_model.model_type.eq_ignore_ascii_case("UADC") && code_model == "adc")
         || (timing_model.model_type.eq_ignore_ascii_case("UDAC") && code_model == "dac")
+        || (pspice_memory_timing_model(timing_model) && code_model == "d_ram")
+}
+
+/// A PSpice `UROM` or `URAM` timing card, which times a ROM or RAM U-device
+/// lowered to `d_ram`.
+fn pspice_memory_timing_model(timing_model: &ModelDef) -> bool {
+    ["UROM", "URAM"]
+        .iter()
+        .any(|kind| timing_model.model_type.eq_ignore_ascii_case(kind))
 }
 
 fn pspice_u_timing_alias_model(
@@ -4380,7 +4389,67 @@ fn pspice_u_timing_alias_model(
         ));
     }
 
+    if pspice_memory_timing_model(timing_model) && code_model == "d_ram" {
+        return Some(pspice_memory_alias_model(
+            alias_name,
+            code_model,
+            timing_model,
+            delay_mode,
+        ));
+    }
+
     None
+}
+
+/// The `d_ram` card of a PSpice `UROM` or `URAM` timing card, for d_ram's
+/// PSpice mode: address to data rising and falling (TPADH, TPADL), enable
+/// to data out of Z (a ROM's TPEDH and TPEDL, a RAM's TPERDH and TPERDL)
+/// and into Z (TPEDHZ and TPEDLZ, or TPERDHZ and TPERDLZ). An unset delay
+/// is PSpice's 0. A RAM card's setup, hold and width checks are not read.
+fn pspice_memory_alias_model(
+    alias_name: &str,
+    code_model: &str,
+    timing_model: &ModelDef,
+    delay_mode: PspiceUTimingMode,
+) -> ModelDef {
+    let enable = if timing_model.model_type.eq_ignore_ascii_case("UROM") {
+        "TPED"
+    } else {
+        "TPERD"
+    };
+    let mut params = Vec::new();
+    let mut expr_params = Vec::new();
+    for (stem, target) in [
+        ("TPADH".to_string(), "address_rise_delay"),
+        ("TPADL".to_string(), "address_fall_delay"),
+        (format!("{enable}H"), "enable_rise_delay"),
+        (format!("{enable}L"), "enable_fall_delay"),
+        (format!("{enable}HZ"), "release_high_delay"),
+        (format!("{enable}LZ"), "release_low_delay"),
+    ] {
+        let [typical, minimum, maximum] = ["TY", "MN", "MX"].map(|mode| format!("{stem}{mode}"));
+        push_pspice_timing_delay_param(
+            timing_model,
+            &[&typical, &minimum, &maximum],
+            target,
+            0.0,
+            delay_mode,
+            &mut params,
+            &mut expr_params,
+        );
+    }
+
+    ModelDef {
+        name: alias_name.to_string(),
+        model_type: code_model.to_string(),
+        params,
+        expr_params,
+        string_params: Vec::new(),
+        string_vector_params: Vec::new(),
+        real_vector_params: Vec::new(),
+        real_vector_expr_params: Vec::new(),
+        integer_vector_params: Vec::new(),
+    }
 }
 
 /// The `adc` or `dac` card of a PSpice `UADC` or `UDAC` timing card

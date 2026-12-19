@@ -1,6 +1,6 @@
 use super::*;
 use crate::Value;
-use crate::xspice::{CmError, EvaluationPhase};
+use crate::xspice::{CmError, EvaluationPhase, InputDataFileParameter, data_file};
 use std::sync::Arc;
 
 //=============================================================================
@@ -25,8 +25,31 @@ const D_RAM_CODE_MASK: u64 = 0b11;
 const D_RAM_SCRATCH_STATE_RESOURCE: &str = "d_ram.scratch_state";
 const D_RAM_INPUT_CODES_RESOURCE: &str = "d_ram.input_codes";
 const D_RAM_SHAPE_RESOURCE: &str = "d_ram.shape";
+const D_RAM_PROGRAM_RESOURCE: &str = "d_ram.program";
+/// What a `data_out` bit drives in PSpice mode while the outputs are
+/// released, beside the cell codes 0, 1 and 2.
+const D_RAM_RELEASED: i64 = 3;
+/// PSpice mode's delays, in the order `d_ram_pspice_delay` reads them:
+/// address to data rising and falling, out of Z rising and falling, and
+/// into Z from high and from low.
+const D_RAM_PSPICE_DELAYS: [&str; 6] = [
+    "address_rise_delay",
+    "address_fall_delay",
+    "enable_rise_delay",
+    "enable_fall_delay",
+    "release_high_delay",
+    "release_low_delay",
+];
+const D_RAM_DATA_FILES: [InputDataFileParameter; 1] = [InputDataFileParameter {
+    name: "init_file",
+    trim: true,
+    empty_uses_default: false,
+}];
 
 type DRamScratchStateResource = Vec<i64>;
+/// The cell codes `init_file` or `init_data` give, from address zero's
+/// first data bit on.
+type DRamProgramResource = Vec<i64>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DMemoryShapeSignature {
@@ -535,8 +558,18 @@ fn d_ram_evaluate_with_state(
     } = access;
     if ctx.time == 0.0 || d_ram_state(ctx, scratch_state.as_deref(), D_RAM_INITIALIZED) == 0 {
         d_ram_fill_memory_state(ctx, &mut scratch_state, shape, ic);
+        let programmed = d_ram_program_memory(ctx, &mut scratch_state, shape);
 
-        if select == 1 && write_en == 0 {
+        if select == 1 && write_en == 0 && programmed {
+            d_ram_set_outputs(
+                ctx,
+                scratch_state.as_deref(),
+                shape,
+                address_index,
+                DigitalStrength::Strong,
+                0.0,
+            )?;
+        } else if select == 1 && write_en == 0 {
             d_ram_set_uniform_outputs(ctx, shape, ic, DigitalStrength::Strong, 0.0)?;
         } else {
             d_ram_set_uniform_outputs(ctx, shape, 2, DigitalStrength::HighZ, 0.0)?;
@@ -607,6 +640,290 @@ fn d_ram_evaluate_with_state(
     Ok(())
 }
 
+/// Overlay the cells `init_file` or `init_data` program on those `ic`
+/// filled; whether there were any.
+fn d_ram_program_memory(
+    ctx: &mut CmContext,
+    scratch_state: &mut Option<&mut [i64]>,
+    shape: DMemoryShape,
+) -> bool {
+    let Some(program) = ctx.resource::<DRamProgramResource>(D_RAM_PROGRAM_RESOURCE) else {
+        return false;
+    };
+    for (memory_bit, &code) in program.iter().enumerate() {
+        let (address_index, bit) = (memory_bit / shape.word_width, memory_bit % shape.word_width);
+        d_ram_set_memory_state(ctx, scratch_state, shape, address_index, bit, code);
+    }
+    true
+}
+
+/// The cell codes `init_file`, an Intel hex file, or else `init_data`
+/// gives, from address zero's first data bit on. An Intel hex file's bytes
+/// run msb first; a byte it skips is unknown.
+fn d_ram_program(ctx: &CmContext, shape: DMemoryShape) -> CmResult<Vec<i64>> {
+    let invalid = |name: &str, message: String| CmError::InvalidParameter {
+        name: name.to_string(),
+        message,
+    };
+    let path = ctx.string_param("init_file").unwrap_or("").trim();
+    let (name, program) = if path.is_empty() {
+        let program = ctx
+            .string_param("init_data")
+            .unwrap_or("")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .map(|ch| match ch {
+                '0' => Ok(0),
+                '1' => Ok(1),
+                'X' | 'x' => Ok(2),
+                other => Err(invalid(
+                    "init_data",
+                    format!("'{other}' is not a bit; init_data takes 0, 1 and X"),
+                )),
+            })
+            .collect::<CmResult<Vec<_>>>()?;
+        ("init_data", program)
+    } else {
+        let text =
+            data_file::read_to_string_limited(path, ctx.resource_limits().max_external_data_bytes)
+                .map_err(|error| invalid("init_file", format!("cannot read '{path}': {error}")))?;
+        let bytes = d_ram_intel_hex_bytes(&text, shape.memory_bits.div_ceil(8))
+            .map_err(|message| invalid("init_file", format!("'{path}' {message}")))?;
+        let program = bytes
+            .iter()
+            .flat_map(|byte| {
+                (0..8)
+                    .rev()
+                    .map(move |bit| byte.map_or(2, |byte| i64::from((byte >> bit) & 1)))
+            })
+            .collect();
+        ("init_file", program)
+    };
+    if program.len() > shape.memory_bits {
+        return Err(invalid(
+            name,
+            format!(
+                "gives {} bits for the {} cells of {} words of {} bits",
+                program.len(),
+                shape.memory_bits,
+                shape.memory_bits / shape.word_width,
+                shape.word_width
+            ),
+        ));
+    }
+    Ok(program)
+}
+
+/// The bytes an Intel hex file sets, by address, up to `capacity`; `None`
+/// where it sets none. Data, end-of-file and the segment and linear
+/// extended-address records are read, start-address records skipped, and
+/// each record's checksum checked.
+fn d_ram_intel_hex_bytes(text: &str, capacity: usize) -> Result<Vec<Option<u8>>, String> {
+    let mut bytes: Vec<Option<u8>> = Vec::new();
+    let mut base = 0usize;
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let at = |message: String| format!("line {}: {message}", index + 1);
+        let digits = line
+            .strip_prefix(':')
+            .ok_or_else(|| at("an Intel hex record starts with ':'".to_string()))?;
+        let record = (0..digits.len())
+            .step_by(2)
+            .map(|start| {
+                digits
+                    .get(start..start + 2)
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            })
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(|| at("a record is pairs of hexadecimal digits".to_string()))?;
+        let count = usize::from(record.first().copied().unwrap_or(0));
+        if record.len() != count + 5 {
+            return Err(at(
+                "the record's length does not match its byte count".to_string()
+            ));
+        }
+        if record.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0 {
+            return Err(at("the record's checksum does not match".to_string()));
+        }
+        let offset = usize::from(u16::from_be_bytes([record[1], record[2]]));
+        let data = &record[4..4 + count];
+        match (record[3], count) {
+            (0x00, _) => {
+                let start = base + offset;
+                let end = start + count;
+                if end > capacity {
+                    return Err(at(format!(
+                        "sets byte {} of a memory of {capacity} bytes",
+                        end - 1
+                    )));
+                }
+                if bytes.len() < end {
+                    bytes.resize(end, None);
+                }
+                for (slot, byte) in bytes[start..end].iter_mut().zip(data) {
+                    *slot = Some(*byte);
+                }
+            }
+            (0x01, _) => break,
+            (0x02, 2) => base = usize::from(u16::from_be_bytes([data[0], data[1]])) << 4,
+            (0x04, 2) => base = usize::from(u16::from_be_bytes([data[0], data[1]])) << 16,
+            (0x03 | 0x05, _) => {}
+            (kind, _) => {
+                return Err(at(format!(
+                    "record type {kind:02X} with {count} data bytes is not an Intel hex record"
+                )));
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// Whether the outputs are enabled in PSpice mode: 1 while `select` matches
+/// `select_value`, 2 while it would but for an unknown bit, 0 otherwise.
+fn d_ram_pspice_select_code(
+    ctx: &CmContext,
+    shape: DMemoryShape,
+    select_codes: &[i64],
+) -> CmResult<i64> {
+    let select_value = d_ram_integer_param(
+        ctx,
+        "select_value",
+        1.0,
+        D_RAM_SELECT_VALUE_MIN,
+        D_RAM_SELECT_VALUE_MAX,
+    )?;
+    let mut code = 1;
+    for (bit_idx, &select_code) in select_codes.iter().enumerate().take(shape.select_width) {
+        match select_code {
+            2 => code = 2,
+            select_code if select_code != (select_value >> bit_idx) & 1 => return Ok(0),
+            _ => {}
+        }
+    }
+    Ok(code)
+}
+
+fn d_ram_pspice_delays(ctx: &CmContext) -> CmResult<[Value; 6]> {
+    let mut delays = [0.0; 6];
+    for (delay, name) in delays.iter_mut().zip(D_RAM_PSPICE_DELAYS) {
+        let value = ctx.param_or(name, 0.0);
+        if !value.is_finite() {
+            return Err(CmError::InvalidParameter {
+                name: name.to_string(),
+                message: format!("delay must be finite, got {value}"),
+            });
+        }
+        *delay = value.max(D_RAM_READ_DELAY_MIN);
+    }
+    Ok(delays)
+}
+
+/// The delay a `data_out` bit takes from driving `previous` to `target`:
+/// out of Z, into Z, or else between levels, as the address moved it.
+fn d_ram_pspice_delay(delays: [Value; 6], previous: i64, target: i64) -> Value {
+    let [
+        address_rise,
+        address_fall,
+        enable_rise,
+        enable_fall,
+        release_high,
+        release_low,
+    ] = delays;
+    match (previous, target) {
+        (D_RAM_RELEASED, 1) => enable_rise,
+        (D_RAM_RELEASED, 0) => enable_fall,
+        (D_RAM_RELEASED, _) => enable_rise.min(enable_fall),
+        (1, D_RAM_RELEASED) => release_high,
+        (0, D_RAM_RELEASED) => release_low,
+        (_, D_RAM_RELEASED) => release_high.min(release_low),
+        (_, 1) => address_rise,
+        (_, 0) => address_fall,
+        _ => address_rise.min(address_fall),
+    }
+}
+
+/// PSpice's RAM and ROM, `pspice` set, on the same cells. `select` enables
+/// only the outputs: they drive the addressed word while it matches
+/// `select_value`, X while a bit of it is unknown, and let go otherwise. A
+/// write lands as `write_en` falls; a fall from or to X writes X. Each
+/// output bit takes the delay of its own change. The data_in slots hold
+/// what each data_out bit last drove, since a write takes its data as
+/// write_en falls rather than following it.
+fn d_ram_pspice_evaluate_with_state(
+    ctx: &mut CmContext,
+    shape: DMemoryShape,
+    access: DMemoryAccess,
+    inputs: &DMemoryInputCodes,
+    ic: i64,
+    cause: Option<Value>,
+    mut scratch_state: Option<&mut [i64]>,
+) -> CmResult<()> {
+    let delays = d_ram_pspice_delays(ctx)?;
+    let initializing =
+        ctx.time == 0.0 || d_ram_state(ctx, scratch_state.as_deref(), D_RAM_INITIALIZED) == 0;
+    if initializing {
+        d_ram_fill_memory_state(ctx, &mut scratch_state, shape, ic);
+        d_ram_program_memory(ctx, &mut scratch_state, shape);
+    } else {
+        let previous = d_ram_state(ctx, scratch_state.as_deref(), D_RAM_PREV_WRITE_EN);
+        match (previous, access.write_en) {
+            (1, 0) => d_ram_write_word(
+                ctx,
+                &mut scratch_state,
+                shape,
+                access.address_index,
+                &inputs.data,
+            ),
+            (1, 2) | (2, 0) => d_ram_write_word(
+                ctx,
+                &mut scratch_state,
+                shape,
+                access.address_index,
+                &vec![2; shape.word_width],
+            ),
+            _ => {}
+        }
+    }
+
+    let data_start = d_ram_data_start(shape.address_width);
+    for bit in 0..shape.word_width {
+        let target = match access.select {
+            1 => access.address_index.map_or(2, |address_index| {
+                d_ram_memory_state(ctx, scratch_state.as_deref(), shape, address_index, bit)
+            }),
+            0 => D_RAM_RELEASED,
+            _ => 2,
+        };
+        let previous = d_ram_state(ctx, scratch_state.as_deref(), data_start + bit);
+        if !initializing && previous == target {
+            continue;
+        }
+        let delay = if initializing {
+            0.0
+        } else {
+            delay_from_input_event(ctx, cause, d_ram_pspice_delay(delays, previous, target))
+        };
+        let value = if target == D_RAM_RELEASED {
+            d_ram_value_from_code(2, DigitalStrength::HighZ)
+        } else {
+            d_ram_value_from_code(target, DigitalStrength::Strong)
+        };
+        ctx.set_output_digital_vector_element("data_out", bit, value, delay);
+        d_ram_set_state(ctx, &mut scratch_state, data_start + bit, target);
+    }
+    d_ram_set_state(ctx, &mut scratch_state, D_RAM_INITIALIZED, 1);
+    d_ram_set_state(
+        ctx,
+        &mut scratch_state,
+        D_RAM_PREV_WRITE_EN,
+        access.write_en,
+    );
+    Ok(())
+}
+
 impl CodeModel for DigitalRam {
     fn name(&self) -> &str {
         "d_ram"
@@ -644,8 +961,35 @@ impl CodeModel for DigitalRam {
                 ParamSpec::real("address_load", 1.0e-12),
                 ParamSpec::real("select_load", 1.0e-12),
                 ParamSpec::real("enable_load", 1.0e-12),
+                ParamSpec::string("init_file", "").with_description(
+                    "Intel hex file whose bytes fill the cells from address zero's first data \
+                     bit on; it wins over init_data",
+                ),
+                ParamSpec::string("init_data", "").with_description(
+                    "Bits 0, 1 or X that fill the cells from address zero's first data bit on",
+                ),
+                ParamSpec::boolean("pspice", false).with_description(
+                    "Behave as PSpice's RAM and ROM: select enables only the outputs, a write \
+                     lands as write_en falls, and each output bit takes the delay of its change",
+                ),
+                ParamSpec::real("address_rise_delay", 0.0)
+                    .with_description("PSpice mode: address to data, low to high"),
+                ParamSpec::real("address_fall_delay", 0.0)
+                    .with_description("PSpice mode: address to data, high to low"),
+                ParamSpec::real("enable_rise_delay", 0.0)
+                    .with_description("PSpice mode: enable to data, Z to high"),
+                ParamSpec::real("enable_fall_delay", 0.0)
+                    .with_description("PSpice mode: enable to data, Z to low"),
+                ParamSpec::real("release_high_delay", 0.0)
+                    .with_description("PSpice mode: enable to data, high to Z"),
+                ParamSpec::real("release_low_delay", 0.0)
+                    .with_description("PSpice mode: enable to data, low to Z"),
             ]
         })
+    }
+
+    fn input_data_file_parameters(&self) -> &[InputDataFileParameter] {
+        &D_RAM_DATA_FILES
     }
 
     fn can_skip_unchanged_event_inputs(&self) -> bool {
@@ -662,6 +1006,10 @@ impl CodeModel for DigitalRam {
         )?;
         d_ram_integer_param(ctx, "ic", 2.0, D_RAM_IC_MIN, D_RAM_IC_MAX)?;
         let shape = d_ram_cached_shape(ctx)?;
+        let program = d_ram_program(ctx, shape)?;
+        if !program.is_empty() {
+            ctx.set_resource(D_RAM_PROGRAM_RESOURCE, Arc::new(program));
+        }
         ctx.allocate_int_states(d_ram_state_len(shape));
         ctx.set_int_state(D_RAM_INITIALIZED, 0);
         ctx.set_resource(D_RAM_SCRATCH_STATE_RESOURCE, Arc::new(Vec::<i64>::new()));
@@ -677,13 +1025,32 @@ impl CodeModel for DigitalRam {
         let result = (|| {
             d_ram_fill_input_codes(ctx, shape, &mut inputs)?;
             let write_en = d_ram_state_code(ctx.input_digital("write_en").unwrap_or_default());
-            let select = d_ram_select_code(ctx, shape, &inputs.select)?;
+            let pspice = ctx.param("pspice") > 0.5;
+            let select = if pspice {
+                d_ram_pspice_select_code(ctx, shape, &inputs.select)?
+            } else {
+                d_ram_select_code(ctx, shape, &inputs.select)?
+            };
             let address_index = d_ram_address_index(&inputs.address);
             let ic = d_ram_integer_param(ctx, "ic", 2.0, D_RAM_IC_MIN, D_RAM_IC_MAX)?;
             // A read answers the latest change on any input, and is owed its
             // delay after that change rather than after the timepoint.
             let cause = latest_input_event_time(ctx, &["data_in", "address", "write_en", "select"]);
             let read_delay = delay_from_input_event(ctx, cause, d_ram_read_delay(ctx)?);
+            let evaluate_with_state = |ctx: &mut CmContext, scratch: Option<&mut [i64]>| {
+                let access = DMemoryAccess {
+                    write_en,
+                    select,
+                    address_index,
+                };
+                if pspice {
+                    d_ram_pspice_evaluate_with_state(
+                        ctx, shape, access, &inputs, ic, cause, scratch,
+                    )
+                } else {
+                    d_ram_evaluate_with_state(ctx, shape, access, &inputs, ic, read_delay, scratch)
+                }
+            };
 
             if ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe {
                 let mut scratch = {
@@ -692,21 +1059,8 @@ impl CodeModel for DigitalRam {
                         .ok_or_else(|| d_ram_error("scratch state is not initialized"))?;
                     std::mem::take(scratch)
                 };
-                let result = d_ram_fill_state_snapshot(ctx, shape, &mut scratch).and_then(|()| {
-                    d_ram_evaluate_with_state(
-                        ctx,
-                        shape,
-                        DMemoryAccess {
-                            write_en,
-                            select,
-                            address_index,
-                        },
-                        &inputs,
-                        ic,
-                        read_delay,
-                        Some(scratch.as_mut_slice()),
-                    )
-                });
+                let result = d_ram_fill_state_snapshot(ctx, shape, &mut scratch)
+                    .and_then(|()| evaluate_with_state(ctx, Some(scratch.as_mut_slice())));
                 let restore = ctx
                     .resource_make_mut::<DRamScratchStateResource>(D_RAM_SCRATCH_STATE_RESOURCE)
                     .ok_or_else(|| d_ram_error("scratch state is not initialized"))
@@ -719,19 +1073,7 @@ impl CodeModel for DigitalRam {
                     (_, Err(err)) => Err(err),
                 }
             } else {
-                d_ram_evaluate_with_state(
-                    ctx,
-                    shape,
-                    DMemoryAccess {
-                        write_en,
-                        select,
-                        address_index,
-                    },
-                    &inputs,
-                    ic,
-                    read_delay,
-                    None,
-                )
+                evaluate_with_state(ctx, None)
             }
         })();
         d_ram_restore_input_codes(ctx, inputs);
@@ -812,6 +1154,15 @@ mod tests {
                 ("address_load", ParamType::Real, 1.0e-12),
                 ("select_load", ParamType::Real, 1.0e-12),
                 ("enable_load", ParamType::Real, 1.0e-12),
+                ("init_file", ParamType::String, 0.0),
+                ("init_data", ParamType::String, 0.0),
+                ("pspice", ParamType::Boolean, 0.0),
+                ("address_rise_delay", ParamType::Real, 0.0),
+                ("address_fall_delay", ParamType::Real, 0.0),
+                ("enable_rise_delay", ParamType::Real, 0.0),
+                ("enable_fall_delay", ParamType::Real, 0.0),
+                ("release_high_delay", ParamType::Real, 0.0),
+                ("release_low_delay", ParamType::Real, 0.0),
             ]
         );
     }
@@ -1172,5 +1523,121 @@ mod tests {
             DigitalValue::one(),
             "accepted read after rollbackable write probe must see the committed memory"
         );
+    }
+
+    #[test]
+    fn d_ram_init_data_programs_cells_over_ic() {
+        let mut ctx = ram_context();
+        ctx.set_string_param("init_data", "0");
+        DigitalRam.init(&mut ctx).expect("d_ram initializes");
+
+        // Cell 0 is programmed 0; cell 1 keeps ic, 1.
+        evaluate_ram(&mut ctx, 0.0);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::zero(), 0.0));
+        ctx.set_input(
+            "address",
+            InputValue::DigitalVector(vec![DigitalValue::one()]),
+        );
+        evaluate_ram(&mut ctx, 1.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::one(), 2.0e-9));
+    }
+
+    #[test]
+    fn d_ram_refuses_a_program_larger_than_its_cells() {
+        let mut ctx = ram_context();
+        ctx.set_string_param("init_data", "010");
+        assert_invalid_param(DigitalRam.init(&mut ctx), "init_data");
+        let mut ctx = ram_context();
+        ctx.set_string_param("init_data", "0Z");
+        assert_invalid_param(DigitalRam.init(&mut ctx), "init_data");
+    }
+
+    #[test]
+    fn d_ram_reads_intel_hex_bytes_msb_first() {
+        assert_eq!(
+            d_ram_intel_hex_bytes(":020001001234B7\n:00000001FF\n:0100000099\n", 4),
+            Ok(vec![None, Some(0x12), Some(0x34)])
+        );
+        assert_eq!(
+            d_ram_intel_hex_bytes(":020001001234B8\n", 4),
+            Err("line 1: the record's checksum does not match".to_string())
+        );
+        assert_eq!(
+            d_ram_intel_hex_bytes(":020003001234B5\n", 4),
+            Err("line 1: sets byte 4 of a memory of 4 bytes".to_string())
+        );
+    }
+
+    /// PSpice mode: select gates only the outputs, a write lands as
+    /// write_en falls, and each bit takes the delay of its change.
+    #[test]
+    fn d_ram_pspice_mode_writes_as_write_en_falls() {
+        let mut ctx = ram_context();
+        ctx.set_param("pspice", 1.0);
+        ctx.set_param("ic", 2.0);
+        for (name, delay) in D_RAM_PSPICE_DELAYS
+            .iter()
+            .zip([5.0e-9, 3.0e-9, 7.0e-9, 6.0e-9, 2.0e-9, 1.0e-9])
+        {
+            ctx.set_param(name, delay);
+        }
+        ctx.set_input(
+            "select",
+            InputValue::DigitalVector(vec![DigitalValue::zero()]),
+        );
+        DigitalRam.init(&mut ctx).expect("d_ram initializes");
+        evaluate_ram(&mut ctx, 0.0);
+        let released = d_ram_value_from_code(2, DigitalStrength::HighZ);
+        assert_eq!(take_data_out(&mut ctx), (released, 0.0));
+
+        // A write while the outputs are released lands as write_en falls.
+        ctx.set_input_digital("write_en", DigitalValue::one());
+        evaluate_ram(&mut ctx, 1.0e-9);
+        assert!(ctx.take_pending_events().is_empty());
+        ctx.set_input_digital("write_en", DigitalValue::zero());
+        evaluate_ram(&mut ctx, 2.0e-9);
+        assert!(ctx.take_pending_events().is_empty());
+
+        // Out of Z to the written 0 takes enable_fall_delay.
+        ctx.set_input(
+            "select",
+            InputValue::DigitalVector(vec![DigitalValue::one()]),
+        );
+        evaluate_ram(&mut ctx, 3.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::zero(), 6.0e-9));
+
+        // While write_en is high the outputs keep the stored word; the new
+        // one arrives as it falls, after address_rise_delay.
+        ctx.set_input(
+            "data_in",
+            InputValue::DigitalVector(vec![DigitalValue::one()]),
+        );
+        ctx.set_input_digital("write_en", DigitalValue::one());
+        evaluate_ram(&mut ctx, 20.0e-9);
+        assert!(ctx.take_pending_events().is_empty());
+        ctx.set_input_digital("write_en", DigitalValue::zero());
+        evaluate_ram(&mut ctx, 21.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::one(), 5.0e-9));
+
+        // An unknown select drives X; letting go from 1 takes
+        // release_high_delay.
+        ctx.set_input(
+            "select",
+            InputValue::DigitalVector(vec![DigitalValue::unknown()]),
+        );
+        evaluate_ram(&mut ctx, 30.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::unknown(), 3.0e-9));
+        ctx.set_input(
+            "select",
+            InputValue::DigitalVector(vec![DigitalValue::one()]),
+        );
+        evaluate_ram(&mut ctx, 40.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (DigitalValue::one(), 5.0e-9));
+        ctx.set_input(
+            "select",
+            InputValue::DigitalVector(vec![DigitalValue::zero()]),
+        );
+        evaluate_ram(&mut ctx, 50.0e-9);
+        assert_eq!(take_data_out(&mut ctx), (released, 2.0e-9));
     }
 }

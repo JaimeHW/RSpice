@@ -15657,11 +15657,11 @@ mod tests {
     #[test]
     fn pspice_u_unsupported_frontend_families_fail_closed() {
         let err = Netlist::parse(
-            "pspice u ram unsupported slice\n\
-             U1 RAM(1) $G_DPWR $G_DGND addr data IO_STD\n\
+            "pspice u nbtg unsupported slice\n\
+             U1 NBTG $G_DPWR $G_DGND gate sd1 sd2 TGATE IO_STD\n\
              .end\n",
         )
-        .expect_err("RAM lowering is not implemented in this slice");
+        .expect_err("NBTG lowering is not implemented in this slice");
 
         assert!(
             err.to_string().contains("Unsupported PSpice U-device type"),
