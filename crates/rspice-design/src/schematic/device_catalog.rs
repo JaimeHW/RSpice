@@ -430,7 +430,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "One Shot",
         "xspice_one_shot.svg",
         ["monostable", "pulse stretcher", "timer"],
-        Some(ComponentCategory::LogicTiming),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.potentiometer",
