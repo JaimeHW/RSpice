@@ -11,14 +11,15 @@ use crate::circuit::{SourceTimeSide, XyceCoreCompanionMode};
 use std::cell::Cell;
 
 thread_local! {
-    static BEHAVIORAL_ROUNDING_FLOOR: Cell<bool> = const { Cell::new(false) };
+    static BEHAVIORAL_ROUNDING_FLOOR: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Whether the native residual tests of transients run on this thread allow
 /// each row a behavioral source stamps the rounding of the source's value
-/// once the plain test has refused a candidate. Off by default: it goes on
-/// with the compiled kernels' bound, so a compiled and an interpreted run of
-/// one deck are judged alike.
+/// once the plain test has refused a candidate. On by default; a test turns
+/// it off to compare a deck's work with and without it. A compiled kernel's
+/// bound and the interpreter's are the same bit for bit, so a compiled and an
+/// interpreted run of one deck are judged alike.
 #[doc(hidden)]
 pub fn set_behavioral_rounding_floor(enabled: bool) {
     BEHAVIORAL_ROUNDING_FLOOR.set(enabled);

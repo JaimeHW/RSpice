@@ -761,10 +761,6 @@ fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
     };
     let cancelling = deck(&|i| format!("5e7*v(m{i})-2.5e7*(abs(v(m{i})+1.6)-abs(v(m{i})-1.6))"));
     let exact = deck(&|i| format!("5e7*(v(m{i})-max(-1.6,min(1.6,v(m{i}))))"));
-    // The interpreter's bound is the one in force wherever no compiled kernel
-    // supplies its own.
-    #[cfg(feature = "veriloga-native")]
-    rspice_core::engine::set_behavioral_kernels(false);
     let run = |netlist: &Netlist, floor: bool| {
         rspice_core::engine::set_behavioral_rounding_floor(floor);
         let timings = Arc::new(PhaseTimings::default());
@@ -786,9 +782,7 @@ fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
     let twin = run(&exact, false);
     let noisy = run(&cancelling, false);
     let floored = run(&cancelling, true);
-    rspice_core::engine::set_behavioral_rounding_floor(false);
-    #[cfg(feature = "veriloga-native")]
-    rspice_core::engine::set_behavioral_kernels(true);
+    rspice_core::engine::set_behavioral_rounding_floor(true);
     assert!(
         more(noisy, twin),
         "without the floor the cancelling rate takes {noisy:?} (Newton iterations, step \
