@@ -2699,6 +2699,11 @@ pub fn remove_deck(
     let content = &mut *model.workspace.content;
     content.decks.retain(|deck| deck.id != id);
     content.decks_dirty = true;
+    // With no deck left the project lists the generated netlist, which
+    // comes to the front where nothing else is.
+    if content.decks.is_empty() && netlist.shows_nothing() {
+        netlist.generated_closed = false;
+    }
     Ok(name)
 }
 

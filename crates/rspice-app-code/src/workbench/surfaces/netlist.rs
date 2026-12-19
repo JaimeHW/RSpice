@@ -236,6 +236,10 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
             cx.wb.messages(),
         );
     }
+    crate::workbench::chrome::document_bar::code::close_unlisted_generated(
+        cx.model,
+        &mut cx.state.netlist,
+    );
     crate::workbench::documents::netlist_document::prepare(
         cx.model,
         &mut cx.state.netlist,

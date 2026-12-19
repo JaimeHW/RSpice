@@ -258,8 +258,8 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
     let content = &parts.model.workspace.content;
     let netlist = &*parts.netlist;
     let mut rows = Vec::new();
-    // The generated netlist's row stands where its tab would: a design with
-    // nothing in it has the row while no deck is open, and its page says so.
+    // The generated netlist's row follows what the project holds: a deck
+    // project whose design is empty lists none, whichever tabs are open.
     if crate::workbench::chrome::document_bar::code::generated_listed(parts.model, netlist) {
         let generated = messages.text(MessageId::CodeGeneratedNetlist);
         let catalog = &parts.model.sim_setup;

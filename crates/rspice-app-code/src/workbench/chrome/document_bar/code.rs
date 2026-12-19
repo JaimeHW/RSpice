@@ -24,26 +24,41 @@ pub struct NetlistTabsReads<'a> {
     pub(crate) messages: MessageCatalog,
 }
 
-/// Whether the Generated netlist has its place on the page, a row in the
-/// Netlists list and, unless the reader closed it, a tab: whenever the
-/// test's design has parts, no deck has a tab, or it is in front. A design
-/// with nothing in it is shown on its own page, which says so, while no deck
-/// is open.
+/// Whether what the project holds lists the Generated netlist: its test's
+/// design has parts, or the project lists no decks, and its page says the
+/// design has nothing in it yet. Which tabs are open never changes it.
 #[must_use]
-pub fn generated_listed(model: &Model, netlist: &NetlistDocumentState) -> bool {
-    let deck_has_tab = !netlist.decks.is_empty()
-        || !netlist.reading_decks.is_empty()
-        || crate::workbench::documents::deck_files::missing_deck(model, netlist).is_some();
+pub fn generated_in_project(model: &Model) -> bool {
     let nothing_to_netlist = matches!(
         model.netlist_artifacts.generation_refusal,
         Some(crate::state::GenerationRefusal::NothingToNetlist { .. })
     );
-    !nothing_to_netlist || !deck_has_tab || netlist.front == NetlistTab::Generated
+    !nothing_to_netlist || model.workspace.content.decks.is_empty()
 }
 
-/// The Netlist page's tabs, in order: the Generated netlist (pinned, with
-/// one id whether or not anything is built, whenever the test's design has
-/// parts, no deck has a tab or it is in front), each include of the
+/// Whether the Generated netlist has a row in the Netlists list: whenever
+/// the project lists it, and while its tab is open, so a tab is never
+/// without its row.
+#[must_use]
+pub fn generated_listed(model: &Model, netlist: &NetlistDocumentState) -> bool {
+    generated_in_project(model) || !netlist.generated_closed
+}
+
+/// Close the Generated netlist's tab where the project does not list it, a
+/// deck project whose design is empty, once another tab is in front: it
+/// stays open only while it is in front, as Show in netlist puts it. The
+/// page does this as it prepares.
+pub fn close_unlisted_generated(model: &Model, netlist: &mut NetlistDocumentState) {
+    if !netlist.generated_closed
+        && netlist.front != NetlistTab::Generated
+        && !generated_in_project(model)
+    {
+        netlist.generated_closed = true;
+    }
+}
+
+/// The Netlist page's tabs, in order: the Generated netlist (with one id
+/// whether or not anything is built, while its tab is open), each include of the
 /// generated netlist the reader opened, the deck and its open includes (or
 /// the deck whose file is missing, or the deck being read, alone), the open
 /// comparison and the open run input.
@@ -55,7 +70,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         messages,
     } = reads;
     let mut documents = Vec::new();
-    if !netlist.generated_closed && generated_listed(model, netlist) {
+    if !netlist.generated_closed {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(
                 crate::workbench::surfaces::netlist::generation::generated_netlist_id(),

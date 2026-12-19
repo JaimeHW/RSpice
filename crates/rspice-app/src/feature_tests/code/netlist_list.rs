@@ -102,6 +102,54 @@ fn the_list_names_each_deck_by_its_file_and_two_of_one_name_by_their_folders() {
     );
 }
 
+/// The generated netlist's row follows what the project holds, never which
+/// tabs are open: a deck project whose design is empty lists none, nor once
+/// the deck's tab is closed; with no deck left in the project it is listed,
+/// and its page says the design has nothing in it yet.
+#[test]
+fn the_generated_row_follows_what_the_project_holds_not_its_tabs() {
+    let folder = Folder::new();
+    let a = folder.write("a.cir", DECK);
+    let mut app = app_with_deck(&a);
+    app.state.workbench.activate(Workspace::Netlist);
+    let mut replay = Replay::of(app);
+    // The design's build answers that it has nothing to netlist.
+    for _ in 0..10 {
+        replay.frames(Vec::new());
+    }
+    assert_eq!(rows(&replay.frames(Vec::new())), ["a.cir"]);
+
+    let id = open_deck(&replay, "a.cir");
+    let state = &mut replay.app.state;
+    deck_files::close_deck_tab(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        id,
+    );
+    let controls = replay.frames(Vec::new());
+    assert_eq!(rows(&controls), ["a.cir"], "the deck's tab closed");
+    assert!(replay.app.state.code.netlist.shows_nothing());
+
+    let state = &mut replay.app.state;
+    let messages = state.workbench.messages();
+    deck_files::remove_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        id,
+        messages,
+    )
+    .expect("the deck is the project's");
+    let controls = replay.frames(Vec::new());
+    assert_eq!(rows(&controls), ["Generated netlist"], "no deck is left");
+    let netlist = &replay.app.state.code.netlist;
+    assert!(
+        netlist.front == netlist_document::NetlistTab::Generated && !netlist.shows_nothing(),
+        "and the generated netlist is in front"
+    );
+}
+
 /// Decks of one name in folders of one name are told apart by the shortest
 /// end of their folders' paths that differs.
 #[test]
