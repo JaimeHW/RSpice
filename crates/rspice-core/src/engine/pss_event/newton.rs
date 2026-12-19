@@ -26,6 +26,12 @@
 //! - **Events.** Every trial keeps the orbit's event signature (the ordered
 //!   list of the discrete changes a period makes); a step that changes it is
 //!   halved.
+//! - **A free phase.** A code model's angle that nothing feeds back (a
+//!   modulator whose frequency no loop sets) has the multiplier one: every
+//!   start phase gives an orbit. It is held as a coordinate the map leaves
+//!   untouched is, and the orbit must still close in it; one that turns a
+//!   fraction of a turn more than whole turns per period has no steady state
+//!   at that fundamental and is refused by its turn count.
 
 use super::Refusal;
 use super::basis::{CoordinateUnit, DiscreteFingerprint, ShootingBasis};
@@ -123,6 +129,49 @@ pub(super) struct Traversal {
     pub(super) crossings: Vec<(Value, Vec<Value>)>,
     /// Every MNA unknown's largest magnitude over the accepted points.
     pub(super) peaks: Vec<Value>,
+    /// How many turns each of the basis's angles made over the period, in
+    /// [`ShootingBasis::angles`] order.
+    pub(super) turns: Vec<Value>,
+    /// Each of the basis's angles' largest magnitude over the period, read
+    /// in the chart of the period's start, where it does not wrap: the peak
+    /// of its unwrapped integral.
+    pub(super) angle_peaks: Vec<Value>,
+}
+
+/// A code model's angle followed over a traversal's accepted points.
+#[derive(Clone, Copy, Debug, Default)]
+struct AngleTrack {
+    /// The model's reading at the last accepted point, within one turn.
+    last: Option<Value>,
+    /// The first reading.
+    first: Value,
+    /// The angle unwrapped since the first reading: each step's change is
+    /// read within half a turn.
+    unwrapped: Value,
+    /// The largest magnitude of `unwrapped`.
+    peak: Value,
+}
+
+impl AngleTrack {
+    /// Follow the angle to `now`, the model's reading within one turn of
+    /// `modulus`.
+    fn read(&mut self, now: Value, modulus: Value) {
+        match self.last {
+            Some(last) => {
+                let mut change = (now - last).rem_euclid(modulus);
+                if change > 0.5 * modulus {
+                    change -= modulus;
+                }
+                self.unwrapped += change;
+            }
+            None => {
+                self.first = now;
+                self.unwrapped = now;
+            }
+        }
+        self.last = Some(now);
+        self.peak = self.peak.max(self.unwrapped.abs());
+    }
 }
 
 /// A converged inner iteration.
@@ -194,19 +243,25 @@ struct Correction {
     n: usize,
     /// A coordinate the map leaves untouched (its row of `Φ` is the unit
     /// row) is periodic at any value, so it is held and its equation dropped.
+    /// So is an angle whose own multiplier is one, whose start phase nothing
+    /// in the circuit pulls back.
     active: Vec<usize>,
     lu: Option<PssDenseLu>,
 }
 
 impl Correction {
-    fn factor(phi: &[Vec<Value>]) -> Result<Self, SimulationError> {
+    /// `Φ − I` on the coordinates the map moves; `angles` are the indices of
+    /// the basis's angles.
+    fn factor(phi: &[Vec<Value>], angles: &[usize]) -> Result<Self, SimulationError> {
         let n = phi.len();
         let active: Vec<usize> = (0..n)
             .filter(|&row| {
-                !phi[row].iter().enumerate().all(|(column, value)| {
+                let untouched = phi[row].iter().enumerate().all(|(column, value)| {
                     let unit = if row == column { 1.0 } else { 0.0 };
                     (value - unit).abs() <= 1.0e-12
-                })
+                });
+                let free = angles.contains(&row) && (phi[row][row] - 1.0).abs() <= 1.0e-12;
+                !(untouched || free)
             })
             .collect();
         if active.is_empty() {
@@ -239,6 +294,11 @@ impl Correction {
             active,
             lu: Some(lu),
         })
+    }
+
+    /// Whether coordinate `index` is held rather than solved for.
+    fn holds(&self, index: usize) -> bool {
+        !self.active.contains(&index)
     }
 
     /// The correction `Δ` with `(Φ − I)·Δ = −r`.
@@ -301,6 +361,12 @@ impl Orbit<'_> {
             return Err(SimulationError::Aborted);
         }
         let start = self.basis.write(image, z)?;
+        let angles = self.basis.angles();
+        // Each angle's last reading, its first, its value unwrapped since,
+        // each step's change read within half a turn, and that value's peak
+        // magnitude.
+        let turning: std::cell::RefCell<Vec<AngleTrack>> =
+            std::cell::RefCell::new(vec![AngleTrack::default(); angles.len()]);
         let probes = std::cell::RefCell::new(Vec::with_capacity(mesh.len() + 8));
         let peaks: std::cell::RefCell<Vec<Value>> =
             std::cell::RefCell::new(vec![0.0; start.solution.len()]);
@@ -336,6 +402,12 @@ impl Orbit<'_> {
                 for (peak, value) in peaks.borrow_mut().iter_mut().zip(solution) {
                     *peak = peak.max(value.abs());
                 }
+                for (track, angle) in turning.borrow_mut().iter_mut().zip(&angles) {
+                    let Some(instance) = circuit.xspice_instances.get(angle.instance) else {
+                        continue;
+                    };
+                    track.read(instance.accepted_state(angle.slot), angle.modulus);
+                }
                 Ok(())
             };
         let observer: &AcceptedPointObserver<'_> = &observer;
@@ -347,7 +419,8 @@ impl Orbit<'_> {
             Some(observer),
             self.abort,
         )?;
-        let z_end = self.basis.read(&end)?;
+        let mut z_end = self.basis.read(&end)?;
+        self.basis.chart(&mut z_end, z);
         let probes = probes.into_inner();
         let mut events = boundary::events(self.basis, &probes);
         boundary::order_simultaneous(&mut events, self.guard);
@@ -368,6 +441,13 @@ impl Orbit<'_> {
             events,
             crossings,
             peaks: peaks.into_inner(),
+            turns: turning
+                .borrow()
+                .iter()
+                .zip(&angles)
+                .map(|(track, angle)| (track.unwrapped - track.first) / angle.modulus)
+                .collect(),
+            angle_peaks: turning.borrow().iter().map(|track| track.peak).collect(),
         })
     }
 
@@ -377,7 +457,19 @@ impl Orbit<'_> {
         let resolution = match self.basis.unit(index) {
             CoordinateUnit::Volt => self.abstol.0,
             CoordinateUnit::Ampere => self.abstol.1,
-            CoordinateUnit::Model => 0.0,
+            // An angle is the integral of its frequency, wrapped into one
+            // turn. Its test is the one the transient applies to that
+            // integral unwrapped, `θ = idt(f)`: TOL of its peak magnitude
+            // plus ABSTOL. `peak` is read in the chart of the period's start
+            // ([`Self::tolerances`]), where `θ` runs from `z` to `z + k·M` over
+            // `k` turns of `M`: at most `(|k| + 1)·M`, so the test is
+            // TOL·max(|k|, 1)·M to within a factor of two, and ABSTOL holds
+            // where `|k|` is small. The integration error grows with that
+            // run: a ten-turn FM phase misses its integral by 1.3e-5 rad over
+            // the period, within TOL of its 63 rad. An angle error `δ` moves
+            // an output of amplitude `A` by at most `A·δ`, so nothing here
+            // divides by `A`, and amplitude zero is held too.
+            CoordinateUnit::Model | CoordinateUnit::Angle => 0.0,
         };
         (self.config.tolerance * peak)
             .max(resolution)
@@ -387,13 +479,18 @@ impl Orbit<'_> {
     /// Every coordinate's periodicity tolerance over the period `traversal`
     /// took from `z`.
     pub(super) fn tolerances(&self, z: &[Value], traversal: &Traversal) -> Vec<Value> {
+        let angles = self.basis.angles();
         z.iter()
             .zip(&traversal.z_end)
             .enumerate()
             .map(|(index, (start, end))| {
-                let peak = traversal
-                    .peaks
-                    .get(index)
+                // An angle's peak is its unwrapped one, and its end is read in
+                // the start's chart already.
+                let over_period = match angles.iter().position(|angle| angle.index == index) {
+                    Some(place) => traversal.angle_peaks.get(place),
+                    None => traversal.peaks.get(index),
+                };
+                let peak = over_period
                     .copied()
                     .unwrap_or(0.0)
                     .max(start.abs())
@@ -605,6 +702,12 @@ impl Orbit<'_> {
         reuse: Option<(Vec<Vec<Value>>, bool)>,
     ) -> Result<Solved, SolveFailure> {
         let (mut z, mut traversal) = (z, traversal);
+        let angles: Vec<usize> = self
+            .basis
+            .angles()
+            .iter()
+            .map(|angle| angle.index)
+            .collect();
         let mut phi = reuse;
         // Whether `phi` was formed at `z`.
         let mut fresh = false;
@@ -628,8 +731,28 @@ impl Orbit<'_> {
                 phi = Some(self.jacobian(image, &z, &traversal, mesh)?);
                 fresh = true;
             }
-            let correction = Correction::factor(&phi.as_ref().expect("a Jacobian").0)?;
+            let correction = Correction::factor(&phi.as_ref().expect("a Jacobian").0, &angles)?;
             let delta = correction.solve(&residual);
+            // A free angle that the period leaves a fraction of a turn from
+            // where it started, once everything else has closed, turns a
+            // number of times the fundamental does not hold: no correction
+            // reaches it. A Jacobian formed at the point judges it.
+            let open = angles.iter().copied().find(|&index| {
+                correction.holds(index) && residual[index].abs() > tolerances[index]
+            });
+            if let Some(open) = open {
+                let rest_closed = (0..residual.len())
+                    .filter(|&index| index != open && !angles.contains(&index))
+                    .all(|index| residual[index].abs() <= tolerances[index])
+                    && scaled_max(&delta, &tolerances) <= 1.0;
+                if rest_closed {
+                    if !fresh {
+                        phi = None;
+                        continue;
+                    }
+                    return Err(self.refuse_turning(&traversal, open).into());
+                }
+            }
             if scaled <= 1.0 && scaled_max(&delta, &tolerances) <= 1.0 {
                 let (jacobian, exact) = phi.expect("a Jacobian");
                 return Ok(Solved {
@@ -785,6 +908,47 @@ impl Orbit<'_> {
                 }
             }
         }
+    }
+
+    /// The refusal for a free angle, coordinate `index`, that `traversal`
+    /// leaves a fraction of a turn from where it started.
+    fn refuse_turning(&self, traversal: &Traversal, index: usize) -> SimulationError {
+        let angles = self.basis.angles();
+        let place = angles.iter().position(|angle| angle.index == index);
+        let turns = place
+            .and_then(|place| traversal.turns.get(place))
+            .copied()
+            .unwrap_or(0.0)
+            .abs();
+        let instance = place.and_then(|place| {
+            traversal
+                .end
+                .circuit
+                .xspice_instances
+                .get(angles[place].instance)
+        });
+        let (model, name) = instance.map_or(("A code model", "?"), |instance| {
+            (instance.model_name(), instance.name.as_str())
+        });
+        let period = match (traversal.accepted.first(), traversal.accepted.last()) {
+            (Some(first), Some(last)) => last.time - first.time,
+            _ => 0.0,
+        };
+        // Enough decimals that a count a hair off a whole number does not
+        // print as one.
+        let count = (2..=9)
+            .map(|decimals| format!("{turns:.decimals$}"))
+            .find(|text| {
+                text.parse::<Value>()
+                    .is_ok_and(|value| value.fract() != 0.0)
+            })
+            .unwrap_or_else(|| format!("{turns}"));
+        SimulationError::Circuit(format!(
+            "{model} '{name}' turns {count} times in one period of the {} fundamental, so its \
+             phase cannot repeat at that fundamental. Choose a fundamental whose period holds a \
+             whole number of its turns.",
+            super::hertz(1.0 / period)
+        ))
     }
 
     /// The refusal for an iteration that cannot keep the held orbit's events.

@@ -724,7 +724,7 @@ impl CodeModel for LogicModel {
             busy |= ramping;
             words.push((ramp, u64::from(ramping)));
             if slews {
-                reals.push((name, source));
+                reals.push((name, source, None));
             }
         }
         Some(XspiceEventState { words, reals, busy })
@@ -839,9 +839,8 @@ impl CodeModel for LogicModel {
                     )
                 };
                 XspiceEventSource {
-                    drive,
+                    drives: vec![(drive, stage.source_conductance(to))],
                     slot,
-                    conductance: stage.source_conductance(to),
                     carried,
                     intervals,
                     dated: switched.then_some(since),

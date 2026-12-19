@@ -227,13 +227,17 @@ struct Saltation {
     last: usize,
 }
 
+/// The rows of a driven port's positive and negative nodes, and its
+/// conductance.
+type SourceDrive = ((Option<usize>, Option<usize>), Value);
+
 /// A code model source over one step:
 /// `δq_end = carried·δq_start + Σ_p rate_p·δτ_p + start·δx_start +
-/// end·δx_end`, the port's current moving by `conductance·δq_end`.
+/// end·δx_end`, each port it drives moving its current by
+/// `conductance·δq_end`.
 struct SourceStep {
-    /// The rows of the port's positive and negative nodes.
-    rows: (Option<usize>, Option<usize>),
-    conductance: Value,
+    /// Each port the source drives.
+    drives: Vec<SourceDrive>,
     carried: Value,
     /// Each instant that moves the source over the step, and how far.
     instants: Vec<(usize, Value)>,
@@ -245,7 +249,7 @@ struct SourceStep {
     /// `∂q_end/∂t_end`, every other time held: how an instant the step
     /// ends at moves the source.
     end_rate: Value,
-    /// Where `end` feeds the step's own balance back through `conductance`:
+    /// Where `end` feeds the step's own balance back through the drives:
     /// `ζ = A⁻¹·u`, `u` the balance one unit of the source adds, and
     /// `1 − end·ζ`.
     coupling: Option<(Vec<Value>, Value)>,
@@ -363,7 +367,10 @@ impl SourceStep {
         }
         instants.retain(|&(_, value)| value != 0.0);
         if !source.carried.is_finite()
-            || !source.conductance.is_finite()
+            || listed
+                .drives
+                .iter()
+                .any(|(_, conductance)| !conductance.is_finite())
             || instants.iter().any(|(_, value)| !value.is_finite())
             || start
                 .iter()
@@ -373,8 +380,13 @@ impl SourceStep {
             return None;
         }
         Some(Self {
-            rows: (row(listed.drive.0), row(listed.drive.1)),
-            conductance: source.conductance,
+            drives: listed
+                .drives
+                .iter()
+                .map(|&((positive, negative), conductance)| {
+                    ((row(positive), row(negative)), conductance)
+                })
+                .collect(),
             carried: source.carried,
             instants,
             start,
@@ -384,24 +396,40 @@ impl SourceStep {
         })
     }
 
-    /// Add to `rhs` the balance `q` of the source adds: the port's current
-    /// moves by `conductance·q`, out of its positive node.
+    /// Whether the source moves the current of any port it drives.
+    fn drives_any(&self) -> bool {
+        self.drives
+            .iter()
+            .any(|&(_, conductance)| conductance != 0.0)
+    }
+
+    /// Add to `rhs` the balance `q` of the source adds: each driven port's
+    /// current moves by `conductance·q`, out of its positive node.
     fn stamp(&self, rhs: &mut [Value], q: Value) {
-        let current = self.conductance * q;
-        if let Some(row) = self.rows.0 {
-            rhs[row] -= current;
-        }
-        if let Some(row) = self.rows.1 {
-            rhs[row] += current;
+        for &((positive, negative), conductance) in &self.drives {
+            let current = conductance * q;
+            if let Some(row) = positive {
+                rhs[row] -= current;
+            }
+            if let Some(row) = negative {
+                rhs[row] += current;
+            }
         }
     }
 
     /// What the balance `stamp` adds reads of `adjoint`: the transpose of
     /// [`SourceStep::stamp`] for a unit `q`.
     fn stamp_transposed(&self, adjoint: &[Value]) -> Value {
-        let positive = self.rows.0.map_or(0.0, |row| adjoint[row]);
-        let negative = self.rows.1.map_or(0.0, |row| adjoint[row]);
-        self.conductance * (negative - positive)
+        let mut reads = self
+            .drives
+            .iter()
+            .map(|&((positive, negative), conductance)| {
+                let positive = positive.map_or(0.0, |row| adjoint[row]);
+                let negative = negative.map_or(0.0, |row| adjoint[row]);
+                conductance * (negative - positive)
+            });
+        let first = reads.next().unwrap_or(0.0);
+        reads.fold(first, |total, read| total + read)
     }
 
     /// `end·δx`.
@@ -1058,7 +1086,8 @@ impl Orbit<'_> {
             }
             // One source at most may read the step's end and drive it too.
             let mut coupled = (0..step_sources.len()).filter(|&source| {
-                step_sources[source].conductance != 0.0 && !step_sources[source].end.is_empty()
+                let source = &step_sources[source];
+                source.drives_any() && !source.end.is_empty()
             });
             let coupled = match (coupled.next(), coupled.next()) {
                 (_, Some(_)) => return Ok(None),
@@ -1610,7 +1639,7 @@ impl Recurrence {
                 next.push(q);
             }
         }
-        let driven = step.sources.iter().any(|source| source.conductance != 0.0);
+        let driven = step.sources.iter().any(SourceStep::drives_any);
         match (forcing, driven) {
             (None, false) => solve(rhs, x)?,
             (forcing, _) => {

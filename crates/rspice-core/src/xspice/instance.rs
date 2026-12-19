@@ -1036,12 +1036,12 @@ impl Clone for SharedXspiceInstance {
     }
 }
 
-/// An [`super::XspiceEventSource`] with the nodes `(positive, negative)` its
-/// port drives, and those each input it reads is across with its partials
-/// there.
+/// An [`super::XspiceEventSource`] with the nodes `(positive, negative)`
+/// each port it drives is across with that port's conductance, and those
+/// each input it reads is across with its partials there.
 #[derive(Debug, Clone)]
 pub(crate) struct EventSourceNodes {
-    pub(crate) drive: (usize, usize),
+    pub(crate) drives: Vec<((usize, usize), Value)>,
     pub(crate) inputs: Vec<((usize, usize), Value, Value)>,
     pub(crate) source: super::XspiceEventSource,
 }
@@ -2163,7 +2163,11 @@ impl XspiceInstance {
             .event_sources(start, end, times)
             .into_iter()
             .map(|source| {
-                let drive = self.port_nodes(source.drive)?;
+                let drives = source
+                    .drives
+                    .iter()
+                    .map(|&(port, conductance)| Some((self.port_nodes(port)?, conductance)))
+                    .collect::<Option<Vec<_>>>()?;
                 let inputs = source
                     .inputs
                     .iter()
@@ -2172,7 +2176,7 @@ impl XspiceInstance {
                     })
                     .collect::<Option<Vec<_>>>()?;
                 Some(EventSourceNodes {
-                    drive,
+                    drives,
                     inputs,
                     source,
                 })
@@ -2367,6 +2371,19 @@ impl XspiceInstance {
     #[doc(hidden)]
     pub fn set_transient_run_context(&mut self, tstep: Option<Value>, tstop: Option<Value>) {
         self.context.set_transient_run_context(tstep, tstop);
+    }
+
+    /// Whether the run evaluating this instance is a segment continued from
+    /// a captured image over a locked mesh
+    /// ([`super::CmContext::is_segment_from_image`]).
+    pub(crate) fn segment_from_image(&self) -> bool {
+        self.context.is_segment_from_image()
+    }
+
+    /// Mark the run evaluating this instance as a segment continued from a
+    /// captured image over a locked mesh, or not.
+    pub(crate) fn set_segment_from_image(&mut self, segment: bool) {
+        self.context.set_segment_from_image(segment);
     }
 
     /// Set the transient companion coefficients supplied by the owning engine.

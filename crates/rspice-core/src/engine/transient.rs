@@ -5682,6 +5682,7 @@ impl Engine {
             );
             circuit.set_xspice_transient_context(source_basis.tstep, source_basis.tstop);
         }
+        circuit.set_xspice_segment_from_image(image.is_some());
 
         // `.TRAN ... UIC` skips the operating point: integration starts
         // from zero everywhere except user-supplied .IC node voltages

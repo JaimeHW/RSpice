@@ -17,6 +17,11 @@
 //!
 //! A retained Verilog-A variable whose accepted value is an exact integer is
 //! discrete: a level an event block set (an output state, a count, a flag).
+//!
+//! A code model's angle (a modulator's phase) is kept within one turn, so
+//! its end is read in the chart of its start: the start plus the turn's
+//! wrapped difference. The map is continuous there, with no jump of a whole
+//! turn, and a period that holds whole turns closes.
 
 use super::EVENT_BASIS_PREFIX;
 use crate::engine::SimulationError;
@@ -30,6 +35,8 @@ pub(super) enum CoordinateUnit {
     Ampere,
     /// A Verilog-A state or variable, in the units its module gives it.
     Model,
+    /// A code model's angle in radians, held to the card's TOL in radians.
+    Angle,
 }
 
 impl CoordinateUnit {
@@ -39,8 +46,30 @@ impl CoordinateUnit {
             Self::Volt => value.abs().max(1.0),
             Self::Ampere => value.abs().max(1.0e-3),
             Self::Model => value.abs().max(1.0e-12),
+            // A radian, wherever in the turn the angle stands.
+            Self::Angle => 1.0,
         }
     }
+}
+
+/// `difference` reduced into `(−modulus/2, modulus/2]`.
+fn wrapped(difference: Value, modulus: Value) -> Value {
+    let half = 0.5 * modulus;
+    let reduced = (difference + half).rem_euclid(modulus) - half;
+    if reduced == -half { half } else { reduced }
+}
+
+/// A carried code model's angle coordinate.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AngleCoordinate {
+    /// Its index in `z`.
+    pub(super) index: usize,
+    /// Index among the circuit's code model instances.
+    pub(super) instance: usize,
+    /// Its accepted-state slot.
+    pub(super) slot: usize,
+    /// One turn.
+    pub(super) modulus: Value,
 }
 
 /// What an accepted point holds of the discrete state and of the events
@@ -84,8 +113,8 @@ impl Probe {
 struct CodeModelCoordinates {
     /// Index among the circuit's code model instances.
     instance: usize,
-    /// Accepted-state slots in `z`.
-    slots: Vec<usize>,
+    /// Accepted-state slots in `z`, each with the modulus of an angle.
+    slots: Vec<(usize, Option<Value>)>,
 }
 
 /// One runtime Verilog-A instance's place in `z`.
@@ -338,11 +367,15 @@ impl ShootingBasis {
                     .map(|(word, _)| format!("{}: {word}", instance.name)),
             );
             let mut slots = Vec::with_capacity(state.reals.len());
-            for (real, slot) in state.reals {
-                slots.push(slot);
+            for (real, slot, modulus) in state.reals {
+                slots.push((slot, modulus));
                 self.names
                     .push(format!("{EVENT_BASIS_PREFIX}{}: {real}", instance.name));
-                self.units.push(CoordinateUnit::Volt);
+                self.units.push(if modulus.is_some() {
+                    CoordinateUnit::Angle
+                } else {
+                    CoordinateUnit::Volt
+                });
             }
             self.code_models.push(CodeModelCoordinates {
                 instance: index,
@@ -359,8 +392,42 @@ impl ShootingBasis {
     pub(super) fn code_model_slots(&self) -> Vec<(usize, usize)> {
         self.code_models
             .iter()
-            .flat_map(|model| model.slots.iter().map(|&slot| (model.instance, slot)))
+            .flat_map(|model| model.slots.iter().map(|&(slot, _)| (model.instance, slot)))
             .collect()
+    }
+
+    /// The carried code models' angle coordinates, in `z` order.
+    pub(super) fn angles(&self) -> Vec<AngleCoordinate> {
+        let first = self.dimension() - self.code_model_reals();
+        self.code_models
+            .iter()
+            .flat_map(|model| {
+                model
+                    .slots
+                    .iter()
+                    .map(move |&(slot, modulus)| (model.instance, slot, modulus))
+            })
+            .enumerate()
+            .filter_map(|(offset, (instance, slot, modulus))| {
+                Some(AngleCoordinate {
+                    index: first + offset,
+                    instance,
+                    slot,
+                    modulus: modulus?,
+                })
+            })
+            .collect()
+    }
+
+    /// `end`, coordinates read at a period's end, with each angle read in
+    /// the chart of `start`, where the period began: the start plus the
+    /// wrapped difference.
+    pub(super) fn chart(&self, end: &mut [Value], start: &[Value]) {
+        for angle in self.angles() {
+            if let (Some(end), Some(&start)) = (end.get_mut(angle.index), start.get(angle.index)) {
+                *end = start + wrapped(*end - start, angle.modulus);
+            }
+        }
     }
 
     /// How many coordinates the carried code models hold.
@@ -521,7 +588,7 @@ impl ShootingBasis {
                 model
                     .slots
                     .iter()
-                    .map(|&slot| instance.accepted_state(slot)),
+                    .map(|&(slot, _)| instance.accepted_state(slot)),
             );
         }
         if z.len() != self.dimension() {
@@ -592,8 +659,10 @@ impl ShootingBasis {
                 .get_mut(model.instance)
                 .ok_or_else(|| SimulationError::Circuit("a code model left the orbit".to_string()))?
                 .make_mut();
-            for &slot in &model.slots {
-                instance.set_accepted_state(slot, z[cursor]);
+            for &(slot, modulus) in &model.slots {
+                // An angle is stored within its turn, as the model keeps it.
+                let value = modulus.map_or(z[cursor], |modulus| z[cursor].rem_euclid(modulus));
+                instance.set_accepted_state(slot, value);
                 cursor += 1;
             }
             instance.restart_event_inputs(&written.solution);

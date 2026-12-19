@@ -569,6 +569,9 @@ pub struct CmContext {
     transient_step_hint: Option<Value>,
     /// Final transient stop time for code models that need circuit run context.
     transient_stop_time: Option<Value>,
+    /// Whether the run is a segment continued from a captured image over a
+    /// locked mesh; see [`Self::is_segment_from_image`].
+    segment_from_image: bool,
     /// Temperature in Kelvin
     pub temperature: Value,
     /// ngspice-compatible transient ramp time for analog code models.
@@ -840,6 +843,7 @@ impl CmContext {
             xyce_one_step_order2: false,
             transient_step_hint: None,
             transient_stop_time: None,
+            segment_from_image: false,
             temperature: 300.15, // 27°C
             ramptime: 0.0,
             digital_delay_type: None,
@@ -928,6 +932,19 @@ impl CmContext {
     /// Transient print-step/max-step hint, when evaluation is running inside `.tran`.
     pub fn transient_step_hint(&self) -> Option<Value> {
         self.transient_step_hint
+    }
+
+    /// Whether the run is a segment continued from a captured image over a
+    /// locked mesh, as a periodic analysis runs each period: its steps are
+    /// the mesh's, so a breakpoint asked for only to pace the steps of a free
+    /// run adds a point the mesh does not hold.
+    pub fn is_segment_from_image(&self) -> bool {
+        self.segment_from_image
+    }
+
+    /// Mark the run as a segment continued from a captured image, or not.
+    pub(crate) fn set_segment_from_image(&mut self, segment: bool) {
+        self.segment_from_image = segment;
     }
 
     /// Set transient run context for models with ngspice run-context defaults.
@@ -2647,6 +2664,7 @@ impl CmContext {
             xyce_one_step_order2,
             transient_step_hint,
             transient_stop_time,
+            segment_from_image,
             temperature,
             ramptime,
             digital_delay_type,
@@ -2701,6 +2719,7 @@ impl CmContext {
         self.xyce_one_step_order2 = *xyce_one_step_order2;
         self.transient_step_hint = *transient_step_hint;
         self.transient_stop_time = *transient_stop_time;
+        self.segment_from_image = *segment_from_image;
         self.temperature = *temperature;
         self.ramptime = *ramptime;
         self.digital_delay_type = *digital_delay_type;

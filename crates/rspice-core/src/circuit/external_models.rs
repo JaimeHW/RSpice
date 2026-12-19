@@ -1155,6 +1155,17 @@ impl CircuitData {
         self.analog_touched_nodes = Some(touched);
     }
 
+    /// Mark the run as a segment continued from a captured image over a
+    /// locked mesh, or not, on every XSPICE instance that is not marked so
+    /// already.
+    pub(crate) fn set_xspice_segment_from_image(&mut self, segment: bool) {
+        for instance in &mut self.xspice_instances {
+            if instance.segment_from_image() != segment {
+                instance.make_mut().set_segment_from_image(segment);
+            }
+        }
+    }
+
     /// Set transient run context on all XSPICE instances.
     pub(crate) fn set_xspice_transient_context(&mut self, tstep: Value, tstop: Value) {
         let tstep = (tstep.is_finite() && tstep > 0.0).then_some(tstep);

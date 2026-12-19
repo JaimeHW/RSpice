@@ -699,8 +699,11 @@ impl XspiceCheckpointSupport {
 pub struct XspiceEventState {
     /// Each discrete word, named, and its value.
     pub words: Vec<(&'static str, u64)>,
-    /// Each real coordinate, named, and its accepted-state slot.
-    pub reals: Vec<(&'static str, usize)>,
+    /// Each real coordinate, named, its accepted-state slot, and the
+    /// modulus of an angle the model keeps within one turn (`None` for any
+    /// other real). The period map reads an angle's end in the chart of its
+    /// start, so a turn the model wraps away is no jump in the map.
+    pub reals: Vec<(&'static str, usize, Option<Value>)>,
     /// Whether an output change is pending or an output ramp is in flight
     /// here, so no period boundary may lie here.
     pub busy: bool,
@@ -713,13 +716,12 @@ pub struct XspiceEventState {
 /// ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XspiceEventSource {
-    /// The output port whose current the source sets.
-    pub drive: &'static str,
+    /// Each output port whose current the source sets, and how that current
+    /// moves with the source at the step's end; zero where the current reads
+    /// it through an input's partial instead.
+    pub drives: Vec<(&'static str, Value)>,
     /// The accepted-state slot that holds the source.
     pub slot: usize,
-    /// How the port's current moves with the source at the step's end; zero
-    /// where the current reads it through an input's partial instead.
-    pub conductance: Value,
     /// `∂source_end/∂source_start`.
     pub carried: Value,
     /// `∂source_end/∂` the length of each interval the source moved over in

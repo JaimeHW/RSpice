@@ -4410,3 +4410,279 @@ fn pnoise_names_noise_that_reaches_a_comparators_threshold_through_nodes_without
     }
     assert!(!refusal.contains("shooting points"), "{refusal}");
 }
+
+/// A modulator at a constant 1 MHz, its `cos` output behind its 1 Ω ROUT
+/// into 1 kΩ and 1 nF. Nothing feeds its phase back, so every start phase
+/// gives an orbit, and the period of the 100 kHz fundamental holds ten of
+/// its turns.
+const OPEN_LOOP_MODULATOR: &str = "open-loop modulator
+A1 0 0 0 0 0 c 0 0 MODULATOR mark=1Meg space=500k
+R1 c out 1k
+C1 out 0 1n
+.options timeint reltol=1e-5 abstol=1e-9
+.end
+";
+
+/// The solved coordinate named `name` of an event orbit.
+fn solved_coordinate(event: &super::EventPss, name: &str) -> Value {
+    let index = event
+        .basis
+        .iter()
+        .position(|candidate| {
+            candidate
+                .trim_start_matches(super::EVENT_BASIS_PREFIX)
+                .eq_ignore_ascii_case(name)
+        })
+        .unwrap_or_else(|| panic!("{name} is a coordinate of {:?}", event.basis));
+    event.state[index]
+}
+
+/// Event shooting carries the modulator's phase as an angle, holds the
+/// start phase nothing pulls back, and closes the orbit on whole turns. The
+/// load's response to `A·cos(φ₀ + 2πft)` is
+/// `Re[A·e^{iφ(t)} / (1 + iω(R + ROUT)C)]`, with `φ₀` the solved phase at
+/// the boundary, and the orbit is held to the deck's TIMEINT tolerance:
+/// RELTOL of the output's peak and its ABSTOL.
+#[test]
+fn event_shooting_carries_a_modulators_phase_into_an_rc_as_its_closed_form() {
+    let netlist = Netlist::parse(OPEN_LOOP_MODULATOR).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("event shooting carries the modulator");
+    let result = &event.analysis.result;
+    let start = solved_coordinate(&event, "A1: phase");
+    let boundary = event.certification.boundary_phase;
+    let omega = 2.0 * std::f64::consts::PI * 1.0e6;
+    let response = Complex64::new(1.0, 0.0) / Complex64::new(1.0, omega * 1001.0 * 1.0e-9);
+    let closed = |time: Value| {
+        let phase = start + omega * (time - boundary);
+        (Complex64::from_polar(1.0, phase) * response).re
+    };
+    let worst = result
+        .time
+        .iter()
+        .zip(waveform(result, "out"))
+        .map(|(&time, &value)| (value - closed(time)).abs())
+        .fold(0.0, Value::max);
+    let peak = response.norm();
+    let allowed = 1.0e-5 * peak + 1.0e-9;
+    eprintln!(
+        "open loop: {} points, start phase {start}, |V(out) - closed form| = {worst:e} V of \
+         {allowed:e} V",
+        result.time.len()
+    );
+    assert!(
+        worst <= allowed,
+        "|V(out) - closed form| = {worst:e} V, beyond the {allowed:e} V the deck's tolerance \
+         allows on its {peak} V peak"
+    );
+}
+
+/// The same modulator at 1.037 MHz turns 10.37 times in a period of the
+/// 100 kHz fundamental: its phase never repeats there, and the refusal says
+/// so by its count.
+#[test]
+fn a_modulator_turning_a_fraction_of_a_turn_more_than_whole_turns_is_refused_by_its_count() {
+    let deck = OPEN_LOOP_MODULATOR.replace("mark=1Meg", "mark=1.037Meg");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let refusal = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect_err("a fractional turn has no orbit")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "MODULATOR 'A1' turns 10.37 times in one period of the 100 kHz fundamental, so its \
+             phase cannot repeat at that fundamental. Choose a fundamental whose period holds a \
+             whole number of its turns."
+        ),
+        "{refusal}"
+    );
+}
+
+/// The open-loop modulator with its AM input held at zero: no output moves
+/// with the phase, which nothing pulls back, and the angle's test divides by
+/// no amplitude, so the orbit is the load at rest, to the deck's ABSTOL.
+#[test]
+fn a_modulator_at_zero_amplitude_holds_its_phase_and_drives_nothing() {
+    let deck = OPEN_LOOP_MODULATOR.replace("A1 0 0 0 0 0 c 0 0", "VAM am 0 0\nA1 0 am 0 0 0 c 0 0");
+    assert!(deck.contains("VAM"), "the AM input is held at zero");
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("a silent modulator has an orbit");
+    let worst = waveform(&event.analysis.result, "out")
+        .iter()
+        .fold(0.0, |worst: Value, value| worst.max(value.abs()));
+    assert!(worst <= 1.0e-9, "V(out) reaches {worst:e} V");
+}
+
+/// A modulator swept by FM between 800 kHz and 1.2 MHz at the 100 kHz
+/// fundamental, its `cos` output behind ROUT into 1 kΩ alone, so that node
+/// reads the phase at every accepted point:
+/// `V(c) = 1000/1001·cos φ`. The frequency is `1 MHz + 200 kHz·sin ω_m t`,
+/// ten turns a period, and the phase from the boundary is its integral,
+/// `φ_b + 2π·(1 MHz·Δt − (200 kHz/ω_m)·Δcos ω_m t)`.
+///
+/// The phase follows the frequency by the trapezoid, whose step `h` misses
+/// the integral by at most `h³/12·max|φ‴|`, `φ‴ = 2π·200 kHz·ω_m²·sin`. The
+/// bound at each point is the sum over the steps from the boundary plus the
+/// period's closure, times the node's 1000/1001, with the traversal's Newton
+/// tolerance (a millionth) beside it. The closure is the angle's tolerance,
+/// TOL of the peak of its unwrapped integral plus ABSTOL: the orbit's point
+/// at the boundary meets the period's end only that closely. FM comes from a voltage the period starts from, so the phase's
+/// row of the map is not the unit row; its multiplier is one all the same,
+/// and it is held as a free phase.
+#[test]
+fn event_shooting_follows_a_frequency_modulated_phase_to_its_integral() {
+    let deck = "fm modulator
+VF fm 0 SIN(0.5 0.5 100k)
+A1 fm 0 0 0 0 c 0 0 MODULATOR mark=1.2Meg space=800k
+R1 c 0 1k
+R2 fm y 1k
+C2 y 0 1n
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let period = 10.0e-6;
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("event shooting carries the swept modulator");
+    let result = &event.analysis.result;
+    let start = solved_coordinate(&event, "A1: phase");
+    let boundary = event.certification.boundary_phase;
+    let tau = std::f64::consts::TAU;
+    let omega = tau * 100.0e3;
+    let phase = |time: Value| {
+        start
+            + tau
+                * (1.0e6 * (time - boundary)
+                    - 200.0e3 / omega * ((omega * time).cos() - (omega * boundary).cos()))
+    };
+    let third = tau * 200.0e3 * omega * omega;
+    // The period closes the held phase to the angle's tolerance, TOL of the
+    // peak of its unwrapped integral plus ABSTOL. The phase only rises, so
+    // that peak is the start plus its ten turns.
+    let closure = config.tolerance * (start + 10.0 * tau) + config.abstol;
+    // Each point by its time after the boundary, round the period.
+    let mut points: Vec<(Value, Value)> = result
+        .time
+        .iter()
+        .zip(waveform(result, "c"))
+        .map(|(&time, &value)| ((time - boundary).rem_euclid(period), value))
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut previous, mut missed, mut worst) = (0.0, 0.0, (0.0, 0.0));
+    for &(after, value) in &points {
+        let h = after - previous;
+        missed += h * h * h / 12.0 * third;
+        previous = after;
+        let allowed = 1000.0 / 1001.0 * (missed + closure) + 1.0e-6;
+        let error = (value - 1000.0 / 1001.0 * phase(boundary + after).cos()).abs();
+        if error / allowed > worst.0 {
+            worst = (error / allowed, error);
+        }
+    }
+    eprintln!(
+        "fm: {} points, start phase {start}, worst |V(c) - closed form| = {:e} V, {} of its \
+         bound, {missed:e} rad over the period",
+        points.len(),
+        worst.1,
+        worst.0
+    );
+    assert!(
+        worst.0 <= 1.0,
+        "V(c) misses the integral by {:e} V, {} times the trapezoid's bound",
+        worst.1,
+        worst.0
+    );
+}
+
+/// A start phase just below a whole turn, on a period that holds ten turns
+/// and `η = 2e-9` rad: the model wraps its phase past zero, and the period
+/// map reads the end in the start's chart, so the period moves the angle by
+/// `η` and not by a turn. The deck's frequency sets `η`; the period's steps
+/// add it to roundoff, an ulp of a turn for each of the traversal's steps.
+#[test]
+fn a_modulators_phase_is_read_across_its_wrap_in_the_chart_of_its_start() {
+    let eta = 2.0e-9;
+    let tau = std::f64::consts::TAU;
+    let mark = 1.0e6 * (1.0 + eta / (10.0 * tau));
+    let deck = OPEN_LOOP_MODULATOR.replace("mark=1Meg", &format!("mark={mark:.17e}"));
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(100.0e3).with_tstab(20.0e-6);
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, mesh) = (&prepared.image, &prepared.mesh);
+    let mut z = prepared.basis.read(image).expect("coordinates");
+    let angle = prepared.basis.angles()[0].index;
+    z[angle] = tau - 1.0e-9;
+    let traversal = orbit.traverse(image, &z, mesh).expect("one period");
+    let raw = prepared
+        .basis
+        .read(&traversal.end)
+        .expect("the end's coordinates")[angle];
+    let moved = traversal.z_end[angle] - z[angle];
+    let roundoff = traversal.accepted.len() as Value * Value::EPSILON * tau;
+    eprintln!(
+        "wrap: start {}, stored end {raw}, read end {}, moved {moved:e} rad against {eta:e}, \
+         {} turns, roundoff {roundoff:e}",
+        z[angle], traversal.z_end[angle], traversal.turns[0]
+    );
+    assert!(raw < 1.0e-6, "the model wraps its phase past zero: {raw}");
+    assert!(
+        (moved - eta).abs() <= roundoff,
+        "the period moves the angle by {moved:e} rad, not {eta:e}"
+    );
+    assert!(
+        (traversal.turns[0] - 10.0).abs() <= 1.0e-9,
+        "{} turns",
+        traversal.turns[0]
+    );
+}
+
+/// A modulator whose FM an RC filters and whose AM a sine sets, driving
+/// both outputs into RC loads: the recurrence carries its phase through the
+/// filtered FM at both ends of each step, and through both drives.
+fn swept_quadrature_modulator() -> &'static str {
+    "swept quadrature modulator
+VS src 0 SIN(0.5 0.3 100k)
+RF src fm 1k
+CF fm 0 1n
+VA am 0 SIN(1 0.2 100k 0 0 30)
+A1 fm am 0 0 0 c s 0 MODULATOR mark=1.2Meg space=800k
+R1 c oc 1k
+C1 oc 0 1n
+R2 s os 2k
+C2 os 0 470p
+.end
+"
+}
+
+/// Central differences of relative step `h` err by their truncation `c·h²`
+/// and their rounding `ρ/h`. Between steps of 1e-3 and 3e-4 they change by
+/// 8.7e-7 of the largest entry, at most `c` = 0.96; from 3e-4 to 1e-4 the
+/// change, 7.6e-8, gives the same `c`. Between 1e-5 and 3e-6 they change by
+/// 5.5e-10, which taken as all rounding gives `ρ` = 2.4e-15. At 1e-5 they
+/// err by at most 9.6e-11 + 2.4e-10 = 3.4e-10, and the recurrence meets them
+/// to 1.4e-10.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_swept_quadrature_modulator() {
+    let (miss, at) = recurrence_miss(swept_quadrature_modulator(), 100.0e3, 30.0e-6, 1.0e-5);
+    eprintln!("swept modulator: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    assert!(
+        miss <= 3.4e-10,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}

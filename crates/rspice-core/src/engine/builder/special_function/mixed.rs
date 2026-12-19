@@ -306,7 +306,7 @@ impl CodeModel for SampleHoldModel {
         let tracking = self.tracking && ctx.state_prev(sh_slot::CONTROL) >= self.device.reference;
         Some(XspiceEventState {
             words: vec![("tracking", u64::from(tracking))],
-            reals: vec![("held", sh_slot::HELD)],
+            reals: vec![("held", sh_slot::HELD, None)],
             busy: false,
         })
     }
@@ -328,9 +328,8 @@ impl CodeModel for SampleHoldModel {
         let (before, control) = (read(start, sh_slot::CONTROL), read(end, sh_slot::CONTROL));
         let (input_before, input) = (read(start, sh_slot::INPUT), read(end, sh_slot::INPUT));
         let holding = XspiceEventSource {
-            drive: "out",
+            drives: vec![("out", -1.0 / self.device.rout)],
             slot: sh_slot::HELD,
-            conductance: -1.0 / self.device.rout,
             carried: 1.0,
             intervals: Vec::new(),
             dated: None,
@@ -354,7 +353,7 @@ impl CodeModel for SampleHoldModel {
             if control >= reference {
                 // The output follows the input, through its partial in it.
                 XspiceEventSource {
-                    conductance: 0.0,
+                    drives: vec![("out", 0.0)],
                     carried: 0.0,
                     inputs: vec![("in", 0.0, 1.0)],
                     ..holding
@@ -496,7 +495,9 @@ mod mod_slot {
     pub(super) const PHASE: usize = 0;
     /// The frequency at the accepted point.
     pub(super) const FREQUENCY: usize = 1;
-    pub(super) const COUNT: usize = 2;
+    /// The amplitude at the accepted point.
+    pub(super) const AMPLITUDE: usize = 2;
+    pub(super) const COUNT: usize = 3;
 }
 
 /// Time steps per oscillator period the modulator asks for.
@@ -582,10 +583,74 @@ impl CodeModel for ModulatorModel {
     }
 
     fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        // Event shooting carries the phase ([`Self::event_state`]); harmonic
+        // balance and the shooting of smooth circuits do not.
         XspicePeriodicSupport::Unsupported(
-            "a modulator integrates its oscillator phase over accepted steps, and that phase \
-             is not a coordinate of a period map",
+            "a modulator integrates its oscillator phase over accepted steps, which only a \
+             shooting PSS follows",
         )
+    }
+
+    fn event_state(&self, _ctx: &CmContext) -> Option<XspiceEventState> {
+        // The phase is an angle within one turn. The frequency and the
+        // amplitude are rewritten from the inputs a period starts from.
+        Some(XspiceEventState {
+            words: Vec::new(),
+            reals: vec![("phase", mod_slot::PHASE, Some(TAU))],
+            busy: false,
+        })
+    }
+
+    fn restart_event_inputs(&self, ctx: &mut CmContext) {
+        ctx.set_initial_state(mod_slot::FREQUENCY, self.frequency(ctx));
+        ctx.set_initial_state(mod_slot::AMPLITUDE, self.amplitude(ctx));
+    }
+
+    fn event_sources(
+        &self,
+        start: &[Value],
+        end: &[Value],
+        (from_time, to_time): (Value, Value),
+    ) -> Vec<XspiceEventSource> {
+        let read = |state: &[Value], slot: usize| state.get(slot).copied().unwrap_or(0.0);
+        let h = to_time - from_time;
+        let (phase, amplitude) = (read(end, mod_slot::PHASE), read(end, mod_slot::AMPLITUDE));
+        let rout = self.modulator.rout;
+        // I = (V − A·cos φ)/ROUT and (V − A·sin φ)/ROUT move with the phase
+        // by A·sin φ/ROUT and −A·cos φ/ROUT.
+        let drives = self
+            .output_ports()
+            .map(|(_, drive, sine)| {
+                let slope = if sine { -phase.cos() } else { phase.sin() };
+                (drive, amplitude * slope / rout)
+            })
+            .collect();
+        // The step advances the phase by π·(f_start + f_end)·h, and each
+        // frequency moves with FM by MARK − SPACE.
+        let rate = PI * (read(start, mod_slot::FREQUENCY) + read(end, mod_slot::FREQUENCY));
+        let Modulator { mark, space, .. } = self.modulator;
+        let fm = PI * (mark - space) * h;
+        vec![XspiceEventSource {
+            drives,
+            slot: mod_slot::PHASE,
+            carried: 1.0,
+            intervals: vec![(XspiceEventTime::Start, XspiceEventTime::End, rate)],
+            dated: None,
+            // The outputs move with FM at the step's end through the phase.
+            // The operator the recurrence reads at an accepted point holds
+            // no such partial: the model reads that point's step as complete,
+            // so its phase's partial in FM there is zero. The recurrence
+            // couples the path itself.
+            inputs: if self.fm {
+                vec![("fm", fm, fm)]
+            } else {
+                Vec::new()
+            },
+        }]
+    }
+
+    fn event_sources_are_complete(&self) -> bool {
+        true
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -596,17 +661,25 @@ impl CodeModel for ModulatorModel {
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let (phase, _) = self.phase(ctx);
         let frequency = self.frequency(ctx);
+        let amplitude = self.amplitude(ctx);
         if ctx.is_dc_operating_point() || !ctx.is_transient() {
             ctx.set_initial_state(mod_slot::PHASE, phase);
             ctx.set_initial_state(mod_slot::FREQUENCY, frequency);
+            ctx.set_initial_state(mod_slot::AMPLITUDE, amplitude);
         } else {
             ctx.set_state(mod_slot::PHASE, phase);
             ctx.set_state(mod_slot::FREQUENCY, frequency);
-            if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe && frequency != 0.0 {
+            ctx.set_state(mod_slot::AMPLITUDE, amplitude);
+            // The breakpoints pace a free run's steps. A segment from an
+            // image keeps the mesh of the run that took them, which they
+            // would cut wherever FM moved them.
+            if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe
+                && frequency != 0.0
+                && !ctx.is_segment_from_image()
+            {
                 ctx.request_breakpoint(ctx.time + 1.0 / (STEPS_PER_PERIOD * frequency.abs()));
             }
         }
-        let amplitude = self.amplitude(ctx);
         let rout = self.modulator.rout;
         for (sense, drive, sine) in self.output_ports() {
             let source = amplitude * if sine { phase.sin() } else { phase.cos() };
