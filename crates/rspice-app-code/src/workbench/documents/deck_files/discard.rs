@@ -15,7 +15,7 @@ pub enum AfterDeckChoice {
     OpenDeckPicker,
     /// New deck… asks where the new deck goes.
     NewDeck,
-    /// Save netlist as deck… asks where the deck goes.
+    /// New deck from netlist… asks where the deck goes.
     SaveGeneratedAsDeck,
     /// The generated netlist is written to this file and opens as a deck.
     SaveGeneratedAsDeckAt(PathBuf),
