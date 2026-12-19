@@ -273,11 +273,7 @@ impl XyceTestRunner {
         }
         let netlist = Self::parse_xyce_netlist(source, path)
             .map_err(|error| format!("{LABEL} digital counter no longer parses: {error}"))?;
-        // Xyce warns that each Y-device is deprecated, and so does RSpice.
-        if netlist
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code != "xyce-y-device-deprecated")
+        if !Self::netlist_warns_only_as_xyce_does(&netlist)
             || netlist.analyses.len() != 1
             || netlist.output_requests.len() != 1
             || netlist.options.method.is_some()

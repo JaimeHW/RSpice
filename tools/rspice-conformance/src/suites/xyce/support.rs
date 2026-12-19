@@ -1307,7 +1307,7 @@ impl XyceTestRunner {
             && plan.has_waveform_reference_file()
             && Self::source_has_comp_directive(&plan.source)
             && Self::native_transient_uses_standard_startup(netlist)
-            && netlist.diagnostics.is_empty()
+            && Self::netlist_warns_only_as_xyce_does(netlist)
             && Self::validate_native_transient_contract_for_purpose(
                 netlist,
                 XyceStaticTranPlanPurpose::AbsoluteOracle,
@@ -5100,6 +5100,15 @@ impl XyceTestRunner {
             && effective_length > 0.0
             && effective_width.is_finite()
             && effective_width > 0.0
+    }
+
+    /// Whether every warning the deck draws is one Xyce draws as well: Xyce
+    /// warns that each Y-device is deprecated, and so does RSpice.
+    pub(super) fn netlist_warns_only_as_xyce_does(netlist: &Netlist) -> bool {
+        netlist
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == "xyce-y-device-deprecated")
     }
 
     pub(super) fn native_transient_uses_standard_startup(netlist: &Netlist) -> bool {
