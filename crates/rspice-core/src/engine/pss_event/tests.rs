@@ -3774,18 +3774,24 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_whose_comparator_tu
 /// traversal resolves, as refinement does, and the search and the
 /// certificate take the recurrence's `Φ` on both.
 ///
-/// On the first finer mesh, between steps of 3e-6 and 1e-6 the central
-/// differences change by 1.71e-7 of the largest entry, at most `c` = 2.14e4.
-/// Over each pair of steps from 1e-6 down to 1e-8 they change by no more
-/// than a rounding of `ρ` = 1.59e-13 makes. At 1e-6 they err by at most 2.14e-8 +
-/// 1.59e-7 = 1.81e-7, and the recurrence meets them to 1.7e-8. On the
-/// second, a step of 3e-6 moves its events; between 1e-6 and 3e-7 the
-/// differences change by 2.14e-7, at most `c` = 2.35e5, and from 3e-7 down
-/// to 1e-8 by no more than `ρ` = 8.74e-14 makes. At 3e-7 they err by at most 2.12e-8 +
-/// 2.91e-7 = 3.13e-7, and the recurrence meets them to 6.6e-9.
+/// The recurrence's `Φ` is checked along three seeded directions, each entry
+/// drawn between -1 and 1 times its unknown's own scale, against central
+/// differences of the map along each. A difference of relative step `h` errs
+/// by its truncation `c·h²` and its rounding `ρ/h`. On the first finer mesh,
+/// between steps of 3e-6 and 1e-6 the differences change by at most 4.70e-7
+/// of the largest entry, so `c` is at most 5.88e4. Over each pair of steps
+/// from 1e-6 down to 1e-8 they change by no more than a rounding of
+/// `ρ` = 3.89e-15 makes. At 1e-6 they err by at most 5.88e-8 + 3.89e-9 =
+/// 6.27e-8, and the recurrence meets them to 2.2e-9. On the second, a step
+/// of 3e-6 moves the events along one direction; between 1e-6 and 3e-7 the
+/// differences change by at most 2.33e-7, `c` at most 2.56e5, and from 3e-7
+/// down to 1e-8 by no more than `ρ` = 5.76e-15 makes. At 3e-7 they err by
+/// at most 2.30e-8 + 1.92e-8 = 4.22e-8, and the recurrence meets them to
+/// 1.8e-8. Three directions take six traversals a mesh, where the whole
+/// differenced map took two for each unknown.
 #[test]
 fn the_recurrence_meets_the_differenced_period_maps_of_a_filtered_buck_on_its_finer_meshes() {
-    let mut steps = [(1.0e-6, 1.81e-7), (3.0e-7, 3.13e-7)].into_iter();
+    let mut steps = [(1.0e-6, 6.27e-8), (3.0e-7, 4.22e-8)].into_iter();
     on_finer_meshes(
         FILTERED_CURRENT_MODE_BUCK,
         (100.0e3, 200.0e-6),
@@ -3801,23 +3807,87 @@ fn the_recurrence_meets_the_differenced_period_maps_of_a_filtered_buck_on_its_fi
                 .variational_jacobian(start, &solved.z, mesh)
                 .expect("the recurrence runs")
                 .expect("the recurrence carries the finer mesh");
-            let central =
-                central_monodromy(orbit, start, (&solved.z, mesh), &solved.traversal, relative);
-            let (miss, at) = worst_relative(&exact, &central);
-            eprintln!(
-                "filtered buck on {} steps: |exact - central| = {miss:e} of the largest entry at \
-                 {at:?}",
-                mesh.len()
-            );
-            assert!(
-                miss <= bound,
-                "the recurrence misses the map by {miss:e} at {at:?} on {} steps, beyond the \
-                 differences' own error",
-                mesh.len()
-            );
+            let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+            let mut draw = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0
+            };
+            for direction in 0..3 {
+                let along: Vec<Value> = (0..solved.z.len())
+                    .map(|index| draw() * orbit.basis.unit(index).scale(solved.z[index]))
+                    .collect();
+                let predicted: Vec<Value> = exact
+                    .iter()
+                    .map(|row| row.iter().zip(&along).map(|(a, b)| a * b).sum())
+                    .collect();
+                let central = central_along(
+                    orbit,
+                    start,
+                    (&solved.z, mesh),
+                    &solved.traversal,
+                    (&along, relative),
+                );
+                let scale = central.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                let (miss, at) = predicted
+                    .iter()
+                    .zip(&central)
+                    .map(|(p, c)| (p - c).abs() / scale)
+                    .enumerate()
+                    .fold(
+                        (0.0, 0),
+                        |worst, (at, miss)| {
+                            if miss > worst.0 { (miss, at) } else { worst }
+                        },
+                    );
+                let name = orbit.basis.name(at);
+                eprintln!(
+                    "filtered buck on {} steps, direction {direction}: |exact - central| = \
+                     {miss:e} of the largest entry, at {name}",
+                    mesh.len()
+                );
+                assert!(
+                    miss <= bound,
+                    "the recurrence misses the map along direction {direction} by {miss:e} at \
+                     {name} on {} steps, beyond the differences' own error",
+                    mesh.len()
+                );
+            }
         },
     );
     assert!(steps.next().is_none(), "both finer meshes are measured");
+}
+
+/// The central difference of the map from `image` with `z` written over
+/// `mesh` along `direction`, stepped `relative` of it both ways: both trials
+/// keep `base`'s events.
+fn central_along(
+    orbit: &super::newton::Orbit<'_>,
+    image: &crate::engine::transient::state_capture::CapturedTransientState,
+    (z, mesh): (&[Value], &[Value]),
+    base: &super::newton::Traversal,
+    (direction, relative): (&[Value], Value),
+) -> Vec<Value> {
+    let end = |sign: Value| {
+        let trial: Vec<Value> = z
+            .iter()
+            .zip(direction)
+            .map(|(z, d)| z + sign * relative * d)
+            .collect();
+        let traversal = orbit.traverse(image, &trial, mesh).expect("one period");
+        assert_eq!(
+            super::newton::signature(&traversal.events),
+            super::newton::signature(&base.events)
+        );
+        traversal.z_end
+    };
+    let (after, before) = (end(1.0), end(-1.0));
+    after
+        .iter()
+        .zip(&before)
+        .map(|(after, before)| (after - before) / (2.0 * relative))
+        .collect()
 }
 
 /// The orbit on the finer meshes its certificate takes, `levels` of them:
