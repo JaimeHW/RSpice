@@ -82,7 +82,7 @@ pub(super) fn category_glyph(category: ComponentCategory) -> ShelfGlyph {
         ComponentCategory::Semiconductors => ShelfGlyph::Text("Q"),
         ComponentCategory::AmplifiersComparators => ShelfGlyph::Amp,
         ComponentCategory::ControlledSourcesSwitches => ShelfGlyph::Text("E"),
-        ComponentCategory::LogicTiming => ShelfGlyph::Text("&"),
+        ComponentCategory::LogicTiming => ShelfGlyph::Gate,
         ComponentCategory::MixedSignal => ShelfGlyph::Staircase,
         ComponentCategory::DigitalEventDriven => ShelfGlyph::Event,
         ComponentCategory::BehavioralMath => ShelfGlyph::Text("B"),
@@ -129,6 +129,8 @@ pub(super) enum ShelfGlyph {
     Source,
     /// The amplifier triangle — the mockup's ▷ / △.
     Amp,
+    /// An AND gate's outline: the Logic & timing group and its parts.
+    Gate,
     /// The event-driven squared plus — the mockup's ⊞.
     Event,
     /// A converter's staircase: the Mixed-signal group and its converters.
@@ -169,6 +171,21 @@ impl ShelfGlyph {
                     ],
                     stroke,
                 ));
+            }
+            Self::Gate => {
+                // A flat back and a half-round front, as wide as it is tall,
+                // over the slot the triangle fills.
+                let radius = 6.5 * scale;
+                let centre = rect.center();
+                let mut points = vec![
+                    centre + egui::vec2(-radius, radius),
+                    centre + egui::vec2(-radius, -radius),
+                ];
+                points.extend((0..=12).map(|step| {
+                    let angle = std::f32::consts::PI * (step as f32 / 12.0 - 0.5);
+                    centre + egui::vec2(angle.cos(), angle.sin()) * radius
+                }));
+                painter.add(egui::Shape::closed_line(points, stroke));
             }
             Self::Event => {
                 let half = 7.0 * scale;
