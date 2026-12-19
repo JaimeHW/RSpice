@@ -13,6 +13,7 @@
 use super::behavioral_derivative::BehavioralDerivativeContext;
 use super::{CompiledExpr, Context, Derivative, SdtState};
 use crate::Value;
+use rspice_veriloga_runtime::spice_expr::JetTape;
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,6 +94,23 @@ pub trait ExpressionKernel: Debug + Send + Sync {
         sdt: &[SdtState],
     ) -> Option<Value> {
         let _ = (program, context, sdt);
+        None
+    }
+
+    /// Run `program`'s time-derivative steps at `context`, with `tape` bound
+    /// for their jet calls, as
+    /// [`TimeDerivatives::evaluate`](super::TimeDerivatives::evaluate)
+    /// walks the bytecode: the status the last step returned, then the VM's
+    /// raw value at `context`. `None`, the default, having applied no step,
+    /// from a kernel with no such steps for `context`; the caller then walks
+    /// the bytecode.
+    fn time_jets(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        tape: &mut dyn JetTape,
+    ) -> Option<(Value, Value)> {
+        let _ = (program, context, tape);
         None
     }
 }

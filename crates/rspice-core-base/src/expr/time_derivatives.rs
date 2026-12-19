@@ -4,12 +4,18 @@
 //! remains separate until the requested physical derivative is materialized.
 //! This is a local evaluator; periodicity and regularity over an orbit must be
 //! certified separately before these derivatives become displacement currents.
+//!
+//! A program with an installed kernel runs its compiled steps instead of
+//! walking the bytecode: one jet call per instruction, each applying the
+//! walk's own rule to the jets [`Steps`] keeps, then the kernel's value for
+//! the final check.
 
-use super::{CompiledExpr, Context, Instruction};
+use super::{CompiledExpr, Context, ExprKernelRef, Instruction, KernelDecline};
 use crate::Value;
 use crate::abort_signal::AbortSignal;
 use crate::resource::{ResourceKind, ResourceLimitError};
 use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
+use rspice_veriloga_runtime::spice_expr::{FAILED_JET_STATUS, JetOp, JetTape, SpiceOp};
 
 #[derive(Debug, thiserror::Error)]
 #[doc(hidden)]
@@ -133,6 +139,93 @@ impl Operations<'_> {
             coefficients,
             constant: true,
         }
+    }
+
+    /// Time's own jet at `time`.
+    fn time(&self, time: Value) -> Jet {
+        let mut jet = self.constant(time);
+        jet.constant = false;
+        if self.count > 1 {
+            jet.coefficients[1] = S::new(1.0);
+        }
+        jet
+    }
+
+    /// The jet of operator `instruction` over its operands' jets: `a`, and
+    /// `b` for a binary one.
+    fn operator(
+        &self,
+        instruction: &Instruction,
+        a: Jet,
+        b: Option<Jet>,
+        context: &Context<'_>,
+    ) -> Result<Jet> {
+        if let Some(b) = b {
+            return match instruction {
+                Instruction::Add => self.add(&a, &b, false),
+                Instruction::Sub => self.add(&a, &b, true),
+                Instruction::Mul => self.multiply(&a, &b),
+                Instruction::Div => self.divide(&a, &b),
+                Instruction::Atan2 => self.polar_angle(&a, &b),
+                Instruction::Pow
+                | Instruction::FunctionPow
+                | Instruction::Pwr
+                | Instruction::Pwrs => self.projected_power(&a, &b, instruction, context),
+                _ => Err(TimeDerivativeError::Unsupported),
+            };
+        }
+        Ok(match instruction {
+            Instruction::Neg => self.scale(a, -1.0)?,
+            Instruction::Abs => self.absolute(&a)?,
+            Instruction::Sqr => self.multiply(&a, &a)?,
+            Instruction::Sqrt => {
+                if a.point() < 0.0 || (a.point() == 0.0 && a.constant) {
+                    self.constant(0.0)
+                } else {
+                    self.square_root(&a)?
+                }
+            }
+            Instruction::Exp => self.exponential(&a)?,
+            Instruction::Ln | Instruction::Log | Instruction::Log10 => {
+                let base10 = matches!(instruction, Instruction::Log10)
+                    || (matches!(instruction, Instruction::Log)
+                        && context.expression_dialect == crate::config::ExpressionDialect::Xyce);
+                let point = a.point().max(super::LOGARITHM_MIN_ARGUMENT);
+                let value = if base10 { point.log10() } else { point.ln() };
+                if a.point() < super::LOGARITHM_MIN_ARGUMENT
+                    || a.constant
+                    || (a.point() == super::LOGARITHM_MIN_ARGUMENT
+                        && self.sign(&a, true)? != Some(false))
+                {
+                    self.constant(value)
+                } else {
+                    let mut result = self.logarithm(&a)?;
+                    if base10 {
+                        result = self.scale(result, 1.0 / std::f64::consts::LN_10)?;
+                    }
+                    result.coefficients[0] = S::new(value);
+                    result
+                }
+            }
+            Instruction::Sin => self.sine_cosine(&a, false)?.0,
+            Instruction::Cos => self.sine_cosine(&a, false)?.1,
+            Instruction::Tan => {
+                let (sine, cosine) = self.sine_cosine(&a, false)?;
+                let mut value = self.divide(&sine, &cosine)?;
+                value.coefficients[0] = S::new(a.point().tan());
+                value
+            }
+            Instruction::Sinh => self.sine_cosine(&a, true)?.0,
+            Instruction::Cosh => self.sine_cosine(&a, true)?.1,
+            Instruction::Tanh => self.hyperbolic_tangent(&a, context)?,
+            Instruction::Asin
+            | Instruction::Acos
+            | Instruction::Atan
+            | Instruction::Asinh
+            | Instruction::Acosh
+            | Instruction::Atanh => self.inverse_function(&a, instruction, context)?,
+            _ => return Err(TimeDerivativeError::Unsupported),
+        })
     }
 
     /// `(Σ terms) / divisor` as [`S::sum_products_div`] gives it.
@@ -616,48 +709,6 @@ impl Operations<'_> {
     }
 }
 
-/// What the VM computes for `instruction` over the constant operands `a`
-/// and, for a binary one, `b`: the function its bytecode applies to them, so
-/// a fixed subexpression folds to the VM's bits without running bytecode.
-/// Only the operators [`TimeDerivatives::arity`] accepts reach it.
-fn fold(instruction: &Instruction, a: Value, b: Value, context: &Context<'_>) -> Value {
-    use rspice_veriloga_runtime::spice_expr as f;
-    let dialect = context.expression_dialect;
-    let domain = context.logarithm_domain;
-    match instruction {
-        Instruction::Add => f::add(a, b),
-        Instruction::Sub => f::subtract(a, b),
-        Instruction::Mul => f::multiply(a, b),
-        Instruction::Div => f::divide(a, b),
-        Instruction::Pow | Instruction::FunctionPow => f::real_pow(a, b),
-        Instruction::Pwr => f::real_function_pwr(a, b, dialect),
-        Instruction::Pwrs => f::real_function_pwrs(a, b),
-        Instruction::Atan2 => f::atan2(a, b),
-        Instruction::Neg => f::negate(a),
-        Instruction::Abs => f::abs(a),
-        Instruction::Sqrt => f::sqrt(a),
-        Instruction::Exp => f::exp(a),
-        Instruction::Log => f::log(dialect, domain, a),
-        Instruction::Ln => f::ln(domain, a),
-        Instruction::Log10 => f::log10(domain, a),
-        Instruction::Sin => f::sin(a),
-        Instruction::Cos => f::cos(a),
-        Instruction::Tan => f::tan(a),
-        Instruction::Asin => f::asin(a),
-        Instruction::Acos => f::acos(a),
-        Instruction::Atan => f::atan(a),
-        Instruction::Sinh => f::sinh(a),
-        Instruction::Cosh => f::cosh(a),
-        Instruction::Tanh => f::tanh(dialect, a),
-        Instruction::Asinh => f::asinh(a),
-        Instruction::Acosh => f::acosh(a),
-        Instruction::Atanh => f::atanh(dialect, a),
-        Instruction::Sqr => f::sqr(a),
-        // `arity` admits no other operator with operands.
-        _ => Value::NAN,
-    }
-}
-
 /// A borrowed compiled program and a checked bound for its Taylor workspace.
 #[doc(hidden)]
 pub struct TimeDerivatives<'a> {
@@ -788,6 +839,13 @@ impl<'a> TimeDerivatives<'a> {
             abort,
         };
         ops.check(0)?;
+        if let Some(values) = self
+            .program
+            .kernel()
+            .and_then(|kernel| self.compiled(kernel, &ops, context))
+        {
+            return values;
+        }
         if self.order == 0 {
             let point = super::Vm::new().execute(self.program, context);
             ops.check(0)?;
@@ -811,10 +869,13 @@ impl<'a> TimeDerivatives<'a> {
                 // Rescuing its underflow would turn a zero-valued coefficient
                 // into a nonzero displacement current after differentiation.
                 let first = stack.len() - arity;
-                let a = stack[first].point();
-                let b = stack.get(first + 1).map_or(0.0, Jet::point);
+                let operands = [
+                    stack[first].point(),
+                    stack.get(first + 1).map_or(0.0, Jet::point),
+                ];
                 stack.truncate(first);
-                let point = fold(instruction, a, b, context);
+                let point = Self::step(instruction)
+                    .map_or(Value::NAN, |op| fixed(op, &operands[..arity], context));
                 if !point.is_finite() {
                     return Err(TimeDerivativeError::NonFinite);
                 }
@@ -823,14 +884,7 @@ impl<'a> TimeDerivatives<'a> {
             }
             let value = match instruction {
                 Instruction::PushConst(value) => ops.constant(*value),
-                Instruction::PushTime => {
-                    let mut time = ops.constant(context.time);
-                    time.constant = false;
-                    if self.order > 0 {
-                        time.coefficients[1] = S::new(1.0);
-                    }
-                    time
-                }
+                Instruction::PushTime => ops.time(context.time),
                 Instruction::PushFreq => ops.constant(context.frequency),
                 Instruction::PushTemperature => ops.constant(context.temperature),
                 Instruction::PushThermalVoltage => ops.constant(crate::constants::thermal_voltage(
@@ -852,70 +906,11 @@ impl<'a> TimeDerivatives<'a> {
                 | Instruction::Atan2 => {
                     let b = stack.pop().ok_or(TimeDerivativeError::Unsupported)?;
                     let a = stack.pop().ok_or(TimeDerivativeError::Unsupported)?;
-                    match instruction {
-                        Instruction::Add => ops.add(&a, &b, false)?,
-                        Instruction::Sub => ops.add(&a, &b, true)?,
-                        Instruction::Mul => ops.multiply(&a, &b)?,
-                        Instruction::Div => ops.divide(&a, &b)?,
-                        Instruction::Atan2 => ops.polar_angle(&a, &b)?,
-                        _ => ops.projected_power(&a, &b, instruction, context)?,
-                    }
+                    ops.operator(instruction, a, Some(b), context)?
                 }
                 _ => {
                     let a = stack.pop().ok_or(TimeDerivativeError::Unsupported)?;
-                    match instruction {
-                        Instruction::Neg => ops.scale(a, -1.0)?,
-                        Instruction::Abs => ops.absolute(&a)?,
-                        Instruction::Sqr => ops.multiply(&a, &a)?,
-                        Instruction::Sqrt => {
-                            if a.point() < 0.0 || (a.point() == 0.0 && a.constant) {
-                                ops.constant(0.0)
-                            } else {
-                                ops.square_root(&a)?
-                            }
-                        }
-                        Instruction::Exp => ops.exponential(&a)?,
-                        Instruction::Ln | Instruction::Log | Instruction::Log10 => {
-                            let base10 = matches!(instruction, Instruction::Log10)
-                                || (matches!(instruction, Instruction::Log)
-                                    && context.expression_dialect
-                                        == crate::config::ExpressionDialect::Xyce);
-                            let point = a.point().max(super::LOGARITHM_MIN_ARGUMENT);
-                            let value = if base10 { point.log10() } else { point.ln() };
-                            if a.point() < super::LOGARITHM_MIN_ARGUMENT
-                                || a.constant
-                                || (a.point() == super::LOGARITHM_MIN_ARGUMENT
-                                    && ops.sign(&a, true)? != Some(false))
-                            {
-                                ops.constant(value)
-                            } else {
-                                let mut result = ops.logarithm(&a)?;
-                                if base10 {
-                                    result = ops.scale(result, 1.0 / std::f64::consts::LN_10)?;
-                                }
-                                result.coefficients[0] = S::new(value);
-                                result
-                            }
-                        }
-                        Instruction::Sin => ops.sine_cosine(&a, false)?.0,
-                        Instruction::Cos => ops.sine_cosine(&a, false)?.1,
-                        Instruction::Tan => {
-                            let (sine, cosine) = ops.sine_cosine(&a, false)?;
-                            let mut value = ops.divide(&sine, &cosine)?;
-                            value.coefficients[0] = S::new(a.point().tan());
-                            value
-                        }
-                        Instruction::Sinh => ops.sine_cosine(&a, true)?.0,
-                        Instruction::Cosh => ops.sine_cosine(&a, true)?.1,
-                        Instruction::Tanh => ops.hyperbolic_tangent(&a, context)?,
-                        Instruction::Asin
-                        | Instruction::Acos
-                        | Instruction::Atan
-                        | Instruction::Asinh
-                        | Instruction::Acosh
-                        | Instruction::Atanh => ops.inverse_function(&a, instruction, context)?,
-                        _ => return Err(TimeDerivativeError::Unsupported),
-                    }
+                    ops.operator(instruction, a, None, context)?
                 }
             };
             if !value.point().is_finite() {
@@ -924,6 +919,60 @@ impl<'a> TimeDerivatives<'a> {
             stack.push(value);
         }
         let jet = stack.pop().ok_or(TimeDerivativeError::Unsupported)?;
+        self.finish(jet, &ops, || vm.execute(self.program, context))
+    }
+
+    /// [`Self::evaluate`] by the steps of `program`'s installed `kernel`;
+    /// `None`, having evaluated nothing, where it has none for `context`.
+    fn compiled(
+        &self,
+        kernel: &ExprKernelRef,
+        ops: &Operations<'_>,
+        context: &Context<'_>,
+    ) -> Option<Result<Vec<Value>>> {
+        let point = |raw| super::normalize_expression_boundary(raw, context.expression_dialect);
+        if self.order == 0 {
+            // The value alone: no step need apply.
+            let (_, raw) = kernel.time_jets(self.program, context, &mut Skip)?;
+            let point = point(raw);
+            return Some(ops.check(0).and_then(|()| {
+                if point.is_finite() {
+                    Ok(vec![point])
+                } else {
+                    Err(TimeDerivativeError::NonFinite)
+                }
+            }));
+        }
+        let mut steps = Steps {
+            ops,
+            context,
+            jets: vec![None; self.program.instructions.len()],
+            failure: None,
+        };
+        let (status, raw) = kernel.time_jets(self.program, context, &mut steps)?;
+        if status == FAILED_JET_STATUS {
+            return Some(Err(steps
+                .failure
+                .take()
+                .unwrap_or(TimeDerivativeError::Unsupported)));
+        }
+        let jet = steps.jets.last_mut().and_then(Option::take);
+        let Some(jet) = jet.filter(|_| status == 0.0) else {
+            // No tape answered: the bytecode walks instead.
+            super::record_kernel_decline(KernelDecline::Family);
+            return None;
+        };
+        Some(self.finish(jet, ops, || point(raw)))
+    }
+
+    /// The derivatives `jet`'s coefficients give, the value replaced by the
+    /// VM's, `point`, where the two agree.
+    fn finish(
+        &self,
+        jet: Jet,
+        ops: &Operations<'_>,
+        point: impl FnOnce() -> Value,
+    ) -> Result<Vec<Value>> {
         let mut factorial = S::new(1.0);
         let mut values = Vec::with_capacity(self.order + 1);
         for (index, &coefficient) in jet.coefficients.iter().enumerate() {
@@ -939,7 +988,7 @@ impl<'a> TimeDerivatives<'a> {
             values.push(value);
         }
         ops.check(0)?;
-        let point = vm.execute(self.program, context);
+        let point = point();
         ops.check(0)?;
         let scale = point.abs().max(values[0].abs());
         if !point.is_finite()
@@ -949,6 +998,216 @@ impl<'a> TimeDerivatives<'a> {
         }
         values[0] = point;
         Ok(values)
+    }
+
+    /// The step a compiled kernel applies for operator `instruction`; `None`
+    /// for a leaf, `Dup`, or an instruction these derivatives refuse.
+    #[doc(hidden)]
+    pub fn step(instruction: &Instruction) -> Option<JetOp> {
+        Some(match instruction {
+            Instruction::Add => JetOp::Add,
+            Instruction::Sub => JetOp::Subtract,
+            Instruction::Mul => JetOp::Multiply,
+            Instruction::Div => JetOp::Divide,
+            Instruction::Pow => JetOp::Pow,
+            Instruction::FunctionPow => JetOp::FunctionPow,
+            Instruction::Pwr => JetOp::Pwr,
+            Instruction::Pwrs => JetOp::Pwrs,
+            Instruction::Atan2 => JetOp::Atan2,
+            Instruction::Neg => JetOp::Negate,
+            Instruction::Abs => JetOp::Abs,
+            Instruction::Sqr => JetOp::Sqr,
+            Instruction::Sqrt => JetOp::Sqrt,
+            Instruction::Exp => JetOp::Exp,
+            Instruction::Ln => JetOp::Ln,
+            Instruction::Log => JetOp::Log,
+            Instruction::Log10 => JetOp::Log10,
+            Instruction::Sin => JetOp::Sin,
+            Instruction::Cos => JetOp::Cos,
+            Instruction::Tan => JetOp::Tan,
+            Instruction::Sinh => JetOp::Sinh,
+            Instruction::Cosh => JetOp::Cosh,
+            Instruction::Tanh => JetOp::Tanh,
+            Instruction::Asin => JetOp::Asin,
+            Instruction::Acos => JetOp::Acos,
+            Instruction::Atan => JetOp::Atan,
+            Instruction::Asinh => JetOp::Asinh,
+            Instruction::Acosh => JetOp::Acosh,
+            Instruction::Atanh => JetOp::Atanh,
+            _ => return None,
+        })
+    }
+}
+
+/// The operator instruction of step `op`, which [`TimeDerivatives::step`]
+/// maps back to `op`; `None` for a leaf or a copy.
+fn operator_of(op: JetOp) -> Option<Instruction> {
+    Some(match op {
+        JetOp::Constant | JetOp::Time | JetOp::Copy => return None,
+        JetOp::Add => Instruction::Add,
+        JetOp::Subtract => Instruction::Sub,
+        JetOp::Multiply => Instruction::Mul,
+        JetOp::Divide => Instruction::Div,
+        JetOp::Pow => Instruction::Pow,
+        JetOp::FunctionPow => Instruction::FunctionPow,
+        JetOp::Pwr => Instruction::Pwr,
+        JetOp::Pwrs => Instruction::Pwrs,
+        JetOp::Atan2 => Instruction::Atan2,
+        JetOp::Negate => Instruction::Neg,
+        JetOp::Abs => Instruction::Abs,
+        JetOp::Sqr => Instruction::Sqr,
+        JetOp::Sqrt => Instruction::Sqrt,
+        JetOp::Exp => Instruction::Exp,
+        JetOp::Ln => Instruction::Ln,
+        JetOp::Log => Instruction::Log,
+        JetOp::Log10 => Instruction::Log10,
+        JetOp::Sin => Instruction::Sin,
+        JetOp::Cos => Instruction::Cos,
+        JetOp::Tan => Instruction::Tan,
+        JetOp::Sinh => Instruction::Sinh,
+        JetOp::Cosh => Instruction::Cosh,
+        JetOp::Tanh => Instruction::Tanh,
+        JetOp::Asin => Instruction::Asin,
+        JetOp::Acos => Instruction::Acos,
+        JetOp::Atan => Instruction::Atan,
+        JetOp::Asinh => Instruction::Asinh,
+        JetOp::Acosh => Instruction::Acosh,
+        JetOp::Atanh => Instruction::Atanh,
+    })
+}
+
+/// The value the bytecode VM gives operator `op` over fixed operands: the
+/// shared function its instruction runs, in `context`'s dialect and
+/// logarithm domain.
+fn fixed(op: JetOp, operands: &[Value], context: &Context<'_>) -> Value {
+    let dialect = context.expression_dialect;
+    let domain = context.logarithm_domain;
+    let op = match op {
+        JetOp::Add => SpiceOp::Add,
+        JetOp::Subtract => SpiceOp::Subtract,
+        JetOp::Multiply => SpiceOp::Multiply,
+        JetOp::Divide => SpiceOp::Divide,
+        JetOp::Pow | JetOp::FunctionPow => SpiceOp::Pow,
+        JetOp::Pwr => SpiceOp::pwr(dialect),
+        JetOp::Pwrs => SpiceOp::Pwrs,
+        JetOp::Atan2 => SpiceOp::Atan2,
+        JetOp::Negate => SpiceOp::Negate,
+        JetOp::Abs => SpiceOp::Abs,
+        JetOp::Sqr => SpiceOp::Sqr,
+        JetOp::Sqrt => SpiceOp::Sqrt,
+        JetOp::Exp => SpiceOp::Exp,
+        JetOp::Ln => SpiceOp::ln(domain),
+        JetOp::Log => SpiceOp::log(dialect, domain),
+        JetOp::Log10 => SpiceOp::log10(domain),
+        JetOp::Sin => SpiceOp::Sin,
+        JetOp::Cos => SpiceOp::Cos,
+        JetOp::Tan => SpiceOp::Tan,
+        JetOp::Sinh => SpiceOp::Sinh,
+        JetOp::Cosh => SpiceOp::Cosh,
+        JetOp::Tanh => SpiceOp::tanh(dialect),
+        JetOp::Asin => SpiceOp::Asin,
+        JetOp::Acos => SpiceOp::Acos,
+        JetOp::Atan => SpiceOp::Atan,
+        JetOp::Asinh => SpiceOp::Asinh,
+        JetOp::Acosh => SpiceOp::Acosh,
+        JetOp::Atanh => SpiceOp::atanh(dialect),
+        JetOp::Constant | JetOp::Time | JetOp::Copy => return Value::NAN,
+    };
+    op.eval(operands)
+}
+
+/// The jets of one compiled call: each step's jet under the step's own
+/// number until the step that reads it takes it, as the walk's stack holds
+/// it until an operator pops it.
+struct Steps<'a, 'c> {
+    ops: &'a Operations<'a>,
+    context: &'a Context<'c>,
+    jets: Vec<Option<Jet>>,
+    /// The failure the status [`FAILED_JET_STATUS`] stands for.
+    failure: Option<TimeDerivativeError>,
+}
+
+impl Steps<'_, '_> {
+    /// Step `step`'s jet, taken from its place.
+    fn take(&mut self, step: Value) -> Result<Jet> {
+        self.jets
+            .get_mut(step as usize)
+            .and_then(Option::take)
+            .ok_or(TimeDerivativeError::Unsupported)
+    }
+
+    /// Apply `op` as the walk applies its instruction.
+    fn step(&mut self, op: JetOp, operands: &[Value]) -> Result<()> {
+        let &[_, step, a, b] = operands else {
+            return Err(TimeDerivativeError::Unsupported);
+        };
+        let step = step as usize;
+        self.ops.check(step)?;
+        let value = match op {
+            JetOp::Constant => self.ops.constant(a),
+            JetOp::Time => self.ops.time(a),
+            JetOp::Copy => self
+                .jets
+                .get(a as usize)
+                .and_then(Option::as_ref)
+                .ok_or(TimeDerivativeError::Unsupported)?
+                .clone(),
+            _ => {
+                let instruction = operator_of(op).ok_or(TimeDerivativeError::Unsupported)?;
+                let a = self.take(a)?;
+                let b = if op.arity() == 2 {
+                    Some(self.take(b)?)
+                } else {
+                    None
+                };
+                if a.constant && b.as_ref().is_none_or(|b| b.constant) {
+                    // A fixed subexpression obeys the VM's binary64
+                    // semantics, as the walk folds it.
+                    let point = match &b {
+                        Some(b) => fixed(op, &[a.point(), b.point()], self.context),
+                        None => fixed(op, &[a.point()], self.context),
+                    };
+                    if !point.is_finite() {
+                        return Err(TimeDerivativeError::NonFinite);
+                    }
+                    self.ops.constant(point)
+                } else {
+                    self.ops.operator(&instruction, a, b, self.context)?
+                }
+            }
+        };
+        if !value.point().is_finite() {
+            return Err(TimeDerivativeError::NonFinite);
+        }
+        *self
+            .jets
+            .get_mut(step)
+            .ok_or(TimeDerivativeError::Unsupported)? = Some(value);
+        Ok(())
+    }
+}
+
+impl JetTape for Steps<'_, '_> {
+    fn apply(&mut self, op: JetOp, operands: &[Value]) -> Value {
+        if operands[0] != 0.0 {
+            return operands[0];
+        }
+        match self.step(op, operands) {
+            Ok(()) => 0.0,
+            Err(failure) => {
+                self.failure = Some(failure);
+                FAILED_JET_STATUS
+            }
+        }
+    }
+}
+
+/// A tape that applies no step, for a call that reads the value alone.
+struct Skip;
+
+impl JetTape for Skip {
+    fn apply(&mut self, _: JetOp, _: &[Value]) -> Value {
+        FAILED_JET_STATUS
     }
 }
 
