@@ -68,6 +68,10 @@ native = ["dep:windows-sys"]
 # Run every digital activation both compiled and interpreted and refuse any
 # difference: the differential test of the compiled path. Never shipped.
 digital-oracle = ["native"]
+# Stamp every instance under a periodic frame both compiled and interpreted
+# and refuse any difference: the differential test of the compiled frame.
+# Never shipped.
+frame-oracle = ["native"]
 # Compile deterministic standard WebAssembly modules from the canonical JIT
 # plan. The emitter and verifier are host-testable; browser instantiation lives
 # in the UI worker and is selected separately from the portable interpreter.

@@ -991,6 +991,18 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             "limiter correction requires the postfix executable plan".into(),
         ));
     }
+    // A periodic solver's frame reads the column each operator derivative
+    // differentiates along, which this route's lanes do not carry yet; the
+    // postfix plan does. A model only this route compiles keeps the
+    // interpreter under a frame instead.
+    if model.row_charges.is_none()
+        && !crate::device::VerilogADevice::periodic_operator_sites_of(model).is_empty()
+    {
+        return Err(refuse(
+            CfgPlanRefusal::Lowering,
+            "operator sites a periodic solver carries require the postfix executable plan".into(),
+        ));
+    }
 
     // Rooted on what *this* plan reads. The value entries below become
     // prelude-slot loads, so the assignments the shipped entries used to keep

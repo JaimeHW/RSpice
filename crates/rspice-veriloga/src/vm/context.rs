@@ -463,8 +463,8 @@ pub struct VmContext {
     /// Limiter behavior for the current device evaluation.
     pub evaluation_mode: VerilogAEvaluationMode,
     /// Outputs a periodic solver supplies for the operators with state it
-    /// carries as unknowns, and the record of what the evaluation saw. While
-    /// one is installed every program runs on the interpreter.
+    /// carries as unknowns, and the record of what the evaluation saw. The
+    /// interpreter and compiled code read it alike.
     pub(crate) periodic_frame: Option<Box<super::PeriodicOperatorFrame>>,
     /// Cuts every operator action with memory while a small-signal
     /// linearization is measured; see [`crate::small_signal`].

@@ -5466,11 +5466,18 @@ impl VerilogADevice {
     /// periodic solver carries as unknowns of its own (see
     /// [`Self::try_install_periodic_operator_frame`]).
     pub fn periodic_operator_sites(&self) -> Vec<crate::vm::PeriodicOperatorSite> {
+        Self::periodic_operator_sites_of(&self.model)
+    }
+
+    /// [`Self::periodic_operator_sites`] of any instance of `model`.
+    pub(crate) fn periodic_operator_sites_of(
+        model: &CompiledModel,
+    ) -> Vec<crate::vm::PeriodicOperatorSite> {
         use crate::vm::{PeriodicOperatorKind as Kind, PeriodicOperatorSite as Site};
 
-        let carried = self.model.periodic_derivative_slots().unwrap_or_default();
+        let carried = model.periodic_derivative_slots().unwrap_or_default();
         let mut sites = std::collections::BTreeSet::new();
-        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
+        Self::for_each_bytecode_program(model, false, &mut |program, _| {
             for instruction in &program.instructions {
                 let (kind, slot) = match instruction {
                     Instruction::IdtState(slot) | Instruction::IdtDerivativeState(slot) => {
@@ -5579,11 +5586,30 @@ impl VerilogADevice {
             .iter()
             .map(|name| crate::vm::assignment_column(name))
             .collect();
-        self.context.periodic_frame = Some(Box::new(crate::vm::PeriodicOperatorFrame::new(
-            sites.into(),
-            columns,
-        )));
+        let mut frame = crate::vm::PeriodicOperatorFrame::new(sites.into(), columns);
+        frame.set_interpreted(!self.compiled_code_frames_operator_sites());
+        self.context.periodic_frame = Some(Box::new(frame));
         Ok(())
+    }
+
+    /// Whether the instance's compiled code carries every operator site a
+    /// periodic frame lists, each derivative tagged with its column. The
+    /// canonical CFG route does not tag yet, so a model that route alone can
+    /// compile (one whose contributions integrate their own charges) keeps
+    /// the interpreter under a frame; every other model with a framed site
+    /// takes the postfix route, which does.
+    fn compiled_code_frames_operator_sites(&self) -> bool {
+        self.model.row_charges.is_none()
+    }
+
+    /// Whether a program runs on the interpreter: only under a frame the
+    /// compiled code cannot carry.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn interprets_periodic_frame(context: &VmContext) -> bool {
+        context
+            .periodic_frame
+            .as_deref()
+            .is_some_and(crate::vm::PeriodicOperatorFrame::interpreted)
     }
 
     /// Supply each framed site's output for the next stamp, the site whose
@@ -8487,7 +8513,7 @@ impl VerilogADevice {
         native: &NativeModel,
         entry: NativeValueEntry,
     ) -> Result<f64, VmError> {
-        if vm.context.periodic_frame.is_some() {
+        if Self::interprets_periodic_frame(vm.context) {
             return vm.execute(program);
         }
         Self::ensure_native_prelude_slots(vm.context, native)?;
@@ -8868,7 +8894,7 @@ impl VerilogADevice {
         wasm: &WasmJitExecutable,
         entry: WasmJitExecutableEntry,
     ) -> Result<f64, VmError> {
-        if vm.context.periodic_frame.is_some() {
+        if Self::interprets_periodic_frame(vm.context) {
             return vm.execute(program);
         }
         wasm.run_entry(entry, vm.context).map_err(VmError::WasmJit)
@@ -8893,7 +8919,7 @@ impl VerilogADevice {
         model: &CompiledModel,
         native: &NativeModel,
     ) -> Result<(), VmError> {
-        if vm.context.periodic_frame.is_some() {
+        if Self::interprets_periodic_frame(vm.context) {
             return Self::run_interpreted_assignment_pass(vm, model);
         }
         Self::run_variable_assignment_pass(vm, model, native)?;
@@ -9011,7 +9037,7 @@ impl VerilogADevice {
         native: &NativeModel,
     ) -> Result<(), VmError> {
         // The interpreter's assignment pass has no separate post-current half.
-        if vm.context.periodic_frame.is_some() || !native.has_post_assignment_pass() {
+        if Self::interprets_periodic_frame(vm.context) || !native.has_post_assignment_pass() {
             return Ok(());
         }
         if vm.context.variables.len() < model.num_variables {
@@ -9050,7 +9076,7 @@ impl VerilogADevice {
         model: &CompiledModel,
         wasm: &WasmJitExecutable,
     ) -> Result<(), VmError> {
-        if vm.context.periodic_frame.is_some() {
+        if Self::interprets_periodic_frame(vm.context) {
             return Self::run_interpreted_assignment_pass(vm, model);
         }
         Self::run_variable_assignment_pass(vm, model, wasm)?;
@@ -9075,7 +9101,7 @@ impl VerilogADevice {
         model: &CompiledModel,
         wasm: &WasmJitExecutable,
     ) -> Result<(), VmError> {
-        if vm.context.periodic_frame.is_some() {
+        if Self::interprets_periodic_frame(vm.context) {
             return Ok(());
         }
         if vm.context.variables.len() < model.num_variables {
@@ -9585,11 +9611,160 @@ impl VerilogADevice {
         M: FnMut(usize, usize, f64),
         R: FnMut(usize, f64),
     {
+        #[cfg(feature = "frame-oracle")]
+        if self
+            .context
+            .periodic_frame
+            .as_deref()
+            .is_some_and(|frame| !frame.interpreted())
+        {
+            return self.try_stamp_against_frame_oracle(
+                circuit_voltages,
+                matrix_add,
+                rhs_add,
+                mode,
+            );
+        }
+        self.try_stamp_route(circuit_voltages, matrix_add, rhs_add, mode)
+    }
+
+    fn try_stamp_route<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        matrix_add: M,
+        rhs_add: R,
+        mode: crate::vm::VerilogAEvaluationMode,
+    ) -> Result<(), VmError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        if self.context.periodic_frame.is_none() && self.fused_stamp_driver_is_active() {
+        if !Self::interprets_periodic_frame(&self.context) && self.fused_stamp_driver_is_active() {
             return self.try_stamp_fused_kernel(circuit_voltages, matrix_add, rhs_add, mode);
         }
         self.try_stamp_scalar_with_mode(circuit_voltages, matrix_add, rhs_add, mode)
+    }
+
+    /// Stamp under a periodic frame both on the compiled code and on an
+    /// interpreted twin, and refuse any difference in the stamps, the
+    /// variables or the frame's record: the differential test of the
+    /// compiled frame. Never shipped.
+    #[cfg(feature = "frame-oracle")]
+    fn try_stamp_against_frame_oracle<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        mut matrix_add: M,
+        mut rhs_add: R,
+        mode: crate::vm::VerilogAEvaluationMode,
+    ) -> Result<(), VmError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
+        type Stamps = (Vec<(usize, usize, f64)>, Vec<(usize, f64)>);
+        fn run(
+            device: &mut VerilogADevice,
+            circuit_voltages: &[f64],
+            mode: crate::vm::VerilogAEvaluationMode,
+        ) -> (Result<(), VmError>, Stamps) {
+            let mut matrix = Vec::new();
+            let mut rhs = Vec::new();
+            let result = device.try_stamp_route(
+                circuit_voltages,
+                |row, column, value| matrix.push((row, column, value)),
+                |row, value| rhs.push((row, value)),
+                mode,
+            );
+            (result, (matrix, rhs))
+        }
+        // Each stamp summed in the order it arrived, as a solver assembles it.
+        fn assembled(stamps: &Stamps) -> (Vec<((usize, usize), u64)>, Vec<(usize, u64)>) {
+            let mut matrix = std::collections::BTreeMap::<(usize, usize), f64>::new();
+            for &(row, column, value) in &stamps.0 {
+                *matrix.entry((row, column)).or_default() += value;
+            }
+            let mut rhs = std::collections::BTreeMap::<usize, f64>::new();
+            for &(row, value) in &stamps.1 {
+                *rhs.entry(row).or_default() += value;
+            }
+            (
+                matrix
+                    .into_iter()
+                    .map(|(at, value)| (at, value.to_bits()))
+                    .collect(),
+                rhs.into_iter()
+                    .map(|(at, value)| (at, value.to_bits()))
+                    .collect(),
+            )
+        }
+        let mut interpreted = self.clone();
+        if let Some(frame) = interpreted.context.periodic_frame.as_deref_mut() {
+            frame.set_interpreted(true);
+        }
+        let (compiled_result, compiled) = run(self, circuit_voltages, mode);
+        let (interpreted_result, by_interpreter) = run(&mut interpreted, circuit_voltages, mode);
+        let differences = match (&compiled_result, &interpreted_result) {
+            (Ok(()), Ok(())) => {
+                let mut differences = Vec::new();
+                if assembled(&compiled) != assembled(&by_interpreter) {
+                    differences.push(format!(
+                        "stamps: compiled {:?}, interpreted {:?}",
+                        compiled, by_interpreter
+                    ));
+                }
+                let bits = |device: &VerilogADevice| {
+                    device
+                        .context
+                        .variables
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>()
+                };
+                if bits(self) != bits(&interpreted) {
+                    differences.push(format!(
+                        "variables: compiled {:?}, interpreted {:?}",
+                        self.context.variables, interpreted.context.variables
+                    ));
+                }
+                let record = |device: &VerilogADevice| {
+                    format!(
+                        "{:?}",
+                        device
+                            .context
+                            .periodic_frame
+                            .as_deref()
+                            .map(|frame| &frame.record)
+                    )
+                };
+                if record(self) != record(&interpreted) {
+                    differences.push(format!(
+                        "record: compiled {}, interpreted {}",
+                        record(self),
+                        record(&interpreted)
+                    ));
+                }
+                differences
+            }
+            (Err(_), Err(_)) => Vec::new(),
+            _ => vec![format!(
+                "results: compiled {compiled_result:?}, interpreted {interpreted_result:?}"
+            )],
+        };
+        assert!(
+            differences.is_empty(),
+            "frame oracle: instance '{}' of '{}' differs under {mode:?}:\n{}",
+            self.name,
+            self.model.name,
+            differences.join("\n")
+        );
+        for (row, column, value) in compiled.0 {
+            matrix_add(row, column, value);
+        }
+        for (row, value) in compiled.1 {
+            rhs_add(row, value);
+        }
+        compiled_result
     }
 
     /// Whether stamping dispatches the fused whole-model driver rather than
