@@ -920,7 +920,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         // One of the enabled tests that finished is counted in their
         // summary; a notice per test would bury the one that failed.
         Lifecycle::Completed if membership.is_some() => return None,
-        Lifecycle::Completed => match run.log.count(LogSeverity::Warning) {
+        Lifecycle::Completed => match run.log.findings(LogSeverity::Warning) {
             0 => (
                 ToastKind::Success,
                 format!("Run {sequence} complete"),

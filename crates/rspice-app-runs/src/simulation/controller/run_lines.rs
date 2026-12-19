@@ -169,8 +169,8 @@ fn netlisted_under(
 /// session's log.
 ///
 /// Called once the run's lifecycle is terminal, which is when its elapsed
-/// time is sealed. The counts are the log's own Error and Warning lines,
-/// taken before the summary is added.
+/// time is sealed. The counts are the log's own Error and Warning findings,
+/// as Problems counts them, taken before the summary is added.
 pub(super) fn announce_run_end(model: &mut Model, run_sequence: u64) {
     let Some(run) = model.simulation.retained.run_by_sequence_mut(run_sequence) else {
         return;
@@ -180,8 +180,8 @@ pub(super) fn announce_run_end(model: &mut Model, run_sequence: u64) {
     let id = run.id;
     let elapsed = crate::quantity::format_elapsed(run.elapsed_time);
     let counts = || {
-        let errors = run.log.count(LogSeverity::Error);
-        let warnings = run.log.count(LogSeverity::Warning);
+        let errors = run.log.findings(LogSeverity::Error);
+        let warnings = run.log.findings(LogSeverity::Warning);
         let mut counts = format!(
             "{} {}, {} {}",
             grouped(errors as u64),

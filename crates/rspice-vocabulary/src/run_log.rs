@@ -55,6 +55,10 @@ pub struct RunLog {
     /// said it would suppress the rest.
     #[serde(default, skip_serializing_if = "is_zero")]
     suppressed_warnings: usize,
+    /// The HDL call that wrote each line one did, by the line's position in
+    /// `lines`, in ascending order: the lines of one call are one finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<(usize, String)>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -81,6 +85,23 @@ impl RunLog {
             && self.lines.len() > position
         {
             self.sources.push((position, source));
+        }
+    }
+
+    /// Append a line with its source line, as [`Self::push_sourced`] does,
+    /// and the HDL call that wrote it, which [`Self::findings`] counts once.
+    pub fn push_called(
+        &mut self,
+        line: RunLogLine,
+        source: Option<RunLogSource>,
+        call: Option<String>,
+    ) {
+        let position = self.lines.len();
+        self.push_sourced(line, source);
+        if let Some(call) = call
+            && self.lines.len() > position
+        {
+            self.calls.push((position, call));
         }
     }
 
@@ -149,6 +170,25 @@ impl RunLog {
         self.lines
             .iter()
             .filter(|line| line.severity == severity)
+            .count()
+    }
+
+    /// Findings of one severity the log holds, as Problems counts them: a
+    /// line is one, except that all the lines one HDL call wrote, as a check
+    /// a clock violates every cycle writes, are one together.
+    pub fn findings(&self, severity: LogSeverity) -> usize {
+        let mut calls = self.calls.iter().peekable();
+        let mut seen = std::collections::HashSet::new();
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(position, line)| {
+                while calls.next_if(|(at, _)| at < position).is_some() {}
+                let call = calls
+                    .next_if(|(at, _)| at == position)
+                    .map(|(_, call)| call);
+                line.severity == severity && call.is_none_or(|call| seen.insert(call))
+            })
             .count()
     }
 
@@ -236,6 +276,34 @@ mod tests {
                  2000 of a run)"
             )
         );
+    }
+
+    /// The lines one HDL call wrote are one finding, as Problems lists them,
+    /// in the log as the run wrote it and as a project reads it back.
+    #[test]
+    fn a_calls_repeated_reports_are_one_finding() {
+        let warning = |message: &str| RunLogLine {
+            severity: LogSeverity::Warning,
+            ..line(LogSource::Hdl, message)
+        };
+        let mut log = RunLog::default();
+        for time in ["20ns", "40ns", "60ns"] {
+            log.push_called(warning(time), None, Some("Warning U2 c.v 9".to_owned()));
+        }
+        log.push_called(
+            warning("other check"),
+            None,
+            Some("Warning U2 c.v 12".to_owned()),
+        );
+        log.push(warning("engine"));
+        log.push_called(warning("80ns"), None, Some("Warning U2 c.v 9".to_owned()));
+
+        assert_eq!(log.count(LogSeverity::Warning), 6);
+        assert_eq!(log.findings(LogSeverity::Warning), 3);
+        assert_eq!(log.findings(LogSeverity::Error), 0);
+        let read: RunLog = serde_json::from_str(&serde_json::to_string(&log).expect("serializes"))
+            .expect("reads back");
+        assert_eq!(read.findings(LogSeverity::Warning), 3);
     }
 
     #[test]

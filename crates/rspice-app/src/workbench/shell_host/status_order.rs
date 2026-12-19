@@ -516,7 +516,7 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
     let run = simulation
         .retained
         .run_by_stable_id(app.state.runs.run_watch.last_ended?)?;
-    let count = |severity, one: &str, many: &str| match run.log.count(severity) {
+    let count = |severity, one: &str, many: &str| match run.log.findings(severity) {
         0 => None,
         1 => Some(format!("1 {one}")),
         count => Some(format!("{count} {many}")),

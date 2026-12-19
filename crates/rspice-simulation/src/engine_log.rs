@@ -51,6 +51,11 @@ pub struct EngineLogLine {
     /// run knows it. `None` for every line no HDL call wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<rspice_vocabulary::run_log::RunLogSource>,
+    /// The HDL severity-task call that wrote it, where the run knows where
+    /// the call is: Problems lists a call's reports as one finding, and a
+    /// line that repeats an earlier line's call counts as that finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
 }
 
 /// The part of a run a line came from, so the Console can say whose words
@@ -136,6 +141,7 @@ impl EngineLogQueue {
             origin: EngineLogOrigin::Engine,
             ordinal: None,
             source: None,
+            call: None,
         });
     }
 
@@ -657,6 +663,7 @@ pub fn offer(record: &log::Record<'_>) {
                         origin: EngineLogOrigin::Engine,
                         ordinal: Some(ordinal),
                         source: None,
+                        call: None,
                     }
                 }),
             }
@@ -729,6 +736,7 @@ mod tests {
             origin: EngineLogOrigin::Engine,
             ordinal: Some(ordinal),
             source: None,
+            call: None,
         }
     }
 

@@ -38,7 +38,7 @@ pub fn publish(
             EngineLogOrigin::VerilogA => LogSource::VerilogA,
         };
         let position = log.lines().len();
-        log.push_sourced(
+        log.push_called(
             RunLogLine {
                 unix_ms,
                 severity: line.severity,
@@ -46,6 +46,7 @@ pub fn publish(
                 message: line.message,
             },
             line.source,
+            line.call,
         );
         if let Some(ordinal) = line.ordinal
             && log.lines().len() > position
@@ -213,6 +214,7 @@ mod tests {
                 origin: EngineLogOrigin::Engine,
                 ordinal: Some(0),
                 source: None,
+                call: None,
             }]
         );
 
@@ -240,6 +242,7 @@ mod tests {
             origin,
             ordinal: None,
             source: None,
+            call: None,
         };
         let mut log = RunLog::default();
         publish(
@@ -269,6 +272,7 @@ mod tests {
             origin,
             ordinal: None,
             source: None,
+            call: None,
         };
         let mut log = RunLog::default();
         publish(

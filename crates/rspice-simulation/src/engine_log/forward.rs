@@ -136,6 +136,20 @@ fn hdl_line(record: &HdlOutputRecord) -> Option<EngineLogLine> {
                 line: origin.line,
             }
         }),
+        // Problems groups a severity task's reports by its call: severity,
+        // scope, file and line.
+        call: match &record.stream {
+            HdlStream::Diagnostic { severity } if !origin.file.is_empty() && origin.line > 0 => {
+                Some(format!(
+                    "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                    severity.label(),
+                    origin.scope,
+                    origin.file,
+                    origin.line
+                ))
+            }
+            _ => None,
+        },
     })
 }
 
@@ -152,6 +166,7 @@ fn compiler_line(diagnostic: &SourceCompileDiagnostic) -> EngineLogLine {
         origin: EngineLogOrigin::VerilogA,
         ordinal: None,
         source: None,
+        call: None,
     }
 }
 
