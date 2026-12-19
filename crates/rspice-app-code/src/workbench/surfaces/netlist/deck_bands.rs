@@ -120,11 +120,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             );
         });
     }
-    if file.dirty && cx.state.netlist.front.include().is_some() {
-        super::advisory_band(ui, None, |ui| {
-            ui.label(messages.text(MessageId::NetlistIncludeNotSaved));
-        });
-    }
     if let Some(off) = cx.state.netlist.language_off() {
         let deck = cx
             .state

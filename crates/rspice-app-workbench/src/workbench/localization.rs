@@ -228,7 +228,6 @@ define_messages! {
     NetlistDeckRemoveFromProject => "Remove from project",
     NetlistDeckRemoveConfirm => "Remove {name} from the project? The file stays on disk.",
     NetlistDeckRemove => "Remove",
-    NetlistIncludeNotSaved => "Unsaved include. Check reads your edits. Run saves the files this deck uses.",
     NetlistDeckTooLarge => "{name} is {size}. Opening it needs about {needed} of memory, more than the {installed} this computer has. Open it on a computer with more memory.",
     NetlistDeckLanguageOff => "Language features are off: indexing {name} needs about {needed}, and {free} was free.",
     NetlistDeckIndexAnyway => "Index anyway",
