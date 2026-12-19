@@ -284,11 +284,10 @@ impl Drawing {
         self.place(candidate.binding, name, "", at, tags)
     }
 
-    /// The built-in XSPICE code model the shelf lists as `stable_id`
-    /// (Digital event-driven), placed from the shelf as `name` with the model
-    /// parameters `params` at `at`; each pin `tags` names is wired out to its
-    /// net's label. Every pin, by name.
-    fn shelf_xspice(
+    /// The functional part the shelf lists as `stable_id`, placed from the
+    /// shelf as `name` with the parameters `params` at `at`; each pin `tags`
+    /// names is wired out to its net's label. Every pin, by name.
+    fn functional(
         &mut self,
         stable_id: &str,
         name: &str,
@@ -296,16 +295,18 @@ impl Drawing {
         at: (i32, i32),
         tags: &[(&str, &str)],
     ) -> Vec<(String, Point)> {
-        use rspice_design::schematic::device_catalog::{
-            builtin_xspice_library_binding, engine_only_xspice_devices,
+        use rspice_design::schematic::functional_catalog::{
+            functional_library_binding, functional_part,
         };
-        let descriptor = engine_only_xspice_devices()
-            .iter()
-            .find(|descriptor| descriptor.stable_id == stable_id)
-            .unwrap_or_else(|| panic!("the shelf lists {stable_id}"));
-        let binding = builtin_xspice_library_binding(descriptor)
-            .unwrap_or_else(|error| panic!("{stable_id}: {error}"));
-        self.place(binding, name, params, at, tags)
+        let descriptor =
+            functional_part(stable_id).unwrap_or_else(|| panic!("the shelf lists {stable_id}"));
+        self.place(
+            functional_library_binding(descriptor),
+            name,
+            params,
+            at,
+            tags,
+        )
     }
 
     /// Place `binding` as `name` with `params` at `at`. Each pin `tags`

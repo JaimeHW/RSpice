@@ -1,9 +1,11 @@
 //! C2, the charge-pump PLL (`tests/mixed-corpus/c02-pll`, variant `mx`): the
 //! VCO as a Verilog-A view, the divide-by-20 and phase-frequency detector as
-//! a Verilog view, the XSPICE divide-by-2 placed from the shelf, the pump
-//! and third-order loop filter as a schematic cell over the BSIM3 cards of
-//! `pll-models.cir`, and the reference, the bridges and the plotting D/A on
-//! the top sheet.
+//! a Verilog view, the divide-by-2 a T flip-flop placed from the shelf, the
+//! pump and third-order loop filter as a schematic cell over the BSIM3 cards
+//! of `pll-models.cir`, and the reference on the top sheet. The deck's A/D
+//! bridges and plotting D/As are not drawn: the converters the Connect rules
+//! page sets bring the reference and the flip-flop onto the detector's logic
+//! inputs at the bridges' 0.5 V.
 
 use super::*;
 use crate::state::PortDirectionType;
@@ -89,11 +91,11 @@ pub(super) fn project(stop: &str) -> RunTestHost {
     let pfd = drawing.source_view("div20_pfd", ViewType::Verilog, "c02-pll/net/div20_pfd.v");
 
     // The forward path left to right along the top: the 10 MHz reference
-    // and its bridge onto the event side at 0.5 V, the phase-frequency
-    // detector, the loop filter and the VCO. The feedback path below: the
-    // VCO's bridge and the divide-by-2 back to the detector; beside it the
-    // D/As the deck plots the divider and the reference through.
-    use NetLabelSide::{Above, Below, Right};
+    // wired straight to the phase-frequency detector, the loop filter and
+    // the VCO. The feedback path below: the divide-by-2, a T flip-flop
+    // toggling on each rising edge of the VCO's 0-1 V output, T held high
+    // and PRE and CLR low, back to the detector.
+    use NetLabelSide::{Below, Right};
     let d = &mut drawing;
     let reference = "v1=0 v2=3.3 td=10n tr=1n tf=1n pw=50n per=100n";
     let vref = d.part(
@@ -105,46 +107,44 @@ pub(super) fn project(stop: &str) -> RunTestHost {
         UPRIGHT,
     );
     d.earth(vref[1]);
-    let adc = "in_low=0.5 in_high=0.5";
-    let bridge = ComponentType::XspiceAdcBridge;
-    let abridgeref = d.part(bridge, "abridgeref", "", adc, (200, 200), UPRIGHT);
     d.wire(&[vref[0], at(40, 200)]);
-    d.wire(&[at(40, 200), abridgeref[0]]);
     d.name(at(40, 200), "ref", Right);
-    let abridgevco = d.part(bridge, "abridgevco", "", adc, (360, 340), UPRIGHT);
-    d.tag(abridgevco[0], Out::Left, "vco_out");
-    let dac = "out_low=0 out_high=1 out_undef=0.5 input_load=5e-12 t_rise=1e-10 t_fall=1e-10";
-    let plot = ComponentType::XspiceDacBridge;
-    for (name, input, output, y) in [
-        ("abridgew1", "d_divout", "s1", 340),
-        ("abridgew2", "d_ref", "s2", 420),
-    ] {
-        let pins = d.part(plot, name, "", dac, (720, y), UPRIGHT);
-        d.tag(pins[0], Out::Left, input);
-        d.tag(pins[1], Out::Right, output);
-    }
 
     let oscillator = d.instance(&vco, "xvco", (680, 180), &[("out", "vco_out")]);
-    let divide = "div_factor=2 high_cycles=1 i_count=0 rise_delay=1e-10 fall_delay=1e-10";
-    let divider = d.shelf_xspice(
-        "rspice.xspice.d_fdiv",
+    // The flip-flop switches between the VCO's own 0 and 1 V at its 0.5 V,
+    // starting low as the divider counting from zero does; Q crosses 0.5 V
+    // 100 ps after each clock edge, as the divider's output follows its
+    // input 100 ps later.
+    let flip_flop = "VHIGH=1 VLOW=0 VTH=0.5 TD=0 TRISE=200p TFALL=200p IC=0";
+    let divider = d.functional(
+        "rspice.functional.tff",
         "adiv2",
-        divide,
-        (480, 340),
-        &[("freq_out", "d_div2")],
+        flip_flop,
+        (440, 360),
+        &[("CLK", "vco_out"), ("Q", "div2")],
     );
-    d.wire(&[abridgevco[1], at(400, 340)]);
-    d.wire(&[at(400, 340), Drawing::pin_of(&divider, "freq_in")]);
-    d.name(at(400, 340), "d_vco", Above);
-    let detector = d.instance(&pfd, "xpfd", (360, 190), &[("clkin", "d_div2")]);
+    let toggle = d.part(
+        ComponentType::VoltageSource,
+        "vt",
+        "1",
+        "",
+        (360, 440),
+        UPRIGHT,
+    );
+    d.earth(toggle[1]);
+    let t = Drawing::pin_of(&divider, "T");
+    d.wire(&[toggle[0], at(toggle[0].x, t.y), t]);
+    let preset = Drawing::pin_of(&divider, "PRE");
+    d.wire(&[preset, at(preset.x, preset.y - 20)]);
+    d.earth_left(at(preset.x, preset.y - 20));
+    d.earth(Drawing::pin_of(&divider, "CLR"));
+    let detector = d.instance(&pfd, "xpfd", (360, 190), &[("clkin", "div2")]);
     // The divided clock leaves downward, clear of the pump's two lines.
     let divided = Drawing::pin_of(&detector, "divo");
     let turn = at(divided.x + 20, divided.y);
     d.wire(&[divided, turn, at(turn.x, turn.y + 30)]);
     d.name(at(turn.x, turn.y + 30), "d_divout", Below);
-    d.wire(&[abridgeref[1], at(260, 200)]);
-    d.wire(&[at(260, 200), Drawing::pin_of(&detector, "ref")]);
-    d.name(at(260, 200), "d_ref", Above);
+    d.wire(&[at(40, 200), Drawing::pin_of(&detector, "ref")]);
     let filter = d.instance(&filter, "xlf", (520, 180), &[]);
     for (from, to, net) in [("up_n", "u1n", "up_n"), ("dn", "d1", "dn")] {
         let (from, to) = (
@@ -154,16 +154,22 @@ pub(super) fn project(stop: &str) -> RunTestHost {
         let middle = at(440, from.y);
         d.wire(&[from, middle]);
         d.wire(&[middle, to]);
-        d.name(middle, net, Above);
+        d.name(middle, net, NetLabelSide::Above);
     }
     let control = Drawing::pin_of(&filter, "vout");
     d.wire(&[control, at(600, control.y)]);
     d.wire(&[at(600, control.y), Drawing::pin_of(&oscillator, "cont")]);
-    d.name(at(600, control.y), "cont", Above);
+    d.name(at(600, control.y), "cont", NetLabelSide::Above);
 
     drawing.variable("vcc", "3.3");
     drawing.variable("r1v", "300");
     drawing.variable("c1v", "10n");
+    // The Connect rules page: the a2d converter switching at the bridges'
+    // 0.5 V.
+    drawing.run_connect_rules(&[
+        ("a2d", ConnectRuleColumn::ThresholdLow, "0.5"),
+        ("a2d", ConnectRuleColumn::ThresholdHigh, "0.5"),
+    ]);
     drawing.transient_from("0.1n", stop, true);
     let tdiv = ".MEAS TRAN tdiv TRIG D(d_divout) VAL=0.5 RISE=1 TD=20u \
                 TARG D(d_divout) VAL=0.5 RISE=50 TD=20u";
@@ -175,6 +181,26 @@ pub(super) fn project(stop: &str) -> RunTestHost {
 /// The locked control voltage: where the VCO's PWL table gives 400 MHz
 /// (the corpus's analytic oracle).
 const VLOCK: f64 = 1.943932;
+
+/// The delay of the deck's A/D bridges, which the Connect rules page's
+/// converters do not have: the drawn reference and divider reach the
+/// detector this much ahead of the deck's, so the deck is the drawing with
+/// this much more delay in its loop.
+const BRIDGE_DELAY: f64 = 1e-9;
+
+/// The VCO's frequency at control voltage `v`: `net/vco_pwl.va`'s table.
+fn vco_frequency(v: f64) -> f64 {
+    let (from, to, start) = if v < 1.0 {
+        (879.0820e6, 747.2197e6, 0.5)
+    } else if v < 1.5 {
+        (747.2197e6, 579.9500e6, 1.0)
+    } else if v < 2.0 {
+        (579.9500e6, 377.2727e6, 1.5)
+    } else {
+        (377.2727e6, 161.1650e6, 2.0)
+    };
+    from + (v - start) * (to - from) / 0.5
+}
 
 /// Draw C2, save it, reopen it, run both, and hold the runs to each other
 /// and to the corpus deck route to `stop`: the control voltage and the
@@ -197,7 +223,12 @@ fn exit_run(stop: f64) {
     );
 
     // The control voltage as the loop pulls in, every half microsecond:
-    // within the corpus's 10 mV between the two simulators' locked means.
+    // within the corpus's 10 mV between the two simulators' locked means,
+    // and the ramp the deck's later pump pulses leave behind. Its pulses
+    // come BRIDGE_DELAY after the drawing's, and in that time the pump can
+    // move the 5 nF on int1 at most by its largest current, the filter's
+    // 2.5 V start across R1's 300 ohm: 1.7 mV.
+    let ramp = BRIDGE_DELAY * 2.5 / (300.0 * 5e-9);
     let mut time = 0.5e-6;
     while time <= stop {
         let (app, reference) = (
@@ -205,24 +236,51 @@ fn exit_run(stop: f64) {
             held_at(&deck, "cont", time),
         );
         assert!(
-            (app - reference).abs() <= 1e-2,
+            (app - reference).abs() <= 1e-2 + ramp,
             "V(cont) at {time:e}: {app} against {reference}"
         );
         time += 0.5e-6;
     }
 
-    // The divider's edges (fdiv, 51 ps): each rise of D(d_divout) on the deck
-    // route's.
+    // The divider's edges: each change of D(d_divout) on the deck route
+    // BRIDGE_DELAY after the drawing's, as both of the detector's inputs
+    // are, give or take the deck's VCO lagging the drawing's. The deck's
+    // control voltage runs BRIDGE_DELAY behind, so its VCO falls behind by
+    // BRIDGE_DELAY * (f - f0) cycles at frequency f, from f0 at the
+    // filter's 2.5 V start: in time, at most BRIDGE_DELAY * (1 - f0 / fmax),
+    // with fmax where the deck's control voltage is lowest. The loop takes
+    // that lag back by lock, and its overshoot is less than the lag it takes
+    // back, so the edges sit within that either way, plus the corpus's 51 ps
+    // between the two simulators (fdiv). The level at time zero is no edge.
+    let lowest = deck
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.waveforms)
+        .find(|wave| {
+            wave.name.eq_ignore_ascii_case("cont") || wave.name.eq_ignore_ascii_case("V(cont)")
+        })
+        .expect("V(cont) on the deck route")
+        .y
+        .samples(..)
+        .fold(f64::INFINITY, f64::min);
+    let lag = BRIDGE_DELAY * (1.0 - vco_frequency(2.5) / vco_frequency(lowest));
     let (app, reference) = (events(&designed, "d_divout"), events(&deck, "d_divout"));
     assert_eq!(app.len(), reference.len(), "{app:?} against {reference:?}");
     for ((time, code), (deck_time, deck_code)) in app.iter().zip(&reference) {
         assert_eq!(code, deck_code, "{app:?} against {reference:?}");
+        let expected = if *time == 0.0 {
+            0.0
+        } else {
+            time + BRIDGE_DELAY
+        };
         assert!(
-            (time - deck_time).abs() <= 5.1e-11,
+            (expected - deck_time).abs() <= lag + 5.1e-11,
             "{app:?} against {reference:?}"
         );
     }
 
+    // Locked, the bridges' delay changes neither the control voltage nor the
+    // period: the loop has no phase error left for it to shift.
     if stop >= 25e-6 {
         // vlock (O6 15 mV, O2 10 mV): the locked control voltage's mean.
         let window = (20e-6, 25e-6);
