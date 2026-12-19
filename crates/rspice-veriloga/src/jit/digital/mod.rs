@@ -3,9 +3,9 @@
 //! One kernel per process, per routine, and per event expression a function
 //! evaluates where it waits. The lowering ([`lower`]) is shared and holds
 //! every semantic decision; a backend translates its LIR ([`lir`]) for one
-//! instruction set. The driver ([`runtime`]) runs kernels for the host
-//! exactly where the interpreter used to run: it takes and returns the same
-//! resume states, outcomes and errors.
+//! instruction set: x86-64 and AArch64 in `crate::native`. The driver
+//! ([`runtime`]) runs kernels for the host exactly where the interpreter used
+//! to run: it takes and returns the same resume states, outcomes and errors.
 
 pub(crate) mod helpers;
 pub(crate) mod lir;
@@ -116,65 +116,119 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             _image: Box::new(()),
         });
     }
-    let image = publish(&functions)?;
-    for (kernel, start) in kernels.iter_mut().zip(&image.starts) {
-        kernel.code = Some(image.entry(*start)?);
+    let published = publish(&functions)?;
+    for (kernel, entry) in kernels.iter_mut().zip(published.entries) {
+        kernel.code = Some(entry);
     }
     Ok(DigitalProgram {
         identity: plan.content_identity,
         kernels,
         routine_base,
-        _image: image.keep(),
+        _image: published.keep,
     })
 }
 
-#[cfg(all(feature = "native", target_arch = "x86_64"))]
+/// Published kernels: each one's entry, in order, and whatever keeps their
+/// code alive.
+struct Published {
+    entries: Vec<runtime::KernelFn>,
+    keep: Box<dyn std::any::Any + Send + Sync>,
+}
+
+// One `publish` per configuration: an oracle configuration's backend first,
+// then the host's own.
+
+/// Entries at `starts` in `memory`, which keeps them alive.
+#[cfg(all(
+    feature = "native",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(feature = "digital-oracle-a64")
+))]
+fn native_entries(
+    memory: crate::native::runtime::ExecutableMemory,
+    starts: &[usize],
+) -> JitResult<Published> {
+    let entries = starts
+        .iter()
+        .map(|start| {
+            let pointer = memory.ptr_at(*start)?;
+            // Safety: `start` is where the backend placed a kernel with
+            // exactly this signature.
+            Ok(unsafe { std::mem::transmute::<*const u8, runtime::KernelFn>(pointer) })
+        })
+        .collect::<JitResult<Vec<_>>>()?;
+    Ok(Published {
+        entries,
+        keep: Box::new(memory),
+    })
+}
+
+#[cfg(all(
+    feature = "native",
+    target_arch = "x86_64",
+    not(feature = "digital-oracle-a64")
+))]
 fn publish(functions: &[lir::Function]) -> JitResult<Published> {
     let functions: Vec<&lir::Function> = functions.iter().collect();
     let image = crate::native::x64::digital::publish(&functions)?;
+    native_entries(image.memory, &image.starts)
+}
+
+#[cfg(all(
+    feature = "native",
+    target_arch = "aarch64",
+    not(feature = "digital-oracle-a64")
+))]
+fn publish(functions: &[lir::Function]) -> JitResult<Published> {
+    let functions: Vec<&lir::Function> = functions.iter().collect();
+    let image = crate::native::aarch64::digital::publish(&functions)?;
+    native_entries(image.memory, &image.starts)
+}
+
+/// The AArch64 kernels, interpreted word by word: the oracle's check of that
+/// backend on any host.
+#[cfg(feature = "digital-oracle-a64")]
+fn publish(functions: &[lir::Function]) -> JitResult<Published> {
+    let functions: Vec<&lir::Function> = functions.iter().collect();
+    let encoded = crate::native::aarch64::digital::encode(&functions)?;
     Ok(Published {
-        starts: image.starts.clone(),
-        image,
+        entries: vec![emulated_a64 as runtime::KernelFn; functions.len()],
+        keep: Box::new(crate::native::aarch64::digital_emulator::EmulatedKernels::new(encoded)),
     })
 }
 
-#[cfg(not(all(feature = "native", target_arch = "x86_64")))]
+/// Every kernel's entry under [`publish`]'s emulation: the kernel the context
+/// is running, interpreted.
+///
+/// # Safety
+/// As calling the kernel natively.
+#[cfg(feature = "digital-oracle-a64")]
+unsafe extern "C" fn emulated_a64(
+    context: *mut std::ffi::c_void,
+    cells: *mut runtime::Cell,
+    entry: u32,
+) -> u64 {
+    // Safety: the driver passes its running context; the program and kernel
+    // it names outlive the call, and are read before any helper runs.
+    let (program, index) = unsafe { runtime::running(context) };
+    let image = program
+        ._image
+        .downcast_ref::<crate::native::aarch64::digital_emulator::EmulatedKernels>()
+        .expect("an emulated program keeps its emulated kernels");
+    // Safety: the caller's contract.
+    unsafe { image.run(index, context, cells, entry) }
+}
+
+#[cfg(not(any(
+    all(
+        feature = "native",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    feature = "digital-oracle-a64"
+)))]
 fn publish(_functions: &[lir::Function]) -> JitResult<Published> {
     Err(JitError::UnsupportedTarget {
         target: std::env::consts::ARCH.into(),
-        reason: "digital processes have no code generator for this target yet".into(),
+        reason: "digital processes have no code generator for this target".into(),
     })
-}
-
-/// A published image and where its kernels start.
-struct Published {
-    starts: Vec<usize>,
-    #[cfg(all(feature = "native", target_arch = "x86_64"))]
-    image: crate::native::x64::digital::DigitalImage,
-}
-
-impl Published {
-    #[cfg(all(feature = "native", target_arch = "x86_64"))]
-    fn entry(&self, start: usize) -> JitResult<runtime::KernelFn> {
-        let pointer = self.image.memory.ptr_at(start)?;
-        // Safety: `start` is where the backend placed a kernel with exactly
-        // this signature.
-        Ok(unsafe { std::mem::transmute::<*const u8, runtime::KernelFn>(pointer) })
-    }
-
-    #[cfg(not(all(feature = "native", target_arch = "x86_64")))]
-    fn entry(&self, _start: usize) -> JitResult<runtime::KernelFn> {
-        unreachable!("no image is published without a backend")
-    }
-
-    fn keep(self) -> Box<dyn std::any::Any + Send + Sync> {
-        #[cfg(all(feature = "native", target_arch = "x86_64"))]
-        {
-            Box::new(self.image.memory)
-        }
-        #[cfg(not(all(feature = "native", target_arch = "x86_64")))]
-        {
-            Box::new(())
-        }
-    }
 }

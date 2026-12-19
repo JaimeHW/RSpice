@@ -10,6 +10,9 @@
 
 pub(crate) mod calling_convention;
 pub(crate) mod codegen;
+pub(crate) mod digital;
+#[cfg(any(test, feature = "digital-oracle-a64"))]
+pub(crate) mod digital_emulator;
 pub(crate) mod encoder;
 pub(crate) mod image;
 #[cfg(all(

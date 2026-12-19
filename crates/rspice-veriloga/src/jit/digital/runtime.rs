@@ -316,6 +316,28 @@ pub(crate) struct KernelContext<'r> {
     pub(crate) scratch: &'r mut DigitalKernelScratch,
 }
 
+/// The program a kernel's context runs, and which of its kernels: what an
+/// entry shared by every kernel needs to find the code to run.
+///
+/// # Safety
+/// `context` is the driver's running context. The references it returns
+/// outlive the kernel call; nothing borrows the context itself.
+#[cfg(feature = "digital-oracle-a64")]
+pub(crate) unsafe fn running<'r>(context: *mut c_void) -> (&'r DigitalProgram, usize) {
+    // Safety: the caller's contract. Both fields are copied out before the
+    // shared borrow ends.
+    let (program, kernel) = unsafe {
+        let context = &*(context as *const KernelContext<'r>);
+        (context.program, context.kernel as *const Kernel)
+    };
+    // Safety: a running kernel is one of its program's.
+    let index = unsafe { kernel.offset_from(program.kernels.as_ptr()) };
+    (
+        program,
+        usize::try_from(index).expect("a kernel of the program"),
+    )
+}
+
 /// One frame's values, as the operands of a shared instruction.
 pub(crate) struct CellOperands<'v> {
     function: &'v CfgFunction,
