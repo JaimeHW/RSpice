@@ -2895,6 +2895,82 @@ fn relocate(model: &mut Model, id: DeckId, path: &Path) {
     }
 }
 
+/// Rename the project's deck `id` to `name`. A deck on disk renames its
+/// file in its folder, and the project reads it from there; a deck the
+/// project keeps as text takes the name. An open deck keeps its text and
+/// its edits, still unsaved, under the new name. Refused, with a sentence,
+/// for an empty name, one holding a folder, a name another file in that
+/// folder or another stored deck has, or a rename the disk refused. The
+/// notice to show, or none when the name is the deck's own.
+pub fn rename_deck(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    id: DeckId,
+    name: &str,
+    messages: MessageCatalog,
+) -> Result<Option<String>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(messages.text(MessageId::NetlistDeckRenameEmpty));
+    }
+    if name.contains(['/', '\\']) || matches!(name, "." | "..") {
+        return Err(messages.text(MessageId::NetlistDeckRenameNotAName));
+    }
+    let folder = model
+        .workspace
+        .content
+        .project
+        .data_root()
+        .map(Path::to_path_buf);
+    let content = &mut *model.workspace.content;
+    let Some(at) = content.decks.iter().position(|deck| deck.id == id) else {
+        return Err(messages.text(MessageId::NetlistDeckNotInProject));
+    };
+    let old = content.decks[at].name();
+    if old == name {
+        return Ok(None);
+    }
+    let renamed = messages.format(
+        MessageId::NetlistDeckRenamed,
+        &[("old", &old), ("new", name)],
+    );
+    let Some(path) = content.decks[at].file_path(folder.as_deref()) else {
+        if content
+            .decks
+            .iter()
+            .any(|deck| deck.id != id && deck.name() == name)
+        {
+            return Err(messages.format(MessageId::NetlistDeckRenameNameTaken, &[("name", name)]));
+        }
+        if let crate::state::DeckSource::Stored(stored) = &mut content.decks[at].source {
+            stored.name = name.to_owned();
+        }
+        content.decks_dirty = true;
+        if let Some(file) = netlist.decks.file_mut(id, None) {
+            file.path = PathBuf::from(name);
+        }
+        return Ok(Some(renamed));
+    };
+    let to = path.with_file_name(name);
+    // A name that differs only in case is the same file on a disk that
+    // ignores case, and renaming to it is no clash.
+    if to.exists() && !same_file_path(&to, &path) {
+        return Err(messages.format(MessageId::NetlistDeckRenameTaken, &[("name", name)]));
+    }
+    std::fs::rename(&path, &to).map_err(|error| {
+        messages.format(
+            MessageId::NetlistDeckRenameFailed,
+            &[("name", &old), ("why", &error.to_string())],
+        )
+    })?;
+    relocate(model, id, &to);
+    if let Some(file) = netlist.decks.file_mut(id, None) {
+        file.path = to;
+    }
+    netlist.missing_decks.retain(|missing| *missing != id);
+    Ok(Some(renamed))
+}
+
 /// Save the file in front of the Netlist workspace: the deck, or the
 /// include on its tab.
 #[cfg(not(target_arch = "wasm32"))]

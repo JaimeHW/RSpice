@@ -48,6 +48,53 @@ pub(super) struct Row {
     pub(super) tooltip: Option<String>,
     /// What a screen reader names the row: its name and its state.
     pub(super) spoken: String,
+    /// The folder a deck's file is in, for Show in folder: none for a deck
+    /// the project keeps as text.
+    pub(super) folder: Option<std::path::PathBuf>,
+}
+
+/// The deck being renamed in its row and the name typed for it so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RenameGesture {
+    deck: Option<DeckId>,
+    draft: String,
+    /// The name last refused, and why: said under the field while it still
+    /// holds that name.
+    refused: Option<(String, String)>,
+    /// Whether the field takes the keyboard, with the whole name selected,
+    /// on its next pass: as it appears, and after a name is refused.
+    claim: bool,
+}
+
+impl RenameGesture {
+    /// Start renaming the deck `id` from its name.
+    fn of(id: DeckId, name: &str) -> Self {
+        Self {
+            deck: Some(id),
+            draft: name.to_owned(),
+            refused: None,
+            claim: true,
+        }
+    }
+
+    /// Why the name in the field was refused, while it still holds it.
+    fn refusal(&self) -> Option<&str> {
+        self.refused
+            .as_ref()
+            .filter(|(name, _)| *name == self.draft)
+            .map(|(_, reason)| reason.as_str())
+    }
+}
+
+fn rename_id() -> egui::Id {
+    egui::Id::new("workbench.netlist.list.rename")
+}
+
+/// What a deck row's menu asked for.
+enum DeckMenu {
+    Rename,
+    Remove,
+    ShowInFolder,
 }
 
 /// The tallest share of the panel the list takes before the reader moves
@@ -102,7 +149,7 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
                 .max_height(list_height)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    list_rows(ui, &rows, &actions, height, &mut listed);
+                    list_rows(ui, parts, &rows, &actions, height, &mut listed);
                 });
         });
         if !layout.outline_closed {
@@ -128,6 +175,11 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
     asked.open_deck = listed.open_deck;
     asked.open_generated = listed.open_generated;
     asked.command = listed.command;
+    asked.remove_deck = listed.remove_deck;
+    asked.show_in_folder = listed.show_in_folder;
+    if listed.prompt.is_some() {
+        asked.prompt = listed.prompt;
+    }
     asked
 }
 
@@ -217,6 +269,7 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
             unsaved: false,
             selected: netlist.front.shows_generated() && !netlist.shows_nothing(),
             tooltip: None,
+            folder: None,
         });
     }
     let folder = content.project.data_root();
@@ -274,6 +327,10 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
             missing,
             unsaved,
             selected: front == Some(deck.id),
+            folder: path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf),
             tooltip: path.map(|path| path.display().to_string()),
             spoken,
         });
@@ -282,10 +339,13 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
 }
 
 /// The list's rows: one for the generated netlist and one for each deck; a
-/// row pressed, or Enter on one, asks for its netlist to come to the front.
-/// With none, the header's actions as buttons.
+/// row pressed, or Enter on one, asks for its netlist to come to the front,
+/// and a deck's row offers Rename, Remove from project and Show in folder
+/// on its menu, Rename on F2 too. With none, the header's actions as
+/// buttons.
 fn list_rows(
     ui: &mut Ui,
+    parts: &mut NetlistNavigator<'_>,
     rows: &[Row],
     actions: &[(WorkbenchIcon, SourceCommand, String)],
     height: f32,
@@ -304,8 +364,26 @@ fn list_rows(
         });
         return;
     }
+    let messages = parts.messages;
+    let mut rename = ui
+        .ctx()
+        .data(|data| data.get_temp::<RenameGesture>(rename_id()))
+        .unwrap_or_default();
+    // A gesture whose deck left the list ends with it.
+    if rename
+        .deck
+        .is_some_and(|id| !rows.iter().any(|row| row.target == RowTarget::Deck(id)))
+    {
+        rename = RenameGesture::default();
+    }
     let mut pressed = None;
     for row in rows {
+        if let RowTarget::Deck(id) = row.target
+            && rename.deck == Some(id)
+        {
+            rename_row(ui, parts, id, &mut rename, height, asked);
+            continue;
+        }
         let response = netlist_outline_row(
             ui,
             OutlineRowVisual {
@@ -362,7 +440,25 @@ fn list_rows(
         if response.clicked() {
             pressed = Some(row.target.clone());
         }
+        if let RowTarget::Deck(id) = row.target {
+            let f2 = response.has_focus()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F2));
+            match deck_menu(&response, row, messages) {
+                Some(DeckMenu::Rename) => rename = RenameGesture::of(id, &row.label),
+                Some(DeckMenu::Remove) => asked.remove_deck = Some(id),
+                Some(DeckMenu::ShowInFolder) => asked.show_in_folder.clone_from(&row.folder),
+                None if f2 => rename = RenameGesture::of(id, &row.label),
+                None => {}
+            }
+        }
     }
+    ui.ctx().data_mut(|data| {
+        if rename.deck.is_some() {
+            data.insert_temp(rename_id(), rename);
+        } else {
+            data.remove_temp::<RenameGesture>(rename_id());
+        }
+    });
     match pressed {
         Some(RowTarget::Generated) => asked.open_generated = true,
         Some(RowTarget::Deck(id)) => {
@@ -375,6 +471,129 @@ fn list_rows(
         }
         None => {}
     }
+}
+
+/// A deck's row while its name is typed: Enter or leaving the field renames
+/// the deck, Escape leaves it as it was, and a name refused stays in the
+/// field with the reason under it.
+fn rename_row(
+    ui: &mut Ui,
+    parts: &mut NetlistNavigator<'_>,
+    id: DeckId,
+    rename: &mut RenameGesture,
+    height: f32,
+    asked: &mut NetlistNavigatorAsked,
+) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
+    let field = egui::Rect::from_min_max(
+        egui::pos2(
+            rect.left() + NetlistOutlineRowShape::Leaf.label_left() - 4.0,
+            rect.top() + 1.0,
+        ),
+        egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0),
+    );
+    let field_id = rename_id().with(id);
+    let response = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut rename.draft).id(field_id),
+    );
+    if rename.claim {
+        response.request_focus();
+        // The whole name is selected, so typing replaces it.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id) {
+            let end = egui::text::CCursor::new(rename.draft.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    end,
+                )));
+            state.store(ui.ctx(), field_id);
+            rename.claim = false;
+        }
+    }
+    let refusal = rename.refusal().map(str::to_owned);
+    if let Some(reason) = &refusal {
+        ui.painter().rect_stroke(
+            field,
+            t.radius,
+            egui::Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(NetlistOutlineRowShape::Leaf.label_left());
+            ui.add(egui::Label::new(egui::RichText::new(reason).color(t.color.err)).wrap());
+        });
+    }
+    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    if escape && (response.has_focus() || response.lost_focus()) {
+        *rename = RenameGesture::default();
+        return;
+    }
+    // A name refused once is not tried again until it is changed.
+    if !response.lost_focus() || refusal.is_some() {
+        return;
+    }
+    match crate::workbench::documents::deck_files::rename_deck(
+        parts.model,
+        parts.netlist,
+        id,
+        &rename.draft,
+        parts.messages,
+    ) {
+        Ok(notice) => {
+            asked.prompt = notice;
+            *rename = RenameGesture::default();
+        }
+        Err(reason) => {
+            rename.refused = Some((rename.draft.clone(), reason));
+            rename.claim = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        }
+    }
+}
+
+/// A deck row's menu: Rename, Remove from project (which asks first about
+/// unsaved edits) and, for a deck on disk, Show in folder.
+fn deck_menu(
+    response: &egui::Response,
+    row: &Row,
+    messages: crate::workbench::MessageCatalog,
+) -> Option<DeckMenu> {
+    let (popup, _) = crate::workbench::docks::navigator::row_context_menu(response);
+    let mut chosen = None;
+    popup.show(|ui| {
+        if ui
+            .button(messages.text(MessageId::NetlistDeckRename))
+            .clicked()
+        {
+            chosen = Some(DeckMenu::Rename);
+            ui.close();
+        }
+        let remove = messages.text(MessageId::NetlistDeckRemoveFromProject);
+        let remove = if row.unsaved {
+            format!("{remove}\u{2026}")
+        } else {
+            remove
+        };
+        if ui.button(remove).clicked() {
+            chosen = Some(DeckMenu::Remove);
+            ui.close();
+        }
+        if cfg!(not(target_arch = "wasm32"))
+            && row.folder.is_some()
+            && ui
+                .button(messages.text(MessageId::SourceFileShowInFolder))
+                .clicked()
+        {
+            chosen = Some(DeckMenu::ShowInFolder);
+            ui.close();
+        }
+    });
+    chosen
 }
 
 /// New deck, and Open deck where there are files: each with its icon, its

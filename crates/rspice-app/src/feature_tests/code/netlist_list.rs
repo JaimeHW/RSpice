@@ -8,7 +8,7 @@
 use egui::accesskit::Role;
 
 use super::netlist_workflow::{Folder, app_with_deck};
-use crate::feature_tests::replay::{Control, Replay};
+use crate::feature_tests::replay::{Control, Replay, only};
 use crate::workbench::RSpiceApp;
 use crate::workbench::examples::hierarchy_reference;
 use rspice_app_code::workbench::documents::{deck_files, netlist_document};
@@ -44,10 +44,12 @@ fn rows(controls: &[Control]) -> Vec<String> {
         .iter()
         .filter(|control| control.role == Role::Button)
         .map(|control| control.label.clone())
+        // A deck's row is named for its file, which starts the name.
         .filter(|label| {
             label.starts_with("Generated netlist")
-                || label.starts_with("a.cir")
-                || label.starts_with("main.cir")
+                || label
+                    .find(".cir")
+                    .is_some_and(|at| !label[..at].contains(' '))
         })
         .collect()
 }
@@ -202,4 +204,111 @@ fn the_list_and_the_outline_close_to_their_headers_and_the_session_keeps_them() 
         rows(&replay.frames(Vec::new())),
         ["a.cir", "main.cir", "main.cir"]
     );
+}
+
+/// The deck named `label` in the list, its row's menu opened and `item`
+/// pressed on it.
+fn choose_on_row(replay: &mut Replay, label: &str, item: &str) {
+    let at = only(&replay.frames(Vec::new()), label, Role::Button).center;
+    replay.press_with(at, egui::PointerButton::Secondary, egui::Modifiers::NONE);
+    replay.click(item, Role::Button);
+}
+
+/// The id of the open deck whose file's path ends in `tail`.
+fn open_deck(replay: &Replay, tail: &str) -> rspice_app_state::state::DeckId {
+    replay
+        .app
+        .state
+        .code
+        .netlist
+        .decks
+        .iter()
+        .find(|deck| deck.root.path.ends_with(tail))
+        .unwrap_or_else(|| panic!("{tail} is open"))
+        .id
+}
+
+#[test]
+fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
+    let (folder, mut replay) = three_decks();
+    folder.write("taken.cir", DECK);
+
+    choose_on_row(&mut replay, "a.cir", "Rename");
+    replay.type_text("b.cir\n");
+    assert!(!folder.0.join("a.cir").exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("b.cir")).unwrap(),
+        DECK
+    );
+    assert_eq!(
+        rows(&replay.frames(Vec::new())),
+        ["b.cir", "main.cir", "main.cir"]
+    );
+
+    let two = open_deck(&replay, "two/main.cir");
+    let state = &mut replay.app.state;
+    let messages = state.workbench.messages();
+    assert!(netlist_document::edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        format!("{DECK}* edited\n")
+    ));
+    assert_eq!(
+        deck_files::rename_deck(
+            &mut state.model,
+            &mut state.code.netlist,
+            two,
+            "kept.cir",
+            messages
+        ),
+        Ok(Some("Renamed main.cir to kept.cir.".to_owned()))
+    );
+    assert!(state.code.netlist.decks.unsaved(two).is_some());
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("two/kept.cir")).unwrap(),
+        DECK
+    );
+
+    let b = open_deck(&replay, "b.cir");
+    let state = &mut replay.app.state;
+    assert_eq!(
+        deck_files::rename_deck(
+            &mut state.model,
+            &mut state.code.netlist,
+            b,
+            "taken.cir",
+            messages
+        ),
+        Err("A file named taken.cir is already in that folder.".to_owned())
+    );
+    assert!(folder.0.join("b.cir").exists());
+}
+
+#[test]
+fn removing_a_deck_asks_first_about_unsaved_edits_and_never_deletes_its_file() {
+    let (folder, mut replay) = three_decks();
+    let state = &mut replay.app.state;
+    assert!(netlist_document::edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        format!("{DECK}* edited\n")
+    ));
+
+    choose_on_row(
+        &mut replay,
+        "main.cir, unsaved",
+        "Remove from project\u{2026}",
+    );
+    assert_eq!(replay.app.state.model.workspace.content.decks.len(), 3);
+    replay.click("Don't save", Role::Button);
+    assert_eq!(replay.app.state.model.workspace.content.decks.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("two/main.cir")).unwrap(),
+        DECK
+    );
+
+    choose_on_row(&mut replay, "a.cir", "Remove from project");
+    assert_eq!(replay.app.state.model.workspace.content.decks.len(), 1);
+    assert!(folder.0.join("a.cir").exists());
+    assert_eq!(rows(&replay.frames(Vec::new())), ["main.cir"]);
 }

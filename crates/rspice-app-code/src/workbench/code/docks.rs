@@ -77,6 +77,18 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if let Some(command) = asked.command {
         cx.execute(command.key());
     }
+    if let Some(id) = asked.remove_deck {
+        remove_project_deck(cx, id);
+    }
+    if let Some(folder) = asked.show_in_folder {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = reveal(&folder) {
+            let title = cx.wb.messages().text(MessageId::SourceFolderNotShownTitle);
+            cx.model.report_failure(title, error);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = folder;
+    }
     if let Some(rewrite) = asked.use_section {
         cx.wb.outbox.push(SourceRequest::UseLibSection {
             dependency: rewrite.dependency,
@@ -88,6 +100,37 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if let Some(reference) = asked.open_in_design {
         cx.wb.outbox.push(OpenInDesign(reference));
     }
+}
+
+/// Remove from project on a deck's row: a deck holding unsaved edits asks
+/// Save, Don't save or Cancel first, and the removal follows the answer;
+/// any other is removed at once. Its file stays where it is.
+fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId) {
+    use crate::workbench::documents::deck_files::{
+        self,
+        discard::{AfterDeckChoice, DeckChoice},
+    };
+    let tab =
+        crate::workbench::state::WorkspaceDocumentId::NetlistOwned(deck_files::deck_tab_id(id));
+    if let Some(choice) = DeckChoice::closing(&cx.state.netlist, &tab) {
+        cx.state.deck_choice = Some(Box::new(DeckChoice {
+            then: AfterDeckChoice::RemoveDeck(id),
+            ..choice
+        }));
+        return;
+    }
+    let messages = cx.wb.messages();
+    let notice = match deck_files::remove_deck(
+        cx.model,
+        &mut cx.state.netlist,
+        &mut cx.state.netlist_open_documents,
+        id,
+        messages,
+    ) {
+        Ok(name) => messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)]),
+        Err(why) => why,
+    };
+    cx.wb.prompt(notice);
 }
 
 /// Bring the project's deck `id` to the front, opening it beside the decks

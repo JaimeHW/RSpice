@@ -90,6 +90,10 @@ pub(crate) struct NetlistNavigatorAsked {
     pub(crate) open_generated: bool,
     /// A command the list's header asked for: New deck or Open deck.
     pub(crate) command: Option<crate::workbench::code::commands::SourceCommand>,
+    /// The deck a row's menu asked to remove from the project.
+    pub(crate) remove_deck: Option<crate::state::DeckId>,
+    /// The folder a deck row's menu asked to show in the file manager.
+    pub(crate) show_in_folder: Option<std::path::PathBuf>,
     /// The cell view an include row opens in Design.
     pub(crate) open_in_design: Option<crate::state::CellViewRef>,
     /// The library section a card was rewritten to.

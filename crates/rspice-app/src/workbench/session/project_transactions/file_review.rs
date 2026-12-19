@@ -365,6 +365,30 @@ impl AppState {
                 close_document(self, tab, &documents)
             }
             AfterDeckChoice::Revert(include) => self.revert_deck_file(deck, include.as_deref()),
+            // Its tabs close first, letting go of edits not saved, so the
+            // project can let it go.
+            AfterDeckChoice::RemoveDeck(id) => {
+                let messages = self.workbench.messages();
+                let code = &mut self.code;
+                deck_files::close_deck_tab(
+                    &mut self.model,
+                    &mut code.netlist,
+                    &mut code.netlist_open_documents,
+                    *id,
+                );
+                let notice = match deck_files::remove_deck(
+                    &mut self.model,
+                    &mut code.netlist,
+                    &mut code.netlist_open_documents,
+                    *id,
+                    messages,
+                ) {
+                    Ok(name) => messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)]),
+                    Err(why) => why,
+                };
+                self.prompt(notice);
+                true
+            }
         }
     }
 

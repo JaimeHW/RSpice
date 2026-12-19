@@ -14,6 +14,8 @@ pub enum AfterDeckChoice {
     /// The file `include` names (the deck itself for `None`) takes back
     /// what is on disk, as a step Undo takes back.
     Revert(Option<String>),
+    /// The deck leaves the project, its tabs closing; its file stays.
+    RemoveDeck(DeckId),
 }
 
 /// The answer to the question, while what follows it is carried out.

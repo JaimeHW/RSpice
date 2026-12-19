@@ -1584,6 +1584,15 @@ define_messages! {
     NetlistNavigatorDeckMissingSpoken => "{name}, not found",
     // The band between the list and the outline, which moves the split.
     NetlistNavigatorSplit => "Split between the list and the outline",
+    // A deck row's menu, and renaming a deck in its row: the file on disk
+    // is renamed in its folder; a deck kept in the project takes the name.
+    NetlistDeckRename => "Rename",
+    NetlistDeckRenamed => "Renamed {old} to {new}.",
+    NetlistDeckRenameEmpty => "Type a name for the deck.",
+    NetlistDeckRenameNotAName => "Type a file name only, without a folder.",
+    NetlistDeckRenameTaken => "A file named {name} is already in that folder.",
+    NetlistDeckRenameNameTaken => "Another deck in the project is named {name}.",
+    NetlistDeckRenameFailed => "{name} could not be renamed: {why}",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
