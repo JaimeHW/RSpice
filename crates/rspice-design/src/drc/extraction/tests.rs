@@ -1490,6 +1490,57 @@ fn a_ground_source_collides_with_a_part_drawn_under_its_name() {
     );
 }
 
+/// Two logic outputs on one net fight, and a functional gate's output is a
+/// logic output: two push-pull inverters wired together are shorted
+/// outputs. An open drain or an open source pulls only one way and shares
+/// its net with a pull-up by design, as a wired-AND does, so two of those
+/// are not.
+#[test]
+fn functional_outputs_are_shorted_unless_their_stage_shares_the_net() {
+    use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
+    let shorted = |stage: &str| {
+        let inverter = |id: u64, name: &str, y: i32| {
+            let descriptor = functional_part("rspice.functional.inverter").expect("catalog part");
+            let mut component = Component::new(id, ComponentType::CellInstance, Point::new(0, y))
+                .with_library_cell(functional_library_binding(descriptor))
+                .with_name_value(name, "");
+            component.params = format!("OUTPUT=\"{stage}\"");
+            component
+        };
+        let libraries = LibraryCatalog::default();
+        let views = buffers([]);
+        let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+        let (u1, u2) = (inverter(1, "U1", 0), inverter(2, "U2", 400));
+        let output = |component: &Component| {
+            terminal_positions_with_hierarchy(component, Some(&hierarchy))
+                .into_iter()
+                .find(|(pin, _)| pin == "Y")
+                .expect("an output")
+                .1
+        };
+        let (first, second) = (output(&u1), output(&u2));
+        let wire = Wire::new(
+            10,
+            vec![
+                first,
+                Point::new(first.x + 100, first.y),
+                Point::new(first.x + 100, second.y),
+                second,
+            ],
+        );
+        let schematic = SchematicDocument {
+            components: vec![u1, u2],
+            wires: vec![wire],
+            ..SchematicDocument::default()
+        };
+        let result = run_check_with_hierarchy(&schematic, &hierarchy, DrcConfig::default());
+        of_type(&result, DrcViolationType::ShortedOutputs).len()
+    };
+    assert_eq!(shorted("Push-pull"), 1);
+    assert_eq!(shorted("Open drain"), 0);
+    assert_eq!(shorted("Open source"), 0);
+}
+
 /// An inductor's `coupled_to` asks for a coupling of a winding set, which the
 /// deck writes once, as `K` before the windings' names. That card collides
 /// with a coupling drawn under the same name, and two inductors that name each

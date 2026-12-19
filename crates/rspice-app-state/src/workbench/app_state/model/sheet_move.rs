@@ -16,7 +16,7 @@ use crate::state::{
     CrossSheetSignalType, HierarchyExtractionPlan, HierarchyExtractionTerminal,
     HierarchyNetConnectivity, LibraryManager, MoveBoundaryResolution, PortDirection,
     PortDiscipline, SchematicState, SheetId, SheetMoveConnectivityPlan,
-    hierarchy_terminal_direction, hierarchy_terminal_discipline,
+    hierarchy_terminal_direction, terminal_signal,
 };
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::owned::Schematic;
@@ -218,7 +218,7 @@ impl Model {
     ) -> (Option<PortDirection>, PortDiscipline) {
         let fallback = (
             hierarchy_terminal_direction(component, terminal_name),
-            hierarchy_terminal_discipline(component, terminal_name),
+            terminal_signal(component, terminal_name).discipline,
         );
         let Some(binding) = component.library_cell.as_ref() else {
             return fallback;

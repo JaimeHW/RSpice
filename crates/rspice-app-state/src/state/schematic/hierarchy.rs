@@ -7,7 +7,7 @@ use super::{LibraryCellInstance, Point, SchematicState};
 pub use hierarchy_edit::{
     HierarchyExtractionError, HierarchyExtractionPlan, HierarchyExtractionTerminal,
     HierarchyNetConnectivity, SheetMoveConnectivityPlan, hierarchy_terminal_direction,
-    hierarchy_terminal_discipline,
+    terminal_signal,
 };
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -66,7 +66,7 @@ mod tests {
                     .map(move |(name, point)| HierarchyExtractionTerminal {
                         component_id: component.id,
                         direction: hierarchy_terminal_direction(component, &name),
-                        discipline: hierarchy_terminal_discipline(component, &name),
+                        discipline: terminal_signal(component, &name).discipline,
                         terminal_name: name,
                         point,
                     })

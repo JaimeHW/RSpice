@@ -30,6 +30,9 @@ mod oscillator;
 pub struct FunctionalPin {
     pub name: &'static str,
     pub direction: PortDirection,
+    /// The pin reads or drives a logic level, as a gate's, a flip-flop's or
+    /// a counter's pins do, rather than an analog quantity or a supply.
+    pub logic: bool,
 }
 
 /// One named setting of a selector parameter.
@@ -131,7 +134,20 @@ pub struct FunctionalPartDescriptor {
 }
 
 const fn pin(name: &'static str, direction: PortDirection) -> FunctionalPin {
-    FunctionalPin { name, direction }
+    FunctionalPin {
+        name,
+        direction,
+        logic: false,
+    }
+}
+
+/// A pin that reads or drives a logic level.
+const fn logic_pin(name: &'static str, direction: PortDirection) -> FunctionalPin {
+    FunctionalPin {
+        name,
+        direction,
+        logic: true,
+    }
 }
 
 const fn number(
@@ -471,17 +487,17 @@ const OTA_PARAMETERS: &[FunctionalParameter] = &[
     ),
 ];
 
-const ONE_INPUT_PINS: &[FunctionalPin] = &[pin("A", In), pin("Y", Out)];
+const ONE_INPUT_PINS: &[FunctionalPin] = &[logic_pin("A", In), logic_pin("Y", Out)];
 
 /// A gate's five inputs, of which a placement draws two to five, and its
 /// output.
 const GATE_PINS: &[FunctionalPin] = &[
-    pin("A", In),
-    pin("B", In),
-    pin("C", In),
-    pin("D", In),
-    pin("E", In),
-    pin("Y", Out),
+    logic_pin("A", In),
+    logic_pin("B", In),
+    logic_pin("C", In),
+    logic_pin("D", In),
+    logic_pin("E", In),
+    logic_pin("Y", Out),
 ];
 
 const GATE_INPUTS: FunctionalInputs = FunctionalInputs { fewest: 2, most: 5 };
@@ -593,11 +609,13 @@ const SCHMITT_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_TIMING[3],
 ];
 
+/// The comparators' TRIG and THR, the discharge and the control voltage
+/// are analog; RESET reads a logic level and OUT drives one.
 const TIMER_PINS: &[FunctionalPin] = &[
     pin("TRIG", In),
     pin("THR", In),
-    pin("RESET", In),
-    pin("OUT", Out),
+    logic_pin("RESET", In),
+    logic_pin("OUT", Out),
     pin("DIS", InOut),
     pin("CTRL", InOut),
     pin("VCC", Supply),
@@ -726,7 +744,9 @@ const TIMER_PRESET: FunctionalPreset = FunctionalPreset {
     ],
 };
 
-const PHASE_DETECTOR_PINS: &[FunctionalPin] = &[pin("A", In), pin("B", In), pin("OUT", Out)];
+/// Logic edges in, and the charge pump's current out.
+const PHASE_DETECTOR_PINS: &[FunctionalPin] =
+    &[logic_pin("A", In), logic_pin("B", In), pin("OUT", Out)];
 
 const PHASE_DETECTOR_PARAMETERS: &[FunctionalParameter] = &[
     number(
@@ -766,7 +786,11 @@ const PHASE_DETECTOR_PARAMETERS: &[FunctionalParameter] = &[
     ),
 ];
 
-const COUNTER_PINS: &[FunctionalPin] = &[pin("CLK", In), pin("RST", In), pin("OUT", Out)];
+const COUNTER_PINS: &[FunctionalPin] = &[
+    logic_pin("CLK", In),
+    logic_pin("RST", In),
+    logic_pin("OUT", Out),
+];
 
 const COUNTER_PARAMETERS: &[FunctionalParameter] = &[
     number(
@@ -791,7 +815,9 @@ const COUNTER_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_TIMING[3],
 ];
 
-const SAMPLE_HOLD_PINS: &[FunctionalPin] = &[pin("IN", In), pin("SAMPLE", In), pin("OUT", Out)];
+/// The held signal is analog; SAMPLE reads a logic level.
+const SAMPLE_HOLD_PINS: &[FunctionalPin] =
+    &[pin("IN", In), logic_pin("SAMPLE", In), pin("OUT", Out)];
 
 /// The block of a part with two inputs and one output, wide enough that its
 /// qualifying symbol sits at the centre of the body with more space on
@@ -1856,6 +1882,46 @@ fn input_count(
         })
 }
 
+/// Whether the pin `name` of a placement of `descriptor` whose parameters
+/// are `params` carries a logic level: one of the part's logic pins, except
+/// an output its open-drain or open-source stage pulls only one way, which
+/// a pull-up or a wired bus shares by design. A tri-state output is never
+/// one, for a bus shares it too.
+pub fn functional_pin_is_logic(
+    descriptor: &FunctionalPartDescriptor,
+    params: &str,
+    name: &str,
+) -> bool {
+    descriptor
+        .pins
+        .iter()
+        .find(|pin| pin.name.eq_ignore_ascii_case(name))
+        .is_some_and(|pin| {
+            pin.logic
+                && (pin.direction != PortDirection::Out || drives_both_ways(descriptor, params))
+        })
+}
+
+/// Whether a placement whose parameters are `params` drives its outputs
+/// both high and low: unless its output stage is set to anything but
+/// push-pull.
+fn drives_both_ways(descriptor: &FunctionalPartDescriptor, params: &str) -> bool {
+    let Some(stage) = descriptor
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == OUTPUT_STAGE.name)
+    else {
+        return true;
+    };
+    let push_pull = stage.choices[0];
+    crate::parameters::parse_params_string(params)
+        .get(&stage.name.to_ascii_lowercase())
+        .map(|setting| setting.trim().trim_matches(['"', '\'']))
+        .is_none_or(|setting| {
+            setting.eq_ignore_ascii_case(push_pull.label) || setting == push_pull.value
+        })
+}
+
 /// The artwork a placement of `descriptor` whose parameters are `params`
 /// draws, when a setting it holds draws its own; None for the part's.
 fn setting_artwork(descriptor: &FunctionalPartDescriptor, params: &str) -> Option<&'static str> {
@@ -2067,6 +2133,48 @@ pub fn apply_functional_preset(
 mod tests {
     use super::*;
     use rspice_core_netlist::netlist::{lexer::parse_spice_value_complete, parse_netlist};
+
+    /// A logic part's logic pins are the ones that read or drive a level: a
+    /// gate's every pin, the timer's RESET and OUT but not its comparator
+    /// inputs, the detector's inputs but not its pump. An output a pull-up
+    /// or a bus shares, an open drain's, an open source's or a tri-state's,
+    /// is none; and an analog part has none at all.
+    #[test]
+    fn logic_pins_are_the_ones_that_read_or_drive_a_level() {
+        let logic = |stable_id: &str, params: &str, pin: &str| {
+            functional_pin_is_logic(
+                functional_part(stable_id).expect("catalog part"),
+                params,
+                pin,
+            )
+        };
+        assert!(logic("rspice.functional.and", "", "A"));
+        assert!(logic("rspice.functional.and", "", "Y"));
+        assert!(logic("rspice.functional.timer555", "", "RESET"));
+        assert!(logic("rspice.functional.timer555", "", "OUT"));
+        assert!(!logic("rspice.functional.timer555", "", "TRIG"));
+        assert!(logic("rspice.functional.phase_detector", "", "A"));
+        assert!(!logic("rspice.functional.phase_detector", "", "OUT"));
+        assert!(logic(
+            "rspice.functional.inverter",
+            "OUTPUT=\"Push-pull\"",
+            "Y"
+        ));
+        assert!(!logic(
+            "rspice.functional.inverter",
+            "OUTPUT=\"Open drain\"",
+            "Y"
+        ));
+        assert!(!logic("rspice.functional.inverter", "OUTPUT=2", "Y"));
+        assert!(logic(
+            "rspice.functional.inverter",
+            "OUTPUT=\"Open drain\"",
+            "A"
+        ));
+        assert!(!logic("rspice.functional.tristate", "", "Y"));
+        assert!(logic("rspice.functional.tristate", "", "EN"));
+        assert!(!logic("rspice.functional.opamp", "", "OUT"));
+    }
 
     /// The shelf draws each part from its descriptor; the engine runs the
     /// library's subcircuit. Each pin, in order, is the subcircuit's port of

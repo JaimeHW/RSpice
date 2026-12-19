@@ -432,10 +432,12 @@ fn collect_design_nets(
                 .flatten()
                 .map(str::to_ascii_lowercase)
                 .find(|key| carriers.contains_key(key));
-            let pin_endpoints = key
-                .as_ref()
-                .and_then(|key| carriers.get(key))
-                .copied()
+            // A built-in part's own card says what its pin carries; a
+            // master's ports say it for a placed cell.
+            let pin_endpoints = crate::schematic::hierarchy::terminal_signal(component, &pin)
+                .carrier
+                .map(|carrier| one_conductor(carrier, false))
+                .or_else(|| key.as_ref().and_then(|key| carriers.get(key)).copied())
                 .unwrap_or_else(|| one_conductor(PortCarrier::Electrical, false));
             let on_bus = vector_terminals.contains(&position);
             if conductor && on_bus {

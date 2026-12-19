@@ -129,6 +129,121 @@ fn a_net_labelled_zero_is_the_ground_net() {
     assert_eq!(wire_ids, vec![10, 11]);
 }
 
+/// A converter placed from the shelf at its default settings.
+fn converter(id: u64, stable_id: &str, name: &str, pos: Point) -> Component {
+    use crate::schematic::converter_catalog::{
+        conform_converter, converter_library_binding, converter_part,
+    };
+    let descriptor = converter_part(stable_id).expect("a shelved converter");
+    let mut component = placed(id, ComponentType::CellInstance, name, pos)
+        .with_library_cell(converter_library_binding(descriptor));
+    conform_converter(&mut component).expect("the default settings");
+    component
+}
+
+/// Where `component`'s pin `name` is.
+fn pin_at(component: &Component, name: &str) -> Point {
+    terminal_positions_with_hierarchy(component, None)
+        .into_iter()
+        .find(|(pin, _)| pin == name)
+        .unwrap_or_else(|| panic!("{} has no pin {name}", component.name))
+        .1
+}
+
+/// A wire from `from` across to halfway, down to `to`'s height, then across
+/// to it: no leg runs along either part's row of pins.
+fn jog(id: u64, from: Point, to: Point) -> Wire {
+    let middle = (from.x + to.x) / 2;
+    Wire::new(
+        id,
+        vec![
+            from,
+            Point::new(middle, from.y),
+            Point::new(middle, to.y),
+            to,
+        ],
+    )
+}
+
+/// The kind of the net `component`'s pin `pin` is on.
+fn kind_at(nets: &[DesignNet], component: &Component, pin: &str) -> NetDomain {
+    nets.iter()
+        .find(|net| {
+            net.terminals.iter().any(|terminal| {
+                terminal.component_id == component.id && terminal.pin.eq_ignore_ascii_case(pin)
+            })
+        })
+        .unwrap_or_else(|| panic!("no net on {}.{pin}", component.name))
+        .domain
+}
+
+/// A converter's word is its code model's event ports: an ADC's bit wired
+/// to a DAC's meets on a logic net, and a resistor on a bit makes a net the
+/// run converts.
+#[test]
+fn a_converters_word_meets_on_a_logic_net() {
+    let adc = converter(1, "rspice.converter.adc", "X1", Point::new(0, 0));
+    let dac = converter(2, "rspice.converter.dac", "X2", Point::new(800, 0));
+    let schematic = SchematicDocument {
+        wires: vec![jog(10, pin_at(&adc, "D0"), pin_at(&dac, "D0"))],
+        components: vec![adc.clone(), dac],
+        ..SchematicDocument::default()
+    };
+    assert_eq!(
+        kind_at(&design_nets(&schematic), &adc, "D0"),
+        NetDomain::Logic
+    );
+
+    let r1 = placed(3, ComponentType::Resistor, "R1", Point::new(800, 800));
+    let schematic = SchematicDocument {
+        wires: vec![jog(10, pin_at(&adc, "D0"), terminal(&r1, 0))],
+        components: vec![adc.clone(), r1],
+        ..SchematicDocument::default()
+    };
+    assert_eq!(
+        kind_at(&design_nets(&schematic), &adc, "D0"),
+        NetDomain::Mixed(EventOnlyNetKind::Digital)
+    );
+}
+
+/// A pin of a placed schematic takes the kind of its net inside the master,
+/// as the flattened deck does: the master's port `en` reaches only a DAC's
+/// bit, so the parent's net between an ADC's bit and that pin is a logic
+/// net, not an electrical one.
+#[test]
+fn a_placed_schematics_pin_reads_the_kind_of_its_net_inside() {
+    let port = placed(1, ComponentType::Port, "P1", Point::new(0, 0)).with_name_value("P1", "en");
+    let inner = converter(2, "rspice.converter.dac", "X1", Point::new(800, 0));
+    let master = SchematicDocument {
+        wires: vec![jog(10, terminal(&port, 0), pin_at(&inner, "D0"))],
+        components: vec![port, inner],
+        ..SchematicDocument::default()
+    };
+    let mut binding = LibraryCellInstance::new("work", "blk", "schematic");
+    binding.bind_interface(&[rspice_design_model::port::PortSpec {
+        name: "en".to_owned(),
+        direction: PortDirection::In,
+    }]);
+    let block =
+        placed(5, ComponentType::CellInstance, "X2", Point::new(800, 0)).with_library_cell(binding);
+    let driver = converter(6, "rspice.converter.adc", "X3", Point::new(0, 0));
+    let top = SchematicDocument {
+        wires: vec![jog(
+            20,
+            pin_at(&driver, "D0"),
+            terminal_positions_with_hierarchy(&block, None)[0].1,
+        )],
+        components: vec![driver.clone(), block],
+        ..SchematicDocument::default()
+    };
+    let buffers = HashMap::from([
+        ("work/blk/schematic".to_owned(), master),
+        ("work/top/schematic".to_owned(), top.clone()),
+    ]);
+    let nets = design_nets_with_hierarchy(&top, &HierarchySource::from_buffers(&buffers));
+    assert_eq!(kind_at(&nets, &driver, "D0"), NetDomain::Logic);
+}
+
 /// A supply symbol makes its net a supply rail whatever the rail is called,
 /// and a plain label does not, whatever it is called.
 #[test]

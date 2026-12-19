@@ -1181,16 +1181,6 @@ fn live_interface(
     binding.interface()
 }
 
-/// Every direction an interface declares, keyed by folded pin name.
-///
-/// A primitive binds no interface and therefore declares nothing: the map is
-/// empty, every one of its terminals reads as undeclared, and an open resistor
-/// leg is never judged as an input nothing drives.
-///
-/// A drawn interface port's own `dir=` is deliberately not read here. That
-/// declaration is written from the parent's side of the symbol, so inside the
-/// master an `out` port is where the cellview's own circuitry arrives — reading
-/// it here would make a port a driver within the very cellview that drives it.
 /// Which of one component's terminals carry logic levels.
 enum LogicTerminals {
     /// A digital module's ports carry logic levels whatever each is called.
@@ -1206,9 +1196,8 @@ impl LogicTerminals {
             Self::All => true,
             Self::Named(names) => {
                 names.contains(&terminal.to_ascii_lowercase())
-                    || crate::schematic::hierarchy::hierarchy_terminal_discipline(
-                        component, terminal,
-                    ) == crate::schematic::port::PortDiscipline::Logic
+                    || crate::schematic::hierarchy::terminal_signal(component, terminal).discipline
+                        == crate::schematic::port::PortDiscipline::Logic
             }
         }
     }
@@ -1240,6 +1229,16 @@ fn logic_terminals(component: &Component, hierarchy: &HierarchySource<'_>) -> Lo
     )
 }
 
+/// Every direction an interface declares, keyed by folded pin name.
+///
+/// A primitive binds no interface and therefore declares nothing: the map is
+/// empty, every one of its terminals reads as undeclared, and an open resistor
+/// leg is never judged as an input nothing drives.
+///
+/// A drawn interface port's own `dir=` is deliberately not read here. That
+/// declaration is written from the parent's side of the symbol, so inside the
+/// master an `out` port is where the cellview's own circuitry arrives — reading
+/// it here would make a port a driver within the very cellview that drives it.
 fn declared_port_directions(interface: Option<Vec<PortSpec>>) -> HashMap<String, PortDirection> {
     let mut declared = HashMap::new();
     for port in interface.into_iter().flatten() {

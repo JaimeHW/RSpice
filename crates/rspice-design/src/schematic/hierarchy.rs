@@ -21,6 +21,7 @@ use super::{
 };
 use crate::pin_roles::interface_pin;
 use crate::symbol_generation::{InterfacePin, is_amplifier_pin_set};
+use rspice_core_base::event_net::PortCarrier;
 use rspice_design_model::Point;
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
@@ -1292,17 +1293,64 @@ impl HierarchySource<'_> {
     }
 }
 
-/// Discipline carried by a built-in terminal. Hierarchical instances are
-/// resolved against their master interface by the application because that
-/// requires project/library authority unavailable to the schematic core.
-pub fn hierarchy_terminal_discipline(component: &Component, terminal_name: &str) -> PortDiscipline {
-    if let Some(binding) = component.library_cell.as_ref()
-        && binding.is_builtin_converter()
-    {
-        return super::converter_catalog::converter_pin_discipline(terminal_name);
+/// What one pin of a placed part carries: how the design types it, and what
+/// the deck's card for the part puts on its net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSignal {
+    /// The discipline Create hierarchy, a sheet move and the design rules
+    /// read: logic for a pin that reads or drives a logic level.
+    pub discipline: PortDiscipline,
+    /// What the part's own card puts on the pin's net, where that card
+    /// decides it: a converter's word, clock and flags are event ports of
+    /// its code model. None where the pin is a plain node or a master's
+    /// ports decide.
+    pub carrier: Option<PortCarrier>,
+}
+
+/// What `terminal_name` of `component` carries: the one answer to whether a
+/// built-in pin is digital. A converter's word, clock and flags are logic in
+/// the design and on their nets. A functional logic part's logic pins are
+/// logic in the design, but its subcircuit runs them as analog levels, so
+/// their nets stay electrical. A generated Verilog-A model's terminals take
+/// the disciplines it declares. Hierarchical instances are resolved against
+/// their master's interface by the application, which holds the project and
+/// library authority the schematic core does not.
+pub fn terminal_signal(component: &Component, terminal_name: &str) -> TerminalSignal {
+    let designed = |discipline| TerminalSignal {
+        discipline,
+        carrier: None,
+    };
+    let Some(binding) = component.library_cell.as_ref() else {
+        return designed(PortDiscipline::Electrical);
+    };
+    if binding.is_builtin_converter() {
+        let discipline = super::converter_catalog::converter_pin_discipline(terminal_name);
+        let carrier = if discipline == PortDiscipline::Logic {
+            PortCarrier::Logic
+        } else {
+            PortCarrier::Electrical
+        };
+        return TerminalSignal {
+            discipline,
+            carrier: Some(carrier),
+        };
     }
-    if let Some(binding) = component.library_cell.as_ref()
-        && binding.is_generated_veriloga()
+    if binding.is_builtin_functional()
+        && let Ok(descriptor) =
+            super::functional_catalog::validate_builtin_functional_binding(binding)
+    {
+        let logic = super::functional_catalog::functional_pin_is_logic(
+            descriptor,
+            &component.params,
+            terminal_name,
+        );
+        return designed(if logic {
+            PortDiscipline::Logic
+        } else {
+            PortDiscipline::Electrical
+        });
+    }
+    if binding.is_generated_veriloga()
         && let Ok(descriptor) =
             super::generated_veriloga_catalog::validate_generated_veriloga_binding(binding)
         && let Some(terminal) = descriptor
@@ -1310,14 +1358,14 @@ pub fn hierarchy_terminal_discipline(component: &Component, terminal_name: &str)
             .iter()
             .find(|terminal| terminal.name.eq_ignore_ascii_case(terminal_name))
     {
-        return match terminal.discipline.to_ascii_lowercase().as_str() {
+        return designed(match terminal.discipline.to_ascii_lowercase().as_str() {
             "logic" | "digital" => PortDiscipline::Logic,
             "wreal" | "real" => PortDiscipline::Wreal,
             "thermal" | "temperature" | "heat" => PortDiscipline::Thermal,
             _ => PortDiscipline::Electrical,
-        };
+        });
     }
-    PortDiscipline::Electrical
+    designed(PortDiscipline::Electrical)
 }
 
 /// Best available terminal direction. Bound LCV contracts are authoritative;

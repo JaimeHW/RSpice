@@ -8,7 +8,8 @@ use crate::symbol_generation::GENERATED_WIDTH;
 
 use super::{
     FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor, FunctionalPin, INPUT_THRESHOLD,
-    In, LOGIC_LEVELS, LOGIC_TIMING, Out, choice, gate_part, logic_part, number, pin, selector,
+    In, LOGIC_LEVELS, LOGIC_TIMING, Out, choice, gate_part, logic_part, logic_pin, number, pin,
+    selector,
 };
 
 pub(super) const XNOR: FunctionalPartDescriptor = gate_part(
@@ -25,7 +26,9 @@ pub(super) const XNOR: FunctionalPartDescriptor = gate_part(
     ],
 );
 
-const TRISTATE_PINS: &[FunctionalPin] = &[pin("A", In), pin("EN", In), pin("Y", Out)];
+/// Y is no logic output: a bus shares it with the other drivers it waits
+/// for.
+const TRISTATE_PINS: &[FunctionalPin] = &[logic_pin("A", In), logic_pin("EN", In), pin("Y", Out)];
 
 /// Which level of EN enables the output.
 const ENABLE_LEVEL: FunctionalParameter = selector(
@@ -122,12 +125,12 @@ const D_FLIP_FLOP_PARAMETERS: &[FunctionalParameter] = &[
 ];
 
 const D_FLIP_FLOP_PINS: &[FunctionalPin] = &[
-    pin("D", In),
-    pin("CLK", In),
-    pin("PRE", In),
-    pin("CLR", In),
-    pin("Q", Out),
-    pin("QB", Out),
+    logic_pin("D", In),
+    logic_pin("CLK", In),
+    logic_pin("PRE", In),
+    logic_pin("CLR", In),
+    logic_pin("Q", Out),
+    logic_pin("QB", Out),
 ];
 
 /// D and the clock left, preset and clear on the upper and lower edges, Q
@@ -168,13 +171,13 @@ pub(super) const D_FLIP_FLOP: FunctionalPartDescriptor = FunctionalPartDescripto
 };
 
 const JK_FLIP_FLOP_PINS: &[FunctionalPin] = &[
-    pin("J", In),
-    pin("CLK", In),
-    pin("K", In),
-    pin("PRE", In),
-    pin("CLR", In),
-    pin("Q", Out),
-    pin("QB", Out),
+    logic_pin("J", In),
+    logic_pin("CLK", In),
+    logic_pin("K", In),
+    logic_pin("PRE", In),
+    logic_pin("CLR", In),
+    logic_pin("Q", Out),
+    logic_pin("QB", Out),
 ];
 
 /// J, the clock and K left, preset and clear on the upper and lower edges,
@@ -215,12 +218,12 @@ pub(super) const JK_FLIP_FLOP: FunctionalPartDescriptor = FunctionalPartDescript
 };
 
 const T_FLIP_FLOP_PINS: &[FunctionalPin] = &[
-    pin("T", In),
-    pin("CLK", In),
-    pin("PRE", In),
-    pin("CLR", In),
-    pin("Q", Out),
-    pin("QB", Out),
+    logic_pin("T", In),
+    logic_pin("CLK", In),
+    logic_pin("PRE", In),
+    logic_pin("CLR", In),
+    logic_pin("Q", Out),
+    logic_pin("QB", Out),
 ];
 
 pub(super) const T_FLIP_FLOP: FunctionalPartDescriptor = FunctionalPartDescriptor {
@@ -245,8 +248,12 @@ pub(super) const T_FLIP_FLOP: FunctionalPartDescriptor = FunctionalPartDescripto
     )
 };
 
-const SR_LATCH_PINS: &[FunctionalPin] =
-    &[pin("S", In), pin("R", In), pin("Q", Out), pin("QB", Out)];
+const SR_LATCH_PINS: &[FunctionalPin] = &[
+    logic_pin("S", In),
+    logic_pin("R", In),
+    logic_pin("Q", Out),
+    logic_pin("QB", Out),
+];
 
 pub(super) const SR_LATCH: FunctionalPartDescriptor = logic_part(
     "rspice.functional.sr_latch",
@@ -266,10 +273,10 @@ pub(super) const SR_LATCH: FunctionalPartDescriptor = logic_part(
 );
 
 const ONE_SHOT_PINS: &[FunctionalPin] = &[
-    pin("TRIG", In),
-    pin("CLR", In),
-    pin("Q", Out),
-    pin("QB", Out),
+    logic_pin("TRIG", In),
+    logic_pin("CLR", In),
+    logic_pin("Q", Out),
+    logic_pin("QB", Out),
 ];
 
 /// The one-shot's sheet: its pulse and trigger, the logic levels and
