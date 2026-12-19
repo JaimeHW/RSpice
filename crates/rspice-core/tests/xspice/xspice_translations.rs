@@ -1639,3 +1639,158 @@ hz hzen 0 vz 1
         }
     }
 }
+
+/// The log pswitch of the PSS deck below (cntl_off 0.2, cntl_on 0.8, r_on
+/// 100, r_off 100k) with 1 V across it: its current in the control voltage,
+/// with that current's second derivative.
+fn pswitch_log_law(c: f64) -> (f64, f64) {
+    let (r_on, r_off, off, on) = (100.0_f64, 1e5_f64, 0.2, 0.8);
+    if c > on {
+        return (1.0 / r_on, 0.0);
+    }
+    if c < off {
+        return (1.0 / r_off, 0.0);
+    }
+    let logmean = (r_on * r_off).sqrt().ln();
+    let logratio = (r_on / r_off).ln();
+    let (c1, c3) = (1.5 * logratio, 2.0 * logratio);
+    let m = (c - off) / (on - off) - 0.5;
+    let law = logmean + c1 * m - c3 * (m * m * m);
+    let resistance = law.exp().max(r_on);
+    let slope = c1 - 3.0 * c3 * m * m;
+    let bend = -6.0 * c3 * m;
+    let span = on - off;
+    (
+        1.0 / resistance,
+        (slope * slope - bend) / resistance / (span * span),
+    )
+}
+
+/// The falling linear pswitch of the PSS deck below (cntl_off 0.8, cntl_on
+/// 0.2, r_on 100, r_off 10k) with 1 V across it.
+fn pswitch_linear_law(c: f64) -> (f64, f64) {
+    let (r_on, r_off, off, on) = (100.0, 1e4, 0.8, 0.2);
+    if c > off {
+        return (1.0 / r_off, 0.0);
+    }
+    if c < on {
+        return (1.0 / r_on, 0.0);
+    }
+    let slope = (r_on - r_off) / (on - off);
+    let resistance = c * slope + (r_off * on - r_on * off) / (on - off);
+    (1.0 / resistance, 2.0 * slope * slope / resistance.powi(3))
+}
+
+/// The sidiode of the PSS deck below: ron 10, roff 100k, vfwd 0.6, vrev 3,
+/// ilimit 50m, revilimit 20m, epsilon 0.1, revepsilon 0.2, rrev 20.
+fn sidiode_law(v: f64) -> (f64, f64) {
+    let (goff, gon, grev) = (1e-5, 0.1, 0.05);
+    let (ilimit, revilimit) = (0.05, -0.02);
+    let (va, vb, vc, vd) = (-3.2, -3.0, 0.6, 0.7);
+    let a1 = (goff - grev) / 0.2;
+    let b1 = (gon - goff) / 0.1;
+    if v < va {
+        let ia = goff * va + 0.5 * (va - vb) * (va - vb) * a1;
+        let k = grev / revilimit;
+        let t = (k * (v - va)).tanh();
+        let amplitude = revilimit - ia;
+        (
+            amplitude * t + ia,
+            -2.0 * amplitude * k * k * t * (1.0 - t * t),
+        )
+    } else if v < vb {
+        (0.5 * (v - vb) * (v - vb) * a1 + v * goff, a1)
+    } else if v < vc {
+        (v * goff, 0.0)
+    } else if v < vd {
+        (0.5 * (v - vc) * (v - vc) * b1 + v * goff, b1)
+    } else {
+        let id = goff * vd + 0.5 * (vd - vc) * (vd - vc) * b1;
+        let k = gon / ilimit;
+        let t = (k * (v - vd)).tanh();
+        let amplitude = ilimit - id;
+        (
+            amplitude * t + id,
+            -2.0 * amplitude * k * k * t * (1.0 - t * t),
+        )
+    }
+}
+
+/// The spice2poly of the PSS deck below: 0.1 + x − 0.5·x² + 0.25·x³.
+fn poly_law(x: f64) -> (f64, f64) {
+    (0.1 + x - 0.5 * x * x + 0.25 * x * x * x, -1.0 + 1.5 * x)
+}
+
+/// pswitch, sidiode and spice2poly become behavioural sources, so a
+/// periodic steady state runs through them, and each follows its law at
+/// every instant: pswitch across both clamps and its transition, sidiode
+/// through every region, and the polynomial over its whole input swing.
+#[test]
+fn translated_switch_diode_and_polynomial_run_a_periodic_steady_state() {
+    let deck = "\
+* pswitch, sidiode and spice2poly in a periodic steady state
+vc c 0 sin(0.5 0.6 1k)
+vl l 0 dc 1
+apl c 0 l 0 swlog
+.model swlog pswitch(cntl_off=0.2 cntl_on=0.8 log=true r_on=100 r_off=100k r_cntl_in=1meg)
+hl hlog 0 vl 1
+vn n 0 dc 1
+apn c 0 n 0 swlin
+.model swlin pswitch(cntl_off=0.8 cntl_on=0.2 log=false r_on=100 r_off=10k r_cntl_in=1meg)
+hn hlin 0 vn 1
+vd d 0 sin(-1 2.5 1k)
+ad d 0 diode
+.model diode sidiode(ron=10 roff=100k vfwd=0.6 vrev=3 ilimit=50m revilimit=20m
++ epsilon=0.1 revepsilon=0.2 rrev=20)
+hd hdio 0 vd 1
+vx x 0 sin(0 1.5 1k)
+ap %vd(x 0) %vd(p 0) poly1
+.model poly1 spice2poly(coef=[0.1 1 -0.5 0.25])
+rp p 0 1k
+.end
+";
+    let result = Engine::default()
+        .run_pss(&parse(deck), PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through the translations: {error}"))
+        .result;
+    let wave = |name: &str| {
+        &result
+            .waveform(1 + node(&result.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+    };
+    // As above: the linearization an element was stamped at misses its law
+    // by at most half the law's curvature times the Newton step bound².
+    let config = Engine::default().config().clone();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let delta = |v: f64| (reltol * v.abs() + vntol) / (1.0 - reltol);
+    type Law = fn(f64) -> (f64, f64);
+    // A source's current is what its element draws, the other way round;
+    // the polynomial's output is its node.
+    let laws: [(&str, &str, Law, f64); 4] = [
+        ("c", "hlog", pswitch_log_law, -1.0),
+        ("c", "hlin", pswitch_linear_law, -1.0),
+        ("d", "hdio", sidiode_law, -1.0),
+        ("x", "p", poly_law, 1.0),
+    ];
+    for (input, output, law, sign) in laws {
+        for (&v, &got) in wave(input).iter().zip(wave(output)) {
+            let d = delta(v);
+            let curvature = [v - d, v, v + d]
+                .into_iter()
+                .map(|x| law(x).1.abs())
+                .fold(0.0, f64::max);
+            let want = sign * law(v).0;
+            let bound = 0.5 * curvature * d * d + 1e-12 * want.abs().max(1.0);
+            assert!(
+                (got - want).abs() <= bound,
+                "{output} at {v}: {got} against {want}, beyond {bound:e}"
+            );
+        }
+    }
+}

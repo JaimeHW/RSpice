@@ -39,6 +39,14 @@ fn exp(argument: Expr) -> Expr {
     }
 }
 
+/// `tanh(argument)`.
+fn tanh(argument: Expr) -> Expr {
+    Expr::Function {
+        func: Function::Tanh,
+        args: vec![argument],
+    }
+}
+
 /// `left + value`, or `left` itself for zero.
 fn plus(left: Expr, value: f64) -> Expr {
     if value == 0.0 {
@@ -739,5 +747,252 @@ pub(super) fn translate_zener(
     };
     let current = law + constant(i_rev / v_breakdown) * v;
     emitter.drive_behavioral(&Drive::Current { pos, neg }, current);
+    Ok(())
+}
+
+/// `pswitch`: a resistance between its output pair set by its control
+/// port's voltage, which also carries 1/r_cntl_in. Past cntl_on the
+/// resistance is r_on, past cntl_off it is r_off, and between them it is
+/// the code model's law: with `log`, e^{ln√(r_on·r_off) + c1·m − c3·m³} for
+/// the control's place m in the span less ½, at least r_on; without, the
+/// line through (cntl_off, r_off) and (cntl_on, r_on). The linear law is
+/// held at least 1e-9 Ω. r_on is at least 1e-3 Ω and r_off at most 1e12 Ω,
+/// and a span under 1e-12 is widened by a millivolt each way, as the code
+/// model has them. The partial toward the control is the law's own, where
+/// the code model's log law leaves out the 1/(cntl_on − cntl_off) factor.
+pub(super) fn translate_pswitch(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let (cntl_pos, cntl_neg) =
+        ports.require(owner, "pswitch", "cntl_in", ports.conductance("cntl_in"))?;
+    let (pos, neg) = ports.require(owner, "pswitch", "out", ports.conductance("out"))?;
+    let r_on = instance.param("r_on").max(1.0e-3);
+    let r_off = instance.param("r_off").min(1.0e12);
+    let (mut cntl_on, mut cntl_off) = (instance.param("cntl_on"), instance.param("cntl_off"));
+    if (cntl_on - cntl_off).abs() < 1.0e-12 {
+        cntl_on += 0.001;
+        cntl_off -= 0.001;
+    }
+    let span = cntl_on - cntl_off;
+    let control = emitter.read(&Signal::Voltage {
+        pos: cntl_pos.clone(),
+        neg: cntl_neg.clone(),
+    });
+    let voltage = emitter.read(&Signal::Voltage {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    });
+    let past = |op, edge: f64| binary(op, control.clone(), constant(edge));
+    let resistance = if instance.param("log") > 0.5 {
+        let rising = cntl_on > cntl_off;
+        let direction: f64 = if rising { 1.0 } else { -1.0 };
+        let logmean = (r_on * r_off).sqrt().ln();
+        let logratio = (r_on / r_off).ln();
+        let c1 = 1.5 * logratio / direction;
+        let c3 = 2.0 * logratio / direction.powi(3);
+        let m = if rising {
+            (control.clone() - constant(cntl_off)) / constant(span) - constant(0.5)
+        } else {
+            (constant(cntl_on) - control.clone()) / constant(span) - constant(0.5)
+        };
+        let law = exp(constant(logmean) + constant(c1) * m.clone()
+            - constant(c3) * (m.clone() * m.clone() * m));
+        let law = choose(
+            binary(BinaryOp::Lt, law.clone(), constant(r_on)),
+            constant(r_on),
+            law,
+        );
+        let (on, off) = if rising {
+            (BinaryOp::Gt, BinaryOp::Lt)
+        } else {
+            (BinaryOp::Lt, BinaryOp::Gt)
+        };
+        choose(
+            past(on, cntl_on),
+            constant(r_on),
+            choose(past(off, cntl_off), constant(r_off), law),
+        )
+    } else {
+        let slope = (r_on - r_off) / span;
+        let intercept = (r_off * cntl_on - r_on * cntl_off) / span;
+        let law = control.clone() * constant(slope) + constant(intercept);
+        let (off, on) = if span >= 0.0 {
+            (BinaryOp::Lt, BinaryOp::Gt)
+        } else {
+            (BinaryOp::Gt, BinaryOp::Lt)
+        };
+        let chosen = choose(
+            past(off, cntl_off),
+            constant(r_off),
+            choose(past(on, cntl_on), constant(r_on), law),
+        );
+        choose(
+            binary(BinaryOp::Le, chosen.clone(), constant(1.0e-9)),
+            constant(1.0e-9),
+            chosen,
+        )
+    };
+    emitter.drive_behavioral(
+        &Drive::Current { pos, neg },
+        voltage * (constant(1.0) / resistance),
+    );
+    let input = emitter.hidden_name("input");
+    emitter.push(
+        input,
+        vec![cntl_pos, cntl_neg],
+        noiseless_resistor(instance.param("r_cntl_in")),
+        CodeModelTranslationRole::Helper,
+    );
+    Ok(())
+}
+
+/// `sidiode`: the code model's piecewise law of the current through it in
+/// the voltage across it: roff between the reverse and forward knees, ron
+/// past the forward one and rrev (ron when zero) past the reverse one,
+/// quadratic over epsilon and revepsilon, and approaching ilimit and
+/// revilimit along a tanh when they are set. Parameters are clamped to the
+/// code model's limits. The partial is the law's own, where the code model's
+/// tanh regions take ron's or rrev's conductance times 1 − tanh².
+pub(super) fn translate_sidiode(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let (pos, neg) = ports.require(owner, "sidiode", "ds", ports.conductance("ds"))?;
+    let ron = instance.param("ron").max(1.0e-6);
+    let roff = instance.param("roff").max(1.0e-12);
+    let vfwd = instance.param("vfwd").max(0.0);
+    let vrev = -instance.param("vrev").max(0.0);
+    let ilimit = instance.param("ilimit").max(1.0e-15);
+    let revilimit = -instance.param("revilimit").max(1.0e-15);
+    let epsilon = instance.param("epsilon").max(0.0);
+    let revepsilon = instance.param("revepsilon").max(0.0);
+    let rrev = instance.param("rrev");
+    let goff = 1.0 / roff;
+    let gon = 1.0 / ron;
+    let grev = if rrev == 0.0 { gon } else { 1.0 / rrev };
+    let (va, vb, vc, vd) = (vrev - revepsilon, vrev, vfwd, vfwd + epsilon);
+    let a1 = (revepsilon > 0.0).then(|| (goff - grev) / revepsilon);
+    let b1 = (epsilon > 0.0).then(|| (gon - goff) / epsilon);
+    let v = emitter.read(&Signal::Voltage {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    });
+    let below = |edge: f64| binary(BinaryOp::Lt, v.clone(), constant(edge));
+    let forward = if ilimit < 1.0e29 {
+        let id = goff * vd + 0.5 * (vd - vc) * (vd - vc) * b1.unwrap_or(0.0);
+        constant(ilimit - id) * tanh(constant(gon / ilimit) * (v.clone() - constant(vd)))
+            + constant(id)
+    } else {
+        constant(vfwd * goff) + (v.clone() - constant(vfwd)) * constant(gon)
+    };
+    let forward = match b1 {
+        Some(b1) => choose(
+            below(vd),
+            constant(0.5) * (v.clone() - constant(vc)) * (v.clone() - constant(vc)) * constant(b1)
+                + v.clone() * constant(goff),
+            forward,
+        ),
+        None => forward,
+    };
+    let off = choose(below(vc), v.clone() * constant(goff), forward);
+    let off = match a1 {
+        Some(a1) => choose(
+            below(vb),
+            constant(0.5) * (v.clone() - constant(vb)) * (v.clone() - constant(vb)) * constant(a1)
+                + v.clone() * constant(goff),
+            off,
+        ),
+        None => off,
+    };
+    let reverse = if revilimit > -1.0e29 {
+        let ia = goff * va + 0.5 * (va - vb) * (va - vb) * a1.unwrap_or(0.0);
+        constant(revilimit - ia) * tanh(constant(grev / revilimit) * (v.clone() - constant(va)))
+            + constant(ia)
+    } else {
+        constant(vrev * goff) + (v.clone() - constant(vrev)) * constant(grev)
+    };
+    let current = choose(below(va), reverse, off);
+    emitter.drive_behavioral(&Drive::Current { pos, neg }, current);
+    Ok(())
+}
+
+/// SPICE2's NXTPWR: the exponents of the term after `powers` in the order
+/// a POLY source lists its coefficients.
+fn next_powers(powers: &mut [usize]) {
+    let dimension = powers.len();
+    if dimension == 1 {
+        powers[0] += 1;
+        return;
+    }
+    let mut k = dimension;
+    while k > 0 && powers[k - 1] == 0 {
+        k -= 1;
+    }
+    if k == 0 {
+        powers[0] += 1;
+        return;
+    }
+    if k != dimension {
+        powers[k - 1] -= 1;
+        powers[k] += 1;
+        return;
+    }
+    if powers[..dimension - 1].iter().all(|power| *power == 0) {
+        powers[0] = powers[dimension - 1] + 1;
+        powers[dimension - 1] = 0;
+        return;
+    }
+    let mut carried = 1;
+    k = dimension;
+    while powers[k - 2] < 1 {
+        carried += powers[k - 1];
+        powers[k - 1] = 0;
+        k -= 1;
+    }
+    powers[k - 1] += carried;
+    powers[k - 2] -= 1;
+}
+
+/// `spice2poly`: the SPICE2 polynomial of its inputs, coef[0] plus each
+/// later coefficient times the product of the inputs raised to the powers
+/// NXTPWR gives it, times m. The code model carries its products in an
+/// extended range; a term that leaves the double range overflows here.
+pub(super) fn translate_spice2poly(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let inputs = ports.require(owner, "spice2poly", "in", ports.vector_input("in"))?;
+    let output = ports.require(owner, "spice2poly", "out", ports.output("out"))?;
+    // `init` has refused a missing, short or non-finite coef and a
+    // non-finite m, in the code model's words.
+    let coef = instance.real_vector_param("coef").unwrap_or(&[]);
+    let values: Vec<Expr> = inputs.iter().map(|input| emitter.read(input)).collect();
+    let mut powers = vec![0; values.len()];
+    let mut sum = constant(coef.first().copied().unwrap_or(0.0));
+    for &coefficient in coef.iter().skip(1) {
+        next_powers(&mut powers);
+        if coefficient == 0.0 {
+            continue;
+        }
+        let mut term = constant(coefficient);
+        for (value, &power) in values.iter().zip(&powers) {
+            for _ in 0..power {
+                term = term * value.clone();
+            }
+        }
+        sum = sum + term;
+    }
+    let multiplier = instance.param("m");
+    if multiplier != 1.0 {
+        sum = sum * constant(multiplier);
+    }
+    emitter.drive_behavioral(&output, sum);
     Ok(())
 }

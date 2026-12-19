@@ -167,9 +167,13 @@ fn translatable_model_type<'a>(
         })
 }
 
-/// ngspice's xtradev registers its reactive models under a second name.
-const TRANSLATED_ALIASES: &[(&str, &str)] =
-    &[("capacitor", "capacitoric"), ("inductor", "inductoric")];
+/// ngspice's xtradev registers its reactive models under a second name, and
+/// its POLY sources' model under an `icm_` one.
+const TRANSLATED_ALIASES: &[(&str, &str)] = &[
+    ("capacitor", "capacitoric"),
+    ("inductor", "inductoric"),
+    ("icm_spice2poly", "spice2poly"),
+];
 
 /// The code models this module translates.
 const TRANSLATED_MODELS: &[&str] = &[
@@ -192,6 +196,9 @@ const TRANSLATED_MODELS: &[&str] = &[
     "core",
     "aswitch",
     "zener",
+    "pswitch",
+    "sidiode",
+    "spice2poly",
 ];
 
 fn translate_instance(
@@ -295,7 +302,8 @@ fn translate_instance(
                 return Ok(None);
             }
         }
-        "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener" => {
+        "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener"
+        | "pswitch" | "sidiode" | "spice2poly" => {
             let translate = match model_type {
                 "mult" => behavioral::translate_mult,
                 "divide" => behavioral::translate_divide,
@@ -304,7 +312,10 @@ fn translate_instance(
                 "pwl" => behavioral::translate_pwl,
                 "pwlts" => behavioral::translate_pwlts,
                 "aswitch" => behavioral::translate_aswitch,
-                _ => behavioral::translate_zener,
+                "zener" => behavioral::translate_zener,
+                "pswitch" => behavioral::translate_pswitch,
+                "sidiode" => behavioral::translate_sidiode,
+                _ => behavioral::translate_spice2poly,
             };
             translate(&mut emitter, &ports, &instance)?;
         }
