@@ -8,7 +8,7 @@ use egui::Ui;
 use super::{
     NETLIST_OUTLINE_CARET_COLUMN, NETLIST_OUTLINE_ICON_SIZE, NETLIST_OUTLINE_PADDING_X,
     NetlistNavigator, NetlistNavigatorAsked, NetlistOutlineRowShape, OutlineRowVisual,
-    netlist_outline_row,
+    netlist_outline_row_beside,
 };
 use crate::state::DeckId;
 use crate::ui::icons::Icon;
@@ -102,6 +102,9 @@ enum DeckMenu {
 const LIST_SHARE_AT_FIRST: f32 = 0.4;
 /// The split's grab band, in points.
 const SPLIT_BAND: f32 = 6.0;
+
+/// The room an unsaved row's dot keeps at the row's end.
+const UNSAVED_DOT_ROOM: f32 = 16.0;
 
 /// The left panel: the Netlists list, then the outline of the netlist in
 /// front, each under a header that opens and closes it, with a split
@@ -285,9 +288,9 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
         .iter()
         .map(crate::state::ProjectDeck::name)
         .collect::<Vec<_>>();
+    let hints = crate::workbench::documents::deck_files::deck_folder_hints(parts.model);
     for (deck, name) in content.decks.iter().zip(&names) {
         let path = deck.file_path(folder);
-        let shared = names.iter().filter(|other| *other == name).count() > 1;
         // Not where the project says when the disk was last looked at: a
         // deck not open, or one open whose file was deleted under it.
         let missing = path.is_some()
@@ -301,14 +304,12 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
             Some(messages.text(MessageId::NetlistNavigatorDeckMissing))
         } else if path.is_none() {
             Some(messages.text(MessageId::NetlistNavigatorDeckStored))
-        } else if shared {
-            // Two decks of one name are told apart by their folders.
-            path.as_deref()
-                .and_then(std::path::Path::parent)
-                .and_then(std::path::Path::file_name)
-                .map(|folder| folder.to_string_lossy().into_owned())
         } else {
-            None
+            // Two decks of one name are told apart by their folders.
+            hints
+                .iter()
+                .find(|(id, _)| *id == deck.id)
+                .map(|(_, hint)| hint.clone())
         };
         let spoken = if missing {
             messages.format(
@@ -387,7 +388,10 @@ fn list_rows(
             rename_row(ui, parts, id, &mut rename, height, asked);
             continue;
         }
-        let response = netlist_outline_row(
+        // An unsaved row's dot keeps its own room at the row's end: the
+        // name and its folder are cut short before it.
+        let trailing = if row.unsaved { UNSAVED_DOT_ROOM } else { 0.0 };
+        let response = netlist_outline_row_beside(
             ui,
             OutlineRowVisual {
                 label: &row.label,
@@ -406,6 +410,7 @@ fn list_rows(
                 hover: row.tooltip.as_deref(),
                 path: false,
             },
+            trailing,
         );
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, true, row.selected, &row.spoken)
@@ -435,7 +440,7 @@ fn list_rows(
             let t = Tokens::get(ui.ctx());
             let rect = response.rect;
             ui.painter().circle_filled(
-                egui::pos2(rect.right() - 8.0, rect.center().y),
+                egui::pos2(rect.right() - UNSAVED_DOT_ROOM * 0.5, rect.center().y),
                 3.0,
                 t.color.text,
             );

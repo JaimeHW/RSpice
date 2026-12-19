@@ -88,6 +88,44 @@ fn the_list_names_each_deck_by_its_file_and_two_of_one_name_by_their_folders() {
         assert!(drawn.iter().any(|text| text == folder), "{drawn:?}");
     }
     assert!(!drawn.iter().any(|text| text == "a"), "{drawn:?}");
+    // Their tabs are told apart the same way.
+    let tabs = rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(
+        &replay.app.state,
+    )
+    .into_iter()
+    .map(|tab| tab.label)
+    .filter(|label| label.ends_with(".cir") || label.contains(".cir \u{b7}"))
+    .collect::<Vec<_>>();
+    assert_eq!(
+        tabs,
+        ["a.cir", "main.cir \u{b7} one", "main.cir \u{b7} two"]
+    );
+}
+
+/// Decks of one name in folders of one name are told apart by the shortest
+/// end of their folders' paths that differs.
+#[test]
+fn decks_in_folders_of_one_name_are_told_apart_by_the_end_of_their_paths() {
+    let folder = Folder::new();
+    let ax = folder.write("a/x/main.cir", DECK);
+    let bx = folder.write("b/x/main.cir", DECK);
+    let ay = folder.write("a/y/main.cir", DECK);
+    let mut app = app_with_deck(&ax);
+    assert!(app.state.open_deck_at(&bx, false));
+    assert!(app.state.open_deck_at(&ay, false));
+    let hints = deck_files::deck_folder_hints(&app.state.model)
+        .into_iter()
+        .map(|(_, hint)| hint)
+        .collect::<Vec<_>>();
+    let separator = std::path::MAIN_SEPARATOR;
+    assert_eq!(
+        hints,
+        [
+            format!("a{separator}x"),
+            format!("b{separator}x"),
+            "y".to_owned()
+        ]
+    );
 }
 
 #[test]

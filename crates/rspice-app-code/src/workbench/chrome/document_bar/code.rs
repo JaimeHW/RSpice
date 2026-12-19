@@ -81,12 +81,22 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         }));
     }
 
+    // Two decks of one name are told apart by their folders, on their tabs
+    // as in the list.
+    let hints = crate::workbench::documents::deck_files::deck_folder_hints(model);
+    let named = |id, name: String| match hints.iter().find(|(deck, _)| *deck == id) {
+        Some((_, folder)) => messages.format(
+            crate::workbench::MessageId::NetlistTabNameInFolder,
+            &[("name", &name), ("folder", folder)],
+        ),
+        None => name,
+    };
     for deck in &netlist.decks {
         let root = deck.tab_id();
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistOwned(root),
             library: None,
-            name: deck_file_label(&deck.root, messages),
+            name: deck_file_label(&deck.root, named(deck.id, deck.root.name()), messages),
             kind: None,
             dirty: deck.root.dirty,
         });
@@ -98,7 +108,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             open_documents.contains(&id).then(|| WorkspaceDocument {
                 id,
                 library: None,
-                name: deck_file_label(file, messages),
+                name: deck_file_label(file, file.name(), messages),
                 kind: None,
                 dirty: file.dirty,
             })
@@ -112,7 +122,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 crate::workbench::documents::deck_files::deck_tab_id(id),
             ),
             library: None,
-            name,
+            name: named(id, name),
             kind: None,
             dirty: false,
         });
@@ -125,7 +135,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 crate::workbench::documents::deck_files::deck_tab_id(missing.id),
             ),
             library: None,
-            name: missing.name,
+            name: named(missing.id, missing.name),
             kind: None,
             dirty: false,
         });
@@ -156,9 +166,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
 /// disk, as VS Code marks it: "amp.cir (deleted)".
 fn deck_file_label(
     file: &crate::workbench::documents::deck_files::OpenFile,
+    name: String,
     messages: MessageCatalog,
 ) -> String {
-    let name = file.name();
     if file.deleted {
         messages.format(
             crate::workbench::MessageId::NetlistTabDeleted,

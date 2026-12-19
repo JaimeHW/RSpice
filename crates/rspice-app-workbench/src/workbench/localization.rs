@@ -1593,6 +1593,9 @@ define_messages! {
     NetlistDeckRenameTaken => "A file named {name} is already in that folder.",
     NetlistDeckRenameNameTaken => "Another deck in the project is named {name}.",
     NetlistDeckRenameFailed => "{name} could not be renamed: {why}",
+    // A deck's tab when another open deck has its name: the name, then the
+    // end of its folder's path that tells the two apart.
+    NetlistTabNameInFolder => "{name} \u{b7} {folder}",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

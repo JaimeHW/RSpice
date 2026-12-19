@@ -4141,6 +4141,63 @@ fn read_include(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Strin
     }
 }
 
+/// What tells apart the project's decks that share a name, for each such
+/// deck kept in a file: the shortest end of its folder's path that no other
+/// deck of that name ends in, as "sub" or "a/x". A deck whose name is its
+/// own, or one the project stores, has none. Read from the project's list
+/// of decks: no disk is looked at.
+#[must_use]
+pub fn deck_folder_hints(model: &Model) -> Vec<(DeckId, String)> {
+    let content = &model.workspace.content;
+    let folder = content.project.data_root();
+    let decks = content
+        .decks
+        .iter()
+        .filter_map(|deck| Some((deck.id, deck.name(), deck.file_path(folder)?)))
+        .collect::<Vec<_>>();
+    let mut hints = Vec::new();
+    for (id, name, path) in &decks {
+        let others = decks
+            .iter()
+            .filter(|(other, other_name, _)| other != id && other_name == name)
+            .map(|(_, _, path)| folders_of(path))
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            continue;
+        }
+        let own = folders_of(path);
+        let depth = (1..=own.len())
+            .find(|depth| {
+                others
+                    .iter()
+                    .all(|other| other.get(..*depth) != own.get(..*depth))
+            })
+            .unwrap_or(own.len());
+        let hint = own[..depth]
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(std::path::MAIN_SEPARATOR_STR);
+        hints.push((*id, hint));
+    }
+    hints
+}
+
+/// The names of the folders `path` sits in, the nearest first.
+fn folders_of(path: &Path) -> Vec<String> {
+    path.parent().map_or_else(Vec::new, |parent| {
+        parent
+            .components()
+            .rev()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// The open decks that read the include file the deck `deck` names `key`,
 /// each with its name: the decks its tab can read it in the context of, in
 /// the order they opened.
