@@ -452,7 +452,7 @@ impl<'a> Lowering<'a> {
 
     /// `op` of `args`, inlined where an exact IEEE sequence exists.
     fn op(&mut self, op: SpiceOp, args: &[Node]) -> Node {
-        use Comparison::*;
+        use Comparison::{Equal, Greater, GreaterEqual, Less, LessEqual, NotEqual};
         let a = args[0];
         let b = || args[1];
         match op {

@@ -1146,6 +1146,20 @@ mod tests {
                 .insert("d_vcd", "non-device.deck-stimulus.d_vcd")
                 .is_none()
         );
+        // PSpice's N and O interface devices. A PSpice deck's interface
+        // subcircuits name them, and the builder puts them on U pins that
+        // meet analog nodes; a schematic's digital parts convert through the
+        // converter parts, so neither has a symbol.
+        for (name, id) in [
+            ("dinput", "non-device.pspice-interface.dinput"),
+            ("doutput", "non-device.pspice-interface.doutput"),
+        ] {
+            assert!(registry.contains(name), "{name} is not registered");
+            assert!(
+                dispositions.insert(name, id).is_none(),
+                "duplicate disposition for {name}"
+            );
+        }
         // The multi-bit converters are placed from their own catalog, whose
         // parts redraw their pins as their settings change.
         for descriptor in crate::schematic::converter_catalog::converter_parts() {

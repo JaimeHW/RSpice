@@ -577,7 +577,7 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
 #[test]
 fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
     let mut trees = Trees {
-        rng: Rng(0x5eed_0f_b5_0bce),
+        rng: Rng(0x5eed_0fb5_0bce),
     };
     let expressions = (0..2500).map(|_| trees.tree(6)).collect::<Vec<_>>();
     let cases = cases(expressions);
@@ -648,7 +648,7 @@ fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
         assert_eq!(lowered.layout.scratch != [0, 0], wide);
     }
     let cases = cases(trees);
-    let mut rng = Rng(0x7ab1e_5);
+    let mut rng = Rng(0x007a_b1e5);
     let mut tally = Tally::default();
     for case in &cases {
         for point in 0..12 {
