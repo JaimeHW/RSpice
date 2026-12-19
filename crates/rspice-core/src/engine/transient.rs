@@ -6366,8 +6366,11 @@ impl Engine {
         // precision, which can be far finer than this. Tell it what the analog
         // side can resolve so an activation inside that window is landed
         // instead of reported as a breakpoint the stepper skipped. A code
-        // model's window is built from the same floor.
+        // model's window is built from the same floor. The breakpoint
+        // schedule takes a breakpoint less than one floor ahead of a time as
+        // reached there, and one further ahead as a step target.
         circuit.set_analog_step_floor(hard_min_dt);
+        breakpoints.set_step_floor(hard_min_dt);
         circuit.set_absdelta_expression_tolerance(self.voltage_abstol());
         circuit.set_foreign_event_tick(self.config.spice_dialect == SpiceDialect::Ngspice);
         publish_code_model_coincidence(&mut circuit, &breakpoints);
@@ -8861,6 +8864,7 @@ impl Engine {
                     if floor > timestep.hard_min_dt() {
                         timestep.set_hard_min_dt(floor);
                         circuit.set_analog_step_floor(timestep.hard_min_dt());
+                        breakpoints.set_step_floor(timestep.hard_min_dt());
                     }
                 }
             };
@@ -8894,6 +8898,7 @@ impl Engine {
                 // of it, and the mixed modules', move with every accepted
                 // point.
                 circuit.set_analog_step_floor(timestep.hard_min_dt());
+                breakpoints.set_step_floor(timestep.hard_min_dt());
                 let breakpoint_tolerance = 2.0 * dialect_min_dt;
                 circuit
                     .voltage_sources

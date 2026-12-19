@@ -422,9 +422,21 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // merge tolerance the case is written for, with the module's 19
         // cycles confined to the first 20 ns: QD's 20 values at their
         // instants, 350 points up to 20 ns and 21 over the quiet rest.
+        //
+        // Re-measured, 371 -> 428, when acceptance stopped relabelling a
+        // point with the time of a breakpoint up to ten floors ahead of it.
+        // The step after each nanosecond activation restarts at the floor,
+        // and that point was relabelled as the follow-up 50 fs later, after
+        // 10 fs of integration. Each follow-up is now reached in steps of
+        // its own. Through the last follow-up there are 390 points: the
+        // origin, the 19 follow-ups, 10 points inside the first cycle, and
+        // 20 inside each of the other 18. Those 20 are the restart doubling
+        // to 63 floors, the D/A completion 1 ps after the edge, the resumed
+        // step doubling to 65572 floors, the nanosecond activation, and the
+        // points one and three floors after it. 38 quiet points follow.
         Pinned::Grid {
-            points: 371,
-            grid_hash: 0x25eb_5502_9cd9_3ef2,
+            points: 428,
+            grid_hash: 0x99da_b953_3113_04b4,
         },
     ),
     // The three feedback decks were re-measured for the left-limit D/A drive
@@ -586,17 +598,35 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // are not inside it). The counts hold: the origin, one point per
         // toggle (251 and 401 points through the last toggle), and 38 quiet
         // points after it.
+        //
+        // Both re-measured, 289 -> 399 and 439 -> 1237, when acceptance
+        // stopped relabelling a point with the time of a breakpoint up to ten
+        // floors ahead of it. The step after each toggle restarts at the
+        // floor, and that point was relabelled as the next toggle, so each
+        // clock advanced 20 or 50 fs over 10 fs of integration. Each toggle
+        // is now reached in steps of its own. Through the last toggle:
+        //
+        // * The two-minimum clock takes the origin, its 250 toggles, and a
+        //   point one floor after each of the 110 toggles whose interval to
+        //   the next holds two whole floors: 361 points. The tick images
+        //   round, so the other 139 intervals measure a hair under two
+        //   floors and take one step.
+        // * The five-minimum clock takes the origin, its 400 toggles, and
+        //   the restart doubling inside each of its 399 later intervals, at
+        //   one and three floors: 1199 points.
+        //
+        // Each run then takes 38 quiet points.
         Pinned::Grid {
-            points: 289,
-            grid_hash: 0x0f47_077d_1f18_7f1b,
+            points: 399,
+            grid_hash: 0xe957_f58b_e613_844c,
         },
     ),
     (
         "a_clock_five_minimum_steps_wide_is_refused_by_neither_guard",
         "hardening_toggling_five_minimums",
         Pinned::Grid {
-            points: 439,
-            grid_hash: 0x049d_44eb_0757_0450,
+            points: 1237,
+            grid_hash: 0xa225_b1b1_ce38_83fd,
         },
     ),
 ];
@@ -6138,25 +6168,27 @@ module femtosecond_free_running(p, n, q);
 endmodule
 "#;
 
-/// A module that samples the solution `samples` times, fifteen femtoseconds
-/// apart from six femtoseconds in, and prints each reading beside the
+/// A module that samples the solution `samples` times, `period_fs`
+/// femtoseconds apart from `start_fs` in, and prints each reading beside the
 /// instant it is due at.
-fn first_step_cadence(samples: usize) -> String {
+fn ramp_sampling_cadence(start_fs: u64, period_fs: u64, samples: u64) -> String {
+    let start = start_fs as f64 * 1.0e-3;
+    let period = period_fs as f64 * 1.0e-3;
     format!(
         r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
-module first_step_cadence(p, n, q);
+module ramp_sampling_cadence(p, n, q);
     inout p, n;
     electrical p, n;
     output q;
     reg q;
     initial q = 1'b0;
     initial begin
-        #0.006;
+        #{start};
         repeat ({samples}) begin
             $display("%.17e %.17e", $abstime, V(p, n));
-            #0.015;
+            #{period};
         end
     end
     analog I(p, n) <+ V(p, n) / 1000000.0;
@@ -6165,41 +6197,32 @@ endmodule
     )
 }
 
-/// **Property 4, case e.** An activation less than one floor after the
-/// origin is landed on the floor, and the first step no longer runs over it.
-///
-/// A millisecond run puts the solver's floor at ten femtoseconds, and the
-/// first sample is due six femtoseconds in. After any other point an
-/// activation that close is landed on the floor; at the origin it was not,
-/// because the runtime breakpoint list hides everything within its merge
-/// tolerance of time zero and the fold that lands an activation dropped one
-/// inside the floor. The first step ran its whole 20 ps over this sample and
-/// the three after it, and each read the solution at 20 ps.
-///
-/// `p` is a 1 V/ns ramp, so a reading names the instant it was taken at. The
-/// first sample runs at the floor and reads the solution there. Each later
-/// one is due fifteen femtoseconds after the one before, less than two
-/// floors, so the stepper reaches it in one step at its own instant and the
-/// sample reads the solution there. Up to the last sample the run accepts the
-/// origin, the floor and one point per later sample: `SAMPLES + 1` points.
-#[test]
-fn an_activation_inside_the_floor_after_the_origin_lands_on_the_floor() {
-    const SAMPLES: u64 = 4;
+/// The solver's floor under the 1 ms run [`run_ramp_cadence`] makes:
+/// `delmin = 1e-11 * tmax`, restated because the floor is not observable from
+/// a result.
+const RAMP_CADENCE_FLOOR: f64 = 1.0e-14;
+
+/// Run [`ramp_sampling_cadence`] beside `p`, a 1 V/ns ramp, so a reading
+/// names the instant it was taken at, under a 1 ms run. Return the accepted
+/// points through the last sample, each sample's instant, and what each
+/// sample printed: the instant it read and the value.
+fn run_ramp_cadence(
+    start_fs: u64,
+    period_fs: u64,
+    samples: u64,
+) -> (Vec<f64>, Vec<f64>, Vec<(f64, f64)>) {
     const TSTOP: f64 = 1.0e-3;
     const MAX_STEP: f64 = TSTOP;
-    // `delmin = 1e-11 * tmax`, restated because the floor is not observable
-    // from a result.
-    const FLOOR: f64 = 1.0e-14;
-    // The ramp's slope, from `PWL(0 0 2n 2)`.
-    const SLOPE: f64 = 1.0e9;
-
-    let model = ModelFile::new("first_step_cadence", &first_step_cadence(SAMPLES as usize));
+    let model = ModelFile::new(
+        "ramp_sampling_cadence",
+        &ramp_sampling_cadence(start_fs, period_fs, samples),
+    );
     let deck = format!(
-        "* a sample inside the floor of the origin\n\
-         x1 p 0 q first_step_cadence\n\
+        "* a ramp sampled by a femtosecond cadence\n\
+         x1 p 0 q ramp_sampling_cadence\n\
          vp p 0 PWL(0 0 2n 2)\n\
          rq q 0 10k\n\
-         .va \"{}\" first_step_cadence\n\
+         .va \"{}\" ramp_sampling_cadence\n\
          .tran 1e-4 {TSTOP:e} 0 {MAX_STEP:e}\n\
          .end\n",
         model.deck_path()
@@ -6211,43 +6234,22 @@ fn an_activation_inside_the_floor_after_the_origin_lands_on_the_floor() {
     let result = Engine::new(config)
         .run_tran(&netlist, TSTOP, MAX_STEP)
         .expect("the deck runs");
-
     let femtoseconds = TimeResolution::new(-15).expect("a femtosecond resolution is declarable");
-    let due: Vec<f64> = (0..SAMPLES)
+    let due: Vec<f64> = (0..samples)
         .map(|sample| {
             femtoseconds
-                .ticks_to_seconds(6 + 15 * sample)
+                .ticks_to_seconds(start_fs + period_fs * sample)
                 .expect("a femtosecond tick")
         })
         .collect();
     let last = *due.last().expect("samples are due");
-    let window: Vec<f64> = result
+    let window = result
         .time
         .iter()
         .copied()
         .filter(|time| *time <= last)
         .collect();
-    assert_eq!(
-        window.len() as u64,
-        SAMPLES + 1,
-        "the origin, the floor and one point per later sample, saw {window:?}"
-    );
-    assert_eq!(window[0], 0.0);
-    assert!(
-        (window[1] - FLOOR).abs() <= 4.0 * f64::EPSILON * FLOOR,
-        "the first sample, due at {:e}s, must be landed on the {FLOOR:e}s floor, saw {:e}s",
-        due[0],
-        window[1]
-    );
-    for (landed, due) in window[2..].iter().zip(&due[1..]) {
-        assert_eq!(
-            landed.to_bits(),
-            due.to_bits(),
-            "every later sample is a point at its own instant: {landed:e}s against {due:e}s"
-        );
-    }
-
-    let readings: Vec<(f64, f64)> = collector
+    let readings = collector
         .take()
         .into_iter()
         .map(|record| {
@@ -6261,26 +6263,134 @@ fn an_activation_inside_the_floor_after_the_origin_lands_on_the_floor() {
             (at, value)
         })
         .collect();
+    (window, due, readings)
+}
+
+/// The points a ramp cadence is accepted at through its last sample, derived
+/// from the stepper's rules: the origin; each sample at its own instant, or
+/// on the floor if it is due inside the floor of the origin; and one point a
+/// floor after a sample whose successor is two floors away or more. The step
+/// from a landing restarts at a tenth of the step it interrupted, raised to
+/// the floor. `fit_model_interval` counts the intervals a gap holds as its
+/// quotient by the floor, rounded down: a gap holding one is taken in one
+/// step, and one holding two is left a floor short, for the step after.
+fn ramp_cadence_grid(due: &[f64]) -> Vec<f64> {
+    let mut grid = vec![0.0];
+    for (index, &at) in due.iter().enumerate() {
+        let landed = at.max(RAMP_CADENCE_FLOOR);
+        grid.push(landed);
+        if due
+            .get(index + 1)
+            .is_some_and(|next| ((next - landed) / RAMP_CADENCE_FLOOR).floor() >= 2.0)
+        {
+            grid.push(landed + RAMP_CADENCE_FLOOR);
+        }
+    }
+    grid
+}
+
+/// Assert a ramp cadence was accepted at [`ramp_cadence_grid`]'s points, and
+/// that each sample kept its own tick and read the ramp at its point.
+fn assert_ramp_cadence(
+    label: &str,
+    (window, due, readings): (Vec<f64>, Vec<f64>, Vec<(f64, f64)>),
+) {
+    // The ramp's slope, from `PWL(0 0 2n 2)`.
+    const SLOPE: f64 = 1.0e9;
+    let grid = ramp_cadence_grid(&due);
     assert_eq!(
-        readings.len() as u64,
-        SAMPLES,
-        "one line per sample: {readings:?}"
+        window.len(),
+        grid.len(),
+        "{label}: the points through the last sample are {window:?}, against {grid:?}"
     );
-    for (index, ((at, value), point)) in readings.iter().zip(&window[1..]).enumerate() {
+    for (point, expected) in window.iter().zip(&grid) {
+        assert!(
+            (point - expected).abs() <= 4.0 * f64::EPSILON * expected,
+            "{label}: a point at {point:e}s where {expected:e}s is due, in {window:?}"
+        );
+    }
+    assert_eq!(
+        readings.len(),
+        due.len(),
+        "{label}: one line per sample: {readings:?}"
+    );
+    for (index, (&(at, value), &due)) in readings.iter().zip(&due).enumerate() {
         assert_eq!(
             at.to_bits(),
-            due[index].to_bits(),
-            "sample {index} keeps its own tick, {:e}s, and read {at:e}s",
-            due[index]
+            due.to_bits(),
+            "{label}: sample {index} keeps its own tick, {due:e}s, and read {at:e}s"
+        );
+        let point = due.max(RAMP_CADENCE_FLOOR);
+        assert!(
+            window
+                .iter()
+                .any(|time| (time - point).abs() <= 4.0 * f64::EPSILON * point),
+            "{label}: sample {index} has a point at {point:e}s: {window:?}"
         );
         // The source interpolates its ramp with a few roundings of its own.
         let expected = SLOPE * point;
         assert!(
             (value - expected).abs() <= 8.0 * f64::EPSILON * expected,
-            "sample {index} must read the solution at {point:e}s, {expected:e} V, and read \
-             {value:e} V"
+            "{label}: sample {index} must read the solution at {point:e}s, {expected:e} V, and \
+             read {value:e} V"
         );
     }
+}
+
+/// **Property 4, case e.** An activation less than one floor after the
+/// origin is landed on the floor, and the first step no longer runs over it.
+///
+/// A millisecond run puts the solver's floor at ten femtoseconds, and the
+/// first sample is due six femtoseconds in. After any other point an
+/// activation that close is landed on the floor; at the origin it was not,
+/// because the runtime breakpoint list hides everything within its merge
+/// tolerance of time zero and the fold that lands an activation dropped one
+/// inside the floor. The first step ran its whole 20 ps over this sample and
+/// the three after it, and each read the solution at 20 ps.
+///
+/// The first sample now runs at the floor and reads the solution there. Each
+/// later one is due fifteen femtoseconds after the one before, less than two
+/// floors, so the stepper reaches it in one step at its own instant and the
+/// sample reads the solution there. Through the last sample the run accepts
+/// the origin, the floor and one point per later sample: five points.
+#[test]
+fn an_activation_inside_the_floor_after_the_origin_lands_on_the_floor() {
+    let run = run_ramp_cadence(6, 15, 4);
+    assert_eq!(
+        run.0.len(),
+        5,
+        "five points through the last sample: {:?}",
+        run.0
+    );
+    assert_ramp_cadence("6 fs, then every 15 fs", run);
+}
+
+/// **Property 4, case f.** A sample two floors after a landing is a point at
+/// its own instant and reads the solution there.
+///
+/// The step from a landing restarts at one floor, so with the next sample two
+/// floors away it ends a floor short of it, at a point of its own. The
+/// acceptance used to take any breakpoint within the merge tolerance, ten
+/// floors, ahead of that point as reached, and relabelled the point with the
+/// breakpoint's time. Integrated to 30 fs, the point was called 40 fs, and the
+/// sample due there read the ramp at 30 fs: 3e-5 V for 4e-5 V. A breakpoint
+/// is reached now only less than one floor ahead, where no step can end, and
+/// one further ahead is the next step's target.
+///
+/// Two cadences 20 fs apart under a 1 ms run (floor 10 fs). One starts at
+/// 20 fs. The gaps measure 2e-14, 1.9999999999999997e-14 and 2e-14, so
+/// seven points are accepted through the last sample: the origin, four
+/// samples, and a point a floor after the first and third. The other starts at 6 fs, which the
+/// origin lands on the floor, and is accepted at the origin, 10, 26, 36,
+/// 46 and 66 fs. Its 46 fs sample is the one that read the ramp at 36 fs.
+#[test]
+fn a_sample_two_floors_after_a_landing_reads_the_solution_at_its_own_instant() {
+    let from_twenty = run_ramp_cadence(20, 20, 4);
+    assert_eq!(from_twenty.0.len(), 7, "{:?}", from_twenty.0);
+    assert_ramp_cadence("20 fs, then every 20 fs", from_twenty);
+    let from_six = run_ramp_cadence(6, 20, 4);
+    assert_eq!(from_six.0.len(), 6, "{:?}", from_six.0);
+    assert_ramp_cadence("6 fs, then every 20 fs", from_six);
 }
 
 /// The same cadence, interrupted: a run of femtosecond activations the solver

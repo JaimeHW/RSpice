@@ -214,6 +214,9 @@ pub struct BreakpointManager {
     inclusive_tolerance: bool,
     /// Tolerance for merging and detecting breakpoint times.
     tolerance: Value,
+    /// The solver's hard minimum step, once the stepper declares it
+    /// ([`Self::set_step_floor`]).
+    step_floor: Option<Value>,
     /// The runtime breakpoints that complete a zero-duration edge
     /// ([`Self::replace_edge_completions`]).
     edge_completions: BTreeSet<BreakpointTimeKey>,
@@ -293,6 +296,7 @@ impl BreakpointManager {
             } else {
                 DEFAULT_BREAKPOINT_TOLERANCE
             },
+            step_floor: None,
             edge_completions: BTreeSet::new(),
             model_requests: Vec::new(),
             model_landings: Vec::new(),
@@ -311,6 +315,55 @@ impl BreakpointManager {
         self.tolerance
     }
 
+    /// Declare the solver's hard minimum step, the shortest interval it can
+    /// advance by.
+    ///
+    /// A breakpoint less than one floor after a time is reached at that time,
+    /// because no step can end on it: [`Self::at_breakpoint`] and
+    /// [`Self::snap_to_breakpoint`] find it, and [`Self::next_after`] skips
+    /// it. One a floor or more ahead is a step target. Before this is set the
+    /// merge tolerance plays both parts, and a time was taken to have reached
+    /// a breakpoint up to ten floors ahead of it: a step that ended two floors
+    /// short of a breakpoint was relabelled with the breakpoint's time,
+    /// although it had been integrated only to its own end. ngspice's
+    /// `dctran.c` takes a breakpoint as reached within `CKTdelmin` ahead and
+    /// keeps `CKTminBreak` for merging breakpoints, as this does.
+    #[doc(hidden)]
+    pub fn set_step_floor(&mut self, floor: Value) {
+        if floor.is_finite() && floor > 0.0 {
+            self.step_floor = Some(floor);
+        }
+    }
+
+    /// How far ahead of a time a breakpoint counts as reached: the floor,
+    /// never more than the merge tolerance.
+    fn reach(&self) -> Value {
+        self.step_floor
+            .map_or(self.tolerance, |floor| floor.min(self.tolerance))
+    }
+
+    /// Whether `breakpoint`, the neighbour a tolerance lookup found for
+    /// `time`, is one `time` has reached: at or before it within the merge
+    /// tolerance, as the lookup found it, or less than [`Self::reach`] ahead.
+    fn reached(&self, time: Value, breakpoint: Value) -> bool {
+        breakpoint <= time
+            || Self::difference_within_tolerance(
+                breakpoint - time,
+                self.reach(),
+                self.inclusive_tolerance,
+            )
+    }
+
+    /// The breakpoint `time` has reached, permanent before runtime.
+    fn reached_breakpoint(&self, time: Value) -> Option<Value> {
+        self.permanent_breakpoint_within_tolerance(time)
+            .filter(|breakpoint| self.reached(time, *breakpoint))
+            .or_else(|| {
+                self.runtime_breakpoint_within_tolerance(time)
+                    .filter(|breakpoint| self.reached(time, *breakpoint))
+            })
+    }
+
     /// An empty schedule that merges and compares times as this one does.
     #[doc(hidden)]
     pub fn empty_like(&self) -> Self {
@@ -326,6 +379,7 @@ impl BreakpointManager {
             equalize_pre_breakpoint_steps: self.equalize_pre_breakpoint_steps,
             inclusive_tolerance: self.inclusive_tolerance,
             tolerance: self.tolerance,
+            step_floor: self.step_floor,
             edge_completions: BTreeSet::new(),
             model_requests: Vec::new(),
             model_landings: Vec::new(),
@@ -1099,22 +1153,33 @@ impl BreakpointManager {
         // by less than the normal merge tolerance. Immediately after any
         // breakpoint-style restart, retain strict ordering so that later
         // corner is still solved rather than silently consumed as coincident.
-        let threshold = if self.just_passed_breakpoint {
+        //
+        // Otherwise a breakpoint the time has reached is behind it: one less
+        // than the merge tolerance ahead, or less than the floor ahead once
+        // the stepper has declared one (`set_step_floor`).
+        let reach = self.reach();
+        let threshold = if self.just_passed_breakpoint || reach < self.tolerance {
             time
         } else {
             time + self.tolerance
+        };
+        let ahead = |breakpoint: &Value| {
+            *breakpoint > threshold
+                && (self.just_passed_breakpoint
+                    || reach >= self.tolerance
+                    || !self.reached(time, *breakpoint))
         };
         let permanent = self
             .breakpoints
             .iter()
             .skip(self.current_index)
             .copied()
-            .find(|&t| t > threshold);
+            .find(|t| ahead(t));
         let pending = self
             .pending
             .range((Excluded(BreakpointTimeKey(threshold)), Unbounded))
-            .next()
-            .map(|time| time.0);
+            .map(|time| time.0)
+            .find(|t| ahead(t));
         let permanent = match (permanent, pending) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1122,8 +1187,8 @@ impl BreakpointManager {
         let runtime = self
             .runtime_breakpoints
             .range((Excluded(BreakpointTimeKey(threshold)), Unbounded))
-            .next()
-            .map(|time| time.0);
+            .map(|time| time.0)
+            .find(|t| ahead(t));
         match (permanent, runtime) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -1199,21 +1264,19 @@ impl BreakpointManager {
             .map(|breakpoint| breakpoint.0)
     }
 
-    /// Check if current time is exactly at a breakpoint
+    /// Whether `time` has reached a breakpoint: one at or before it within
+    /// the merge tolerance, or less than a floor after it
+    /// ([`Self::set_step_floor`]).
     pub fn at_breakpoint(&self, time: Value) -> bool {
-        self.permanent_breakpoint_within_tolerance(time).is_some()
-            || self.runtime_breakpoint_within_tolerance(time).is_some()
+        self.reached_breakpoint(time).is_some()
     }
 
-    /// Return the exact breakpoint time when `time` is within the breakpoint
-    /// tolerance. This keeps source evaluation and breakpoint bookkeeping on
-    /// the same side of discontinuities after floating-point timestep cuts.
+    /// Return the exact time of the breakpoint `time` has reached
+    /// ([`Self::at_breakpoint`]), or `time` itself. This keeps source
+    /// evaluation and breakpoint bookkeeping on the same side of
+    /// discontinuities after floating-point timestep cuts.
     pub fn snap_to_breakpoint(&self, time: Value) -> Value {
-        if let Some(breakpoint) = self.permanent_breakpoint_within_tolerance(time) {
-            return breakpoint;
-        }
-        self.runtime_breakpoint_within_tolerance(time)
-            .unwrap_or(time)
+        self.reached_breakpoint(time).unwrap_or(time)
     }
 
     /// Limit timestep to land exactly on next breakpoint
@@ -2068,6 +2131,37 @@ mod breakpoint_manager_tests {
         assert!(!breakpoints.at_breakpoint(1.0e-18));
         assert_eq!(breakpoints.snap_to_breakpoint(1.0e-18), 1.0e-18);
         assert_eq!(breakpoints.next_after(0.0), Some(2.0e-6));
+    }
+
+    #[test]
+    fn a_breakpoint_a_floor_or_more_ahead_is_a_step_target_and_not_reached() {
+        // ngspice's merge tolerance, ten floors, under a 10 fs floor.
+        let floor = 1.0e-14;
+        let mut breakpoints = BreakpointManager::new_with_tolerance(10.0 * floor);
+        breakpoints.set_step_floor(floor);
+        breakpoints.add(4.0e-14);
+        breakpoints.replace_runtime_breakpoints([2.0e-13]);
+
+        // Two floors short: the next step's target, and the time keeps its
+        // own label.
+        assert!(!breakpoints.at_breakpoint(2.0e-14));
+        assert_eq!(breakpoints.snap_to_breakpoint(2.0e-14), 2.0e-14);
+        assert_eq!(breakpoints.next_after(2.0e-14), Some(4.0e-14));
+        assert_eq!(breakpoints.limit_step(2.0e-14, 1.0e-12), (2.0e-14, true));
+        // Less than a floor short: no step can end on it, so it is reached.
+        assert!(breakpoints.at_breakpoint(3.5e-14));
+        assert_eq!(breakpoints.snap_to_breakpoint(3.5e-14), 4.0e-14);
+        assert_eq!(breakpoints.next_after(3.5e-14), Some(2.0e-13));
+        // A runtime breakpoint follows the same rule.
+        assert!(!breakpoints.at_breakpoint(1.8e-13));
+        assert_eq!(breakpoints.snap_to_breakpoint(1.8e-13), 1.8e-13);
+        assert_eq!(breakpoints.snap_to_breakpoint(1.95e-13), 2.0e-13);
+        // Behind a time, the merge tolerance still applies.
+        assert!(breakpoints.at_breakpoint(4.0e-14 + 5.0 * floor));
+        assert_eq!(
+            breakpoints.snap_to_breakpoint(4.0e-14 + 5.0 * floor),
+            4.0e-14
+        );
     }
 
     #[test]
