@@ -460,40 +460,93 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
 }
 
 /// A deck built before an edit the design cannot be built after stays on
-/// the page under a band that says it is the earlier netlist, why it cannot
-/// be built now and where that is mended, and the toolbar says it cannot
-/// build.
+/// the page with nothing over it: the toolbar says it cannot build, and
+/// Problems states why once, in Run's words, going where it is mended. Run's
+/// own check stating the same cause leaves it one finding.
 #[test]
-fn a_deck_the_design_has_moved_past_says_why_it_cannot_be_built_now() {
+fn a_deck_the_design_has_moved_past_says_why_on_problems() {
+    use rspice_app_state::state::{GenerationRefusal, PreflightIssue, PreflightReport};
+    use rspice_app_state::workbench::app_state::diagnostic_store::{
+        DiagnosticLevel, DiagnosticRoute,
+    };
     use rspice_app_workbench::workbench::localization::MessageId;
     let mut app = opamp_app();
     let earlier = built_page(&mut app);
     assert!(!earlier.is_empty(), "the opamp builds");
     unreadable_stop(&mut app);
     assert_eq!(built_page(&mut app), earlier, "the earlier deck is kept");
-    let reason = app
-        .state
-        .model
-        .netlist_artifacts
-        .generation_refusal
-        .as_ref()
-        .and_then(rspice_app_state::state::GenerationRefusal::refused_sentence)
-        .expect("the build is refused");
+    let Some(GenerationRefusal::Refused {
+        observed,
+        required,
+        remedy: Some(remedy),
+        ..
+    }) = app.state.model.netlist_artifacts.generation_refusal.clone()
+    else {
+        panic!("the build is refused, with a place it is mended");
+    };
     let painted = painted_text(&mut app);
     let messages = app.state.workbench.messages();
-    for expected in [
-        messages.format(MessageId::NetlistRefusedKept, &[("reason", &reason)]),
-        messages.text(MessageId::NetlistShowCause),
-        messages.text(MessageId::NetlistCannotBuild),
-    ] {
-        assert!(
-            painted.lines().any(|line| line == expected),
-            "the page says {expected:?}:\n{painted}"
-        );
-    }
+    assert!(
+        painted
+            .lines()
+            .any(|line| line == messages.text(MessageId::NetlistCannotBuild)),
+        "the toolbar says it cannot build:\n{painted}"
+    );
+    assert!(
+        !painted
+            .lines()
+            .any(|line| line == messages.text(MessageId::NetlistShowCause)),
+        "no band stands over the deck:\n{painted}"
+    );
     assert!(
         !painted.to_lowercase().contains("older than the schematic"),
         "{painted}"
+    );
+    let stated = |app: &RSpiceApp| {
+        app.state
+            .model
+            .diagnostics
+            .batches()
+            .flat_map(|batch| &batch.records)
+            .filter(|record| record.message == observed)
+            .map(|record| {
+                (
+                    record.canonical.diagnostic_id,
+                    record.level,
+                    record.route.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let findings = stated(&app);
+    assert_eq!(findings.len(), 1, "one finding states the cause");
+    let (id, level, route) = &findings[0];
+    assert_eq!(*level, DiagnosticLevel::Error);
+    assert!(
+        matches!(route, Some(DiagnosticRoute::Repair(to)) if format!("{to:?}") == format!("{remedy:?}")),
+        "it goes where the cause is mended: {route:?}"
+    );
+    assert_eq!(
+        app.state.model.generated_netlist_refusal_finding(),
+        Some(*id),
+        "the toolbar's mark opens Problems at it"
+    );
+
+    let mut report = PreflightReport::retained_for_test(0);
+    report.blockers.push(PreflightIssue {
+        check: "Netlist".to_owned(),
+        headline: None,
+        observed: observed.clone(),
+        required: required.unwrap_or_default(),
+        remediation: remedy,
+    });
+    app.state.publish_dispatch_diagnostics(&report);
+    assert_eq!(stated(&app).len(), 1, "Run's check states it in its place");
+    painted_text(&mut app);
+    assert_eq!(
+        stated(&app).len(),
+        1,
+        "and the page does not state it again"
     );
 }
 

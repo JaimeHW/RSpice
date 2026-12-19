@@ -1399,7 +1399,7 @@ define_messages! {
     NetlistUpdating => "Updating…",
     NetlistCannotBuild => "Cannot build",
     NetlistCannotBeBuiltTitle => "The netlist cannot be built",
-    NetlistRefusedKept => "This is the netlist from before your last change. It cannot be built now: {reason}",
+    NetlistShowingLastBuilt => "Showing the last netlist that built. {reason}",
     NetlistShowCause => "Show where to fix it",
     NetlistStateNoParts => "No parts",
     NetlistStateCannotBeBuilt => "Cannot be built",

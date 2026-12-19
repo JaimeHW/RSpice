@@ -143,6 +143,14 @@ pub fn show_generated_netlist(cx: &mut Cx<'_, SourceFeature>) {
 }
 
 pub fn refresh_generated_artifact(cx: &mut Cx<'_, SourceFeature>) {
+    refresh(cx);
+    // Why it cannot be built is a problem of the design, stated on Problems
+    // as Run states it, where its header's mark goes.
+    let facts = cx.runs.slot_facts();
+    cx.model.publish_generated_netlist_refusal(facts);
+}
+
+fn refresh(cx: &mut Cx<'_, SourceFeature>) {
     let key = match generated_deck_key(cx) {
         Ok(key) => key,
         Err(error) => {

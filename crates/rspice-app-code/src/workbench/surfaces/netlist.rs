@@ -375,7 +375,6 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         None => {}
     }
     deck_bands::show(ui, cx);
-    refused_generated_band(ui, cx);
     dialect_chip::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
     control_disposition_band(ui, &cx.state.netlist, cx.wb.messages());
     if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
@@ -1144,37 +1143,6 @@ fn generated_empty_state(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     }
 }
 
-/// The band over an earlier Generated netlist that the design has moved
-/// past and that cannot be built as it stands: what the reader is reading,
-/// why, and the way to where it is mended.
-fn refused_generated_band(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
-    if !cx.state.netlist.front.shows_generated()
-        || !generated_primary_ready_in(cx.model)
-        || !cx.platform.project_lifecycle.is_open()
-    {
-        return;
-    }
-    let Some(refusal @ crate::state::GenerationRefusal::Refused { remedy, .. }) =
-        cx.model.netlist_artifacts.generation_refusal.as_ref()
-    else {
-        return;
-    };
-    let messages = cx.wb.messages();
-    let reason = refusal.refused_sentence().unwrap_or_default();
-    let mut follow = None;
-    advisory_band(ui, Some(Problem::Failure), |ui| {
-        ui.label(messages.format(MessageId::NetlistRefusedKept, &[("reason", &reason)]));
-        if let Some(remedy) = remedy
-            && band_button(ui, &messages.text(MessageId::NetlistShowCause), None).clicked()
-        {
-            follow = Some(remedy.clone());
-        }
-    });
-    if let Some(remedy) = follow {
-        follow_generation_remedy(cx, remedy);
-    }
-}
-
 /// Go where a refusal of the Generated netlist is mended, as Run's check
 /// goes there.
 fn follow_generation_remedy(
@@ -1229,9 +1197,13 @@ pub(super) struct DocumentStatus {
     pub(super) label: String,
     /// The problem it marks; none for news that is not a problem.
     pub(super) problem: Option<Problem>,
-    /// Whether it is a count of the check's findings, which the reader
-    /// presses to list them.
-    pub(super) counts_findings: bool,
+    /// Whether the reader presses it to list its findings on Problems: a
+    /// count of the check's findings, or why the netlist cannot be built.
+    pub(super) opens_problems: bool,
+    /// What it says when the pointer rests on it.
+    pub(super) tooltip: Option<String>,
+    /// The finding Problems opens at when it is pressed.
+    pub(super) finding: Option<uuid::Uuid>,
 }
 
 /// What the toolbar says of the active document, or `None` when it has
@@ -1239,9 +1211,10 @@ pub(super) struct DocumentStatus {
 ///
 /// A deck that parses, a comparison that is ready and a sealed run snapshot
 /// are the ordinary cases, and the tab already names the document. The
-/// Generated netlist says it cannot be built when it cannot, and that it is
-/// updating while a build replaces the deck shown; otherwise the status
-/// speaks only when the check found errors: how many, of every kind.
+/// Generated netlist says it cannot be built when it cannot, why when the
+/// pointer rests on it, and opens Problems at the finding when pressed; it
+/// says it is updating while a build replaces the deck shown. Otherwise the
+/// status speaks only when the check found errors: how many, of every kind.
 /// Warnings stay in the Problems list and out of the count.
 fn document_status(
     model: &crate::workbench::app_state::Model,
@@ -1258,11 +1231,18 @@ fn document_status(
     if netlist.front.shows_generated() {
         let ready = generated_primary_ready_in(model);
         match &model.netlist_artifacts.generation_refusal {
-            Some(crate::state::GenerationRefusal::Refused { .. }) => {
+            Some(refusal @ crate::state::GenerationRefusal::Refused { .. }) => {
+                let reason = refusal.refused_sentence().unwrap_or_default();
                 return Some(DocumentStatus {
                     label: messages.text(MessageId::NetlistCannotBuild),
                     problem: Some(Problem::Failure),
-                    counts_findings: false,
+                    opens_problems: true,
+                    tooltip: Some(if ready {
+                        messages.format(MessageId::NetlistShowingLastBuilt, &[("reason", &reason)])
+                    } else {
+                        reason
+                    }),
+                    finding: model.generated_netlist_refusal_finding(),
                 });
             }
             Some(crate::state::GenerationRefusal::NothingToNetlist { .. }) => return None,
@@ -1270,7 +1250,9 @@ fn document_status(
                 return Some(DocumentStatus {
                     label: messages.text(MessageId::NetlistUpdating),
                     problem: None,
-                    counts_findings: false,
+                    opens_problems: false,
+                    tooltip: None,
+                    finding: None,
                 });
             }
             None if !ready => return None,
@@ -1298,7 +1280,9 @@ fn document_status(
                 &[("count", &count)],
             ),
             problem: Some(Problem::Failure),
-            counts_findings: true,
+            opens_problems: true,
+            tooltip: None,
+            finding: None,
         });
     }
     None
@@ -1499,11 +1483,13 @@ mod tests {
         }
     }
 
-    fn cannot_build(harness: &SourceHarness) -> Option<DocumentStatus> {
+    fn cannot_build(harness: &SourceHarness, tooltip: String) -> Option<DocumentStatus> {
         Some(DocumentStatus {
             label: harness.wb.messages().text(MessageId::NetlistCannotBuild),
             problem: Some(Problem::Failure),
-            counts_findings: false,
+            opens_problems: true,
+            tooltip: Some(tooltip),
+            finding: None,
         })
     }
 
@@ -1525,7 +1511,7 @@ mod tests {
                 false,
                 harness.wb.messages()
             ),
-            cannot_build(&harness)
+            cannot_build(&harness, "The model nmos is not in the project.".to_owned())
         );
     }
 
@@ -1552,7 +1538,11 @@ mod tests {
                 false,
                 harness.wb.messages()
             ),
-            cannot_build(&harness)
+            cannot_build(
+                &harness,
+                "Showing the last netlist that built. The model nmos is not in the project."
+                    .to_owned()
+            )
         );
     }
 
@@ -1586,7 +1576,9 @@ mod tests {
             Some(DocumentStatus {
                 label: harness.wb.messages().text(MessageId::NetlistUpdating),
                 problem: None,
-                counts_findings: false,
+                opens_problems: false,
+                tooltip: None,
+                finding: None,
             })
         );
     }
@@ -1659,7 +1651,9 @@ mod tests {
             Some(DocumentStatus {
                 label: "2 errors".to_owned(),
                 problem: Some(Problem::Failure),
-                counts_findings: true,
+                opens_problems: true,
+                tooltip: None,
+                finding: None,
             })
         );
     }

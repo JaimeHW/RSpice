@@ -11,8 +11,8 @@
 
 use egui::{Align, Layout, Ui, vec2};
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::theme;
+use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::code::commands::SourceRequest;
@@ -239,7 +239,9 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
     );
     let left_rect = regions.0;
 
-    let status_font = theme::mono(tokens::FS_0, FontWeight::Medium);
+    // The header's own face, as the dialect chip and the read-only word
+    // beside it are lettered.
+    let status_font = theme::field_sans();
     let label_width = |label: &str, color| {
         ui.painter()
             .layout_no_wrap(label.to_owned(), status_font.clone(), color)
@@ -249,7 +251,7 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
     let status_only_width = status.as_ref().map_or(0.0, |status| {
         status_extent(
             label_width(&status.label, t.color.text_dim),
-            status.counts_findings,
+            status.opens_problems,
             status.problem.is_some(),
         )
     });
@@ -307,18 +309,31 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
         );
         status_ui.spacing_mut().item_spacing.x = CODE_TOOLBAR_GAP;
         let mut open_problems = false;
+        let mut finding = None;
         status_ui.with_layout(Layout::right_to_left(Align::Center), |bar| {
             if let Some(label) = warning_label.as_deref() {
-                open_problems |= code_status(bar, label, Some(Problem::Warning), true);
+                open_problems |= code_status(bar, label, Some(Problem::Warning), true, None);
             }
-            if let Some(status) = status.as_ref() {
-                open_problems |=
-                    code_status(bar, &status.label, status.problem, status.counts_findings);
+            if let Some(status) = status.as_ref()
+                && code_status(
+                    bar,
+                    &status.label,
+                    status.problem,
+                    status.opens_problems,
+                    status.tooltip.as_deref(),
+                )
+            {
+                open_problems = true;
+                finding = status.finding;
             }
         });
         // A count is read in full on the Problems page, whose rows go to the
-        // line: where the inspector is a drawer, the only place it is.
+        // line: where the inspector is a drawer, the only place it is. Why
+        // the netlist cannot be built opens it at that finding.
         if open_problems {
+            if finding.is_some() {
+                cx.model.diagnostics.set_current_finding(finding);
+            }
             cx.wb.show_problem_findings();
         }
     }
@@ -600,18 +615,22 @@ fn status_extent(label_width: f32, pressable: bool, marked: bool) -> f32 {
 /// ordinary tone, or news that is no problem in the faint tone with no mark,
 /// at the strip's control height. A count of the check's findings is pressed
 /// to list them on the Problems page; whether it was.
-fn code_status(ui: &mut Ui, label: &str, problem: Option<Problem>, pressable: bool) -> bool {
+fn code_status(
+    ui: &mut Ui,
+    label: &str,
+    problem: Option<Problem>,
+    pressable: bool,
+    tooltip: Option<&str>,
+) -> bool {
     let t = Tokens::get(ui.ctx());
     let tone = if problem.is_some() {
         t.color.text_dim
     } else {
         t.color.text_faint
     };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        theme::mono(tokens::FS_0, FontWeight::Medium),
-        tone,
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::field_sans(), tone);
     let (rect, response) = ui.allocate_exact_size(
         vec2(
             status_extent(galley.size().x, pressable, problem.is_some()),
@@ -646,6 +665,10 @@ fn code_status(ui: &mut Ui, label: &str, problem: Option<Problem>, pressable: bo
         galley,
         tone,
     );
+    let response = match tooltip {
+        Some(tooltip) => response.on_hover_text(tooltip),
+        None => response,
+    };
     if !pressable {
         return false;
     }

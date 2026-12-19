@@ -721,6 +721,9 @@ pub enum DiagnosticInputs {
     /// The project's stimuli, and the rules the active test's run reads
     /// their lines by.
     Stimuli,
+    /// Why the Netlist page's Generated netlist cannot be built, in Run's
+    /// words, and the configured design and solver setup it was built from.
+    GeneratedNetlist,
 }
 
 impl DiagnosticInputs {
@@ -728,7 +731,8 @@ impl DiagnosticInputs {
         match self {
             Self::DesignCheck { .. } | Self::LiveCheck { .. } => DiagnosticOwner::DesignRules,
             Self::SymbolPins { .. } => DiagnosticOwner::SymbolPins,
-            Self::Dispatch => DiagnosticOwner::Dispatch,
+            // Run's reason, stated before Run is pressed, beside Run's own.
+            Self::Dispatch | Self::GeneratedNetlist => DiagnosticOwner::Dispatch,
             Self::Run { .. } | Self::CampaignMember { .. } => DiagnosticOwner::Run,
             Self::RuleDeck => DiagnosticOwner::RuleDeck,
             Self::Lettering => DiagnosticOwner::Lettering,
@@ -788,6 +792,9 @@ impl DiagnosticInputs {
             Self::Stimuli => "the project's stimuli, or the simulator the test writes its deck \
                               for, have changed since this was reported"
                 .to_owned(),
+            Self::GeneratedNetlist => "the design or the test the netlist is built from has \
+                                       changed since this was reported"
+                .to_owned(),
         }
     }
 
@@ -832,6 +839,7 @@ impl DiagnosticInputs {
                 format!("{owner}\u{1f}{subject}\u{1f}{sheet}")
             }
             Self::Dispatch | Self::RuleDeck | Self::Lettering | Self::Stimuli => owner.to_owned(),
+            Self::GeneratedNetlist => format!("{owner}\u{1f}generated-netlist"),
             Self::Run { run_sequence } => format!("{owner}\u{1f}{run_sequence:020}"),
             // After every run, and in the order the campaign dispatched them.
             Self::CampaignMember {
@@ -886,6 +894,9 @@ impl DiagnosticInputs {
                 super::model::sheet_overflow_digest(model, subject, *sheet)
             }
             Self::Stimuli => stimuli_digest(model),
+            // Decided as a run of the design is: against the design and the
+            // setup the netlist is built from.
+            Self::GeneratedNetlist => dispatched_setup_digest(scope, &"generated-netlist"),
         }
     }
 
@@ -1651,7 +1662,8 @@ impl Model {
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
                 | DiagnosticInputs::SheetOverflow { .. }
-                | DiagnosticInputs::Stimuli => false,
+                | DiagnosticInputs::Stimuli
+                | DiagnosticInputs::GeneratedNetlist => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
@@ -1689,7 +1701,8 @@ impl Model {
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
                 | DiagnosticInputs::SheetOverflow { .. }
-                | DiagnosticInputs::Stimuli => false,
+                | DiagnosticInputs::Stimuli
+                | DiagnosticInputs::GeneratedNetlist => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();

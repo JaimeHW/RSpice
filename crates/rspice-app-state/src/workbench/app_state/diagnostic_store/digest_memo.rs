@@ -141,15 +141,17 @@ impl DigestKey {
                 models: model.model_library_manager.design_inspection_catalog_key(),
                 project,
             }),
-            DiagnosticInputs::CampaignMember { .. } => Some(Self::Run {
-                design: design()?,
-                retained: false,
-                plan: model.active_plan_revision(),
-                options: model.sim_setup.options_block(),
-                temperature: model.sim_setup.reference_pvt.temperature_celsius.to_bits(),
-                models: model.model_library_manager.design_inspection_catalog_key(),
-                project,
-            }),
+            DiagnosticInputs::CampaignMember { .. } | DiagnosticInputs::GeneratedNetlist => {
+                Some(Self::Run {
+                    design: design()?,
+                    retained: false,
+                    plan: model.active_plan_revision(),
+                    options: model.sim_setup.options_block(),
+                    temperature: model.sim_setup.reference_pvt.temperature_celsius.to_bits(),
+                    models: model.model_library_manager.design_inspection_catalog_key(),
+                    project,
+                })
+            }
             DiagnosticInputs::RuleDeck => Some(Self::RuleDeck {
                 deck: model.workspace.content.design_rules.stamp(),
                 project,

@@ -26,6 +26,8 @@ use super::{
 const RUN_DOCUMENT: &str = "simulation-run";
 /// The document a dispatch finding is about.
 const DISPATCH_DOCUMENT: &str = "simulation-dispatch";
+/// The document the Netlist page's refusal to build is about.
+const GENERATED_NETLIST_DOCUMENT: &str = "generated-netlist";
 /// The rule code every dispatch advisory carries.
 const ADVISORY_CODE: &str = "RUN-ADVISORY";
 
@@ -217,6 +219,7 @@ impl Model {
     pub fn publish_dispatch_diagnostics(&mut self, report: &PreflightReport, facts: SlotFacts) {
         let records = self.dispatch_records(report);
         self.publish_or_state_refusal(DiagnosticInputs::Dispatch, records, facts);
+        self.withdraw_generated_netlist_run_states();
     }
 
     /// The same records, decided against the dispatch inputs as they stood
@@ -232,6 +235,147 @@ impl Model {
             self.diagnostics
                 .insert(inputs_at_press, DiagnosticInputs::Dispatch, records, None);
         self.state_refusal(published);
+        self.withdraw_generated_netlist_run_states();
+    }
+
+    /// State why the Netlist page's Generated netlist cannot be built, as Run
+    /// states it, or withdraw it once it can: one Error finding, whose go-to
+    /// is where the cause is mended.
+    ///
+    /// A cause Run's own check lists as it stands is not listed again: one
+    /// cause, one finding. A refusal of inputs the design has moved on from
+    /// is left to read stale until the page builds the inputs as they stand.
+    pub fn publish_generated_netlist_refusal(&mut self, facts: SlotFacts) {
+        let inputs = DiagnosticInputs::GeneratedNetlist;
+        let refused = match &self.netlist_artifacts.generation_refusal {
+            Some(crate::state::GenerationRefusal::Refused {
+                input,
+                observed,
+                required,
+                remedy,
+            }) => {
+                if input.is_some()
+                    && *input != self.netlist_artifacts.current_generation_input_digest
+                {
+                    return;
+                }
+                (observed, required, remedy)
+            }
+            _ => {
+                if self.diagnostics.batch(&inputs).is_some() {
+                    self.withdraw_diagnostics(&inputs);
+                }
+                return;
+            }
+        };
+        let (observed, required, remedy) = refused;
+        if self.dispatch_states(observed, facts) {
+            if self.diagnostics.batch(&inputs).is_some() {
+                self.withdraw_diagnostics(&inputs);
+            }
+            return;
+        }
+        if self.diagnostics.batch(&inputs).is_some_and(|batch| {
+            batch
+                .records
+                .iter()
+                .any(|record| record.message == *observed)
+                && self.diagnostic_batch_standing(batch, facts).is_current()
+        }) {
+            return;
+        }
+        let project = self.workspace.content.project.id();
+        let revision = self.workspace.content.project.revision().get();
+        let (producer, family) = remedy
+            .as_ref()
+            .map_or((NETLIST_PRODUCER, "NETLIST"), remediation_producer);
+        let key = FindingKey::new(
+            producer,
+            screaming_code(family, "Cannot build"),
+            GENERATED_NETLIST_DOCUMENT,
+            remedy.as_ref().map_or_else(String::new, remediation_key),
+        );
+        let Some(canonical) =
+            mint_canonical(std::slice::from_ref(&key), revision, "generated-netlist")
+                .into_iter()
+                .next()
+        else {
+            return;
+        };
+        let subject = DiagnosticSubject::new(
+            project,
+            remedy
+                .as_ref()
+                .map_or_else(|| "Generated netlist".to_owned(), remediation_subject),
+        );
+        let subject = match remedy {
+            Some(PreflightRemediation::Drawing { cell_view, .. }) => {
+                subject.in_cell_view(cell_view.clone())
+            }
+            _ => subject,
+        };
+        let mut record =
+            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, observed.clone())
+                .keyed(key)
+                .with_route(remedy.clone().map(DiagnosticRoute::Repair));
+        if let Some(required) = required {
+            record = record.with_rule(required.clone());
+        }
+        self.publish_or_state_refusal(inputs, vec![record], facts);
+    }
+
+    /// The finding that says why the Generated netlist cannot be built: the
+    /// Netlist page's, or Run's own where its check lists the cause.
+    #[must_use]
+    pub fn generated_netlist_refusal_finding(&self) -> Option<uuid::Uuid> {
+        let Some(crate::state::GenerationRefusal::Refused { observed, .. }) =
+            &self.netlist_artifacts.generation_refusal
+        else {
+            return None;
+        };
+        [
+            DiagnosticInputs::GeneratedNetlist,
+            DiagnosticInputs::Dispatch,
+        ]
+        .iter()
+        .filter_map(|inputs| self.diagnostics.batch(inputs))
+        .flat_map(|batch| &batch.records)
+        .find(|record| record.message == *observed)
+        .map(|record| record.canonical.diagnostic_id)
+    }
+
+    /// Whether Run's check, as it stands, lists `observed` among its findings.
+    fn dispatch_states(&self, observed: &str, facts: SlotFacts) -> bool {
+        self.diagnostics
+            .batch(&DiagnosticInputs::Dispatch)
+            .is_some_and(|batch| {
+                batch
+                    .records
+                    .iter()
+                    .any(|record| record.message == observed)
+                    && self.diagnostic_batch_standing(batch, facts).is_current()
+            })
+    }
+
+    /// Withdraw the Netlist page's refusal once Run's check lists every cause
+    /// it states, so each cause is one finding.
+    fn withdraw_generated_netlist_run_states(&mut self) {
+        let inputs = DiagnosticInputs::GeneratedNetlist;
+        let restated = self.diagnostics.batch(&inputs).is_some_and(|generated| {
+            self.diagnostics
+                .batch(&DiagnosticInputs::Dispatch)
+                .is_some_and(|dispatch| {
+                    generated.records.iter().all(|record| {
+                        dispatch
+                            .records
+                            .iter()
+                            .any(|run| run.message == record.message)
+                    })
+                })
+        });
+        if restated {
+            self.withdraw_diagnostics(&inputs);
+        }
     }
 
     fn dispatch_records(&self, report: &PreflightReport) -> Vec<DiagnosticRecord> {
