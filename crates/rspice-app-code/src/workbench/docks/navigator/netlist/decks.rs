@@ -199,12 +199,9 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
 
 /// What the outline's header names: the file in front, as its tab names it;
 /// for a deck whose file is missing, that it was not found and where it was
-/// looked for last; with no netlist open, the outline itself.
+/// looked for last.
 fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Option<String>) {
     let messages = parts.messages;
-    if parts.netlist.shows_nothing() {
-        return (messages.text(MessageId::NetlistNavigatorTitle), None, None);
-    }
     if let Some(missing) =
         crate::workbench::documents::deck_files::missing_deck_in_front(parts.model, parts.netlist)
     {

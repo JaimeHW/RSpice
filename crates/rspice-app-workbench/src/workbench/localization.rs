@@ -268,7 +268,7 @@ define_messages! {
     NetlistDialectHintRead => "Read as {program}",
     NetlistDialectHintDismiss => "Dismiss",
     NetlistReadOnly => "Read-only",
-    NetlistNavigatorTitle => "Netlist outline",
+    NetlistNavigatorTitle => "Netlist navigator",
     NetlistNavigatorFilterHint => "Find a name or line…",
     NetlistNavigatorIncludes => "Includes",
     NetlistNavigatorNetlists => "Netlists",
