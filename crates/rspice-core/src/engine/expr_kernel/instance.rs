@@ -72,6 +72,34 @@ fn with_variables<R>(count: usize, f: impl FnOnce(&mut [f64]) -> R) -> R {
     }
 }
 
+/// Write the context variables `environment` names into `variables`, as
+/// both the short and the general call do.
+#[inline(always)]
+fn write_environment(
+    environment: u8,
+    variables: &mut [f64],
+    time: Value,
+    frequency: Value,
+    temperature: Value,
+    gmin: Value,
+    program: &CompiledExpr,
+) {
+    if environment == 0 {
+        return;
+    }
+    variables[variable::TIME] = time;
+    variables[variable::FREQUENCY] = frequency;
+    variables[variable::TEMPERATURE] = temperature;
+    variables[variable::GMIN] = gmin;
+    if environment & (1 << variable::THERMAL_VOLTAGE) != 0 {
+        variables[variable::THERMAL_VOLTAGE] =
+            crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(temperature));
+    }
+    if environment & (1 << variable::SMALL_SIGNAL) != 0 {
+        variables[variable::SMALL_SIGNAL] = program.small_signal_value();
+    }
+}
+
 /// What one call reads besides its literals.
 struct Point<'a> {
     nodes: &'a [Value],
@@ -130,21 +158,15 @@ impl InstalledKernel {
         let layout = self.layout();
         with_variables(variables, |buffer| {
             // Only the context variables the kernels read.
-            let environment = layout.environment;
-            if environment != 0 {
-                buffer[variable::TIME] = point.time;
-                buffer[variable::FREQUENCY] = point.frequency;
-                buffer[variable::TEMPERATURE] = point.temperature;
-                buffer[variable::GMIN] = point.gmin;
-                if environment & (1 << variable::THERMAL_VOLTAGE) != 0 {
-                    buffer[variable::THERMAL_VOLTAGE] = crate::constants::thermal_voltage(
-                        crate::constants::celsius_to_kelvin(point.temperature),
-                    );
-                }
-                if environment & (1 << variable::SMALL_SIGNAL) != 0 {
-                    buffer[variable::SMALL_SIGNAL] = point.program.small_signal_value();
-                }
-            }
+            write_environment(
+                layout.environment,
+                buffer,
+                point.time,
+                point.frequency,
+                point.temperature,
+                point.gmin,
+                point.program,
+            );
             for index in 0..layout.sdt {
                 let state = sdt.get(index).copied().unwrap_or_default();
                 let base = variable::SDT + 3 * index;
@@ -188,18 +210,17 @@ impl InstalledKernel {
     }
 
     /// Whether a call at `context` can take the short path: the kernels
-    /// read no context variable and integrate nothing, so the inputs are all
+    /// integrate nothing, so the inputs and the context variables are all
     /// they read, and `context` is the one they compute for.
     #[inline(always)]
     fn short(&self, context: &Context<'_>) -> bool {
-        let layout = &self.shape.layout;
-        layout.sdt == 0
-            && layout.environment == 0
+        self.shape.layout.sdt == 0
             && context.expression_dialect == self.dialect
             && context.logarithm_domain() == self.domain
     }
 
-    /// Run entry `entry` at `context` over `variables`, which it only writes.
+    /// Run entry `entry` at `context` over `variables`, zero past the
+    /// context variables the kernels read, which it writes first.
     #[inline(always)]
     fn run_short(
         &self,
@@ -208,6 +229,15 @@ impl InstalledKernel {
         context: &Context<'_>,
         variables: &mut [f64],
     ) -> Result<(), RunError> {
+        write_environment(
+            self.shape.layout.environment,
+            variables,
+            context.time,
+            context.frequency,
+            context.temperature,
+            context.gmin,
+            program,
+        );
         self.shape.kernels.run(
             entry,
             Arrays {
