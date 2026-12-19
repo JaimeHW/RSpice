@@ -20,7 +20,7 @@ pub use mixed::{Modulator, PhaseDetector, SampleHold, Varistor};
 #[doc(hidden)]
 pub use ota::{Ota, OtaDrive, OtaNoise};
 #[doc(hidden)]
-pub use sequential::{Sequential, SequentialFunction};
+pub use sequential::{ClockedFlipFlop, Sequential, SequentialFunction};
 
 use crate::Value;
 use std::fmt;
