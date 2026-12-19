@@ -457,6 +457,50 @@ impl ConverterLaw {
             .find(|parameter| parameter.name == name)
     }
 
+    /// The law moved onto the swing a functional logic part drives on the
+    /// boundary, from `low` up to the supply, which is that part's `VHIGH`.
+    ///
+    /// The built-in converters convert against one supply from ground. Each
+    /// threshold the connect statement left to its default sits at the same
+    /// fraction of the part's swing as it did of the supply, so the default
+    /// halves meet at the swing's midpoint; the low level a D/A drives is
+    /// `low` unless the statement gave one, and the levels the declaration
+    /// derives from it follow. A value the statement gave is kept.
+    pub(in crate::engine::builder) fn onto_swing(mut self, low: f64) -> Self {
+        let vsup = self.supply.level;
+        let source = self.supply.source.clone();
+        let stated = |name: &str| {
+            self.parameters.iter().any(|parameter| {
+                parameter.name == name && parameter.source == Source::ConnectStatement
+            })
+        };
+        let vlo = if stated("vlo") {
+            value_of(&self.parameters, "vlo").unwrap_or(0.0)
+        } else {
+            low
+        };
+        let vhi = value_of(&self.parameters, "vhi").unwrap_or(vsup);
+        let vx = if stated("vx") {
+            value_of(&self.parameters, "vx").unwrap_or((vlo + vhi) / 2.0)
+        } else {
+            (vlo + vhi) / 2.0
+        };
+        for parameter in &mut self.parameters {
+            if parameter.source == Source::ConnectStatement {
+                continue;
+            }
+            parameter.value = match parameter.name.as_str() {
+                "vthi" | "vtlo" if vsup != 0.0 => low + parameter.value * (vsup - low) / vsup,
+                "vlo" => vlo,
+                "vx" | "vz" => vx,
+                _ => continue,
+            };
+            parameter.rule = None;
+            parameter.source = source.clone();
+        }
+        self
+    }
+
     /// The converter instance's parameters. A level that tracks a live
     /// supply is left to the converter, which reads it as a fraction of the
     /// supply. An infinite `txdel` or `rz` is the converter's own default,

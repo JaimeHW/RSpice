@@ -34,7 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::SimulationError;
 use crate::circuit::{ConverterInsertion, ConverterSource};
-use crate::netlist::{Element, ElementKind, Netlist, analyze_supply_reachability};
+use crate::netlist::{
+    Element, ElementKind, FunctionalDriveHint, Netlist, analyze_supply_reachability,
+};
 use crate::notice::BoundarySupplyKind;
 
 /// The level a boundary converts against when the deck names no supply and no
@@ -113,6 +115,22 @@ pub(super) enum SupplyDerivation {
     /// A U-device on this net has power pins that name no one supply, or a
     /// pin the interface generator could not give converters of its own.
     DeviceRefused { reason: String },
+    /// Functional logic parts drive this net, all at one pair of levels:
+    /// `part`, the first of them, drives it high at `high` and low at `low`.
+    /// Their output stages are controlled sources, which the rail walk does
+    /// not see, and the level they drive is the one a converter reading the
+    /// net has to compare against.
+    Driven {
+        part: String,
+        high: crate::Value,
+        low: crate::Value,
+    },
+    /// Two functional logic parts drive this net at different levels: each
+    /// part with its `VHIGH` and `VLOW`.
+    DriversDisagree {
+        first: (String, crate::Value, crate::Value),
+        other: (String, crate::Value, crate::Value),
+    },
 }
 
 /// What one PSpice U-device's power pins say of the supply its pins convert
@@ -167,16 +185,27 @@ pub(super) struct BoundarySupplies<'a> {
     /// Nets already spoken about, so a design with one boundary net and two
     /// bridges on it says its sentence once.
     reported: RefCell<BTreeSet<String>>,
+    /// The functional logic outputs on each net, by upper-case net name.
+    drivers: BTreeMap<String, Vec<&'a FunctionalDriveHint>>,
 }
 
 impl<'a> BoundarySupplies<'a> {
     /// `reference` is the net a deck that names no node 0 has aliased to it,
-    /// which is ground to a rail as `0` is.
+    /// which is ground to a rail as `0` is. `drives` are the nets the
+    /// flattener found functional logic outputs on.
     pub(super) fn new(
         netlist: &Netlist,
         flat_elements: &'a [Element],
         reference: Option<&'a str>,
+        drives: &'a [FunctionalDriveHint],
     ) -> Self {
+        let mut drivers: BTreeMap<String, Vec<&'a FunctionalDriveHint>> = BTreeMap::new();
+        for drive in drives {
+            drivers
+                .entry(drive.node.to_ascii_uppercase())
+                .or_default()
+                .push(drive);
+        }
         let parameter = netlist
             .options
             .auto_bridge_param_name("d")
@@ -194,6 +223,7 @@ impl<'a> BoundarySupplies<'a> {
             device_power: device_power_by_net(flat_elements),
             reachability: OnceCell::new(),
             reported: RefCell::new(BTreeSet::new()),
+            drivers,
         }
     }
 
@@ -209,7 +239,9 @@ impl<'a> BoundarySupplies<'a> {
     /// converts at. `scoped` is a value the deck stated for this net
     /// specifically -- the subcircuit-scoped `vcc` the flattener records for
     /// a hierarchical instance -- and outranks the design-wide parameter, as
-    /// it always has.
+    /// it always has. Below both, a net functional logic parts drive converts
+    /// at the level they drive, which no rail walk can see; the walk answers
+    /// every other net.
     pub(super) fn resolve(&self, node_label: &str, scoped: Option<crate::Value>) -> ResolvedSupply {
         if let Some(resolved) = self.device_supply(node_label) {
             return resolved;
@@ -221,6 +253,9 @@ impl<'a> BoundarySupplies<'a> {
                     parameter: self.parameter.clone(),
                 },
             };
+        }
+        if let Some(resolved) = self.driven_supply(node_label) {
+            return resolved;
         }
 
         match self.distinct_rails(node_label).as_slice() {
@@ -246,6 +281,35 @@ impl<'a> BoundarySupplies<'a> {
                 },
             },
         }
+    }
+
+    /// The level the functional logic outputs on `node_label` drive, if any
+    /// do. Outputs that agree are one driver, as a tri-state bus of like parts
+    /// is; outputs that disagree are refused when the level is used.
+    fn driven_supply(&self, node_label: &str) -> Option<ResolvedSupply> {
+        let drivers = self.drivers.get(&node_label.to_ascii_uppercase())?;
+        let (first, rest) = drivers.split_first()?;
+        let levels = |drive: &FunctionalDriveHint| (drive.part.clone(), drive.high, drive.low);
+        if let Some(other) = rest
+            .iter()
+            .find(|other| !same_level(other.high, first.high) || !same_level(other.low, first.low))
+        {
+            return Some(ResolvedSupply {
+                level: DEFAULT_BOUNDARY_SUPPLY,
+                derivation: SupplyDerivation::DriversDisagree {
+                    first: levels(first),
+                    other: levels(other),
+                },
+            });
+        }
+        Some(ResolvedSupply {
+            level: first.high,
+            derivation: SupplyDerivation::Driven {
+                part: first.part.clone(),
+                high: first.high,
+                low: first.low,
+            },
+        })
     }
 
     /// The supply the PSpice U-devices on `node_label` name, if any of them
@@ -463,6 +527,24 @@ impl<'a> BoundarySupplies<'a> {
                 self.parameter
             )));
         }
+        if let SupplyDerivation::DriversDisagree { first, other } = derivation {
+            let named = |(part, high, low): &(String, crate::Value, crate::Value)| {
+                if *low == 0.0 {
+                    format!("{part} at {high} V")
+                } else {
+                    format!("{part} between {low} V and {high} V")
+                }
+            };
+            return Err(SimulationError::Circuit(format!(
+                "boundary net '{node_label}' is driven by {} and by {}, and RSpice will not \
+                 choose one of those levels for you. Give the parts the same VHIGH and VLOW, set \
+                 '.param {}=<volts>' for the design, or give this boundary a connectrules block \
+                 with an explicit vsup.",
+                named(first),
+                named(other),
+                self.parameter
+            )));
+        }
 
         if !self
             .reported
@@ -475,7 +557,22 @@ impl<'a> BoundarySupplies<'a> {
         let (kind, level, from, stated) = match derivation {
             SupplyDerivation::Declared { .. }
             | SupplyDerivation::Ambiguous { .. }
-            | SupplyDerivation::DeviceRefused { .. } => {
+            | SupplyDerivation::DeviceRefused { .. }
+            | SupplyDerivation::DriversDisagree { .. } => {
+                return Ok(());
+            }
+            SupplyDerivation::Driven { part, high, low } => {
+                if *low == 0.0 {
+                    log::info!(
+                        "supply for boundary net '{node_label}' is the level {part} drives, \
+                         VHIGH = {high} V"
+                    );
+                } else {
+                    log::info!(
+                        "supply for boundary net '{node_label}' is the swing {part} drives, \
+                         VLOW = {low} V to VHIGH = {high} V"
+                    );
+                }
                 return Ok(());
             }
             SupplyDerivation::Device {
@@ -594,7 +691,23 @@ pub(super) fn live_supply_net(bridge: &super::PlannedXspiceAutoBridge) -> Option
         SupplyDerivation::Declared { .. }
         | SupplyDerivation::Defaulted
         | SupplyDerivation::Ambiguous { .. }
-        | SupplyDerivation::DeviceRefused { .. } => None,
+        | SupplyDerivation::DeviceRefused { .. }
+        | SupplyDerivation::Driven { .. }
+        | SupplyDerivation::DriversDisagree { .. } => None,
+    }
+}
+
+/// The low level of the swing a functional logic part drives on a planned
+/// boundary, where that is not ground.
+///
+/// The converters convert against one supply from ground: an A/D compares
+/// at half of it and a D/A drives low at 0 V. A part driving from `VLOW`
+/// to `VHIGH` is read at their midpoint and driven low at `VLOW`, so each
+/// converter is told the low level too, where its law can carry it.
+pub(super) fn driven_low(bridge: &super::PlannedXspiceAutoBridge) -> Option<crate::Value> {
+    match bridge.supply.as_ref()? {
+        SupplyDerivation::Driven { low, .. } if *low != 0.0 => Some(*low),
+        _ => None,
     }
 }
 
@@ -674,6 +787,10 @@ pub(super) fn supply_source(derivation: Option<&SupplyDerivation>) -> ConverterS
             device: device.clone(),
             level: *level,
         },
+        Some(SupplyDerivation::Driven { part, high, .. }) => ConverterSource::DrivingPart {
+            part: part.clone(),
+            level: *high,
+        },
         #[cfg(feature = "veriloga")]
         Some(SupplyDerivation::Attribute { attribute, .. }) => {
             ConverterSource::PortAttribute(attribute.clone())
@@ -681,6 +798,7 @@ pub(super) fn supply_source(derivation: Option<&SupplyDerivation>) -> ConverterS
         Some(
             SupplyDerivation::Ambiguous { .. }
             | SupplyDerivation::DeviceRefused { .. }
+            | SupplyDerivation::DriversDisagree { .. }
             | SupplyDerivation::Defaulted,
         )
         | None => ConverterSource::Default(DEFAULT_BOUNDARY_SUPPLY),

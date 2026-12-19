@@ -178,6 +178,9 @@ pub struct FlattenedNetlist {
     /// Per-instance startup provenance with concrete qualified nodes.
     pub scoped_startup_directives: Vec<StartupDirectiveRecord>,
     pub xspice_auto_bridge_node_hints: Vec<XspiceAutoBridgeNodeHint>,
+    /// The nets functional logic parts drive, at the levels each instance
+    /// drives, in expansion order.
+    pub functional_drive_hints: Vec<FunctionalDriveHint>,
     /// Where each instance hierarchy expansion leaves to the builder (a
     /// Verilog-A module, a generated or shipped compact model) was written,
     /// keyed by its flattened name in upper case, so a refusal raised while
@@ -192,6 +195,20 @@ pub struct XspiceAutoBridgeNodeHint {
     pub depth: usize,
     pub vcc: Option<Value>,
     pub family: Option<String>,
+}
+
+/// One net a functional logic part's output drives, at the levels that
+/// instance drives. See [`super::functional_logic_outputs`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionalDriveHint {
+    /// The net, as the flattened elements name it.
+    pub node: String,
+    /// The instance, by its flattened name.
+    pub part: String,
+    /// The instance's `VHIGH`, in volts.
+    pub high: Value,
+    /// The instance's `VLOW`, in volts.
+    pub low: Value,
 }
 
 //=============================================================================
@@ -449,6 +466,8 @@ pub struct Flattener<'a> {
     scoped_startup_directives: Vec<StartupDirectiveRecord>,
     /// Digital XSPICE nodes with the effective scope-local VCC value.
     xspice_auto_bridge_node_hints: Vec<XspiceAutoBridgeNodeHint>,
+    /// See [`FlattenedNetlist::functional_drive_hints`].
+    functional_drive_hints: Vec<FunctionalDriveHint>,
     /// See [`FlattenedNetlist::external_instance_origins`].
     external_instance_origins: HashMap<String, NetlistSourceLocation>,
     /// Scope parameter used for digital auto-bridge voltage levels.
@@ -556,6 +575,7 @@ impl<'a> Flattener<'a> {
             startup_directives: Vec::new(),
             scoped_startup_directives: Vec::new(),
             xspice_auto_bridge_node_hints: Vec::new(),
+            functional_drive_hints: Vec::new(),
             external_instance_origins: HashMap::new(),
             xspice_auto_bridge_digital_param_name: "vcc".to_string(),
             source_base_dir: None,
@@ -718,6 +738,7 @@ impl<'a> Flattener<'a> {
         self.startup_directives = netlist.startup_directives.clone();
         self.scoped_startup_directives.clear();
         self.xspice_auto_bridge_node_hints.clear();
+        self.functional_drive_hints.clear();
         self.external_instance_origins.clear();
         self.flattened_element_names.clear();
         self.flattened_element_names.reserve(netlist.elements.len());
@@ -1429,6 +1450,9 @@ impl<'a> Flattener<'a> {
         for hint in &mut self.xspice_auto_bridge_node_hints {
             rewrite(&mut hint.node);
         }
+        for hint in &mut self.functional_drive_hints {
+            rewrite(&mut hint.node);
+        }
         Ok(())
     }
 
@@ -1676,6 +1700,43 @@ impl<'a> Flattener<'a> {
             &self.random,
             abort,
         )?;
+
+        // The levels a functional logic part's outputs drive, for a converter
+        // that meets one of their nets. An output stage that lets go of one
+        // level drives no level of its own.
+        let outputs = super::functional_logic_outputs(&subckt.name);
+        if !outputs.is_empty() {
+            let _reach = param_scope.suspend_parameter_reach();
+            let declared = |name: &str| {
+                subckt
+                    .params
+                    .iter()
+                    .any(|(declared, _)| declared.eq_ignore_ascii_case(name))
+            };
+            let lets_go =
+                declared("OUTPUT") && param_scope.get("OUTPUT").is_some_and(|stage| stage != 0.0);
+            if let (false, Some(high), Some(low)) =
+                (lets_go, param_scope.get("VHIGH"), param_scope.get("VLOW"))
+                && high.is_finite()
+                && low.is_finite()
+            {
+                for port in outputs {
+                    if let Some(node) = node_map
+                        .iter()
+                        .find(|(formal, _)| formal.eq_ignore_ascii_case(port))
+                        .map(|(_, node)| node)
+                        && !self.ground_policy.is_ground(node)
+                    {
+                        self.functional_drive_hints.push(FunctionalDriveHint {
+                            node: node.clone(),
+                            part: new_prefix.clone(),
+                            high,
+                            low,
+                        });
+                    }
+                }
+            }
+        }
 
         let instance_path = metadata.map(|parent| {
             parent
@@ -6496,6 +6557,7 @@ pub fn flatten_netlist_with_parameter_direction(
             scoped_node_sets: flattener.scoped_node_sets,
             scoped_startup_directives: flattener.scoped_startup_directives,
             xspice_auto_bridge_node_hints: flattener.xspice_auto_bridge_node_hints,
+            functional_drive_hints: flattener.functional_drive_hints,
             external_instance_origins: flattener.external_instance_origins,
         },
         flattener.parameter_direction,

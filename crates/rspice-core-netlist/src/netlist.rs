@@ -107,8 +107,8 @@ pub use expr::{ParameterReach, ParameterReachSite, ReachedSourceSpec};
 #[doc(hidden)]
 pub use flattener::flattenings_on_this_thread;
 pub use flattener::{
-    FlattenedNetlist, Flattener, FlattenerConfig, InstanceMetadata, XspiceAutoBridgeNodeHint,
-    card_as_written, flatten_netlist, flatten_netlist_with_models,
+    FlattenedNetlist, Flattener, FlattenerConfig, FunctionalDriveHint, InstanceMetadata,
+    XspiceAutoBridgeNodeHint, card_as_written, flatten_netlist, flatten_netlist_with_models,
     flatten_netlist_with_models_config_with_abort, flatten_netlist_with_models_with_abort,
 };
 #[doc(hidden)]
@@ -291,6 +291,38 @@ pub fn functional_part_text(name: &str) -> Option<&'static str> {
         .iter()
         .find(|part| part.name.eq_ignore_ascii_case(name))
         .map(|part| part.text)
+}
+
+/// The ports of the functional library's logic parts that drive a logic
+/// level: high at the instance's `VHIGH` and low at its `VLOW`.
+///
+/// A converter on such a port's net reads the levels the part drives. The
+/// part's output stage is a controlled source, which is no supply rail, so
+/// the supply walk cannot find them. An Inverter or Buffer whose `OUTPUT`
+/// lets go of one level (open drain or open source) drives no level of its
+/// own; the flattener reads that setting per instance. The phase detector's
+/// output is a charge pump, which drives a current, so it is not listed.
+pub fn functional_logic_outputs(subcircuit: &str) -> &'static [&'static str] {
+    const GATE: &[&str] = &["Y"];
+    const STATE: &[&str] = &["Q", "QB"];
+    const COUNT: &[&str] = &["OUT"];
+    match subcircuit.to_ascii_uppercase().as_str() {
+        "RSPICE_FN_INV"
+        | "RSPICE_FN_BUF"
+        | "RSPICE_FN_AND"
+        | "RSPICE_FN_NAND"
+        | "RSPICE_FN_OR"
+        | "RSPICE_FN_NOR"
+        | "RSPICE_FN_XOR"
+        | "RSPICE_FN_XNOR"
+        | "RSPICE_FN_TRISTATE"
+        | "RSPICE_FN_SCHMITT_INV"
+        | "RSPICE_FN_SCHMITT_BUF" => GATE,
+        "RSPICE_FN_DFF" | "RSPICE_FN_SRLATCH" | "RSPICE_FN_JKFF" | "RSPICE_FN_TFF"
+        | "RSPICE_FN_ONESHOT" => STATE,
+        "RSPICE_FN_COUNTER" => COUNT,
+        _ => &[],
+    }
 }
 
 type BuiltinLibraries = (

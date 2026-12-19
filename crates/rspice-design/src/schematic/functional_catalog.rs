@@ -2134,6 +2134,41 @@ mod tests {
     use super::*;
     use rspice_core_netlist::netlist::{lexer::parse_spice_value_complete, parse_netlist};
 
+    /// The engine reads a converter's level from the functional logic outputs
+    /// it lists, and those are the outputs the catalog types Logic, plus the
+    /// Tri-state Buffer's Y: the catalog leaves that one untyped because it
+    /// lets go, but whenever it drives, it drives the part's levels. A part
+    /// that declares no VHIGH drives no level of its own and is in neither.
+    #[test]
+    fn the_engine_reads_a_level_from_the_outputs_the_catalog_types_logic() {
+        for descriptor in functional_parts() {
+            let text = rspice_core_netlist::netlist::functional_part_text(descriptor.subcircuit)
+                .expect("a library part");
+            let declares_high = text
+                .lines()
+                .skip_while(|line| !line.starts_with(".subckt"))
+                .take_while(|line| line.starts_with(".subckt") || line.starts_with('+'))
+                .flat_map(str::split_whitespace)
+                .any(|word| word.to_ascii_uppercase().starts_with("VHIGH="));
+            let mut typed: Vec<&str> = descriptor
+                .pins
+                .iter()
+                .filter(|pin| {
+                    declares_high
+                        && pin.direction == PortDirection::Out
+                        && (pin.logic || descriptor.subcircuit == "RSPICE_FN_TRISTATE")
+                })
+                .map(|pin| pin.name)
+                .collect();
+            let mut listed =
+                rspice_core_netlist::netlist::functional_logic_outputs(descriptor.subcircuit)
+                    .to_vec();
+            typed.sort_unstable();
+            listed.sort_unstable();
+            assert_eq!(listed, typed, "{}", descriptor.subcircuit);
+        }
+    }
+
     /// A logic part's logic pins are the ones that read or drive a level: a
     /// gate's every pin, the timer's RESET and OUT but not its comparator
     /// inputs, the detector's inputs but not its pump. An output a pull-up

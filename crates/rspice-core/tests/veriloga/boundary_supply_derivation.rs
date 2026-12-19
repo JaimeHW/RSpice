@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rspice_core::circuit::{ConverterInsertion, ConverterSource};
 use rspice_core::engine::{Engine, TransientResult};
 use rspice_core::netlist::Netlist;
 use rspice_veriloga::connect::library::BUILTIN_CONNECT_MODULES;
@@ -604,5 +605,213 @@ fn a_library_part_converts_at_the_rail_its_optional_pins_reach() {
                 .all(|line| line.contains("the DPWR pin of X1.U1")),
             "{label}: {lines:?}"
         );
+    }
+}
+
+//=============================================================================
+// A functional logic part drives its own level
+//=============================================================================
+
+/// A functional Buffer, its input a pulse between its own levels, driving a
+/// one-bit DAC's digital input at `y`. `settings` are further instance
+/// settings and `lines` further deck lines.
+fn driven_deck(high: f64, low: f64, settings: &str, lines: &str) -> String {
+    format!(
+        "* a functional part driving a converter's digital input\n\
+         {lines}\
+         V1 a 0 PULSE({low} {high} 10n 1n 1n 50n 100n)\n\
+         X1 a y RSPICE_FN_BUF VHIGH={high} VLOW={low} TD=0 TRISE=1n TFALL=1n {settings}\n\
+         ADAC [y] null null null out dac1\n\
+         .model dac1 dac\n\
+         .end\n"
+    )
+}
+
+/// The one converter on `node`.
+fn record_on(deck: &str, node: &str) -> ConverterInsertion {
+    let netlist = Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}"));
+    let circuit = Engine::default()
+        .build_circuit(&netlist)
+        .unwrap_or_else(|error| panic!("{error}\n--- deck ---\n{deck}"));
+    let mut here = circuit
+        .converter_insertions()
+        .iter()
+        .filter(|record| record.boundary.eq_ignore_ascii_case(node));
+    let record = here
+        .next()
+        .unwrap_or_else(|| panic!("no converter on {node}\n--- deck ---\n{deck}"))
+        .clone();
+    assert!(here.next().is_none(), "one converter on {node}");
+    record
+}
+
+fn supply_of(record: &ConverterInsertion) -> (f64, ConverterSource) {
+    let supply = record
+        .supply
+        .as_ref()
+        .unwrap_or_else(|| panic!("a supply in {record:#?}"));
+    (supply.level, supply.source.clone())
+}
+
+fn parameter_of(record: &ConverterInsertion, name: &str) -> f64 {
+    record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == name)
+        .map(|parameter| parameter.value)
+        .unwrap_or_else(|| panic!("{name} in {record:#?}"))
+}
+
+/// The converter's supply is `part`'s VHIGH, `level`.
+fn assert_driven(record: &ConverterInsertion, part: &str, level: f64) {
+    match supply_of(record) {
+        (
+            supplied,
+            ConverterSource::DrivingPart {
+                part: named,
+                level: stated,
+            },
+        ) if named.eq_ignore_ascii_case(part) && supplied == level && stated == level => {}
+        other => panic!("expected the VHIGH of {part}, {level} V, got {other:?}"),
+    }
+}
+
+fn assert_near(label: &str, observed: f64, expected: f64) {
+    assert!(
+        (observed - expected).abs() < 0.02,
+        "{label} is {observed}, expected {expected}"
+    );
+}
+
+/// A 1 V gate used to be read at half of a 3.3 V default nothing in the
+/// circuit stated, so it never read high. The part states its own level, and
+/// nothing is said of a supply.
+#[test]
+fn a_one_volt_gate_is_read_at_its_own_level_and_says_nothing() {
+    let deck = driven_deck(1.0, 0.0, "", "");
+    let (result, warnings) = supply_warnings_of(|| run(&deck, 300e-9, 1e-9));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_near(
+        "output while the gate is high",
+        value_at(&result, "out", 50e-9),
+        0.5,
+    );
+    assert_near(
+        "output while the gate is low",
+        value_at(&result, "out", 90e-9),
+        0.0,
+    );
+    let record = record_on(&deck, "y");
+    assert_driven(&record, "X1", 1.0);
+    assert_eq!(parameter_of(&record, "in_low"), 0.5);
+    assert_eq!(parameter_of(&record, "in_high"), 0.5);
+}
+
+/// An open drain lets go of its high, so the pull-up's rail sets the net's
+/// level: a 1.8 V pull-up is read at 0.9 V.
+#[test]
+fn an_open_drain_leaves_the_level_to_its_pull_up_rail() {
+    let deck = driven_deck(5.0, 0.0, "OUTPUT=1", "VDD vdd 0 DC 1.8\nRPU y vdd 10k\n");
+    let record = record_on(&deck, "y");
+    match supply_of(&record) {
+        (level, ConverterSource::Inferred { source, .. })
+            if level == 1.8 && source.eq_ignore_ascii_case("VDD") => {}
+        other => panic!("expected the pull-up's rail, got {other:?}"),
+    }
+    assert!((parameter_of(&record, "in_low") - 0.9).abs() < 1e-12);
+}
+
+/// Tri-state outputs of one level share a bus: whichever drives it drives
+/// that level.
+#[test]
+fn tri_state_outputs_of_one_level_share_a_net() {
+    let deck = "* two tri-state buffers of one level on one net\n\
+                V1 a 0 PULSE(0 1.5 10n 1n 1n 50n 100n)\n\
+                VE1 e1 0 DC 1.5\n\
+                VE2 e2 0 DC 0\n\
+                X1 a e1 y RSPICE_FN_TRISTATE VHIGH=1.5 VLOW=0\n\
+                X2 a e2 y RSPICE_FN_TRISTATE VHIGH=1.5 VLOW=0\n\
+                ADAC [y] null null null out dac1\n\
+                .model dac1 dac\n\
+                .end\n";
+    let record = record_on(deck, "y");
+    assert_driven(&record, "X1", 1.5);
+    assert_eq!(parameter_of(&record, "in_low"), 0.75);
+}
+
+/// Parts driving one net at different levels leave no one level to read it
+/// at, and the refusal names both.
+#[test]
+fn parts_driving_one_net_at_different_levels_are_refused_by_name() {
+    let deck = driven_deck(1.0, 0.0, "", "X2 a y RSPICE_FN_BUF VHIGH=5 VLOW=0\n");
+    let error = build_error(&deck).to_ascii_lowercase();
+    assert!(
+        error.contains("x1 at 1 v") && error.contains("x2 at 5 v"),
+        "{error}"
+    );
+}
+
+/// The deck's own supply parameter outranks the part, so the author can
+/// always say: a 1 V gate read at half of `.param vcc=5` never reads high.
+#[test]
+fn an_explicit_supply_parameter_outranks_the_driving_part() {
+    let deck = driven_deck(1.0, 0.0, "", ".param vcc=5\n");
+    let (result, warnings) = supply_warnings_of(|| run(&deck, 300e-9, 1e-9));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_near("output", value_at(&result, "out", 50e-9), 0.0);
+    match supply_of(&record_on(&deck, "y")) {
+        (level, ConverterSource::Parameter(name)) if level == 5.0 && name == "vcc" => {}
+        other => panic!("expected .param vcc, got {other:?}"),
+    }
+}
+
+/// A swing that does not start at ground is read at its midpoint: 0.5 V to
+/// 1.5 V at 1 V, which half of 1.5 V would not be.
+#[test]
+fn a_swing_off_ground_is_read_at_its_midpoint() {
+    let deck = driven_deck(1.5, 0.5, "", "");
+    let (result, warnings) = supply_warnings_of(|| run(&deck, 300e-9, 1e-9));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_near(
+        "output while the part is high",
+        value_at(&result, "out", 50e-9),
+        0.5,
+    );
+    assert_near(
+        "output while the part is low",
+        value_at(&result, "out", 90e-9),
+        0.0,
+    );
+    let record = record_on(&deck, "y");
+    assert_driven(&record, "X1", 1.5);
+    assert_eq!(parameter_of(&record, "in_low"), 1.0);
+    assert_eq!(parameter_of(&record, "in_high"), 1.0);
+}
+
+/// A Verilog input reads a functional part through the built-in A/D, whose
+/// thresholds take the part's swing: 0 V to 1 V meets them at 0.5 V, and
+/// 0.5 V to 1.5 V at 1 V.
+#[test]
+fn a_verilog_input_reads_a_driving_part_at_its_midpoint() {
+    let directory = TempDirectory::new("driven-hdl");
+    let model = directory.write(
+        "rd.va",
+        "module rd(a, q);\n input a;\n output q;\n assign q = a;\nendmodule\n",
+    );
+    for (high, low, threshold) in [(1.0, 0.0, 0.5), (1.5, 0.5, 1.0)] {
+        let deck = format!(
+            "* a functional part driving a Verilog input\n\
+             V1 a 0 PULSE({low} {high} 10n 1n 1n 50n 100n)\n\
+             X1 a y RSPICE_FN_BUF VHIGH={high} VLOW={low}\n\
+             X2 y q rd\n\
+             .va \"{}\" rd\n\
+             RQ q 0 1meg\n\
+             .end\n",
+            slashed(&model)
+        );
+        let record = record_on(&deck, "y");
+        assert_driven(&record, "X1", high);
+        assert_eq!(parameter_of(&record, "vthi"), threshold, "{deck}");
+        assert_eq!(parameter_of(&record, "vtlo"), threshold, "{deck}");
     }
 }

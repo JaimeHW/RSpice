@@ -150,6 +150,9 @@ pub enum ConverterSource {
     /// The DPWR pin of the PSpice U-device on the boundary, at its level in
     /// volts.
     DevicePower { device: String, level: f64 },
+    /// The `VHIGH` of the functional logic part that drives the boundary, at
+    /// its level in volts.
+    DrivingPart { part: String, level: f64 },
     /// No supply reaches the boundary; the default level, in volts.
     Default(f64),
     /// ngspice's auto-bridge default.
@@ -433,6 +436,7 @@ impl fmt::Display for ConverterSource {
             Self::DevicePower { device, level } => {
                 write!(f, "DPWR pin of {device} = {level} V")
             }
+            Self::DrivingPart { part, level } => write!(f, "VHIGH of {part} = {level} V"),
             Self::Default(level) => write!(f, "default {level} V"),
             Self::AutoBridge => f.write_str("ngspice auto-bridge default"),
             Self::Template(key) => write!(f, "template {key}"),

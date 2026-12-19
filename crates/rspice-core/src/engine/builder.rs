@@ -4479,16 +4479,22 @@ fn xspice_auto_bridge_generated_card(
     event_label: &str,
 ) -> Option<String> {
     let vcc = bridge.vcc;
-    let half_vcc = vcc / 2.0;
+    let low = boundary_supply::driven_low(bridge).unwrap_or(0.0);
+    let half_vcc = (vcc + low) / 2.0;
+    let bidi_low = if low == 0.0 {
+        String::new()
+    } else {
+        format!(" out_low={low}")
+    };
     Some(match bridge.kind {
         XspiceAutoBridgeKind::Adc => format!(
             "{instance_name} [ {node_label} ] [ {event_label} ] adc_bridge(in_low={half_vcc} in_high={half_vcc})"
         ),
         XspiceAutoBridgeKind::Dac => format!(
-            "{instance_name} [ {event_label} ] [ {node_label} ] dac_bridge(out_low=0 out_high={vcc})"
+            "{instance_name} [ {event_label} ] [ {node_label} ] dac_bridge(out_low={low} out_high={vcc})"
         ),
         XspiceAutoBridgeKind::Bidi => format!(
-            "{instance_name} [ {node_label} ] [ {event_label} ] null bidi_bridge(out_high={vcc} in_low={half_vcc} in_high={half_vcc})"
+            "{instance_name} [ {node_label} ] [ {event_label} ] null bidi_bridge(out_high={vcc}{bidi_low} in_low={half_vcc} in_high={half_vcc})"
         ),
         XspiceAutoBridgeKind::RealToV => {
             format!("{instance_name} {event_label} {node_label} real_to_v")
@@ -6001,6 +6007,23 @@ fn add_planned_xspice_auto_bridge(
         && let Some(execution) = selected.execution.as_deref()
         && let connect_execution::ConnectExecution::Authored(body) = execution
     {
+        // An authored module converts against one supply from ground and
+        // has no way to be told a swing that starts elsewhere.
+        if let Some(low) = boundary_supply::driven_low(bridge)
+            && let Some(boundary_supply::SupplyDerivation::Driven { part, high, .. }) =
+                bridge.supply.as_ref()
+        {
+            let names = node_names
+                .map(<[String]>::to_vec)
+                .unwrap_or_else(|| circuit.node_names_sorted());
+            return Err(SimulationError::Circuit(format!(
+                "boundary net '{}' is driven by {part} between {low} V and {high} V, and connect \
+                 module '{}' converts against one supply from ground, so it cannot be told that \
+                 swing. Give its connect statement a vsup, or set the part's VLOW to 0 V.",
+                xspice_auto_bridge_node_label(Some(&names), bridge.node),
+                selected.name
+            )));
+        }
         return connect_execution::materialize(
             circuit,
             bridge,
@@ -6041,7 +6064,13 @@ fn add_planned_xspice_auto_bridge(
     } else {
         bridge.vcc
     };
-    let half_vcc = vcc / 2.0;
+    // A functional part's swing that does not start at ground is read at its
+    // midpoint and driven low at its low level. A live supply is a rail's,
+    // never a part's.
+    let low = boundary_supply::driven_low(bridge)
+        .filter(|_| live_supply.is_none())
+        .unwrap_or(0.0);
+    let half_vcc = (vcc + low) / 2.0;
     let (model_name, instance_name, connections, numeric_params, output_branch) = match bridge.kind
     {
         XspiceAutoBridgeKind::Adc => (
@@ -6064,7 +6093,7 @@ fn add_planned_xspice_auto_bridge(
                 PortConnection::DigitalVector(vec![event_node]),
                 PortConnection::AnalogVector(vec![bridge.node]),
             ],
-            vec![("out_low".to_string(), 0.0), ("out_high".to_string(), vcc)],
+            vec![("out_low".to_string(), low), ("out_high".to_string(), vcc)],
             Some(XspiceAutoBridgeOutputBranch::Vector {
                 port_idx: 1,
                 element_idx: 0,
@@ -6078,11 +6107,15 @@ fn add_planned_xspice_auto_bridge(
                 PortConnection::DigitalVector(vec![event_node]),
                 PortConnection::Null,
             ],
-            vec![
-                ("out_high".to_string(), vcc),
-                ("in_low".to_string(), half_vcc),
-                ("in_high".to_string(), half_vcc),
-            ],
+            [("out_low".to_string(), low)]
+                .into_iter()
+                .filter(|_| low != 0.0)
+                .chain([
+                    ("out_high".to_string(), vcc),
+                    ("in_low".to_string(), half_vcc),
+                    ("in_high".to_string(), half_vcc),
+                ])
+                .collect(),
             None,
         ),
         // RSpice's own converter, not the deck's `real_to_v`: see
@@ -6241,7 +6274,9 @@ fn add_planned_xspice_auto_bridge(
         .iter()
         .map(|(name, value)| {
             let rule = match name.as_str() {
+                "in_low" | "in_high" if low != 0.0 => Some("(vcc+VLOW)/2"),
                 "in_low" | "in_high" => Some("vcc/2"),
+                "out_low" if low != 0.0 => Some("VLOW"),
                 "out_high" => Some("vcc"),
                 _ => None,
             };
@@ -6326,7 +6361,10 @@ fn add_connect_rule_converter(
     let converts = selected.map_or(bridge.kind, |selected| {
         connect_modules::delegated_kind(&selected.name, bridge.kind)
     });
-    let law = connect_modules::converter_law(selected, converts, supply)?;
+    let mut law = connect_modules::converter_law(selected, converts, supply)?;
+    if let Some(low) = boundary_supply::driven_low(bridge) {
+        law = law.onto_swing(low);
+    }
     let tracking = live_supply.is_some();
 
     // A D/A reads the code models that drive its event node: every driver of
@@ -7940,8 +7978,12 @@ impl Engine {
         // mixed instances the element loop creates below and by the XSPICE
         // auto-bridge planner after it. Built from the same flattened elements
         // the DC topology walk above reads.
-        let boundary_supplies =
-            boundary_supply::BoundarySupplies::new(netlist, &flat_elements, reference);
+        let boundary_supplies = boundary_supply::BoundarySupplies::new(
+            netlist,
+            &flat_elements,
+            reference,
+            &flattened.functional_drive_hints,
+        );
 
         // LTspice and QSPICE quiet every device built from a model card
         // flagged `noiseless`, and QSPICE a device whose own card is.

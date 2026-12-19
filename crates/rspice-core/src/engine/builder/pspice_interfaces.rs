@@ -476,7 +476,7 @@ fn interfaces(
     // drives, gives each of their pins converters of its own; every other
     // default-converted pin shares its node's converter, as before.
     let (power_held, ground_held) = {
-        let supplies = BoundarySupplies::new(netlist, elements, reference);
+        let supplies = BoundarySupplies::new(netlist, elements, reference, &[]);
         let mut by_node: BTreeMap<String, Vec<(usize, DeviceSupply)>> = BTreeMap::new();
         let mut releasing = BTreeSet::new();
         for (index, pin) in pins.iter().enumerate() {
