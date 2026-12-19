@@ -37,21 +37,26 @@ use crate::{Netlist, Value};
 
 /// A transient a control script's `stop` interrupted, as `resume` continues
 /// it.
+///
+/// Its netlists, image and checkpoints are boxed, as the state a segment
+/// keeps is: each is kilobytes, and a stop passes up and down a call chain
+/// that already runs a whole transient beneath it, where every move of them
+/// by value would cost the stack a copy in an unoptimized build.
 pub(in crate::engine) struct TransientStop {
     /// The netlist the run began on, whose identity every checkpoint of the
     /// run carries.
-    origin: Netlist,
+    origin: Box<Netlist>,
     /// The netlist the interrupted segment ran: the origin with what `alter`
     /// had changed by then.
-    ran: Netlist,
+    ran: Box<Netlist>,
     /// The run's state at the stop, live.
-    image: CapturedTransientState,
+    image: Box<CapturedTransientState>,
     /// The same state as a checkpoint whose integrator restarts at the stop,
     /// or why the circuit's state cannot be one.
-    checkpoint: Result<TransientCheckpoint, SimulationError>,
+    checkpoint: Result<Box<TransientCheckpoint>, SimulationError>,
     /// The same state with the integrator as it stood at the stop, which
     /// continues the run as if it had not stopped; only with `checkpoint`.
-    continued: Option<TransientCheckpoint>,
+    continued: Option<Box<TransientCheckpoint>>,
 }
 
 impl TransientStop {
@@ -96,10 +101,10 @@ impl SegmentStart<'_> {
 
 /// The state a segment kept at its stop: live, and, when it was asked to
 /// keep them, as a restarted checkpoint and a continued one.
-type StopState = (
-    CapturedTransientState,
-    Option<(TransientCheckpoint, Option<TransientCheckpoint>)>,
-);
+type StopState = (Box<CapturedTransientState>, Option<StopCheckpoints>);
+
+/// A stop's restarted checkpoint and its continued one.
+type StopCheckpoints = (Box<TransientCheckpoint>, Option<Box<TransientCheckpoint>>);
 
 impl Engine {
     /// Run the transient of `netlist` from its start and interrupt it at
@@ -148,8 +153,8 @@ impl Engine {
             reached.map(|(image, checkpoints)| {
                 let (checkpoint, continued) = kept(checkpoints, refusal);
                 TransientStop {
-                    origin: netlist.clone(),
-                    ran: netlist.clone(),
+                    origin: Box::new(netlist.clone()),
+                    ran: Box::new(netlist.clone()),
                     image,
                     checkpoint,
                     continued,
@@ -218,7 +223,7 @@ impl Engine {
                 let (checkpoint, continued) = kept(checkpoints, refusal);
                 TransientStop {
                     origin,
-                    ran: netlist.clone(),
+                    ran: Box::new(netlist.clone()),
                     image,
                     checkpoint,
                     continued,
@@ -235,8 +240,8 @@ impl Engine {
         &self,
         netlist: &Netlist,
         ran: &Netlist,
-        mut image: CapturedTransientState,
-    ) -> Result<Option<CapturedTransientState>, SimulationError> {
+        mut image: Box<CapturedTransientState>,
+    ) -> Result<Option<Box<CapturedTransientState>>, SimulationError> {
         let Some(altered) = altered_sources(ran, netlist) else {
             return Ok(None);
         };
@@ -341,12 +346,14 @@ impl Engine {
         let reached = capture.into_captured().pop().map(|image| {
             let checkpoints = match end {
                 Some(TransientEnd::Checkpoint(checkpoint)) => Some((
-                    checkpoint,
-                    continued.pop().map(|scheduled| scheduled.checkpoint),
+                    Box::new(checkpoint),
+                    continued
+                        .pop()
+                        .map(|scheduled| Box::new(scheduled.checkpoint)),
                 )),
                 _ => None,
             };
-            (image, checkpoints)
+            (Box::new(image), checkpoints)
         });
         Ok((result, reached))
     }
@@ -354,11 +361,11 @@ impl Engine {
 
 /// The checkpoints a stop keeps, or why it keeps none.
 fn kept(
-    checkpoints: Option<(TransientCheckpoint, Option<TransientCheckpoint>)>,
+    checkpoints: Option<StopCheckpoints>,
     refusal: Option<SimulationError>,
 ) -> (
-    Result<TransientCheckpoint, SimulationError>,
-    Option<TransientCheckpoint>,
+    Result<Box<TransientCheckpoint>, SimulationError>,
+    Option<Box<TransientCheckpoint>>,
 ) {
     match (checkpoints, refusal) {
         (Some((checkpoint, continued)), _) => (Ok(checkpoint), continued),
