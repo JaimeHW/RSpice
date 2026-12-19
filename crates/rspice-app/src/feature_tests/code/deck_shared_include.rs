@@ -434,3 +434,82 @@ fn run_runs_the_netlist_in_front() {
     ));
     assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
 }
+
+/// Save deck as… with copies of `a.cir`, while `models.inc`, which both
+/// decks read, shows with `b.cir` holding unsaved edits, copies the edited
+/// text; an edit in a file only `b.cir` reads does not hold it.
+#[test]
+fn save_as_with_copies_carries_a_shared_includes_unsaved_edits() {
+    let folder = Folder::new();
+    folder.write("models.inc", MODELS);
+    folder.write("b_only.inc", "R9 in 0 9k\n");
+    let a = folder.write("a.cir", A);
+    let b = folder.write("b.cir", B.replacen(".op", ".include b_only.inc\n.op", 1));
+    let mut app = app_with_deck(&a);
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("shared.rspiceproj"))
+    );
+    app.state.workbench.activate(Workspace::Netlist);
+    assert!(app.state.open_deck_at(&b, false));
+    let id = |name: &str| {
+        app.state
+            .code
+            .netlist
+            .decks
+            .iter()
+            .find(|deck| deck.root.name() == name)
+            .unwrap_or_else(|| panic!("{name} is open"))
+            .id
+    };
+    let (a, b) = (id("a.cir"), id("b.cir"));
+    show_models(&mut app, &folder, b);
+    let state = &mut app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        MORE.to_owned()
+    ));
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        b,
+        &folder.0.join("b_only.inc"),
+        state.workbench.messages(),
+    )
+    .expect("b_only.inc opens");
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        "R9 in 0 10k\n".to_owned()
+    ));
+    show(&mut app, a);
+    let copy = folder.0.join("copy");
+    fs::create_dir_all(&copy).expect("the folder");
+
+    assert!(!app.state.save_deck_as_at(&copy.join("a.cir")));
+    let asked = super::notices_said(&mut app);
+    let form = app
+        .state
+        .code
+        .save_as_form
+        .as_mut()
+        .unwrap_or_else(|| panic!("the form asks about the copies: {asked:?}"));
+    form.copy = true;
+    let saved = app.state.submit_deck_form();
+
+    let notices = super::notices_said(&mut app);
+    assert!(saved, "Save As saves: {notices:?}");
+    assert_eq!(
+        fs::read_to_string(copy.join("models.inc")).unwrap(),
+        MORE,
+        "the copy carries the unsaved edits"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MODELS,
+        "the file itself is as it was"
+    );
+}

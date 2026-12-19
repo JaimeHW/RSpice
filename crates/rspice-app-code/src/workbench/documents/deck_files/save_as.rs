@@ -51,8 +51,19 @@ impl Pending {
     ) -> Result<Self, String> {
         let deck = netlist
             .front_deck()
-            .and_then(|deck| netlist.decks.snapshot(deck.id))
+            .and_then(|deck| files_read(netlist, deck.id))
             .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
+        // The files that show with the deck: an edit in one of them that
+        // the deck no longer includes holds Save As. Another deck's files
+        // are left to that deck.
+        let own: Vec<PathBuf> = std::iter::once(deck.root.path.clone())
+            .chain(
+                netlist
+                    .decks
+                    .includes_of(deck.id)
+                    .map(|file| file.path.clone()),
+            )
+            .collect();
         if std::iter::once(&deck.root)
             .chain(&deck.includes)
             .any(|f| f.pending_save.is_some())
@@ -121,7 +132,7 @@ impl Pending {
                     stored: false,
                 }));
             }
-            let mut review = Review::plan(&search, &deck, &target, messages)?;
+            let mut review = Review::plan(&search, &deck, &own, &target, messages)?;
             if let Some(links) = choice {
                 review.choice = Some(links);
             } else if review.choice.is_none() {
@@ -158,9 +169,7 @@ impl Pending {
             return Some(Ok(Outcome::Cancelled));
         }
         let outcome = outcome.map_err(|error| error.text(self.messages));
-        if !netlist
-            .decks
-            .snapshot(self.original.id)
+        if !files_read(netlist, self.original.id)
             .is_some_and(|now| now.same_revision(&self.original))
             || !self.search.current(model)
         {
@@ -175,6 +184,25 @@ impl Pending {
         }
         Some(outcome)
     }
+}
+
+/// The deck `id` with every include file open that it reads, whichever
+/// deck it shows with, as a run reads them: those that show with it, and
+/// each file on disk another deck holds. Save As copies a file from its
+/// tab, unsaved edits and all, rather than from the disk. Their texts are
+/// shared, not copied.
+fn files_read(netlist: &NetlistDocumentState, id: DeckId) -> Option<DeckFiles> {
+    use crate::workbench::documents::open_decks::FileKey;
+
+    Some(DeckFiles {
+        deck: netlist.decks.get(id)?.clone(),
+        includes: netlist
+            .decks
+            .shared()
+            .filter(|held| held.deck == id || matches!(held.key, FileKey::Disk(_)))
+            .map(|held| held.file.clone())
+            .collect(),
+    })
 }
 
 /// Whether a Save As job that ended with `outcome` was cancelled: it
@@ -336,9 +364,12 @@ fn shown(path: &Path) -> PathBuf {
 }
 
 impl Review {
+    /// The plan for saving `deck` as `target`; `own` names the files that
+    /// show with it, the deck's own first.
     fn plan(
         chain: &IncludeSearchChain,
         deck: &DeckFiles,
+        own: &[PathBuf],
         target: &Path,
         messages: MessageCatalog,
     ) -> Result<Self, String> {
@@ -381,7 +412,8 @@ impl Review {
             if file.pending_save.is_some() {
                 return Err(messages.text(MessageId::NetlistSaveAsWaitForSave));
             }
-            if file.dirty && !seen.contains(&file_identity(&file.path)) {
+            if file.dirty && own.contains(&file.path) && !seen.contains(&file_identity(&file.path))
+            {
                 return Err(messages.format(
                     MessageId::NetlistSaveAsUnrelatedEdits,
                     &[("name", &file.name())],
