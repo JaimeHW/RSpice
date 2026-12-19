@@ -190,6 +190,8 @@ const TRANSLATED_MODELS: &[&str] = &[
     "pwl",
     "pwlts",
     "core",
+    "aswitch",
+    "zener",
 ];
 
 fn translate_instance(
@@ -293,14 +295,16 @@ fn translate_instance(
                 return Ok(None);
             }
         }
-        "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" => {
+        "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener" => {
             let translate = match model_type {
                 "mult" => behavioral::translate_mult,
                 "divide" => behavioral::translate_divide,
                 "limit" => behavioral::translate_limit,
                 "climit" => behavioral::translate_climit,
                 "pwl" => behavioral::translate_pwl,
-                _ => behavioral::translate_pwlts,
+                "pwlts" => behavioral::translate_pwlts,
+                "aswitch" => behavioral::translate_aswitch,
+                _ => behavioral::translate_zener,
             };
             translate(&mut emitter, &ports, &instance)?;
         }

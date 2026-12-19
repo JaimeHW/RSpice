@@ -31,6 +31,14 @@ fn choose(condition: Expr, then: Expr, otherwise: Expr) -> Expr {
     }
 }
 
+/// `exp(argument)`.
+fn exp(argument: Expr) -> Expr {
+    Expr::Function {
+        func: Function::Exp,
+        args: vec![argument],
+    }
+}
+
 /// `left + value`, or `left` itself for zero.
 fn plus(left: Expr, value: f64) -> Expr {
     if value == 0.0 {
@@ -585,4 +593,151 @@ pub(super) fn translate_core(
     } * constant(instance.param("area"));
     emitter.drive_behavioral(&Drive::Current { pos, neg }, flux);
     Ok(true)
+}
+
+/// `aswitch`: a resistance between its output pair set by its control,
+/// r_on·e^{ln(r_off/r_on)·(cntl_on − c)/(cntl_on − cntl_off)} with `log`, or
+/// the line through (cntl_off, r_off) and (cntl_on, r_on) without. `limit`
+/// holds it between r_on and r_off; otherwise it is held at least 1e-9 Ω.
+/// r_on is at least 1e-3 Ω, and a control span under 1e-12 passes nothing,
+/// as the code model has it. The partial toward the control is the law's
+/// own: zero where `limit` holds the resistance, where the code model keeps
+/// the unheld one. A resistance that overflows passes nothing, as ngspice's
+/// does.
+pub(super) fn translate_aswitch(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let control = ports.require(owner, "aswitch", "cntl_in", ports.input("cntl_in"))?;
+    let (pos, neg) = ports.require(owner, "aswitch", "out", ports.conductance("out"))?;
+    let output = Drive::Current {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    };
+    let (cntl_on, cntl_off) = (instance.param("cntl_on"), instance.param("cntl_off"));
+    let (r_on, r_off) = (instance.param("r_on").max(1.0e-3), instance.param("r_off"));
+    let span = cntl_on - cntl_off;
+    if span.abs() < 1.0e-12 {
+        emitter.drive_behavioral(&output, constant(0.0));
+        return Ok(());
+    }
+    let control = emitter.read(&control);
+    let voltage = emitter.read(&Signal::Voltage { pos, neg });
+    let resistance = if instance.param("log") > 0.5 {
+        let rate = finite(
+            owner,
+            "aswitch",
+            "ln(r_off/r_on)/(cntl_on - cntl_off)",
+            (r_off / r_on).ln() / span,
+        )?;
+        constant(r_on) * exp(constant(rate) * (constant(cntl_on) - control))
+    } else {
+        let slope = finite(
+            owner,
+            "aswitch",
+            "(r_on - r_off)/(cntl_on - cntl_off)",
+            (r_on - r_off) / span,
+        )?;
+        let intercept = finite(
+            owner,
+            "aswitch",
+            "(r_off·cntl_on - r_on·cntl_off)/(cntl_on - cntl_off)",
+            (r_off * cntl_on - r_on * cntl_off) / span,
+        )?;
+        control * constant(slope) + constant(intercept)
+    };
+    let held = if instance.param("limit") > 0.5 {
+        let floored = choose(
+            binary(BinaryOp::Lt, resistance.clone(), constant(r_on)),
+            constant(r_on),
+            resistance,
+        );
+        choose(
+            binary(BinaryOp::Gt, floored.clone(), constant(r_off)),
+            constant(r_off),
+            floored,
+        )
+    } else {
+        choose(
+            binary(BinaryOp::Le, resistance.clone(), constant(1.0e-9)),
+            constant(1.0e-9),
+            resistance,
+        )
+    };
+    emitter.drive_behavioral(&output, voltage * (constant(1.0) / held));
+    Ok(())
+}
+
+/// `zener`: the code model's law of the current through it in the voltage
+/// across it, with its parameters clamped to the code model's limits.
+/// `limit_switch` only steps the code model's Newton iterate toward the
+/// answer, so the law alone carries it.
+pub(super) fn translate_zener(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    const VT: f64 = 0.026;
+    let owner = emitter.owner;
+    let (pos, neg) = ports.require(owner, "zener", "z", ports.conductance("z"))?;
+    let v_breakdown = instance.param("v_breakdown").clamp(1.0e-6, 1.0e6);
+    let i_breakdown = instance.param("i_breakdown").max(1.0e-9);
+    let r_breakdown = instance.param("r_breakdown").max(1.0e-12);
+    let i_rev = instance.param("i_rev").max(1.0e-9);
+    let i_sat = instance.param("i_sat").max(1.0e-15);
+    let n_forward = instance.param("n_forward").clamp(0.1, 10.0);
+    let v_1_2 = n_forward * VT * (n_forward * VT / 10.0).ln();
+    let k = 1.0 / i_breakdown / r_breakdown;
+    let v_2_3 = -v_breakdown + (10.0 / i_sat / r_breakdown).ln() / k;
+    let v = emitter.read(&Signal::Voltage {
+        pos: pos.clone(),
+        neg: neg.clone(),
+    });
+    let forward =
+        constant(i_sat) * (exp(v.clone() / constant(n_forward) / constant(VT)) - constant(1.0));
+    let law = if v_2_3 < v_1_2 {
+        let i0 = 1.0e-6;
+        let v0 = -v_breakdown + (i_breakdown / i0).ln() / k;
+        let ord_1_2 = i_sat * ((v_1_2 / n_forward / VT).exp() - 1.0);
+        let a = i_sat / 10.0;
+        let b = ord_1_2 - a * v_1_2;
+        let c = a * v_2_3 + b + i0 * (-k * (v_2_3 - v0)).exp();
+        for (what, value) in [
+            ("its breakdown knee", v0),
+            ("its middle segment", b),
+            ("its breakdown offset", c),
+        ] {
+            finite(owner, "zener", what, value)?;
+        }
+        choose(
+            binary(BinaryOp::Ge, v.clone(), constant(v_1_2)),
+            forward,
+            choose(
+                binary(BinaryOp::Ge, v.clone(), constant(v_2_3)),
+                constant(a) * v.clone() + constant(b),
+                constant(-i0) * exp(constant(-k) * (v.clone() - constant(v0))) + constant(c),
+            ),
+        )
+    } else {
+        let i0 = i_breakdown / ((k * v_breakdown).exp() - 1.0);
+        let slope1 = i_sat / n_forward / VT;
+        let slope2 = i0 * k;
+        let above = if slope2 - slope1 > 0.0 {
+            forward + constant(slope2 - slope1) * v.clone()
+        } else {
+            forward
+        };
+        let reverse = constant(-i0) * (exp(constant(-k) * v.clone()) - constant(1.0));
+        let below = if slope1 - slope2 > 0.0 {
+            reverse + constant(slope1 - slope2) * v.clone()
+        } else {
+            reverse
+        };
+        choose(binary(BinaryOp::Ge, v.clone(), constant(0.0)), above, below)
+    };
+    let current = law + constant(i_rev / v_breakdown) * v;
+    emitter.drive_behavioral(&Drive::Current { pos, neg }, current);
+    Ok(())
 }

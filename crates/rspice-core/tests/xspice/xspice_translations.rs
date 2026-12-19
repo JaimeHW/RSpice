@@ -1541,3 +1541,101 @@ hm hc 0 vm 1
         );
     }
 }
+
+/// The zener law of the PSS deck below, v_breakdown=5 and the rest
+/// defaults, with its first two derivatives, as the code model computes it.
+fn zener_law(v: f64) -> (f64, f64) {
+    const VT: f64 = 0.026;
+    let (v_breakdown, i_breakdown, r_breakdown, i_rev, i_sat): (f64, f64, f64, f64, f64) =
+        (5.0, 2e-2, 1.0, 1e-6, 1e-12);
+    let v_1_2 = VT * (VT / 10.0).ln();
+    let k = 1.0 / i_breakdown / r_breakdown;
+    let v_2_3 = -v_breakdown + (10.0 / i_sat / r_breakdown).ln() / k;
+    assert!(v_2_3 < v_1_2, "the deck's knees are apart");
+    let i0: f64 = 1e-6;
+    let v0 = -v_breakdown + (i_breakdown / i0).ln() / k;
+    let ord_1_2 = i_sat * ((v_1_2 / VT).exp() - 1.0);
+    let a = i_sat / 10.0;
+    let b = ord_1_2 - a * v_1_2;
+    let c = a * v_2_3 + b + i0 * (-k * (v_2_3 - v0)).exp();
+    let (current, curvature) = if v >= v_1_2 {
+        let e = (v / VT).exp();
+        (i_sat * (e - 1.0), i_sat * e / (VT * VT))
+    } else if v >= v_2_3 {
+        (a * v + b, 0.0)
+    } else {
+        let e = (-k * (v - v0)).exp();
+        (-i0 * e + c, -k * k * i0 * e)
+    };
+    (current + i_rev / v_breakdown * v, curvature)
+}
+
+/// The aswitch law of the PSS deck below: log=true, cntl 0 to 1, r_on 1k,
+/// r_off 100k, limit=false, with 1 V across it: the current and its second
+/// derivative in the control.
+fn aswitch_law(control: f64) -> (f64, f64) {
+    let rate = (100e3_f64 / 1e3).ln();
+    let resistance = 1e3 * (rate * (1.0 - control)).exp();
+    let current = 1.0 / resistance;
+    (current, rate * rate * current)
+}
+
+/// aswitch and zener become behavioural current sources, so a periodic
+/// steady state runs through them, and each follows its law at every
+/// instant, through zener's breakdown and its forward knee.
+#[test]
+fn translated_aswitch_and_zener_run_a_periodic_steady_state() {
+    let deck = "\
+* aswitch and zener in a periodic steady state
+vc c 0 sin(0.5 0.7 1k)
+vs s 0 dc 1
+asw c %gd[s 0] sw
+.model sw aswitch(cntl_on=1 cntl_off=0 r_on=1k r_off=100k log=true limit=false)
+hs hsw 0 vs 1
+vz z 0 sin(-2.7 3.3 1k)
+az z 0 zen
+.model zen zener(v_breakdown=5)
+hz hzen 0 vz 1
+.end
+";
+    let result = Engine::default()
+        .run_pss(&parse(deck), PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs through the translations: {error}"))
+        .result;
+    let wave = |name: &str| {
+        &result
+            .waveform(1 + node(&result.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+    };
+    // Newton stops once a node moves by at most reltol·|v| + vntol, so the
+    // iterate a law was linearized at is within `delta` of the input its
+    // source fixes, and the linearization misses the law by at most half
+    // its curvature, largest at an end of that interval, times delta².
+    let config = Engine::default().config().clone();
+    let reltol = config.convergence_config.voltage_reltol;
+    let vntol = if config.convergence_config.voltage_abstol > 0.0 {
+        config.convergence_config.voltage_abstol
+    } else {
+        config.tolerance
+    };
+    let delta = |v: f64| (reltol * v.abs() + vntol) / (1.0 - reltol);
+    type Law = fn(f64) -> (f64, f64);
+    let laws: [(&str, &str, Law); 2] = [("c", "hsw", aswitch_law), ("z", "hzen", zener_law)];
+    for (input, output, law) in laws {
+        for (&v, &got) in wave(input).iter().zip(wave(output)) {
+            let d = delta(v);
+            let curvature = [v - d, v, v + d]
+                .into_iter()
+                .map(|x| law(x).1.abs())
+                .fold(0.0, f64::max);
+            // The source carries what the element draws, the other way round.
+            let want = -law(v).0;
+            let bound = 0.5 * curvature * d * d + 1e-12 * want.abs().max(1.0);
+            assert!(
+                (got - want).abs() <= bound,
+                "{output} at {v}: {got} against {want}, beyond {bound:e}"
+            );
+        }
+    }
+}
