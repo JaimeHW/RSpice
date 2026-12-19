@@ -144,7 +144,6 @@ define_messages! {
     NetlistDirectInclude => "Direct include",
     NetlistTransitiveInclude => "Nested include",
     NetlistParent => "Parent",
-    NetlistGeneratedFrom => "Generated from",
     NetlistState => "State",
     NetlistEncoding => "Encoding",
     NetlistUnresolved => "Not found",
@@ -1567,6 +1566,18 @@ define_messages! {
     NetlistAnalysisSensitivity => "sensitivity analysis",
     NetlistAnalysisFourier => "Fourier analysis",
     NetlistAnalysisOther => "analysis",
+    // Netlist details of the Generated netlist: what wrote the line under
+    // the caret, and the netlist itself.
+    NetlistDetailsWrittenBy => "Written by",
+    NetlistDetailsPart => "Part",
+    NetlistDetailsSheet => "Sheet",
+    NetlistDetailsNote => "Note",
+    NetlistDetailsDirective => "SPICE directive",
+    NetlistDetailsDirectiveLine => "SPICE directive, line {line}",
+    NetlistDetailsShowInSchematic => "Show in schematic",
+    NetlistDetailsNetlist => "Netlist",
+    NetlistDetailsDesign => "Design",
+    NetlistDetailsTest => "Test",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

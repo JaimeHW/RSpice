@@ -11,7 +11,7 @@ use crate::workbench::docks::navigator::netlist::{NetlistNavigator, netlist as n
 use crate::workbench::docks::navigator::source_bundle::{RailAction, SourceRail};
 use crate::workbench::docks::navigator::veriloga as veriloga_navigator;
 use crate::workbench::documents::netlist_document::{
-    NetlistRoot, active_dependency_in, root_deck_source_index,
+    NetlistRoot, active_dependency_in, cross_probe, root_deck_source_index,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::OpenInDesign;
@@ -178,10 +178,13 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         && netlist.front.shows_deck()
         && netlist.front.root_kind() == NetlistRoot::Deck
         && active_dependency_in(cx.model, netlist).is_none();
+    let generated_in_front = cross_probe::generated_netlist_in_front(netlist)
+        && active_dependency_in(cx.model, netlist).is_none();
     let messages = cx.wb.messages();
-    // The deck's index, and what Netlist details shows of the card under
-    // the caret, read again only when the caret reaches another card.
-    let index = if deck_in_front {
+    // The index of the deck or of the Generated netlist, and what Netlist
+    // details shows of the card under the caret, read again only when the
+    // caret reaches another card.
+    let index = if deck_in_front || generated_in_front {
         crate::workbench::documents::netlist_document::language::project_index_in(
             ui.ctx(),
             cx.model,
@@ -200,7 +203,7 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             messages,
         )
     });
-    source_editing_inspector(
+    let show_in_schematic = source_editing_inspector(
         ui,
         &SourceInspector {
             model: cx.model,
@@ -213,6 +216,10 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             messages,
         },
     );
+    // What wrote the line, whatever name the caret is on.
+    if show_in_schematic {
+        super::show_line_in_schematic(cx, None);
+    }
 }
 
 /// Whether the docks are the Design page's of a project whose simulation is

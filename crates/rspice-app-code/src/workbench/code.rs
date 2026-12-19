@@ -740,7 +740,18 @@ pub(crate) fn show_in_schematic(cx: &mut Cx<'_, SourceFeature>) {
         return;
     }
     let name = cross_probe::caret_name_now(cx.model, &mut cx.state.netlist);
-    match cross_probe::schematic_target(cx.model, &cx.state.netlist, name.as_ref()) {
+    show_line_in_schematic(cx, name.as_ref());
+}
+
+/// Open the schematic at what wrote the generated line under the caret: at
+/// the net `name` names when the line connects it, else at the SPICE
+/// directive note or the part that wrote the line, as Netlist details'
+/// Show in schematic asks with no name.
+pub(crate) fn show_line_in_schematic(
+    cx: &mut Cx<'_, SourceFeature>,
+    name: Option<&cross_probe::CaretName>,
+) {
+    match cross_probe::schematic_target(cx.model, &cx.state.netlist, name) {
         Ok(cross_probe::SchematicTarget::Instance(usage)) => {
             cx.wb.outbox.push(SourceRequest::OpenCellInstance(usage));
         }

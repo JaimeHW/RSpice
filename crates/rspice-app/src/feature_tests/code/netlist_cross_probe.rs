@@ -220,6 +220,56 @@ fn a_body_line_opens_its_own_librarys_cell_with_the_instance_selected() {
     );
 }
 
+/// Netlist details names the part and the sheet that wrote the line under
+/// the caret, and its Show in schematic opens that part, though the caret
+/// sits on a net the line connects, which the menu's Show in schematic
+/// would light instead.
+#[test]
+fn netlist_details_shows_the_part_that_wrote_the_line() {
+    let mut replay = two_amps();
+    let line = generated_line(&replay, &lab_amp(), LAB_R1);
+    let card = shown_line(&replay, line);
+    let net = card
+        .split_whitespace()
+        .nth(1)
+        .expect("the card writes its first node")
+        .to_owned();
+    caret_at(
+        &mut replay,
+        line,
+        card.find(&net).expect("the node is written") + 1,
+    );
+
+    let controls = replay.frames(Vec::new());
+    let fact = |label: &str| {
+        controls
+            .iter()
+            .find(|control| control.label == label)
+            .map(|control| control.value.clone())
+    };
+    assert_eq!(
+        fact("Part").as_deref(),
+        Some("R1"),
+        "the part that wrote line {line}"
+    );
+    assert_eq!(
+        fact("Sheet"),
+        Some(lab_amp().key()),
+        "the sheet it is drawn on"
+    );
+
+    replay.click("Show in schematic", Role::Button);
+
+    let state = &replay.app.state;
+    assert_eq!(state.workbench.workspace, Workspace::Design);
+    assert_eq!(state.model.workspace.content.active_view, lab_amp());
+    assert_eq!(selected_component(&replay), Some(LAB_R1));
+    assert!(
+        !state.model.schematic.session.editor.net_highlight.active,
+        "the part is shown, not the net under the caret"
+    );
+}
+
 /// Show in schematic from the menu, with the caret on a node of a
 /// top-level card, selects and lights that net on the design's schematic.
 #[test]

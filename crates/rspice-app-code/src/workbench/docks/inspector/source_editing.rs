@@ -9,7 +9,8 @@ use std::sync::Arc;
 use egui::Ui;
 use rspice_ui_kit::panels::{Problem, section_header};
 
-use crate::state::TextEncoding;
+use crate::product::ContentDigest;
+use crate::state::{GenerationRefusal, NetlistDocumentId, TextEncoding};
 use crate::workbench::documents::deck_files::{LineEnding, OpenFile, ReadInclude};
 use crate::workbench::documents::netlist_document::language::{KeptCard, NetlistProjectIndex};
 use crate::workbench::documents::netlist_document::{
@@ -19,9 +20,10 @@ use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::super::super::design_system::{
-    Fact, fact_label_width, fact_row_wrapped_on, fact_rows_on, property_row, property_row_height,
-    property_row_problem,
+    Fact, fact_label_width, fact_row_control_on, fact_row_wrapped_on, fact_rows_on, property_row,
+    property_row_height, property_row_problem,
 };
+use crate::ui::widgets::Button;
 
 /// What the Netlist workspace's inspector reads: the model, the netlist
 /// editor's state and the message catalogue.
@@ -41,13 +43,18 @@ pub(crate) struct SourceInspector<'a> {
 
 /// Draw the Netlist workspace's inspector: where the text in front comes
 /// from. Its findings are listed once, in Problems, and marked in the
-/// editor's gutter beside their lines.
-pub(in crate::workbench) fn source_editing_inspector(ui: &mut Ui, reads: &SourceInspector<'_>) {
+/// editor's gutter beside their lines. Whether the reader pressed the
+/// Generated netlist's Show in schematic.
+#[must_use]
+pub(in crate::workbench) fn source_editing_inspector(
+    ui: &mut Ui,
+    reads: &SourceInspector<'_>,
+) -> bool {
     use crate::workbench::documents::netlist_document::NetlistRoot;
 
     if active_dependency_in(reads.model, reads.netlist).is_some() {
         dependency_provenance(ui, reads);
-        return;
+        return false;
     }
     match &reads.netlist.front {
         crate::workbench::documents::netlist_document::NetlistTab::RunInput { run, point } => {
@@ -56,45 +63,269 @@ pub(in crate::workbench) fn source_editing_inspector(ui: &mut Ui, reads: &Source
         front => match front.root_kind() {
             NetlistRoot::Deck => deck_file_provenance(ui, reads),
             NetlistRoot::Comparison => comparison_facts(ui, reads),
-            _ => generated_provenance(ui, reads.model, reads.messages),
+            _ => return generated_provenance(ui, reads),
         },
     }
+    false
 }
 
-/// Where the generated deck came from, and what is wrong with it.
+/// The Generated netlist: the card under the caret, then the part or the
+/// note and the sheet that wrote its line, with Show in schematic, then the
+/// netlist's design, test, lines and, when it cannot be built, why.
+/// Whether the reader pressed Show in schematic.
 ///
 /// The input revision, the input digest and the netlist digest were three
 /// counters and hashes a designer cannot act on; the generator's healthy
-/// states reported success. What is left is the cellview that produced the
-/// deck, and a marked line, with the reason, when the design has nothing to
-/// netlist or the netlist cannot be built.
-fn generated_provenance(ui: &mut Ui, model: &Model, messages: MessageCatalog) {
-    let source = model
-        .netlist_artifacts
+/// states reported success. Neither is stated.
+fn generated_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) -> bool {
+    let facts = kept_generated_facts(ui, reads);
+    let label_width = reads
+        .card
+        .map_or(0.0, |card| card_label_width(ui, card))
+        .max(facts.label_width);
+    if let Some(card) = reads.card {
+        card_sections(ui, card, label_width, reads.messages);
+    }
+    let [
+        written_by,
+        netlist,
+        show,
+        design,
+        test,
+        lines,
+        state,
+        reason,
+    ] = &facts.words;
+    let mut pressed = false;
+    if let Some(written) = &facts.written {
+        section_header(ui, written_by, None);
+        let rows = written
+            .rows
+            .iter()
+            .map(|(label, value, code)| {
+                if *code {
+                    Fact::code(label, value)
+                } else {
+                    Fact::new(label, value)
+                }
+            })
+            .collect::<Vec<_>>();
+        let _ = fact_rows_on(ui, &rows, label_width);
+        pressed = fact_row_control_on(ui, "", label_width, |ui| {
+            Button::new(show)
+                .compact()
+                .unavailable(written.refusal.as_deref())
+                .show(ui)
+                .clicked()
+        });
+    }
+    section_header(ui, netlist, None);
+    let mut rows = Vec::with_capacity(4);
+    if let Some(value) = &facts.design {
+        rows.push(Fact::code(design, value));
+    }
+    rows.push(Fact::new(test, &facts.test));
+    if let Some(count) = &facts.lines {
+        rows.push(Fact::new(lines, count));
+    }
+    if let Some((value, problem)) = &facts.state {
+        rows.push(Fact::new(state, value).problem(*problem));
+    }
+    let _ = fact_rows_on(ui, &rows, label_width);
+    if let Some(why) = &facts.reason {
+        fact_row_wrapped_on(ui, &Fact::new(reason, why), label_width);
+    }
+    pressed
+}
+
+/// What Netlist details states of the Generated netlist, and what it was
+/// worked out from.
+struct GeneratedFacts {
+    /// The generated document, by id and revision.
+    document: Option<(NetlistDocumentId, u64)>,
+    /// The line under the caret, from 1.
+    line: usize,
+    /// The design's inputs as this frame observed them, and why they cannot
+    /// be built.
+    input: Option<ContentDigest>,
+    refusal: Option<GenerationRefusal>,
+    test: String,
+    line_count: Option<usize>,
+    messages: MessageCatalog,
+    points: u32,
+    /// Written by, Netlist, Show in schematic, and the Netlist section's
+    /// labels: Design, Test, Lines, State, Reason.
+    words: [String; 8],
+    written: Option<WrittenBy>,
+    design: Option<String>,
+    lines: Option<String>,
+    state: Option<(String, Problem)>,
+    reason: Option<String>,
+    label_width: f32,
+}
+
+/// What wrote a line of the Generated netlist.
+struct WrittenBy {
+    /// The part, or the SPICE directive note, then the sheet: each label,
+    /// value, and whether the value is a name.
+    rows: Vec<(String, String, bool)>,
+    /// Why Show in schematic cannot go there, as the status bar says it.
+    refusal: Option<String>,
+}
+
+/// What Netlist details states of the Generated netlist: worked out on the
+/// frame the netlist, the line under the caret, the design's inputs, the
+/// test or the language change, and kept for the frames between. Finding a
+/// part reads its schematic, which takes a frame as long as the schematic is.
+fn kept_generated_facts(ui: &Ui, reads: &SourceInspector<'_>) -> Arc<GeneratedFacts> {
+    let model = reads.model;
+    let artifacts = &model.netlist_artifacts;
+    let document = artifacts
+        .generated_document
+        .as_ref()
+        .map(|document| (document.id(), document.revision().get()));
+    let line = reads.netlist.cursor_line + 1;
+    let test = model.sim_setup.active_plan_name().as_str();
+    let line_count = reads.index.and_then(|index| index.line_count_of(None));
+    let points = ui.ctx().pixels_per_point().to_bits();
+    let id = egui::Id::new("netlist-details-generated");
+    if let Some(kept) = ui.data(|data| data.get_temp::<Arc<GeneratedFacts>>(id))
+        && kept.document == document
+        && kept.line == line
+        && kept.input == artifacts.current_generation_input_digest
+        && kept.refusal == artifacts.generation_refusal
+        && kept.test == test
+        && kept.line_count == line_count
+        && kept.messages == reads.messages
+        && kept.points == points
+    {
+        return kept;
+    }
+    let messages = reads.messages;
+    let words = [
+        MessageId::NetlistDetailsWrittenBy,
+        MessageId::NetlistDetailsNetlist,
+        MessageId::NetlistDetailsShowInSchematic,
+        MessageId::NetlistDetailsDesign,
+        MessageId::NetlistDetailsTest,
+        MessageId::NetlistFirstLines,
+        MessageId::NetlistState,
+        MessageId::NetlistStateReason,
+    ]
+    .map(|word| messages.text(word));
+    let written = written_by(model, reads.netlist, line, messages);
+    let label_width = fact_label_width(
+        ui,
+        words[3..].iter().map(String::as_str).chain(
+            written
+                .iter()
+                .flat_map(|written| written.rows.iter().map(|(label, ..)| label.as_str())),
+        ),
+    );
+    let design = artifacts
         .generated_document
         .as_ref()
         .and_then(|document| document.generated_artifact())
         .and_then(|artifact| artifact.source_map().first())
         .map(|entry| entry.view_identity().to_owned());
-    if let Some(source) = source {
-        property_row(ui, &messages.text(MessageId::NetlistGeneratedFrom), &source);
-    }
-    if let Some((label, problem)) = generated_state(model) {
-        property_row_problem(
-            ui,
-            &messages.text(MessageId::NetlistState),
-            &messages.text(label),
-            Some(problem),
-        );
-    }
-    if let Some(reason) = model
+    let facts = Arc::new(GeneratedFacts {
+        document,
+        line,
+        input: artifacts.current_generation_input_digest,
+        refusal: artifacts.generation_refusal.clone(),
+        test: test.to_owned(),
+        line_count,
+        messages,
+        points,
+        written,
+        design,
+        lines: line_count.map(|count| count.to_string()),
+        state: generated_state(model).map(|(label, problem)| (messages.text(label), problem)),
+        reason: artifacts
+            .generation_refusal
+            .as_ref()
+            .and_then(GenerationRefusal::refused_sentence),
+        words,
+        label_width,
+    });
+    ui.data_mut(|data| data.insert_temp(id, Arc::clone(&facts)));
+    facts
+}
+
+/// What wrote line `line` of the Generated netlist: the part, as its
+/// schematic names it now, or the SPICE directive note, and the sheet; and
+/// why Show in schematic cannot go there, when it cannot. `None` for a line
+/// neither wrote, such as an analysis card or `.end`.
+fn written_by(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    line: usize,
+    messages: MessageCatalog,
+) -> Option<WrittenBy> {
+    use crate::workbench::documents::netlist_document::cross_probe;
+
+    let entry = model
         .netlist_artifacts
-        .generation_refusal
-        .as_ref()
-        .and_then(crate::state::GenerationRefusal::refused_sentence)
-    {
-        property_row(ui, &messages.text(MessageId::NetlistStateReason), &reason);
-    }
+        .generated_document
+        .as_ref()?
+        .generated_artifact()?
+        .source_map_entry(line)?;
+    let first = if let Some((_, note_line)) = entry.directive_note() {
+        let note = note_line.map_or_else(
+            || messages.text(MessageId::NetlistDetailsDirective),
+            |at| {
+                messages.format(
+                    MessageId::NetlistDetailsDirectiveLine,
+                    &[("line", &at.to_string())],
+                )
+            },
+        );
+        (messages.text(MessageId::NetlistDetailsNote), note, false)
+    } else {
+        let component = entry.component_id()?;
+        // The part as its schematic names it now; a part since deleted, or
+        // on a schematic not found, by the name the netlist gives it.
+        let named = crate::state::CellViewRef::from_key(entry.view_identity())
+            .and_then(|sheet| {
+                model.workspace.schematic_of_root(
+                    &sheet,
+                    &model.workspace.content.active_view,
+                    &model.schematic,
+                )
+            })
+            .and_then(|drawing| {
+                drawing
+                    .design
+                    .document()
+                    .components
+                    .iter()
+                    .find(|part| part.id == component)
+                    .map(|part| part.name.clone())
+            })
+            .filter(|name| !name.is_empty())
+            .or_else(|| entry.instance_identity().map(str::to_owned))
+            .unwrap_or_default();
+        (messages.text(MessageId::NetlistDetailsPart), named, true)
+    };
+    let refusal = cross_probe::schematic_target(model, netlist, None)
+        .err()
+        .map(|reason| {
+            messages.format(
+                MessageId::NetlistCannotShowInSchematic,
+                &[("reason", reason)],
+            )
+        });
+    Some(WrittenBy {
+        rows: vec![
+            first,
+            (
+                messages.text(MessageId::NetlistDetailsSheet),
+                entry.view_identity().to_owned(),
+                true,
+            ),
+        ],
+        refusal,
+    })
 }
 
 /// A run's input: the run, the point of it when it read several, whether
