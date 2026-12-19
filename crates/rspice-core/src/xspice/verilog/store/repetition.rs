@@ -62,6 +62,7 @@ impl DigitalSignalStore {
             // A count of writes from outside, which only grows; what they
             // wrote is in the values compared.
             external_writes: _,
+            linked_changes: _,
         } = self;
         // Work whose order rests on the sequence itself must be absent, in
         // both states, rather than compared.

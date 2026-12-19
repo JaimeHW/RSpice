@@ -8,6 +8,8 @@ mod lookahead;
 #[cfg(test)]
 pub(crate) use lookahead::RESTART_AHEAD_EVERY_POINT;
 mod observations;
+mod views;
+use views::{ViewReaders, ViewsSynced};
 use crate::xspice::event_scheduler::EventLattice;
 use crate::xspice::event_scheduler::EventTarget;
 use crate::xspice::event_scheduler::ForeignEventTick;
@@ -305,6 +307,14 @@ pub struct MixedDigitalCoordinator {
     /// The wheel run ahead of the accepted point, which decides the
     /// activations the analog stepper lands on; see `lookahead.rs`.
     lookahead: lookahead::Lookahead,
+    /// The instances that read each store signal, and where the store's
+    /// change log stood when every view last matched the store, now and when
+    /// the open trial opened; see `views.rs`.
+    view_readers: Arc<ViewReaders>,
+    views_synced: ViewsSynced,
+    views_synced_at_open: ViewsSynced,
+    /// The instances one refresh visits. Scratch.
+    view_visits: Vec<u32>,
 }
 
 /// A module instance RSpice wrote for a PSpice device: the device's card,
@@ -755,6 +765,10 @@ impl MixedDigitalCoordinator {
         // The operating point and analog points that share a tick settle it
         // again: `$strobe` and `$monitor` print once, when time leaves it.
         digital.hold_monitor_region();
+        let view_readers = Arc::new(ViewReaders::new(digital.plan().signals.len(), &maps));
+        digital
+            .linked_changes_mut()
+            .watch(view_readers.watched());
         for (host, view) in hosts.iter_mut().zip(views) {
             if !event_nodes.is_empty() {
                 host.strip_event_boundaries(event_nodes);
@@ -791,6 +805,10 @@ impl MixedDigitalCoordinator {
             hdl_output: None,
             hdl_cards: Default::default(),
             lookahead: Default::default(),
+            view_readers,
+            views_synced: ViewsSynced::default(),
+            views_synced_at_open: ViewsSynced::default(),
+            view_visits: Vec::new(),
         })
     }
 
@@ -899,6 +917,10 @@ impl MixedDigitalCoordinator {
             hdl_output: self.hdl_output.clone(),
             hdl_cards: self.hdl_cards.clone(),
             lookahead: Default::default(),
+            view_readers: Arc::clone(&self.view_readers),
+            views_synced: ViewsSynced::default(),
+            views_synced_at_open: ViewsSynced::default(),
+            view_visits: Vec::new(),
         }
     }
 
@@ -1422,6 +1444,7 @@ impl MixedDigitalCoordinator {
         // the circuit trial: see `ActiveTrial::scheduled_activation`.
         let scheduled_activation = landing.is_some_and(|next| next <= tick);
         super::digital_edges::open_trial(&mut self.digital);
+        self.views_synced_at_open.0 = self.views_synced.0;
         let rollback = self.digital.clone();
         let cursor = SharedTrialCursor {
             observers: self.accepted_observers.clone(),
@@ -2159,82 +2182,6 @@ impl MixedDigitalCoordinator {
         Ok(published_any)
     }
 
-    /// Refresh analog-facing values after shared settlement. No model view can
-    /// advance a process or resolve a driver independently.
-    #[doc(hidden)]
-    pub fn synchronize(&self, hosts: &mut [MixedSignalHost]) -> Result<bool, MixedSignalError> {
-        let mut changed = false;
-        for (host, map) in hosts.iter_mut().zip(&self.maps) {
-            let differs = map.signals.iter().enumerate().any(|(local, &global)| {
-                let local = DigitalSignalId::from(local);
-                if host.state.digital.is_real(local) {
-                    host.state.digital.read_real(local).map(f64::to_bits)
-                        != self.digital.read_real(global).map(f64::to_bits)
-                } else {
-                    host.state.digital.read(local) != self.digital.read(global)
-                }
-            });
-            // A digital edge an analog event control waits on can move the
-            // analog inputs with no net change of value: a pulse inside one
-            // settle.
-            let edges_differ = match &*host.state.digital {
-                MixedDigital::View(view) => super::digital_edges::view_differs(
-                    &view.edges,
-                    &map.signals,
-                    self.digital.analog_edges(),
-                ),
-                MixedDigital::Owned(_) => false,
-            };
-            if !differs && !edges_differ {
-                continue;
-            }
-            let mut dac_moved = Vec::new();
-            for (index, bridge) in host.state.bridges.dac.iter().enumerate() {
-                if host
-                    .state
-                    .digital
-                    .read(bridge.signal)
-                    .map(|value| value.bit(bridge.bit))
-                    != self
-                        .digital
-                        .read(map.signals[usize::from(bridge.signal)])
-                        .map(|value| value.bit(bridge.bit))
-                {
-                    dac_moved.push(index);
-                }
-            }
-            let MixedDigital::View(view) = host.state.digital.make_mut() else {
-                return Err(MixedSignalError::TrialProtocol {
-                    detail: "a coordinated mixed instance lost its signal view".into(),
-                });
-            };
-            for (local, &global) in map.signals.iter().enumerate() {
-                if view.plan.signals[local].kind.is_real() {
-                    view.reals[local] = self.digital.read_real(global).expect("linked real signal");
-                } else if let Some(value) = self.digital.read(global)
-                    && view.bits[local] != *value
-                {
-                    view.bits[local].clone_from(value);
-                }
-            }
-            if edges_differ {
-                super::digital_edges::refresh_view(
-                    &mut view.edges,
-                    &map.signals,
-                    self.digital.analog_edges(),
-                );
-            }
-            if let Some(trial) = &mut host.trial {
-                for index in dac_moved {
-                    trial.vectors.dac_moved[index] = true;
-                }
-                trial.bridges_quiet = false;
-            }
-            changed = true;
-        }
-        Ok(changed)
-    }
-
     /// Promote the candidate this cursor opened. The image it carries is
     /// dropped rather than applied.
     #[doc(hidden)]
@@ -2253,6 +2200,7 @@ impl MixedDigitalCoordinator {
         if let Some(image) = cursor.rollback.take() {
             image.retire(&mut self.spare);
         }
+        self.restart_view_log();
     }
 
     /// The held equilibrium this coordinator keeps, as an image a rebuilt
@@ -2295,6 +2243,7 @@ impl MixedDigitalCoordinator {
             return Ok(false);
         }
         self.digital = image.digital.clone();
+        self.views_synced.0 = None;
         self.lookahead.forget();
         self.accepted_observers.clone_from(&image.observers);
         self.accepted_observation_probes.clone_from(&image.probes);
@@ -2400,6 +2349,9 @@ impl MixedDigitalCoordinator {
         if let Some(rollback) = cursor.rollback.take() {
             std::mem::replace(&mut self.digital, rollback).retire(&mut self.spare);
         }
+        // The views go back with the store: each instance restores the view
+        // its trial opened on.
+        self.views_synced.0 = self.views_synced_at_open.0;
         self.trial_open = false;
     }
 }

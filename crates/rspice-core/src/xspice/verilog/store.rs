@@ -85,6 +85,8 @@ mod delays;
 pub(crate) use delays::DelayRequest;
 mod image;
 mod islands;
+mod linked;
+pub(crate) use linked::LinkedChanges;
 mod overrides;
 pub(crate) use overrides::OverridesImage;
 mod traces;
@@ -454,6 +456,9 @@ pub(crate) struct DigitalSignalStore {
     /// store that took no such write since the prediction began is a prefix
     /// of the prediction. Never checkpointed.
     external_writes: u64,
+    /// The changes of the signals enrolled instances read, since the circuit
+    /// last refreshed their views (`store/linked.rs`). Never checkpointed.
+    linked_changes: LinkedChanges,
 }
 
 /// The plan's net types and drive strengths, indexed as the store is.
@@ -966,6 +971,7 @@ impl DigitalSignalStore {
             expression_captures: Vec::new(),
             overrides: Default::default(),
             external_writes: 0,
+            linked_changes: LinkedChanges::default(),
         };
         if !store.plan.bit_aliases.is_empty() {
             store
@@ -1059,10 +1065,20 @@ impl DigitalSignalStore {
         self.analog_variable_inputs = Some(Arc::new(inputs));
     }
 
-    /// Also keeps the analog edge watch list, which is wiring of the same kind.
+    /// Also keeps the analog edge watch list and the list of signals enrolled
+    /// instances read, which are wiring of the same kind.
     pub(crate) fn inherit_analog_variable_inputs(&mut self, source: &Self) {
         self.analog_variable_inputs = source.analog_variable_inputs.clone();
         self.analog_edges.inherit(&source.analog_edges);
+        self.linked_changes.inherit(&source.linked_changes);
+    }
+
+    pub(crate) fn linked_changes(&self) -> &LinkedChanges {
+        &self.linked_changes
+    }
+
+    pub(crate) fn linked_changes_mut(&mut self) -> &mut LinkedChanges {
+        &mut self.linked_changes
     }
 
     pub(crate) fn analog_edges(&self) -> &super::mixed::digital_edges::AnalogEdgeLatch {
@@ -1343,6 +1359,7 @@ impl DigitalSignalStore {
             pending.push((signal, values));
             return;
         }
+        self.linked_changes.note(signal);
         self.trace_transition(signal, &values);
         if self.analog_edges.observe(signal, &values) && self.expression_error.is_none() {
             let mut edges = std::mem::take(&mut self.analog_edges);

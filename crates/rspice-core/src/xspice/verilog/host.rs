@@ -1205,6 +1205,16 @@ impl DigitalHost {
         self.store.analog_edges_mut()
     }
 
+    /// The changes of the signals enrolled instances read; see
+    /// `store/linked.rs`.
+    pub(crate) fn linked_changes(&self) -> &super::store::LinkedChanges {
+        self.store.linked_changes()
+    }
+
+    pub(crate) fn linked_changes_mut(&mut self) -> &mut super::store::LinkedChanges {
+        self.store.linked_changes_mut()
+    }
+
     pub(crate) fn checkpoint_other_drivers(
         &self,
         driver: ExternalBitDriverId,
