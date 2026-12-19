@@ -1815,7 +1815,6 @@ fn memristor_rail_deck(rmin: f64, rmax: f64) -> String {
 /// state spends within its fade, one for each kink of the fade its
 /// predictor can land beyond, than a run that never reaches a bound.
 #[test]
-#[ignore = "memristor stays on its code model until the engine converges held states that are large and fast under the ngspice dialect"]
 fn a_translated_memristor_stops_at_its_bounds_within_newtons_tolerance() {
     use rspice_core::config::PhaseTimings;
     use rspice_core::engine::SimulationConfig;
@@ -1966,7 +1965,6 @@ hn hneg 0 vneg 1
 /// its own resistor, run the transient their code models run, and every
 /// resistance stays within Newton's tolerance on the state of its bounds.
 #[test]
-#[ignore = "memristor stays on its code model until the engine converges held states that are large and fast under the ngspice dialect"]
 fn a_dozen_translated_memristors_driven_past_threshold_run_their_transient() {
     use rspice_core::engine::SimulationConfig;
     let (rmin, rmax) = (1.0e3, 1.0e4);
