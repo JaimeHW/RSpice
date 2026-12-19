@@ -659,7 +659,10 @@ fn d_ram_program_memory(
 
 /// The cell codes `init_file`, an Intel hex file, or else `init_data`
 /// gives, from address zero's first data bit on. An Intel hex file's bytes
-/// run msb first; a byte it skips is unknown.
+/// run msb first; a byte it skips is unknown. The bytes are one stream of
+/// bits whatever the word width, so a word narrower or wider than a byte
+/// takes the next bits in order: PSpice's Reference Guide does not say how
+/// it reads a file for such words, and this is RSpice's reading.
 fn d_ram_program(ctx: &CmContext, shape: DMemoryShape) -> CmResult<Vec<i64>> {
     let invalid = |name: &str, message: String| CmError::InvalidParameter {
         name: name.to_string(),
