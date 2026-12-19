@@ -30,7 +30,7 @@ fn schematic_first_app() -> RSpiceApp {
         .source
         .netlist_content
         .set(app.state.model.netlist_artifacts.generated_source.clone());
-    app.state.code.netlist.front = NetlistTab::Generated;
+    app.state.code.netlist.set_front(NetlistTab::Generated);
     app.state.code.netlist.active_document_initialized = true;
     app
 }

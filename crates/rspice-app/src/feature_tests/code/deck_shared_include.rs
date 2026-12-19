@@ -405,3 +405,32 @@ fn an_include_two_decks_read_has_one_tab_in_either_decks_context() {
     assert_eq!(app.state.code.netlist.front_deck_id(), Some(a));
     assert_eq!(include_tabs(&app), (1, true));
 }
+
+/// What Run runs on the Netlist page, by the deck's name: `None` for the
+/// test.
+fn run_deck(app: &RSpiceApp) -> Option<String> {
+    app.state
+        .code
+        .manual_deck()
+        .map(|deck| deck.name.to_owned())
+}
+
+/// Run on the Netlist page runs the netlist in front: a deck's tab runs
+/// that deck, and an include's tab runs the deck it is read for, which
+/// moves with it.
+#[test]
+fn run_runs_the_netlist_in_front() {
+    let (folder, mut app, a, b) = two_decks();
+    assert_eq!(run_deck(&app).as_deref(), Some("b.cir"));
+    show(&mut app, a);
+    assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
+    show_models(&mut app, &folder, b);
+    assert_eq!(run_deck(&app).as_deref(), Some("b.cir"));
+    let state = &mut app.state;
+    assert!(deck_files::switch_include_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        a
+    ));
+    assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
+}

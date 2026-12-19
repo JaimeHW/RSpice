@@ -1511,7 +1511,7 @@ mod tests {
     #[test]
     fn a_refused_build_with_nothing_kept_says_it_cannot_build() {
         let mut harness = harness();
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         harness.model.netlist_artifacts.generation_refusal = Some(refused());
 
         assert!(generated_primary_unavailable(
@@ -1538,7 +1538,7 @@ mod tests {
             &mut harness.state.netlist,
             "retained\n.end\n",
         );
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         harness.model.netlist_artifacts.generation_refusal = Some(refused());
 
         assert!(!generated_primary_unavailable(
@@ -1566,7 +1566,7 @@ mod tests {
     #[test]
     fn a_build_under_way_over_a_kept_deck_says_it_is_updating() {
         let mut harness = harness();
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         assert_eq!(
             document_status(
                 &harness.model,
@@ -1606,7 +1606,7 @@ mod tests {
             &mut harness.state.netlist,
             "retained\n.end\n",
         );
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         harness.model.netlist_artifacts.generated_source.clear();
         harness.model.netlist_artifacts.generation_refusal = None;
 
@@ -1764,18 +1764,19 @@ mod tests {
     #[test]
     fn run_strip_does_not_speak_for_an_include_or_a_comparison() {
         let mut harness = ran_owned_deck("deck\nR1 out 0 1k\n.op\n.end\n");
-        harness.state.netlist.front = NetlistTab::Compare {
+        harness.state.netlist.set_front(NetlistTab::Compare {
             left: crate::workbench::documents::netlist_document::CompareSide::PreviousGenerated(0),
             right: crate::workbench::documents::netlist_document::CompareSide::Generated,
-        };
+        });
         assert!(
             run_strip_projection(&harness.model, &harness.state.netlist, &harness.runs).is_none()
         );
 
-        harness.state.netlist.front = NetlistTab::Include {
-            deck: harness.state.netlist.decks.first().map(|deck| deck.id),
+        let deck = harness.state.netlist.decks.first().map(|deck| deck.id);
+        harness.state.netlist.set_front(NetlistTab::Include {
+            deck,
             path: "models/r.inc".to_owned(),
-        };
+        });
         assert!(
             run_strip_projection(&harness.model, &harness.state.netlist, &harness.runs).is_none()
         );

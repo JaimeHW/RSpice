@@ -21,7 +21,7 @@ fn a_run_snapshot_and_a_comparison_report_no_include_status() {
             right: crate::workbench::documents::netlist_document::CompareSide::Generated,
         },
     ] {
-        harness.state.netlist.front = document;
+        harness.state.netlist.set_front(document);
         assert!(netlist_dependency_status(&harness.model, &harness.state.netlist).is_none());
     }
 }

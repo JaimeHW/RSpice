@@ -35,8 +35,8 @@ pub fn open_netlist_comparison(model: &mut Model, netlist: &mut NetlistDocumentS
     let Some((left, right)) = netlist.comparison_sides else {
         return false;
     };
-    netlist.front = NetlistTab::Compare { left, right };
-    netlist.front = netlist.front.root();
+    netlist.set_front(NetlistTab::Compare { left, right });
+    netlist.set_front(netlist.front.root());
     netlist.active_document_initialized = true;
     model
         .simulation
@@ -269,13 +269,11 @@ fn return_to_working_deck(
     };
     match (root.root(), deck) {
         (NetlistTab::Deck(id), Some((open, source))) if id == open => {
-            netlist.front = NetlistTab::Deck(id);
-            netlist.run_target = crate::workbench::documents::netlist_tabs::RunTarget::Deck(id);
+            netlist.set_front(NetlistTab::Deck(id));
             model.simulation.source.netlist_content = source;
         }
         _ => {
-            netlist.front = NetlistTab::Generated;
-            netlist.run_the_plan();
+            netlist.set_front(NetlistTab::Generated);
             model
                 .simulation
                 .source
@@ -306,7 +304,7 @@ fn put_comparison_in_front(
 ) {
     netlist.comparison_sides = Some((left, right));
     netlist.comparison_include = None;
-    netlist.front = NetlistTab::Compare { left, right };
+    netlist.set_front(NetlistTab::Compare { left, right });
 }
 
 /// The run a reopenable deck snapshot belongs to.
@@ -449,7 +447,7 @@ fn project_run_snapshot_in(
         Some(selection) => (selection.run_id, Some(selection.point)),
         None => (runs.manual_run.last_run_id.unwrap_or_default(), None),
     };
-    netlist.front = NetlistTab::RunInput { run, point };
+    netlist.set_front(NetlistTab::RunInput { run, point });
     netlist.open_run_input = Some((run, point));
     netlist.active_document_initialized = true;
     model.simulation.source.netlist_content.set(source);

@@ -940,10 +940,10 @@ pub(crate) fn put_dependency_in_front(
             &[("count", &MAX_OPEN_NETLIST_SECONDARY_DOCUMENTS.to_string())],
         ));
     }
-    netlist.front = NetlistTab::Include {
+    netlist.set_front(NetlistTab::Include {
         deck,
         path: logical_identity.to_owned(),
-    };
+    });
     open_documents.insert(tab);
     netlist.active_document_initialized = true;
     model.simulation.source.netlist_content = source;
@@ -968,7 +968,7 @@ pub(crate) fn close_active_dependency_in(
     if netlist.front.include().is_none() {
         return false;
     }
-    netlist.front = netlist.front.root();
+    netlist.set_front(netlist.front.root());
     model.simulation.source.netlist_content = match netlist.front.root_kind() {
         NetlistRoot::Deck => netlist
             .front_deck()
@@ -1007,9 +1007,8 @@ pub fn front_generated(model: &mut Model, netlist: &mut NetlistDocumentState) {
     if !open_generated_primary_in(model, netlist)
         && model.netlist_artifacts.generated_document.is_none()
     {
-        netlist.front = NetlistTab::Generated;
+        netlist.set_front(NetlistTab::Generated);
         netlist.active_document_initialized = true;
-        netlist.run_the_plan();
     }
 }
 
@@ -1023,8 +1022,6 @@ pub fn open_generated_primary_in(model: &mut Model, netlist: &mut NetlistDocumen
     {
         return false;
     }
-    // With the generated netlist in front, Run runs the plan.
-    netlist.run_the_plan();
     // A session that never chose a document is not showing the generated one
     // yet, whatever the default says: the page would put a retained deck in
     // front on its first frame.
@@ -1034,7 +1031,7 @@ pub fn open_generated_primary_in(model: &mut Model, netlist: &mut NetlistDocumen
     {
         return false;
     }
-    netlist.front = NetlistTab::Generated;
+    netlist.set_front(NetlistTab::Generated);
     netlist.active_document_initialized = true;
     model
         .simulation
@@ -1368,6 +1365,25 @@ pub struct NetlistDocumentState {
 }
 
 impl NetlistDocumentState {
+    /// Put `tab` in front: the one way the tab in front changes. On the
+    /// Netlist page Run runs the netlist in front: a deck's tab, or the tab
+    /// of an include read in a deck's context, makes Run run that deck, and
+    /// the generated netlist's, or an include it reads, makes Run run the
+    /// test. A comparison or a run's input leaves Run as it was.
+    pub fn set_front(&mut self, tab: NetlistTab) {
+        use super::netlist_tabs::RunTarget;
+        match &tab {
+            NetlistTab::Deck(id) | NetlistTab::Include { deck: Some(id), .. } => {
+                self.run_target = RunTarget::Deck(*id);
+            }
+            NetlistTab::Generated | NetlistTab::Include { deck: None, .. } => {
+                self.run_target = RunTarget::Plan;
+            }
+            NetlistTab::RunInput { .. } | NetlistTab::Compare { .. } => {}
+        }
+        self.front = tab;
+    }
+
     /// The deck whose tab is in front, or whose include's tab is.
     #[must_use]
     pub fn front_deck_id(&self) -> Option<crate::state::DeckId> {
@@ -1415,12 +1431,6 @@ impl NetlistDocumentState {
             }
             RunTarget::Deck(_) | RunTarget::Plan => RunTarget::Plan,
         }
-    }
-
-    /// Run runs the plan from now on: the deck it ran has gone from the
-    /// front for good, as its tab closed.
-    pub fn run_the_plan(&mut self) {
-        self.run_target = super::netlist_tabs::RunTarget::Plan;
     }
 
     /// The language features of the deck in front, or of the deck of the

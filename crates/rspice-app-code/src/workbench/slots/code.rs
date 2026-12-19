@@ -303,7 +303,7 @@ mod tests {
         ];
         let mut code = SourceState::default();
         let keys = documents.map(|document| {
-            code.netlist.front = document;
+            code.netlist.set_front(document);
             code.shown_netlist_document_key()
         });
         assert_ne!(keys[0], keys[3], "the generated netlist and a run's deck");

@@ -2596,8 +2596,7 @@ pub fn show_missing_deck(model: &Model, netlist: &mut NetlistDocumentState, id: 
     if missing_deck_of(model, netlist, id).is_none() {
         return false;
     }
-    netlist.front = NetlistTab::Deck(id);
-    netlist.run_target = super::netlist_tabs::RunTarget::Deck(id);
+    netlist.set_front(NetlistTab::Deck(id));
     netlist.active_document_initialized = true;
     true
 }
@@ -2785,8 +2784,7 @@ fn front_after_close(
     {
         return;
     }
-    netlist.front = NetlistTab::Generated;
-    netlist.run_the_plan();
+    netlist.set_front(NetlistTab::Generated);
     model
         .simulation
         .source
@@ -3770,8 +3768,7 @@ pub fn show_deck_being_read(netlist: &mut NetlistDocumentState, id: DeckId) -> b
     if !netlist.reading_decks.iter().any(|reading| reading.id == id) {
         return false;
     }
-    netlist.front = NetlistTab::Deck(id);
-    netlist.run_target = super::netlist_tabs::RunTarget::Deck(id);
+    netlist.set_front(NetlistTab::Deck(id));
     netlist.active_document_initialized = true;
     true
 }
@@ -3914,17 +3911,16 @@ pub fn show_deck(model: &mut Model, netlist: &mut NetlistDocumentState, id: Deck
     let Some(deck) = netlist.decks.get(id) else {
         return false;
     };
-    // The deck in front is the deck Run runs, on its tab again.
-    netlist.run_target = super::netlist_tabs::RunTarget::Deck(deck.id);
-    // Asking again for the deck already in front changes nothing: a fresh
-    // revision would throw away the deck's settled check.
+    // Asking again for the deck already in front changes nothing but what
+    // Run runs: a fresh revision would throw away the deck's settled check.
     if netlist.front == NetlistTab::Deck(deck.id)
         && model.simulation.source.netlist_content == deck.root.text
     {
+        netlist.set_front(NetlistTab::Deck(id));
         return true;
     }
     model.simulation.source.netlist_content = deck.root.text.clone();
-    netlist.front = NetlistTab::Deck(deck.id);
+    netlist.set_front(NetlistTab::Deck(deck.id));
     netlist.active_document_initialized = true;
     netlist.completion_open = false;
     netlist.completion_dismissed_at = None;
@@ -4069,10 +4065,11 @@ pub fn switch_include_deck(
     if *id == deck || !netlist.decks.readers(*id, path).contains(&deck) {
         return false;
     }
-    netlist.front = NetlistTab::Include {
+    let path = path.clone();
+    netlist.set_front(NetlistTab::Include {
         deck: Some(deck),
-        path: path.clone(),
-    };
+        path,
+    });
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true

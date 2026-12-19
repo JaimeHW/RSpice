@@ -90,7 +90,7 @@ pub fn seed_deck(model: &mut Model, netlist: &mut NetlistDocumentState, root: &s
         },
     }];
     netlist.decks.put(deck);
-    netlist.front = NetlistTab::Deck(model.workspace.content.decks[0].id);
+    netlist.set_front(NetlistTab::Deck(model.workspace.content.decks[0].id));
     netlist.active_document_initialized = true;
     model.simulation.source.netlist_content.set(root.to_owned());
     model

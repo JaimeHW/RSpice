@@ -568,7 +568,7 @@ mod tests {
                 .source
                 .netlist_content
                 .set(generated.model.netlist_artifacts.generated_source.clone());
-            generated.state.netlist.front = NetlistTab::Generated;
+            generated.state.netlist.set_front(NetlistTab::Generated);
             generated.state.netlist.active_document_initialized = true;
             let _ = frame(&context, &mut generated, Vec::new());
             let generated_shown = header(&frame(&context, &mut generated, Vec::new()));

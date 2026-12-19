@@ -47,11 +47,9 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
         // A deck the session opens with is in front, and Run runs it.
         match cx.state.netlist.decks.first().map(|deck| deck.id) {
             Some(id) => {
-                cx.state.netlist.front = NetlistTab::Deck(id);
-                cx.state.netlist.run_target =
-                    crate::workbench::documents::netlist_tabs::RunTarget::Deck(id);
+                cx.state.netlist.set_front(NetlistTab::Deck(id));
             }
-            None => cx.state.netlist.front = NetlistTab::Generated,
+            None => cx.state.netlist.set_front(NetlistTab::Generated),
         }
         cx.state.netlist.active_document_initialized = true;
     }

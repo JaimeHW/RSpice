@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn sections_are_enumerated_from_retained_bytes_once_per_revision() {
         let mut harness = corner_deck_state(ROOT);
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         refresh(
             &harness.model,
             &harness.state.netlist,
@@ -378,7 +378,7 @@ mod tests {
             "only a library card has a section token to move"
         );
 
-        harness.state.netlist.front = NetlistTab::Generated;
+        harness.state.netlist.set_front(NetlistTab::Generated);
         assert_eq!(
             use_section(&mut harness, 2, "ff").unwrap_err(),
             "This file is read-only; its .lib line cannot be changed.",

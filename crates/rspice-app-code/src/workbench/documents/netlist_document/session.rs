@@ -313,7 +313,7 @@ fn bring_to_front(
     match tab {
         NetlistTab::Generated => {
             if !super::open_generated_primary_in(model, netlist) {
-                netlist.front = NetlistTab::Generated;
+                netlist.set_front(NetlistTab::Generated);
             }
         }
         NetlistTab::Deck(id) => {

@@ -311,7 +311,7 @@ R2 a 0 {gain}
         )
         .unwrap(),
     );
-    harness.state.netlist.front = NetlistTab::Generated;
+    harness.state.netlist.set_front(NetlistTab::Generated);
     harness
         .model
         .simulation
