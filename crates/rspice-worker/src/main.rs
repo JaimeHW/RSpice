@@ -154,9 +154,17 @@ pub fn install_rspice_ui_wasm_jit_dispatcher(dispatcher: js_sys::Function) {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = installRspiceUiWasmJitKernelDispatcher)]
-pub fn install_rspice_ui_wasm_jit_kernel_dispatcher(install: js_sys::Function) {
-    rspice_worker::install_rspice_ui_wasm_jit_kernel_dispatcher(install);
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = installRspiceUiWasmJitKernelInstaller)]
+pub fn install_rspice_ui_wasm_jit_kernel_installer(install: js_sys::Function) {
+    rspice_worker::install_rspice_ui_wasm_jit_kernel_installer(install);
+}
+
+/// This module's function table, where the worker installs compiled
+/// expression kernels for the solver to call directly.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = rspiceUiWasmJitFunctionTable)]
+pub fn rspice_ui_wasm_jit_function_table() -> wasm_bindgen::JsValue {
+    wasm_bindgen::function_table()
 }
 
 #[cfg(target_arch = "wasm32")]

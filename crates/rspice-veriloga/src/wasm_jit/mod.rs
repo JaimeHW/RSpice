@@ -32,7 +32,7 @@ pub(crate) use dispatch::dispatch_model_entry;
 #[cfg(target_arch = "wasm32")]
 pub use dispatch::install_browser_dispatcher;
 #[cfg(target_arch = "wasm32")]
-pub use dispatch::install_browser_kernel_dispatcher;
+pub use dispatch::install_browser_kernel_installer;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use dispatch::{
     dispatch_kernel_entry, fail_kernel_call, install_kernel_module, kernel_installer_present,

@@ -314,8 +314,10 @@ class IdeWorkerRoutingTests(unittest.TestCase):
 
         # Compiled behavioural expressions install when the solver compiles
         # them, mid-run included, so their modules compile synchronously in
-        # the worker; each call names its kernel by numbers alone, and a
-        # module is bound to the primary module's raw exports like a model's.
+        # the worker; their kernels go into fresh slots of the primary
+        # module's function table, which the solver calls without leaving
+        # WebAssembly, and an evicted module's slots answer the unknown-kernel
+        # status instead of being reused.
         self.assertIn(
             "function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion)",
             worker,
@@ -323,15 +325,18 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn("new WebAssembly.Instance(new WebAssembly.Module(bytes), {", worker)
         self.assertIn("abiVersion !== workerModule.rspiceUiWasmJitAbiVersion()", worker)
         self.assertIn("emitterVersion !== workerModule.rspiceUiWasmJitEmitterVersion()", worker)
-        self.assertIn("wasmJitKernelModules[oldest.handle] = null", worker)
-        self.assertIn("function dispatchWasmJitKernel(handle, index, frameOffset)", worker)
-        self.assertIn("globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel", worker)
+        self.assertIn("const table = wasmJitFunctionTable;", worker)
+        self.assertIn("wasmJitFunctionTable = module.rspiceUiWasmJitFunctionTable();", worker)
+        self.assertIn("table.set(oldest.handle + index, unknownKernel);", worker)
+        self.assertIn("const handle = table.grow(kernels);", worker)
+        self.assertNotIn("rspiceWasmJitDispatchKernel", worker)
         self.assertRegex(
             worker,
             re.compile(
                 r"wasmJitCapability = await qualifyWasmJitArchitecture\(module, wasmExports\);"
                 r"\s*(//[^\n]*\s*)*if \(wasmJitCapability\.available\) \{"
-                r"\s*module\.installRspiceUiWasmJitKernelDispatcher\(installWasmJitKernelModule\);",
+                r"\s*wasmJitFunctionTable = module\.rspiceUiWasmJitFunctionTable\(\);"
+                r"\s*module\.installRspiceUiWasmJitKernelInstaller\(installWasmJitKernelModule\);",
             ),
             "behavioural expressions compile only in a worker whose JIT qualified",
         )
@@ -352,8 +357,8 @@ class IdeWorkerRoutingTests(unittest.TestCase):
                 r".*wasmJitModelCache\.clear\(\);"
                 r".*wasmJitCacheBytes\s*=\s*0;"
                 r".*wasmJitKernelCache\.clear\(\);"
-                r".*wasmJitKernelModules\.length\s*=\s*1;"
-                r".*wasmJitKernelCacheBytes\s*=\s*0;",
+                r".*wasmJitKernelCacheBytes\s*=\s*0;"
+                r".*wasmJitFunctionTable\s*=\s*null;",
                 re.S,
             ),
             "worker initialization failure must discard every compiled model and byte charge",

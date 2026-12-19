@@ -422,20 +422,12 @@ pub fn rspice_ui_wasm_jit_run_solver_probe() -> Result<f64, String> {
     Ok(currents[0])
 }
 
-#[wasm_bindgen::prelude::wasm_bindgen]
-extern "C" {
-    /// The worker's call of one compiled expression kernel, by the module's
-    /// handle and the kernel's index, on the frame at the offset given.
-    #[wasm_bindgen(js_namespace = globalThis, js_name = rspiceWasmJitDispatchKernel)]
-    fn dispatch_wasm_jit_kernel(handle: u32, index: u32, frame_offset: u32) -> i32;
-}
-
-/// Install the worker's dispatch of compiled behavioural expressions:
-/// `install` compiles and instantiates a module's bytes synchronously and
-/// answers its handle, and the worker's global `rspiceWasmJitDispatchKernel`
-/// calls a kernel by numbers.
-pub fn install_rspice_ui_wasm_jit_kernel_dispatcher(install: js_sys::Function) {
-    rspice_veriloga::wasm_jit::install_browser_kernel_dispatcher(
+/// Install the worker's installer of compiled behavioural expressions:
+/// `install` compiles and instantiates a module's bytes synchronously, puts
+/// its kernels in fresh slots of this module's function table, and answers
+/// the first slot, where the solver calls them directly.
+pub fn install_rspice_ui_wasm_jit_kernel_installer(install: js_sys::Function) {
+    rspice_veriloga::wasm_jit::install_browser_kernel_installer(
         move |bytes, cache_key, kernels, abi_version, emitter_version| {
             let arguments = js_sys::Array::of5(
                 &js_sys::Uint8Array::from(bytes),
@@ -455,7 +447,6 @@ pub fn install_rspice_ui_wasm_jit_kernel_dispatcher(install: js_sys::Function) {
                 .map(|value| value as u32)
                 .ok_or_else(|| "the browser answered a kernel module handle that is not one".into())
         },
-        dispatch_wasm_jit_kernel,
         fail_wasm_jit_kernel,
     );
 }

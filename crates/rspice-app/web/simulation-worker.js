@@ -57,15 +57,18 @@ let wasmJitCacheBytes = 0;
 // density, a quasi-periodic lift, a charge event's derivatives), which no
 // install before the run could foresee. They are cached apart from the
 // models, by the same kind of key, so one installed mid-run never evicts a
-// model the running analysis calls. `wasmJitKernelModules[handle]` is a module's
-// kernels in export order: an expression is evaluated far more often than a
-// model entry, and cheaply, so its call carries numbers alone. Handle 0 is
-// never issued. An evicted module's slot is emptied; the solver installs it
-// again from its bytes and retries the call once.
+// model the running analysis calls. A module's kernels go, in export order,
+// into fresh slots of the worker module's function table, and the solver calls
+// them there directly: an expression is evaluated far more often than a model
+// entry, and cheaply, so its call never leaves WebAssembly. An evicted
+// module's slots answer WASM_JIT_STATUS_UNKNOWN_KERNEL, on which the solver
+// installs it again from its bytes and retries the call once. A slot is never
+// reused, so a call can never reach another module's kernel.
 const wasmJitKernelCache = new Map();
-const wasmJitKernelModules = [null];
 const WASM_JIT_STATUS_UNKNOWN_KERNEL = -4;
 let wasmJitKernelCacheBytes = 0;
+let wasmJitUnknownKernel = null;
+let wasmJitFunctionTable = null;
 let wasmJitCapability = {
   available: false,
   reason: "WASM JIT architecture qualification has not run.",
@@ -435,9 +438,31 @@ function dispatchWasmJitEntry(cacheKey, exportName, frameOffset) {
 // as a dedicated worker may, and answer the handle its calls name: the one it
 // already has when it is installed. Checked as a model's module is, with its
 // exports named by their count.
+// What an evicted module's table slots hold: a function of one frame offset
+// answering WASM_JIT_STATUS_UNKNOWN_KERNEL, whose one-byte signed LEB128 is
+// its low seven bits.
+function wasmJitUnknownKernelFunction() {
+  if (!wasmJitUnknownKernel) {
+    const status = WASM_JIT_STATUS_UNKNOWN_KERNEL & 0x7f;
+    const bytes = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+      0x03, 0x02, 0x01, 0x00,
+      0x07, 0x0b, 0x01, 0x07, 0x75, 0x6e, 0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x00, 0x00,
+      0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, status, 0x0b,
+    ]);
+    wasmJitUnknownKernel = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.unknown;
+  }
+  return wasmJitUnknownKernel;
+}
+
 function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion) {
   if (!(primaryWasmExports?.memory instanceof WebAssembly.Memory)) {
     throw new Error("RSpice worker memory is unavailable for kernel installation.");
+  }
+  const table = wasmJitFunctionTable;
+  if (!(table instanceof WebAssembly.Table)) {
+    throw new Error("RSpice worker function table is unavailable for kernel installation.");
   }
   if (!WASM_JIT_IDENTITY.test(cacheKey || "")) {
     throw new Error("WASM JIT kernel module has an invalid cache identity.");
@@ -476,6 +501,7 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
     }
     entries.push(instance.exports[name]);
   }
+  const unknownKernel = wasmJitUnknownKernelFunction();
   while (wasmJitKernelCacheBytes + bytes.byteLength > WASM_JIT_CACHE_MAX_BYTES) {
     const oldestKey = wasmJitKernelCache.keys().next().value;
     if (oldestKey === undefined) {
@@ -484,25 +510,15 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
     const oldest = wasmJitKernelCache.get(oldestKey);
     wasmJitKernelCache.delete(oldestKey);
     wasmJitKernelCacheBytes -= oldest.moduleBytes;
-    wasmJitKernelModules[oldest.handle] = null;
+    for (let index = 0; index < oldest.kernels; index += 1) {
+      table.set(oldest.handle + index, unknownKernel);
+    }
   }
-  const handle = wasmJitKernelModules.length;
-  wasmJitKernelModules.push(entries);
-  wasmJitKernelCache.set(cacheKey, { handle, moduleBytes: bytes.byteLength });
+  const handle = table.grow(kernels);
+  entries.forEach((entry, index) => table.set(handle + index, entry));
+  wasmJitKernelCache.set(cacheKey, { handle, kernels, moduleBytes: bytes.byteLength });
   wasmJitKernelCacheBytes += bytes.byteLength;
   return handle;
-}
-
-// One compiled expression kernel's call: the handle and index the solver
-// holds, and the frame it lends, all integers its wasm-bindgen import passes
-// through unboxed. An evicted or unknown module answers a status no kernel
-// returns, on which the solver installs the module again once.
-function dispatchWasmJitKernel(handle, index, frameOffset) {
-  const kernel = wasmJitKernelModules[handle]?.[index];
-  if (typeof kernel !== "function") {
-    return WASM_JIT_STATUS_UNKNOWN_KERNEL;
-  }
-  return kernel(frameOffset);
 }
 
 async function initializeWorkerModule() {
@@ -531,8 +547,11 @@ async function initializeWorkerModule() {
   if (typeof module.installRspiceUiWasmJitDispatcher !== "function") {
     throw new Error("RSpice worker package is missing its WASM JIT dispatcher installer.");
   }
-  if (typeof module.installRspiceUiWasmJitKernelDispatcher !== "function") {
-    throw new Error("RSpice worker package is missing its WASM JIT kernel dispatcher installer.");
+  if (typeof module.installRspiceUiWasmJitKernelInstaller !== "function") {
+    throw new Error("RSpice worker package is missing its WASM JIT kernel installer.");
+  }
+  if (typeof module.rspiceUiWasmJitFunctionTable !== "function") {
+    throw new Error("RSpice worker package is missing its function table.");
   }
   if (typeof module.runRspiceUiVerilogACompileRequest !== "function") {
     throw new Error("RSpice worker package is missing its Verilog-A compiler executor.");
@@ -564,12 +583,12 @@ async function initializeWorkerModule() {
   runModelFitRequest = module.runRspiceUiModelFitRequest;
   runResultsStoreRequest = module.runRspiceUiResultsStoreRequest;
   module.installRspiceUiWasmJitDispatcher(dispatchWasmJitEntry);
-  globalThis.rspiceWasmJitDispatchKernel = dispatchWasmJitKernel;
   wasmJitCapability = await qualifyWasmJitArchitecture(module, wasmExports);
   // Behavioural expressions compile only where the JIT qualified; an
   // unqualified browser keeps their evaluator.
   if (wasmJitCapability.available) {
-    module.installRspiceUiWasmJitKernelDispatcher(installWasmJitKernelModule);
+    wasmJitFunctionTable = module.rspiceUiWasmJitFunctionTable();
+    module.installRspiceUiWasmJitKernelInstaller(installWasmJitKernelModule);
   }
 }
 
@@ -591,8 +610,8 @@ async function ensureReady() {
       wasmJitCacheBytes = 0;
       // Kernel modules are bound to the failed package's memory.
       wasmJitKernelCache.clear();
-      wasmJitKernelModules.length = 1;
       wasmJitKernelCacheBytes = 0;
+      wasmJitFunctionTable = null;
       wasmJitCapability = {
         available: false,
         reason: asErrorMessage(error),

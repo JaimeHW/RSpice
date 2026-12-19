@@ -1,6 +1,5 @@
 //! Synchronous bridge from the primary solver module to installed secondary modules.
 
-use super::WASM_JIT_STATUS_UNKNOWN_KERNEL;
 use std::cell::RefCell;
 
 type BrowserDispatcher = dyn Fn(&str, &str, u32) -> Result<i32, String>;
@@ -10,10 +9,6 @@ type BrowserDispatcher = dyn Fn(&str, &str, u32) -> Result<i32, String>;
 /// the handle its calls name.
 type KernelInstaller = dyn Fn(&[u8], &str, u32, u32, u32) -> Result<u32, String>;
 
-/// One call of kernel `index` of the module the worker's handle names, on
-/// the frame at the offset given, answering its status.
-pub type KernelDispatcher = fn(u32, u32, u32) -> i32;
-
 /// The worker's end of a run whose kernel call broke the contract: it throws
 /// the message to the worker, which answers it as the run's error.
 pub type KernelFailure = fn(&str) -> !;
@@ -21,29 +16,29 @@ pub type KernelFailure = fn(&str) -> !;
 thread_local! {
     static BROWSER_DISPATCHER: RefCell<Option<Box<BrowserDispatcher>>> = const { RefCell::new(None) };
     static KERNEL_INSTALLER: RefCell<Option<Box<KernelInstaller>>> = const { RefCell::new(None) };
-    static KERNEL_DISPATCHER: std::cell::Cell<Option<KernelDispatcher>> =
-        const { std::cell::Cell::new(None) };
     static KERNEL_FAILURE: std::cell::Cell<Option<KernelFailure>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// Install the worker's dispatch of compiled behavioural expressions.
+/// Install the worker's installer of compiled behavioural expressions.
 /// `install` compiles and instantiates a module synchronously, as a
 /// dedicated worker may, so kernels compile when the solver compiles them,
-/// at a circuit build or during an analysis, as they do natively; and
-/// `dispatch` calls one kernel by handle and index with numbers alone. An
-/// expression is evaluated far more often than a model entry, and cheaply,
-/// so its call carries no string. `fail` ends a run whose kernel call broke
-/// the contract, with the message.
+/// at a circuit build or during an analysis, as they do natively. It places
+/// the module's kernels, in order, in fresh slots of this module's function
+/// table and answers the first slot: the solver then calls a kernel
+/// directly, without leaving WebAssembly, because an expression is evaluated
+/// far more often than a model entry, and cheaply. A slot whose module the
+/// worker evicted holds a function answering
+/// [`super::WASM_JIT_STATUS_UNKNOWN_KERNEL`], and a slot is never reused, so
+/// a call never reaches another module's kernel. `fail` ends a run whose
+/// kernel call broke the contract, with the message.
 ///
-/// Installation replaces any previous set after a worker package reload.
-pub fn install_browser_kernel_dispatcher(
+/// Installation replaces any previous pair after a worker package reload.
+pub fn install_browser_kernel_installer(
     install: impl Fn(&[u8], &str, u32, u32, u32) -> Result<u32, String> + 'static,
-    dispatch: KernelDispatcher,
     fail: KernelFailure,
 ) {
     KERNEL_INSTALLER.with(|slot| *slot.borrow_mut() = Some(Box::new(install)));
-    KERNEL_DISPATCHER.with(|slot| slot.set(Some(dispatch)));
     KERNEL_FAILURE.with(|slot| slot.set(Some(fail)));
 }
 
@@ -64,7 +59,8 @@ pub(crate) fn fail_kernel_call(message: &str) -> ! {
 }
 
 /// Install `module`, of `kernels` compiled expressions and identified by
-/// `cache_key`, in the worker now, and answer the handle its calls name.
+/// `cache_key`, in the worker now, and answer the function-table slot of its
+/// first kernel.
 pub(crate) fn install_kernel_module(
     module: &[u8],
     cache_key: &str,
@@ -85,14 +81,22 @@ pub(crate) fn install_kernel_module(
     })
 }
 
-/// Call kernel `index` of the module `handle` names on the frame at
-/// `frame_offset`.
+/// Call kernel `index` of the module whose first kernel sits in function
+/// table slot `handle`, on the frame at `frame_offset`, answering its status.
 #[inline]
 pub(crate) fn dispatch_kernel_entry(handle: u32, index: u32, frame_offset: u32) -> i32 {
-    match KERNEL_DISPATCHER.with(std::cell::Cell::get) {
-        Some(dispatch) => dispatch(handle, index, frame_offset),
-        None => WASM_JIT_STATUS_UNKNOWN_KERNEL,
-    }
+    type Kernel = extern "C" fn(u32) -> i32;
+    let slot = handle
+        .checked_add(index)
+        .expect("a kernel module's slots lie inside the function table") as usize;
+    // SAFETY: on WebAssembly a function pointer is its function-table slot,
+    // and the installer answered `handle` with the module's kernels, or the
+    // unknown-kernel answer of an evicted module, in the slots from there,
+    // each a function of one frame offset to a status. The engine checks
+    // the slot and the signature at the call, so even a wrong number traps
+    // rather than reaching anything else.
+    let kernel = unsafe { std::mem::transmute::<usize, Kernel>(slot) };
+    kernel(frame_offset)
 }
 
 /// Install the worker-owned synchronous secondary-module dispatcher.
