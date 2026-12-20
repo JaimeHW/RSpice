@@ -16,7 +16,7 @@ use crate::manual_deck;
 use crate::model_sources::{named_model_sources, prepared_project_model_sources_of};
 use crate::netlist_gen::{CrossProbeSnapshot, NetlistSourceData};
 use crate::netlist_preparation::dependencies::{
-    expand_generated_dependencies_with_sealed_sources, expand_manual_dependencies,
+    expand_generated_dependencies_mapped, expand_manual_dependencies,
 };
 use crate::netlist_preparation::{
     ExecutableHierarchy, contains_external_include_directive, measurements, parse_executable,
@@ -232,6 +232,58 @@ pub fn build_prepared_run_set_reporting<'a, R, A, W>(
     abort: &dyn rspice_core::abort_signal::AbortSignal,
     progress: &dyn Fn(super::PreparationProgress),
 ) -> Result<PreparedRunSnapshot, PreparationError>
+where
+    R: AsRef<rspice_results::run::SimulationRun<A>>,
+    A: AsRef<rspice_results::analysis_result::AnalysisResult<W>> + 'a,
+    W: AsRef<rspice_results::waveform::RetainedWaveform> + 'a,
+{
+    prepare_run_set(inputs, execution_projection, abort, progress, None)
+        .map(|(snapshot, _)| snapshot)
+}
+
+/// Additional origins retained only by a headless project export. The ordinary
+/// application preparation drops its generator line map once the deck is sealed.
+pub struct NetlistOrigins {
+    /// One origin per generated line, before include expansion and plan cards.
+    pub generated: Vec<crate::netlist_gen::WrittenLine>,
+    /// Empty for a deck without includes. An in-memory line refers to the
+    /// generated deck with its optional configuration heading.
+    pub expansion: rspice_core::netlist::ExpandedLineMap,
+    pub hierarchy: crate::netlist_gen::EmissionMap,
+    pub models: rspice_model_library::ModelExecutionPlan,
+    pub model_sources: Vec<(
+        std::path::PathBuf,
+        rspice_vocabulary::product::ContentDigest,
+    )>,
+    pub model_hdl: Vec<crate::veriloga::ModelLibraryVerilogAFiles>,
+}
+
+/// Prepare the exact application run and retain the source information needed
+/// to publish it. No execution permit is issued, and no analysis is run.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepare_project_netlist<'a, R, A, W>(
+    inputs: &RunPreparationInputs<'a, R, A>,
+    execution_projection: rspice_design::projection::ConfigurationExecutionProjection,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+    limits: rspice_core::ResourceLimits,
+) -> Result<(PreparedRunSnapshot, NetlistOrigins), PreparationError>
+where
+    R: AsRef<rspice_results::run::SimulationRun<A>>,
+    A: AsRef<rspice_results::analysis_result::AnalysisResult<W>> + 'a,
+    W: AsRef<rspice_results::waveform::RetainedWaveform> + 'a,
+{
+    let (snapshot, origins) =
+        prepare_run_set(inputs, execution_projection, abort, &|_| {}, Some(limits))?;
+    Ok((snapshot, origins.expect("export requested provenance")))
+}
+
+fn prepare_run_set<'a, R, A, W>(
+    inputs: &RunPreparationInputs<'a, R, A>,
+    execution_projection: rspice_design::projection::ConfigurationExecutionProjection,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+    progress: &dyn Fn(super::PreparationProgress),
+    export_limits: Option<rspice_core::ResourceLimits>,
+) -> Result<(PreparedRunSnapshot, Option<NetlistOrigins>), PreparationError>
 where
     R: AsRef<rspice_results::run::SimulationRun<A>>,
     A: AsRef<rspice_results::analysis_result::AnalysisResult<W>> + 'a,
@@ -487,6 +539,15 @@ where
             })?,
         )
     };
+    if export_limits.is_some()
+        && (analysis_lines.len() != tasks.len()
+            || tasks.iter().any(|t| !t.dependencies().is_empty()))
+    {
+        return Err(PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            "A single exported deck cannot represent FFT, data-driven AC, or dependent analysis tasks",
+        ));
+    }
     let generated = crate::netlist_gen::generate_run_netlist(
         root_schematic,
         &analysis_lines,
@@ -572,13 +633,15 @@ where
     ) {
         netlist = crate::netlist_preparation::splice_before_terminal_end_card(&netlist, options);
     }
-    let (expanded_netlist, sealed_source_dependencies) =
-        expand_generated_dependencies_with_sealed_sources(
-            &netlist,
-            root_schematic.current_file(),
-            &inputs.include_search(),
-            Some(&sealed_models),
-        )?;
+    let mut expansion = rspice_core::netlist::ExpandedLineMap::default();
+    let (expanded_netlist, sealed_source_dependencies) = expand_generated_dependencies_mapped(
+        &netlist,
+        root_schematic.current_file(),
+        &inputs.include_search(),
+        Some(&sealed_models),
+        export_limits.map(|limits| (&mut expansion, limits)),
+        abort,
+    )?;
     netlist = measurements::materialize(
         &expanded_netlist,
         &plan_payload.specification_definitions,
@@ -639,6 +702,12 @@ where
         inputs.execution_limits(),
         abort,
     )? {
+        if export_limits.is_some() {
+            return Err(PreparationError::new(
+                PreparationStage::SourceChecks,
+                "Exporting saved bias loads is unsupported",
+            ));
+        }
         netlist = loads.joined(&netlist);
     }
     // The files the design's code models read, from beside its root sheet.
@@ -706,6 +775,44 @@ where
         root_schematic.current_file(),
     )?;
     let deck_temperature = hierarchy.parsed.options.temp;
+
+    let origins = if export_limits.is_some() {
+        if !measurement_references.is_empty() || !data_files.host_paths().is_empty() {
+            return Err(PreparationError::new(
+                PreparationStage::SourceChecks,
+                "A standalone deck cannot carry project measurement references or external data tables",
+            ));
+        }
+        let model_hdl = sealed_models
+            .reference_model_library_veriloga_authority()
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
+            .map(|authority| crate::veriloga::model_library_veriloga_files(&authority))
+            .transpose()
+            .map_err(|error| {
+                PreparationError::new(PreparationStage::ModelBindings, error.to_string())
+            })?
+            .unwrap_or_default();
+        let model_sources = sealed_models
+            .export_sources()
+            .iter()
+            .map(|(path, text)| {
+                (
+                    path.clone(),
+                    content_digest("rspice.model-source/v1", text.as_bytes()),
+                )
+            })
+            .collect();
+        Some(NetlistOrigins {
+            generated: generated.line_map,
+            expansion,
+            hierarchy: generated.emission_map.clone(),
+            models: model_execution_plan,
+            model_sources,
+            model_hdl,
+        })
+    } else {
+        None
+    };
 
     PreparedRunSnapshot::new_with_hierarchy(
         SnapshotParts {
@@ -788,7 +895,7 @@ where
         abort,
         progress,
     )
-    .map(|snapshot| snapshot.with_facts(stated, deck_temperature))
+    .map(|snapshot| (snapshot.with_facts(stated, deck_temperature), origins))
 }
 
 /// The configuration `projection` was elaborated under, named as `catalog`

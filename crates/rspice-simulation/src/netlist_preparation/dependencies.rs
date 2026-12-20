@@ -37,6 +37,29 @@ pub fn expand_generated_dependencies_with_sealed_sources(
     include_search: &IncludeSearchChain,
     sealed_sources: Option<&SealedModelExecutionSources>,
 ) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), PreparationError> {
+    expand_generated_dependencies_mapped(
+        source,
+        origin,
+        include_search,
+        sealed_sources,
+        None,
+        &rspice_core::NoAbort,
+    )
+}
+
+// Keep one include resolution pass. A project export also needs the provenance of
+// the actual expanded lines, including files nested under a section selection.
+pub(crate) fn expand_generated_dependencies_mapped(
+    source: &str,
+    origin: Option<&Path>,
+    include_search: &IncludeSearchChain,
+    sealed_sources: Option<&SealedModelExecutionSources>,
+    mapping: Option<(
+        &mut rspice_core::netlist::ExpandedLineMap,
+        rspice_core::ResourceLimits,
+    )>,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), PreparationError> {
     if !contains_external_include_directive(source) {
         return Ok((source.to_owned(), Vec::new()));
     }
@@ -44,7 +67,7 @@ pub fn expand_generated_dependencies_with_sealed_sources(
     #[cfg(target_arch = "wasm32")]
     {
         // The browser resolves only through the authenticated bundle.
-        let _ = include_search;
+        let _ = (include_search, mapping, abort);
         let origin = origin.ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::SourceChecks,
@@ -69,12 +92,26 @@ pub fn expand_generated_dependencies_with_sealed_sources(
         let owner = generated_source_owner(origin)?;
         let mut processor = IncludeProcessor::new(&owner);
         include_search.apply_to(&mut processor);
-        let expanded = processor.expand_content(source, &owner).map_err(|error| {
-            PreparationError::new(
-                PreparationStage::SourceChecks,
-                format!("Could not read the deck's includes: {error}"),
-            )
-        })?;
+        let expanded = if let Some((lines, limits)) = mapping {
+            processor = processor.with_resource_limits(limits);
+            let (expanded, origins) = processor
+                .expand_content_rewriting_with_line_map_and_abort(
+                    source,
+                    &owner,
+                    &mut |_, _| None,
+                    abort,
+                )
+                .map_err(|error| unread_dependency(error, &owner))?;
+            *lines = origins.in_memory(&owner);
+            expanded
+        } else {
+            processor.expand_content(source, &owner).map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::SourceChecks,
+                    format!("Could not read the deck's includes: {error}"),
+                )
+            })?
+        };
         Ok((expanded, processor.resolved_dependencies().to_vec()))
     }
 }

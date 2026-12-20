@@ -993,6 +993,10 @@ impl SealedModelExecutionSources {
         &self.changed_files
     }
 
+    pub(crate) fn export_sources(&self) -> &[(PathBuf, String)] {
+        &self.sources
+    }
+
     /// The model-library Verilog-A the reference selection's sections name:
     /// what a deck carrying the reference model cards installs.
     ///
