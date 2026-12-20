@@ -144,6 +144,11 @@ pub enum DigitalRunError {
         /// The participant's concrete failure or a connection protocol error.
         detail: String,
     },
+    /// A configured source, dependency, or expansion limit was reached.
+    SourceLimit {
+        limit: rspice_veriloga::preprocessor::SourceResourceLimit,
+        path: Option<std::path::PathBuf>,
+    },
     /// The front end could not compile the source.
     Compile {
         /// What the compiler reported.
@@ -311,6 +316,7 @@ impl fmt::Display for DigitalRunError {
             Self::ExternalExecution { detail } => {
                 write!(f, "shared digital execution failed: {detail}")
             }
+            Self::SourceLimit { limit, .. } => write!(f, "{limit}"),
             Self::Compile { detail } => write!(f, "the digital source did not compile: {detail}"),
             Self::NoDigitalContent { module } => write!(
                 f,
@@ -938,6 +944,12 @@ impl DigitalHost {
     /// starts. A fresh copy of this host keeps them.
     pub(crate) fn configure_effects(&mut self, config: HdlEffectsConfig) {
         self.effects.configure(config);
+    }
+
+    pub(super) fn capture_vcd(&mut self) -> Result<(), DigitalRunError> {
+        self.effects
+            .capture_vcd(&self.plan)
+            .map_err(|detail| DigitalRunError::Compile { detail })
     }
 
     /// The run's file options, which the analog instances beside the

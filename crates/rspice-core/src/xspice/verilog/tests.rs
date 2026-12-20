@@ -2848,3 +2848,75 @@ fn packed_row_indices_are_self_determined_and_never_wrap_into_other_rows() {
         "x x\nc852 4 2 8 1\n"
     );
 }
+
+#[test]
+fn observed_testbench_streams_sources_and_floor_aligned_time() {
+    let source = "\x60timescale 1ns/1ns\nmodule tb; reg k = 0; always #1 k = ~k;\ninitial #1 $display(\"%0d\", \x60N); endmodule\n";
+    let sink = crate::config::HdlOutputCollector::new();
+    let report = run_digital_testbench_observed(
+        &[("tb.v".into(), source.into())],
+        &HdlTestbenchOptions::default(),
+        TestbenchControl {
+            output: Some(&sink),
+            defines: &[("N".into(), Some("42".into()))],
+            end_seconds: Some(2.9e-9),
+            capture_vcd: true,
+            ..TestbenchControl::default()
+        },
+    )
+    .unwrap();
+    assert!(report.records.is_empty());
+    assert_eq!(report.end, HdlTestbenchEnd::TickCeiling);
+    assert_eq!(report.end_tick, 2);
+    let records = sink.take();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.text == "42\n" && r.origin.file == "tb.v" && r.origin.line == 3)
+    );
+    let vcd: String = records
+        .iter()
+        .filter(|r| matches!(r.stream, crate::config::HdlStream::File { handle: 0, .. }))
+        .map(|r| r.text.as_str())
+        .collect();
+    assert!(
+        vcd.contains("$scope module tb") && vcd.contains("#2\n") && !vcd.contains("#3\n"),
+        "{vcd}"
+    );
+}
+
+#[test]
+fn observed_testbench_polls_a_running_clock_and_refuses_competing_dumps() {
+    let source = "module tb; reg k = 0; always #1 k = ~k; endmodule\n";
+    let polls = std::sync::atomic::AtomicU32::new(0);
+    let cancelled = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 8;
+    let err = run_digital_testbench_observed(
+        &[("tb.v".into(), source.into())],
+        &HdlTestbenchOptions {
+            tick_ceiling: Some(90),
+            ..Default::default()
+        },
+        TestbenchControl {
+            cancelled: Some(&cancelled),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DigitalRunError::Scheduler(SchedulerError::Aborted)),
+        "{err}"
+    );
+    let err = run_digital_testbench_observed(
+        &[(
+            "tb.v".into(),
+            source.replace("always", "initial $dumpvars; always"),
+        )],
+        &HdlTestbenchOptions::default(),
+        TestbenchControl {
+            capture_vcd: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("$dump"), "{err}");
+}

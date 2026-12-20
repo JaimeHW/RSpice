@@ -1175,11 +1175,12 @@ impl Preprocessor {
     pub(crate) fn preprocess_verilog_testbench(
         &mut self,
         source: &str,
+        provider: &dyn SourceProvider,
     ) -> Result<PreprocessedSource, PreprocessorError> {
         use crate::keyword_sets::KeywordSet;
         let set = KeywordSet::Verilog2005;
         self.keyword_stack.push(set);
-        let result = self.preprocess_source_mapped(source);
+        let result = self.preprocess_mapped_with_provider(source, provider);
         self.keyword_stack.pop();
         let mut result = result?;
         result.prepend_source(
@@ -1195,6 +1196,14 @@ impl Preprocessor {
         &mut self,
         source: &str,
     ) -> Result<PreprocessedSource, PreprocessorError> {
+        self.preprocess_mapped_with_provider(source, &FileSystemSourceProvider)
+    }
+
+    pub(crate) fn preprocess_mapped_with_provider(
+        &mut self,
+        source: &str,
+        provider: &dyn SourceProvider,
+    ) -> Result<PreprocessedSource, PreprocessorError> {
         // A source with no file is one file of its own: whatever its
         // directives leave on the keyword stack ends with it.
         let (depth, floor, before) = (
@@ -1203,7 +1212,7 @@ impl Preprocessor {
             self.keyword_set(),
         );
         self.keyword_floor = depth;
-        let result = self.preprocess_source_with_provider(source, &FileSystemSourceProvider, 0);
+        let result = self.preprocess_source_with_provider(source, provider, 0);
         let after = self.keyword_set();
         self.keyword_stack.truncate(depth);
         self.keyword_floor = floor;

@@ -384,6 +384,8 @@ pub(crate) struct HdlFileOptions {
     /// `--hdl-unrestricted-io`: writes may leave the run directory.
     pub unrestricted: bool,
     pub store: Arc<HdlFileStore>,
+    /// A standalone runner can reserve its outputs and protect its inputs.
+    pub(crate) check_write: Option<super::super::TestbenchPathCheck>,
     /// The files earlier analyses of the run opened for writing.
     run: HdlRunFiles,
     /// This analysis, among the run's.
@@ -528,6 +530,7 @@ impl HdlFileOptions {
         };
         Self {
             run_directory: normalize(&run_directory),
+            check_write: None,
             unrestricted,
             store,
             run: HdlRunFiles::default(),
@@ -569,6 +572,9 @@ impl HdlFileOptions {
     pub(crate) fn resolve_write(&self, name: &str) -> Result<PathBuf, String> {
         let path = self.resolve_read(name)?;
         if self.unrestricted || self.confines(&path) {
+            if let Some(check) = self.check_write {
+                check(&path)?;
+            }
             return Ok(path);
         }
         Err(format!(

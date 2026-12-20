@@ -659,26 +659,39 @@ impl VerilogACompiler {
 
     #[doc(hidden)]
     pub fn prepare_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
-        let expanded = self
-            .configured_preprocessor()
-            .preprocess_source_mapped(source)
-            .map_err(CompileError::preprocess)?;
-        Ok(TestbenchUnit {
-            compiler: self,
-            expanded,
-        })
+        self.prepare_testbench_with_dependencies(source, false, None)
+            .0
     }
 
     /// Standalone digital testbench using IEEE 1364-2005 reserved words.
     pub fn prepare_verilog_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
-        let expanded = self
-            .configured_preprocessor()
-            .preprocess_verilog_testbench(source)
-            .map_err(CompileError::preprocess)?;
-        Ok(TestbenchUnit {
-            compiler: self,
-            expanded,
-        })
+        self.prepare_testbench_with_dependencies(source, true, None)
+            .0
+    }
+
+    /// Return physical include paths even on failure. A runner must not
+    /// publish a failure report over an input that caused that failure.
+    #[doc(hidden)]
+    pub fn prepare_testbench_with_dependencies(
+        &self,
+        source: &str,
+        verilog: bool,
+        provider: Option<&dyn preprocessor::SourceProvider>,
+    ) -> (CompileResult<TestbenchUnit<'_>>, Vec<std::path::PathBuf>) {
+        let provider = provider.unwrap_or(&preprocessor::FileSystemSourceProvider);
+        let mut preprocessor = self.configured_preprocessor();
+        let expanded = if verilog {
+            preprocessor.preprocess_verilog_testbench(source, provider)
+        } else {
+            preprocessor.preprocess_mapped_with_provider(source, provider)
+        };
+        let unit = expanded
+            .map(|expanded| TestbenchUnit {
+                compiler: self,
+                expanded,
+            })
+            .map_err(CompileError::preprocess);
+        (unit, preprocessor.take_dependencies())
     }
 
     /// Build a preprocessor configured from the compiler options.

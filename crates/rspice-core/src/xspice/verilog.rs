@@ -919,12 +919,71 @@ pub fn run_digital_testbench(
     sources: &[(std::path::PathBuf, String)],
     options: &HdlTestbenchOptions,
 ) -> Result<HdlTestbenchReport, DigitalRunError> {
+    run_digital_testbench_observed(sources, options, TestbenchControl::default())
+}
+
+/// A caller may protect an input or refuse a file a design opens for writing.
+pub type TestbenchPathCheck = fn(&std::path::Path) -> Result<(), String>;
+
+/// Invocation-specific services supplied by a standalone testbench runner.
+/// The default preserves the collecting API and the existing tick ceiling.
+#[derive(Default)]
+pub struct TestbenchControl<'a> {
+    /// Verilog preprocessor definitions for this compilation unit.
+    pub defines: &'a [(String, Option<String>)],
+    /// Inclusive stop time on the design's own time grid.
+    pub end_seconds: Option<f64>,
+    /// Stream records instead of retaining them in the completed report.
+    pub output: Option<&'a dyn crate::config::HdlOutputSink>,
+    /// Polled both between events and inside procedural loops.
+    pub cancelled: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// Stream the full VCD on file handle zero, leaving publication to the caller.
+    /// Mutually exclusive with the design's own dump tasks.
+    pub capture_vcd: bool,
+    /// Provider for bounded include reads and expansion.
+    pub provider: Option<&'a dyn rspice_veriloga::preprocessor::SourceProvider>,
+    /// Called for every physical include before the unit executes.
+    pub read_include: Option<TestbenchPathCheck>,
+    /// Called before design-authored file writes.
+    pub check_write: Option<TestbenchPathCheck>,
+}
+
+/// Execute a digital unit with optional live output and cancellation.
+pub fn run_digital_testbench_observed(
+    sources: &[(std::path::PathBuf, String)],
+    options: &HdlTestbenchOptions,
+    control: TestbenchControl<'_>,
+) -> Result<HdlTestbenchReport, DigitalRunError> {
+    let run = || execute_testbench(sources, options, &control);
+    match control.cancelled {
+        Some(hook) => rspice_veriloga_runtime::loop_abort::with_hook(hook, run),
+        None => run(),
+    }
+}
+
+fn execute_testbench(
+    sources: &[(std::path::PathBuf, String)],
+    options: &HdlTestbenchOptions,
+    control: &TestbenchControl<'_>,
+) -> Result<HdlTestbenchReport, DigitalRunError> {
+    let poll = || {
+        if control.cancelled.is_some_and(|cancelled| cancelled()) {
+            Err(DigitalRunError::Scheduler(
+                crate::xspice::event_scheduler::SchedulerError::Aborted,
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    poll()?;
     let mut unit = String::new();
     // Each file starts on its own line; a file's own line numbers are
     // recovered from where it starts in the unit.
     let mut starts = Vec::with_capacity(sources.len());
+    let mut lines = 0;
     for (path, text) in sources {
-        starts.push((unit.lines().count() as u32, path.display().to_string()));
+        starts.push((lines, path.display().to_string()));
+        lines += text.lines().count().max(1) as u32;
         unit.push_str(text);
         if !text.ends_with('\n') {
             unit.push('\n');
@@ -932,19 +991,32 @@ pub fn run_digital_testbench(
     }
     let compiler = VerilogACompiler::new(CompilerOptions {
         include_paths: options.include_dirs.clone(),
+        defines: control.defines.to_vec(),
         delay_select: compiler_delay_select(options.delay_select),
         icarus_extensions: options.icarus_extensions,
         ..CompilerOptions::default()
     });
     // An include may supply the entire design. Discover and compile the
     // roots in one expansion, retaining file and line for included calls.
-    let prepared = if options.verilog_mode {
-        compiler.prepare_verilog_testbench(&unit)
-    } else {
-        compiler.prepare_testbench(&unit)
+    let (prepared, dependencies) =
+        compiler.prepare_testbench_with_dependencies(&unit, options.verilog_mode, control.provider);
+    if let Some(check) = control.read_include {
+        for dependency in &dependencies {
+            check(dependency).map_err(|detail| DigitalRunError::ExternalExecution { detail })?;
+        }
     }
-    .map_err(|error| DigitalRunError::Compile {
-        detail: error.to_string(),
+    let prepared = prepared.map_err(|error| {
+        if let rspice_veriloga::CompileError::Preprocess(source) = &error
+            && let Some(limit) = source.resource_limit
+        {
+            return DigitalRunError::SourceLimit {
+                limit,
+                path: source.file.clone(),
+            };
+        }
+        DigitalRunError::Compile {
+            detail: error.to_string(),
+        }
     })?;
     let locate = |span: rspice_veriloga::canonical_ir::SourceSpanRef| {
         if span.source_file_id != 0 {
@@ -970,6 +1042,26 @@ pub fn run_digital_testbench(
             line: line - start + 1,
         })
     };
+    let compile_error = |error: rspice_veriloga::CompileError| {
+        use rspice_veriloga::CompileError;
+        let mut first = &error;
+        while let CompileError::Multiple(errors) = first {
+            let Some(next) = errors.first() else { break };
+            first = next;
+        }
+        let origin = match first {
+            CompileError::Lexer(e) => Some(e.span),
+            CompileError::Parser(e) => Some(e.span),
+            CompileError::Semantic(e) => Some(e.span),
+            _ => None,
+        }
+        .and_then(|span| locate(span.into()));
+        let detail = match origin {
+            Some(origin) => format!("{}:{}: {error}", origin.file, origin.line),
+            None => error.to_string(),
+        };
+        DigitalRunError::Compile { detail }
+    };
     let mut plans = Vec::new();
     let (declared, mut instantiated) = declared_modules(prepared.source(), options)?;
     // A unit that declares no module still goes through the front end: a
@@ -978,11 +1070,7 @@ pub fn run_digital_testbench(
     if declared.is_empty() {
         match prepared.compile(None) {
             Err(rspice_veriloga::CompileError::ModuleSelection(_)) | Ok(_) => {}
-            Err(error) => {
-                return Err(DigitalRunError::Compile {
-                    detail: error.to_string(),
-                });
-            }
+            Err(error) => return Err(compile_error(error)),
         }
     }
     // A module the source instantiates is compiled inside its root, never as
@@ -992,12 +1080,8 @@ pub fn run_digital_testbench(
         .into_iter()
         .filter(|module| !instantiated.contains(module))
     {
-        let artifact =
-            prepared
-                .compile(Some(&module))
-                .map_err(|error| DigitalRunError::Compile {
-                    detail: error.to_string(),
-                })?;
+        poll()?;
+        let artifact = prepared.compile(Some(&module)).map_err(compile_error)?;
         if !artifact.mir.equations.is_empty() || !artifact.digital.absdelta.is_empty() {
             return Err(DigitalRunError::MixedSignalModule {
                 module,
@@ -1080,15 +1164,17 @@ pub fn run_digital_testbench(
     } else {
         effects::files::HdlFileTarget::Memory
     };
+    let mut files = effects::files::HdlFileOptions::new(
+        options.run_directory.as_deref(),
+        options.unrestricted_io,
+        Arc::new(effects::files::HdlFileStore::new(target)),
+    );
+    files.check_write = control.check_write;
     host.configure_effects(effects::HdlEffectsConfig {
         delay_select: options.delay_select,
         plusargs: options.plusargs.clone(),
         seed: options.seed,
-        files: effects::files::HdlFileOptions::new(
-            options.run_directory.as_deref(),
-            options.unrestricted_io,
-            Arc::new(effects::files::HdlFileStore::new(target)),
-        ),
+        files,
     });
     if !options.path_delays {
         host.drop_path_delays();
@@ -1098,14 +1184,47 @@ pub fn run_digital_testbench(
     }
     host.set_reverse_active(options.schedule == HdlSchedule::ReverseActive);
     host.set_staged_start(true);
+    if control.capture_vcd {
+        host.capture_vcd()?;
+    }
+    let ceiling = match (options.tick_ceiling, control.end_seconds) {
+        (Some(_), Some(_)) => {
+            return Err(DigitalRunError::Compile {
+                detail: "supply either a tick ceiling or a stop time".into(),
+            });
+        }
+        (_, Some(seconds)) => resolution.seconds_to_floor_ticks(seconds)?,
+        (ticks, None) => ticks.unwrap_or(u64::MAX),
+    };
+    poll()?;
     host.start()?;
-    let ceiling = options.tick_ceiling.unwrap_or(u64::MAX);
     let mut end_tick = 0;
     let mut end = HdlTestbenchEnd::Quiescent;
     // Every step is accepted: its output is released, and its file writes
     // land, as it ends.
-    let mut records = host.drain_hdl_output();
+    let mut records = Vec::new();
+    let mut release = |batch: Vec<crate::config::HdlOutputRecord>| {
+        for mut record in batch {
+            record.point = crate::config::HdlPoint::Transient {
+                time: record.seconds,
+            };
+            // The unit's lines back to each file's own.
+            if record.origin.line > 0 && record.origin.file == "<input>" {
+                let line = record.origin.line - 1;
+                if let Some((start, file)) = starts.iter().rev().find(|(start, _)| *start <= line) {
+                    record.origin.file = file.clone();
+                    record.origin.line = line - start + 1;
+                }
+            }
+            match control.output {
+                Some(sink) => sink.emit(&record),
+                None => records.push(record),
+            }
+        }
+    };
+    release(host.drain_hdl_output());
     while host.hdl_finish().is_none() {
+        poll()?;
         let Some(next) = host.next_tick() else {
             break;
         };
@@ -1114,7 +1233,7 @@ pub fn run_digital_testbench(
             break;
         }
         host.advance_to(next)?;
-        records.append(&mut host.drain_hdl_output());
+        release(host.drain_hdl_output());
         end_tick = next;
     }
     let finish = host.hdl_finish().cloned();
@@ -1128,20 +1247,7 @@ pub fn run_digital_testbench(
     }
     let end_seconds = resolution.ticks_to_seconds(end_tick)?;
     host.end_hdl_run(end_tick, end_seconds);
-    records.append(&mut host.drain_hdl_output());
-    for record in &mut records {
-        record.point = crate::config::HdlPoint::Transient {
-            time: record.seconds,
-        };
-        // The unit's lines back to each file's own.
-        if record.origin.line > 0 && record.origin.file == "<input>" {
-            let line = record.origin.line - 1;
-            if let Some((start, file)) = starts.iter().rev().find(|(start, _)| *start <= line) {
-                record.origin.file = file.clone();
-                record.origin.line = line - start + 1;
-            }
-        }
-    }
+    release(host.drain_hdl_output());
     let severities = host.hdl_severities();
     Ok(HdlTestbenchReport {
         records,

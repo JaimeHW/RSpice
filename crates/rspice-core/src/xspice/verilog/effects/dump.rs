@@ -126,6 +126,9 @@ pub(crate) struct Dump {
     pub name: Option<String>,
     pub path: Option<PathBuf>,
     pub phase: DumpPhase,
+    /// Standalone runs can deliver the dump to the caller's staged file.
+    #[serde(skip)]
+    external: bool,
     pub vars: Vec<DumpVar>,
     /// Signal to the variable dumping it, for the change hook.
     #[serde(skip)]
@@ -168,6 +171,7 @@ impl Clone for Dump {
             name,
             path,
             phase,
+            external,
             vars,
             by_signal,
             dirty,
@@ -186,6 +190,7 @@ impl Clone for Dump {
             name: name.clone(),
             path: path.clone(),
             phase: *phase,
+            external: *external,
             vars: vars.clone(),
             by_signal: Arc::clone(by_signal),
             dirty: dirty.clone(),
@@ -207,6 +212,7 @@ impl Clone for Dump {
             name,
             path,
             phase,
+            external,
             vars,
             by_signal,
             dirty,
@@ -224,6 +230,7 @@ impl Clone for Dump {
         name.clone_from(&source.name);
         path.clone_from(&source.path);
         *phase = source.phase;
+        *external = source.external;
         vars.clone_from(&source.vars);
         by_signal.clone_from(&source.by_signal);
         dirty.clone_from(&source.dirty);
@@ -247,6 +254,7 @@ impl Default for Dump {
             name: None,
             path: None,
             phase: DumpPhase::Idle,
+            external: false,
             vars: Vec::new(),
             by_signal: Arc::default(),
             dirty: Vec::new(),
@@ -857,6 +865,38 @@ fn publish(
 }
 
 impl HdlEffects {
+    /// The same scope scan and end-of-tick observer as an unrestricted
+    /// $dumpvars, without a second writer opening a design-owned file.
+    pub(crate) fn capture_vcd(&mut self, plan: &CanonicalDigitalPlan) -> Result<(), String> {
+        if plan.system_calls.iter().any(|call| {
+            matches!(
+                call.kind,
+                Kind::Dumpfile
+                    | Kind::Dumpvars
+                    | Kind::Dumpon
+                    | Kind::Dumpoff
+                    | Kind::Dumpall
+                    | Kind::Dumplimit
+                    | Kind::Dumpflush
+            )
+        }) {
+            return Err(
+                "an external VCD and design-authored $dump tasks cannot share a run".into(),
+            );
+        }
+        let tree = DumpTree::new(plan);
+        let mut vars = BTreeMap::new();
+        for &root in &tree.roots {
+            self.scan_dump_scope(plan, None, None, (&tree, root), usize::MAX, &mut vars);
+        }
+        if self.dump.vars.is_empty() {
+            return Err("no signals to trace in the selected design".into());
+        }
+        self.dump.external = true;
+        self.dump.phase = DumpPhase::Selecting(0);
+        Ok(())
+    }
+
     /// One of the dump tasks.
     pub(super) fn dump_task(
         &mut self,
@@ -1068,7 +1108,7 @@ impl HdlEffects {
                 }
                 None => {
                     let depth = self.open_dump_scopes(&tree, scope.parent);
-                    self.scan_dump_scope(plan, site, clock, (&tree, node), levels, &mut vars);
+                    self.scan_dump_scope(plan, Some(site), clock, (&tree, node), levels, &mut vars);
                     self.close_dump_scopes(depth);
                 }
             }
@@ -1103,7 +1143,7 @@ impl HdlEffects {
     fn scan_dump_scope(
         &mut self,
         plan: &CanonicalDigitalPlan,
-        site: &DigitalSystemCall,
+        site: Option<&DigitalSystemCall>,
         clock: Option<DigitalClock>,
         (tree, node): (&DumpTree, usize),
         levels: usize,
@@ -1111,7 +1151,7 @@ impl HdlEffects {
     ) {
         let scope = &tree.nodes[node];
         let again = !self.dump.scanned.insert(scope.path.clone());
-        if again {
+        if again && let Some(site) = site {
             self.warn(
                 plan,
                 site,
@@ -1242,6 +1282,10 @@ impl HdlEffects {
         clock: Option<DigitalClock>,
         text: String,
     ) {
+        if self.dump.external {
+            self.dump_record(plan, site, clock, text);
+            return;
+        }
         let Some(path) = self.dump.path.clone() else {
             return;
         };
@@ -1413,30 +1457,32 @@ impl HdlEffects {
         clock: Option<DigitalClock>,
         tick: u64,
     ) {
-        let name = self
-            .dump
-            .name
-            .get_or_insert_with(|| DEFAULT_FILE.to_owned())
-            .clone();
-        let options = self.config.files.clone();
-        let path = match options.resolve_write(&name) {
-            Ok(path) if options.store.can_create(&path) => path,
-            Ok(_) => {
-                self.dump.phase = DumpPhase::Stopped;
-                self.warn_unsited(clock, &format!("$dumpfile: cannot create `{name}`"));
-                return;
-            }
-            Err(message) => {
-                self.dump.phase = DumpPhase::Stopped;
-                self.warn_unsited(clock, &format!("$dumpfile: {message}"));
-                return;
-            }
-        };
-        self.files.journal(FileOp::Create {
-            path: path.clone(),
-            truncate: true,
-        });
-        self.dump.path = Some(path);
+        if !self.dump.external {
+            let name = self
+                .dump
+                .name
+                .get_or_insert_with(|| DEFAULT_FILE.to_owned())
+                .clone();
+            let options = self.config.files.clone();
+            let path = match options.resolve_write(&name) {
+                Ok(path) if options.store.can_create(&path) => path,
+                Ok(_) => {
+                    self.dump.phase = DumpPhase::Stopped;
+                    self.warn_unsited(clock, &format!("$dumpfile: cannot create `{name}`"));
+                    return;
+                }
+                Err(message) => {
+                    self.dump.phase = DumpPhase::Stopped;
+                    self.warn_unsited(clock, &format!("$dumpfile: {message}"));
+                    return;
+                }
+            };
+            self.files.journal(FileOp::Create {
+                path: path.clone(),
+                truncate: true,
+            });
+            self.dump.path = Some(path);
+        }
         self.dump.phase = DumpPhase::Dumping;
         self.dump.last = vec![None; self.dump.vars.len()];
         self.dump.reindex();
