@@ -45,16 +45,34 @@ impl ResultSnapshot {
 
     /// Touchstone filenames can supply the port count. Validate the same bytes
     /// under the proposed destination name before copying them there.
-    pub(crate) fn touchstone_at(&self, path: &Path) -> Result<ImportedResult, CliError> {
-        let table = touchstone::parse(path, self.bytes(), self.limits, None)?;
-        validate_result(path, table.into(), self.limits)
+    pub(crate) fn touchstone_at(&self, path: &Path) -> Result<ImportedSections, CliError> {
+        let sections = touchstone::sections(
+            path,
+            self.bytes(),
+            self.limits,
+            SectionRequest::Compare(None),
+        )?;
+        self.validate(path, sections)
     }
 
-    pub(crate) fn load(&self, section: Option<&str>) -> Result<ImportedResult, CliError> {
+    fn validate(
+        &self,
+        path: &Path,
+        mut sections: ImportedSections,
+    ) -> Result<ImportedSections, CliError> {
+        sections.included = sections
+            .included
+            .into_iter()
+            .map(|(name, value)| Ok((name, validate_result(path, value, self.limits)?)))
+            .collect::<Result<_, CliError>>()?;
+        Ok(sections)
+    }
+
+    pub(crate) fn load(&self, section: Option<&str>) -> Result<ImportedSections, CliError> {
         let path = self.path();
         let limits = self.limits;
         let format = detect_format(path);
-        let section = section.filter(|_| supports_sections(format));
+        let request = SectionRequest::Compare(section);
         let text = || {
             std::str::from_utf8(self.bytes()).map_err(|error| CliError::InputReadError {
                 path: path.to_owned(),
@@ -65,7 +83,7 @@ impl ResultSnapshot {
             Source::Hdf5(file) => {
                 let readback = crate::hdf5::read_hdf5_sections_from_file_with_limits(file, limits)
                     .map_err(|error| hdf5_read_error(path, error))?;
-                hdf5_result(path, readback, section)?
+                hdf5_sections(path, readback, request)?
             }
             Source::Bytes(bytes) => match format {
                 InputFormat::Raw | InputFormat::RawAscii => {
@@ -73,17 +91,24 @@ impl ResultSnapshot {
                         bytes, limits,
                     )
                     .map_err(|error| raw_read_error(path, error))?;
-                    raw_result(path, file, section, limits)?
+                    let file = stepped_runs_as_sections(path, file);
+                    raw_sections(path, file, request, limits)?
                 }
-                InputFormat::Csv => parse_delimited(path, text()?, ',', limits)?,
-                InputFormat::Tsv => parse_delimited(path, text()?, '\t', limits)?,
-                InputFormat::Json => parse_json(path, text()?, limits)?,
+                InputFormat::Csv => {
+                    ImportedSections::single(parse_delimited(path, text()?, ',', limits)?)
+                }
+                InputFormat::Tsv => {
+                    ImportedSections::single(parse_delimited(path, text()?, '\t', limits)?)
+                }
+                InputFormat::Json => ImportedSections::single(parse_json(path, text()?, limits)?),
                 InputFormat::Vcd => {
                     let document = rspice_core::io::vcd::parse_vcd_bytes_with_limits(bytes, limits)
                         .map_err(|error| crate::commands::vcd_io::read_error(path, error))?;
-                    crate::commands::vcd_io::vcd_table(path, document, limits)?.into()
+                    ImportedSections::single(
+                        crate::commands::vcd_io::vcd_table(path, document, limits)?.into(),
+                    )
                 }
-                InputFormat::Touchstone => touchstone::parse(path, bytes, limits, section)?.into(),
+                InputFormat::Touchstone => touchstone::sections(path, bytes, limits, request)?,
                 InputFormat::Hdf5 => unreachable!("HDF5 snapshots own their reader"),
                 InputFormat::Rsr => {
                     return Err(conversion_error(
@@ -94,6 +119,6 @@ impl ResultSnapshot {
                 }
             },
         };
-        validate_result(path, result, limits)
+        self.validate(path, result)
     }
 }

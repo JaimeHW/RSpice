@@ -117,7 +117,7 @@ fn hdf5(path: &Path, second_family: &str, second: &[f64]) {
 }
 
 #[test]
-fn raw_requires_selection_and_validates_the_unselected_tail() {
+fn raw_compares_matching_sections_and_validates_the_unselected_tail() {
     let dir = test_dir("raw_sections");
     let left = dir.join("left.raw");
     let right = dir.join("right.raw");
@@ -133,11 +133,28 @@ fn raw_requires_selection_and_validates_the_unselected_tail() {
         args.extend_from_slice(flags);
         cli(&args)
     };
-    let ambiguous = compare(&[]);
-    assert!(!ambiguous.status.success(), "{ambiguous:?}");
-    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("2 result sections"));
-    assert!(compare(&["--section", "first"]).status.success());
+    let all = compare(&[]);
+    assert_eq!(all.status.code(), Some(3), "{all:?}");
+    let report: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(report["sections"]["matched"]["count"], 2);
+    assert_eq!(report["differences"][0]["section"], "second");
+    let selected = compare(&["--section", "first"]);
+    assert!(selected.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
+    assert_eq!(report["sections"]["matched"]["names"][0], "first");
+    assert_eq!(report["sections"]["excluded_result"]["names"][0], "second");
     assert_eq!(compare(&["--section", "2"]).status.code(), Some(3));
+    std::fs::write(&right, raw_plot("second", 2.0) + &raw_plot("first", 1.0)).unwrap();
+    assert!(compare(&[]).status.success());
+    let original = std::fs::read(&right).unwrap();
+    std::fs::write(&left, raw_plot("first", 1.0)).unwrap();
+    for flags in [
+        &["--ignore-missing"][..],
+        &["--bless", "--ignore-missing"][..],
+    ] {
+        assert_eq!(compare(flags).status.code(), Some(3));
+        assert_eq!(std::fs::read(&right).unwrap(), original);
+    }
     std::fs::write(
         &right,
         raw_plot("first", 1.0) + "Title: truncated second plot\n",
@@ -160,6 +177,61 @@ fn raw_requires_selection_and_validates_the_unselected_tail() {
 }
 
 #[test]
+fn default_noise_comparison_verifies_integrated_totals_on_their_own_axis() {
+    let dir = test_dir("noise_totals");
+    let deck = dir.join("noise.cir");
+    let raw = dir.join("noise.raw");
+    let changed = dir.join("changed.raw");
+    std::fs::write(
+        &deck,
+        "* noise\niin out 0 ac 1\nr1 out 0 1k\n.noise v(out) iin dec 1 10 1k\n.end\n",
+    )
+    .unwrap();
+    let run = cli(&[
+        "run",
+        deck.to_str().unwrap(),
+        "-f",
+        "ascii",
+        "-o",
+        raw.to_str().unwrap(),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let data = std::fs::read_to_string(&raw).unwrap();
+    let (header, row) = data.trim_end().rsplit_once('\n').unwrap();
+    let mut fields: Vec<_> = row.split_whitespace().collect();
+    fields[1] = "9.0e-7";
+    std::fs::write(&changed, format!("{header}\n{}\n", fields.join("\t"))).unwrap();
+    for (flags, status) in [
+        (&[][..], 3),
+        (&["--section", "2"][..], 3),
+        (&["--section", "1"][..], 0),
+    ] {
+        let mut args = vec![
+            "compare",
+            changed.to_str().unwrap(),
+            raw.to_str().unwrap(),
+            "--abstol",
+            "0",
+            "--reltol",
+            "0",
+            "--json",
+        ];
+        args.extend_from_slice(flags);
+        let compared = cli(&args);
+        assert_eq!(compared.status.code(), Some(status), "{compared:?}");
+        let report: serde_json::Value = serde_json::from_slice(&compared.stdout).unwrap();
+        if status == 3 {
+            assert_eq!(report["differences"][0]["section"], "Integrated Noise");
+            assert_eq!(report["differences"][0]["variable"], "v(onoise_total)");
+        }
+        if flags.is_empty() {
+            assert_eq!(report["sections"]["details"][0]["num_points"], 3);
+            assert_eq!(report["sections"]["details"][1]["num_points"], 1);
+        }
+    }
+}
+
+#[test]
 fn repeated_hdf5_families_are_selected_by_group_and_all_sections_are_validated() {
     let dir = test_dir("hdf5_sections");
     let left = dir.join("left.h5");
@@ -168,8 +240,14 @@ fn repeated_hdf5_families_are_selected_by_group_and_all_sections_are_validated()
     for family in ["transient", "dc_sweep"] {
         hdf5(&left, family, &[2.0, 2.0]);
         hdf5(&right, family, &[99.0, 99.0]);
+        assert_eq!(
+            cli(&["compare", left.to_str().unwrap(), right.to_str().unwrap()])
+                .status
+                .code(),
+            Some(3)
+        );
         assert!(
-            !cli(&["compare", left.to_str().unwrap(), right.to_str().unwrap()])
+            cli(&["compare", left.to_str().unwrap(), left.to_str().unwrap()])
                 .status
                 .success()
         );

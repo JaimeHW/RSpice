@@ -87,6 +87,27 @@ fn noise_uses_its_own_selected_frequency_grid() {
         .find(|signal| signal["name"] == "noise_reference_temperature")
         .unwrap();
     assert_eq!(temperature["values"], serde_json::json!([290.0, 290.0]));
+    let changed = dir.join("changed.s2p");
+    let content = std::fs::read_to_string(&input)
+        .unwrap()
+        .replace("2 3 0.2", "2 4 0.2");
+    std::fs::write(&changed, content).unwrap();
+    let compare = |flags: &[&str]| {
+        let mut args = vec![
+            "compare",
+            changed.to_str().unwrap(),
+            input.to_str().unwrap(),
+            "--json",
+        ];
+        args.extend_from_slice(flags);
+        cli(&args)
+    };
+    assert!(compare(&["--section", "network"]).status.success());
+    let all = compare(&[]);
+    assert_eq!(all.status.code(), Some(3), "{all:?}");
+    let report: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(report["differences"][0]["section"], "noise");
+    assert_eq!(report["differences"][0]["variable"], "Fmin");
 }
 
 #[test]

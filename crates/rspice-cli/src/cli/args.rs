@@ -980,7 +980,7 @@ pub struct ConvertArgs {
 /// Arguments for the `compare` subcommand
 #[derive(Args, Debug)]
 pub struct CompareArgs {
-    /// RAW/HDF5/Touchstone section (exact name or one-based index); required for multiple results
+    /// Limit comparison to one RAW/HDF5/Touchstone section by exact name or one-based index
     #[arg(long, value_name = "NAME_OR_INDEX")]
     pub section: Option<String>,
 

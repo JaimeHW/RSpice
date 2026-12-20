@@ -367,6 +367,63 @@ fn validate_values(path: &Path, signal: &str, part: &str, values: &[f64]) -> Res
     Ok(())
 }
 
+/// Comparison can consume an entire container. Other readers require one
+/// projection, with the historical spectrum default for noise conversion.
+#[derive(Clone, Copy)]
+enum SectionRequest<'a> {
+    Single(Option<&'a str>),
+    Compare(Option<&'a str>),
+}
+
+pub(crate) struct ImportedSections {
+    pub(super) included: Vec<(String, ImportedResult)>,
+    pub(super) excluded: Vec<String>,
+}
+
+impl ImportedSections {
+    pub(super) fn single(result: ImportedResult) -> Self {
+        Self {
+            included: vec![(String::new(), result)],
+            excluded: Vec::new(),
+        }
+    }
+
+    fn into_one(self) -> ImportedResult {
+        self.included
+            .into_iter()
+            .next()
+            .expect("selected one result")
+            .1
+    }
+
+    fn read<T>(
+        path: &Path,
+        names: Vec<String>,
+        sections: impl IntoIterator<Item = T>,
+        request: SectionRequest<'_>,
+        mut read: impl FnMut(usize, T) -> Result<ImportedResult, CliError>,
+    ) -> Result<Self, CliError> {
+        let labels: Vec<_> = names.iter().map(String::as_str).collect();
+        let selected = match request {
+            SectionRequest::Compare(None) if !names.is_empty() => None,
+            SectionRequest::Single(None) if spectrum_with_its_totals(&labels).is_some() => Some(0),
+            SectionRequest::Single(section) | SectionRequest::Compare(section) => {
+                Some(select_section(path, &labels, section)?)
+            }
+        };
+        let mut included = Vec::new();
+        let mut excluded = Vec::new();
+        for (index, (name, data)) in names.into_iter().zip(sections).enumerate() {
+            if selected.is_none_or(|chosen| chosen == index) {
+                included.push((name, read(index, data)?));
+            } else {
+                excluded.push(name);
+            }
+        }
+        Ok(Self { included, excluded })
+    }
+}
+
 /// The default is safe only when the container carries one result. Names are
 /// exact; a one-based index can disambiguate repeated names in a RAW file.
 pub(super) fn select_section(
@@ -397,6 +454,7 @@ pub(super) fn select_section(
     let available = names
         .iter()
         .enumerate()
+        .take(100)
         .map(|(index, name)| format!("{}: {name}", index + 1))
         .collect::<Vec<_>>()
         .join(", ");
@@ -529,29 +587,40 @@ pub(super) fn raw_result(
     section: Option<&str>,
     resource_limits: rspice_core::ResourceLimits,
 ) -> Result<ImportedResult, CliError> {
+    raw_sections(path, file, SectionRequest::Single(section), resource_limits)
+        .map(ImportedSections::into_one)
+}
+
+fn raw_sections(
+    path: &Path,
+    file: rspice_core::io::ltspice_raw::RawFile,
+    request: SectionRequest<'_>,
+    resource_limits: rspice_core::ResourceLimits,
+) -> Result<ImportedSections, CliError> {
     validate_raw_coordinates(path, &file)?;
     rspice_core::execution::decode_event_plots(&file)
         .map_err(|error| conversion_error(path, error))?;
     let mut fft_plots = decode_raw_fft_plots(path, &file, resource_limits)?;
-    let names: Vec<_> = file
+    let names = file
         .plots
         .iter()
-        .map(|plot| plot.header.plotname.as_str())
+        .map(|plot| plot.header.plotname.clone())
         .collect();
-    let index = match (section, spectrum_with_its_totals(&names)) {
-        (None, Some(spectrum)) => spectrum,
-        _ => select_section(path, &names, section)?,
-    };
-    let data = file
-        .plots
-        .into_iter()
-        .nth(index)
-        .expect("selected existing plot");
+    ImportedSections::read(path, names, file.plots, request, |index, data| {
+        raw_plot(path, data, fft_plots.remove(&index))
+    })
+}
+
+fn raw_plot(
+    path: &Path,
+    data: rspice_core::io::ltspice_raw::RawWaveformData,
+    fft: Option<crate::commands::run::FftBundle>,
+) -> Result<ImportedResult, CliError> {
     // The units an import of this plot shows: its table metadata's, or the SI unit each
     // declared quantity is.
     let units = rspice_formats::spice_raw::raw_plot_units(&data)
         .map_err(|error| conversion_error(path, error))?;
-    if let Some(fft) = fft_plots.remove(&index) {
+    if let Some(fft) = fft {
         return Ok(ImportedResult::Fft(fft));
     }
 
@@ -1228,21 +1297,26 @@ fn hdf5_result(
     readback: crate::hdf5::Hdf5Readback,
     section: Option<&str>,
 ) -> Result<ImportedResult, CliError> {
+    hdf5_sections(path, readback, SectionRequest::Single(section)).map(ImportedSections::into_one)
+}
+
+fn hdf5_sections(
+    path: &Path,
+    readback: crate::hdf5::Hdf5Readback,
+    request: SectionRequest<'_>,
+) -> Result<ImportedSections, CliError> {
     let crate::hdf5::Hdf5Readback { metadata, sections } = readback;
-    let names: Vec<_> = sections.iter().map(|(name, _)| name.as_str()).collect();
-    let index = select_section(path, &names, section)?;
-    let (_, mut data) = sections
-        .into_iter()
-        .nth(index)
-        .expect("selected existing section");
-    data.title = metadata.title;
-    data.identity = metadata.identity;
-    if let Some(fft) = data.fft.take() {
-        return crate::commands::run::FftBundle::from_section(fft)
-            .map(ImportedResult::Fft)
-            .map_err(|error| conversion_error(path, error));
-    }
-    hdf5_table(path, data).map(Into::into)
+    let (names, entries): (Vec<_>, Vec<_>) = sections.into_iter().unzip();
+    ImportedSections::read(path, names, entries, request, |_, mut data| {
+        data.title.clone_from(&metadata.title);
+        data.identity.clone_from(&metadata.identity);
+        if let Some(fft) = data.fft.take() {
+            return crate::commands::run::FftBundle::from_section(fft)
+                .map(ImportedResult::Fft)
+                .map_err(|error| conversion_error(path, error));
+        }
+        hdf5_table(path, data).map(Into::into)
+    })
 }
 
 fn hdf5_table(path: &Path, data: crate::hdf5::Hdf5SimulationData) -> Result<ExportTable, CliError> {

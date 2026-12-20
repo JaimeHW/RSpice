@@ -723,6 +723,14 @@ contract:
 | `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone container (see `convert`) |
 | `--bless` | Accept the result as the new golden |
 
+By default, comparison verifies every golden section in RAW, HDF5 and
+Touchstone containers. Sections match by exact name and occurrence. Each
+uses its own coordinate grid, so a noise comparison checks the spectrum
+and the integrated totals separately. Use `--section` for one section,
+including comparison against an extracted CSV. The JSON `sections` report
+lists matched, excluded, missing and untested sections with details for
+the first 100 matched sections. Point counts sum across those compared.
+
 JSON `coverage` gives the first and last coordinates on each side and lists
 matched, excluded, missing and untested signals. Each list counts every item
 and names the first 100. The `raw_passed` flag records the outcome before

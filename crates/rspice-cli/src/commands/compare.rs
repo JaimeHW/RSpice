@@ -9,7 +9,8 @@ use crate::cli::{CliError, Config, OutputFormat, map_atomic_output_error};
 use crate::commands::export_table::ColumnData;
 use crate::commands::publish;
 use crate::commands::waveform_io::{
-    ImportedResult, ResultSnapshot, detect_format, load_result_selected, supports_sections,
+    ImportedResult, ImportedSections, ResultSnapshot, detect_format, load_result_selected,
+    supports_sections,
 };
 
 mod availability;
@@ -19,8 +20,10 @@ mod evidence;
 mod fft;
 mod interpolation;
 mod monte_carlo;
+mod sections;
 mod selection;
 mod store_bless;
+use sections::{ComparisonInput, compare_data, comparison_data};
 use selection::{parse_variable_name, variable_name_matches};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -75,6 +78,7 @@ impl Default for CompareArgs {
 /// Comparison result
 #[derive(Debug, Default)]
 pub struct CompareResult {
+    sections: sections::SectionReport,
     coverage: Coverage,
     waived_count: usize,
     waived_problems: Vec<Waiver>,
@@ -103,7 +107,7 @@ pub struct CompareResult {
 }
 
 /// Keep report size independent of the number of probes or waived issues.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 struct SignalList {
     count: usize,
     names: Vec<String>,
@@ -118,7 +122,7 @@ impl SignalList {
     }
 }
 
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 struct Coverage {
     matched: SignalList,
     excluded: SignalList,
@@ -138,6 +142,7 @@ struct Waiver {
 /// A single difference between result and golden
 #[derive(Debug)]
 pub struct Difference {
+    section: Option<String>,
     /// Variable name
     pub variable: String,
     /// Point index
@@ -212,6 +217,7 @@ impl CompareResult {
             self.num_differences += 1;
             if self.differences.len() < 10 {
                 self.differences.push(Difference {
+                    section: None,
                     variable: variable.to_string(),
                     index,
                     result_value: result,
@@ -324,13 +330,6 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         args.section.as_deref(),
     )?;
 
-    if args.bless
-        && let (ComparisonData::Waveform(candidate), ComparisonData::Waveform(reference)) =
-            (&result_data, &golden_data)
-    {
-        validate_promotion_coverage(candidate, reference, &args)?;
-    }
-
     // Perform comparison
     let cmp_result = compare_data(&result_data, &golden_data, &args)?;
 
@@ -399,7 +398,7 @@ fn validate_compare_tolerance(name: &str, value: f64) -> Result<(), CliError> {
 /// Promote the result file to the new golden reference.
 fn bless_golden(
     result: &ResultSnapshot,
-    candidate: &ComparisonData,
+    candidate: &ComparisonInput,
     golden: &std::path::Path,
     quiet: bool,
     why: &str,
@@ -429,9 +428,7 @@ fn bless_golden(
             .map_err(|error| invalid_destination(error.to_string()))?;
         // This is an artifact-identity check, independent of probe selection,
         // comparison tolerances, interpolation, and truncation allowances.
-        if !matches!((candidate, &destination),
-            (ComparisonData::Waveform(original), ComparisonData::Waveform(promoted)) if original == promoted
-        ) {
+        if !candidate.same_tables(&destination) {
             return Err(invalid_destination(
                 "the destination filename changes the decoded network".into(),
             ));
@@ -458,7 +455,7 @@ enum ComparisonData {
     Fft(Box<crate::commands::run::FftBundle>),
 }
 
-fn compare_data(
+fn compare_section(
     result: &ComparisonData,
     golden: &ComparisonData,
     args: &CompareArgs,
@@ -476,6 +473,9 @@ fn compare_data(
     }
     match (result, golden) {
         (ComparisonData::Waveform(result), ComparisonData::Waveform(golden)) => {
+            if args.bless {
+                validate_promotion_coverage(result, golden, args)?;
+            }
             compare_waveforms(result, golden, args)
         }
         (ComparisonData::Fft(result), ComparisonData::Fft(golden)) => {
@@ -537,7 +537,7 @@ fn validate_promotion_coverage(
 /// A blessed baseline must pass the same selection when compared to itself.
 /// Missing or ambiguous requested probes cannot become an accepted reference.
 fn validate_bless_candidate(
-    candidate: &ComparisonData,
+    candidate: &ComparisonInput,
     args: &CompareArgs,
 ) -> Result<CompareResult, CliError> {
     let strict = CompareArgs {
@@ -625,23 +625,26 @@ fn load_comparison_data(
     path: &std::path::Path,
     resource_limits: rspice_core::ResourceLimits,
     section: Option<&str>,
-) -> Result<ComparisonData, CliError> {
+) -> Result<ComparisonInput, CliError> {
     let format = detect_format(path);
     if format == crate::cli::InputFormat::Rsr {
         let table = crate::commands::store_input::comparison_table(path, resource_limits)?;
         let data =
             crate::commands::waveform_io::validate_result(path, table.into(), resource_limits)?;
-        return comparison_data(path, data);
+        return comparison_data(path, ImportedSections::single(data));
+    }
+    if supports_sections(format) {
+        let snapshot = ResultSnapshot::read(path, resource_limits)?;
+        return comparison_data(path, snapshot.load(section)?);
     }
     // A selected container may be compared against an already extracted table.
-    let section = section.filter(|_| supports_sections(format));
     comparison_data(
         path,
-        load_result_selected(path, format, resource_limits, section)?,
+        ImportedSections::single(load_result_selected(path, format, resource_limits, None)?),
     )
 }
 
-fn comparison_data(
+fn section_data(
     path: &std::path::Path,
     result: ImportedResult,
 ) -> Result<ComparisonData, CliError> {
@@ -989,6 +992,7 @@ fn output_json(
         "waived_count": result.waived_count,
         "waived_problems": result.waived_problems,
         "coverage": result.coverage,
+        "sections": result.sections,
         "section": section,
         "comparison_passed": result.passed,
         "accepted": accepted,
@@ -1003,6 +1007,7 @@ fn output_json(
         "problems": result.problems,
         "differences": result.differences.iter().take(10).map(|d| {
             serde_json::json!({
+                "section": d.section,
                 "variable": d.variable,
                 "index": d.index,
                 "result": d.result_value,
@@ -1018,6 +1023,9 @@ fn output_json(
 
 /// Output comparison result as text
 fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
+    if !quiet {
+        result.sections.describe()?;
+    }
     if !quiet && result.waived_count > 0 {
         crate::console::line(format_args!("  {} waived issue(s)", result.waived_count))?;
         for waiver in &result.waived_problems {
@@ -1052,8 +1060,12 @@ fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
         // Show first few differences
         for (i, d) in result.differences.iter().take(5).enumerate() {
             crate::console::line(format_args!(
-                "  [{}] {} @ {}: result={:.6e}, golden={:.6e}, diff={:.2e}",
+                "  [{}] {}{} @ {}: result={:.6e}, golden={:.6e}, diff={:.2e}",
                 i + 1,
+                d.section
+                    .as_ref()
+                    .map(|name| format!("{name} / "))
+                    .unwrap_or_default(),
                 d.variable,
                 d.index,
                 d.result_value,
