@@ -718,3 +718,52 @@ fn active_branch_flicker_is_the_only_branch_noise_contract_pnoise_rejects() {
         "unexpected branch flicker diagnostic: {message}"
     );
 }
+
+#[test]
+fn a_promoted_switch_drives_a_current_observer_with_its_own_thermal_noise() {
+    for on in [false, true] {
+        let resistance = if on { 1e-3 } else { 1e10 };
+        for (name, card) in [
+            (
+                "S2",
+                format!(
+                    "S2 in a ctl 0 sm\nVC ctl 0 {}\n.model sm SW(Ron=1m Roff=10G Vt=1)",
+                    if on { 2 } else { 0 }
+                ),
+            ),
+            (
+                "W2",
+                format!(
+                    "W2 in a VS wm\nVS ctl 0 0\nIctl 0 ctl {}\n.model wm CSW(Ron=1m Roff=10G It=.5m)",
+                    if on { "1m" } else { "0" }
+                ),
+            ),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "* switch branch noise\nV1 in 0 1 AC 1\n{card}\nRL a 0 1G NOISY=0\n\
+                 Fmeter 0 out {name} 1\nRout out 0 1k NOISY=0\n.end"
+            ))
+            .unwrap();
+            let gain = 1e3 / (1e9 + resistance);
+            let ac = Engine::default()
+                .run_ac(&deck, &[1e3])
+                .unwrap()
+                .pop()
+                .unwrap();
+            let n = ac
+                .node_names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case("out"))
+                .unwrap();
+            assert_relative(ac.voltages[n].re, gain, 1e-6, "switch-controlled AC");
+            let expected = 4. * K_BOLTZMANN * TEMPERATURE * resistance * gain * gain;
+            let output = ordinary(&deck, 1e3);
+            assert_relative(
+                output.output_noise_density,
+                expected,
+                1e-6,
+                "switch-controlled thermal PSD",
+            );
+        }
+    }
+}

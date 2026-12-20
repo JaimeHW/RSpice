@@ -3034,6 +3034,9 @@ impl Engine {
             }
             DerivedTransientBranchCurrentKind::CurrentSwitch => {
                 let switch = &circuit.iswitches[branch.index];
+                if let Some(row) = switch.current_row {
+                    return Ok(solution[row - 1]);
+                }
                 Self::two_terminal_conductance_current(
                     solution,
                     switch.node_pos,

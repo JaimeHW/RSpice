@@ -619,8 +619,9 @@ pub struct NoiseSource {
     pub node_pos: usize,
     /// Node where noise current is injected (-)
     pub node_neg: usize,
-    /// One-based AC constitutive equation and resistance of a branch-form
-    /// resistor. The spectral law stays in current units for both forms.
+    /// One-based AC constitutive equation and its RHS scale per ampere
+    /// for branch-form resistors and switches. The spectrum stays in
+    /// current units even when the scaled equation has voltage units.
     pub(crate) ac_series: Option<(usize, Value)>,
     /// Spectral parameter: R for thermal, I for shot, or the flicker
     /// coefficient before applying `parameter_exponent`.

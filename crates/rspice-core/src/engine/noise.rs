@@ -2073,6 +2073,7 @@ impl Engine {
                     switch.node_pos,
                     switch.node_neg,
                     switch.small_signal_conductance(solution),
+                    switch.current_row,
                 )
             })
             .chain(circuit.iswitches.iter().map(|switch| {
@@ -2081,6 +2082,7 @@ impl Engine {
                     switch.node_pos,
                     switch.node_neg,
                     switch.small_signal_conductance(solution),
+                    switch.current_row,
                 )
             }))
             .chain(circuit.generic_switches.iter().map(|switch| {
@@ -2089,9 +2091,10 @@ impl Engine {
                     switch.node_pos,
                     switch.node_neg,
                     switch.conductance(),
+                    None,
                 )
             }));
-        for (name, node_pos, node_neg, conductance) in switches {
+        for (name, node_pos, node_neg, conductance, row) in switches {
             if !conductance.is_finite() || conductance <= 0.0 {
                 return Err(SimulationError::Circuit(format!(
                     "switch '{name}' reports an invalid noise conductance {conductance:e} S"
@@ -2103,12 +2106,12 @@ impl Engine {
                         "Noise source '{name}' unexpectedly has zero conductance"
                     ))
                 })?;
-            sources.push(NoiseSource::thermal(
-                name.clone(),
-                node_pos,
-                node_neg,
-                resistance,
-            ));
+            let mut source = NoiseSource::thermal(name.clone(), node_pos, node_neg, resistance);
+            // stamp_switch_current divides the constitutive row by max(1,g).
+            // Place the intrinsic Norton noise in that row, with the same
+            // scale, so current controls see the complete lead current.
+            source.ac_series = row.map(|row| (row, 1. / conductance.max(1.)));
+            sources.push(source);
         }
         Ok(sources)
     }
