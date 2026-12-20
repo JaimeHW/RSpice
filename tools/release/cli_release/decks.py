@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 import re
 
 from .reports import junit, summary, tap
@@ -371,3 +372,46 @@ def streams(suite):
         require(len(partial) < len(rows) and rows[:len(partial)] == partial,
                 "recovery returned more than the intact prefix")
         c.record["recovered_rows"] = len(partial)
+
+
+def native_netlist(suite):
+    with suite.case("native_netlist", "bench.rspiceproj vendor.inc params.inc") as c:
+        # Change the saved root so ignoring the explicit top cannot pass.
+        project = decode(c.read("bench.rspiceproj"))
+        project["workspace"]["project"]["top_cell"] = "load"
+        c.write("bench.rspiceproj", json.dumps(project))
+        export = "--isolated netlist bench.rspiceproj -o test.cir"
+        top = export + " --top user/top/schematic"
+        doc = c.json(top + " --summary -", "rspice.project.netlist")
+        deck = c.read("test.cir").splitlines()
+        require(doc["schema_version"] == 1 and doc["top"] == "user/top/schematic"
+                and doc["deck"]["sha256"] == digest(c.path / "test.cir")
+                and doc["project"]["sha256"] == digest(c.path / "bench.rspiceproj"),
+                "incorrect exported deck or source identity")
+        require([edge["requested"] for edge in doc["includes"]] == ["vendor.inc", "params.inc"]
+                and any("dkit" in card.lower() and ".model" in card.lower() for card in deck)
+                and doc["models"] and doc["model_sources"], "missing model or include closure")
+        bindings = {b["instance"]: b for b in doc["bindings"]}
+        placed = bindings["/Xload/Xgain"]["hdl"]
+        [hdl] = doc["hdl"]
+        require(placed["module"] == hdl["module"] == "gain" and placed["alias"] == hdl["alias"]
+                and digest(c.path / hdl["path"]) == hdl["files"][0]["sha256"],
+                "missing HDL binding or wrong HDL bytes")
+        require(any(row.get("component") == 12 and row["cell_view"] == "user/load/schematic"
+                    and deck[row["line"] - 1].split() == ["Xgain", "p", "n", hdl["alias"]]
+                    for row in doc["source_map"]), "subcircuit instance missing from source map")
+        c.invoke("--isolated run test.cir --format csv -o op.csv")
+        values = {name.upper(): float(value) for name, value in list(csv.reader(c.read("op.csv").splitlines()))[1:]}
+        near(values["V(OUT)"], 0.5)
+        near(values["V(IN)"], 1.0)
+        c.invoke(top + " --summary params.inc", 2, reason="source")
+        c.invoke(export + " --top user/missing/schematic", 65, reason="missing")
+        (c.path / "params.inc").unlink()
+        c.invoke(top, 65, reason="params.inc")
+        c.write("params.inc", ".param vscale=1\n")
+        child = project["workspace"]["schematic_buffers"]["user/load/schematic"]
+        child["components"][2]["library_cell"]["cell"] = "broken_gain"
+        c.write("bench.rspiceproj", json.dumps(project))
+        c.invoke(top, 65, reason="user/broken_gain/veriloga")
+        require(digest(c.path / "test.cir") == doc["deck"]["sha256"]
+                and not (c.path / "test.cir.json").exists(), "failed export replaced artifacts")

@@ -22,7 +22,8 @@ def qualify(binary, build, expected, *, packaged=False):
               artifacts.digital, artifacts.sections, artifacts.stores, decks.streams)
     if not packaged:
         from cli_release import campaign, mc_continue
-        groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication)
+        groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication,
+                   decks.native_netlist)
         groups += (extensions.remeasure, extensions.spectrum_subset)
         groups += (campaign.cases, mc_continue.cases)
     with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
