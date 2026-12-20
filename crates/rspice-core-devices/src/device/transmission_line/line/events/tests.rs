@@ -542,3 +542,54 @@ fn an_event_arrives_at_the_other_port_only_where_it_changed_a_launched_wave() {
         Some(2.25)
     );
 }
+
+/// A line arrives only where a held event launched a wave, however the
+/// events reached it: committed one by one, restored from a checkpoint, or
+/// aged out of the window behind the newest point.
+#[test]
+fn a_restored_line_arrives_where_the_line_it_was_taken_from_does() {
+    let mut line = TransmissionLine::new("T1".into(), 1, 0, 2, 0, 50.0, 1.0);
+    line.update_history(0.0, 0.0, 0.0, 0.0, 0.0);
+    let event = |time, outgoing_wave_slopes| TransmissionLineHistoryEvent {
+        time,
+        incoming: [1.0, 0.0, -1.0, 0.0],
+        outgoing: [1.0, 0.0, -1.0, 0.0],
+        incoming_wave_slopes: [2.0, -2.0],
+        outgoing_wave_slopes,
+    };
+    // The waves turn at 0.5 and 1.0 only.
+    for (time, slopes) in [
+        (0.25, [2.0, -2.0]),
+        (0.5, [2.0, 3.0]),
+        (0.75, [2.0, -2.0]),
+        (1.0, [-1.0, 3.0]),
+    ] {
+        line.accept_history_event(event(time, slopes)).unwrap();
+    }
+    let mut restored = TransmissionLine::new("T1".into(), 1, 0, 2, 0, 50.0, 1.0);
+    restored
+        .restore_checkpoint_state(&line.checkpoint_state().unwrap())
+        .unwrap();
+    for (after, want) in [
+        (0.0, Some(1.5)),
+        (1.25, Some(1.5)),
+        (1.5, Some(2.0)),
+        (1.75, Some(2.0)),
+        (2.0, None),
+    ] {
+        for held in [&line, &restored] {
+            assert_eq!(
+                held.next_history_event_arrival_after(after).unwrap(),
+                want,
+                "after {after}"
+            );
+        }
+    }
+    // Once the newest point is 1.5 delays past 0.5, the event there is out
+    // of the window, and only the one at 1.0 arrives.
+    line.update_history(2.25, 1.0, 0.0, -1.0, 0.0);
+    assert_eq!(
+        line.next_history_event_arrival_after(0.0).unwrap(),
+        Some(2.0)
+    );
+}

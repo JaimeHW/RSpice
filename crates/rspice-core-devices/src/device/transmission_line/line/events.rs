@@ -306,7 +306,25 @@ impl TransmissionLine {
             event.outgoing_wave_slopes[1],
         );
         self.history_events.push_back(retained);
+        if self.event_launches(&retained) {
+            self.launching_events.push_back((
+                retained.incoming.time,
+                arrival(retained.incoming.time, self.td),
+            ));
+        }
         self.distributed_rlc_cache.set(None);
+    }
+
+    /// Index the retained events that launch a wave, from the restored
+    /// history they are judged on.
+    pub(super) fn index_launching_events(&mut self) {
+        let launching = self
+            .history_events
+            .iter()
+            .filter(|event| self.event_launches(event))
+            .map(|event| (event.incoming.time, arrival(event.incoming.time, self.td)))
+            .collect();
+        self.launching_events = launching;
     }
 
     /// Whether accepted history reaches the delayed clock of a port equation
@@ -326,13 +344,12 @@ impl TransmissionLine {
             return Err("invalid transmission-line event query clock".into());
         }
         let index = self
-            .history_events
-            .partition_point(|event| arrival(event.incoming.time, self.td) <= time);
+            .launching_events
+            .partition_point(|&(_, arrival)| arrival <= time);
         Ok(self
-            .history_events
-            .range(index..)
-            .find(|event| self.event_launches(event))
-            .map(|event| arrival(event.incoming.time, self.td))
+            .launching_events
+            .get(index)
+            .map(|&(_, arrival)| arrival)
             .filter(|clock| clock.is_finite()))
     }
 

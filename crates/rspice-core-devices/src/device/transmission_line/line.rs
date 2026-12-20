@@ -305,6 +305,14 @@ pub struct TransmissionLine {
     state_history: VecDeque<TlineStateSample>,
     /// Incoming limits and slopes anchored to the outgoing state clocks.
     history_events: VecDeque<HistoryEvent>,
+    /// The clock and arrival of each retained event that launches a wave
+    /// ([`Self::next_history_event_arrival_after`]), in event order.
+    ///
+    /// Every event commits on every line, so a line holds the events of all
+    /// the others, almost none of which change its own waves; finding the
+    /// next arrival by testing each held event cost every line a pass over
+    /// all of them on every step.
+    launching_events: VecDeque<(Value, Value)>,
     /// Local acceptance revision; restored checkpoints begin a new revision.
     history_revision: u64,
     /// Optional distributed RLC transient kernel configuration.
@@ -619,6 +627,7 @@ impl TransmissionLine {
         self.launched_forward = checkpoint.launched_forward;
         self.launched_backward = checkpoint.launched_backward;
         self.current_time = checkpoint.current_time;
+        self.index_launching_events();
         self.distributed_rlc_cache.set(None);
         Ok(())
     }
@@ -872,6 +881,7 @@ impl TransmissionLine {
             initial_state: None,
             state_history: VecDeque::new(),
             history_events: VecDeque::new(),
+            launching_events: VecDeque::new(),
             history_revision: 0,
             distributed_rlc: None,
             distributed_rc: None,
@@ -1547,6 +1557,8 @@ impl TransmissionLine {
     pub fn set_arrival_tolerances(&mut self, reltol: Value, vntol: Value) {
         self.arrival_reltol = reltol;
         self.arrival_vntol = vntol;
+        // The tolerances judge which held events launch a wave.
+        self.index_launching_events();
     }
 
     #[doc(hidden)]
@@ -2280,6 +2292,13 @@ impl TransmissionLine {
             {
                 self.history_events.pop_front();
             }
+            while self
+                .launching_events
+                .front()
+                .is_some_and(|&(clock, _)| clock < first.time)
+            {
+                self.launching_events.pop_front();
+            }
         }
         self.current_time = time;
     }
@@ -2383,6 +2402,7 @@ impl TransmissionLine {
         self.initial_state = None;
         self.state_history.clear();
         self.history_events.clear();
+        self.launching_events.clear();
         self.distributed_rlc_cache.set(None);
         if let Some(txl) = &mut self.txl {
             txl.reset();
