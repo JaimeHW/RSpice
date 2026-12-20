@@ -165,3 +165,107 @@ fn dependent_loads_preserve_current_balance_across_a_strong_link() {
         }
     }
 }
+
+#[test]
+fn a_generated_common_mode_cannot_hide_behavioral_current_across_a_chain() {
+    for sign in [-1., 1.] {
+        let deck = Netlist::parse(&format!(
+            "* amplified common mode\nV1 in 0 {sign}\nE1 rail 0 in 0 100Meg\n\
+             R1 rail x 1\nR2 x y 1\nR3 y z 1\nB1 z 0 I=1n*V(in)\n\
+             V2 other 0 5\nR4 other foo 1\nR5 foo 0 1\n.op\n.end"
+        ))
+        .unwrap();
+        let timings = std::sync::Arc::new(rspice_core::config::PhaseTimings::default());
+        let engine = Engine::new(rspice_core::engine::SimulationConfig {
+            phase_timings: Some(timings.clone()),
+            ..Default::default()
+        });
+        let op = engine.run_dc_op(&deck).unwrap();
+        assert_eq!(timings.take().operating_points, 2);
+        let delivered = op.branch_current_named("E1").unwrap();
+        assert!(
+            (delivered + sign * 1e-9).abs() < 1e-13,
+            "group KCL failed, I(E1)={delivered:e}"
+        );
+        for name in ["R1", "R2", "R3"] {
+            assert!(
+                (op.try_dc_observable_named(&format!("I({name})")).unwrap() + delivered).abs()
+                    < 1e-13,
+                "{name}"
+            );
+        }
+        assert!(op.branch_current_named("R4").is_none());
+    }
+}
+
+#[test]
+fn dc_reconditioning_keeps_the_sweep_layout_and_both_current_controls() {
+    for driver in ["E1 rail 0 in 0 100Meg", "B2 rail 0 V=100Meg*V(in)"] {
+        let source = driver.split_whitespace().next().unwrap();
+        let deck = Netlist::parse(&format!(
+            "* late generated common mode\nV1 in 0 0\n{driver}\n\
+             R1 rail x 1\nR2 x y 1\nR3 y z 1\nB1 z 0 I=1n*V(in)\n\
+             V2 other 0 5\nR4 other foo 0\nR5 foo 0 1k\n\
+             F1 o1 0 R4 2\nF2 o2 0 R4 -1\nR6 o1 0 1k\nR7 o2 0 1k\n\
+             .save I(R1) I(R3) I(R4) I(R5) V(o1) V(o2)\n.dc V1 0 2 1\n.end"
+        ))
+        .unwrap();
+        let points = Engine::default()
+            .run_dc_sweep(&deck, "V1", 0., 2., 1.)
+            .unwrap();
+        assert_eq!(points.len(), 3);
+        let kept = Engine::default()
+            .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+                &deck,
+                "V1",
+                &rspice_core::netlist::DcSweepSpec::linear(0., 2., 1.),
+                None,
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        assert_eq!(kept.len(), points.len());
+        for ((v, op), saved) in points.iter().zip(&kept) {
+            for name in ["I(R1)", "I(R3)", "I(R4)", "I(R5)"] {
+                assert_eq!(
+                    op.try_dc_observable_named(name),
+                    saved.result.try_dc_observable_named(name)
+                );
+            }
+            assert_eq!(op.branch_names, points[0].1.branch_names);
+            assert_eq!(op.branch_names.len(), op.branch_currents.len());
+            let want = 1e-9 * v;
+            assert!((op.branch_current_named(source).unwrap() + want).abs() < 1e-13);
+            for name in ["I(R1)", "I(R2)", "I(R3)"] {
+                assert!(
+                    (op.try_dc_observable_named(name).unwrap() - want).abs() < 1e-13,
+                    "{source}, {v} {name}"
+                );
+            }
+            assert!((op.branch_current_named("R4").unwrap() - 5e-3).abs() < 1e-12);
+            assert!((op.try_dc_observable_named("I(R5)").unwrap() - 5e-3).abs() < 1e-12);
+            assert!((op.try_voltage_named("o1").unwrap() + 10.).abs() < 1e-10);
+            assert!((op.try_voltage_named("o2").unwrap() - 5.).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn generated_voltage_can_obscure_an_independent_current_load() {
+    for links in [1, 2, 3] {
+        let mut text = "* amplified drive\nV1 in 0 1\nE1 x0 0 in 0 100Meg\n".to_owned();
+        for i in 1..=links {
+            text.push_str(&format!("R{i} x{} x{i} 1\n", i - 1));
+        }
+        text.push_str(&format!("I1 x{links} 0 1n\n.op\n.end"));
+        let deck = Netlist::parse(&text).unwrap();
+        let op = Engine::default().run_dc_op(&deck).unwrap();
+        assert!((op.branch_current_named("E1").unwrap() + 1e-9).abs() < 1e-13);
+        for i in 1..=links {
+            let current = op.try_dc_observable_named(&format!("I(R{i})")).unwrap();
+            assert!(
+                (current - 1e-9).abs() < 1e-13,
+                "{links} links I(R{i})={current:e}"
+            );
+        }
+    }
+}

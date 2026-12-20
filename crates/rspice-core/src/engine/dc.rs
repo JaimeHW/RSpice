@@ -1827,6 +1827,18 @@ impl Engine {
         } else {
             solution
         };
+        let public_size = circuit.matrix_size();
+        let public_branches = circuit.num_branches();
+        let mut solution = solution;
+        if linearize.is_none() && !holds_initial_conditions {
+            engine.correct_dc_link_currents(
+                netlist,
+                &mut circuit,
+                &mut matrix,
+                &mut solution,
+                abort,
+            )?;
+        }
         if !holds_initial_conditions {
             engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
         }
@@ -1845,7 +1857,7 @@ impl Engine {
             linearize(&engine, &mut circuit, &mut matrix, &solution)?;
         }
 
-        let solution = if let Some(state) = lifecycle.as_mut() {
+        let mut solution = if let Some(state) = lifecycle.as_mut() {
             engine.finalize_dc_sweep_candidate(
                 netlist,
                 &mut circuit,
@@ -1880,8 +1892,10 @@ impl Engine {
             .chain(sorted_names)
             .collect();
         result.branch_names = branch_names;
+        result.branch_names.truncate(public_branches);
 
         populate_public_dc_solution(&circuit, &solution, &mut result)?;
+        result.branch_currents.truncate(public_branches);
         Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
         circuit.append_passive_names(&mut result.branch_names);
         circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
@@ -1902,11 +1916,59 @@ impl Engine {
             )?;
         }
 
+        // The warm-start vector addresses the original elaborated layout.
+        // The extra retry rows have no persistent state.
+        solution.truncate(public_size);
         Ok(DcOperatingPointState {
             result,
             report: device_op_report,
             solution,
         })
+    }
+
+    /// A controlled source can create a common mode that independent
+    /// drives cannot predict. Repair a failing physical KCL check before
+    /// publication. Only memoryless circuits can qualify. Current rows
+    /// append after the original unknowns, so the old solution seeds the
+    /// same operating point and all previously bound probes still refer
+    /// to the same ordinals. The extra rows stay internal to the solver.
+    fn correct_dc_link_currents(
+        &self,
+        netlist: &Netlist,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &mut Vec<Value>,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, SimulationError> {
+        if self.config.spice_dialect != super::SpiceDialect::BestAvailable {
+            return Ok(false);
+        }
+        let Some(audit) = circuit.recondition_dc_loads(
+            solution,
+            self.current_abstol(),
+            self.config.resource_limits.max_matrix_unknowns,
+            abort,
+        )?
+        else {
+            return Ok(false);
+        };
+        *matrix = self.build_matrix(circuit)?;
+        circuit.link_indices(matrix);
+        solution.resize(circuit.matrix_size(), 0.);
+        abort.observe_phase(crate::abort_signal::EnginePhase::OperatingPoint);
+        let timer = self.operating_point_timer();
+        let corrected = self.solve_dc_operating_point_with_startup_and_abort(
+            netlist,
+            circuit,
+            matrix,
+            DcOpStartup::PreviousSolution(solution),
+            abort,
+        );
+        self.record_operating_point_time(timer);
+        abort.observe_phase(crate::abort_signal::EnginePhase::Analysis);
+        *solution = corrected?;
+        audit.verify(circuit, solution)?;
+        Ok(true)
     }
 
     /// Run DC sweep analysis
@@ -2786,6 +2848,23 @@ impl Engine {
                     } else {
                         solution
                     };
+                let mut solution = solution;
+                if linearize.is_none()
+                    && engine.correct_dc_link_currents(
+                        netlist,
+                        &mut circuit,
+                        &mut matrix,
+                        &mut solution,
+                        abort,
+                    )?
+                {
+                    // Nodal resistor indices have changed. Resolve the saves
+                    // again while preserving the sweep's public branch layout.
+                    saved = lifecycle
+                        .kept
+                        .as_ref()
+                        .map(|_| SavedLayout::new(&circuit, &netlist.saves));
+                }
                 engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
                 if circuit.has_nonlinear_devices() || !circuit.generic_switches.is_empty() {
                     engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
@@ -2831,6 +2910,7 @@ impl Engine {
                     .collect();
                 result.branch_names = branch_names.clone();
                 populate_public_dc_solution(&circuit, &solution, &mut result)?;
+                result.branch_currents.truncate(branch_names.len());
                 Self::populate_dc_observables(
                     netlist,
                     &mut circuit,

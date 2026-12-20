@@ -1,6 +1,8 @@
 //! Choose a current unknown before a large link conductance can obscure a
 //! much weaker incident conductance in either the DC or AC nodal equations.
 
+mod physical;
+
 use super::{CircuitData, ResistorValues, xyce_load::XyceDeviceRef};
 use crate::abort_signal::AbortSignal;
 use crate::netlist::{Element, ElementKind, SourceSpec};
@@ -143,20 +145,32 @@ fn waveform_levels(
     Ok(())
 }
 
+fn root(parents: &mut [usize], mut node: usize) -> usize {
+    while parents[node] != node {
+        parents[node] = parents[parents[node]];
+        node = parents[node];
+    }
+    node
+}
+
 impl CircuitData {
+    // Thermal states and compact-device internals have their own update
+    // and reporting contracts. Both resistance values must survive inversion.
+    fn can_promote_link(&self, i: usize) -> bool {
+        let r = &self.resistors;
+        r.thermal[i].is_none()
+            && r.device_owners[i].is_none()
+            && [r.conductances[i], r.small_signal_conductances[i]]
+                .iter()
+                .all(|x| x.is_finite() && x.recip().is_finite())
+    }
+
     /// Nodes an ideal voltage element holds to ground, directly or through
     /// other ideal voltage elements. Such an element carries whatever current
     /// the circuit asks of it, so a weak conductance at one of these nodes
     /// does not set the current of a link beside it, and a weak current that
     /// arrives at one along a link ends there.
     fn ground_held_nodes(&self) -> Vec<bool> {
-        fn root(parents: &mut [usize], mut node: usize) -> usize {
-            while parents[node] != node {
-                parents[node] = parents[parents[node]];
-                node = parents[node];
-            }
-            node
-        }
         let size = self.num_nodes() + 1;
         let mut parents: Vec<usize> = (0..size).collect();
         let mut join = |p: NodeId, n: NodeId| {
@@ -432,17 +446,7 @@ impl CircuitData {
             }
             weakest[p] = weakest[p].min(g);
             weakest[n] = weakest[n].min(g);
-            // Thermal states and compact-device internals have their own
-            // update and reporting contracts.
-            if p != 0
-                && n != 0
-                && at_risk(g, min)
-                && r.thermal[i].is_none()
-                && r.device_owners[i].is_none()
-                && [r.conductances[i], r.small_signal_conductances[i]]
-                    .iter()
-                    .all(|x| x.is_finite() && x.recip().is_finite())
-            {
+            if p != 0 && n != 0 && at_risk(g, min) && self.can_promote_link(i) {
                 links.entry(p).or_default().push(i);
                 links.entry(n).or_default().push(i);
             }
@@ -589,6 +593,15 @@ impl CircuitData {
         {
             self.vulnerable_links(Excitation::Ac, &switches, &mut held, &mut promote, abort)?;
         }
+        self.reserve_resistive_links(promote, max_unknowns)
+    }
+
+    fn reserve_resistive_links(
+        &mut self,
+        mut promote: Vec<usize>,
+        max_unknowns: usize,
+    ) -> Result<(), SimulationError> {
+        let r = &self.resistors;
         promote.sort_unstable();
         promote.dedup();
         if promote.is_empty() {
