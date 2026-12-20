@@ -405,12 +405,7 @@ fn a_fresh_shelf_opens_passives_and_folds_the_rest_until_the_reader_moves_one() 
             "a fresh shelf shows the Passives rows, missing {passive}: {text}"
         );
     }
-    for folded in [
-        "Voltage Source",
-        "NMOS",
-        "AND Gate (event-driven)",
-        "Ideal Op-Amp",
-    ] {
+    for folded in ["Voltage Source", "NMOS", "AND Gate", "Ideal Op-Amp"] {
         assert!(
             !text.contains(folded),
             "{folded} belongs to a band a fresh install keeps folded: {text}"
@@ -429,7 +424,7 @@ fn a_fresh_shelf_opens_passives_and_folds_the_rest_until_the_reader_moves_one() 
         "Hierarchy & connectivity",
         "Sources",
         "Semiconductors",
-        "Digital (event-driven)",
+        "Logic & timing",
     ] {
         assert_eq!(
             expanded(&controls, band).1,
