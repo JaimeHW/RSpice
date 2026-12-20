@@ -2589,6 +2589,34 @@ impl BuiltinVerilogAInstance {
         )
     }
 
+    /// Like [`Self::stamp_probe`], accumulating the physical residual `-F(x)`
+    /// in `rhs`. This exposes the model's own contributions before rounding
+    /// in the assembled Jacobian can affect a numerical derivative.
+    #[inline]
+    pub fn stamp_physical_probe(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        voltages: &[Value],
+        num_nodes: usize,
+        analysis: GeneratedAnalysisKind,
+        simparams: GeneratedSimulationParameters,
+    ) -> Result<(), GeneratedEvaluationError> {
+        self.stamp_in_form(
+            matrix,
+            rhs,
+            voltages,
+            num_nodes,
+            GeneratedEvaluationRequest {
+                analysis,
+                simparams,
+                evaluation_mode: GeneratedEvaluationMode::StaticProbe,
+            },
+            false,
+            true,
+        )
+    }
+
     fn stamp_with_mode(
         &mut self,
         matrix: &mut StaticMatrix,

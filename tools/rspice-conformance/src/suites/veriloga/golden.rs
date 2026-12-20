@@ -17,24 +17,17 @@
 //!
 //! ## The derivative oracle
 //!
-//! A generated stamp writes `J = dI/dV` into the matrix and
-//! `J*V - I` into the right-hand side, so the device's own current vector is
-//! recoverable from its stamp alone:
-//!
-//! ```text
-//! I(V) = J(V) * V - rhs(V)
-//! ```
-//!
-//! [`GoldenHarness::device_currents`] does exactly that, which makes `I` an
-//! ordinary function of the unknowns that can be differentiated numerically
-//! without the backend's cooperation. [`GoldenHarness::jacobian_audit`] then
-//! compares the stamped `J` against a fourth-order central difference of `I`.
+//! [`GoldenHarness::jacobian_audit`] compares the stamped `J` against a
+//! fourth-order central difference of the model's physical residual. The
+//! probe accumulates the primal contributions directly. Reconstructing them
+//! as `J*V - rhs` would let rounding in a large series conductance obscure a
+//! small channel current before the difference even divides by the step.
 //!
 //! Finite differences on a compact model are not automatically trustworthy —
 //! junction exponentials have derivatives large enough that no step size is
 //! simultaneously free of truncation and round-off error. Rather than assert a
-//! tolerance and hope, the audit evaluates each entry at two step sizes and
-//! reports an entry as checked only where the two agree
+//! tolerance and hope, the audit evaluates each entry at several step sizes
+//! and reports it as checked only where two adjacent estimates agree
 //! ([`StampAuditEntry::converged`]). Entries where the difference itself has
 //! not converged are reported as unchecked rather than silently passed, and the
 //! checked fraction is part of the audit result — a model whose Jacobian cannot
@@ -792,28 +785,31 @@ impl GoldenHarness {
         })
     }
 
-    /// The device's own current vector at `unknowns`, recovered as `J*V - rhs`.
+    /// The device's current vector at `unknowns`, from its physical residual.
     ///
     /// This is the function the derivative oracle differentiates. It is a pure
     /// function of the unknowns only because the probe stamp runs with Newton
     /// limiting disabled; with limiting on, the stamp depends on the previous
     /// iterate and no numerical derivative of it would mean anything.
     pub fn device_currents(&mut self, unknowns: &[Value]) -> Result<Vec<Value>, GoldenError> {
-        let size = self.size();
-        let (jacobian, rhs) = self.stamp_dense(unknowns)?;
-        let mut currents = Vec::with_capacity(size);
-        for row in 0..size {
-            let mut accumulated = 0.0;
-            for col in 0..size {
-                accumulated += jacobian[row * size + col] * unknowns[col];
-            }
-            currents.push(accumulated - rhs[row]);
-        }
-        Ok(currents)
+        self.matrix.clear_values();
+        self.rhs.fill(0.0);
+        self.instance
+            .stamp_physical_probe(
+                &mut self.matrix,
+                &mut self.rhs,
+                unknowns,
+                self.node_count,
+                GeneratedAnalysisKind::Dc,
+                GeneratedSimulationParameters::new(),
+            )
+            .map_err(|error| self.evaluation_error(error))?;
+        // The Newton correction receives -F(x).
+        Ok(self.rhs.iter().map(|value| -value).collect())
     }
 
     /// Compare the stamped Jacobian against a numerical derivative of the
-    /// current vector, at two step sizes.
+    /// current vector across the step ladder.
     pub fn jacobian_audit(&mut self, unknowns: &[Value]) -> Result<StampAudit, GoldenError> {
         let (stamped, _) = self.stamp_dense(unknowns)?;
 

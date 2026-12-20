@@ -1,10 +1,7 @@
 //! The generated Verilog-A built-ins, judged by something other than themselves.
 //!
-//! A compact model's Jacobian is produced by the same compiler pass that
-//! produced its currents, so agreement between them proves nothing. These tests
-//! recover each device's current vector from its own stamp
-//! (`I = J*V - rhs`, in which the stamped `J` cancels) and differentiate it
-//! numerically, sharing no code with the chain rule under test.
+//! These tests differentiate each device's physical current contributions
+//! numerically, independently of the chain rule that produced its Jacobian.
 //!
 //! Entries where the numerical derivative has not itself converged are held to
 //! their own error bar rather than to a fixed tolerance — junction exponentials
@@ -509,6 +506,27 @@ fn check_stamp_patterns() {
 #[test]
 fn stamped_jacobians_match_a_numerical_derivative_of_the_stamped_currents() {
     catalog_sweep(|| audit_matrix(Block::Conductance));
+}
+
+/// At this bias the 1 kS series branch in the drain row buries the
+/// back-gate response when current is reconstructed from the assembled
+/// Jacobian. The four-point catalog sweep stops just before this probe.
+#[cfg(feature = "veriloga-builtins")]
+#[test]
+fn bsimimg_back_gate_slope_is_resolved_beside_the_series_conductance() {
+    catalog_sweep(|| {
+        let mut harness = GoldenHarness::new("bsimimg", &[]).unwrap();
+        let points = harness.settled_probe_points(5).unwrap();
+        let audit = harness.jacobian_audit(&points[4]).unwrap();
+        let slope = audit
+            .entries
+            .iter()
+            .find(|entry| (entry.row, entry.col) == (5, 3))
+            .unwrap();
+        assert!(slope.stamped > audit.significance_floor, "{slope:?}");
+        assert!(slope.converged(), "{slope:?}");
+        assert!(slope.relative_error <= JACOBIAN_TOLERANCE, "{slope:?}");
+    });
 }
 
 #[test]
