@@ -221,6 +221,16 @@ const fn xyce_lte_recovery_order(candidate_order: u8, configured_min_order: u8) 
     }
 }
 
+/// Propose `resume`, the step a landing only cut, where it is longer than
+/// the controller's own proposal.
+fn resume_after_landing(timestep: &mut TimestepController, resume: Option<Value>) {
+    if let Some(resume) = resume
+        && resume > timestep.dt()
+    {
+        timestep.force_step(resume);
+    }
+}
+
 /// 1 where the step accepted at `t` ends where the longest step cut a
 /// locked step short, a fixed interval after its start; 0 elsewhere.
 fn cut_short(cut_end: Option<Value>, t: Value) -> Value {
@@ -14123,11 +14133,14 @@ impl Engine {
                 }
             }
             // A landing only (`BreakpointManager::replace_landings`) is no
-            // discontinuity of the analog solution, so it restarts nothing:
-            // the step leaving it is the controller's.
+            // discontinuity of the analog solution, so it restarts nothing,
+            // and the step leaving it resumes the proposal it cut (see
+            // `landing_resume` below).
+            let mut landing_resume = None;
             if hit_breakpoint && !landed_device_event && breakpoints.lands_without_restart(t) {
                 hit_breakpoint = false;
                 breakpoints.mark_landing_solved(t);
+                landing_resume = (!physical_event).then_some(proposal_before_event_cut);
             }
             raise_floor_to_accepted_clock!();
             bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
@@ -14758,6 +14771,21 @@ impl Engine {
                     );
                 }
             }
+            // A landing only moved nothing analog, so the step leaving it is
+            // the one the controller proposed before the landing cut it, as if
+            // the event were not there apart from its point: the controller's
+            // own growth from the cut width would climb back one doubling per
+            // point, more points than the restart a landing replaces. It is a
+            // proposal like any other. The limits below cap it (a truncation
+            // limit only where an error term set it under the growth ceiling,
+            // as after an event's restart), the next step's breakpoint and
+            // events cut it, and its own error and Newton tests refuse it. A
+            // restart at the point, a model's or a switch's, takes the
+            // restart's step instead.
+            if hit_breakpoint || restarts_step || switch_crossings.landed_at(step_time) {
+                landing_resume = None;
+            }
+            resume_after_landing(&mut timestep, landing_resume);
             // The completion of a zero-duration edge: its width is the edge's
             // realization, and the step after it resumes the restart the
             // edge's landing proposed (`BreakpointManager::replace_edge_completions`).
@@ -14868,7 +14896,9 @@ impl Engine {
             // they share with ngspice. A zero-duration edge's completion is
             // the same kind of landing: its width is the edge's realization.
             let growth_ceiling_of_an_event_cut = |limit: Value| {
-                (landed_device_event || edge_completion_resume.is_some())
+                (landed_device_event
+                    || edge_completion_resume.is_some()
+                    || landing_resume.is_some())
                     && !physical_event
                     && limit >= 2.0 * dt
             };
@@ -14943,6 +14973,7 @@ impl Engine {
                     && trial.limit.is_finite()
                     && trial.limit > 0.0
                     && trial.limit + 1e-18 < timestep.dt()
+                    && !(landing_resume.is_some() && growth_ceiling_of_an_event_cut(trial.limit))
                 {
                     timestep.force_step(trial.limit);
                 }

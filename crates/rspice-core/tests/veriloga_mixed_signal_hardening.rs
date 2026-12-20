@@ -250,8 +250,9 @@ fn digital_points(result: &TransientResult, net: &str) -> Vec<(f64, String)> {
 /// at 1.05 ns, because a one-picosecond and a ten-picosecond cadence are both
 /// coalesced onto the same ten-picosecond floor grid. Each now runs a second
 /// with its ring disarmed after that stretch, and the two grids differ by one
-/// point: the ten-picosecond ring's fifth publication, at 1.05 ns, is
-/// delivered at the next landing instead, as its case explains.
+/// point: the ten-picosecond ring's has one at 1.07 ns, a floor after its
+/// last publication, where the picosecond ring's last publications are
+/// delivered at 1.06 ns.
 ///
 /// # One fixture is pinned by its point count instead
 ///
@@ -545,24 +546,28 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
     // minimum is 1e-11 of the shorter of the two. Each now runs a second
     // under a one-second maximum step, which keeps the 10 ps minimum the
     // cases are written for, with its ring disarmed after the 1.05 ns its
-    // case is about: the floor grid through 1.06 ns and 17 points over the
-    // quiet rest of the second.
+    // case is about. They were re-measured again, 25 -> 22 and 24 -> 23, when
+    // an event that reaches nothing analog stopped restarting the step and
+    // the step leaving such a landing began resuming the proposal the landing
+    // cut: the floor grid through 1.06 ns (1.07 ns for the ten-picosecond
+    // ring), then 14 points over the quiet rest of the second, where the
+    // restart at the ring's last landing had left 17.
     (
         "a_coupled_code_model_schedule_inside_the_floor_is_delivered_at_the_landed_points",
         "hardening_ring_1p",
         Pinned::Whole(Fingerprint {
-            points: 25,
-            grid_hash: 0xe68d_8677_017b_9303,
-            volt_hash: 0x03df_b079_bdbc_aaf9,
+            points: 22,
+            grid_hash: 0x570f_b773_50e3_579a,
+            volt_hash: 0x2f25_4638_1d01_aceb,
         }),
     ),
     (
         "a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs",
         "hardening_ring_10p",
         Pinned::Whole(Fingerprint {
-            points: 24,
-            grid_hash: 0x1044_e94b_9884_f074,
-            volt_hash: 0xd852_dcb8_7b6f_12a3,
+            points: 23,
+            grid_hash: 0xe359_3377_5739_b80f,
+            volt_hash: 0x1e03_3c59_49d8_d351,
         }),
     ),
     (
@@ -6926,14 +6931,11 @@ fn a_coupled_code_model_schedule_inside_the_floor_is_delivered_at_the_landed_poi
 /// interval that measures under one floor had no analog instant in it, whether
 /// it is a tenth of a floor or a hair under one.
 ///
-/// One activation per step through the fourth publication, so every landed
-/// point there carries one and the grid is legible: five toggles across the
-/// fifty picoseconds after the enable, which disarms the ring at its sixth
-/// publication, 60 ps after it starts and on the floor grid. The fifth, a
-/// floor short of that landing, is delivered at it rather than at a point of
-/// its own (a run that stopped at 1.05 ns landed it on the stop time): at or
-/// after its instant, as the landing contract asks, and recorded at its own
-/// instant.
+/// One activation per step, so every landed point carries one and the grid is
+/// legible: five toggles across the fifty picoseconds after the enable, which
+/// disarms the ring at its sixth publication, 60 ps after it starts and on the
+/// floor grid. Each lands at a point of its own and is recorded at its own
+/// instant, as the landing contract asks.
 #[test]
 fn a_coupled_code_model_cadence_exactly_at_the_solver_floor_runs() {
     const WINDOW: f64 = 1.05e-9;
