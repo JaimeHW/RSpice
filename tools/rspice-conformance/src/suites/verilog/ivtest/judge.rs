@@ -565,6 +565,9 @@ pub fn compile_failure(message: &str) -> RunEnd {
 
 /// The construct a refusal diagnostic names, as a manifest token.
 fn refusal_token(line: &str) -> Option<String> {
+    // A located diagnostic starts with path:line: instead of the phase.
+    // Strip it for recognition only, keeping the location in the verdict.
+    let line = after_location(line).map(str::trim_start).unwrap_or(line);
     // The phase prefix: `Parse error at offset N: `, `Semantic error at
     // offset N: `, `Code generation error: `.
     let message = [
@@ -1261,6 +1264,32 @@ mod tests {
         ] {
             assert_eq!(refused(language_error), None, "{language_error}");
         }
+    }
+
+    #[test]
+    fn located_diagnostics_cannot_turn_refusals_or_internal_errors_into_ce_passes() {
+        let language = "ivltests/bad.v:2: Undeclared symbol: 'q'";
+        let refusal = "ivltests/zero_repl_fail.v:7: Unsupported feature: a concatenation requires a positive bounded width";
+        let check = |text: &str| {
+            judge(
+                Class::CompileError,
+                &Expectation::None,
+                &compile_failure(text),
+            )
+        };
+        assert!(matches!(check(language), Verdict::Pass(_)));
+        assert!(matches!(
+            check(refusal),
+            Verdict::Refused { token, detail } if token == "feature" && detail == refusal
+        ));
+        assert!(matches!(
+            check(&format!("{language}\n  - ivltests/always3.1.1A.v:30: Unsupported feature: `always` process has no timing control")),
+            Verdict::Refused { token, .. } if token == "always"
+        ));
+        assert!(matches!(
+            check(&format!("{refusal}\n  - ivltests/bad.v:9: Internal error: broken")),
+            Verdict::Internal(detail) if detail == "internal error: ivltests/bad.v:9: broken"
+        ));
     }
 
     #[test]
