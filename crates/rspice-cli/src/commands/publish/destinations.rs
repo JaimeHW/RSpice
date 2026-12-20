@@ -160,6 +160,22 @@ fn key(path: &Path) -> std::io::Result<PathBuf> {
     {
         normalized = PathBuf::from(normalized.to_string_lossy().to_lowercase());
     }
+    #[cfg(target_os = "macos")]
+    {
+        // The default APFS and HFS+ namespaces ignore case and canonical
+        // Unicode spelling. Fold even a missing leaf: probing the volume by
+        // creating a temporary name would itself write during admission.
+        use unicode_normalization::UnicodeNormalization as _;
+        normalized = PathBuf::from(
+            normalized
+                .to_string_lossy()
+                .nfd()
+                .flat_map(char::to_uppercase)
+                .flat_map(char::to_lowercase)
+                .nfd()
+                .collect::<String>(),
+        );
+    }
     Ok(normalized)
 }
 

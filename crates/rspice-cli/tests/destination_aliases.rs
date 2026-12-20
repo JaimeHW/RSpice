@@ -3,6 +3,36 @@ use std::process::Command;
 
 const DECK: &str = "* source alias\nV1 in 0 1\nR1 in 0 1k\n.tran 1n 2n\n.end\n";
 
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn case_aliases_of_existing_and_new_outputs_are_reserved() {
+    for (name, alias) in [
+        ("Deck.cir", "DECK.CIR"),
+        #[cfg(target_os = "macos")]
+        ("Café.cir", "CAFE\u{301}.CIR"),
+    ] {
+        let dir = common::test_dir("namespace_spelling");
+        std::fs::write(dir.join("input.cir"), DECK).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args(["run", "input.cir", "-o", name, "--timings", alias])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!dir.join(name).exists() && !dir.join(alias).exists());
+        std::fs::write(dir.join(name), DECK).unwrap();
+        for command in ["run", "check"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(&dir)
+                .args([command, name, "--timings", alias])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), DECK);
+        }
+    }
+}
+
 #[test]
 fn sidecars_replace_distinct_hard_links_without_mutating_the_input() {
     let dir = common::test_dir("sidecar_link");

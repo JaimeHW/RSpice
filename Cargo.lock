@@ -5682,6 +5682,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "unicode-normalization",
  "windows-sys 0.61.2",
 ]
 
