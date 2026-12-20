@@ -25,7 +25,7 @@ def qualify(binary, build, expected, *, packaged=False):
         groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication,
                    decks.native_netlist)
         groups += (extensions.remeasure, extensions.spectrum_subset)
-        groups += (campaign.cases, mc_continue.cases)
+        groups += (campaign.cases, mc_continue.cases, decks.study_scope)
     with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
         suite = Suite(binary, Path(folder), build, expected, packaged=packaged)
         for group in groups:

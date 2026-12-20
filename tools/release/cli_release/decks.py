@@ -259,6 +259,116 @@ def studies(suite):
         near(violation["extreme"], 1)
 
 
+def study_scope(suite):
+    import json
+
+    with suite.case("study_scope", "study.json wave.json") as c:
+        doc = decode(c.read("study.json"))
+        doc["schema_version"] = 3
+        doc["circuit"]["models"] = [{"path": "load.va", "module": "Load", "alias": "sink"}]
+        doc["tasks"] = [{"id": "response", "analysis": {"Ac": {
+            "start_freq": 1, "stop_freq": 1000, "points_per_unit": 5, "sweep": "Decade"}}}]
+        c.write("study.cir", "Loaded divider\n.param RIN=1000\n"
+                "V1 in 0 DC 1 AC 1\nR1 in out {RIN}\nX1 out 0 sink\n.end\n")
+        c.write("load.va", '`include "values.vh"\nmodule Load(p,n); inout p,n; electrical p,n; '
+                "analog I(p,n)<+V(p,n)/`R; endmodule\n")
+        c.write("values.vh", "`define R 1000.0\n")
+
+        def save(axis):
+            doc["axis"] = axis
+            c.write("study.json", json.dumps(doc))
+
+        def samples(name, expected):
+            header, *rows = csv.reader(io.StringIO(c.read(name)), strict=True)
+            if rows and rows[-1][0] == "# RSpiceTableLayoutV2":
+                layout = decode(rows.pop()[1])
+                require([v["name"] for v in layout["columns"]] == header, "wrong exported layout")
+            require(header == expected and rows, f"wrong or missing sampled table in {name}")
+            return rows
+
+        values = [1000, 3000]
+        save(dict(kind="sweep", parameter="RIN", values=values))
+        plan = c.json("study plan study.json --json", "rspice.study.plan")
+        require(plan["study_schema_version"] == 3 and plan["task_count"] == plan["point_count"] == 2,
+                "study graph did not expand")
+        [binding] = plan["models"]["bindings"]
+        require(binding["module"] == "Load" and binding["alias"] == "sink"
+                and re.fullmatch(r"[a-f0-9]{64}", binding["artifact_digest"])
+                and {s["sha256"] for s in plan["models"]["sources"]}
+                == {digest(c.path / name) for name in ("load.va", "values.vh")},
+                "missing compiled model closure")
+        summary = c.json("study run study.json -o index.json --json", "rspice.study.run")
+        index = c.document(c.read("index.json"), "rspice.study.index")
+        require(index["success"] is summary["success"] is True and index["axis"] == doc["axis"]
+                and len(index["points"]) == 2, "missing study point")
+        tasks = []
+        for point, planned, ohms in zip(index["points"], plan["points"], values, strict=True):
+            name = point["path"]
+            require(point["sha256"] == digest(c.path / name), "study point digest mismatch")
+            saved = c.document(c.read(name), "rspice.study.results")
+            preparation = saved["preparation"]
+            near(preparation["coordinate"]["value"], ohms)
+            require(preparation["snapshot_digest"] == planned["snapshot_digest"]
+                    and preparation["models"] == plan["models"], "executed another preparation")
+            [task] = saved["task_outcomes"]
+            tasks.append((name, task, ohms))
+        for name, task, ohms in tasks:
+            view = c.json(["results", "inspect", name, "--json"], "rspice.results.inspect")
+            [section] = view["sections"]
+            require(view["remeasurable"] is False and section["name"] == task["id"] == "response"
+                    and section["instance_id"] == task["instance_id"] and section["status"] == "passed"
+                    and section["rows"] == 16, "wrong retained task")
+            c.invoke(["convert", name, "gain.csv", "--section", "response",
+                      "--variables", "V(out)", "--to", "csv"])
+            rows = samples("gain.csv", ["frequency", "Re(V(OUT))", "Im(V(OUT))"])
+            require(len(rows) == 16, "missing complex study samples")
+            for i, (frequency, real, imag) in enumerate(rows):
+                near(float(frequency), 10 ** (i / 5), 1e-5)
+                near(float(real), 1000 / (1000 + ohms))
+                near(float(imag), 0)
+
+        c.write("one.toml", "[resources]\nmax_batch_runs = 1\n")
+        c.invoke("study plan study.json", 75, config="one.toml", reason="batch")
+        c.write("device.lib", ".lib slow\n.param C=1p\n.endl slow\n"
+                ".lib fast\n.param C=2p\n.endl fast\n")
+        save(dict(kind="corner", library="device.lib", sections=["slow", "fast"]))
+        corners = c.json("study plan study.json --json", "rspice.study.plan")
+        require([p["coordinate"]["section"] for p in corners["points"]] == ["slow", "fast"],
+                "wrong corner sections")
+        save(dict(kind="monte_carlo", start=1, trials=2, seed=42, parameters=["RIN"],
+                  distribution="uniform", spread=0.1))
+        mc = c.json("study plan study.json --json", "rspice.study.plan")
+        draws = [p["coordinate"] for p in mc["points"]]
+        require([d["trial"] for d in draws] == [1, 2]
+                and all(900 <= d["parameters"]["RIN"] <= 1100 for d in draws),
+                "wrong Monte Carlo range or draw")
+        del doc["axis"]
+        c.write("study.json", json.dumps(doc))
+        before = digest(c.path / "values.vh")
+        c.invoke("study run study.json -o values.vh", 2, reason="overwrite source")
+        require(before == digest(c.path / "values.vh"), "replaced model header")
+        doc["circuit"]["models"][0]["module"] = "Missing"
+        c.write("study.json", json.dumps(doc))
+        c.invoke("study check study.json", 65, reason="Missing")
+
+        doc["circuit"]["models"][0]["module"] = "Load"
+        doc["tasks"] = decode(c.read("wave.json"))["tasks"]
+        c.write("study.json", json.dumps(doc))
+        c.replace("study.cir", ".end", ".assert rail expr='V(out)' max=0.3 level=error\n.end")
+        c.json("study run study.json -o failed.json --json", "rspice.study.run",
+               3, reason="rail|assert")
+        retained = c.document(c.read("failed.json"), "rspice.study.results")
+        [failed] = c.json("results inspect failed.json --json", "rspice.results.inspect")["sections"]
+        require(failed["name"] == "wave" and failed["status"] == "failed" and failed["reason"]
+                == retained["task_outcomes"][0]["reason"], "lost study verification failure")
+        c.invoke("convert failed.json wave.csv --section wave --variables V(out) --to csv")
+        rows = samples("wave.csv", ["time", "V(OUT)"])
+        require("failed verification" in c.err.lower() and len(rows) == failed["rows"] > 1,
+                "missing failed waveform or warning")
+        for _, sample in rows:
+            near(float(sample), 0.5, 1e-9)
+
+
 def publication(suite):
     with suite.case("cancel_publish", "op.cir meas_fail.cir") as c:
         c.replace("op.cir", ".end", ".tran 1p 1u 0 1p\n.end")
