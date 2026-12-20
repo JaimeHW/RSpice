@@ -169,6 +169,9 @@ fn study_run_publishes_validated_native_evidence_and_json_progress() {
     ]);
     let path = save(&root, &document);
     let destination = root.join("result.json");
+    // A successful publication renews an existing result through the same
+    // destination registry as run and check.
+    std::fs::write(&destination, b"previous study").unwrap();
     let output = invoke(
         &root,
         &[

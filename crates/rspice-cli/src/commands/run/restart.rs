@@ -71,7 +71,10 @@ pub(super) fn run_authored_restart(
                     }
                     if let Some(name) = plan.logical_name(time) {
                         let name = ctx.restart_logical_name(&name)?;
-                        registry.reserve(&parent.join(name), "checkpoint")?;
+                        registry.reserve(
+                            &parent.join(name),
+                            crate::commands::publish::destinations::Role::CHECKPOINT,
+                        )?;
                     }
                 }
             }

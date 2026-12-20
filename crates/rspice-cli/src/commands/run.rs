@@ -201,8 +201,14 @@ pub fn execute(
     }
     let resolved_output = resolve_output_path(args.output.clone(), config)?;
     let declared: Vec<_> = [
-        ("result", resolved_output.as_deref()),
-        ("checkpoint", args.checkpoint.as_deref()),
+        (
+            publish::destinations::Role::RESULT,
+            resolved_output.as_deref(),
+        ),
+        (
+            publish::destinations::Role::CHECKPOINT,
+            args.checkpoint.as_deref(),
+        ),
     ]
     .into_iter()
     .filter_map(|(role, path)| path.map(|path| (role, path)))
@@ -213,17 +219,26 @@ pub fn execute(
         .as_deref()
         .map(|path| path.with_extension("hdl.log"));
     let report_paths: Vec<_> = [
-        ("HDL transcript", transcript.as_deref()),
         (
-            "timings",
+            publish::destinations::Role::TRANSCRIPT,
+            transcript.as_deref(),
+        ),
+        (
+            publish::destinations::Role::TIMINGS,
             args.timings
                 .as_deref()
                 .filter(|path| path.as_os_str() != "-"),
         ),
-        ("CI report", args.report_file.as_deref()),
-        ("measurement report", args.meas_file.as_deref()),
         (
-            "summary",
+            publish::destinations::Role::REPORT,
+            args.report_file.as_deref(),
+        ),
+        (
+            publish::destinations::Role::MEASUREMENTS,
+            args.meas_file.as_deref(),
+        ),
+        (
+            publish::destinations::Role::SUMMARY,
             args.summary
                 .as_deref()
                 .filter(|path| path.as_os_str() != "-"),

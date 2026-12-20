@@ -68,7 +68,10 @@ pub(super) fn check_destinations(
                 }
             };
         if let Some(registry) = crate::commands::publish::destinations::current() {
-            registry.reserve(&destination, "wave")?;
+            registry.reserve(
+                &destination,
+                crate::commands::publish::destinations::Role::WAVE,
+            )?;
         }
     }
     Ok(())
@@ -111,7 +114,11 @@ pub(super) fn publish(args: &RunArgs, quiet: bool) -> Result<Vec<PathBuf>, CliEr
             // Refused before the run; a file that cannot land is never written.
             Err(_) => continue,
         };
-        super::publish::deck_output(&destination, "wave", &file.bytes)?;
+        super::publish::deck_output(
+            &destination,
+            crate::commands::publish::destinations::Role::WAVE,
+            &file.bytes,
+        )?;
         if !quiet {
             crate::console::line(format_args!("wrote {}", destination.display()))?;
         }

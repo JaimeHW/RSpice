@@ -76,8 +76,13 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
         .snapshot
         .prepared_run_receipt()
         .map_err(|error| invalid(&prepared.path, error.to_string(), None))?;
-    let (destinations, _scope) =
-        super::super::publish::destinations::begin(&[("result", &args.output)], &[])?;
+    let (destinations, _scope) = super::super::publish::destinations::begin(
+        &[(
+            crate::commands::publish::destinations::Role::RESULT,
+            &args.output,
+        )],
+        &[],
+    )?;
     for source in [&prepared.path, &prepared.circuit_path] {
         destinations.protect(source)?;
     }

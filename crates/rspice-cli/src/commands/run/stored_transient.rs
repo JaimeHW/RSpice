@@ -3188,9 +3188,12 @@ pub(super) fn reserve_store(output: &Path, keep: bool) -> Result<(), CliError> {
                 suggestion: Some("choose a separate results directory".into()),
             });
         }
-        registry.reserve(&store, "results store")?;
+        registry.reserve(&store, crate::commands::publish::destinations::Role::STORE)?;
     }
-    registry.reserve(&StoreLock::file_for(&store), "store lock")
+    registry.reserve(
+        &StoreLock::file_for(&store),
+        crate::commands::publish::destinations::Role::STORE_LOCK,
+    )
 }
 
 /// `out.raw` keeps its store in `out.rsr/`.

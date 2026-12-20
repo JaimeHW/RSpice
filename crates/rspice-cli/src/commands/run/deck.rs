@@ -401,12 +401,12 @@ pub(super) fn reserve_outputs(
     let base = qualified.as_deref().unwrap_or(base);
     let multi = coordinate || netlist.analyses.len() > 1 || !netlist.fft_analyses.is_empty();
     if !multi && (label.is_some() || args.selected_corner.is_some()) {
-        registry.reserve(base, "result")?;
+        registry.reserve(base, publish::destinations::Role::RESULT)?;
     }
     for id in analyses {
         let tagged = multi.then(|| tag_output_path(base, &id.tag()));
         if let Some(path) = tagged.as_deref() {
-            registry.reserve(path, "result")?;
+            registry.reserve(path, publish::destinations::Role::RESULT)?;
         }
         if id.kind() == rspice_core::execution::AnalysisKind::Tran {
             super::stored_transient::reserve_store(
@@ -475,12 +475,12 @@ pub(super) fn preflight_deck(
         && let Some(registry) = publish::destinations::current()
     {
         if let Some(manifest) = axis_set_manifest_path(args, config, run_label)? {
-            registry.reserve(&manifest, "result")?;
+            registry.reserve(&manifest, publish::destinations::Role::RESULT)?;
         }
         let tagged = run_label.map(|name| tag_output_path(base, &sanitize_run_tag(name)));
         registry.reserve(
             &conditional_step_schema_path(tagged.as_deref().unwrap_or(base)),
-            "result",
+            publish::destinations::Role::RESULT,
         )?;
     }
     let base_signature = step_analysis_signature(netlist);

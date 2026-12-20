@@ -5,6 +5,31 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Reservations and their eventual writers share this identity. Only its
+/// display name belongs in the user-facing collision diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Role(&'static str);
+
+impl Role {
+    pub(crate) const RESULT: Self = Self("result");
+    pub(crate) const CHECKPOINT: Self = Self("checkpoint");
+    pub(crate) const TRANSCRIPT: Self = Self("HDL transcript");
+    pub(crate) const TIMINGS: Self = Self("timings");
+    pub(crate) const REPORT: Self = Self("CI report");
+    pub(crate) const MEASUREMENTS: Self = Self("measurement report");
+    pub(crate) const SUMMARY: Self = Self("summary");
+    pub(crate) const STORE: Self = Self("results store");
+    pub(crate) const STORE_LOCK: Self = Self("store lock");
+    pub(crate) const WAVE: Self = Self("wave");
+    pub(crate) const BIAS: Self = Self("bias");
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 thread_local! {
     static ACTIVE: RefCell<Option<Arc<Destinations>>> = const { RefCell::new(None) };
 }
@@ -16,8 +41,8 @@ pub(crate) struct Destinations {
 
 #[derive(Default)]
 struct State {
-    paths: HashMap<PathBuf, String>,
-    declared: HashMap<PathBuf, String>,
+    paths: HashMap<PathBuf, Role>,
+    declared: HashMap<PathBuf, Role>,
     sources: HashSet<PathBuf>,
     bias_inputs: HashSet<PathBuf>,
     stores: HashSet<PathBuf>,
@@ -58,21 +83,21 @@ impl State {
         Err(conflict(message))
     }
 
-    fn validate(&mut self, key: &Path, role: &str) -> Result<(), CliError> {
-        self.index(key, role == "results store")?;
+    fn validate(&mut self, key: &Path, role: Role) -> Result<(), CliError> {
+        self.index(key, role == Role::STORE)?;
         if self.sources.contains(key)
-            || (role != "bias" && self.bias_inputs.contains(key))
+            || (role != Role::BIAS && self.bias_inputs.contains(key))
             || self
                 .checkpoint_inputs
                 .get(key)
-                .is_some_and(|renewable| role != "checkpoint" || !renewable)
+                .is_some_and(|renewable| role != Role::CHECKPOINT || !renewable)
         {
             return self.reject(format!("{role} would overwrite source '{}'", key.display()));
         }
         if let Some(previous) = self
             .paths
             .get(key)
-            .or_else(|| self.declared.get(key).filter(|owner| *owner != role))
+            .or_else(|| self.declared.get(key).filter(|owner| **owner != role))
         {
             return self.reject(format!(
                 "{role} collides with {previous} at '{}'",
@@ -174,8 +199,8 @@ pub(crate) fn protect_sources<'a>(
 }
 
 pub(crate) fn begin(
-    declared: &[(&str, &Path)],
-    reports: &[(&str, &Path)],
+    declared: &[(Role, &Path)],
+    reports: &[(Role, &Path)],
 ) -> Result<(Arc<Destinations>, DestinationScope), CliError> {
     let registry = Arc::new(Destinations::default());
     let mut known = HashMap::new();
@@ -195,7 +220,7 @@ pub(crate) fn begin(
         let mut state = registry.lock()?;
         for (path, role) in known {
             state.index(&path, false)?;
-            state.declared.insert(path, role.into());
+            state.declared.insert(path, role);
         }
     }
     let scope = enter(registry.clone());
@@ -260,7 +285,7 @@ impl Destinations {
             state
                 .declared
                 .get(&source_key)
-                .filter(|role| !renewable || *role != "checkpoint")
+                .filter(|role| !renewable || **role != Role::CHECKPOINT)
         });
         if let Some(role) = conflict_role {
             let message = format!(
@@ -294,7 +319,7 @@ impl Destinations {
             state
                 .declared
                 .get(&source_key)
-                .filter(|role| !bias || *role != "bias")
+                .filter(|role| !bias || **role != Role::BIAS)
         }) {
             let message = format!("{role} would overwrite source '{}'", source.display());
             state.collision = Some(message.clone());
@@ -316,22 +341,22 @@ impl Destinations {
 
     /// Preflight every known derivative of the paths named on the command
     /// line. Publication still claims each file exactly once.
-    pub(crate) fn reserve(&self, path: &Path, role: &str) -> Result<(), CliError> {
+    pub(crate) fn reserve(&self, path: &Path, role: Role) -> Result<(), CliError> {
         let key = key(path).map_err(|error| CliError::output_error(path, error))?;
         let mut state = self.lock()?;
         state.validate(&key, role)?;
-        if role == "results store" {
+        if role == Role::STORE {
             state.stores.insert(key.clone());
         }
-        state.declared.entry(key).or_insert_with(|| role.to_owned());
+        state.declared.entry(key).or_insert(role);
         Ok(())
     }
 
-    fn claim(&self, path: &Path, role: &str) -> Result<(), CliError> {
+    fn claim(&self, path: &Path, role: Role) -> Result<(), CliError> {
         let key = key(path).map_err(|error| CliError::output_error(path, error))?;
         let mut state = self.lock()?;
         state.validate(&key, role)?;
-        state.paths.insert(key, role.to_string());
+        state.paths.insert(key, role);
         Ok(())
     }
 
@@ -368,17 +393,17 @@ pub(crate) fn refuse_declared(path: &Path) -> Result<(), CliError> {
 }
 
 pub(crate) fn claim(path: &Path) -> Result<(), CliError> {
-    current().map_or(Ok(()), |registry| registry.claim(path, "result"))
+    current().map_or(Ok(()), |registry| registry.claim(path, Role::RESULT))
 }
 
 pub(crate) fn protect_bias(path: &Path) -> Result<(), CliError> {
     current().map_or(Ok(()), |registry| registry.protect_file(path, true))
 }
 
-pub(crate) fn claim_deck_output(path: &Path, role: &str) -> Result<(), CliError> {
+pub(crate) fn claim_deck_output(path: &Path, role: Role) -> Result<(), CliError> {
     current().map_or(Ok(()), |registry| registry.claim(path, role))
 }
 
 pub(crate) fn claim_checkpoint(path: &Path) -> Result<(), CliError> {
-    current().map_or(Ok(()), |registry| registry.claim(path, "checkpoint"))
+    current().map_or(Ok(()), |registry| registry.claim(path, Role::CHECKPOINT))
 }

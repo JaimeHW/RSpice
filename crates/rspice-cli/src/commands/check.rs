@@ -50,7 +50,12 @@ pub fn execute(mut args: CheckArgs, config: &Config, quiet: bool) -> Result<(), 
         .timings
         .as_deref()
         .filter(|path| path.as_os_str() != "-")
-        .map(|path| super::publish::destinations::begin(&[], &[("timings", path)]))
+        .map(|path| {
+            super::publish::destinations::begin(
+                &[],
+                &[(crate::commands::publish::destinations::Role::TIMINGS, path)],
+            )
+        })
         .transpose()?;
     if let Some((registry, _scope)) = &destinations {
         registry.protect_inputs(config, &args.input)?;

@@ -300,7 +300,11 @@ where
 }
 
 /// Only an explicit .SAVEBIAS is allowed to renew a .LOADBIAS file.
-pub(crate) fn deck_output(path: &Path, role: &str, bytes: &[u8]) -> Result<(), CliError> {
+pub(crate) fn deck_output(
+    path: &Path,
+    role: destinations::Role,
+    bytes: &[u8],
+) -> Result<(), CliError> {
     destinations::claim_deck_output(path, role)?;
     claimed_artifact(path, |writer| {
         writer

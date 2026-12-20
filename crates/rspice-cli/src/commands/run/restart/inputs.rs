@@ -150,7 +150,10 @@ pub(crate) fn protect_planned_inputs(
         if let Some(checkpoint) = &args.checkpoint
             && let Some(registry) = crate::commands::publish::destinations::current()
         {
-            registry.reserve(&namespace.cli_path(checkpoint, &tag), "checkpoint")?;
+            registry.reserve(
+                &namespace.cli_path(checkpoint, &tag),
+                crate::commands::publish::destinations::Role::CHECKPOINT,
+            )?;
         }
         if let Some(resume) = &args.resume {
             let path = namespace.cli_path(resume, &tag);
