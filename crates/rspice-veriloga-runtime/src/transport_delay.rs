@@ -136,6 +136,10 @@ struct DelayCandidate {
     configuration: DelayConfiguration,
 }
 
+/// Temporary trial state displaced by a speculative event pass. The pass
+/// can read, but never commits, the same accepted samples.
+pub struct DelayProposal(Option<DelayCandidate>, bool);
+
 /// A transport-delay candidate's exact local interpolation action.
 ///
 /// Accepted history and the frozen definition are constants. The two
@@ -350,11 +354,19 @@ impl DelayBuffer {
         self.eval_candidate(time, value, delay, max_delay, !self.outgoing_arrivals)
     }
 
-    /// A second pass over an isolated image of a cascade needs the values
-    /// *after* the arrivals at this point. Ordinary history interpolation
-    /// already uses those right values at exact knots.
-    pub fn read_outgoing_arrivals(&mut self) {
-        self.outgoing_arrivals = true;
+    pub fn begin_event_probe(&mut self, outgoing: bool) -> DelayProposal {
+        DelayProposal(
+            self.candidate.take(),
+            std::mem::replace(&mut self.outgoing_arrivals, outgoing),
+        )
+    }
+
+    /// Restore even on failed evaluation. The only result retained by the
+    /// caller on success is the input level at the right of this edge.
+    pub fn end_event_probe(&mut self, saved: DelayProposal) -> Option<f64> {
+        let right = self.candidate_value();
+        (self.candidate, self.outgoing_arrivals) = (saved.0, saved.1);
+        right
     }
 
     fn eval_candidate(
@@ -1261,7 +1273,8 @@ impl DelayBuffer {
         self.trajectory.is_none()
             && self.bounded_constant.is_none()
             && matches!(
-                self.configuration.or(self.candidate.map(|c| c.configuration)),
+                self.configuration
+                    .or(self.candidate.map(|c| c.configuration)),
                 Some(DelayConfiguration::Bounded { .. })
             )
     }

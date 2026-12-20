@@ -5433,7 +5433,7 @@ impl MixedSignalHost {
             });
         }
         let mut validate = || {
-            if self.analog.has_delays()
+            if self.analog.delay_may_read_discrete()
                 && let Some(left) = left_limit_image(Some(trial))
             {
                 let inputs = self

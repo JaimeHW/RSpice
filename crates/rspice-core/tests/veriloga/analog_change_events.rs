@@ -603,6 +603,66 @@ endmodule"#,
 }
 
 #[test]
+fn delayed_dc_ignores_unrelated_sources_but_tracks_reconnected_corners() {
+    let run = |step, node| {
+        let terms = (0..8)
+            .map(|i| format!("absdelay(V(a)+{i},{}p)", 4000 + i * step))
+            .collect::<Vec<_>>()
+            .join("+");
+        let source = Source::new(&format!(
+            "module delays(a,y); inout a,y; electrical a,y;
+             analog V(y)<+({terms})/36; endmodule"
+        ));
+        let deck = Netlist::parse(&format!(
+            "* disjoint source\n.va \"{}\" module=delays\nX1 {node} y delays
+             Va a 0 1\nVb b 0 PWL(0 0 500p 0 600p 1 700p 0)\nRy y 0 1k\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        Engine::default().run_tran(&deck, 8e-9, 500e-12).unwrap()
+    };
+    let staggered = run(3, "a");
+    assert_eq!(staggered.time, run(0, "a").time);
+    for &time in &staggered.time {
+        assert!((endpoint(&staggered, "y", time) - 1.).abs() < 1e-8);
+    }
+    let connected = run(3, "b");
+    for i in 0..8 {
+        for t in [4500, 4600, 4700] {
+            let _ = endpoint(&connected, "y", f64::from(t + 3 * i) * 1e-12);
+        }
+    }
+}
+
+#[test]
+fn delayed_feedback_keeps_real_echoes_and_rejects_a_zero_clock() {
+    let run = |td| {
+        let source = Source::new(&format!(
+            "module echo(a,y); inout a,y; electrical a,y;
+             analog V(y)<+absdelay(V(a)+0.5*V(y),{td}); endmodule"
+        ));
+        let deck = Netlist::parse(&format!(
+            "* feedback\n.va \"{}\" module=echo\nX1 a y echo
+             Va a 0 PWL(0 0 500p 0 600p 1 700p 0)\nRy y 0 1k\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        Engine::default().run_tran(&deck, 32e-9, 500e-12)
+    };
+    let echoes = run("1n").unwrap();
+    for i in 1..=31 {
+        let peak = endpoint(&echoes, "y", (f64::from(i) + 0.6) * 1e-9);
+        assert!((peak - 0.5_f64.powi(i - 1)).abs() < 1e-8);
+    }
+    assert!(echoes.time.len() < 5000, "{}", echoes.time.len());
+    let error = run("0").unwrap_err().to_string();
+    assert!(
+        error.contains("absdelay") && error.contains("positive"),
+        "{error}"
+    );
+}
+
+#[test]
 fn delayed_uncertified_trajectory_is_diagnosed() {
     let source = Source::new(
         r#"module uncertain(d,y);

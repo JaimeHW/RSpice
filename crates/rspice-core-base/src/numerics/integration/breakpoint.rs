@@ -1438,6 +1438,14 @@ impl BreakpointManager {
         &self.breakpoints
     }
 
+    /// Preserve just the permanent times and their matching policy before
+    /// adding further (e.g. output or solver) stops to this schedule.
+    pub fn permanent_snapshot(&mut self) -> Self {
+        let mut snapshot = self.empty_like();
+        snapshot.breakpoints.extend_from_slice(self.times());
+        snapshot
+    }
+
     fn remove_runtime_through(&mut self, time: Value) {
         let cutoff = time + self.tolerance;
         let mut retained = self

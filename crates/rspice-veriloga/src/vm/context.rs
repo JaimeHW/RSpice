@@ -2627,32 +2627,11 @@ impl VmContext {
         self.event_deferral & EVENT_DEFERRED != 0
     }
 
-    /// Only retain the settled input to each transport delay. All other
-    /// histories and effects still belong to the incoming solution.
-    pub(crate) fn take_delay_steps(&mut self, pass: &VmContext) -> Result<(), VmError> {
-        for (index, (buffer, fired)) in self
-            .delay_buffers
-            .iter_mut()
-            .zip(&pass.delay_buffers)
-            .enumerate()
-        {
-            if let Some(right) = fired.candidate_value() {
-                buffer.declare_candidate_step(right).map_err(|error| {
-                    VmError::InvalidRuntimeOperation(format!(
-                        "delay {index} event at the accepted point failed: {error}"
-                    ))
-                })?;
-            }
-        }
-        Ok(())
-    }
-
     /// Keep what the deferred events left on `pass`, the copy that ran them
     /// at this evaluation's point: its event-state lane, committed in place of
     /// this evaluation's own, and its task and assignment journals, which hold
     /// the event bodies' effects and this point's other tasks once.
-    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext) -> Result<(), VmError> {
-        self.take_delay_steps(pass)?;
+    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext) {
         self.event_lane_after.clear();
         let mut stepped = false;
         // Edge flags are trial inputs. A task-only wake must neither
@@ -2682,7 +2661,6 @@ impl VmContext {
             self.analog_system = pass.analog_system.take();
         }
         self.timer_event_bound = self.timer_event_bound.min(pass.timer_event_bound);
-        Ok(())
     }
 
     /// Defer an analog event this evaluation fired, when it defers events:

@@ -4035,10 +4035,8 @@ impl VerilogADevice {
         if !self.context.deferred_an_event() {
             return Ok(());
         }
-        let mut pass = self.clone();
-        pass.context.event_pass = true;
-        evaluate(&mut pass)?;
-        self.context.take_event_pass(&mut pass.context)?;
+        let mut pass = self.event_image(false, evaluate)?;
+        self.context.take_event_pass(&mut pass.context);
         if pass.discontinuity_pending()
             && let Some(slot) = self.discontinuity_slot
             && let Some(flags) = pass.context.variables.get(slot).copied()
@@ -5238,17 +5236,56 @@ impl VerilogADevice {
         &mut self,
         samples: impl Iterator<Item = (usize, f64)>,
     ) -> Result<(), VmError> {
+        self.event_image(true, |pass| {
+            for (slot, value) in samples {
+                pass.sample_discrete_state(slot, value)?;
+            }
+            pass.try_evaluate_with_task_recording(pass.context.evaluation_mode, false)?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Isolate effects, but lend the read-only accepted delay history to
+    /// the event pass. Only one proposal per site needs saving, irrespective
+    /// of the delay horizon. Restore all proposals before propagating errors.
+    fn event_image(
+        &mut self,
+        outgoing: bool,
+        evaluate: impl FnOnce(&mut Self) -> Result<(), VmError>,
+    ) -> Result<Self, VmError> {
+        let buffers = std::mem::take(&mut self.context.delay_buffers);
         let mut pass = self.clone();
-        for (slot, value) in samples {
-            pass.sample_discrete_state(slot, value)?;
-        }
+        pass.context.delay_buffers = buffers;
         pass.context.event_pass = true;
-        for buffer in &mut pass.context.delay_buffers {
-            buffer.read_outgoing_arrivals();
+        let proposals = pass
+            .context
+            .delay_buffers
+            .iter_mut()
+            .map(|buffer| buffer.begin_event_probe(outgoing))
+            .collect::<Vec<_>>();
+        let mut result = evaluate(&mut pass);
+        self.context.delay_buffers = std::mem::take(&mut pass.context.delay_buffers);
+        for (index, (buffer, proposal)) in self
+            .context
+            .delay_buffers
+            .iter_mut()
+            .zip(proposals)
+            .enumerate()
+        {
+            let right = buffer.end_event_probe(proposal);
+            if result.is_ok()
+                && let Some(value) = right
+            {
+                result = buffer.declare_candidate_step(value).map_err(|error| {
+                    VmError::InvalidRuntimeOperation(format!(
+                        "delay {index} event at the accepted point failed: {error}"
+                    ))
+                });
+            }
         }
-        let mode = pass.context.evaluation_mode;
-        pass.try_evaluate_with_task_recording(mode, false)?;
-        self.context.take_delay_steps(&pass.context)
+        result?;
+        Ok(pass)
     }
 
     /// A sampled hold can have unity gain at every frequency. Noise through
@@ -5272,7 +5309,8 @@ impl VerilogADevice {
     pub fn validate_advance_state(&self) -> Result<(), VmError> {
         self.validate_initialization_ready()?;
         self.validate_discontinuity_state()?;
-        self.context.validate_acceptance(self.delay_inputs.is_some())
+        self.context
+            .validate_acceptance(self.delay_inputs.is_some())
     }
 
     fn validate_initialization_ready(&self) -> Result<(), VmError> {

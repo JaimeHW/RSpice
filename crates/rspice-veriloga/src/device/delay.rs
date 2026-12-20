@@ -96,6 +96,10 @@ fn clock<'a>(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
+    /// Only parameters, literals and DC-clamped terminals.
+    Static,
+    /// A direct read of the discrete lane, explicitly staged at the barrier.
+    Discrete,
     /// An independent voltage source, possibly through static arithmetic.
     Source,
     /// A nested delay, evaluated on the same analog pass.
@@ -124,7 +128,6 @@ impl VerilogADevice {
                 DelayDriver::Circuit
             }
         };
-        let independent = |node| !matches!(driver(node), DelayDriver::Circuit);
         Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
             for (at, op) in program.instructions.iter().enumerate() {
                 let (slot, args) = match op {
@@ -153,16 +156,36 @@ impl VerilogADevice {
                         duration
                     });
                 }
-                let input = parts.and_then(|duration| {
-                    let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
-                    let signal = &before[..end];
-                    match signal.last()? {
-                        AbsDelayState(upstream) | AbsDelayStateMax(upstream) => Some(Input::Local(*upstream)),
-                        _ => trailing_operands(signal, 1, |op| {
-                            matches!(op, PushVoltage(p,n) if independent(*p) && independent(*n))
-                        }).map(|_| Input::Source),
-                    }
-                }).unwrap_or(Input::Circuit);
+                let input = parts
+                    .and_then(|duration| {
+                        let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
+                        let signal = &before[..end];
+                        match signal.last()? {
+                            AbsDelayState(upstream) | AbsDelayStateMax(upstream) => {
+                                Some(Input::Local(*upstream))
+                            }
+                            DiscreteValue => Some(Input::Discrete),
+                            _ => {
+                                let parts = trailing_operands(signal, 1, |op| {
+                                    matches!(op, PushVoltage(..))
+                                })?;
+                                let mut input = Input::Static;
+                                for op in parts[0] {
+                                    if let PushVoltage(p, n) = op {
+                                        for node in [*p, *n] {
+                                            match driver(node) {
+                                                DelayDriver::Constant(_) => (),
+                                                DelayDriver::Circuit => return None,
+                                                _ => input = Input::Source,
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(input)
+                            }
+                        }
+                    })
+                    .unwrap_or(Input::Circuit);
                 let entry = &mut inputs[slot];
                 *entry = Some(if entry.is_some_and(|prior| prior != input) {
                     Input::Circuit
@@ -184,6 +207,16 @@ impl VerilogADevice {
                 .map(|s| s.unwrap_or(Input::Circuit))
                 .collect(),
         );
+    }
+
+    /// Skip the settled pass when every delay is independent of digital reads.
+    pub fn delay_may_read_discrete(&self) -> bool {
+        self.has_delays()
+            && self.delay_inputs.as_ref().is_none_or(|inputs| {
+                inputs
+                    .iter()
+                    .any(|input| matches!(input, Input::Discrete | Input::Circuit))
+            })
     }
 
     pub fn delay_arrives_at(&self, time: f64) -> Result<bool, VmError> {
@@ -213,6 +246,7 @@ impl VerilogADevice {
                 .as_ref()
                 .map_or(Input::Circuit, |inputs| inputs[index]);
             let mark = match input {
+                Input::Static | Input::Discrete => false,
                 Input::Source => source,
                 Input::Local(upstream) => {
                     arrival

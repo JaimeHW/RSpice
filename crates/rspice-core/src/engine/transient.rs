@@ -6222,15 +6222,7 @@ impl Engine {
         // other stop is a corner of anything it reads.
         let veriloga_source_corners = if circuit.veriloga_has_delays() {
             circuit.plan_veriloga_delay_inputs(tstop);
-            let mut corners = breakpoints.empty_like();
-            Self::collect_transient_source_breakpoints(
-                &circuit,
-                source_window,
-                &mut corners,
-                abort,
-                self.config.resource_limits.max_result_values,
-            )?;
-            Some(corners)
+            Some(breakpoints.permanent_snapshot())
         } else {
             None
         };
