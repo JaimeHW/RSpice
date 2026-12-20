@@ -94,3 +94,51 @@ def cases(suite):
         require(changed != original, "changed include not detected")
         c.replace("b/device.inc", "RSH=1000", "RSH=2000")
         require(prepare("b") not in (original, changed), "changed model not detected")
+
+
+def verification(suite):
+    """Source-checkout regressions for coordinate and task ownership."""
+    with suite.case("implicit_meas") as c:
+        reference = None
+        for op in [".op", ""]:
+            c.write("implicit.cir", "implicit\n.param p=1\nV1 out 0 {p}\nR1 out 0 1k\n"
+                    ".if (p>1)\nR2 out y 1k\nR3 y 0 1k\n.endif\n.step param p list 1 2\n"
+                    f"{op}\n.meas op voltage max V(out)\n.end\n")
+            run = c.json("run implicit.cir --meas-file values.json --summary -", SUMMARY)
+            values = c.document(c.read("values.json"), "rspice.measurements")["measurements"]
+            require(len(values) == len(run["runs"]) == 2, "missing or duplicate measurements")
+            observed = []
+            for n, (point, value) in enumerate(zip(run["runs"], values), 1):
+                require(value["name"] == "VOLTAGE" and value["run"] == point["name"] and
+                        value["source"]["analysis_id"] == "op-001" and
+                        len(point["measurements"]) == 1, "wrong measurement or run identity")
+                near(value["value"], n)
+                observed.append((point["name"], point["coordinate"], value["value"]))
+            require(reference is None or reference == observed, "implicit OP changed labels or values")
+            reference = observed
+
+    with suite.case("study_dependencies", "wave.json study.cir") as c:
+        import json
+        from .runner import decode
+
+        c.replace("study.cir", ".end", ".assert rail expr='V(out)' max=0.5 level=error\n.end")
+        data = decode(c.read("wave.json"))
+        data["tasks"].extend([
+            {"id": "spectrum", "depends_on": ["wave"], "analysis": {"Fft": {"request": {
+                "output": "V(out)", "points": 16, "window": "RECT", "start": 0.0, "stop": 1e-8}}}},
+            {"id": "after", "depends_on": ["spectrum"], "analysis": "DcOp"},
+            {"id": "independent", "analysis": {"Ac": {
+                "start_freq": 1.0, "stop_freq": 1000.0, "points_per_unit": 5, "sweep": "Decade"}}}
+        ])
+        c.write("wave.json", json.dumps(data))
+        summary = c.json("study run wave.json -o result.json --json", "rspice.study.run",
+                         3, reason="rail|assert")
+        saved = decode(c.read("result.json"))
+        require(saved["success"] is summary["success"] is False and
+                saved["task_outcomes"] == summary["task_outcomes"], "study verdict mismatch")
+        tasks = {t["id"]: t for t in summary["task_outcomes"]}
+        require(len(tasks) == len(summary["task_outcomes"]) == 4, "task inventory mismatch")
+        for key, status, reason in [("wave", "failed", "rail"), ("spectrum", "skipped", "wave"),
+                                    ("after", "skipped", "spectrum"), ("independent", "passed", "")]:
+            require(tasks[key]["status"] == status and (not reason or reason in tasks[key]["reason"]),
+                    f"wrong dependent status or reason for {key}")
