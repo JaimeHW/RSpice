@@ -1355,6 +1355,13 @@ step size. Each event column counts at least as many values as its recorded
 changes. Streaming can reduce the values held in memory under
 `max_result_values` without reducing the input count.
 
+For selected comparisons of ordinary real time or frequency tables, the CSV,
+TSV and single-plot binary RAW readers validate every cell and keep samples
+only for the requested probes and scale. One probe on equal grids compares
+in blocks of 8,192 rows. Interpolation and multiple probes retain the selected
+series. Typed evidence, unusual layouts, approvals and container selections
+use the complete result reader.
+
 On a workstation the limits on a deck's size start sized to the machine's
 memory, as the desktop app sizes them: its bytes and lines, the files it
 includes and the data files it reads, its devices, nodes and unknowns, and the

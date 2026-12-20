@@ -43,6 +43,21 @@ impl<'a> VariableIndex<'a> {
     }
 }
 
+/// Keep the complete name and type contract but only store samples for
+/// the scale and columns reachable by the selectors.
+pub(super) fn retained(names: &[String], requests: &[String]) -> Option<Vec<bool>> {
+    let parsed: Vec<_> = names.iter().map(|name| parse_variable_name(name)).collect();
+    let mut index = VariableIndex::new(&parsed, true);
+    if index.exact.len() != names.len() {
+        return None;
+    }
+    for name in requests {
+        index.selected(name);
+    }
+    index.requested[0] = true;
+    Some(index.requested)
+}
+
 pub(super) fn pairs(
     result: &WaveformData,
     golden: &WaveformData,

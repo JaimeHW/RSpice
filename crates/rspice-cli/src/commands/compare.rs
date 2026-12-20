@@ -25,6 +25,7 @@ mod promotion;
 mod sections;
 mod selection;
 mod store_bless;
+mod stream;
 use sections::{ComparisonInput, compare_data, comparison_data};
 use selection::{parse_variable_name, variable_name_matches};
 use std::collections::HashSet;
@@ -367,32 +368,36 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         ))?;
     }
 
-    // Load and parse files
-    let result_data = source()?;
-    let (golden_data, old_sha256) = if args.bless {
-        let old = ResultSnapshot::read(&args.golden, limits)?;
-        (
-            snapshot_data(&args.golden, &old, limits)?,
-            Some(promotion::digest(&old)),
-        )
+    let (mut cmp_result, promotion) = if let Some(comparison) = stream::compare(&args, limits)? {
+        (comparison, None)
     } else {
-        (load_comparison_data(&args.golden, limits, &args)?, None)
-    };
+        let result_data = source()?;
+        let (golden_data, old_sha256) = if args.bless {
+            let old = ResultSnapshot::read(&args.golden, limits)?;
+            (
+                snapshot_data(&args.golden, &old, limits)?,
+                Some(promotion::digest(&old)),
+            )
+        } else {
+            (load_comparison_data(&args.golden, limits, &args)?, None)
+        };
 
-    // Perform comparison
-    let mut cmp_result = compare_data(&result_data, &golden_data, &args)?;
-    drop(golden_data);
+        // Perform comparison
+        let comparison = compare_data(&result_data, &golden_data, &args)?;
+        let promotion = (!comparison.passed && args.bless).then_some((result_data, old_sha256));
+        (comparison, promotion)
+    };
     cmp_result.lossy_table = args.lossy_table;
 
-    let blessed = !cmp_result.passed && args.bless;
-    if blessed {
-        validate_bless_candidate(&result_data, &args)?;
+    let blessed = promotion.is_some();
+    if let Some((candidate, _)) = &promotion {
+        validate_bless_candidate(candidate, &args)?;
     }
 
     if args.format != OutputFormat::Json {
         output_text(&cmp_result, quiet)?;
     }
-    if blessed {
+    if let Some((result_data, old_sha256)) = promotion {
         cmp_result.approval = Some(promotion::approve(
             snapshot.as_ref().expect("bless captured a snapshot"),
             &result_data,

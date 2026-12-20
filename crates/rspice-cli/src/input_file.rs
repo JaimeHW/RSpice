@@ -31,6 +31,12 @@ impl ReadError {
 /// Check both the path and the opened handle. Nonblocking open on Unix closes
 /// the replacement race with a FIFO; symlinks to regular files remain valid.
 pub(crate) fn read(path: &Path, limit: usize) -> Result<Vec<u8>, ReadError> {
+    let (file, length) = open(path, limit)?;
+    read_limited(file, length, limit)
+}
+
+/// Stream callers must also cap reads against growth beyond this initial size.
+pub(crate) fn open(path: &Path, limit: usize) -> Result<(std::fs::File, usize), ReadError> {
     ensure_regular(&std::fs::metadata(path)?)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -43,7 +49,8 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Vec<u8>, ReadError> {
     let metadata = file.metadata()?;
     ensure_regular(&metadata)?;
     let length = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-    read_limited(file, length, limit)
+    admit_bytes(length, limit)?;
+    Ok((file, length))
 }
 
 fn ensure_regular(metadata: &std::fs::Metadata) -> io::Result<()> {

@@ -11,6 +11,22 @@ pub(super) struct ComparisonInput {
 }
 
 impl ComparisonInput {
+    pub(super) fn streamed(name: String, data: WaveformData) -> Self {
+        Self {
+            single_analysis: generated_analysis(&name),
+            included: vec![(name, ComparisonData::Waveform(data))],
+            excluded: Vec::new(),
+            steps: None,
+        }
+    }
+
+    pub(super) fn streamed_table(&mut self) -> &mut WaveformData {
+        let ComparisonData::Waveform(data) = &mut self.included[0].1 else {
+            unreachable!("streamed input is a single numeric table")
+        };
+        data
+    }
+
     pub(super) fn events(document: rspice_core::io::VcdDocument) -> Self {
         Self {
             included: vec![(String::new(), ComparisonData::Events(Box::new(document)))],
@@ -109,6 +125,14 @@ pub(super) struct SectionReport {
 }
 
 impl SectionReport {
+    pub(super) fn extend_single(&mut self, coverage: &Coverage, points: usize, passed: bool) {
+        if let Some(detail) = self.details.first_mut() {
+            detail.num_points = points;
+            detail.comparison_passed = passed;
+            detail.coverage.clone_from(coverage);
+        }
+    }
+
     pub(super) fn describe(&self) -> Result<(), CliError> {
         for (label, sections) in [
             ("Compared sections", &self.matched),
