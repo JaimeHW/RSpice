@@ -89,6 +89,39 @@ fn gshunt_alone_only_conditions_the_dc_conductance() {
 }
 
 #[test]
+fn weak_independent_loads_preserve_both_branch_currents() {
+    let engine = Engine::default();
+    for (link, load) in [(1e-9, 1e-9), (1e-3, 1e-12), (1e-3, -1e-9)] {
+        let deck = Netlist::parse(&format!(
+            "current load\nV1 vin 0 12\nR1 vin a {link:e}\nI1 a 0 {load:e}\n\
+             .save I(R1) V(a) I(V1)\n.end\n"
+        ))
+        .unwrap();
+        let dc = engine.run_dc_op(&deck).unwrap();
+        close(dc.branch_current_named("R1").unwrap(), load);
+        close(dc.branch_current_named("V1").unwrap(), -load);
+        close(dc.try_voltage_named("A").unwrap(), 12. - link * load);
+    }
+}
+
+#[test]
+fn a_weak_ac_load_reaches_only_the_links_before_the_held_node() {
+    let deck = Netlist::parse(
+        "current load\nV1 vin 0 12 AC 1\nI1 a 0 1m AC 1n\n\
+         R1 vin b 1 AC=1m\nR2 b a 1 AC=1m\nR3 vin c 1 AC=1m\nI2 c 0 1m AC 1m\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let circuit = engine.build_circuit(&deck).unwrap();
+    assert_eq!(circuit.resistor_branches.names, ["R1", "R2"]);
+    let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+    for name in ["R1", "R2"] {
+        let branch = ac.branch_names.iter().position(|n| n == name).unwrap();
+        close(ac.currents[branch].re, 1e-9);
+    }
+}
+
+#[test]
 fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
     let deck = Netlist::parse(
         "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\

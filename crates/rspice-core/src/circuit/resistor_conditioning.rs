@@ -15,6 +15,26 @@ fn at_risk(strong: Value, weak: Value) -> bool {
     strong * (Value::EPSILON * 1e6) > weak
 }
 
+// Scan dense source or resistor columns without building per-node state
+// unless their dynamic range could affect the requested precision.
+fn scan_magnitudes(
+    values: &[Value],
+    abort: &dyn AbortSignal,
+    mut visit: impl FnMut(Value),
+) -> Result<(), SimulationError> {
+    for chunk in values.chunks(4096) {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        for &value in chunk {
+            if value != 0.0 && value.is_finite() {
+                visit(value.abs());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl CircuitData {
     /// Nodes an ideal voltage element holds to ground, directly or through
     /// other ideal voltage elements. Such an element carries whatever current
@@ -66,24 +86,42 @@ impl CircuitData {
         // GSHUNT belongs only to the large-signal equations, while
         // RSHUNT also appears on the AC diagonal.
         let r = &self.resistors;
-        let (conductances, shunt) = if small_signal {
+        let v = &self.voltage_sources;
+        let sources = &self.current_sources;
+        let (conductances, shunt, voltages, currents) = if small_signal {
             (
                 &r.small_signal_conductances,
                 self.global_shunt_conductance - self.large_signal_shunt_conductance,
+                &v.ac_magnitudes,
+                &sources.ac_magnitudes,
             )
         } else {
-            (&r.conductances, self.global_shunt_conductance)
+            (
+                &r.conductances,
+                self.global_shunt_conductance,
+                &v.dc_values,
+                &sources.dc_values,
+            )
         };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
         let mut max = 0.0_f64;
-        for chunk in conductances.chunks(4096) {
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            for &g in chunk {
-                if g != 0.0 && g.is_finite() {
-                    min = min.min(g.abs());
-                    max = max.max(g.abs());
+        scan_magnitudes(conductances, abort, |g| {
+            min = min.min(g);
+            max = max.max(g);
+        })?;
+
+        // Evaluating g * (Vp - Vn) loses about g * ulp(V) at common
+        // mode V, even without a weak diagonal stamp. Compare |I| / |V|
+        // with conductance using this analysis's independent drives.
+        // Only the load's own terminals seed a walk.
+        let mut voltage = 0.0_f64;
+        let mut min_load = Value::INFINITY;
+        if !currents.is_empty() && !voltages.is_empty() {
+            scan_magnitudes(currents, abort, |amps| min_load = min_load.min(amps))?;
+            if min_load.is_finite() {
+                scan_magnitudes(voltages, abort, |volts| voltage = voltage.max(volts))?;
+                if voltage > 0.0 {
+                    min = min.min(min_load / voltage);
                 }
             }
         }
@@ -123,6 +161,19 @@ impl CircuitData {
             }
         }
 
+        if voltage > 0.0 && at_risk(max, min_load / voltage) {
+            for (index, &current) in currents.iter().enumerate() {
+                if index.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let (p, n) = (sources.node_pos[index], sources.node_neg[index]);
+                if current != 0.0 && p != n {
+                    let weak = current.abs() / voltage;
+                    weakest[p] = weakest[p].min(weak);
+                    weakest[n] = weakest[n].min(weak);
+                }
+            }
+        }
         if shunt > 0.0 && at_risk(max, shunt) {
             for &node in links.keys() {
                 if self.has_global_shunt_at(node - 1) {
@@ -182,11 +233,12 @@ impl CircuitData {
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
-        if r.is_empty() || (r.len() == 1 && !self.has_global_shunt()) {
+        if r.is_empty()
+            || (r.len() == 1 && !self.has_global_shunt() && self.current_sources.is_empty())
+        {
             return Ok(());
         }
-        // The usual case only reads two dense columns. Don't compare a DC
-        // value with an AC one: they never share a diagonal.
+        // Keep DC and AC scales separate. They never share a diagonal.
         let mut promote = Vec::new();
         let mut held = None;
         self.vulnerable_links(false, &mut held, &mut promote, abort)?;
