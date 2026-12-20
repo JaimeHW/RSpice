@@ -16,6 +16,29 @@ pub(crate) struct FftBundle {
     requests: Vec<FftAnalysis>,
 }
 
+fn parse_window(name: &str) -> Option<FftWindow> {
+    [
+        FftWindow::Rectangular,
+        FftWindow::Bartlett,
+        FftWindow::BartlettHann,
+        FftWindow::Hamming,
+        FftWindow::Hann,
+        FftWindow::Blackman67Db,
+        FftWindow::Blackman,
+        FftWindow::BlackmanHarris,
+        FftWindow::Nuttall,
+        FftWindow::HalfCycleSine,
+        FftWindow::HalfCycleSine3,
+        FftWindow::HalfCycleSine6,
+        FftWindow::Cosine2,
+        FftWindow::Cosine4,
+        FftWindow::Gaussian,
+        FftWindow::Kaiser,
+    ]
+    .into_iter()
+    .find(|window| fft_window_name(*window) == name)
+}
+
 impl FftBundle {
     pub(crate) fn from_raw(decoded: DecodedFftRawArtifact) -> Result<Self, String> {
         Self::from_metadata(decoded.metadata, decoded.bins)
@@ -138,27 +161,7 @@ impl FftBundle {
                 "parameter" => "parameter",
                 _ => return Err("unsupported FFT physical quantity".into()),
             };
-            let window = [
-                FftWindow::Rectangular,
-                FftWindow::Bartlett,
-                FftWindow::BartlettHann,
-                FftWindow::Hamming,
-                FftWindow::Hann,
-                FftWindow::Blackman67Db,
-                FftWindow::Blackman,
-                FftWindow::BlackmanHarris,
-                FftWindow::Nuttall,
-                FftWindow::HalfCycleSine,
-                FftWindow::HalfCycleSine3,
-                FftWindow::HalfCycleSine6,
-                FftWindow::Cosine2,
-                FftWindow::Cosine4,
-                FftWindow::Gaussian,
-                FftWindow::Kaiser,
-            ]
-            .into_iter()
-            .find(|window| fft_window_name(*window) == stored.window)
-            .ok_or("unsupported FFT window")?;
+            let window = parse_window(&stored.window).ok_or("unsupported FFT window")?;
             let output = match stored.source_kind.as_str() {
                 "probe" => FftOutput::Probe(stored.source_text),
                 "expression" => FftOutput::Expression(stored.source_text),

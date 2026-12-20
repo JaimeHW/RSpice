@@ -24,6 +24,13 @@ pub(super) fn inspect(
         InputFormat::Vcd => (vec![events(path, limits)?], Vec::new()),
         _ => {
             let source = ResultSnapshot::read(path, limits)?;
+            if format == InputFormat::Json
+                && let Ok(text) = std::str::from_utf8(source.bytes())
+                && waveform_io::json_kind(path, text)? == waveform_io::JsonKind::FftSubset
+            {
+                let sections = crate::commands::run::FftBundle::inspect_subset(path, text, limits)?;
+                return display(path, sections, Vec::new(), false, json, quiet);
+            }
             let imported = source.load(section)?;
             let mut sections = Vec::new();
             for (name, result) in imported.included {
@@ -35,7 +42,7 @@ pub(super) fn inspect(
                             let entry = &meta["results"][i];
                             let bins = &spectrum.bins;
                             sections.push(json!({
-                                "name":entry["analysis_id"],"analysis":"fft","fidelity":"full_transform",
+                                "name":entry["analysis_id"],"analysis":"fft","fidelity":if bins.is_empty() {"unavailable"}else{"full_transform"},
                                 "rows":bins.len(),"axis":{"name":"frequency","unit":"Hz",
                                     "range":bins.first().zip(bins.last()).map(|(a,b)|[a.frequency,b.frequency])},
                                 "signals":[entry["signal"]],"status":entry["status"],
@@ -48,6 +55,17 @@ pub(super) fn inspect(
             (sections, imported.excluded)
         }
     };
+    display(path, sections, excluded, remeasurable, json, quiet)
+}
+
+fn display(
+    path: &Path,
+    sections: Vec<Value>,
+    excluded: Vec<String>,
+    remeasurable: bool,
+    json: bool,
+    quiet: bool,
+) -> Result<(), CliError> {
     if json {
         crate::console::json(
             &crate::observability::envelope(

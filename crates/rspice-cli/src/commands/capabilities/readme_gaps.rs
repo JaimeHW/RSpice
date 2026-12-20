@@ -5,8 +5,8 @@
 //! `RSPICE_WRITE_SUPPORT_TABLE=1` regenerates both tables and the gaps.
 
 use super::{
-    AnalysisKind, CAMPAIGN, COMPARE_POLICY, HDL_RUN, PZ_STUDY, SAVED_RESULTS, WORKFLOW_GAPS,
-    execution_support, study_support,
+    AnalysisKind, CAMPAIGN, COMPARE_POLICY, FFT_SUBSET, HDL_RUN, PZ_STUDY, SAVED_RESULTS,
+    WORKFLOW_GAPS, execution_support, study_support,
 };
 
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
@@ -80,6 +80,9 @@ fn gaps() -> String {
     lines.push(format!("- `persistent_campaigns` (partial): {CAMPAIGN}"));
     lines.push(format!(
         "- `saved_result_processing` (partial): {SAVED_RESULTS}"
+    ));
+    lines.push(format!(
+        "- `partial_spectrum_conversion` (partial): {FFT_SUBSET}"
     ));
     lines.extend(
         WORKFLOW_GAPS

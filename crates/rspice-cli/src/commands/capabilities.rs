@@ -62,6 +62,9 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
         "  saved_result_processing: partial — {SAVED_RESULTS}"
     ))?;
     crate::console::line(format_args!(
+        "  partial_spectrum_conversion: partial — {FFT_SUBSET}"
+    ))?;
+    crate::console::line(format_args!(
         "  compare --policy: partial — {COMPARE_POLICY}"
     ))?;
     for (name, reason) in WORKFLOW_GAPS {
@@ -222,16 +225,12 @@ fn study_support() -> String {
 const CAMPAIGN: &str = "campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.";
 const SAVED_RESULTS: &str = "Results inspect lists saved evidence. Transient waveform measurements and derived tables for external plots require a complete verified .rsr store.";
 
-const WORKFLOW_GAPS: [(&str, &str); 2] = [
-    (
-        "monte_carlo_continuation",
-        "Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.",
-    ),
-    (
-        "partial_spectrum_conversion",
-        "FFT conversion preserves a complete transform; selecting a spectral subset is rejected.",
-    ),
-];
+const FFT_SUBSET: &str = "Convert --fft-subset exports selected requests and frequency bins to JSON for inspection. Conversion, comparison and approval require the original complete transform.";
+
+const WORKFLOW_GAPS: [(&str, &str); 1] = [(
+    "monte_carlo_continuation",
+    "Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.",
+)];
 
 fn format_names<T: ValueEnum>() -> Vec<String> {
     T::value_variants()
@@ -320,6 +319,11 @@ fn report() -> Value {
         "commands": ["results inspect", "results measure", "results derive"],
         "schema_version": 1,
         "derived_tables": ["csv", "tsv", "json"],
+    }));
+    workflows.push(json!({
+        "id": "partial_spectrum_conversion",
+        "support": Support::partial(FFT_SUBSET),
+        "output": {"format":"json","schema":"rspice.fft.subset","schema_version":1},
     }));
     let models = models();
     json!({

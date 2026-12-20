@@ -1419,6 +1419,10 @@ fn missing_fft_identity(index: usize) -> CliError {
 }
 
 fn validate_fft_raw_metadata(metadata: &FftRawMetadata) -> Result<(), String> {
+    validate_fft_metadata(metadata, false)
+}
+
+fn validate_fft_metadata(metadata: &FftRawMetadata, subset: bool) -> Result<(), String> {
     const EXPECTED_COLUMNS: [&str; 7] = [
         "frequency_hz",
         "real",
@@ -1453,14 +1457,9 @@ fn validate_fft_raw_metadata(metadata: &FftRawMetadata) -> Result<(), String> {
     {
         return Err("incomplete FFT RAW coordinate identity".to_string());
     }
-    // The canonical identity of each authored `.FFT` request comes from the
-    // planner, so a decoded document is checked against the same minting the
-    // writer used rather than a second spelling of it.
-    let canonical_ids = crate::commands::run::canonical_analysis_identities(
-        rspice_core::execution::AnalysisKind::Fft,
-        metadata.results.len(),
-    )
-    .map_err(|error| format!("cannot mint canonical FFT identities: {error}"))?;
+    // The identity type mints tags from zero-based authored ordinals. A
+    // subset may skip ordinals, so never allocate by a declared maximum.
+    use rspice_core::execution::{AnalysisInstanceId, AnalysisKind};
     for (index, result) in metadata.results.iter().enumerate() {
         result.status.validate_history(
             result.sampling.start_time_s,
@@ -1470,13 +1469,12 @@ fn validate_fft_raw_metadata(metadata: &FftRawMetadata) -> Result<(), String> {
         if !result.status.is_complete() && result.metrics.is_some() {
             return Err("incomplete FFT RAW result contains computed metrics".into());
         }
-        let ordinal = index + 1;
-        let analysis = canonical_ids
-            .get(index)
-            .ok_or_else(|| {
-                format!("FFT RAW document has no canonical identity for result {ordinal}")
-            })?
-            .tag();
+        let ordinal = if subset { result.ordinal } else { index + 1 };
+        let slot = ordinal
+            .checked_sub(1)
+            .and_then(|i| u32::try_from(i).ok())
+            .ok_or("invalid original FFT ordinal")?;
+        let analysis = AnalysisInstanceId::new(AnalysisKind::Fft, slot).tag();
         if result.analysis_id != analysis
             || result.parent_analysis_id != metadata.parent_analysis_id
             || result.ordinal != ordinal

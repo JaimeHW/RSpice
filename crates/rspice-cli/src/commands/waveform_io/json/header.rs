@@ -6,6 +6,7 @@ pub(crate) enum Kind {
     #[default]
     Table,
     Fft,
+    FftSubset,
     Typed,
 }
 
@@ -44,13 +45,17 @@ impl<'de> Deserialize<'de> for Header {
                     }
                     *target = Some(map.next_value::<Discriminator>()?.0);
                 }
-                Ok(Header(if schema == Some(Kind::Typed) {
-                    Kind::Typed
-                } else if analysis == Some(Kind::Fft) {
-                    Kind::Fft
-                } else {
-                    Kind::Table
-                }))
+                Ok(Header(
+                    if schema == Some(Kind::FftSubset) || analysis == Some(Kind::FftSubset) {
+                        Kind::FftSubset
+                    } else if schema == Some(Kind::Typed) {
+                        Kind::Typed
+                    } else if analysis == Some(Kind::Fft) {
+                        Kind::Fft
+                    } else {
+                        Kind::Table
+                    },
+                ))
             }
         }
         deserializer.deserialize_map(HeaderVisitor)
@@ -73,6 +78,7 @@ impl<'de> Deserialize<'de> for Discriminator {
                 Ok(match value {
                     rspice_core::execution::ANALYSIS_RESULT_DOCUMENT_SCHEMA => Kind::Typed,
                     "fft" => Kind::Fft,
+                    "rspice.fft.subset" | "fft-subset" => Kind::FftSubset,
                     _ => Kind::Table,
                 })
             }

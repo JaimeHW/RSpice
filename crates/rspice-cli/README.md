@@ -1178,9 +1178,30 @@ empty coordinate is refused when the file is read.
 | `--start VALUE`, `--stop VALUE` | Clip the scale; `--start` must not exceed `--stop` |
 | `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone input that holds several: an exact plot or group name, or a one-based index from the list the diagnostic prints. Required when there are several; refused for a single-document input |
 | `--expand-buses` | With `--to vcd`, write each bus member as its own one-bit `$var` |
+| `--fft-subset` | Export selected requests or frequency bins from a typed FFT to partial JSON |
 
-FFT bundles convert whole: `--variables`, `--start` and `--stop` are refused
-for them, and so is VCD output. Typed periodic, distortion, STB, pole-zero,
+FFT conversion keeps complete transforms by default. To inspect a band or
+extract bins for a separate plot, select by original request ID or unique
+signal name. You can repeat `--variables`. The inclusive bounds select bin
+centers in hertz, with no interpolation or renormalization.
+
+```sh
+rspice results inspect wave.fft.json --json
+rspice convert wave.fft.json band.json --to json --fft-subset --variables fft-002 --start 1k --stop 4k
+rspice results inspect band.json --json
+```
+
+Each selected result in `rspice.fft.subset` version 1 has an `original` object
+with the original ordinal, signal, units, sampling, window and transform
+calibration. Its `spectrum.bins` keeps the original indices and values.
+The document declares `partial: true` and omits full-spectrum metric values.
+Empty selections and unavailable requests fail. Subsets cannot be compared,
+approved or converted as complete transforms. Use the original artifact for
+those operations. Inspection checks the original window gains, so the sum
+of their point counts must fit `max_external_data_values`. FFT output to
+VCD is unsupported.
+
+Typed periodic, distortion, STB, pole-zero,
 Monte Carlo, sensitivity and DC-mismatch results keep their response identities
 (`<signal>:sb<index>`, `<signal>:sb<in>->sb<out>`, `peak(<product>:<signal>)`)
 and reserved columns. Inputs must be regular files (a symlink to one is
@@ -1478,8 +1499,8 @@ admission and numerical qualification still depend on the deck.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.
 - `saved_result_processing` (partial): Results inspect lists saved evidence. Transient waveform measurements and derived tables for external plots require a complete verified .rsr store.
+- `partial_spectrum_conversion` (partial): Convert --fft-subset exports selected requests and frequency bins to JSON for inspection. Conversion, comparison and approval require the original complete transform.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
-- `partial_spectrum_conversion` (unsupported): FFT conversion preserves a complete transform; selecting a spectral subset is rejected.
 
 <!-- end of capability gaps -->
 

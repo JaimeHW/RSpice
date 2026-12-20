@@ -3,6 +3,8 @@ use super::*;
 use crate::commands::waveform_io::{admit_json_numbers, conversion_error};
 use rspice_core::io::json::NumericJsonDocument;
 
+mod subset;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Document {
     schema_version: u32,

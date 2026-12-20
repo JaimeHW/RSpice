@@ -42,6 +42,19 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     }
 
     let from_format = args.from.unwrap_or_else(|| detect_format(&args.input));
+    if args.fft_subset
+        && (args.to != OutputFormat::Json
+            || matches!(
+                from_format,
+                InputFormat::Rsr | InputFormat::Vcd | InputFormat::Touchstone
+            )
+            || (args.variables.is_empty() && args.start.is_none() && args.stop.is_none()))
+    {
+        return Err(CliError::InvalidArgument {
+            message: "--fft-subset requires typed FFT input and --to json".into(),
+            suggestion: Some("select at least one of --variables, --start or --stop".into()),
+        });
+    }
     let raw_source = matches!(from_format, InputFormat::Raw | InputFormat::RawAscii);
     if raw_source && args.input.with_extension("log").exists() {
         crate::commands::publish::destinations::protect_result_source(
@@ -119,13 +132,29 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     }
 
     let mut table = match imported {
+        ImportedResult::Table(_) if args.fft_subset => {
+            return Err(CliError::InvalidArgument {
+                message: "--fft-subset requires typed FFT evidence".into(),
+                suggestion: None,
+            });
+        }
         ImportedResult::Table(table) => table,
         ImportedResult::Fft(fft) => {
-            if !args.variables.is_empty() || args.start.is_some() || args.stop.is_some() {
-                return Err(CliError::ConversionError { message: "FFT conversion preserves the complete transform; --variables, --start, and --stop apply only to waveform tables".into() });
+            if !args.fft_subset
+                && (!args.variables.is_empty() || args.start.is_some() || args.stop.is_some())
+            {
+                return Err(CliError::ConversionError {
+                    message: "FFT conversion preserves the complete transform. Select requests \
+                              or bins with --fft-subset --to json"
+                        .into(),
+                });
             }
             protect()?;
-            fft.write(&args.output, args.to)?;
+            if args.fft_subset {
+                fft.write_subset(&args)?;
+            } else {
+                fft.write(&args.output, args.to)?;
+            }
             if !quiet {
                 crate::console::line(format_args!(
                     "✓ Conversion complete: {}",

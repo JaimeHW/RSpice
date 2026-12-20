@@ -1102,6 +1102,12 @@ pub(super) fn parse_untyped_json(
     kind: JsonKind,
     resource_limits: rspice_core::ResourceLimits,
 ) -> Result<ImportedResult, CliError> {
+    if kind == JsonKind::FftSubset {
+        return Err(conversion_error(
+            path,
+            "partial FFT evidence cannot supply a complete transform; inspect the subset or use the original FFT artifact",
+        ));
+    }
     if kind == JsonKind::Fft {
         return crate::commands::run::FftBundle::from_json(path, content, resource_limits)
             .map(ImportedResult::Fft);

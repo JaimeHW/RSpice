@@ -43,6 +43,165 @@ fn source(directory: &Path) -> PathBuf {
 }
 
 #[test]
+fn partial_fft_preserves_source_calibration_and_exact_bins_across_inputs() {
+    let dir = test_dir("partial_fft");
+    let full = source(&dir);
+    let original = read_json(&full);
+    let output = dir.join("band.json");
+    for (format, ext) in [
+        ("json", "json"),
+        ("csv", "csv"),
+        ("tsv", "tsv"),
+        ("raw", "raw"),
+        ("ascii", "raw"),
+        ("hdf5", "h5"),
+    ] {
+        let input = dir.join(format!("full-{format}.{ext}"));
+        common::passed(&convert(&full, &input, "json", format, &[]));
+        let result = convert(
+            &input,
+            &output,
+            format,
+            "json",
+            &[
+                "--fft-subset",
+                "--variables",
+                "i(V1)",
+                "--variables",
+                "fft-001",
+                "--start",
+                "1k",
+                "--stop",
+                "4k",
+            ],
+        );
+        assert!(result.status.success(), "{format}: {result:?}");
+        let selected = read_json(&output);
+        assert_eq!(selected["schema"], "rspice.fft.subset");
+        assert_eq!(selected["schema_version"], 1);
+        assert_eq!(selected["partial"], true);
+        assert_eq!(selected["original_result_count"], 4);
+        assert_eq!(selected["coordinate"], original["coordinate"]);
+        assert_eq!(
+            selected["parent_analysis_id"],
+            original["parent_analysis_id"]
+        );
+        assert_eq!(selected["results"].as_array().unwrap().len(), 2);
+        for i in 0..2 {
+            let before = &original["results"][i];
+            let after = &selected["results"][i];
+            for key in [
+                "ordinal",
+                "analysis_id",
+                "source",
+                "signal",
+                "sampling",
+                "transform",
+            ] {
+                assert_eq!(after["original"][key], before[key], "{format}: {key}");
+            }
+            assert!(after["original"]["metrics"].is_null());
+            let bins = before["spectrum"]["bins"].as_array().unwrap();
+            assert_eq!(after["original_bin_count"], bins.len());
+            assert_eq!(
+                after["spectrum"]["bins"].as_array().unwrap(),
+                &bins[1..=4],
+                "{format}"
+            );
+        }
+        let inspect = cli(&["results", "inspect", output.to_str().unwrap(), "--json"]);
+        common::passed(&inspect);
+        let inspected: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+        let section = &inspected["sections"][1];
+        assert_eq!(section["name"], "fft-002");
+        assert_eq!(section["fidelity"], "partial_spectrum");
+        assert_eq!(section["rows"], 4);
+        assert_eq!(section["axis"]["unit"], "Hz");
+        assert_eq!(section["axis"]["range"], serde_json::json!([1000., 4000.]));
+    }
+}
+
+#[test]
+fn partial_fft_cannot_masquerade_as_a_complete_transform_or_hide_invalid_data() {
+    let dir = test_dir("partial_refusals");
+    let full = source(&dir);
+    let band = dir.join("selected.json");
+    let target = dir.join("protected.json");
+    std::fs::write(&target, "retain").unwrap();
+    for flags in [
+        &["--fft-subset"][..],
+        &["--fft-subset", "--variables", "V(out)"],
+        &[
+            "--fft-subset",
+            "--variables",
+            "fft-002",
+            "--variables",
+            "I(V1)",
+        ],
+        &["--fft-subset", "--variables", "absent"],
+        &["--fft-subset", "--start", "9k"],
+        &["--fft-subset", "--start", "1e-999"],
+        &["--fft-subset", "--start", "2k", "--stop", "1k"],
+    ] {
+        let status = convert(&full, &target, "json", "json", flags);
+        assert_eq!(status.status.code(), Some(2), "{flags:?} {status:?}");
+    }
+    let args = [
+        "--fft-subset",
+        "--variables",
+        "fft-003",
+        "--start",
+        "2k",
+        "--stop",
+        "3k",
+    ];
+    let prior = std::fs::read(&full).unwrap();
+    assert_eq!(
+        convert(&full, &full, "json", "json", &args).status.code(),
+        Some(2)
+    );
+    assert_eq!(prior, std::fs::read(&full).unwrap());
+    assert_eq!(
+        convert(&full, &target, "json", "csv", &args).status.code(),
+        Some(2)
+    );
+    common::passed(&convert(&full, &band, "json", "json", &args));
+    let subset = read_json(&band);
+    assert_eq!(subset["results"][0]["original"]["ordinal"], 3);
+    let inspect = |path: &Path| cli(&["results", "inspect", path.to_str().unwrap(), "--json"]);
+    common::passed(&inspect(&band));
+    for outcome in [
+        convert(&band, &target, "json", "json", &[]),
+        convert(&band, &target, "json", "json", &args),
+        common::compare(&band, &band, &[]),
+        common::compare(&band, &target, &["--bless"]),
+    ] {
+        assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+        assert!(
+            String::from_utf8_lossy(&outcome.stderr).contains("partial FFT"),
+            "{outcome:?}"
+        );
+    }
+    for (pointer, value) in [
+        ("/partial", false.into()),
+        ("/results/0/first_bin", 0.into()),
+        ("/results/0/original_bin_count", 2.into()),
+        ("/results/0/original/analysis_id", "fft-001".into()),
+        ("/results/0/original/sampling/sample_interval_s", 1.into()),
+        ("/results/0/original/transform/coherent_gain", 1.into()),
+        ("/results/0/spectrum/frequency_unit", "kHz".into()),
+        ("/results/0/spectrum/bins/1/index", 1.into()),
+        ("/results/0/spectrum/bins/1/magnitude", 9.into()),
+    ] {
+        let mut invalid = subset.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        std::fs::write(&band, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert_eq!(inspect(&band).status.code(), Some(1), "{pointer}");
+    }
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "retain");
+}
+
+#[test]
 fn numeric_tables_can_use_fft_envelope_column_names() {
     let directory = test_dir("numeric_fft_header_names");
     let fft = source(&directory);
@@ -1040,6 +1199,16 @@ fn typed_fft_comparison_retains_transform_contracts_across_formats() {
         !compared.status.success(),
         "unavailable spectra must not pass: {compared:?}"
     );
+    let subset = directory.join("unavailable.json");
+    let refused = convert(
+        &changed,
+        &subset,
+        "json",
+        "json",
+        &["--fft-subset", "--variables", "fft-001"],
+    );
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert!(!subset.exists());
 }
 
 #[test]

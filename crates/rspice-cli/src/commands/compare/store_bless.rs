@@ -48,6 +48,7 @@ pub(super) fn snapshot(
             variables: Vec::new(),
             start: None,
             stop: None,
+            fft_subset: false,
             expand_buses: false,
         },
         limits,

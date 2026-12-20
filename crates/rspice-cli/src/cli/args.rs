@@ -1109,6 +1109,11 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "VALUE")]
     pub stop: Option<NumericBound>,
 
+    /// Export partial FFT evidence to JSON. Select requests by ID or unique
+    /// signal with --variables and/or bin centers in Hz with --start/--stop.
+    #[arg(long)]
+    pub fft_subset: bool,
+
     /// Write each digital bus member as its own one-bit $var instead of one
     /// vector (--to vcd only), for readers that cannot take vectors. Each
     /// member is declared where the vector was, so a dump keeps its own scopes
