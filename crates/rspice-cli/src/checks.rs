@@ -12,7 +12,7 @@ use rspice_core::netlist::{AssertAnalysis, AssertLevel};
 mod outcomes;
 pub(crate) use outcomes::{
     AnalysisOutcome, CheckSource, EfficiencyCheck, RunChecks, required_assertions,
-    required_measurements, verify_coordinate_count,
+    required_measurements, unaccounted, verify_coordinate_count,
 };
 
 /// One assertion report and the run that published it.

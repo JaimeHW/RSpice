@@ -1468,3 +1468,33 @@ fn study_plans_bind_the_stimulus_file_and_refuse_a_missing_one() {
         assert!(message.contains(named), "{named}: {message}");
     }
 }
+
+#[test]
+fn an_unsupported_or_unowned_check_cannot_disappear_from_study_results() {
+    let root = common::test_dir("study-missing-check");
+    let path = save(&root, &fixture(&root));
+    let result = root.join("existing.json");
+    std::fs::write(&result, b"existing").unwrap();
+    for card in [
+        ".meas op high FIND V(out)",
+        ".meas tran peak MAX V(out)",
+        ".assert issue expr='V(out)' analyses=tran max=0.1 level=error",
+    ] {
+        std::fs::write(
+            root.join("circuits/resistors.inc"),
+            format!("R1 in out 1k\nR2 out 0 1k\n{card}\n"),
+        )
+        .unwrap();
+        for mode in ["check", "plan", "run"] {
+            let mut args = vec!["study", mode, path.to_str().unwrap(), "--json"];
+            if mode == "run" {
+                args.extend(["-o", result.to_str().unwrap()]);
+            }
+            let output = invoke(&root, &args);
+            assert_eq!(output.status.code(), Some(69), "{mode} {card} {output:?}");
+            let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(error["error"]["capability"], "study.checks");
+            assert_eq!(std::fs::read(&result).unwrap(), b"existing");
+        }
+    }
+}

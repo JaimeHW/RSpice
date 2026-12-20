@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use rspice_core::AbortSignal;
 use rspice_simulation::execution::{
     HeadlessPreparationError, HeadlessSourceResolver, PreparedRunSnapshot,
-    prepare_headless_run_with_search_policy,
+    prepare_headless_run_with_circuit,
 };
 use rspice_simulation::study_document::{StudyDocument, StudyDocumentError};
 use serde_json::{Value, json};
 
 use crate::cli::{CliError, Config, NetlistOptions, StudyArgs, StudyCommands, StudyInspectArgs};
 
+mod checks;
 mod failure;
 mod models;
 mod run;
@@ -121,6 +122,7 @@ struct PreparedStudy {
     circuit_path: PathBuf,
     models: models::BoundModels,
     snapshot: PreparedRunSnapshot,
+    checks: checks::RequiredChecks,
     // Indexed by UUID strings, never by array order after topological sorting.
     names: HashMap<String, usize>,
 }
@@ -225,18 +227,17 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
         .enumerate()
         .map(|(index, task)| (task.instance_id.to_string(), index))
         .collect();
-    let snapshot = prepare_headless_run_with_search_policy(
-        input,
-        config.isolated,
-        &crate::abort::ProcessAbort,
-    )
-    .map_err(|error| map_preparation_error(error, &path))?;
+    let (snapshot, deck) =
+        prepare_headless_run_with_circuit(input, config.isolated, &crate::abort::ProcessAbort)
+            .map_err(|error| map_preparation_error(error, &path))?;
+    let checks = checks::RequiredChecks::collect(&deck, &snapshot, &path)?;
     Ok(PreparedStudy {
         document,
         path,
         circuit_path,
         models,
         snapshot,
+        checks,
         names,
     })
 }

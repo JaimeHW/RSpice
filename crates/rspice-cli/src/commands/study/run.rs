@@ -281,6 +281,9 @@ fn execute_inner(
         // Native analysis.success records solver completion. Flipping it
         // would invalidate typed payloads. Task and run verdicts also include
         // every retained verification check.
+        prepared
+            .checks
+            .verify(task_receipt.result_analysis_type(), &retained)?;
         let reason = verification_failure(&retained);
         let (status, event) = if let Some(reason) = &reason {
             blocked.insert(instance_id, authored.id.as_str());

@@ -323,7 +323,7 @@ pub(crate) fn required_measurements<'a>(
     })
 }
 
-fn unaccounted<'a>(
+pub(crate) fn unaccounted<'a>(
     required: impl Iterator<Item = &'a str>,
     found: impl Iterator<Item = &'a str>,
 ) -> impl Iterator<Item = &'a str> {
