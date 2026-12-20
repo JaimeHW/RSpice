@@ -882,6 +882,7 @@ pub(super) fn run_transient(
     // output is chosen from the trajectory in the store once the run is over, and its
     // post-processing products are the ones evaluated on that whole trajectory.
     let progress_abort = crate::abort::ProgressAbort::new(&pb);
+    let mut export_stop = tstop;
     let stored = if let Some(restart) = authored_restart {
         // The restart schedule writes its checkpoints from the accepted trajectory, so
         // compressing the published waveform afterwards leaves every authored restart file
@@ -930,6 +931,16 @@ pub(super) fn run_transient(
         );
         pb.finish_and_clear();
         let (stored, end) = run?;
+        // A coincident device breakpoint can round just past the requested
+        // stop. Keep the exact row a resume starts on, using only the relative
+        // roundoff allowance from TransientStateCapture. A wider output trim
+        // and any steady-state window still apply.
+        if let rspice_core::engine::TransientEnd::Checkpoint(checkpoint) = &end
+            && checkpoint.time > tstop
+            && checkpoint.time - tstop <= tstop.abs() * f64::EPSILON * 4.0
+        {
+            export_stop = checkpoint.time;
+        }
         if let Err(error) =
             publish_segment_end(ctx, &end, checkpoint_path.as_deref(), &progress_abort)
         {
@@ -973,7 +984,13 @@ pub(super) fn run_transient(
         pb.finish_and_clear();
         run?
     };
-    finish_stored_transient(ctx, stored, (tstart, tstop), store, compression.as_ref())
+    finish_stored_transient(
+        ctx,
+        stored,
+        (tstart, export_stop),
+        store,
+        compression.as_ref(),
+    )
 }
 
 /// What a transient's caller reads of the result once its outputs are written. Every transient

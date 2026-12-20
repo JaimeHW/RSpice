@@ -851,6 +851,55 @@ fn a_checkpoint_inside_the_decks_window_resumes_onto_the_uninterrupted_steps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_checkpoint_row_survives_a_corner_one_ulp_above_the_requested_stop() {
+    let dir = test_dir("ckpt_roundoff");
+    let deck = dir.join("corner.cir");
+    std::fs::write(
+        &deck,
+        "* corner at 2 ns + 1 ns\n\
+         V1 in 0 PWL(0 0 3.0000000000000004e-9 1 4n 0.5 6n 0)\n\
+         R1 in 0 1k\n\
+         .tran 500p 6n 0 500p\n\
+         .end\n",
+    )
+    .unwrap();
+    let state = dir.join("state.ckpt");
+    for compress in [false, true] {
+        let run = |name: &str, args: &[&str]| {
+            let path = dir.join(name);
+            let mut cmd = vec![
+                "--quiet",
+                "run",
+                deck.to_str().unwrap(),
+                "--no-store",
+                "-f",
+                "csv",
+                "-o",
+                path.to_str().unwrap(),
+            ];
+            if compress {
+                cmd.push("--compress");
+            }
+            cmd.extend_from_slice(args);
+            let output = run_rspice(&cmd);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            csv_times(&path)
+        };
+        let first = run(
+            "first.csv",
+            &["--tran-stop", "3n", "--checkpoint", state.to_str().unwrap()],
+        );
+        let second = run("second.csv", &["--resume", state.to_str().unwrap()]);
+        assert_eq!(second[0], 3e-9_f64.next_up());
+        assert_eq!(first.last(), second.first());
+    }
+}
+
 /// A run checkpointed inside its window and resumed into the same output appends to the results
 /// store beside it, so the resumed output, its measures and its store are the uninterrupted run's.
 /// A store no checkpointed run of the deck wrote is replaced by the resumed run's own, with a note.
