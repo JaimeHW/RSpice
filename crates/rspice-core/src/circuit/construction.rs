@@ -10,6 +10,13 @@
 use super::*;
 use std::collections::HashSet;
 
+// The catalogue holds immutable, Send + Sync model definitions. Every
+// device's ports, parameters, history and events live on its own circuit.
+// Rebuilding the catalogue for a two-device operating point allocated
+// thousands of metadata strings even for circuits with no code models.
+static BUILTIN_MODELS: std::sync::LazyLock<Arc<CodeModelRegistry>> =
+    std::sync::LazyLock::new(|| Arc::new(CodeModelRegistry::with_builtins()));
+
 impl CircuitData {
     pub fn new() -> Self {
         let mut node_map = rustc_hash::FxHashMap::default();
@@ -131,7 +138,7 @@ impl CircuitData {
                 0.0, 0.0,
             ),
             xspice_operating_point_load: false,
-            xspice_registry: Arc::new(CodeModelRegistry::with_builtins()),
+            xspice_registry: Arc::clone(&BUILTIN_MODELS),
             xspice_evaluation_error: None,
             xspice_evaluation_warning: None,
             xspice_resource_failure: None,

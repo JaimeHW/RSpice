@@ -136,21 +136,20 @@ pub(super) struct StepCoordinateContract {
 // model cards and external code can expand far beyond their source size.
 // Each eligible point owns its engine and circuit, including a conditional
 // topology or a different temperature. Nothing is reused across points.
-fn can_keep_operating_point(
+fn admit_operating_point(
     netlist: &Netlist,
-    points: usize,
+    remaining: &mut usize,
     args: &RunArgs,
     run_label: Option<&str>,
 ) -> bool {
     use rspice_core::netlist::{ElementKind, SourceSpec};
-    points <= 128
-        && run_label.is_none()
+    let Some(source) = netlist.source_text.as_ref() else {
+        return false;
+    };
+    if !(run_label.is_none()
         && requested_mode_name(args).is_none()
         && args.plusargs.is_empty()
-        && netlist
-            .source_text
-            .as_ref()
-            .is_some_and(|text| text.len() <= 4096)
+        && source.len() <= 4096
         && netlist.included_source_paths().is_empty()
         && netlist.control_script.is_none()
         && matches!(netlist.analyses.as_slice(), [AnalysisCommand::Op])
@@ -169,7 +168,20 @@ fn can_keep_operating_point(
                     | ElementKind::VoltageSource(SourceSpec::Dc(_))
                     | ElementKind::CurrentSource(SourceSpec::Dc(_))
             )
-        })
+        }))
+    {
+        return false;
+    }
+    // Estimate the retained deck and circuit separately from numeric result
+    // admission. The size and shape limits above also bound each entry. A
+    // long axis retains an eligible prefix and falls back one point at a time.
+    let charge = 32 * 1024 + 16 * source.len() + 1024 * netlist.elements.len();
+    if let Some(left) = remaining.checked_sub(charge) {
+        *remaining = left;
+        true
+    } else {
+        false
+    }
 }
 
 impl StepCoordinateContract {
@@ -201,7 +213,6 @@ pub(super) fn preflight_step_coordinates(
     run_label: Option<&str>,
     output: Option<&std::path::Path>,
 ) -> Result<Vec<StepCoordinateContract>, CliError> {
-    let mut contracts = Vec::with_capacity(materializer.len());
     // Every explicit and implicit coordinate retains a report duration.
     // Charge data-dependent measurement rows only once their values are known.
     let retained_report_values = materializer.len();
@@ -217,6 +228,9 @@ pub(super) fn preflight_step_coordinates(
             "Step reporting preflight",
         ));
     }
+    let mut contracts = Vec::with_capacity(materializer.len());
+    let mut remaining =
+        (8 * 1024 * 1024).min(retained_limit.saturating_mul(std::mem::size_of::<f64>()));
     for (run_index, canonical_coordinate) in materializer.coordinates().iter().enumerate() {
         let coordinate = canonical_coordinate_description(canonical_coordinate);
         let preflight_error = |error| {
@@ -232,8 +246,7 @@ pub(super) fn preflight_step_coordinates(
         let materialized = materializer
             .materialize_coordinate_with_abort(run_index, &crate::abort::ProcessAbort)
             .map_err(preflight_error)?;
-        let keep =
-            can_keep_operating_point(materialized.netlist(), materializer.len(), args, run_label);
+        let keep = admit_operating_point(materialized.netlist(), &mut remaining, args, run_label);
         if !keep {
             materializer
                 .validate_coordinate_build_with_abort(&materialized, &crate::abort::ProcessAbort)

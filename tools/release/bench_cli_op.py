@@ -1,4 +1,4 @@
-"""Compare two rspice builds on stable and conditional 128-point OP sweeps.
+"""Compare two rspice builds on stable and conditional OP sweeps.
 
     python tools/release/bench_cli_op.py path/to/baseline path/to/candidate
 """
@@ -16,27 +16,27 @@ import tempfile
 from cli_release.benchmark import measure, summarize, trials
 
 
-def deck(conditional):
-    extra = ".if (p > 64)\nR2 out 0 {p}\n.endif\n" if conditional else ""
+def deck(conditional, points):
+    extra = f".if (p > {points // 2})\nR2 out 0 {{p}}\n.endif\n" if conditional else ""
     return ("* OP reference sweep\nV1 out 0 1\nR1 out 0 {p}\n.param p=1\n"
-            + extra + ".step param p 1 128 1\n.op\n.meas op load max I(V1)\n.end\n")
+            + extra + f".step param p 1 {points} 1\n.op\n.meas op load max I(V1)\n.end\n")
 
 
-def check_results(path, conditional):
+def check_results(path, conditional, points):
     result = json.loads(path.read_bytes())
     rows = result["measurements"]
-    if (not result["accepted"] or len(rows) != 128 or
-            len({row["run"] for row in rows}) != 128):
-        raise ValueError("expected 128 distinct accepted OP results")
+    if (not result["accepted"] or len(rows) != points or
+            len({row["run"] for row in rows}) != points):
+        raise ValueError(f"expected {points} distinct accepted OP results")
     for p, row in enumerate(rows, 1):
-        expected = (-2.0 if conditional and p > 64 else -1.0) / p
+        expected = (-2.0 if conditional and p > points // 2 else -1.0) / p
         if (row["name"] != "LOAD" or not row["passed"] or
                 not math.isclose(row["value"], expected, rel_tol=1e-12)):
             raise ValueError(f"incorrect current at p={p}, expected {expected}, got {row}")
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def compare(binaries, conditional, repeats):
+def compare(binaries, conditional, points, repeats):
     observations = {label: [] for label in binaries}
     reference = None
     with tempfile.TemporaryDirectory(prefix="rspice-op-") as scratch:
@@ -45,21 +45,21 @@ def compare(binaries, conditional, repeats):
             # New output directory per invocation prevents stale artifact success.
             work = root / f"{label}-{index}"
             work.mkdir()
-            (work / "sweep.cir").write_text(deck(conditional), encoding="ascii")
+            (work / "sweep.cir").write_text(deck(conditional, points), encoding="ascii")
             (work / "config.toml").write_text("", encoding="ascii")
             cmd = [binaries[label], "--config", "config.toml", "--quiet", "run",
                    "sweep.cir", "--timings", "times.json", "--meas-file", "measurements.json"]
             sample = measure(cmd, work, work / "stdout", work / "stderr")
             if sample["returncode"]:
                 raise RuntimeError((work / "stderr").read_text(errors="replace"))
-            identity = check_results(work / "measurements.json", conditional)
+            identity = check_results(work / "measurements.json", conditional, points)
             if reference is not None and identity != reference:
                 raise ValueError(f"{label} trial {index} changed result identities or values")
             reference = identity
             timing = json.loads((work / "times.json").read_bytes())
             op = timing["operating_point"]
-            if op["solves"] != 128:
-                raise ValueError(f"expected 128 OP solves, got {op}")
+            if op["solves"] != points:
+                raise ValueError(f"expected {points} OP solves, got {op}")
             if index:
                 sample.update({key: timing[key] for key in
                                ["total_wall_s", "preflight_s", "build_s", "circuit_builds"]})
@@ -84,8 +84,11 @@ def main():
     results = {
         "binaries": {label: hashlib.sha256(path.read_bytes()).hexdigest()
                      for label, path in binaries.items()},
-        "stable": compare(binaries, False, args.repeats),
-        "conditional": compare(binaries, True, args.repeats),
+        "sweeps": {
+            points: {name: compare(binaries, conditional, points, args.repeats)
+                     for name, conditional in [("stable", False), ("conditional", True)]}
+            for points in (16, 128, 320)
+        },
     }
     print(json.dumps(results, indent=2, sort_keys=True))
 
