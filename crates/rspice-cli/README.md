@@ -1205,7 +1205,9 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
   Preprocessor definitions and timescales carry between sources.
   `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
   `-I DIR` for include directories. Command-line roots precede the
-  configured `paths.veriloga_includes`, then the working directory. Nested
+  configured `paths.veriloga_includes`, then source directories in input
+  order. The working directory is a final fallback unless `--isolated` is
+  set. A bare source name still declares its parent directory. Nested
   includes search the including header's directory first. The first
   matching `+ARG` wins. Netlist byte and line limits cover the ordered
   sources and file lists together. The dependency byte limit covers

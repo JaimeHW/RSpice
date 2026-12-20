@@ -492,6 +492,52 @@ fn explicit_and_configured_includes_precede_the_working_directory() {
 }
 
 #[test]
+fn isolated_headers_use_declared_roots_and_nested_header_parents() {
+    let dir = common::test_dir("digital isolated header roots");
+    for (source, tick) in [("project", 1), ("preferred", 2), (".", 3)] {
+        let sub = dir.join(source).join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("head.vh"), "\x60include \"leaf.vh\"\n").unwrap();
+        fs::write(
+            sub.join("leaf.vh"),
+            format!("module tb; initial #{tick} $finish; endmodule\n"),
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("project/tb.v"), "\x60include \"sub/head.vh\"\n").unwrap();
+    fs::write(dir.join("project/files.f"), "tb.v\n").unwrap();
+    let base = ["--isolated", "--top", "tb"];
+    let direct = [&base[..], &["project/tb.v"]].concat();
+    assert_eq!(summary(&dir, &direct, 0)["end_tick"], 1);
+    assert_eq!(
+        summary(&dir, &[&base[..], &["-f", "project/files.f"]].concat(), 0)["end_tick"],
+        1
+    );
+    assert_eq!(
+        summary(&dir, &[&direct[..], &["-Ipreferred"]].concat(), 0)["end_tick"],
+        2
+    );
+    fs::remove_file(dir.join("project/sub/head.vh")).unwrap();
+    assert_eq!(
+        summary(&dir, &direct, 65)["error_details"]["code"],
+        "hdl.invalid_input"
+    );
+    assert_eq!(
+        summary(&dir, &[&direct[..], &["-I."]].concat(), 0)["end_tick"],
+        3
+    );
+    assert_eq!(
+        summary(&dir, &["--top", "tb", "project/tb.v"], 0)["end_tick"],
+        3
+    );
+    fs::copy(dir.join("project/tb.v"), dir.join("tb.v")).unwrap();
+    assert_eq!(
+        summary(&dir, &[&base[..], &["tb.v"]].concat(), 0)["end_tick"],
+        3
+    );
+}
+
+#[test]
 fn dependency_budget_covers_the_whole_digital_input() {
     let dir = common::test_dir("digital total budget");
     let module = "module tb; initial #1 $finish; endmodule\n";

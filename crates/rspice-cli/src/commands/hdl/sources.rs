@@ -7,6 +7,22 @@ use std::path::{Path, PathBuf};
 
 pub(super) type Sources = Vec<(PathBuf, String)>;
 
+/// Top-level directives live in one ordered compilation unit. Its implicit
+/// roots are the declared source directories, in order. In isolated mode a
+/// bare file still declares the working directory as its own parent.
+pub(super) fn include_roots(sources: &Sources, isolated: bool) -> Vec<PathBuf> {
+    let cwd = Path::new(".");
+    let mut seen = std::collections::HashSet::new();
+    sources
+        .iter()
+        .filter_map(|(path, _)| path.parent())
+        .map(|p| if p.as_os_str().is_empty() { cwd } else { p })
+        .chain((!isolated).then_some(cwd))
+        .filter(|path| seen.insert(*path))
+        .map(Path::to_owned)
+        .collect()
+}
+
 pub(super) fn load(
     files: &[Input],
     provider: &dyn SourceProvider,

@@ -150,10 +150,9 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
     destinations.finish()?;
     let inputs_ready = Cell::new(false);
     let mut include_dirs = super::input::hdl_include_paths(&args.include_dirs, config)?;
-    // Ordered sources share one logical compilation unit. As in iverilog,
-    // top-level includes can use the working directory without an explicit
-    // -I. Preserve CLI and configuration search priority.
-    include_dirs.push(".".into());
+    if let Ok(sources) = &sources {
+        include_dirs.extend(sources::include_roots(sources, config.isolated));
+    }
     let output = Arc::new(HdlOutput::new(None, args.hdl_output_bytes));
     let bench = Bench::new(&args, &output)?;
     let options = HdlTestbenchOptions {

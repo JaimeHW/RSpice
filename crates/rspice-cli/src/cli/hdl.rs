@@ -24,7 +24,7 @@ pub struct HdlRunArgs {
     #[command(flatten)]
     pub inputs: Inputs,
 
-    /// Search this directory for Verilog includes (repeatable)
+    /// Search before configured directories and source parents (repeatable)
     #[arg(short = 'I', long = "include-dir", value_name = "DIR")]
     pub include_dirs: Vec<PathBuf>,
 
