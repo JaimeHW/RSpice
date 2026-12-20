@@ -24,6 +24,54 @@ generated model with exit 80 and names the required feature.
 models compiled into this binary. For a deck's own model definitions, use
 `rspice info circuit.sp --models --json`.
 
+## Migrating automation to 0.1
+
+Keep `rspice --version --verbose` and `rspice capabilities --json` with
+each CI job. They identify the tested commit, target, profile, compiled
+models and catalog feature.
+
+* Require exit 0. Verification includes assertions, HDL failures, missing
+  checks and implicit operating-point checks. A solved deck can still fail.
+* For [version 7 summaries](schemas/run-summary-v7.schema.json), check
+  `accepted` for the CI verdict and `raw_passed` before waivers. Match
+  `run_id` across reports. Use `source.analysis_id` and `source.occurrence`
+  to distinguish repeated checks. Read measurement CSV columns by name.
+* Check measured values for limit coverage. Only `classification=verified`
+  proves a limit passed. An observation without a limit is `measured`.
+* [Compare](#comparing-results-compare) checks every golden section by
+  default. Review `coverage` and `sections` after filtering. Use
+  `--policy limits.toml --report-format junit --report-file checks.xml`
+  for per-probe limits and test results. Native VCD checks distinguish X and Z.
+* Reserve stdout for one receipt (`--summary -`) or one table
+  (`-o - -f csv` or `-o - -f tsv`). Use `./-` for a literal filename.
+  With `--error-format json`, read stderr one JSON record per line.
+  A terminal diagnostic carries an `error` object. Failed publication
+  can leave a previous job's files intact.
+
+This example requires the single voltage limit in
+[meas_pass.cir](tests/fixtures/cli_release/meas_pass.cir) to pass without
+a waiver. Run it from the repository root with the selected binary on PATH.
+
+```python
+import json
+import subprocess
+
+command = ["rspice", "run", "crates/rspice-cli/tests/fixtures/cli_release/meas_pass.cir",
+           "--no-store", "--summary", "-"]
+receipt = json.loads(subprocess.check_output(command))
+if (receipt["schema"] != "rspice.run.summary" or receipt["schema_version"] != 7
+        or receipt["accepted"] is not True or receipt["raw_passed"] is not True
+        or receipt["counts"]["verified"] != 1):
+    raise SystemExit("expected one verified voltage limit")
+```
+
+[Study](#structured-studies-study) support is partial. Study input uses
+version 2. Retained study results and summaries use version 1. Use `run`
+for deck sweeps, corners, Monte Carlo and mixed circuits. Use
+[`hdl run`](#standalone-verilog-hdl-run) for a standalone digital testbench.
+See [capabilities](#health-and-capabilities) for analysis and saved-result
+restrictions.
+
 ## Commands
 
 <!-- CLI commands from Clap -->
