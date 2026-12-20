@@ -34,6 +34,75 @@ fn node_id(engine: &Engine, netlist: &Netlist, name: &str) -> usize {
         .unwrap_or_else(|| panic!("node {name} exists"))
 }
 
+#[test]
+fn linear_sensitivity_work_is_independent_of_the_number_of_passive_targets() {
+    use rspice_core::{analysis::AcSensitivityOutput, config::PhaseTimings};
+    use std::fmt::Write;
+    use std::sync::Arc;
+
+    let ladder = |changed: usize, value: f64| {
+        let mut deck = String::from("ladder\nV1 x0 0 DC 1 AC 1\n");
+        for i in 1..=64 {
+            let r = if changed == i { value } else { 1000. };
+            writeln!(deck, "R{i} x{} x{i} {r}\nC{i} x{i} 0 1n", i - 1).unwrap();
+        }
+        Netlist::parse(&(deck + "RL x64 0 10k\n.end\n")).unwrap()
+    };
+    let timings = Arc::new(PhaseTimings::default());
+    let engine = Engine::new(SimulationConfig {
+        phase_timings: Some(timings.clone()),
+        ..Default::default()
+    });
+    let deck = ladder(0, 0.);
+    let out = node_id(&engine, &deck, "x64");
+    let output = AcSensitivityOutput::Voltage {
+        positive: out,
+        negative: None,
+    };
+    let frequencies = [1., 100., 1000.];
+    let mut builds = None;
+    for n in [1, 8, 32, 64] {
+        let filters: Vec<_> = (1..=n).map(|i| format!("R{i}")).collect();
+        timings.take();
+        let ac = engine
+            .run_sensitivity_ac_complete(&deck, output.clone(), &frequencies, &filters)
+            .unwrap();
+        let work = timings.take();
+        assert_eq!(ac.sensitivities.len(), n);
+        assert_eq!(work.linear_sensitivity_forward_solves, 3);
+        assert_eq!(work.linear_sensitivity_transpose_solves, 3);
+        let dc = engine
+            .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &filters, &NoAbort)
+            .unwrap();
+        let dc_work = timings.take();
+        assert_eq!(dc.sensitivities.len(), n);
+        assert_eq!(dc_work.linear_sensitivity_forward_solves, 0);
+        assert_eq!(dc_work.linear_sensitivity_transpose_solves, 1);
+        let counts = (work.circuit_builds, dc_work.circuit_builds);
+        assert_eq!(*builds.get_or_insert(counts), counts);
+
+        let trace = ac.get(&format!("R{n}")).unwrap();
+        let perturbed = |delta| {
+            engine
+                .run_ac(&ladder(n, 1000. + delta), &frequencies)
+                .unwrap()
+        };
+        let (plus, minus) = (perturbed(0.1), perturbed(-0.1));
+        for (i, derivative) in trace.absolute.iter().enumerate() {
+            let high = plus[i].voltages[out - 1];
+            let low = minus[i].voltages[out - 1];
+            let expected = (high - low) / 0.2;
+            assert!((*derivative - expected).norm() <= expected.norm() * 1e-6);
+        }
+        assert_relative(
+            dc.get(&format!("R{n}")).unwrap().absolute,
+            -10000. / 74000_f64.powi(2),
+            1e-9,
+            "DC divider",
+        );
+    }
+}
+
 fn assert_relative(actual: f64, expected: f64, relative_tolerance: f64, quantity: &str) {
     assert!(actual.is_finite(), "{quantity} is non-finite: {actual}");
     assert_ne!(expected, 0.0, "relative oracle must be nonzero");

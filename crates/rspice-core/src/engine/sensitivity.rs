@@ -3452,6 +3452,24 @@ impl Engine {
 
         let mut runs = 1;
         let count = selection.len();
+        let mut linear_rows = HashMap::new();
+        if Self::linear_device_deck(&deck.flat, false)
+            && selection
+                .iter()
+                .any(|&row| Self::linear_device_index(&deck.rows[row]).is_some())
+        {
+            let (engine, _, flat) = point.get(abort)?;
+            if let Some(batch) = engine.linear_device_sensitivities(
+                flat,
+                output,
+                selection.iter().map(|&row| (row, &deck.rows[row])),
+                None,
+                &mut runs,
+                abort,
+            )? {
+                linear_rows = batch.derivatives;
+            }
+        }
         let mut one_sided = Vec::new();
         for (index, &row) in selection.iter().enumerate() {
             let start = 0.6 + 0.35 * index as f64 / count as f64;
@@ -3497,14 +3515,7 @@ impl Engine {
                 }
                 _ => {}
             }
-            // Only a passive value of a linear deck, never a design or
-            // source row, is differentiated exactly on the deck.
-            let linear = if Self::is_linear_device_row(&deck.flat, &target, false) {
-                let (engine, _, flat) = point.get(abort)?;
-                engine.linear_device_sensitivity(flat, output, &target, None, &mut runs, abort)?
-            } else {
-                None
-            };
+            let linear = linear_rows.remove(&row);
             let residual = tangents
                 .and_then(|tangents| tangents.residuals.get(&row))
                 .and_then(|tangent| tangent.derivative(nominal_output));
@@ -3668,18 +3679,27 @@ impl Engine {
         progress.report(0.1)?;
         let nominal = progress.stage(0.1, 0.2);
         let abort: &dyn AbortSignal = &nominal;
-        let nominal_results = self.run_ac_with_abort(&flat, frequencies, abort)?;
-        let nominal_output =
-            Self::ac_sensitivity_outputs(&nominal_results, &output, frequencies, abort)?;
-
-        let output_name = Self::sensitivity_output_name(&output, |node| {
-            nominal_results[0]
-                .node_names
-                .get(node - 1)
-                .map(String::as_str)
-        })?;
+        let mut runs = 0;
+        let (output_name, nominal_output, mut linear_rows) = if let Some(batch) = self
+            .linear_device_sensitivities(
+                &flat,
+                &output,
+                targets.iter().enumerate(),
+                Some(frequencies),
+                &mut runs,
+                abort,
+            )? {
+            (batch.output, batch.nominal, batch.derivatives)
+        } else {
+            runs = 1;
+            let results = self.run_ac_with_abort(&flat, frequencies, abort)?;
+            let nominal = Self::ac_sensitivity_outputs(&results, &output, frequencies, abort)?;
+            let name = Self::sensitivity_output_name(&output, |node| {
+                results[0].node_names.get(node - 1).map(String::as_str)
+            })?;
+            (name, nominal, HashMap::new())
+        };
         let mut sensitivities = Vec::with_capacity(targets.len());
-        let mut runs = 1;
         let count = targets.len();
         for (index, target) in targets.into_iter().enumerate() {
             let start = 0.2 + 0.75 * index as f64 / count as f64;
@@ -3700,14 +3720,7 @@ impl Engine {
                         abort,
                     )?
                     .derivative
-                } else if let Some(derivative) = self.linear_device_sensitivity(
-                    &flat,
-                    &output,
-                    &target,
-                    Some(frequencies),
-                    &mut runs,
-                    abort,
-                )? {
+                } else if let Some(derivative) = linear_rows.remove(&index) {
                     derivative
                 } else {
                     let h = Self::complete_sensitivity_step(&target);

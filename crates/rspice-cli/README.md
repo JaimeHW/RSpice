@@ -476,8 +476,9 @@ so the individual phase times need not sum to `total_wall_s`.
 | `flatten_s`, `build_s`, `circuit_builds` | Hierarchy flattening, remaining circuit construction and build count |
 | `output_s` | Time writing result files |
 | `operating_point` | DC `wall_s`, `solves` and `newton_iterations` |
+| `linear_sensitivity` | Completed AC `forward_solves` and DC or AC output-adjoint `transpose_solves` for linear sensitivity. Excludes bias, iterative refinement and finite differences |
 | `transient` | Totals over all transient runs, or null if none ran |
-| `analyses` | For `run`, one entry per `analysis` with `wall_s`, build and output fields, `operating_point` and `transient`. With multiple workers, attribution to individual analyses is approximate |
+| `analyses` | For `run`, one entry per `analysis` with `wall_s`, build and output fields, `operating_point`, `linear_sensitivity` and `transient`. With multiple workers, attribution to individual analyses is approximate |
 
 Within `transient`, `runs` counts integrations. `wall_s` excludes the initial
 operating point. `accepted_steps`, `rejected_steps`, `newton_iterations`,

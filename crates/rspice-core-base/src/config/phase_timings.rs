@@ -49,6 +49,12 @@ pub struct PhaseTimingRecord {
     pub operating_points: u64,
     /// Newton Jacobian assemblies those operating points took.
     pub operating_point_newton_iterations: u64,
+    /// Completed forward frequency solves in linear sensitivity batches.
+    /// Bias, solver refinement and finite-difference replays are excluded.
+    pub linear_sensitivity_forward_solves: u64,
+    /// Completed output-adjoint solves in linear sensitivity batches,
+    /// including the zero-frequency adjoint for a DC batch.
+    pub linear_sensitivity_transpose_solves: u64,
     /// Transient runs recorded below.
     pub transient_runs: u64,
     /// Transient stepping loop, initial operating point excluded.

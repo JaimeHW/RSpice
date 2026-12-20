@@ -376,16 +376,22 @@ impl DcSensitivityDeck {
             }
         }
 
+        // The exact linear batch supersedes a residual difference. Building
+        // four perturbed circuits per primitive here would undo the reuse.
+        let linear = Engine::linear_device_deck(&self.flat, false)
+            && !circuit
+                .capacitors
+                .ic_branch_indices
+                .iter()
+                .any(Option::is_some);
         let residual_rows = self
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, target)| {
-                !matches!(
-                    target.location,
-                    AcSensitivityLocation::SourceDc { .. }
-                        | AcSensitivityLocation::DesignParameter { .. }
-                )
+            .filter(|(_, target)| match target.location {
+                AcSensitivityLocation::SourceDc { .. }
+                | AcSensitivityLocation::DesignParameter { .. } => false,
+                _ => !linear || Engine::linear_device_index(target).is_none(),
             })
             .collect::<Vec<_>>();
         let mut residuals = Vec::new();

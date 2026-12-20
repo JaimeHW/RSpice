@@ -341,6 +341,31 @@ fn an_op_run_reports_its_phases_and_newton_iterations() {
 }
 
 #[test]
+fn linear_sensitivity_counts_one_forward_and_transpose_solve_per_frequency() {
+    let dir = test_dir("timings_sens");
+    std::fs::write(dir.join("sens.cir"),
+        "two rows\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1n\n.sens V(out) R1 C1 AC LIN 3 1 10\n.end\n"
+    ).unwrap();
+    passed(&invoke(
+        &dir,
+        &[
+            "run",
+            "sens.cir",
+            "--timings",
+            "time.json",
+            "--no-store",
+            "-q",
+        ],
+    ));
+    let report = read_report(&dir.join("time.json"));
+    for record in [&report, &report["analyses"][0]] {
+        let work = &record["linear_sensitivity"];
+        assert_eq!(count(work, "forward_solves"), 3);
+        assert_eq!(count(work, "transpose_solves"), 3);
+    }
+}
+
+#[test]
 fn a_transient_run_reports_its_stepping_phases_and_counts() {
     let dir = test_dir("timings_tran");
     let deck = dir.join("tran.cir");

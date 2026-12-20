@@ -218,6 +218,8 @@ fn accumulate(total: &mut PhaseTimingRecord, more: &PhaseTimingRecord) {
     total.operating_point += more.operating_point;
     total.operating_points += more.operating_points;
     total.operating_point_newton_iterations += more.operating_point_newton_iterations;
+    total.linear_sensitivity_forward_solves += more.linear_sensitivity_forward_solves;
+    total.linear_sensitivity_transpose_solves += more.linear_sensitivity_transpose_solves;
     total.transient_runs += more.transient_runs;
     total.transient_wall += more.transient_wall;
     total.transient_device_evaluation += more.transient_device_evaluation;
@@ -246,6 +248,13 @@ fn operating_point(record: &PhaseTimingRecord) -> Json {
         "wall_s": seconds(record.operating_point),
         "solves": record.operating_points,
         "newton_iterations": record.operating_point_newton_iterations,
+    })
+}
+
+fn linear_sensitivity(record: &PhaseTimingRecord) -> Json {
+    json!({
+        "forward_solves": record.linear_sensitivity_forward_solves,
+        "transpose_solves": record.linear_sensitivity_transpose_solves,
     })
 }
 
@@ -307,6 +316,7 @@ fn report(state: &State, command: &str, netlist: &Path, total: Duration) -> Json
         "circuit_builds": state.engine.circuit_builds,
         "output_s": seconds(state.output),
         "operating_point": operating_point(&state.engine),
+        "linear_sensitivity": linear_sensitivity(&state.engine),
         "transient": transient(&state.engine),
     });
     if command == "run"
@@ -325,6 +335,7 @@ fn report(state: &State, command: &str, netlist: &Path, total: Duration) -> Json
                     "circuit_builds": entry.engine.circuit_builds,
                     "output_s": seconds(entry.output),
                     "operating_point": operating_point(&entry.engine),
+                    "linear_sensitivity": linear_sensitivity(&entry.engine),
                     "transient": transient(&entry.engine),
                 })
             })

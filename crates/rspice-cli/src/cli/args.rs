@@ -794,6 +794,9 @@ pub struct RunArgs {
     pub summary: Option<PathBuf>,
 
     /// Write phase timings as JSON to PATH (`-` for stderr)
+    ///
+    /// Linear sensitivity counts include completed forward and transpose
+    /// solves, excluding bias, iterative refinement and finite differences.
     #[arg(long, value_name = "PATH")]
     #[arg(help_heading = "Diagnostics")]
     pub timings: Option<PathBuf>,

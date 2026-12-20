@@ -11,6 +11,24 @@ use crate::netlist::{Element, ElementParameterDirection};
 /// frequency, and their derivative with respect to the swept parameter.
 pub(super) type LinearParameterResponse = (Vec<Complex64>, Vec<Complex64>);
 
+pub(super) struct LinearBatch {
+    pub(super) output: String,
+    pub(super) nominal: Vec<Complex64>,
+    pub(super) derivatives: HashMap<usize, Vec<Complex64>>,
+}
+
+enum Direction<'a> {
+    Parameter(&'a crate::netlist::ParameterDirectionCapture, &'a str),
+    Device(&'a Element, &'a AcSensitivityTarget),
+}
+
+fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
+    ComplexDirection {
+        re: forcing.re * weight.re - forcing.im * weight.im,
+        im: forcing.re * weight.im + forcing.im * weight.re,
+    }
+}
+
 fn linear_element(kind: &ElementKind, ac: bool) -> bool {
     match kind {
         ElementKind::Resistor {
@@ -103,7 +121,7 @@ fn voltage(solution: &[Complex64], pair: [Option<usize>; 2]) -> Complex64 {
 /// physical factors have been applied. The adjoint also remains outside this
 /// conversion, so a very large forcing can yield a representable output.
 fn add_element_direction(
-    rhs: &mut [ComplexDirection],
+    mut add: impl FnMut(usize, ComplexDirection),
     circuit: &CircuitData,
     element: &Element,
     direction: ElementParameterDirection,
@@ -117,10 +135,10 @@ fn add_element_direction(
     ];
     let mut inject = |current: ComplexDirection| {
         if let Some(index) = terminals[0] {
-            rhs[index] = rhs[index] - current;
+            add(index, -current);
         }
         if let Some(index) = terminals[1] {
-            rhs[index] = rhs[index] + current;
+            add(index, current);
         }
     };
     match (&element.kind, direction) {
@@ -128,7 +146,7 @@ fn add_element_direction(
             // R*x is the voltage equation when this resistor owns a current unknown.
             if circuit.get_branch_by_name(&element.name).is_some() {
                 let row = branch_row(circuit, &element.name)?;
-                rhs[row] = rhs[row] + times_phasor(direction, solution[row]);
+                add(row, times_phasor(direction, solution[row]));
             } else {
                 inject(times_phasor(
                     -direction / value / value,
@@ -149,11 +167,13 @@ fn add_element_direction(
             if ac {
                 let row = branch_row(circuit, &element.name)?;
                 let value = solution[row];
-                rhs[row] = rhs[row]
-                    + times_phasor(
+                add(
+                    row,
+                    times_phasor(
                         direction * (2.0 * std::f64::consts::PI) * frequency,
                         Complex64::new(-value.im, value.re),
-                    );
+                    ),
+                );
             }
         }
         (
@@ -167,7 +187,7 @@ fn add_element_direction(
             let effect = times_phasor(direction, voltage(solution, control));
             if matches!(element.kind, ElementKind::Vcvs { .. }) {
                 let row = branch_row(circuit, &element.name)?;
-                rhs[row] = rhs[row] + effect;
+                add(row, effect);
             } else {
                 inject(effect);
             }
@@ -184,7 +204,7 @@ fn add_element_direction(
             let effect = times_phasor(direction, solution[branch_row(circuit, control_element)?]);
             if matches!(element.kind, ElementKind::Ccvs { .. }) {
                 let row = branch_row(circuit, &element.name)?;
-                rhs[row] = rhs[row] + effect;
+                add(row, effect);
             } else {
                 inject(effect);
             }
@@ -228,7 +248,7 @@ fn add_element_direction(
             };
             if matches!(element.kind, ElementKind::VoltageSource(_)) {
                 let row = branch_row(circuit, &element.name)?;
-                rhs[row] = rhs[row] + effect;
+                add(row, effect);
             } else {
                 inject(effect);
             }
@@ -262,7 +282,7 @@ pub(super) fn add_parameter_forcing(
             return Err(SimulationError::Aborted);
         }
         add_element_direction(
-            rhs,
+            |row, term| rhs[row] = rhs[row] + term,
             circuit,
             element,
             capture.elements[&element.name],
@@ -395,52 +415,44 @@ impl Engine {
         if !Self::linear_capture_complete(&capture, frequencies.is_some()) {
             return Ok(None);
         }
-        engine
-            .linear_sensitivity_response(
-                &directed,
-                circuit,
-                &capture,
-                output,
-                parameter,
-                frequencies,
-                runs,
-                abort,
-            )
-            .map(Some)
+        let mut response = engine.linear_sensitivity_response(
+            &directed,
+            circuit,
+            output,
+            &[(0, Direction::Parameter(&capture, parameter))],
+            frequencies,
+            runs,
+            abort,
+        )?;
+        Ok(Some((
+            response.nominal,
+            response.derivatives.remove(&0).expect("one parameter"),
+        )))
     }
 
-    // Share the physical direction and adjoint contraction with design-parameter
-    // replay. Eligible literal device fields do not need a noisy perturbation.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn linear_device_sensitivity(
+    /// Literal passive values on the same deck share their bias, forward
+    /// solution and output adjoint. Other rows keep their own replay paths.
+    pub(super) fn linear_device_sensitivities<'a>(
         &self,
         netlist: &Netlist,
         output: &AcSensitivityOutput,
-        target: &AcSensitivityTarget,
+        targets: impl Iterator<Item = (usize, &'a AcSensitivityTarget)>,
         frequencies: Option<&[Value]>,
         runs: &mut usize,
         abort: &dyn AbortSignal,
-    ) -> Result<Option<Vec<Complex64>>, SimulationError> {
-        let AcSensitivityLocation::ElementField { element_index, .. } = target.location else {
-            return Ok(None);
-        };
-        if !Self::is_linear_device_row(netlist, target, frequencies.is_some()) {
+    ) -> Result<Option<LinearBatch>, SimulationError> {
+        if !Self::linear_device_deck(netlist, frequencies.is_some()) {
             return Ok(None);
         }
-        let element = &netlist.elements[element_index];
-        let capture = crate::netlist::ParameterDirectionCapture {
-            elements: [(
-                element.name.clone(),
-                ElementParameterDirection::Passive {
-                    value: target.nominal_value,
-                    direction: Derivative::from(1.0),
-                },
-            )]
-            .into_iter()
-            .collect(),
-            owners: vec![element.clone()],
-            ..Default::default()
-        };
+        let directions = targets
+            .filter_map(|(row, target)| {
+                let index = Self::linear_device_index(target)?;
+                Some((row, Direction::Device(&netlist.elements[index], target)))
+            })
+            .collect::<Vec<_>>();
+        if directions.is_empty() {
+            return Ok(None);
+        }
         let engine = self.resolved_for_netlist(netlist);
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
@@ -459,33 +471,30 @@ impl Engine {
             .linear_sensitivity_response(
                 netlist,
                 circuit,
-                &capture,
                 output,
-                &target.vector_name,
+                &directions,
                 frequencies,
                 runs,
                 abort,
             )
-            .map(|(_, derivatives)| Some(derivatives))
+            .map(Some)
     }
 
-    /// Whether a row is a passive value of a linear deck, which
-    /// [`Self::linear_device_sensitivity`] differentiates exactly. The deck's
-    /// structure alone decides it, never a value.
-    pub(super) fn is_linear_device_row(
-        netlist: &Netlist,
-        target: &AcSensitivityTarget,
-        ac: bool,
-    ) -> bool {
-        let AcSensitivityLocation::ElementField { field, .. } = target.location else {
-            return false;
-        };
-        matches!(
-            field,
-            AcSensitivityElementField::ResistorValue
-                | AcSensitivityElementField::CapacitorValue
-                | AcSensitivityElementField::InductorValue
-        ) && netlist.spectre_statistics.variations.is_empty()
+    pub(super) fn linear_device_index(target: &AcSensitivityTarget) -> Option<usize> {
+        match target.location {
+            AcSensitivityLocation::ElementField {
+                element_index,
+                field:
+                    AcSensitivityElementField::ResistorValue
+                    | AcSensitivityElementField::CapacitorValue
+                    | AcSensitivityElementField::InductorValue,
+            } => Some(element_index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn linear_device_deck(netlist: &Netlist, ac: bool) -> bool {
+        netlist.spectre_statistics.variations.is_empty()
             // These construction stages change or remove the captured owner's
             // connections. Until they capture native field directions, use the
             // constructed-circuit refinement path, as design replay does.
@@ -508,13 +517,12 @@ impl Engine {
         &self,
         netlist: &Netlist,
         circuit: CircuitData,
-        capture: &crate::netlist::ParameterDirectionCapture,
         output: &AcSensitivityOutput,
-        parameter: &str,
+        directions: &[(usize, Direction<'_>)],
         frequencies: Option<&[Value]>,
         runs: &mut usize,
         abort: &dyn AbortSignal,
-    ) -> Result<LinearParameterResponse, SimulationError> {
+    ) -> Result<LinearBatch, SimulationError> {
         *runs = runs.saturating_add(1);
         self.ensure_batch_runs(*runs)?;
         let mut prepared = if frequencies.is_some() {
@@ -533,8 +541,12 @@ impl Engine {
         let size = circuit.matrix_size();
         let points = frequencies.unwrap_or(&[0.0]);
         self.ensure_result_values(
-            size.saturating_mul(12)
-                .saturating_add(points.len().saturating_mul(4)),
+            size.saturating_mul(12).saturating_add(
+                points
+                    .len()
+                    .saturating_mul(2)
+                    .saturating_mul(directions.len().saturating_add(1)),
+            ),
         )?;
         let mut observation = vec![Complex64::new(0.0, 0.0); size];
         match output {
@@ -557,9 +569,15 @@ impl Engine {
             0.0,
         )?;
         let mut nominal = Vec::with_capacity(points.len());
-        let mut derivatives = Vec::with_capacity(points.len());
+        let names = circuit.node_names_sorted();
+        let output =
+            Self::sensitivity_output_name(output, |node| names.get(node - 1).map(String::as_str))?;
+        let mut derivatives = directions
+            .iter()
+            .map(|_| Vec::with_capacity(points.len()))
+            .collect::<Vec<_>>();
         let mut adjoint = Vec::with_capacity(size);
-        let mut rhs = vec![ComplexDirection::zero(); size];
+        let mut rhs = Vec::new();
         for (point, &frequency) in points.iter().enumerate() {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -572,9 +590,14 @@ impl Engine {
                     point + 1 == points.len(),
                     abort,
                 )?;
-                prepared
-                    .linearization
-                    .solve(&mut matrix, &prepared.excitation, abort)?
+                let solution =
+                    prepared
+                        .linearization
+                        .solve(&mut matrix, &prepared.excitation, abort)?;
+                if let Some(timings) = self.phase_timings() {
+                    timings.record(|record| record.linear_sensitivity_forward_solves += 1);
+                }
+                solution
             } else {
                 prepared
                     .linearization
@@ -586,33 +609,64 @@ impl Engine {
             matrix
                 .solve_transpose_into(&observation, &mut adjoint)
                 .map_err(SimulationError::Solver)?;
-            rhs.fill(ComplexDirection::zero());
-            add_parameter_forcing(
-                &mut rhs,
-                &prepared.circuit,
-                capture,
-                netlist.options.rshunt,
-                &solution,
-                frequencies.is_some().then_some(frequency),
-                abort,
-            )?;
-            let mut derivative = ComplexDirection::zero();
-            for (forcing, weight) in rhs.iter().zip(&adjoint) {
-                derivative = derivative
-                    + ComplexDirection {
-                        re: forcing.re * weight.re - forcing.im * weight.im,
-                        im: forcing.re * weight.im + forcing.im * weight.re,
-                    };
+            if let Some(timings) = self.phase_timings() {
+                timings.record(|record| record.linear_sensitivity_transpose_solves += 1);
             }
-            let result = derivative.binary64();
-            if !result.re.is_finite()
-                || !result.im.is_finite()
-                || (result.re == 0.0 && derivative.re != 0.0)
-                || (result.im == 0.0 && derivative.im != 0.0)
-            {
-                return Err(SimulationError::Circuit(format!(
-                    "Sensitivity to '{parameter}' exceeds finite representable precision"
-                )));
+            for ((_, direction), trace) in directions.iter().zip(&mut derivatives) {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let mut derivative = ComplexDirection::zero();
+                let parameter = match direction {
+                    Direction::Parameter(capture, name) => {
+                        rhs.resize(size, ComplexDirection::zero());
+                        rhs.fill(ComplexDirection::zero());
+                        add_parameter_forcing(
+                            &mut rhs,
+                            &prepared.circuit,
+                            capture,
+                            netlist.options.rshunt,
+                            &solution,
+                            frequencies.is_some().then_some(frequency),
+                            abort,
+                        )?;
+                        for (&forcing, &weight) in rhs.iter().zip(&adjoint) {
+                            derivative = derivative + weighted(forcing, weight);
+                        }
+                        *name
+                    }
+                    Direction::Device(element, target) => {
+                        // One primitive touches at most two rows. Contract
+                        // those terms as they are emitted, without allocating
+                        // or scanning a separate matrix-sized forcing vector.
+                        add_element_direction(
+                            |row, forcing| {
+                                derivative = derivative + weighted(forcing, adjoint[row])
+                            },
+                            &prepared.circuit,
+                            element,
+                            ElementParameterDirection::Passive {
+                                value: target.nominal_value,
+                                direction: Derivative::from(1.),
+                            },
+                            &solution,
+                            frequencies.is_some(),
+                            frequency,
+                        )?;
+                        &target.vector_name
+                    }
+                };
+                let result = derivative.binary64();
+                if !result.re.is_finite()
+                    || !result.im.is_finite()
+                    || (result.re == 0.0 && derivative.re != 0.0)
+                    || (result.im == 0.0 && derivative.im != 0.0)
+                {
+                    return Err(SimulationError::Circuit(format!(
+                        "Sensitivity to '{parameter}' exceeds finite representable precision"
+                    )));
+                }
+                trace.push(Complex64::new(result.re, result.im));
             }
             nominal.push(
                 solution
@@ -621,9 +675,16 @@ impl Engine {
                     .map(|(value, weight)| value * weight)
                     .sum(),
             );
-            derivatives.push(Complex64::new(result.re, result.im));
         }
-        Ok((nominal, derivatives))
+        Ok(LinearBatch {
+            nominal,
+            output,
+            derivatives: directions
+                .iter()
+                .map(|(row, _)| *row)
+                .zip(derivatives)
+                .collect(),
+        })
     }
 }
 
