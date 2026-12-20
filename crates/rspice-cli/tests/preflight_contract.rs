@@ -53,6 +53,16 @@ fn check_and_run_reject_empty_and_misrouted_decks_but_allow_real_titles_and_noop
     let dir = test_dir("preflight_source");
     for (name, source) in [
         ("empty.cir", "title only\n* comment\n.end\n"),
+        (
+            "comments.cir",
+            "title\n; note\n$ note\n# note\n// note\n.end ; done\n",
+        ),
+        ("end.cir", "title\n.end // no circuit\nV1 a 0 1\n"),
+        ("end2.cir", "title\n.end $ done\n"),
+        (
+            "design.va",
+            "/* note */ module tb; endmodule /* note\n */\n// done",
+        ),
         ("design.v", "module tb; endmodule\n"),
         ("design.cir", "module tb; endmodule\n"),
         (
@@ -164,6 +174,7 @@ fn sar8_default_rails_and_inherited_timescale_survive_quiet_mode() {
             );
         }
         if args[0] == "run" {
+            assert_eq!(document["counts"]["warnings"], 3);
             let records = std::str::from_utf8(&output.stderr)
                 .unwrap()
                 .lines()

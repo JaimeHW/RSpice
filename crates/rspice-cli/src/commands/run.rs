@@ -701,6 +701,7 @@ fn write_run_summary(
         None => "failed",
     };
     let passed_runs = reports.iter().filter(|report| report.passed).count();
+    let warnings = args.warnings.entries();
     let measurement_count = reports
         .iter()
         .map(|report| report.measurements.len())
@@ -744,6 +745,7 @@ fn write_run_summary(
         },
         "counts": {
             "runs": reports.len(),
+            "warnings": warnings.len(),
             "passed_runs": passed_runs,
             "accepted_runs": reports.iter().filter(|r| r.accepted).count(),
             "hdl_failures": reports.iter().map(|r| u64::from(r.checks.hdl_failures)).sum::<u64>(),
@@ -763,7 +765,7 @@ fn write_run_summary(
             "outputs": outputs.len(),
         },
         "resource_limits": resource_limits_summary(resource_limits),
-        "warnings": args.warnings.entries(),
+        "warnings": warnings,
         "outputs": outputs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
         "stores": stored_transient::stores_left().iter().map(|store| {
             serde_json::json!({

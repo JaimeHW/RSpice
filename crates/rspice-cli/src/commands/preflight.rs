@@ -8,6 +8,21 @@ use rspice_core::netlist::{AnalysisCommand, ControlScriptSource, DcSweepSpec, Ne
 use rspice_core::{ResourceKind, ResourceLimitError, ResourceLimits};
 use std::path::Path;
 
+/// Skip only trivia around a possible HDL design unit. Never treat an
+/// arbitrary SPICE title followed by circuit elements as the entire module.
+fn hdl_body(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if text.starts_with("//") || text.starts_with('`') {
+            text = text.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some((_, rest)) = text.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
+            text = rest;
+        } else {
+            return text;
+        }
+    }
+}
+
 /// SPICE consumes the first physical line as its title. Catch a standalone
 /// HDL module there before a parser can turn it into a zero-device OP.
 pub(crate) fn source(source: &str, path: &Path) -> Result<(), CliError> {
@@ -22,24 +37,21 @@ pub(crate) fn source(source: &str, path: &Path) -> Result<(), CliError> {
     if first.split_ascii_whitespace().next() == Some("module")
         || first.starts_with('`')
         || first.starts_with("//")
+        || first.starts_with("/*")
         || first.is_empty()
         || hdl_name
     {
-        // A legal SPICE title can be arbitrary text, even an entire HDL
-        // example. Only classify a complete standalone module as misrouted.
-        let mut body = source.lines().enumerate().filter_map(|(index, line)| {
-            let code = line.split_once("//").map_or(line, |(code, _)| code).trim();
-            (!code.is_empty() && !code.starts_with('`')).then_some((index + 1, code))
-        });
-        if let Some((line, start)) = body.next()
-            && start.split_ascii_whitespace().next() == Some("module")
-            && body
-                .last()
-                .map_or(start, |(_, code)| code)
-                .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                .find(|word| !word.is_empty())
-                == Some("endmodule")
+        let body = hdl_body(source);
+        if body.split_ascii_whitespace().next() == Some("module")
+            && let Some((before, tail)) = body.rsplit_once("endmodule")
+            && !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && hdl_body(tail).is_empty()
         {
+            let line = source[..source.len() - body.len()]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1;
             return Err(CliError::ParseError {
                 message: "standalone Verilog HDL module supplied as a SPICE deck".into(),
                 line: Some(line),
@@ -49,10 +61,13 @@ pub(crate) fn source(source: &str, path: &Path) -> Result<(), CliError> {
             });
         }
     }
-    if !lines.any(|line| {
-        let line = line.trim();
-        !line.is_empty() && !line.starts_with('*') && !line.eq_ignore_ascii_case(".end")
-    }) && !rspice_core::netlist::is_spectre_source(path, source)
+    let first_card = lines.find_map(|line| {
+        use rspice_core::netlist::{SourceKind, comment_start};
+        let card = line[..comment_start(line, SourceKind::DeckRoot).unwrap_or(line.len())].trim();
+        (!card.is_empty()).then_some(card)
+    });
+    if first_card.is_none_or(|card| card.eq_ignore_ascii_case(".end"))
+        && !rspice_core::netlist::is_spectre_source(path, source)
     {
         return Err(CliError::ParseError {
             message: "SPICE deck has no circuit or control commands after its title".into(),
