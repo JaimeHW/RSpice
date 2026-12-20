@@ -121,27 +121,52 @@ impl<'a> Bins<'a> {
             noise_and_distortion: 0.0,
             spur: 0.0,
         };
-        let carrier = stats.signal();
-        let mut scale: Value = 0.0;
-        for (index, bin) in bins.iter().enumerate() {
-            if index != bin.index || !bin.magnitude.is_finite() || bin.magnitude < 0.0 {
-                return Err("FFT has missing, out-of-order or invalid bins".into());
+        let carrier = bins
+            .get(fundamental)
+            .ok_or("FFT fundamental or frequency grid is unavailable")?
+            .magnitude;
+        let checked_magnitude = |index: usize, bin: &TransientFftBin| {
+            if index != bin.index || !(0.0..Value::INFINITY).contains(&bin.magnitude) {
+                return Err("FFT has missing, out-of-order or invalid bins");
             }
-            scale = scale.max(bin.magnitude);
-            if index == 0 || index == fundamental || carrier <= 0.0 {
+            Ok(bin.magnitude)
+        };
+
+        // Below the carrier every non-DC bin is noise. The same prefix
+        // starts the SNDR sum, in exactly the same order.
+        let mut scale = 0.0;
+        for (index, bin) in bins.iter().enumerate().take(fundamental + 1) {
+            let magnitude = checked_magnitude(index, bin)?;
+            if magnitude > scale {
+                scale = magnitude;
+            }
+            if index > 0 && index < fundamental && carrier > 0.0 {
+                stats.noise += (magnitude / carrier).powi(2);
+            }
+        }
+        stats.noise_and_distortion = stats.noise;
+
+        // Above the carrier the largest magnitude is also the default
+        // SFDR spur. Track the next harmonic to avoid a remainder per bin.
+        let mut next_harmonic = 2 * fundamental;
+        for (index, bin) in bins.iter().enumerate().skip(fundamental + 1) {
+            let magnitude = checked_magnitude(index, bin)?;
+            if carrier <= 0.0 {
                 continue;
             }
-            let power = (bin.magnitude / carrier).powi(2);
+            if magnitude > stats.spur {
+                stats.spur = magnitude;
+            }
+            let power = (magnitude / carrier).powi(2);
             stats.noise_and_distortion += power;
-            if index.is_multiple_of(fundamental) {
+            if index == next_harmonic {
+                next_harmonic += fundamental;
                 stats.distortion += power;
             } else {
                 stats.noise += power;
             }
-            if index > fundamental {
-                stats.spur = stats.spur.max(bin.magnitude);
-            }
         }
+        let scale = scale.max(stats.spur);
         if !crate::analysis::fourier::resolved_fundamental(carrier, scale, points) {
             return Err("FFT fundamental is zero or below numerical resolution".into());
         }
@@ -253,6 +278,35 @@ impl<'a> Bins<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_bands_include_harmonics_through_nyquist_at_any_scale() {
+        for scale in [1.0, Value::from_bits(1)] {
+            let bins = [9., 1., 1., 1., 2., 3., 4., 5., 1.]
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| TransientFftBin {
+                    index,
+                    magnitude: value * scale,
+                    real: value * scale,
+                    imaginary: 0.,
+                    frequency: index as Value,
+                    phase_degrees: 0.,
+                })
+                .collect::<Vec<_>>();
+            // The four carrier choices all have magnitude one in these
+            // units. The remaining non-DC bins contribute 57 in total.
+            for (carrier, distortion, spur) in
+                [(1, 57., 5.), (2, 21., 5.), (3, 16., 5.), (8, 0., 0.)]
+            {
+                let stats = Bins::reduce(&bins, carrier, 16).unwrap();
+                assert_eq!(stats.noise_and_distortion, 57.);
+                assert_eq!(stats.distortion, distortion);
+                assert_eq!(stats.noise, 57. - distortion);
+                assert_eq!(stats.spur, spur * scale);
+            }
+        }
+    }
 
     #[test]
     fn ratios_require_a_resolved_signal_even_when_a_default_is_supplied() {
