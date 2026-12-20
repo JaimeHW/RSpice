@@ -179,11 +179,12 @@ impl Outputs {
 pub struct OverviewSnapshot {
     /// The project runs a deck and has no drawing of its own yet.
     pub netlist_first: bool,
-    /// The band's first half: what the design is, how its checks went and
-    /// what it depends on, in reading order.
+    /// The band's first half: what the design is, its decks and what it
+    /// depends on, in reading order.
     pub design: Vec<SummaryFact>,
     /// The band's second half: the plan, or the deck a deck-driven project
-    /// runs, and its runs, in reading order.
+    /// runs, its runs, and how the checks a run starts from went, in reading
+    /// order.
     pub runs: Vec<SummaryFact>,
     /// What the reader has to know about the verdicts before reading them:
     /// that they are of another run, or why Verify cannot judge.
@@ -267,12 +268,14 @@ impl OverviewSnapshot {
                 SummaryFact::of(label, health::source_deck(model, includes)).linked(Some(open)),
             );
         }
-        if !netlist_first {
-            design.push(checks(cx));
-        }
         design.push(dependencies(ctx, cx));
+        // The checks a run starts from close the runs' half, so the halves
+        // stand level before the first run.
         let mut runs = vec![plan];
         runs.extend(latest_run(cx, netlist_first));
+        if !netlist_first {
+            runs.push(checks(cx));
+        }
         let (note, outputs) = outputs(cx, netlist_first.then_some(deck.as_deref()));
         Self {
             netlist_first,
