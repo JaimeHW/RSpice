@@ -214,6 +214,9 @@ def validation(suite):
 
 
 def studies(suite):
+    from . import planning
+    planning.cases(suite)
+
     for v in (1, 2):
         with suite.case(f"study_v{v}", "study.json study.cir") as c:
             if v == 1:
