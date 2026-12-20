@@ -174,6 +174,18 @@ pub fn prepare_headless_run_with_search_policy(
     explicit_search_paths_only: bool,
     abort: &dyn AbortSignal,
 ) -> Result<PreparedRunSnapshot, HeadlessPreparationError> {
+    prepare_headless_run_with_circuit(input, explicit_search_paths_only, abort)
+        .map(|(snapshot, _)| snapshot)
+}
+
+/// Retain the exact parsed circuit long enough for an axis host to validate
+/// bindings and enumerate required checks. Reopening paths at that point
+/// could admit a different circuit than the one the snapshot actually seals.
+pub fn prepare_headless_run_with_circuit(
+    input: HeadlessRunInput<'_>,
+    explicit_search_paths_only: bool,
+    abort: &dyn AbortSignal,
+) -> Result<(PreparedRunSnapshot, rspice_core::Netlist), HeadlessPreparationError> {
     check_abort(abort)?;
     let limits = input.preparation_limits;
     if input.source.len() > limits.max_netlist_bytes {
@@ -399,10 +411,11 @@ pub fn prepare_headless_run_with_search_policy(
         &|_| {},
     )?;
     check_abort(abort)?;
-    Ok(match source_lines {
+    let snapshot = match source_lines {
         Some((lines, expansion)) => snapshot.with_source_lines(&expansion, Some(lines)),
         None => snapshot,
-    })
+    };
+    Ok((snapshot, parsed))
 }
 
 fn source_processor(

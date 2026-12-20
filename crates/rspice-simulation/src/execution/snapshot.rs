@@ -2155,6 +2155,12 @@ impl PreparedRunSnapshot {
         self.intent
     }
 
+    /// Data and table bytes retained by this snapshot, for hosts preparing
+    /// a family of coordinates under a single dependency budget.
+    pub fn sealed_data_bytes(&self) -> usize {
+        self.data_files.source_bytes()
+    }
+
     /// Every host source the deck's includes were read from, as it was read:
     /// the bytes and the search chain that found it.
     pub fn sealed_source_dependencies(&self) -> &[rspice_core::netlist::ResolvedIncludeDependency] {

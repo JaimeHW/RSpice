@@ -28,7 +28,7 @@ pub use crate::preparation::{PreparationError, PreparationStage, PreparationSubj
 pub use authorization::PreparedRunAuthorization;
 pub use headless::{
     HeadlessPreparationError, HeadlessRunInput, HeadlessSourceResolver, prepare_headless_run,
-    prepare_headless_run_with_search_policy,
+    prepare_headless_run_with_circuit, prepare_headless_run_with_search_policy,
 };
 pub use headless_tasks::HeadlessTaskRequest;
 pub(crate) use headless_tasks::small_signal_state_keyword;

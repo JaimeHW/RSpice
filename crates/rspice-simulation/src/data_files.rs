@@ -108,6 +108,14 @@ impl<'de> Deserialize<'de> for PreparedDataFiles {
 }
 
 impl PreparedDataFiles {
+    pub(crate) fn source_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .map(|file| file.contents.len())
+            .chain(self.tables.iter().map(|table| table.bytes.len()))
+            .fold(0, usize::saturating_add)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty() && self.tables.is_empty()
     }

@@ -323,3 +323,43 @@ fn typed_study_extensions_are_versioned_and_do_not_change_version_two_receipts()
     source["schema_version"] = json!(4);
     assert!(decode(&source).is_err());
 }
+
+#[test]
+fn unresolved_axis_cannot_authorize_a_single_nominal_task_graph() {
+    let mut document = example();
+    document["schema_version"] = json!(3);
+    document["axis"] = json!({"kind":"sweep","parameter":"r","values":[1000.0, 1500.0]});
+    let parsed = decode(&document).unwrap();
+    let origin = std::env::temp_dir().join("rspice-study-unresolved.cir");
+    let lower = || {
+        parsed.run_input(
+            CIRCUIT,
+            &origin,
+            HeadlessSourceResolver::Sealed(Default::default()),
+            ResourceLimits::default(),
+            &NoAbort,
+        )
+    };
+    assert!(matches!(
+        lower(),
+        Err(StudyDocumentError::UnsupportedCapability {
+            capability: "study.axis",
+            ..
+        })
+    ));
+    let mut concrete = parsed.clone();
+    concrete.axis = None;
+    let prepared = concrete
+        .run_input(
+            CIRCUIT,
+            &origin,
+            HeadlessSourceResolver::Sealed(Default::default()),
+            ResourceLimits::default(),
+            &NoAbort,
+        )
+        .unwrap();
+    let (snapshot, netlist) =
+        crate::execution::prepare_headless_run_with_circuit(prepared, true, &NoAbort).unwrap();
+    assert_eq!(snapshot.executable_netlist(), CIRCUIT);
+    assert_eq!(netlist.elements.len(), 3);
+}
