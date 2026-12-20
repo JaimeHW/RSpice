@@ -1406,7 +1406,7 @@ fn stepped_measurement_exports_identify_every_coordinate_run() {
         .collect::<Vec<_>>();
     assert_eq!(
         lines[0],
-        "netlist,name,value,expected,tolerance,passed,error,run,raw_value,failure_limit,failure_limit_exceeded,record_index,event_axis,trigger_axis,target_axis,aggregate_policy"
+        "netlist,name,value,expected,tolerance,passed,error,run,raw_value,failure_limit,failure_limit_exceeded,record_index,event_axis,trigger_axis,target_axis,aggregate_policy,analysis_id,occurrence,classification,unit,waived,run_accepted,run_id"
     );
     let run_column = lines[0]
         .split(',')

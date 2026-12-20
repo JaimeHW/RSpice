@@ -1212,7 +1212,7 @@ fn summary_json_carries_the_verdict() {
     );
     assert_eq!(json["tool"]["name"], "rspice");
     assert_eq!(json["tool"]["commit"], env!("RSPICE_BUILD_COMMIT"));
-    assert_eq!(json["schema_version"], 6);
+    assert_eq!(json["schema_version"], 7);
     assert_eq!(json["status"], "failed");
     // A deck with no output keeps no results store.
     assert_eq!(json["stores"], serde_json::json!([]));
@@ -2040,19 +2040,7 @@ fn an_hdl_error_or_fatal_exits_three() {
 fn a_failed_energy_checksum_exits_three_and_keeps_its_error_line() {
     let dir = test_dir("efficiency-checksum");
     let deck = dir.join("gain.cir");
-    std::fs::write(
-        &deck,
-        "* a code model whose terminal currents the ledger cannot read\n\
-         vin in 0 sin(0 1 1k)\n\
-         rin in 0 1k\n\
-         a1 in out follow\n\
-         .model follow slew(rise_slope=1e9 fall_slope=1e9)\n\
-         rload out 0 1k\n\
-         .options effinput=vin effload=rload\n\
-         .tran 0 2m 0 10u\n\
-         .end\n",
-    )
-    .unwrap();
+    std::fs::write(&deck, include_str!("fixtures/cli_release/efficiency.cir")).unwrap();
     let output = run_rspice(&["run", deck.to_str().unwrap()]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{stderr}");

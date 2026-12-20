@@ -10,7 +10,9 @@ use rspice_core::analysis::{AssertViolation, AssertionReport};
 use rspice_core::config::{HdlOutputRecord, HdlPoint, HdlStream};
 use rspice_core::netlist::{AssertAnalysis, AssertLevel};
 mod outcomes;
-pub(crate) use outcomes::{CheckSource, RunChecks, verify_coordinate_count};
+pub(crate) use outcomes::{
+    AnalysisOutcome, CheckSource, EfficiencyCheck, RunChecks, verify_coordinate_count,
+};
 
 /// One assertion report and the run that published it.
 #[derive(Debug, Clone)]

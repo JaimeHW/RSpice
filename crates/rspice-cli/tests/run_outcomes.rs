@@ -191,3 +191,88 @@ fn control_fatal_at_initialization_is_a_verification_failure() {
         assert_eq!(doc["hdl_diagnostics"][0]["time"], 0.0);
     }
 }
+
+#[test]
+fn observed_values_are_not_counted_as_verified_limits() {
+    let dir = test_dir("classification");
+    let path = dir.join("response.sp");
+    let data = dir.join("meas.json");
+    let source = include_str!("fixtures/cli_release/rc.sp").replace(
+        ".END",
+        ".meas tran checked max v(out) goal=5 tol=0.01\n.END",
+    );
+    std::fs::write(&path, source).unwrap();
+    let output = run_rspice(&[
+        "run",
+        path.to_str().unwrap(),
+        "--summary",
+        "-",
+        "--meas-file",
+        data.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let meas = common::read_json(&data);
+    assert_eq!(doc["schema_version"], 7);
+    assert_eq!(doc["counts"]["measured"], 2);
+    assert_eq!(doc["counts"]["verified"], 1);
+    assert_eq!(meas["measured"], 2);
+    assert_eq!(meas["verified"], 1);
+    for (i, unit) in ["V", "s", "V"].into_iter().enumerate() {
+        let evaluation = if i == 2 { "verified" } else { "measured" };
+        for row in [&doc["runs"][0]["measurements"][i], &meas["measurements"][i]] {
+            assert_eq!(row["unit"], unit);
+            assert_eq!(row["classification"], evaluation);
+            assert_eq!(row["passed"], true);
+        }
+    }
+}
+
+#[test]
+fn dynamic_datasets_and_named_waivers_are_distinct_ci_cases() {
+    let dir = test_dir("dynamic_cases");
+    let deck = dir.join("steps.cir");
+    std::fs::write(&deck, "* repeated checks\nV1 out 0 1\nR1 out 0 1k\n.meas op same param='1' goal=2 tol=0.1\n.control\nop\nop\n.endc\n.end\n").unwrap();
+    for format in ["junit", "tap"] {
+        let file = dir.join(format);
+        let output = run_rspice(&[
+            "run",
+            deck.to_str().unwrap(),
+            "--allow-failed-meas",
+            "--summary",
+            "-",
+            "--report-format",
+            format,
+            "--report-file",
+            file.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let rows = &doc["runs"][0]["measurements"];
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_ne!(
+            rows[0]["source"]["analysis_id"],
+            rows[1]["source"]["analysis_id"]
+        );
+        assert_eq!(doc["runs"][0]["waived_measurements"], 2);
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(
+            text.matches("waived by --allow-failed-meas").count(),
+            2,
+            "{text}"
+        );
+        if format == "junit" {
+            let xml = roxmltree::Document::parse(&text).unwrap();
+            assert_eq!(xml.root_element().attribute("failures"), Some("0"));
+            let classes = xml
+                .descendants()
+                .filter(|n| n.has_tag_name("testcase"))
+                .map(|n| n.attribute("classname").unwrap())
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(classes.len(), 3, "{text}");
+        } else {
+            assert!(!text.contains("not ok "));
+            assert!(text.contains("1..3"));
+        }
+    }
+}

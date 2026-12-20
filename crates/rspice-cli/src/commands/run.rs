@@ -429,7 +429,7 @@ fn execute_with_destinations(
                 Err(error) => return Err(error),
             };
             if !quiet {
-                if outcome.reports.iter().all(|report| report.passed) {
+                if outcome.reports.iter().all(|report| report.accepted) {
                     let duration: f64 = outcome
                         .reports
                         .iter()
@@ -440,7 +440,7 @@ fn execute_with_destinations(
                     let failure = outcome
                         .reports
                         .iter()
-                        .find(|report| !report.passed)
+                        .find(|report| !report.accepted)
                         .ok_or_else(|| CliError::InternalError {
                             message: format!(
                                 "multi-run aggregate for '{label}' reported failure without a failed child report"
@@ -448,7 +448,7 @@ fn execute_with_destinations(
                         })?;
                     crate::console::line(format_args!(
                         "  ✗ {label}: {}",
-                        status_failure_summary(failure)
+                        failure.failure_summary()
                     ))?;
                 }
             }
@@ -500,44 +500,12 @@ fn execute_with_destinations(
     destinations.finish()?;
     drop(destination_scope);
 
-    let failed_measurements: Vec<&str> = reports
-        .iter()
-        .flat_map(|report| &report.measurements)
-        .filter(|meas| !meas.passed)
-        .map(|meas| meas.name.as_str())
-        .collect();
-    let hdl_failures = reports
-        .iter()
-        .map(|r| u64::from(r.checks.hdl_failures))
-        .sum::<u64>();
-    // So does an ERROR-level `.ASSERT` violation, or an assertion that could
-    // not be evaluated; the run's results are kept either way.
     let assertions = reports
         .iter()
         .flat_map(|r| &r.checks.assertions)
         .collect::<Vec<_>>();
-    let failed_assertions = assertions
-        .iter()
-        .filter(|entry| crate::checks::fails(&entry.report))
-        .map(|entry| entry.report.name.as_str())
-        .collect::<Vec<_>>();
-    // So does an efficiency report whose energy checksum the Newton tolerance does not explain.
-    let checksum_failures = reports
-        .iter()
-        .flat_map(|r| &r.checks.efficiency)
-        .filter_map(|check| check.error.as_ref())
-        .collect::<Vec<_>>();
-    let missing = reports
-        .iter()
-        .flat_map(|r| &r.checks.missing)
-        .collect::<Vec<_>>();
-    let passed = first_error.is_none()
-        && abort_reason.is_none()
-        && hdl_failures == 0
-        && failed_assertions.is_empty()
-        && checksum_failures.is_empty()
-        && missing.is_empty()
-        && (failed_measurements.is_empty() || args.allow_failed_meas);
+    let rejected = reports.iter().find(|report| !report.accepted);
+    let passed = abort_reason.is_none() && !reports.is_empty() && rejected.is_none();
     // Merge the scoped transcripts in plan order, regardless of scheduling.
     if let Some(output) = resolve_output_path(args.output.clone(), config)?
         && reports
@@ -605,55 +573,28 @@ fn execute_with_destinations(
     // A run that failed did not complete: the error follows instead.
     if !quiet && first_error.is_none() {
         crate::checks::print_rows(&assertions)?;
-        crate::console::line(format_args!("\nSimulation complete in {:.3}s.", duration))?;
+        if passed {
+            crate::console::line(format_args!("\nSimulation complete in {:.3}s.", duration))?;
+        } else {
+            crate::console::line(format_args!(
+                "\nVerification failed after {:.3}s.",
+                duration
+            ))?;
+        }
     }
 
     if let Some((message, details)) = first_error {
         return Err(CliError::reported(message, details));
     }
 
-    if hdl_failures > 0 {
+    if !passed {
         return Err(CliError::VerificationFailed {
-            message: format!("the HDL design reported {hdl_failures} $error/$fatal message(s)"),
-        });
-    }
-
-    if !missing.is_empty() {
-        return Err(CliError::VerificationFailed {
-            message: format!("incomplete verification: {}", missing[0]),
-        });
-    }
-    if !failed_assertions.is_empty() {
-        return Err(CliError::VerificationFailed {
-            message: format!(
-                "{} assertion(s) failed: {}",
-                failed_assertions.len(),
-                failed_assertions.join(", ")
+            message: rejected.map_or_else(
+                || "no completed run".to_owned(),
+                SimulationReport::failure_summary,
             ),
         });
     }
-
-    if !checksum_failures.is_empty() {
-        return Err(CliError::VerificationFailed {
-            message: format!(
-                "{} efficiency report(s) failed their energy checksum",
-                checksum_failures.len()
-            ),
-        });
-    }
-
-    // The simulation itself succeeded; failed .MEAS checks still fail the
-    // process so automation can trust the exit status.
-    if !failed_measurements.is_empty() && !args.allow_failed_meas {
-        return Err(CliError::VerificationFailed {
-            message: format!(
-                "{} measurement(s) failed: {}",
-                failed_measurements.len(),
-                failed_measurements.join(", ")
-            ),
-        });
-    }
-
     Ok(())
 }
 
@@ -677,6 +618,7 @@ fn ensure_cancellation_report(
     let process_details = error.details();
     let run_status_measurement = || MeasurementReport {
         source: None,
+        unit: None,
         name: "__rspice_run_status__".to_string(),
         value: None,
         raw_value: None,
@@ -744,7 +686,7 @@ fn ensure_cancellation_report(
         duration_secs: 0.0,
         error: Some(error_message.clone()),
         error_details: Some(error.details()),
-        // Measurement-only JSON/CSV artifacts do not serialize report-level
+        // A CSV of measurements alone has no report-level
         // failures. A reserved run-status record keeps cancellation visible
         // and failed in those formats as well as JUnit/TAP and summaries.
         measurements: vec![run_status_measurement()],
@@ -757,7 +699,9 @@ fn ensure_cancellation_report(
 /// stores the runs left beside their outputs, each with where the run stopped
 /// when its storage filled (`stopped`); version 6 added
 /// `error_details.bytes`, the size of an allocation the machine refused.
-const RUN_SUMMARY_SCHEMA_VERSION: u32 = 6;
+/// Version 7 makes every run's verdict cover all its checks and separates
+/// raw evidence from policy acceptance.
+const RUN_SUMMARY_SCHEMA_VERSION: u32 = 7;
 
 /// Write the one-artifact JSON contract for automation: tool identity,
 /// per-run status with every measurement, the deck's checks (`.ASSERT`
@@ -792,6 +736,7 @@ fn write_run_summary(
         .filter(|measurement| measurement.passed)
         .count();
     let json = serde_json::json!({
+        "schema": "rspice.run.summary",
         "schema_version": RUN_SUMMARY_SCHEMA_VERSION,
         "tool": {
             "name": "rspice",
@@ -825,8 +770,14 @@ fn write_run_summary(
         "counts": {
             "runs": reports.len(),
             "passed_runs": passed_runs,
+            "accepted_runs": reports.iter().filter(|r| r.accepted).count(),
+            "hdl_failures": reports.iter().map(|r| u64::from(r.checks.hdl_failures)).sum::<u64>(),
+            "failed_efficiency": reports.iter().flat_map(|r| &r.checks.efficiency).filter(|e| e.error.is_some()).count(),
+            "missing": reports.iter().map(|r|r.checks.missing.len()).sum::<usize>(),
             "failed_runs": reports.len().saturating_sub(passed_runs),
             "measurements": measurement_count,
+            "measured": reports.iter().flat_map(|r| &r.measurements).filter(|m|m.classification() == "measured").count(),
+            "verified": reports.iter().flat_map(|r| &r.measurements).filter(|m|m.classification() == "verified").count(),
             "passed_measurements": passed_measurements,
             "failed_measurements": measurement_count.saturating_sub(passed_measurements),
             "assertions": assertions.len(),
@@ -872,7 +823,7 @@ fn write_run_summary(
                 "error": report.error,
                 "error_details": report.error_details,
                 "duration_secs": report.duration_secs,
-                "measurements": report.measurements,
+                "measurements": report.measurements.iter().map(MeasurementReport::output).collect::<Vec<_>>(),
                 "backends": report.backends,
             })
         }).collect::<Vec<_>>(),
@@ -1233,28 +1184,6 @@ fn is_run_setup_or_output_error(error: &CliError) -> bool {
         // whose results never reached the disk.
         crate::cli::FailureCategory::Engine(rspice_core::SimulationErrorCategory::OutputCommit)
     )
-}
-
-fn status_failure_summary(report: &SimulationReport) -> String {
-    if let Some(error) = &report.error {
-        return error.clone();
-    }
-
-    let failed_measurements: Vec<&str> = report
-        .measurements
-        .iter()
-        .filter(|meas| !meas.passed)
-        .map(|meas| meas.name.as_str())
-        .collect();
-    if failed_measurements.is_empty() {
-        "run failed".to_string()
-    } else {
-        format!(
-            "{} measurement(s) failed: {}",
-            failed_measurements.len(),
-            failed_measurements.join(", ")
-        )
-    }
 }
 
 /// Write the CI/CD report artifacts covering every run.

@@ -227,6 +227,48 @@ pub(super) fn non_finite_error(
     }
 }
 
+/// Attach a unit only when the measured quantity or axis establishes one.
+/// Explicit expressions may change dimension and remain unlabelled.
+pub(super) fn measurement_unit(
+    card: &rspice_core::netlist::measure::MeasureStatement,
+) -> Option<&'static str> {
+    use rspice_core::netlist::measure::{ExtremaOutput, MeasureType as M};
+    let axis = card
+        .analysis
+        .strip_suffix("_CONT")
+        .unwrap_or(&card.analysis);
+    let signal = match &card.measure_type {
+        M::Delay { .. }
+        | M::When { .. }
+        | M::Min {
+            output: ExtremaOutput::IndependentAxis,
+            ..
+        }
+        | M::Max {
+            output: ExtremaOutput::IndependentAxis,
+            ..
+        } => {
+            return match axis {
+                "TRAN" => Some("s"),
+                "AC" | "NOISE" => Some("Hz"),
+                _ => None,
+            };
+        }
+        M::Min { signal, .. }
+        | M::Max { signal, .. }
+        | M::Rms { signal, .. }
+        | M::Avg { signal, .. }
+        | M::Find { signal, .. }
+        | M::PeakToPeak { signal, .. } => signal,
+        _ => return None,
+    };
+    match signal.as_bytes() {
+        [b'V' | b'v', b'(', .., b')'] => Some("V"),
+        [b'I' | b'i', b'(', .., b')'] => Some("A"),
+        _ => None,
+    }
+}
+
 /// One report row for a continuous-measurement stream.
 ///
 /// Every row of a stream shares its name, its aggregate policy, and the
@@ -241,6 +283,7 @@ fn continuous_measurement_row(
 ) -> MeasurementReport {
     MeasurementReport {
         source: None,
+        unit: None,
         name,
         value: None,
         raw_value: None,
@@ -323,15 +366,12 @@ pub(super) fn record_continuous_measurements(
 
     for result in results {
         let policy = result.aggregate_policy();
-        let authored_failure_limit = ctx
-            .netlist
-            .measurements
-            .iter()
-            .find(|statement| {
-                statement.analysis.eq_ignore_ascii_case(analysis)
-                    && statement.name.eq_ignore_ascii_case(&result.name)
-            })
-            .and_then(|statement| statement.fail_value);
+        let statement = ctx.netlist.measurements.iter().find(|statement| {
+            statement.analysis.eq_ignore_ascii_case(analysis)
+                && statement.name.eq_ignore_ascii_case(&result.name)
+        });
+        let authored_failure_limit = statement.and_then(|s| s.fail_value);
+        let unit = statement.and_then(measurement_unit);
 
         if let Some(failure) = result.failure {
             let mut row = continuous_measurement_row(result.name, policy, authored_failure_limit);
@@ -342,6 +382,7 @@ pub(super) fn record_continuous_measurements(
             row.target_axis = result
                 .failure_metadata
                 .and_then(|metadata| metadata.target_axis);
+            row.unit = unit;
             ctx.record_measurement(row)?;
             continue;
         }
@@ -351,6 +392,7 @@ pub(super) fn record_continuous_measurements(
             row.error = Some(
                 "continuous measurement returned no records and no failure reason".to_string(),
             );
+            row.unit = unit;
             ctx.record_measurement(row)?;
             continue;
         }
@@ -367,6 +409,7 @@ pub(super) fn record_continuous_measurements(
             row.event_axis = record.event_axis;
             row.trigger_axis = record.trigger_axis;
             row.target_axis = record.target_axis;
+            row.unit = unit;
             ctx.record_measurement(row)?;
         }
     }

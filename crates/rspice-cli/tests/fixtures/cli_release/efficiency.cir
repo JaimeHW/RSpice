@@ -1,0 +1,9 @@
+* a code model whose terminal currents the ledger cannot read
+vin in 0 sin(0 1 1k)
+rin in 0 1k
+a1 in out follow
+.model follow slew(rise_slope=1e9 fall_slope=1e9)
+rload out 0 1k
+.options effinput=vin effload=rload
+.tran 0 2m 0 10u
+.end

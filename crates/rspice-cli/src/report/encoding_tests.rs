@@ -141,7 +141,7 @@ fn tap_diagnostics_round_trip_quotes_controls_and_line_breaks() {
     report.error = Some(error.into());
     report.measurements[0].error = Some(error.into());
     let expected = [
-        run_failure_message(&report).unwrap(),
+        format!("Run verification failed: {error}"),
         measurement_failure_diagnostics(&report.measurements[0]),
     ];
     let mut bytes = Vec::new();

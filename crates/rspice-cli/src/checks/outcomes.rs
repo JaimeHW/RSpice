@@ -51,6 +51,7 @@ pub(crate) struct EfficiencyCheck {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunChecks {
+    pub allow_failed_meas: bool,
     pub coordinate: Option<String>,
     pub analyses: Vec<AnalysisOutcome>,
     pub assertions: Vec<RunAssertion>,
@@ -257,6 +258,41 @@ impl RunChecks {
         self.next = self.analyses.len();
     }
 
+    /// Never allow a missing dataset or an unaccounted measurement to
+    /// disappear between point evaluation and publication.
+    pub fn validate_coverage(&mut self, rows: &[MeasurementReport]) {
+        if self.analyses.is_empty() {
+            return;
+        }
+        let mut ids = HashSet::new();
+        for analysis in &self.analyses {
+            if analysis.status == Status::Planned || !ids.insert(&analysis.id) {
+                self.missing
+                    .push(format!("invalid analysis occurrence {}", analysis.id));
+            }
+        }
+        let measurements: usize = self.analyses.iter().map(|a| a.measurements).sum();
+        if measurements != rows.len()
+            && !rows.iter().any(|m| {
+                m.source
+                    .as_ref()
+                    .is_some_and(|s| s.analysis_id == "unevaluated")
+            })
+        {
+            self.missing.push(format!(
+                "expected {measurements} measurements, found {}",
+                rows.len()
+            ));
+        }
+        let expected: usize = self.analyses.iter().map(|a| a.assertions).sum();
+        if expected != self.assertions.len() {
+            self.missing.push(format!(
+                "expected {expected} assertions, found {}",
+                self.assertions.len()
+            ));
+        }
+    }
+
     pub fn required_passed(&self) -> bool {
         self.missing.is_empty()
             && self.hdl_failures == 0
@@ -354,6 +390,19 @@ mod tests {
         assert_eq!(checks.nonfinite, 1);
         assert!(checks.analyses[0].nonfinite);
         checks.add_efficiency(Some("unbalanced".into()));
+        assert!(!checks.required_passed());
+    }
+
+    #[test]
+    fn unplanned_or_repeated_evidence_is_rejected() {
+        let mut checks = RunChecks::default();
+        checks.plan("op-001".into(), "op");
+        checks.plan("op-001".into(), "op");
+        checks.close(Some("stopped"));
+        checks.analyses[0].assertions = 1;
+        checks.analyses[0].measurements = 1;
+        checks.validate_coverage(&[]);
+        assert_eq!(checks.missing.len(), 3);
         assert!(!checks.required_passed());
     }
 

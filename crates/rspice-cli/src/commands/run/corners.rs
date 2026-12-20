@@ -240,13 +240,7 @@ pub(super) fn run(
         .map(|(prepared, outcome)| {
             (
                 prepared.corner.name.clone(),
-                outcome.reports.iter().all(|report| report.error.is_none()),
-                outcome.reports.iter().all(|report| {
-                    report
-                        .measurements
-                        .iter()
-                        .all(|measurement| measurement.passed)
-                }),
+                outcome.reports.iter().all(|report| report.accepted),
             )
         })
         .collect();
@@ -289,7 +283,7 @@ const CORNER_SUMMARY_STATUS_WIDTH: usize = 6;
 /// frame's two borders plus its interior, and each rune here occupies one
 /// terminal column, so a row that outgrows the frame is a row whose character
 /// count no longer matches the border's.
-fn corner_summary_lines(results: &[(String, bool, bool)]) -> Vec<String> {
+fn corner_summary_lines(results: &[(String, bool)]) -> Vec<String> {
     let rule = "─".repeat(CORNER_SUMMARY_INTERIOR);
     let mut lines = vec![
         format!("┌{rule}┐"),
@@ -300,11 +294,8 @@ fn corner_summary_lines(results: &[(String, bool, bool)]) -> Vec<String> {
         ),
         format!("├{rule}┤"),
     ];
-    for (name, simulation_passed, measurements_passed) in results {
-        lines.push(corner_summary_row(
-            name,
-            *simulation_passed && *measurements_passed,
-        ));
+    for (name, accepted) in results {
+        lines.push(corner_summary_row(name, *accepted));
     }
     lines.push(format!("└{rule}┘"));
     lines

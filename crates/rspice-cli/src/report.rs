@@ -11,6 +11,8 @@ use std::fmt;
 use std::io::Write;
 use std::path::Path;
 
+mod cases;
+use cases::Check;
 mod encoding;
 use encoding::{tap_description, tap_yaml_scalar, xml_escape};
 mod budget;
@@ -50,19 +52,15 @@ impl SimulationReport {
         }
         self.measurements
             .iter()
-            .filter(|row| {
-                !row.passed
-                    && row
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| source.analysis_id != "unevaluated")
-            })
+            .filter(|row| row.waivable())
             .count()
     }
 
     /// A waiver changes acceptance alone. It cannot mask an absent
     /// evaluation, a simulation error or another check's failure.
     pub(crate) fn finalize(&mut self, allow_failed_meas: bool) {
+        self.checks.allow_failed_meas = allow_failed_meas;
+        self.checks.validate_coverage(&self.measurements);
         for row in &self.measurements {
             if row
                 .source
@@ -75,18 +73,9 @@ impl SimulationReport {
             }
         }
         let required = self.error.is_none() && self.checks.required_passed();
-        self.passed = required
-            && self.checks.nonfinite == 0
-            && self
-                .measurements
-                .iter()
-                .all(|measurement| measurement.passed);
-        self.accepted = required
-            && (allow_failed_meas
-                || self
-                    .measurements
-                    .iter()
-                    .all(|measurement| measurement.passed));
+        let all_measurements_passed = self.measurements.iter().all(|row| row.passed);
+        self.passed = required && self.checks.nonfinite == 0 && all_measurements_passed;
+        self.accepted = required && (allow_failed_meas || all_measurements_passed);
     }
 }
 
@@ -113,6 +102,7 @@ pub(crate) fn format_spice_exponent(value: f64) -> String {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MeasurementReport {
     pub(crate) source: Option<crate::checks::CheckSource>,
+    pub(crate) unit: Option<&'static str>,
     /// Measurement name
     pub name: String,
     /// Measured value
@@ -143,7 +133,39 @@ pub struct MeasurementReport {
     pub aggregate_policy: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct MeasurementValue<'a> {
+    #[serde(flatten)]
+    row: &'a MeasurementReport,
+    classification: &'static str,
+}
+
 impl MeasurementReport {
+    pub(crate) fn classification(&self) -> &'static str {
+        if !self.passed {
+            "failed"
+        } else if self.expected.is_some() || self.failure_limit.is_some() {
+            "verified"
+        } else {
+            "measured"
+        }
+    }
+
+    pub(crate) fn output(&self) -> MeasurementValue<'_> {
+        MeasurementValue {
+            row: self,
+            classification: self.classification(),
+        }
+    }
+
+    fn waivable(&self) -> bool {
+        !self.passed
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.analysis_id != "unevaluated")
+    }
+
     /// Numerical payload retained by this row. Charge at least one value for
     /// a failed/empty row so diagnostics cannot create an unbounded collection.
     fn retained_value_count(&self) -> usize {
@@ -186,16 +208,10 @@ fn write_junit_report<W: Write + ?Sized>(
     path: &Path,
     reports: &[SimulationReport],
 ) -> Result<(), CliError> {
-    let total_tests: usize = reports.iter().map(|r| 1 + r.measurements.len()).sum();
-    let failures: usize = reports
-        .iter()
-        .map(|r| {
-            usize::from(run_failure_message(r).is_some())
-                + r.measurements.iter().filter(|m| !m.passed).count()
-        })
-        .sum();
-    let total_time: f64 = reports.iter().map(|r| r.duration_secs).sum();
-
+    let (total_tests, failures, total_time) = reports.iter().fold((0, 0, 0.0), |(n, f, t), r| {
+        let (cases, failed) = r.case_counts();
+        (n + cases, f + failed, t + r.duration_secs)
+    });
     write_line(
         writer,
         path,
@@ -205,92 +221,77 @@ fn write_junit_report<W: Write + ?Sized>(
         writer,
         path,
         format_args!(
-            "<testsuites tests=\"{}\" failures=\"{}\" time=\"{:.3}\">",
-            total_tests, failures, total_time
+            "<testsuites tests=\"{total_tests}\" failures=\"{failures}\" time=\"{total_time:.3}\" run_id=\"{}\">",
+            xml_escape(crate::observability::run_id()),
         ),
     )?;
-
     for report in reports {
-        let test_count = 1 + report.measurements.len();
-        let run_failure = run_failure_message(report);
-        let failure_count = usize::from(run_failure.is_some())
-            + report.measurements.iter().filter(|m| !m.passed).count();
-
+        let (tests, failures) = report.case_counts();
         write_line(
             writer,
             path,
             format_args!(
-                "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">",
+                "  <testsuite name=\"{}\" tests=\"{tests}\" failures=\"{failures}\" time=\"{:.3}\">",
                 xml_escape(&report.name),
-                test_count,
-                failure_count,
-                report.duration_secs
+                report.duration_secs,
             ),
         )?;
-
-        // Main simulation test case
         write_line(
             writer,
             path,
             format_args!(
                 "    <testcase name=\"simulation\" classname=\"{}\" time=\"{:.3}\">",
-                xml_escape(&report.netlist),
-                report.duration_secs
+                xml_escape(&report.name),
+                report.duration_secs,
             ),
         )?;
-
-        if let Some(ref message) = run_failure {
+        if !report.accepted {
             write_line(
                 writer,
                 path,
                 format_args!(
                     "      <failure message=\"Run verification failed\">{}</failure>",
-                    xml_escape(message)
+                    xml_escape(&report.failure_summary()),
                 ),
             )?;
         }
         write_line(writer, path, format_args!("    </testcase>"))?;
-
-        // Measurement test cases
-        for meas in &report.measurements {
-            let display_name = measurement_display_name(meas);
+        for (index, check) in report.cases().enumerate() {
             write_line(
                 writer,
                 path,
                 format_args!(
                     "    <testcase name=\"{}\" classname=\"{}\">",
-                    xml_escape(&display_name),
-                    xml_escape(&report.netlist)
+                    xml_escape(&check.name()),
+                    xml_escape(&check.class(report, index)),
                 ),
             )?;
-
-            if !meas.passed {
-                let diagnostics = measurement_failure_diagnostics(meas);
+            if !check.passed() && check.waiver(report).is_none() {
+                let reason = if matches!(check, Check::Measurement(_)) {
+                    "Measurement failed"
+                } else {
+                    "Verification failed"
+                };
                 write_line(
                     writer,
                     path,
                     format_args!(
-                        "      <failure message=\"Measurement failed\">{}</failure>",
-                        xml_escape(&diagnostics)
+                        "      <failure message=\"{reason}\">{}</failure>",
+                        xml_escape(&check.diagnostic()),
                     ),
                 )?;
             }
-            if let Some(diagnostics) = continuous_measurement_diagnostics(meas) {
+            if let Some(note) = check.note(report) {
                 write_line(
                     writer,
                     path,
-                    format_args!(
-                        "      <system-out>{}</system-out>",
-                        xml_escape(&diagnostics)
-                    ),
+                    format_args!("      <system-out>{}</system-out>", xml_escape(&note)),
                 )?;
             }
             write_line(writer, path, format_args!("    </testcase>"))?;
         }
-
         write_line(writer, path, format_args!("  </testsuite>"))?;
     }
-
     write_line(writer, path, format_args!("</testsuites>"))?;
     Ok(())
 }
@@ -310,72 +311,58 @@ fn write_tap_report<W: Write + ?Sized>(
     path: &Path,
     reports: &[SimulationReport],
 ) -> Result<(), CliError> {
-    let total_tests: usize = reports.iter().map(|r| 1 + r.measurements.len()).sum();
+    let total_tests: usize = reports.iter().map(|r| r.case_counts().0).sum();
     write_line(writer, path, format_args!("TAP version 13"))?;
-    write_line(writer, path, format_args!("1..{}", total_tests))?;
-
+    write_line(writer, path, format_args!("1..{total_tests}"))?;
+    write_line(
+        writer,
+        path,
+        format_args!("# run_id {}", crate::observability::run_id()),
+    )?;
     let mut test_num = 0;
-    for report in reports {
-        test_num += 1;
-        if let Some(message) = run_failure_message(report) {
-            write_line(
-                writer,
-                path,
-                format_args!("not ok {} - {}", test_num, tap_description(&report.name)),
-            )?;
-            write_line(writer, path, format_args!("  ---"))?;
-            write_line(
-                writer,
-                path,
-                format_args!("  message: {}", tap_yaml_scalar(&message)),
-            )?;
-            write_line(writer, path, format_args!("  ..."))?;
-        } else {
-            write_line(
-                writer,
-                path,
-                format_args!("ok {} - {}", test_num, tap_description(&report.name)),
-            )?;
-        }
-
-        for meas in &report.measurements {
+    let mut write_case =
+        |name: &str, failure: Option<String>, note: Option<String>| -> Result<(), CliError> {
             test_num += 1;
-            let display_name = tap_description(&measurement_display_name(meas));
-            if meas.passed {
-                let value_str = meas
-                    .value
-                    .map(|v| format!(" = {}", format_spice_exponent(v)))
-                    .unwrap_or_default();
-                write_line(
-                    writer,
-                    path,
-                    format_args!("ok {} - {}{}", test_num, display_name, value_str),
-                )?;
-                if let Some(diagnostics) = continuous_measurement_diagnostics(meas) {
-                    write_line(
-                        writer,
-                        path,
-                        format_args!("  # {}", tap_description(&diagnostics)),
-                    )?;
-                }
-            } else {
-                write_line(
-                    writer,
-                    path,
-                    format_args!("not ok {} - {}", test_num, display_name),
-                )?;
-                let diagnostics = measurement_failure_diagnostics(meas);
+            let status = if failure.is_none() { "ok" } else { "not ok" };
+            write_line(
+                writer,
+                path,
+                format_args!("{status} {test_num} - {}", tap_description(name)),
+            )?;
+            if let Some(message) = failure {
                 write_line(writer, path, format_args!("  ---"))?;
                 write_line(
                     writer,
                     path,
-                    format_args!("  message: {}", tap_yaml_scalar(&diagnostics)),
+                    format_args!("  message: {}", tap_yaml_scalar(&message)),
                 )?;
                 write_line(writer, path, format_args!("  ..."))?;
             }
+            if let Some(note) = note {
+                write_line(writer, path, format_args!("  # {}", tap_description(&note)))?;
+            }
+            Ok(())
+        };
+    for report in reports {
+        let failure = (!report.accepted)
+            .then(|| format!("Run verification failed: {}", report.failure_summary()));
+        write_case(&report.name, failure, None)?;
+        for (index, check) in report.cases().enumerate() {
+            let mut description = check.name();
+            if let Check::Measurement(row) = check
+                && row.passed
+                && let Some(value) = row.value
+            {
+                description.push_str(&format!(" = {}", format_spice_exponent(value)));
+            }
+            if !matches!(check, Check::Measurement(m) if m.source.is_none()) {
+                description.push_str(&format!(" [{}]", check.class(report, index)));
+            }
+            let failure =
+                (!check.passed() && check.waiver(report).is_none()).then(|| check.diagnostic());
+            write_case(&description, failure, check.note(report))?;
         }
     }
-
     Ok(())
 }
 
@@ -467,32 +454,6 @@ fn continuous_measurement_diagnostics(measurement: &MeasurementReport) -> Option
     ))
 }
 
-fn run_failure_message(report: &SimulationReport) -> Option<String> {
-    if report.passed && report.error.is_none() {
-        return None;
-    }
-
-    if let Some(err) = &report.error {
-        return Some(format!("Simulation failed: {err}"));
-    }
-
-    let failed_measurements: Vec<&str> = report
-        .measurements
-        .iter()
-        .filter(|meas| !meas.passed)
-        .map(|meas| meas.name.as_str())
-        .collect();
-    if failed_measurements.is_empty() {
-        Some("Run verification failed".to_string())
-    } else {
-        Some(format!(
-            "Run verification failed: {} measurement(s) failed: {}",
-            failed_measurements.len(),
-            failed_measurements.join(", ")
-        ))
-    }
-}
-
 /// JSON report for measurements
 pub struct JsonMeasReporter;
 
@@ -513,7 +474,7 @@ fn write_measurement_json<W: Write + ?Sized>(
         run: &'a str,
         netlist: &'a str,
         #[serde(flatten)]
-        measurement: &'a MeasurementReport,
+        measurement: MeasurementValue<'a>,
     }
 
     let mut results = Vec::new();
@@ -523,7 +484,7 @@ fn write_measurement_json<W: Write + ?Sized>(
             results.push(MeasurementRow {
                 run: &report.name,
                 netlist: &report.netlist,
-                measurement: meas,
+                measurement: meas.output(),
             });
         }
     }
@@ -531,8 +492,20 @@ fn write_measurement_json<W: Write + ?Sized>(
     let json = serde_json::json!({
         "measurements": results,
         "total": results.len(),
-        "passed": results.iter().filter(|r| r.measurement.passed).count(),
-        "failed": results.iter().filter(|r| !r.measurement.passed).count(),
+        "accepted": !reports.is_empty() && reports.iter().all(|r| r.accepted),
+        "raw_passed": !reports.is_empty() && reports.iter().all(|r| r.passed),
+        "verified": results.iter().filter(|r| r.measurement.classification == "verified").count(),
+        "measured": results.iter().filter(|r| r.measurement.classification == "measured").count(),
+        "waived": reports.iter().map(|r| r.waived_measurements(r.checks.allow_failed_meas)).sum::<usize>(),
+        "runs": reports.iter().map(|r|serde_json::json!({
+            "name":r.name, "passed":r.passed, "accepted": r.accepted,
+            "error":r.error, "error_details":r.error_details,
+            "waived_measurements": r.waived_measurements(r.checks.allow_failed_meas),
+            "failures":r.cases().filter(|case| !case.passed() && case.waiver(r).is_none())
+                .map(|case|case.name()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "passed": results.iter().filter(|r| r.measurement.row.passed).count(),
+        "failed": results.iter().filter(|r| !r.measurement.row.passed).count(),
     });
     let json = crate::observability::envelope("rspice.measurements", json);
 
@@ -563,7 +536,7 @@ fn write_measurement_csv<W: Write + ?Sized>(
         writer,
         path,
         format_args!(
-            "netlist,name,value,expected,tolerance,passed,error,run,raw_value,failure_limit,failure_limit_exceeded,record_index,event_axis,trigger_axis,target_axis,aggregate_policy"
+            "netlist,name,value,expected,tolerance,passed,error,run,raw_value,failure_limit,failure_limit_exceeded,record_index,event_axis,trigger_axis,target_axis,aggregate_policy,analysis_id,occurrence,classification,unit,waived,run_accepted,run_id"
         ),
     )?;
 
@@ -573,7 +546,7 @@ fn write_measurement_csv<W: Write + ?Sized>(
                 writer,
                 path,
                 format_args!(
-                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     csv_escape(&report.netlist),
                     csv_escape(&meas.name),
                     meas.value
@@ -608,6 +581,16 @@ fn write_measurement_csv<W: Write + ?Sized>(
                         .map(|value| format!("{value:.17e}"))
                         .unwrap_or_default(),
                     csv_escape(meas.aggregate_policy.as_deref().unwrap_or("")),
+                    csv_escape(meas.source.as_ref().map_or("", |s| s.analysis_id.as_str())),
+                    meas.source
+                        .as_ref()
+                        .map(|s| s.occurrence.to_string())
+                        .unwrap_or_default(),
+                    meas.classification(),
+                    meas.unit.unwrap_or(""),
+                    report.checks.allow_failed_meas && meas.waivable(),
+                    report.accepted,
+                    csv_escape(crate::observability::run_id()),
                 ),
             )?;
         }
@@ -661,7 +644,7 @@ mod tests {
     pub(super) fn report_with_measurement(value: Option<f64>) -> SimulationReport {
         SimulationReport {
             checks: Default::default(),
-            accepted: false,
+            accepted: value.is_some(),
             backends: None,
             name: "rc".into(),
             netlist: "rc.sp".into(),
@@ -671,6 +654,7 @@ mod tests {
             error_details: None,
             measurements: vec![MeasurementReport {
                 source: None,
+                unit: None,
                 name: "risetime".into(),
                 value,
                 raw_value: value,
@@ -784,6 +768,7 @@ mod tests {
     fn junit_and_tap_disclose_simultaneous_goal_and_failvalue_failures() {
         let mut report = report_with_measurement(Some(12.0));
         report.passed = false;
+        report.accepted = false;
         let measurement = &mut report.measurements[0];
         measurement.raw_value = Some(-5.0);
         measurement.expected = Some(10.0);
@@ -815,9 +800,11 @@ mod tests {
     fn continuous_records_remain_distinct_in_json_csv_junit_and_tap() {
         let mut report = report_with_measurement(Some(0.5));
         report.passed = false;
+        report.accepted = false;
         report.measurements = vec![
             MeasurementReport {
                 source: None,
+                unit: None,
                 name: "crossings".into(),
                 value: Some(0.5),
                 raw_value: Some(0.5),
@@ -835,6 +822,7 @@ mod tests {
             },
             MeasurementReport {
                 source: None,
+                unit: None,
                 name: "crossings".into(),
                 value: Some(1.5),
                 raw_value: Some(1.5),
@@ -1107,6 +1095,10 @@ mod tests {
             .parse()
             .expect("TAP plan names a test count");
 
+        assert_eq!(
+            lines.next(),
+            Some(format!("# run_id {}", crate::observability::run_id()).as_str())
+        );
         let mut results: Vec<TapResult> = Vec::new();
         for line in lines {
             let trimmed = line.trim_start();
@@ -1163,6 +1155,7 @@ mod tests {
             error_details: None,
             measurements: vec![MeasurementReport {
                 source: None,
+                unit: None,
                 name: "__rspice_run_status__".into(),
                 value: None,
                 raw_value: None,

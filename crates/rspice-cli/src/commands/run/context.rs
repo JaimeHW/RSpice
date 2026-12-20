@@ -445,9 +445,17 @@ impl<'a> RunContext<'a> {
             }
         }
 
+        let units = self
+            .netlist
+            .measurements
+            .iter()
+            .filter(|m| m.analysis.eq_ignore_ascii_case(analysis))
+            .map(|m| (m.name.as_str(), super::shared::measurement_unit(m)))
+            .collect::<std::collections::HashMap<_, _>>();
         for mr in results {
             self.record_measurement(MeasurementReport {
                 source: None,
+                unit: units.get(mr.name.as_str()).copied().flatten(),
                 name: mr.name,
                 value: mr.value,
                 raw_value: mr.raw_value,
