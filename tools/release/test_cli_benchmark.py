@@ -41,3 +41,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(result["median_s"], 3)
             self.assertEqual(result["peak_rss_bytes"], 50)
             self.assertEqual(result["median_rss_bytes"], 30)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -103,6 +103,11 @@ jobs:
       - name: Native release packager tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/release/test_package_native.py
+      - name: CLI release harness negative controls
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          python3 tools/release/test_cli_release.py
+          python3 tools/release/test_cli_benchmark.py
       - name: Model files carry no restricted licence
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
