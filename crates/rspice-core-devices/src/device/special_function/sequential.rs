@@ -179,8 +179,9 @@ impl Sequential {
         levels[pin - 1].unwrap_or_else(|| self.tied_level(pin))
     }
 
-    /// The state the device holds through the operating point: a flip-flop
-    /// Q (and a JKFF's or TFF's latch) as `IC` names, a counter zero.
+    /// The state the device holds through the operating point: a flip-flop's
+    /// Q (and a JKFF's or TFF's latch) as `IC` names, and a counter's count 1
+    /// with `IC` high, else 0.
     #[doc(hidden)]
     pub fn initial_state(&self) -> u32 {
         let q = u32::from(self.stage.initial == Some(true));
