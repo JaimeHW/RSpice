@@ -988,12 +988,7 @@ fn sample_value(value: &VcdValue) -> f64 {
 /// under the first name it was declared with; a second column would be the
 /// same timeline twice.
 pub(super) fn column_names(document: &VcdDocument) -> Vec<String> {
-    let declared: Vec<Option<&VcdVariable>> = document
-        .signals
-        .iter()
-        .map(|signal| signal.variables.first())
-        .collect();
-    let shared = shared_scope_depth(declared.iter().flatten().copied());
+    let shared = shared_scope_depth(document.signals.iter().filter_map(|s| s.variables.first()));
 
     document
         .signals
@@ -1002,51 +997,84 @@ pub(super) fn column_names(document: &VcdDocument) -> Vec<String> {
         .collect()
 }
 
-/// Resolve a requested HDL signal on native timelines without editing the
-/// document. A bit selector cannot silently widen an exact comparison.
-pub(super) fn selected_event(
-    document: &VcdDocument,
-    want: &str,
-) -> Result<Option<usize>, CliError> {
-    let scope = document
-        .signals
-        .first()
-        .and_then(|signal| signal.variables.first())
-        .map(|variable| {
-            let depth = shared_scope_depth(
-                document
-                    .signals
-                    .iter()
-                    .filter_map(|signal| signal.variables.first()),
-            );
-            &variable.scope[..depth]
-        })
-        .unwrap_or_default();
-    let mut selected = None;
-    for (i, signal) in document.signals.iter().enumerate() {
-        let column = column_name(signal, scope.len());
-        match selection::signal_selection(signal, &column, want, scope, str::eq) {
-            selection::Selection::No => continue,
-            selection::Selection::WholeBusForOneBit { .. } if signal.width > 1 => {
-                return Err(CliError::InvalidArgument {
-                    message: format!("'{want}' selects one bit of a native VCD vector"),
-                    suggestion: Some("select the complete bus by name or range".into()),
-                });
-            }
-            selection::Selection::Whole | selection::Selection::WholeBusForOneBit { .. }
-                if selected.is_none() =>
-            {
-                selected = Some(i)
-            }
-            _ => {
-                return Err(CliError::InvalidArgument {
-                    message: format!("variable selector '{want}' is ambiguous"),
-                    suggestion: Some("specify a fully qualified scoped name".into()),
-                });
+/// Index scoped, relative and alias references once per native timeline.
+/// Confirm candidates using the same range and quantity rules as conversion.
+pub(super) struct EventIndex<'a> {
+    document: &'a VcdDocument,
+    names: &'a [String],
+    scope: &'a [String],
+    by_name: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl<'a> EventIndex<'a> {
+    pub(super) fn new(document: &'a VcdDocument, names: &'a [String]) -> Self {
+        let depth = shared_scope_depth(document.signals.iter().filter_map(|s| s.variables.first()));
+        let scope = document
+            .signals
+            .first()
+            .and_then(|s| s.variables.first())
+            .map(|v| &v.scope[..depth])
+            .unwrap_or_default();
+        let mut by_name = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (i, signal) in document.signals.iter().enumerate() {
+            for reference in selection::signal_references(signal, &names[i], scope) {
+                let (base, _) = split_bus_notation(&reference);
+                let indices = by_name.entry(base.to_owned()).or_default();
+                if indices.last() != Some(&i) {
+                    indices.push(i);
+                }
             }
         }
+        Self {
+            document,
+            names,
+            scope,
+            by_name,
+        }
     }
-    Ok(selected)
+
+    pub(super) fn selected(&self, want: &str) -> Result<Option<usize>, CliError> {
+        let raw = inner_name(want, DIGITAL_COLUMN_PREFIX)
+            .or_else(|| inner_name(want, REAL_COLUMN_PREFIX))
+            .unwrap_or_else(|| want.trim());
+        let (base, range) = split_bus_notation(raw);
+        let mut keys = vec![base];
+        // A scalar called "bus[0]" and a bit of a declared bus can collide.
+        if range.is_none()
+            && let Some((bit_base, _)) = raw.rsplit_once('[')
+        {
+            keys.push(bit_base.trim_end());
+        }
+        let mut selected = None;
+        for &i in keys
+            .into_iter()
+            .filter_map(|key| self.by_name.get(key))
+            .flatten()
+        {
+            let signal = &self.document.signals[i];
+            match selection::signal_selection(signal, &self.names[i], want, self.scope, str::eq) {
+                selection::Selection::No => continue,
+                selection::Selection::WholeBusForOneBit { .. } if signal.width > 1 => {
+                    return Err(CliError::InvalidArgument {
+                        message: format!("'{want}' selects one bit of a native VCD vector"),
+                        suggestion: Some("select the complete bus by name or range".into()),
+                    });
+                }
+                selection::Selection::Whole | selection::Selection::WholeBusForOneBit { .. }
+                    if selected.is_none_or(|prior| prior == i) =>
+                {
+                    selected = Some(i)
+                }
+                _ => {
+                    return Err(CliError::InvalidArgument {
+                        message: format!("variable selector '{want}' is ambiguous"),
+                        suggestion: Some("specify a fully qualified scoped name".into()),
+                    });
+                }
+            }
+        }
+        Ok(selected)
+    }
 }
 
 fn column_name(signal: &VcdSignal, shared: usize) -> String {

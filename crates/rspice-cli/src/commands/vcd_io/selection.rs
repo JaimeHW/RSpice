@@ -251,7 +251,7 @@ pub(super) fn signal_selection(
 
 /// Raw references, never quantity wrappers: a node literally named `D(clk)`
 /// answers to `D(D(clk))`, without colliding with the digital node `clk`.
-fn signal_references<'a>(
+pub(super) fn signal_references<'a>(
     signal: &'a VcdSignal,
     column: &'a str,
     shared_scope: &'a [String],

@@ -4,6 +4,8 @@ use super::{CliError, WaveformData, types_compatible, units_compatible, variable
 pub(super) struct Interpolation<'a> {
     source: &'a [f64],
     pub target: &'a [f64],
+    // One bracket per target point, shared by every selected signal.
+    upper: Vec<usize>,
 }
 
 impl<'a> Interpolation<'a> {
@@ -11,7 +13,7 @@ impl<'a> Interpolation<'a> {
     /// Endpoint rounding follows the same bounded clamping as numeric samples.
     pub fn observed_index(&self, index: usize) -> Option<usize> {
         let point = self.target[index];
-        let upper = self.source.partition_point(|&value| value < point);
+        let upper = self.upper[index];
         if upper == 0 {
             Some(0)
         } else if upper == self.source.len() {
@@ -33,9 +35,7 @@ impl<'a> Interpolation<'a> {
         if let Some(observed) = self.observed_index(index) {
             return defined(observed).then_some(series[observed]);
         }
-        let upper = self
-            .source
-            .partition_point(|&value| value < self.target[index]);
+        let upper = self.upper[index];
         ([upper - 1, upper]
             .into_iter()
             .all(|index| defined(index) && series[index] == 0.0))
@@ -97,9 +97,23 @@ impl<'a> Interpolation<'a> {
             }
         }
 
+        let mut upper = Vec::with_capacity(golden_scale.len());
+        let mut cursor = 0;
+        let ordered = golden_scale.windows(2).all(|pair| pair[0] <= pair[1]);
+        for &point in golden_scale {
+            if !ordered {
+                cursor = result_scale.partition_point(|&x| x < point);
+            } else {
+                while cursor < result_scale.len() && result_scale[cursor] < point {
+                    cursor += 1;
+                }
+            }
+            upper.push(cursor);
+        }
         Ok(Self {
             source: result_scale,
             target: golden_scale,
+            upper,
         })
     }
 
@@ -114,7 +128,7 @@ impl<'a> Interpolation<'a> {
         let defined = |index| validity.is_none_or(|valid| valid[index]);
         let x = self.target[index];
         // Index of the first scale point >= x (the scale is sorted).
-        let upper = self.source.partition_point(|&s| s < x);
+        let upper = self.upper[index];
         if upper == 0 {
             return series
                 .first()

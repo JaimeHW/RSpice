@@ -135,6 +135,32 @@ fn missing_event_assignment_diagnostics_are_bounded() {
 }
 
 #[test]
+fn many_scoped_selectors_and_aliases_reuse_the_same_timeline() {
+    let dir = test_dir("indexed_selectors");
+    let source = dir.join("source.vcd");
+    let mut declarations = String::new();
+    let mut values = String::from("#0\n");
+    let mut selectors = Vec::new();
+    for i in 0..200 {
+        declarations.push_str(&format!(
+            "$var wire 1 id{i} pin{i} $end\n$var wire 1 id{i} alias{i} $end\n"
+        ));
+        values.push_str(&format!("1id{i}\n"));
+        selectors.push(format!("D(top.pin{i})"));
+        selectors.push(format!("alias{i}"));
+    }
+    std::fs::write(&source, dump(&declarations, &values)).unwrap();
+    let flags = selectors
+        .iter()
+        .flat_map(|name| ["--variables", name.as_str()])
+        .collect::<Vec<_>>();
+    let output = compare(&source, &source, &flags);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["num_signals"], 200);
+}
+
+#[test]
 fn approval_preserves_missing_or_shorter_reference_timelines() {
     let dir = test_dir("event_approval");
     let candidate = dir.join("candidate.vcd");

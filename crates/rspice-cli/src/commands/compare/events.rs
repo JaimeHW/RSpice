@@ -121,20 +121,24 @@ pub(super) fn compare(
     index(golden)?;
     let mut selected = vec![args.variables.is_empty(); golden.signals.len()];
     let mut selected_result = vec![args.variables.is_empty(); result.signals.len()];
-    for request in &args.variables {
-        for (document, mask, from_result) in [
-            (result, &mut selected_result, true),
-            (golden, &mut selected, false),
+    let names = vcd_io::column_names(golden);
+    if !args.variables.is_empty() {
+        let result_columns = vcd_io::column_names(result);
+        for (document, columns, mask, from_result) in [
+            (result, &result_columns, &mut selected_result, true),
+            (golden, &names, &mut selected, false),
         ] {
-            match vcd_io::selected_event(document, request)? {
-                Some(i) => mask[i] = true,
-                None => report.missing(request, from_result, args),
+            let selectors = vcd_io::EventIndex::new(document, columns);
+            for request in &args.variables {
+                match selectors.selected(request)? {
+                    Some(i) => mask[i] = true,
+                    None => report.missing(request, from_result, args),
+                }
             }
         }
     }
     let mut used = vec![false; result.signals.len()];
     let mut assigned = HashSet::new();
-    let names = vcd_io::column_names(golden);
     for (i, expected) in golden.signals.iter().enumerate() {
         if !selected[i] && !args.bless {
             continue;
