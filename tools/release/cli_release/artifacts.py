@@ -198,7 +198,9 @@ def stores(suite):
         c.record["transitions"] = events(c.read("events.vcd"))[0]
     for name, flag in (("bless", "--bless"), ("recheck", "")):
         with suite.case("event_" + name, group="events") as c:
-            comparison(c, f"events.rsr event-golden.vcd {flag}", signals=2, bless=bool(flag))
+            doc = comparison(c, f"events.rsr event-golden.vcd {flag}", signals=2, bless=bool(flag))
+            require(doc["projection"] == "native_events"
+                    and doc["coverage"]["matched"]["count"] == 2, "wrong store projection")
             require(events(c.read("events.vcd")) == events(c.read("event-golden.vcd")),
                     "published VCD differs from original")
     with suite.case("chunk_run", "chunks.cir tiny.toml", "chunks") as c:

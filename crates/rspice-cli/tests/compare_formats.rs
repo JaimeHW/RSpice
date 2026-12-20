@@ -756,6 +756,31 @@ fn a_dump_compares_against_another_dump_and_against_its_own_table() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn store_vcd_approval_and_immediate_recheck_use_the_same_native_projection() {
+    let dir = test_dir("store_vcd");
+    let original = simulate_deck(&dir, XSPICE_EVENT_DECK, "vcd", "events.vcd");
+    let store = dir.join("events.rsr");
+    let approved = dir.join("approved.vcd");
+    for (left, right, flags) in [
+        (&store, &original, &[][..]),
+        (&store, &approved, &["--bless"][..]),
+        (&store, &approved, &["--abstol", "0", "--reltol", "0"][..]),
+        (&approved, &store, &[][..]),
+    ] {
+        let result = common::compare(left, right, flags);
+        assert!(result.status.success(), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["projection"], "native_events");
+        assert!(report["num_signals"].as_u64().unwrap() > 0);
+        assert!(report["num_points"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(
+        std::fs::read(approved).unwrap(),
+        std::fs::read(original).unwrap()
+    );
+}
+
 /// One changed level fails the comparison, at the existing tolerances.
 #[test]
 fn a_dump_that_holds_a_different_level_fails_the_comparison() {

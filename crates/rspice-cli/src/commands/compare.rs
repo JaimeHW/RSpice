@@ -698,6 +698,13 @@ fn load_comparison_data(
             .map(ComparisonInput::events);
     }
     if format == crate::cli::InputFormat::Rsr {
+        if !args.lossy_table
+            && [detect_format(&args.result), detect_format(&args.golden)]
+                .contains(&InputFormat::Vcd)
+        {
+            return crate::commands::store_input::comparison_events(path, resource_limits)
+                .map(ComparisonInput::events);
+        }
         let table = crate::commands::store_input::comparison_table(path, resource_limits)?;
         let data =
             crate::commands::waveform_io::validate_result(path, table.into(), resource_limits)?;

@@ -318,6 +318,29 @@ pub(crate) fn comparison_table(
     read_table(path, open(path, Purpose::Compare, limits)?, limits)
 }
 
+/// A VCD reference verifies the recorded event histories, not samples
+/// held on the analog solver's time grid. Use the same scope, clock and
+/// bus construction as the streaming VCD writer.
+pub(super) fn comparison_events(
+    path: &Path,
+    limits: rspice_core::ResourceLimits,
+) -> Result<rspice_core::io::VcdDocument, CliError> {
+    let (run, _) = open(path, Purpose::Compare, limits)?;
+    let shell = run.shell;
+    if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
+        return Err(CliError::VerificationFailed {
+            message: "the results store has no digital or real event traces for VCD comparison"
+                .into(),
+        });
+    }
+    crate::commands::vcd_io::event_document(
+        path,
+        &shell.digital_traces,
+        &shell.real_traces,
+        &shell.digital_buses,
+    )
+}
+
 fn read_table(
     path: &Path,
     (mut run, values): (StoredTransientRun<FileIo>, usize),

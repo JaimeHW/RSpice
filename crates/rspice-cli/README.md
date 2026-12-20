@@ -738,6 +738,10 @@ at the same tick retain their order. Repeated assignments of the held
 value and ordering across independent signals do not affect the verdict.
 Missing assignments and gaps in recording fail verification.
 
+Comparing a transient `.rsr` results store with VCD uses the same native
+event projection in either order, including the first recheck after approval.
+Only digital and real event timelines are covered by a VCD reference.
+
 JSON reports `projection=native_events`, each file's timescale and tick
 range, and up to ten differing events with their original state values.
 The `tick` field uses the golden tick when present, otherwise the result
