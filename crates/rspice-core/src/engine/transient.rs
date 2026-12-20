@@ -32,7 +32,7 @@ pub use shell_codec::{TRANSIENT_SHELL_ANNOTATION, decode_transient_shell, encode
 pub use sink_route::{SinkTransient, TransientLeadPower};
 // Only the unit tests below construct these records directly; the
 // production paths in this module receive them already built.
-use crate::circuit::SolutionDependentCompanionStep;
+use crate::circuit::{SolutionDependentCompanionStep, SourceTimeSide};
 #[cfg(test)]
 use crate::device::DistributedRlgc;
 use crate::device::semiconductor::{
@@ -1308,6 +1308,9 @@ struct TransientSample<'a> {
 /// The extra series that sample is assembled from.
 #[derive(Clone, Copy)]
 struct TransientSampleSources<'a> {
+    /// The side used by the equations that supplied this sample. A published
+    /// source lookup alone can be the other side of a PWL jump.
+    source_side: SourceTimeSide,
     mosfet_history: &'a MosfetTransientHistory,
     jfet_history: &'a JfetTransientHistory,
     derived_branches: &'a [DerivedTransientBranchCurrent],
@@ -2906,7 +2909,7 @@ impl Engine {
     fn derived_transient_branch_current(
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
-        time: Value,
+        (time, side): (Value, SourceTimeSide),
         diode_history: Option<&DiodeTransientHistory>,
         branch: DerivedTransientBranchCurrent,
     ) -> Result<Value, SimulationError> {
@@ -2923,9 +2926,9 @@ impl Engine {
             DerivedTransientBranchCurrentKind::LinearCapacitor => {
                 circuit.capacitor_lead_current(branch.index, solution)
             }
-            DerivedTransientBranchCurrentKind::IndependentCurrentSource => {
-                circuit.current_sources.value_at_time(branch.index, time)
-            }
+            DerivedTransientBranchCurrentKind::IndependentCurrentSource => circuit
+                .current_sources
+                .value_at_time_on_side(branch.index, time, side),
             DerivedTransientBranchCurrentKind::VoltageControlledCurrentSource => {
                 let source = &circuit.vccs;
                 source
@@ -3101,7 +3104,13 @@ impl Engine {
                 // the initial sample.
                 0.0
             } else {
-                Self::derived_transient_branch_current(circuit, solution, time, None, branch)?
+                Self::derived_transient_branch_current(
+                    circuit,
+                    solution,
+                    (time, SourceTimeSide::Published),
+                    None,
+                    branch,
+                )?
             };
             currents.push(vec![current]);
         }
@@ -3239,6 +3248,7 @@ impl Engine {
             waves,
         } = request;
         let TransientSampleSources {
+            source_side,
             mosfet_history,
             jfet_history,
             derived_branches,
@@ -3340,7 +3350,7 @@ impl Engine {
                     Self::derived_transient_branch_current(
                         circuit,
                         solution,
-                        time,
+                        (time, source_side),
                         Some(diode_history),
                         *branch,
                     )?
@@ -3402,7 +3412,7 @@ impl Engine {
         }
         if let Some(waves) = waves {
             waves.borrow_mut().accept(
-                time,
+                (time, source_side),
                 circuit,
                 solution,
                 num_nodes,
@@ -7086,7 +7096,7 @@ impl Engine {
         }
         if let Some(waves) = wave_outputs.as_ref() {
             waves.borrow_mut().accept(
-                resume_time,
+                (resume_time, SourceTimeSide::Published),
                 &mut circuit,
                 &solution,
                 num_nodes,
@@ -7596,7 +7606,7 @@ impl Engine {
                 let current = Self::derived_transient_branch_current(
                     &mut circuit,
                     &solution,
-                    resume_time,
+                    (resume_time, SourceTimeSide::Published),
                     None,
                     branch,
                 )?;
@@ -7865,6 +7875,11 @@ impl Engine {
             published_row_is_not_restart_state = true;
         }
 
+        let restart_source_side = if published_row_is_not_restart_state {
+            SourceTimeSide::RightLimit
+        } else {
+            SourceTimeSide::Published
+        };
         if resumed {
             // Derived branches are initialized before checkpoint injection
             // and before integration-owned junction history exists. Rebuild
@@ -7877,7 +7892,7 @@ impl Engine {
                     let current = Self::derived_transient_branch_current(
                         &mut circuit,
                         &solution,
-                        resume_time,
+                        (resume_time, restart_source_side),
                         Some(&diode_history),
                         *branch,
                     )?;
@@ -8836,6 +8851,7 @@ impl Engine {
                 &mut circuit,
                 &solution,
                 TransientSampleSources {
+                    source_side: restart_source_side,
                     mosfet_history: &mosfet_history,
                     jfet_history: &jfet_history,
                     derived_branches: &derived_branch_currents,
@@ -13423,6 +13439,7 @@ impl Engine {
                             &mut *row.circuit,
                             row.solution.as_slice(),
                             TransientSampleSources {
+                                source_side: trial_source_side,
                                 mosfet_history: &row.mosfet,
                                 jfet_history: &row.jfet,
                                 derived_branches: &derived_branch_currents,
@@ -13440,6 +13457,7 @@ impl Engine {
                             &mut circuit,
                             solution.as_slice(),
                             TransientSampleSources {
+                                source_side: trial_source_side,
                                 mosfet_history: &mosfet_history,
                                 jfet_history: &jfet_history,
                                 derived_branches: &derived_branch_currents,
@@ -13497,6 +13515,7 @@ impl Engine {
                                 &mut circuit,
                                 &solution,
                                 TransientSampleSources {
+                                    source_side: SourceTimeSide::RightLimit,
                                     mosfet_history: &mosfet_history,
                                     jfet_history: &jfet_history,
                                     derived_branches: &derived_branch_currents,
@@ -14282,6 +14301,7 @@ impl Engine {
                     &mut *row.circuit,
                     row.solution.as_slice(),
                     TransientSampleSources {
+                        source_side: trial_source_side,
                         mosfet_history: &row.mosfet,
                         jfet_history: &row.jfet,
                         derived_branches: &derived_branch_currents,
@@ -14299,6 +14319,7 @@ impl Engine {
                     &mut circuit,
                     solution.as_slice(),
                     TransientSampleSources {
+                        source_side: trial_source_side,
                         mosfet_history: &mosfet_history,
                         jfet_history: &jfet_history,
                         derived_branches: &derived_branch_currents,
@@ -14355,6 +14376,7 @@ impl Engine {
                         &mut circuit,
                         &solution,
                         TransientSampleSources {
+                            source_side: SourceTimeSide::RightLimit,
                             mosfet_history: &mosfet_history,
                             jfet_history: &jfet_history,
                             derived_branches: &derived_branch_currents,

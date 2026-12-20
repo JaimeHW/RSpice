@@ -82,7 +82,7 @@ pub(super) fn accept(
             Some(Engine::derived_transient_branch_current(
                 circuit,
                 solution,
-                time,
+                (time, crate::circuit::SourceTimeSide::RightLimit),
                 Some(diodes),
                 derived[index],
             )?)

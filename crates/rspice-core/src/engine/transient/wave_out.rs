@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::{DerivedTransientBranchCurrent, DiodeTransientHistory, interpolant};
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
-use crate::circuit::{CircuitData, DeviceOpReport};
+use crate::circuit::{CircuitData, DeviceOpReport, SourceTimeSide};
 use crate::engine::{Engine, SimulationError, TransientWaveFile};
 use crate::io::deck_file::DeckFile;
 use crate::io::wav::{WavEncoder, WavFormat};
@@ -354,7 +354,7 @@ impl WaveOutputs {
     /// one.
     pub(super) fn accept(
         &mut self,
-        time: Value,
+        (time, side): (Value, SourceTimeSide),
         circuit: &mut CircuitData,
         solution: &[Value],
         num_nodes: usize,
@@ -372,7 +372,7 @@ impl WaveOutputs {
                 WaveRead::Derived(branch) => Engine::derived_transient_branch_current(
                     circuit,
                     solution,
-                    time,
+                    (time, side),
                     diode_history,
                     *branch,
                 )?,

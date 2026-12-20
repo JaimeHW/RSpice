@@ -596,7 +596,7 @@ impl EnergyMeter {
                     let current = Engine::derived_transient_branch_current(
                         circuit,
                         solution,
-                        time,
+                        (time, sources.source_side),
                         Some(sources.diode_history),
                         branch,
                     )?;

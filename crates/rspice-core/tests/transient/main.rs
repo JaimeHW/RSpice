@@ -13,6 +13,7 @@ mod dynamic_state_topology;
 mod energy_ledger;
 mod inductor_ic_start;
 mod monte_carlo_checkpoint_identity;
+mod source_limits;
 mod steady_state;
 mod step_ceiling;
 mod timestep_sequence;
