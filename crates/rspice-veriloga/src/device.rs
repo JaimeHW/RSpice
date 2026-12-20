@@ -13934,6 +13934,7 @@ endmodule
 
         let mut device = VerilogADevice {
             name: SmolStr::new("NTEST"),
+            delay_inputs: None,
             discontinuity_slot: model
                 .variable_names
                 .iter()
