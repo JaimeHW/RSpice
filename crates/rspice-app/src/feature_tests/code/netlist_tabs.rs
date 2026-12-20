@@ -192,11 +192,7 @@ fn the_toolbar_offers_each_tab_only_its_own_verbs() {
     assert!(activate_document(&mut app.state, &generated));
     assert_eq!(
         toolbar_verbs(&drawn_frame_at(&mut app, 2.0)),
-        [
-            "New deck from netlist",
-            "Export netlist",
-            "Compare with earlier build"
-        ],
+        ["New deck from netlist", "Export netlist", "Compare"],
         "the generated netlist"
     );
 }

@@ -333,10 +333,12 @@ const NETLIST: &[ToolbarEntry<SourceFeature>] = &[
                 WorkbenchIcon::Export,
                 "Export netlist",
             ),
+            // Compare, as a deck's is: the list it opens says what it is
+            // compared with.
             labelled(
                 SourceCommand::CompareGeneratedRevisions.key(),
                 WorkbenchIcon::Compare,
-                "Compare with earlier build",
+                "Compare",
             ),
         ],
     ),
