@@ -823,6 +823,37 @@ impl<'a> Flattener<'a> {
             flat_elements = filter_removeunused_elements_with_abort(&flat_elements, policy, abort)?;
         }
 
+        // A sweep of X1.I1 changes only this instance, after its own M
+        // and the multipliers of every enclosing instance have resolved.
+        for (name, &value) in &netlist.ast_overlay().flattened_dc_sources {
+            let mut found = false;
+            for (index, element) in flat_elements.iter_mut().enumerate() {
+                poll_parse_abort(abort, index)?;
+                if !element.name.eq_ignore_ascii_case(name) {
+                    continue;
+                }
+                let multiplier = element.current_source_multiplier();
+                match &mut element.kind {
+                    ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
+                        spec.set_dc_value(value * multiplier);
+                    }
+                    _ => {
+                        return Err(ParseError::InvalidValue(format!(
+                            "DC sweep target '{name}' must be an independent source"
+                        ))
+                        .into());
+                    }
+                }
+                found = true;
+                break;
+            }
+            if !found {
+                return Err(
+                    ParseError::InvalidValue(format!("DC sweep source not found: {name}")).into(),
+                );
+            }
+        }
+
         apply_device_initial_conditions(
             netlist.device_initial_conditions.as_ref(),
             &mut flat_elements,

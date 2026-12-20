@@ -250,3 +250,63 @@ fn temperature_aliases_cannot_sweep_the_primary_temperature_again() {
         );
     }
 }
+
+#[test]
+fn a_hierarchical_voltage_source_sweeps_in_either_order() {
+    for (axes, source_axis) in [
+        ("R1 1k 2k 1k X1.V1 2 1 -1", 0),
+        ("X1.V1 2 1 -1 R1 1k 2k 1k", 1),
+    ] {
+        for restart in ["", " restart=yes"] {
+            let deck = Netlist::parse(&format!(
+                "only X1 moves\n.subckt cell a\nV1 a 0 AC 1\n.ends\n\
+                 X1 out cell\nX2 ref cell\nR1 out 0 1k\nR2 ref 0 1k\n\
+                 .dc {axes}{restart}\n.end\n"
+            ))
+            .unwrap();
+            let result = run_card(&deck).unwrap();
+            assert_eq!(result.points.len(), 4);
+            for row in 0..4 {
+                let v = result.axis_value(source_axis, row).unwrap();
+                let r = result.axis_value(1 - source_axis, row).unwrap();
+                assert_eq!(node(&result, row, "out"), v);
+                assert_eq!(node(&result, row, "ref"), 0.);
+                let current = result.points[row]
+                    .result
+                    .branch_current_named("X1.V1")
+                    .unwrap();
+                assert!((current + v / r).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn hierarchical_current_sweep_scales_each_instance_after_parameter_replay() {
+    let deck = Netlist::parse(
+        "inherited source multiplier\n.param copies=1\n\
+         .subckt cell p params: n=1\nI1 0 p 1m M={n}\n.ends\n\
+         X1 out cell n={copies} M=3\nX2 ref cell n=5\n\
+         R1 out 0 1k\nR2 ref 0 1k\n.dc copies 2 4 2 X1.I1 -1m 1m 2m\n.end\n",
+    )
+    .unwrap();
+    let result = run_card(&deck).unwrap();
+    assert_eq!(result.points.len(), 4);
+    for (row, voltage) in [-6., -12., 6., 12.].into_iter().enumerate() {
+        assert!((node(&result, row, "out") - voltage).abs() < 1e-12);
+        assert!((node(&result, row, "ref") - 5.).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_missing_or_non_source_inside_a_subcircuit_cannot_produce_a_flat_sweep() {
+    for name in ["X1.V2", "X1.R1"] {
+        let deck = Netlist::parse(&format!(
+            "bad target\n.subckt cell a\nR1 a 0 1k\n.ends\n\
+             X1 out cell\nV1 out 0 1\n.dc V1 0 1 1 {name} 1 2 1\n.end\n"
+        ))
+        .unwrap();
+        let error = run_card(&deck).unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}

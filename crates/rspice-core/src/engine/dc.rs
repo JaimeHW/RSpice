@@ -2194,7 +2194,7 @@ impl Engine {
         Ok(self.try_resolved_with_config(config)?)
     }
 
-    /// Set the DC operating value of a named top-level independent source.
+    /// Set the DC operating value of one independent source.
     fn override_independent_source_dc(
         netlist: &mut Netlist,
         source_name: &str,
@@ -2221,6 +2221,12 @@ impl Engine {
                     ))),
                 };
             }
+        }
+        if source_name.contains('.') {
+            // A subcircuit card is shared by every instance. Resolve the
+            // flattened source at each build, including parameter replays.
+            netlist.retain_flattened_dc_source(source_name.to_ascii_uppercase(), value);
+            return Ok(());
         }
         Err(SimulationError::Circuit(format!(
             "Second DC sweep source not found: {}",

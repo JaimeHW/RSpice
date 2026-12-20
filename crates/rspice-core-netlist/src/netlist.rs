@@ -1191,6 +1191,9 @@ pub struct NetlistAstOverlay {
     /// Root parameter values retained across nested studies and source replay.
     pub parameters: BTreeMap<String, Value>,
     pub device_parameters: BTreeMap<(String, String), crate::Value>,
+    /// Per-copy DC levels for individual sources inside subcircuit instances.
+    /// Scope and inherited multiplicity are known only after expansion.
+    pub flattened_dc_sources: BTreeMap<String, Value>,
     /// Transient waveforms a control script's `alter @source[pulse] = [...]`
     /// gave a source, by source; replayed before `device_parameters`.
     pub device_waveforms: BTreeMap<String, SourceSpec>,
@@ -1649,6 +1652,12 @@ impl Netlist {
     #[doc(hidden)]
     pub fn retain_device_parameter(&mut self, key: (String, String), value: Value) {
         self.ast_overlay.device_parameters.insert(key, value);
+    }
+
+    /// Apply a DC level to a single source after its instance is expanded.
+    #[doc(hidden)]
+    pub fn retain_flattened_dc_source(&mut self, name: String, value: Value) {
+        self.ast_overlay.flattened_dc_sources.insert(name, value);
     }
 
     /// Retain the transient waveform the engine has given the source named
