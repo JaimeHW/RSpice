@@ -5,6 +5,7 @@ use super::*;
 #[doc(hidden)]
 pub mod checkpoint;
 mod lookahead;
+pub(crate) use lookahead::CodeModelReach;
 #[cfg(test)]
 pub(crate) use lookahead::RESTART_AHEAD_EVERY_POINT;
 mod observations;

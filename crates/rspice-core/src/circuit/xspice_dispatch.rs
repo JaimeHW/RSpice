@@ -399,19 +399,20 @@ impl CircuitData {
     /// Whether the next code-model activation is a landing only
     /// ([`crate::numerics::integration::BreakpointManager::replace_landings`]):
     /// no net an event at that instant writes reaches an instance that drives
-    /// an analog output, and no mixed module shares one. Evaluating the
-    /// readers there changes no analog equation, so there is nothing to
-    /// restart; the step after it is the one the controller proposes, as
-    /// ngspice runs an event that reaches no analog breakpoint between its
-    /// timepoints.
+    /// an analog output, and none a mixed module shares is read by anything
+    /// the analog side can see (`MixedDigitalCoordinator::net_restarts`).
+    /// Evaluating the readers there changes no analog equation, so there is
+    /// nothing to restart; the step after it is the one the controller
+    /// proposes, as ngspice runs an event that reaches no analog breakpoint
+    /// between its timepoints.
     ///
     /// Every event at the instant answers, not only the first: two clocks
     /// edging together, one into a process and one into a D/A bridge, step
     /// an analog input there whichever the queue holds first. A net a module
     /// shares wakes its processes, which may step a drive the analog side
-    /// reads at that instant, so its events restart. A coupled queue's events
-    /// are still exact landings (`ActivationLanes::landing`); this only says
-    /// which of them restart.
+    /// reads at that instant, so its events restart when the analog side can
+    /// see that module. A coupled queue's events are still exact landings
+    /// (`ActivationLanes::landing`); this only says which of them restart.
     pub(crate) fn next_xspice_activation_is_landing(&mut self) -> bool {
         if self
             .scheduler
@@ -433,6 +434,11 @@ impl CircuitData {
                 .is_some_and(|bindings| {
                     bindings.contains_node(node) || bindings.contains_real_node(node)
                 })
+                && self
+                    .scheduler
+                    .mixed_digital_coordinator
+                    .as_ref()
+                    .is_none_or(|coordinator| coordinator.net_restarts(node))
         };
         #[cfg(not(feature = "veriloga"))]
         let shared = |_: usize| false;

@@ -155,6 +155,7 @@ use analog_samples::{AnalogModelParticipant, PreparedAnalogStamp};
 pub use drive_edges::DriveEdgeReport;
 #[cfg(test)]
 pub(crate) use shared::COPY_EVERY_ENDPOINT;
+pub(crate) use shared::CodeModelReach;
 pub(crate) use shared::GeneratedHdlInstance;
 use shared::MixedDigital;
 #[cfg(test)]
@@ -6905,6 +6906,15 @@ impl MixedSignalHost {
                 .event_ports
                 .iter()
                 .all(|port| port.converted_bit().is_none())
+    }
+
+    /// Whether this instance can move the analog solution at an instant one
+    /// of its processes runs, other than through the event nets its ports
+    /// share: it is more than a view ([`Self::is_view_only`]), or a deck
+    /// converter stands on one of its ports. The coordinator finds the rest
+    /// of what the analog side can see from these (`lookahead.rs`).
+    pub(crate) fn touches_analog(&self) -> bool {
+        !self.is_view_only() || self.event_ports.iter().any(|port| port.converter.is_some())
     }
 
     /// The highest circuit node this instance reads; see

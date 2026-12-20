@@ -912,6 +912,126 @@ fn an_instance_that_takes_no_trial_still_moves_at_its_own_delays() {
     }
 }
 
+/// A module's event restarts the analog step that lands on it only if it can
+/// reach an analog output (`lookahead.rs`): a clock read by a D/A bridge, by
+/// a buffer feeding one, or by a module whose output a converter carries
+/// onto a resistor keeps the restart, a tenth of the interrupted step; one
+/// read only by a buffer feeding nothing analog lands, and the step after it
+/// is the controller's, about the step before it. Every deck's clock moves at
+/// the same instants.
+#[test]
+fn a_module_event_restarts_the_step_only_where_it_reaches_an_analog_output() {
+    let folder = std::env::temp_dir().join(format!("rspice_event_reach_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let generator = folder.join("gen.v");
+    let relay = folder.join("relay.v");
+    std::fs::write(
+        &generator,
+        "`timescale 1ns/1ps\n\
+         module gen(q);\n\
+         \x20 output reg q;\n\
+         \x20 initial q = 0;\n\
+         \x20 always #5 q = ~q;\n\
+         endmodule\n",
+    )
+    .expect("write generator");
+    std::fs::write(
+        &relay,
+        "`timescale 1ns/1ps\n\
+         module relay(a, y);\n\
+         \x20 input a; output y;\n\
+         \x20 assign y = a;\n\
+         endmodule\n",
+    )
+    .expect("write relay");
+    let spell = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    let buffer = "abuf q qd buf\n.model buf d_buffer(rise_delay=1n fall_delay=1n)\n";
+    let bridge = |net: &str| {
+        format!(
+            "adac [{net}] [qa] dac\n\
+             .model dac dac_bridge(out_low=0 out_high=1 t_rise=1n t_fall=1n)\n\
+             rqa qa 0 1k\n"
+        )
+    };
+    let decks = [
+        ("a buffer feeding nothing analog", buffer.to_string(), false),
+        ("a D/A bridge", bridge("q"), true),
+        (
+            "a buffer feeding a D/A bridge",
+            format!("{buffer}{}", bridge("qd")),
+            true,
+        ),
+        (
+            "a module whose output a converter carries",
+            format!(".hdl \"{}\"\nxrelay q y relay\nry y 0 1k\n", spell(&relay)),
+            true,
+        ),
+    ];
+    let engine = crate::engine::Engine::default();
+    let mut runs = Vec::new();
+    for (reader, cards, _) in &decks {
+        let deck = format!(
+            "* a clock read by {reader}\n\
+             .hdl \"{}\"\n\
+             xgen q gen\n\
+             {cards}\
+             v1 a 0 1\n\
+             r1 a 0 1k\n\
+             .tran 1n 22n\n\
+             .end\n",
+            spell(&generator)
+        );
+        let netlist = crate::Netlist::parse(&deck).expect("deck parses");
+        let engine = engine.resolved_for_netlist(&netlist);
+        runs.push(engine.run_tran(&netlist, 22e-9, 1e-9));
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    for ((reader, _, restarts), run) in decks.iter().zip(runs) {
+        let result = run.unwrap_or_else(|error| panic!("{reader}: the run fails: {error}"));
+        let trace = result
+            .digital_traces
+            .iter()
+            .find(|trace| trace.node_name.eq_ignore_ascii_case("q"))
+            .unwrap_or_else(|| panic!("{reader}: no trace of q"));
+        let edges: Vec<f64> = trace
+            .points
+            .windows(2)
+            .filter(|pair| pair[0].value.state != pair[1].value.state)
+            .map(|pair| pair[1].time)
+            .collect();
+        assert!(
+            edges.len() == 4
+                && edges
+                    .iter()
+                    .zip([5e-9, 10e-9, 15e-9, 20e-9])
+                    .all(|(at, want)| (at - want).abs() < 1e-15),
+            "{reader}: q moved at {edges:?}"
+        );
+        let time = &result.time;
+        for edge in edges {
+            let landed = time
+                .iter()
+                .position(|at| (at - edge).abs() < 1e-15)
+                .unwrap_or_else(|| panic!("{reader}: no point at the edge at {edge:e} s"));
+            let (before, after) = (
+                time[landed - 1] - time[landed - 2],
+                time[landed + 1] - time[landed],
+            );
+            if *restarts {
+                assert!(
+                    after <= 0.2 * before,
+                    "{reader}: the step after the edge at {edge:e} s is {after:e} s, no restart from {before:e} s"
+                );
+            } else {
+                assert!(
+                    after >= 0.5 * before,
+                    "{reader}: the step after the edge at {edge:e} s is {after:e} s, a restart from {before:e} s"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_mixed_host_is_an_event_driven_boundary() {
     let engine = crate::Engine::new(crate::SimulationConfig::default());

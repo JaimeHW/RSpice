@@ -448,7 +448,11 @@ impl Engine {
             && event_time >= 0.0
             && event_time <= tstop
         {
-            runtime_breakpoints.push(event_time);
+            if circuit.next_hdl_activation_is_landing() {
+                landings.push(event_time);
+            } else {
+                runtime_breakpoints.push(event_time);
+            }
         }
         let mut edge_completions = Vec::new();
         // Every request, the ones past the stop time included: a checkpoint

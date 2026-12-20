@@ -97,6 +97,7 @@ use host::DigitalHost;
 pub use host::DigitalRunError;
 #[cfg(test)]
 pub(crate) use mixed::COPY_EVERY_ENDPOINT;
+pub(crate) use mixed::CodeModelReach;
 pub(crate) use mixed::GeneratedHdlInstance;
 #[cfg(test)]
 pub(crate) use mixed::RESTART_AHEAD_EVERY_POINT;

@@ -517,6 +517,24 @@ impl super::CircuitData {
         self.scheduler.next_hdl_activation()
     }
 
+    /// Whether the wheel's next activation is a landing only
+    /// ([`crate::numerics::integration::BreakpointManager::replace_landings`]):
+    /// no instance the analog side can see is among those it may wake. See
+    /// `MixedDigitalCoordinator::activation_restarts`.
+    pub(crate) fn next_hdl_activation_is_landing(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        {
+            self.scheduler
+                .mixed_digital_coordinator
+                .as_ref()
+                .is_some_and(|coordinator| !coordinator.activation_restarts())
+        }
+        #[cfg(not(feature = "veriloga"))]
+        {
+            false
+        }
+    }
+
     /// [`CircuitScheduler::next_xspice_activation`].
     pub(crate) fn next_xspice_activation(&self) -> Option<Activation<'_>> {
         self.scheduler.next_xspice_activation()
@@ -530,8 +548,11 @@ impl super::CircuitData {
     pub(crate) fn run_hdl_ahead(&mut self, horizon: Value) -> Result<(), crate::SimulationError> {
         #[cfg(feature = "veriloga")]
         if let Some(coordinator) = self.scheduler.mixed_digital_coordinator.as_mut() {
+            let instances = &self.xspice_instances;
             coordinator
-                .run_ahead(&self.mixed_signal_hosts, horizon)
+                .run_ahead(&self.mixed_signal_hosts, horizon, &|| {
+                    code_model_reach(instances)
+                })
                 .map_err(shared_error)?;
         }
         #[cfg(not(feature = "veriloga"))]
@@ -668,6 +689,45 @@ pub(in crate::circuit) fn swap_candidate_ledgers_of(
             host.install_candidate_ledger(ledger);
         }
     }
+}
+
+/// The code models as the coordinator's rule on restarts sees them: the
+/// event nets each reads and writes, and whether it has an analog port.
+#[cfg(feature = "veriloga")]
+fn code_model_reach(
+    instances: &[crate::xspice::SharedXspiceInstance],
+) -> Vec<crate::xspice::verilog::CodeModelReach> {
+    use crate::xspice::{PortConnection, PortDirection};
+    instances
+        .iter()
+        .map(|instance| {
+            let mut reads = Vec::new();
+            instance.for_each_event_input_net(|_, node| reads.push(node));
+            let mut writes = Vec::new();
+            for (port, connection) in instance.ports().iter().zip(instance.connections()) {
+                if !matches!(port.direction, PortDirection::Out | PortDirection::InOut) {
+                    continue;
+                }
+                match connection {
+                    PortConnection::Digital(node)
+                    | PortConnection::DigitalInverted(node)
+                    | PortConnection::Real(node) => writes.push(*node),
+                    PortConnection::DigitalVector(nodes) | PortConnection::RealVector(nodes) => {
+                        writes.extend(nodes);
+                    }
+                    PortConnection::DigitalVectorMapped(nodes) => {
+                        writes.extend(nodes.iter().map(|connection| connection.node));
+                    }
+                    _ => {}
+                }
+            }
+            crate::xspice::verilog::CodeModelReach {
+                reads,
+                writes,
+                analog: instance.drives_continuous_outputs() || instance.has_analog_stamp_surface(),
+            }
+        })
+        .collect()
 }
 
 /// A digital-execution failure, as the circuit reports it.
