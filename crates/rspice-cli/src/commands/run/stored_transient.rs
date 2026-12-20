@@ -2128,18 +2128,18 @@ impl StoredRows {
     /// order that has one, at its first such point.
     pub(super) fn ensure_finite(
         &mut self,
-        allow: bool,
+        waive: impl FnOnce() -> bool,
         shell: &TransientResult,
     ) -> Result<(), CliError> {
-        if allow {
-            return Ok(());
-        }
         let rows = self.rows();
         let Some((slot, point, value)) = first_non_finite(&self.reader, &self.targets)
             .map_err(|error| store_error(&self.store.dir, error))?
         else {
             return Ok(());
         };
+        if waive() {
+            return Ok(());
+        }
         let name = slot_name(self.targets[slot], shell, &self.parameters);
         Err(super::shared::non_finite_error(
             "Transient",

@@ -7,6 +7,7 @@ pub(super) struct Completed {
     pub result: TransientResult,
     pub outputs: Vec<PathBuf>,
     pub published: Vec<PublishedResult>,
+    pub checks: crate::checks::RunChecks,
     pub measurements: Vec<MeasurementReport>,
     pub evaluated: std::collections::HashSet<String>,
 }
@@ -59,6 +60,7 @@ pub(super) fn run(
         },
     )?;
     ctx.qualify_control_outputs();
+    ctx.plan_checks(&[command]);
     let AnalysisCommand::Tran {
         step,
         stop,
@@ -83,7 +85,9 @@ pub(super) fn run(
         basic::TransientStore::ReadBack,
     )?;
     let result = ctx.finish_control_transient(outcome)?;
+    ctx.finish_checks(None);
     Ok(Completed {
+        checks: ctx.checks.into_inner(),
         result,
         outputs: ctx.outputs.into_inner(),
         published: ctx.published.into_inner(),

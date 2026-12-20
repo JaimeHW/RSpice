@@ -76,6 +76,8 @@ pub(super) fn run(
     let mut outputs = Vec::new();
     let mut published = Vec::new();
     let mut measurements = Vec::new();
+    let mut checks = crate::checks::RunChecks::default();
+    checks.coordinate = identity.coordinate.map(|c| c.stable_id().to_string());
     let report_budget = ReportValueBudget::for_report(limits.max_result_values)?;
     let mut evaluated = std::collections::HashSet::new();
     let mut presentation_ordinal = 0usize;
@@ -134,6 +136,7 @@ pub(super) fn run(
                             .map_err(HostError::Output)?;
                         outputs.extend(completed.outputs);
                         published.extend(completed.published);
+                        checks.append(completed.checks);
                         measurements.extend(completed.measurements);
                         evaluated.extend(completed.evaluated);
                         Ok(completed.result)
@@ -187,6 +190,7 @@ pub(super) fn run(
                             },
                         )?;
                         ctx.qualify_control_outputs();
+                        ctx.plan_checks(&[&dataset.command]);
                         if !quiet {
                             crate::console::line(format_args!(
                                 "Control dataset {} ({})",
@@ -310,6 +314,8 @@ pub(super) fn run(
                             }
                         }
                         report_budget.admit_measurements(&ctx.measurements.borrow())?;
+                        ctx.finish_checks(None);
+                        checks.append(ctx.checks.into_inner());
                         measurements.extend(ctx.measurements.into_inner());
                         evaluated.extend(ctx.evaluated_meas.into_inner());
                         outputs.extend(ctx.outputs.into_inner());
@@ -463,10 +469,12 @@ pub(super) fn run(
     let name = run_label.map_or_else(|| base.to_string(), |label| format!("{base} [{label}]"));
     Ok(ConcreteDeckOutcome {
         report: SimulationReport {
+            checks,
+            accepted: false,
             backends: None,
             name,
             netlist: args.input.display().to_string(),
-            passed: error.is_none() && measurements.iter().all(|measurement| measurement.passed),
+            passed: false,
             duration_secs: started.elapsed().as_secs_f64(),
             error,
             error_details,

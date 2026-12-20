@@ -480,7 +480,7 @@ fn run_implicit_step_op_table(
                 }
             })?;
         shared::ensure_finite_series(
-            args.allow_nonfinite,
+            || ctx.waive_nonfinite(),
             "Step",
             signals
                 .iter()
@@ -702,6 +702,8 @@ fn run_implicit_step_op_table(
     super::print_backends(backends.as_ref(), quiet)?;
     Ok(DeckOutcome {
         reports: vec![SimulationReport {
+            checks: ctx.checks.into_inner(),
+            accepted: args.allow_failed_meas || measurements.iter().all(|m| m.passed),
             backends,
             name: report_name,
             netlist: args.input.display().to_string(),
@@ -1241,15 +1243,7 @@ pub(super) fn run_deck(
             outputs: Vec::new(),
         });
     }
-    if reports.len() != materializer.len() {
-        return Err(CliError::InternalError {
-            message: format!(
-                ".STEP completed {} of {} planned coordinates without a cancellation or error",
-                reports.len(),
-                materializer.len()
-            ),
-        });
-    }
+    crate::checks::verify_coordinate_count(materializer.len(), &reports)?;
     // A coordinate that failed published nothing, so the set is not the
     // complete one the manifests would declare. Committing them anyway would
     // leave a reader a `run_set` naming a set it can never load: dropping the

@@ -80,7 +80,7 @@ pub(super) fn finish_dc_op_result(
     )
     .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
     super::shared::ensure_finite_series(
-        ctx.args.allow_nonfinite,
+        || ctx.waive_nonfinite(),
         "DC OP",
         (1..result.node_voltages.len())
             .map(|node| {
@@ -107,7 +107,7 @@ pub(super) fn finish_dc_op_result(
             ),
     )?;
     super::shared::ensure_finite_series(
-        ctx.args.allow_nonfinite,
+        || ctx.waive_nonfinite(),
         "DC OP output projection",
         exported_operating_point_signals
             .iter()
@@ -546,7 +546,7 @@ pub(super) fn finish_dc_sweep_result(
         .collect::<Vec<_>>();
     for (_, point) in &results {
         super::shared::ensure_finite_series(
-            ctx.args.allow_nonfinite,
+            || ctx.waive_nonfinite(),
             "DC Sweep",
             (1..point.node_voltages.len()).map(|node| {
                 let name = point
@@ -623,7 +623,7 @@ pub(super) fn finish_dc_sweep_result(
         let analysis_id = output.analysis("dc")?;
         let sweep_vals: Vec<f64> = results.iter().map(|(v, _)| *v).collect();
         super::shared::ensure_finite_series(
-            ctx.args.allow_nonfinite,
+            || ctx.waive_nonfinite(),
             "DC Sweep output projection",
             signals
                 .iter()
@@ -1328,7 +1328,7 @@ fn finish_transient_outputs(
     if let Some(stored) = stored.as_deref_mut().filter(|stored| stored.plan.is_some()) {
         stored
             .rows
-            .ensure_finite(ctx.args.allow_nonfinite, result)?;
+            .ensure_finite(|| ctx.waive_nonfinite(), result)?;
     } else {
         finite_transient_columns(ctx, result)?;
     }
@@ -1468,7 +1468,7 @@ fn finite_transient_columns(
     result: &rspice_core::analysis::transient::TransientResult,
 ) -> Result<(), CliError> {
     super::shared::ensure_finite_series(
-        ctx.args.allow_nonfinite,
+        || ctx.waive_nonfinite(),
         "Transient",
         result
             .voltages
@@ -1697,7 +1697,7 @@ fn finish_transient_products(
                         .map_err(|message| CliError::simulation_error_in(message, "Transient"))?;
                 }
                 super::shared::ensure_finite_series(
-                    ctx.args.allow_nonfinite,
+                    || ctx.waive_nonfinite(),
                     "Transient output projection",
                     signals
                         .iter()

@@ -86,6 +86,7 @@ pub(super) struct RunContext<'a> {
     pub(super) quiet: bool,
     /// .MEAS results collected while analyses run, for CI/CD reporting
     /// (`--report-file` / `--meas-file`) and the process exit status.
+    pub(super) checks: std::cell::RefCell<crate::checks::RunChecks>,
     pub(super) measurements: std::cell::RefCell<Vec<MeasurementReport>>,
     measurement_budget: crate::report::ReportValueBudget,
     /// Analysis tags (upper-case) whose .MEAS statements were evaluated,
@@ -346,6 +347,7 @@ impl<'a> RunContext<'a> {
             published: std::cell::RefCell::new(Vec::new()),
             verbose,
             quiet,
+            checks: std::cell::RefCell::new(crate::checks::RunChecks::default()),
             measurements: std::cell::RefCell::new(Vec::new()),
             measurement_budget: crate::report::ReportValueBudget::for_report(
                 engine.config().resource_limits.max_result_values,
@@ -360,6 +362,41 @@ impl<'a> RunContext<'a> {
             transient_state: std::cell::RefCell::new(None),
             shared_transient_states: std::cell::RefCell::new(Vec::new()),
         })
+    }
+
+    /// Observe the planner's identities without consuming publication queues.
+    /// A run without an output file still owes each analysis its own verdict.
+    pub(super) fn plan_checks(&self, cards: &[&AnalysisCommand]) {
+        let mut checks = self.checks.borrow_mut();
+        checks.coordinate = self.coordinate.as_ref().map(|c| c.id.clone());
+        let planned = self.planned_output_ids.borrow();
+        let mut ordinals = std::collections::HashMap::<_, usize>::new();
+        for card in cards {
+            let tag = analysis_output_tag(card).unwrap_or("four");
+            let ordinal = ordinals.entry(tag).or_default();
+            let id = planned
+                .get(tag)
+                .and_then(|ids| ids.get(*ordinal))
+                .map_or_else(|| format!("{tag}-{:03}", *ordinal + 1), |id| id.tag());
+            checks.plan(id, tag);
+            *ordinal += 1;
+        }
+        if cards.is_empty() {
+            checks.plan("op-001".into(), "op");
+        }
+    }
+
+    pub(super) fn finish_checks(&self, failure: Option<String>) {
+        self.checks
+            .borrow_mut()
+            .finish(self.netlist, &self.measurements.borrow(), failure);
+    }
+
+    pub(super) fn waive_nonfinite(&self) -> bool {
+        if self.args.allow_nonfinite {
+            self.checks.borrow_mut().waive_nonfinite();
+        }
+        self.args.allow_nonfinite
     }
 
     /// Record evaluated .MEAS results: print them, as every SPICE batch run
@@ -410,6 +447,7 @@ impl<'a> RunContext<'a> {
 
         for mr in results {
             self.record_measurement(MeasurementReport {
+                source: None,
                 name: mr.name,
                 value: mr.value,
                 raw_value: mr.raw_value,
@@ -429,7 +467,12 @@ impl<'a> RunContext<'a> {
         Ok(())
     }
 
-    pub(super) fn record_measurement(&self, row: MeasurementReport) -> Result<(), CliError> {
+    pub(super) fn record_measurement(&self, mut row: MeasurementReport) -> Result<(), CliError> {
+        row.source = Some(
+            self.checks
+                .borrow()
+                .source("measurement", self.measurements.borrow().len()),
+        );
         self.measurement_budget
             .admit_measurements(std::slice::from_ref(&row))?;
         self.measurements.borrow_mut().push(row);
@@ -439,7 +482,15 @@ impl<'a> RunContext<'a> {
     /// Record the `.ASSERT` reports one analysis published, for the text
     /// report, the JSON summary and the exit status.
     pub(super) fn record_assertions(&self, reports: Vec<rspice_core::analysis::AssertionReport>) {
-        crate::checks::record(self.run_label.as_deref(), reports);
+        let mut checks = self.checks.borrow_mut();
+        for report in reports {
+            let source = checks.source("assertion", checks.assertions.len());
+            checks.assertions.push(crate::checks::RunAssertion {
+                run: self.run_label.clone(),
+                report,
+                source,
+            });
+        }
     }
 
     /// Convert .MEAS statements whose analysis never evaluated them into

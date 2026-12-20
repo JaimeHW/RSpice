@@ -1,9 +1,7 @@
 //! The checks a run reports beside its results: the deck's `.ASSERT` reports
 //! and the HDL's severity-task records.
 //!
-//! One CLI process runs one command, so every run of a multi-run deck records
-//! into the same log, and the text report, the JSON summary and the exit
-//! status read all of them. An assertion fails the run's verdict when it is
+//! A concrete run owns its checks. An assertion fails the run when it is
 //! an ERROR-level assertion with a violation, or when it could not be
 //! evaluated at all; a NOTICE or WARNING violation is reported only.
 
@@ -11,41 +9,16 @@ use crate::cli::CliError;
 use rspice_core::analysis::{AssertViolation, AssertionReport};
 use rspice_core::config::{HdlOutputRecord, HdlPoint, HdlStream};
 use rspice_core::netlist::{AssertAnalysis, AssertLevel};
-use std::sync::{Mutex, OnceLock};
+mod outcomes;
+pub(crate) use outcomes::{CheckSource, RunChecks, verify_coordinate_count};
 
 /// One assertion report and the run that published it.
 #[derive(Debug, Clone)]
 pub(crate) struct RunAssertion {
     /// The run's label in a multi-run deck; `None` for a single run.
     pub(crate) run: Option<String>,
+    pub(crate) source: CheckSource,
     pub(crate) report: AssertionReport,
-}
-
-fn log() -> &'static Mutex<Vec<RunAssertion>> {
-    static LOG: OnceLock<Mutex<Vec<RunAssertion>>> = OnceLock::new();
-    LOG.get_or_init(Default::default)
-}
-
-/// Record the reports one analysis of one run published.
-pub(crate) fn record(run: Option<&str>, reports: Vec<AssertionReport>) {
-    if reports.is_empty() {
-        return;
-    }
-    let mut log = log()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    log.extend(reports.into_iter().map(|report| RunAssertion {
-        run: run.map(str::to_owned),
-        report,
-    }));
-}
-
-/// Every report recorded so far, in recording order.
-pub(crate) fn assertions() -> Vec<RunAssertion> {
-    log()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }
 
 /// Whether a report fails the run's verdict.
@@ -90,7 +63,7 @@ fn first_interval(analysis: AssertAnalysis, violation: &AssertViolation) -> Stri
 /// The text report's closing rows: one per violated or unevaluated
 /// assertion, with its level, violation count, first interval and extreme,
 /// and one per vector file whose expected outputs ran past the stop time.
-pub(crate) fn print_rows(assertions: &[RunAssertion]) -> Result<(), CliError> {
+pub(crate) fn print_rows(assertions: &[&RunAssertion]) -> Result<(), CliError> {
     let rows = assertions
         .iter()
         .filter(|entry| {
@@ -103,7 +76,7 @@ pub(crate) fn print_rows(assertions: &[RunAssertion]) -> Result<(), CliError> {
         return Ok(());
     }
     crate::console::line(format_args!("\nAssertions:"))?;
-    for RunAssertion { run, report } in rows {
+    for RunAssertion { run, report, .. } in rows {
         let run = run
             .as_deref()
             .map(|run| format!(" [{run}]"))
@@ -168,6 +141,7 @@ pub(crate) fn assertion_json(entry: &RunAssertion) -> serde_json::Value {
     let report = &entry.report;
     serde_json::json!({
         "run": entry.run,
+        "source": entry.source,
         "name": report.name,
         "analysis": report.analysis.to_string(),
         "target": report.target,

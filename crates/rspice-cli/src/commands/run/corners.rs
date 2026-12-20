@@ -182,6 +182,8 @@ pub(super) fn run(
             Ok(outcome) => outcome,
             Err(error) => DeckOutcome {
                 reports: vec![SimulationReport {
+                    checks: Default::default(),
+                    accepted: false,
                     backends: None,
                     name: run_label.unwrap_or("base").to_string(),
                     netlist: args.input.display().to_string(),
@@ -196,6 +198,9 @@ pub(super) fn run(
         };
         for report in &mut outcome.reports {
             report.name = format!("{} [corner {corner}]", report.name);
+            for assertion in &mut report.checks.assertions {
+                assertion.run = Some(report.name.clone());
+            }
             for measurement in &mut report.measurements {
                 measurement.name = format!("{corner}:{}", measurement.name);
             }

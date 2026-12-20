@@ -513,19 +513,31 @@ fn execute_with_destinations(
     });
     // So does an ERROR-level `.ASSERT` violation, or an assertion that could
     // not be evaluated; the run's results are kept either way.
-    let assertions = crate::checks::assertions();
+    let assertions = reports
+        .iter()
+        .flat_map(|r| &r.checks.assertions)
+        .collect::<Vec<_>>();
     let failed_assertions = assertions
         .iter()
         .filter(|entry| crate::checks::fails(&entry.report))
         .map(|entry| entry.report.name.as_str())
         .collect::<Vec<_>>();
     // So does an efficiency report whose energy checksum the Newton tolerance does not explain.
-    let checksum_failures = efficiency::checksum_failures();
+    let checksum_failures = reports
+        .iter()
+        .flat_map(|r| &r.checks.efficiency)
+        .filter_map(|check| check.error.as_ref())
+        .collect::<Vec<_>>();
+    let missing = reports
+        .iter()
+        .flat_map(|r| &r.checks.missing)
+        .collect::<Vec<_>>();
     let passed = first_error.is_none()
         && abort_reason.is_none()
         && hdl_failures == 0
         && failed_assertions.is_empty()
         && checksum_failures.is_empty()
+        && missing.is_empty()
         && (failed_measurements.is_empty() || args.allow_failed_meas);
     // The designs' transcript is published beside the result.
     if let (Some(output), Some(text)) = (
@@ -595,6 +607,11 @@ fn execute_with_destinations(
         });
     }
 
+    if !missing.is_empty() {
+        return Err(CliError::VerificationFailed {
+            message: format!("incomplete verification: {}", missing[0]),
+        });
+    }
     if !failed_assertions.is_empty() {
         return Err(CliError::VerificationFailed {
             message: format!(
@@ -648,6 +665,7 @@ fn ensure_cancellation_report(
     let error_message = error.to_string();
     let process_details = error.details();
     let run_status_measurement = || MeasurementReport {
+        source: None,
         name: "__rspice_run_status__".to_string(),
         value: None,
         raw_value: None,
@@ -672,6 +690,7 @@ fn ensure_cancellation_report(
     }) {
         recorded = true;
         report.passed = false;
+        report.accepted = false;
         // Core inner loops may return a reason-free Aborted. Preserve the
         // analysis/coordinate context while making every stopped run agree
         // with the process's first recorded reason, including parallel runs.
@@ -705,6 +724,8 @@ fn ensure_cancellation_report(
         crate::abort::AbortReason::Timeout => "timed-out",
     };
     reports.push(SimulationReport {
+        checks: Default::default(),
+        accepted: false,
         backends: None,
         name: format!("{base_name} [{label}]"),
         netlist: input.display().to_string(),
@@ -737,7 +758,7 @@ fn write_run_summary(
     reports: &[SimulationReport],
     outputs: &[PathBuf],
     (assertions, hdl): (
-        &[crate::checks::RunAssertion],
+        &[&crate::checks::RunAssertion],
         &[rspice_core::config::HdlOutputRecord],
     ),
     duration: f64,
@@ -776,6 +797,18 @@ fn write_run_summary(
         "status": status,
         "duration_secs": duration,
         "passed": passed,
+        "accepted": passed,
+        "raw_passed": passed && reports.iter().all(|report| report.passed),
+        "waivers": {
+            "allow_failed_meas": {
+                "enabled": args.allow_failed_meas,
+                "measurements": reports.iter().map(|r| r.waived_measurements(args.allow_failed_meas)).sum::<usize>(),
+            },
+            "allow_nonfinite": {
+                "enabled": args.allow_nonfinite,
+                "analyses": reports.iter().map(|r| r.checks.nonfinite).sum::<usize>(),
+            },
+        },
         "execution": {
             "requested_jobs": args.jobs,
             "workers": workers,
@@ -819,6 +852,13 @@ fn write_run_summary(
         "runs": reports.iter().map(|report| {
             serde_json::json!({
                 "name": report.name,
+                "coordinate": report.checks.coordinate,
+                "analyses": report.checks.analyses,
+                "missing": report.checks.missing,
+                "efficiency": report.checks.efficiency,
+                "accepted": report.accepted,
+                "waived_measurements": report.waived_measurements(args.allow_failed_meas),
+                "waived_nonfinite_analyses": report.checks.nonfinite,
                 "passed": report.passed,
                 "error": report.error,
                 "error_details": report.error_details,
@@ -827,7 +867,7 @@ fn write_run_summary(
                 "backends": report.backends,
             })
         }).collect::<Vec<_>>(),
-        "assertions": assertions.iter().map(crate::checks::assertion_json).collect::<Vec<_>>(),
+        "assertions": assertions.iter().copied().map(crate::checks::assertion_json).collect::<Vec<_>>(),
         "hdl_diagnostics": hdl.iter().filter_map(crate::checks::hdl_json).collect::<Vec<_>>(),
     });
 
@@ -920,6 +960,7 @@ fn run_concrete_deck(
         let _recording = recorder.install();
         run_recorded_deck(netlist, args, config, verbose, quiet, run_label, identity)?
     };
+    outcome.report.finalize(args.allow_failed_meas);
     outcome.report.backends = recorder.snapshot();
     print_backends(outcome.report.backends.as_ref(), quiet)?;
     Ok(outcome)
@@ -984,6 +1025,11 @@ fn run_recorded_deck(
     let start_time = Instant::now();
     let mut simulation_error: Option<String> = None;
     let mut simulation_error_details: Option<crate::cli::ErrorDetails> = None;
+    let analyses = analyses_in_execution_order(netlist).collect::<Vec<_>>();
+    ctx.plan_checks(&analyses);
+    if let Some(mode) = requested_mode_name(args).filter(|mode| *mode != "--corners") {
+        ctx.checks.borrow_mut().supersede(mode);
+    }
     let requested_mode = match run_requested_mode(&ctx) {
         Ok(outcome) => outcome.ran(),
         Err(error) => {
@@ -998,10 +1044,11 @@ fn run_recorded_deck(
         }
     };
 
-    if !requested_mode {
+    if requested_mode {
+        ctx.finish_checks(simulation_error.clone());
+    } else {
         let mut ran_analysis = false;
         let fatals = crate::console::hdl_console().fatals();
-        let analyses = analyses_in_execution_order(netlist).collect::<Vec<_>>();
         for (idx, analysis) in analyses.iter().copied().enumerate() {
             // A `$fatal` ends the run: the analyses after it are not started.
             if crate::console::hdl_console().fatals() > fatals {
@@ -1031,6 +1078,7 @@ fn run_recorded_deck(
                 naming::analysis_output_tag(analysis).unwrap_or("other"),
                 || ctx.run_analysis(analysis),
             );
+            ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
             if let Err(e) = ran {
                 if is_run_setup_or_output_error(&e) {
                     return Err(e);
@@ -1051,6 +1099,7 @@ fn run_recorded_deck(
             let ran = crate::timings::analysis(args.phase_timings.as_deref(), "op", || {
                 basic::run_dc_op(&ctx)
             });
+            ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
             if let Err(e) = ran {
                 if is_run_setup_or_output_error(&e) {
                     return Err(e);
@@ -1061,6 +1110,7 @@ fn run_recorded_deck(
         }
     }
 
+    ctx.checks.borrow_mut().close(simulation_error.as_deref());
     ctx.record_unevaluated_measurements()?;
     if simulation_error.is_none() {
         if requested_mode {
@@ -1084,15 +1134,16 @@ fn run_recorded_deck(
     };
     drop(built_topology);
     let duration = start_time.elapsed().as_secs_f64();
-    let measurements = ctx.measurements.borrow().clone();
-    let passed = simulation_error.is_none() && measurements.iter().all(|meas| meas.passed);
+    let measurements = ctx.measurements.into_inner();
 
     Ok(ConcreteDeckOutcome {
         report: SimulationReport {
+            checks: ctx.checks.into_inner(),
+            accepted: false,
             backends: None,
             name,
             netlist: args.input.display().to_string(),
-            passed,
+            passed: false,
             duration_secs: duration,
             error: simulation_error,
             error_details: simulation_error_details,
@@ -1265,6 +1316,8 @@ mod step_cancellation_report_tests {
 
     fn passing_report() -> SimulationReport {
         SimulationReport {
+            checks: Default::default(),
+            accepted: false,
             backends: None,
             name: "deck [step-000001]".to_string(),
             netlist: "deck.cir".to_string(),
@@ -1316,6 +1369,7 @@ mod step_cancellation_report_tests {
         ] {
             let mut report = passing_report();
             report.passed = false;
+            report.accepted = false;
             report.error = Some(error.to_string());
             let mut details = error.details();
             details.analysis_id = Some("tran-001".into());
@@ -1353,6 +1407,8 @@ mod step_cancellation_report_tests {
     fn existing_typed_cancellation_report_is_not_duplicated() {
         let interrupted = CliError::Interrupted;
         let mut reports = vec![SimulationReport {
+            checks: Default::default(),
+            accepted: false,
             backends: None,
             name: "deck [step-000002]".to_string(),
             netlist: "deck.cir".to_string(),

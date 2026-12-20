@@ -181,17 +181,17 @@ pub(super) fn map_hdf5_output_error(path: &Path, err: crate::hdf5::Hdf5Error) ->
 /// with a passing exit status.
 ///
 /// `signals` yields `(display name, series)` pairs; scalars pass a
-/// one-element slice. Skipped entirely under `--allow-nonfinite`.
+/// one-element slice. Count a waiver only if the check would have failed.
 pub(super) fn ensure_finite_series<'a>(
-    allow: bool,
+    waive: impl FnOnce() -> bool,
     analysis: &str,
     signals: impl IntoIterator<Item = (&'a str, &'a [f64])>,
 ) -> Result<(), CliError> {
-    if allow {
-        return Ok(());
-    }
     for (name, values) in signals {
         if let Some(index) = values.iter().position(|v| !v.is_finite()) {
+            if waive() {
+                return Ok(());
+            }
             return Err(non_finite_error(
                 analysis,
                 name,
@@ -240,6 +240,7 @@ fn continuous_measurement_row(
     failure_limit: Option<f64>,
 ) -> MeasurementReport {
     MeasurementReport {
+        source: None,
         name,
         value: None,
         raw_value: None,
@@ -561,7 +562,7 @@ mod tests {
     #[test]
     fn finite_series_gate_rejects_nonfinite_values_unless_allowed() {
         let values = [f64::INFINITY];
-        let err = ensure_finite_series(false, "DC OP", [("V(out)", values.as_slice())])
+        let err = ensure_finite_series(|| false, "DC OP", [("V(out)", values.as_slice())])
             .expect_err("non-finite values should fail by default");
 
         let CliError::SimulationError { message, analysis } = err else {
@@ -571,7 +572,7 @@ mod tests {
         assert!(message.contains("V(out) is non-finite"));
         assert!(message.contains("--allow-nonfinite"));
 
-        ensure_finite_series(true, "DC OP", [("V(out)", values.as_slice())])
+        ensure_finite_series(|| true, "DC OP", [("V(out)", values.as_slice())])
             .expect("allow flag should bypass non-finite export gate");
     }
 }

@@ -115,22 +115,23 @@ fn finish_swept_tf(
     result: &rspice_core::analysis::SweptTransferResult,
     logarithmic: bool,
 ) -> Result<(), CliError> {
-    if !ctx.args.allow_nonfinite {
-        for source in &result.sources {
-            let frequencies = result.frequencies.iter();
-            if let Some((frequency, _)) = frequencies
-                .zip(&source.transfer)
-                .find(|(_, transfer)| !transfer.re.is_finite() || !transfer.im.is_finite())
-            {
-                return Err(CliError::SimulationError {
-                    message: format!(
-                        "{} is non-finite at {frequency:e} Hz; the solution is not \
-                         physical. Use --allow-nonfinite to export anyway.",
-                        result.curve_name(source)
-                    ),
-                    analysis: Some("Transfer Function".to_string()),
-                });
+    for source in &result.sources {
+        let frequencies = result.frequencies.iter();
+        if let Some((frequency, _)) = frequencies
+            .zip(&source.transfer)
+            .find(|(_, transfer)| !transfer.re.is_finite() || !transfer.im.is_finite())
+        {
+            if ctx.waive_nonfinite() {
+                continue;
             }
+            return Err(CliError::SimulationError {
+                message: format!(
+                    "{} is non-finite at {frequency:e} Hz; the solution is not \
+                     physical. Use --allow-nonfinite to export anyway.",
+                    result.curve_name(source)
+                ),
+                analysis: Some("Transfer Function".to_string()),
+            });
         }
     }
     if !ctx.quiet {
@@ -630,18 +631,19 @@ fn distortion_series(
         analysis: Some(format!("DISTO {label} output projection")),
     })?;
 
-    if !ctx.args.allow_nonfinite {
-        for signal in &signals {
-            for (index, (&real, &imag)) in signal.real.iter().zip(&signal.imag).enumerate() {
-                if !real.is_finite() || !imag.is_finite() {
-                    return Err(CliError::SimulationError {
-                        message: format!(
-                            "{label}:{} is non-finite at F1 point {index}; the distortion response is not physical. Use --allow-nonfinite to export anyway.",
-                            signal.display_name
-                        ),
-                        analysis: Some("DISTO".to_string()),
-                    });
+    for signal in &signals {
+        for (index, (&real, &imag)) in signal.real.iter().zip(&signal.imag).enumerate() {
+            if !real.is_finite() || !imag.is_finite() {
+                if ctx.waive_nonfinite() {
+                    continue;
                 }
+                return Err(CliError::SimulationError {
+                    message: format!(
+                        "{label}:{} is non-finite at F1 point {index}; the distortion response is not physical. Use --allow-nonfinite to export anyway.",
+                        signal.display_name
+                    ),
+                    analysis: Some("DISTO".to_string()),
+                });
             }
         }
     }
@@ -960,24 +962,25 @@ fn finish_ac(
     operating_point: &[(String, f64)],
     logarithmic: bool,
 ) -> Result<(), CliError> {
-    if !ctx.args.allow_nonfinite {
-        for result in results {
-            for (node, voltage) in result.voltages.iter().enumerate() {
-                if !voltage.re.is_finite() || !voltage.im.is_finite() {
-                    let name = result
-                        .node_names
-                        .get(node)
-                        .map(|n| n.as_str())
-                        .unwrap_or("node");
-                    return Err(CliError::SimulationError {
-                        message: format!(
-                            "{name} is non-finite at {:e} Hz; the solution is \
-                                     not physical. Use --allow-nonfinite to export anyway.",
-                            result.frequency
-                        ),
-                        analysis: Some("AC".to_string()),
-                    });
+    for result in results {
+        for (node, voltage) in result.voltages.iter().enumerate() {
+            if !voltage.re.is_finite() || !voltage.im.is_finite() {
+                let name = result
+                    .node_names
+                    .get(node)
+                    .map(|n| n.as_str())
+                    .unwrap_or("node");
+                if ctx.waive_nonfinite() {
+                    continue;
                 }
+                return Err(CliError::SimulationError {
+                    message: format!(
+                        "{name} is non-finite at {:e} Hz; the solution is \
+                                 not physical. Use --allow-nonfinite to export anyway.",
+                        result.frequency
+                    ),
+                    analysis: Some("AC".to_string()),
+                });
             }
         }
     }
@@ -1308,17 +1311,18 @@ fn publish_stb_result(
     output: impl FnOnce() -> Option<super::context::ResolvedOutput>,
     parent: Option<rspice_core::execution::AnalysisInstanceId>,
 ) -> Result<(), CliError> {
-    if !ctx.args.allow_nonfinite {
-        for (freq, gain) in stb.frequencies.iter().zip(stb.loop_gains.iter()) {
-            if !gain.re.is_finite() || !gain.im.is_finite() {
-                return Err(CliError::SimulationError {
-                    message: format!(
-                        "loop gain is non-finite at {freq:e} Hz; the solution is not \
-                         physical. Use --allow-nonfinite to export anyway."
-                    ),
-                    analysis: Some(family.label.to_string()),
-                });
+    for (freq, gain) in stb.frequencies.iter().zip(stb.loop_gains.iter()) {
+        if !gain.re.is_finite() || !gain.im.is_finite() {
+            if ctx.waive_nonfinite() {
+                continue;
             }
+            return Err(CliError::SimulationError {
+                message: format!(
+                    "loop gain is non-finite at {freq:e} Hz; the solution is not \
+                     physical. Use --allow-nonfinite to export anyway."
+                ),
+                analysis: Some(family.label.to_string()),
+            });
         }
     }
 
@@ -1655,18 +1659,19 @@ fn finish_noise_projected(
     logarithmic: bool,
 ) -> Result<(), CliError> {
     use rspice_core::analysis::noise::NoiseInputQuantity;
-    if !ctx.args.allow_nonfinite {
-        for result in results {
-            if !result.output_noise_rms().is_finite() || !result.input_referred_rms().is_finite() {
-                return Err(CliError::SimulationError {
-                    message: format!(
-                        "noise spectrum is non-finite at {:e} Hz; the solution \
-                         is not physical. Use --allow-nonfinite to export anyway.",
-                        result.frequency
-                    ),
-                    analysis: Some("Noise".to_string()),
-                });
+    for result in results {
+        if !result.output_noise_rms().is_finite() || !result.input_referred_rms().is_finite() {
+            if ctx.waive_nonfinite() {
+                continue;
             }
+            return Err(CliError::SimulationError {
+                message: format!(
+                    "noise spectrum is non-finite at {:e} Hz; the solution \
+                     is not physical. Use --allow-nonfinite to export anyway.",
+                    result.frequency
+                ),
+                analysis: Some("Noise".to_string()),
+            });
         }
     }
 

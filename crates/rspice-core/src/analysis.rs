@@ -112,7 +112,8 @@ pub use {
     ac::AcResult,
     assertions::{
         AssertViolation, AssertionReport, SamplesAfterStop, TranAssertStream,
-        evaluate_dc_assertions, evaluate_op_assertions, evaluate_tran_assertions,
+        applicable as applicable_assertions, evaluate_dc_assertions, evaluate_op_assertions,
+        evaluate_tran_assertions,
     },
     dc::{DcAnalysis, DcSweep},
     distortion::{

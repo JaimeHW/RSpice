@@ -372,7 +372,7 @@ fn needs(statement: &AssertStatement) -> Needs {
 /// The cards evaluated after `analysis`: those that name it, and when a card
 /// names none, those whose operands the analysis produces. A solved point
 /// carries no event values, and a DC sweep publishes no device quantities.
-fn applicable(netlist: &Netlist, analysis: AssertAnalysis) -> Vec<&AssertStatement> {
+pub fn applicable(netlist: &Netlist, analysis: AssertAnalysis) -> Vec<&AssertStatement> {
     netlist
         .assertions
         .iter()

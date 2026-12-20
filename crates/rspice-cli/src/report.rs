@@ -22,6 +22,9 @@ mod encoding_tests;
 /// Simulation result for reporting
 #[derive(Debug, Clone)]
 pub struct SimulationReport {
+    pub(crate) checks: crate::checks::RunChecks,
+    /// Policy acceptance keeps the underlying raw verdict visible.
+    pub(crate) accepted: bool,
     /// Test/simulation name
     pub name: String,
     /// Netlist file path
@@ -38,6 +41,53 @@ pub struct SimulationReport {
     pub measurements: Vec<MeasurementReport>,
     /// Which code ran the run's analyses; `None` when it built no circuit.
     pub backends: Option<rspice_core::backends::ExecutionBackends>,
+}
+
+impl SimulationReport {
+    pub(crate) fn waived_measurements(&self, enabled: bool) -> usize {
+        if !enabled {
+            return 0;
+        }
+        self.measurements
+            .iter()
+            .filter(|row| {
+                !row.passed
+                    && row
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.analysis_id != "unevaluated")
+            })
+            .count()
+    }
+
+    /// A waiver changes acceptance alone. It cannot mask an absent
+    /// evaluation, a simulation error or another check's failure.
+    pub(crate) fn finalize(&mut self, allow_failed_meas: bool) {
+        for row in &self.measurements {
+            if row
+                .source
+                .as_ref()
+                .is_some_and(|source| source.analysis_id == "unevaluated")
+            {
+                self.checks
+                    .missing
+                    .push(format!("measurement {} has no analysis", row.name));
+            }
+        }
+        let required = self.error.is_none() && self.checks.required_passed();
+        self.passed = required
+            && self.checks.nonfinite == 0
+            && self
+                .measurements
+                .iter()
+                .all(|measurement| measurement.passed);
+        self.accepted = required
+            && (allow_failed_meas
+                || self
+                    .measurements
+                    .iter()
+                    .all(|measurement| measurement.passed));
+    }
 }
 
 /// Format like C's `%e` (ngspice's style): six fractional digits and a
@@ -62,6 +112,7 @@ pub(crate) fn format_spice_exponent(value: f64) -> String {
 /// Measurement result for reporting
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MeasurementReport {
+    pub(crate) source: Option<crate::checks::CheckSource>,
     /// Measurement name
     pub name: String,
     /// Measured value
@@ -609,6 +660,8 @@ mod tests {
 
     pub(super) fn report_with_measurement(value: Option<f64>) -> SimulationReport {
         SimulationReport {
+            checks: Default::default(),
+            accepted: false,
             backends: None,
             name: "rc".into(),
             netlist: "rc.sp".into(),
@@ -617,6 +670,7 @@ mod tests {
             error: None,
             error_details: None,
             measurements: vec![MeasurementReport {
+                source: None,
                 name: "risetime".into(),
                 value,
                 raw_value: value,
@@ -763,6 +817,7 @@ mod tests {
         report.passed = false;
         report.measurements = vec![
             MeasurementReport {
+                source: None,
                 name: "crossings".into(),
                 value: Some(0.5),
                 raw_value: Some(0.5),
@@ -779,6 +834,7 @@ mod tests {
                 aggregate_policy: Some("all_records_must_pass".into()),
             },
             MeasurementReport {
+                source: None,
                 name: "crossings".into(),
                 value: Some(1.5),
                 raw_value: Some(1.5),
@@ -1096,6 +1152,8 @@ mod tests {
     #[test]
     fn cancellation_run_status_is_failed_in_measurement_json_and_csv() {
         let reports = [SimulationReport {
+            checks: Default::default(),
+            accepted: false,
             backends: None,
             name: "deck [timed-out]".into(),
             netlist: "deck.cir".into(),
@@ -1104,6 +1162,7 @@ mod tests {
             error: Some("Simulation timed out after 1s".into()),
             error_details: None,
             measurements: vec![MeasurementReport {
+                source: None,
                 name: "__rspice_run_status__".into(),
                 value: None,
                 raw_value: None,
