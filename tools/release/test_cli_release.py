@@ -9,7 +9,7 @@ import unittest
 
 from cli_release import IDS
 from cli_release.signals import table
-from cli_release.reports import junit, summary, tap
+from cli_release.reports import junit, summary, tap, validate_shape
 from cli_release.runner import (CAPTURE_LIMIT, Case, Suite, decode, execute, validate_inventory,
                                 version)
 
@@ -120,6 +120,19 @@ class EvidenceTests(unittest.TestCase):
                 value["source"].get("analysis_id")
             self.assertEqual([r["passed"] for r in suite.results], [False, False])
             self.assertTrue(all("failure" in r for r in suite.results))
+
+    def test_summary_contract_rejects_wrong_types_and_versions(self):
+        schema = {"type": "object", "required": ["version", "runs"], "properties": {
+            "version": {"const": 7}, "runs": {"type": "array", "minItems": 1, "items": {
+                "type": "object", "required": ["passed"], "properties": {"passed": {"type": "boolean"}}
+            }}
+        }}
+        good = {"version": 7, "runs": [{"passed": False}]}
+        validate_shape(good, schema)
+        for bad in ({"version": 6}, {"runs": []}, {"runs": [None]}, {"runs": [{}]},
+                    {"runs": [{"passed": 0}]}):
+            with self.assertRaises(ValueError):
+                validate_shape(good | bad, schema)
 
     def test_capture_is_bounded(self):
         with tempfile.TemporaryDirectory() as folder:

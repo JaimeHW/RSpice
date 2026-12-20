@@ -124,3 +124,31 @@ def tap(text, check):
     require(not diagnostic and plans == [len(cases)] and len(cases) == 2, "incomplete TAP plan")
     require(all(ok == "not ok" for ok, _ in cases) and check.lower() in cases[1][1].lower(),
             f"missing TAP failure for {check}")
+
+
+def validate_shape(value, schema, path="$"):
+    """Check the published schema's small vocabulary, failing on unfamiliar keywords."""
+    known = {"$schema", "title", "enum", "const", "type", "required", "properties",
+             "minItems", "minLength", "items"}
+    require(not schema.keys() - known, f"{path}: unsupported schema keyword")
+    if "const" in schema:
+        require(type(value) is type(schema["const"]) and value == schema["const"],
+                f"{path}: wrong contract or version")
+    if "enum" in schema:
+        require(value in schema["enum"], f"{path}: unknown enum value")
+    if "type" in schema:
+        expected = {"object": dict, "array": list, "string": str, "boolean": bool}[schema["type"]]
+        require(type(value) is expected, f"{path}: expected {schema['type']}")
+    if isinstance(value, dict):
+        missing = set(schema.get("required", ())) - value.keys()
+        require(not missing, f"{path}: missing {missing}")
+        for name, child in schema.get("properties", {}).items():
+            if name in value:
+                validate_shape(value[name], child, f"{path}.{name}")
+    elif isinstance(value, list):
+        require(len(value) >= schema.get("minItems", 0), f"{path}: incomplete array")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                validate_shape(item, schema["items"], f"{path}[{index}]")
+    elif isinstance(value, str):
+        require(len(value) >= schema.get("minLength", 0), f"{path}: empty string")

@@ -23,3 +23,5 @@ IDS = {name: f"CLI{i:03}" for i, name in enumerate(NAMES, 1)}
 
 # Explicit additions keep every historical ID stable.
 IDS["waivers"] = "CLI106"
+IDS["efficiency"] = "CLI111"
+IDS["schema"] = "CLI112"

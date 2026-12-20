@@ -1077,12 +1077,31 @@ gives its size as `bytes`); it also covers argument-parsing and
 timeout failures. `check --json`, `compare --json` and `run --summary -`
 reserve stdout for one JSON document without needing `--quiet`.
 
-The `--summary` document is at `schema_version: 6`. Each failed run's
-`error_details` carries the same fields as that diagnostic, `bytes` included.
-Beside each run's status and measurements it lists every `.ASSERT` report (`assertions`: name,
-analysis, level, the card's file and line, and each violation's start, end or
-`open`, extreme and where it was reached) and every HDL severity-task record
-(`hdl_diagnostics`: severity, text, time, scope, file and line).
+The [run summary schema](schemas/run-summary-v7.schema.json) is at version 7.
+When migrating from version 6, use `doc["accepted"]` for the CI verdict.
+The top-level `passed` retains that meaning. Each run now includes all its
+checks in `passed`, including failed assertions and HDL errors. Inspect
+`raw_passed` at the top level and `passed` per run for the verdict before
+waivers. A waiver can make a failed run acceptable. The `waivers` object
+counts affected measurements and analyses. Each run reports its `accepted`
+verdict, `waived_measurements`, `waived_nonfinite_analyses`, planned and
+observed `analyses`, and any missing work. Each failed run's `error_details`
+carries the same fields as the error diagnostic, including `bytes`.
+
+Measurement, assertion and HDL records include a `source` with analysis
+identity and occurrence. `assertions` records the card's file, line, level
+and each violation's interval and extreme. `hdl_diagnostics` records severity,
+text, time, scope, file and line. Measurements have a `unit` when known and
+a `classification` of `measured` for an observation with no limit, `verified`
+for a passed authored limit, or `failed`. Check `counts.measured` and
+`counts.verified` separately when requiring spec coverage.
+
+The measurement JSON contract (version 1) also includes these classifications,
+counts, units and verdicts. The CSV keeps its first 16 columns and appends
+`analysis_id,occurrence,classification,unit,waived,run_accepted,run_id`.
+Match the summary's `run_id` with the measurement file, the JUnit root
+attribute or the TAP `# run_id` comment before consuming prior results.
+JUnit test case classes identify repeated checks separately.
 
 ## Configuration file
 

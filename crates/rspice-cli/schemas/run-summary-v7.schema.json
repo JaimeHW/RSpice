@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSpice run summary, version 7",
+  "type": "object",
+  "required": ["schema", "schema_version", "run_id", "tool", "netlist", "status", "passed", "accepted", "raw_passed", "waivers", "runs", "counts", "assertions", "hdl_diagnostics", "outputs", "stores"],
+  "properties": {
+    "schema": {"const": "rspice.run.summary"},
+    "schema_version": {"const": 7},
+    "run_id": {"type": "string", "minLength": 1},
+    "tool": {"type": "object", "required": ["name", "version", "commit", "target", "profile"]},
+    "netlist": {"type": "string"},
+    "status": {"enum": ["passed", "failed", "interrupted", "timed_out"]},
+    "passed": {"type": "boolean"},
+    "accepted": {"type": "boolean"},
+    "raw_passed": {"type": "boolean"},
+    "waivers": {"type": "object", "required": ["allow_failed_meas", "allow_nonfinite"]},
+    "counts": {
+      "type": "object",
+      "required": ["runs", "passed_runs", "failed_runs", "accepted_runs", "assertions", "failed_assertions", "measurements", "measured", "verified", "failed_measurements", "hdl_failures", "failed_efficiency", "missing", "outputs"]
+    },
+    "runs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "passed", "accepted", "error", "error_details", "coordinate", "analyses", "measurements", "efficiency", "hdl_failures", "missing", "waived_measurements", "waived_nonfinite_analyses"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "passed": {"type": "boolean"},
+          "accepted": {"type": "boolean"},
+          "analyses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "kind", "status", "reason", "measurements", "assertions", "inapplicable_assertions", "nonfinite", "hdl_failures"],
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "status": {"enum": ["completed", "failed", "skipped", "inapplicable"]}
+              }
+            }
+          },
+          "measurements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "value", "unit", "classification", "source", "passed", "error"],
+              "properties": {
+                "classification": {"enum": ["measured", "verified", "failed"]},
+                "passed": {"type": "boolean"}
+              }
+            }
+          },
+          "efficiency": {"type": "array", "items": {"type": "object", "required": ["source", "error"]}},
+          "missing": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "assertions": {"type": "array", "items": {"type": "object", "required": ["run", "source", "name", "passed", "level", "violations"]}},
+    "hdl_diagnostics": {"type": "array", "items": {"type": "object", "required": ["run", "source", "severity", "text", "file", "line"]}},
+    "warnings": {"type": "array"},
+    "outputs": {"type": "array", "items": {"type": "string"}},
+    "stores": {"type": "array"}
+  }
+}

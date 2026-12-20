@@ -4,8 +4,8 @@ import re
 from collections import Counter
 
 from .decks import operating_point
-from .reports import junit, summary, tap
-from .runner import near, require
+from .reports import junit, summary, tap, validate_shape
+from .runner import ROOT, decode, near, require
 
 RAIL = ("op", "V(out)", 1)
 
@@ -185,3 +185,37 @@ def waivers(suite):
                          "rspice.comparison", 3, reason="compar|differ|mismatch|signal")
             require(doc["raw_passed"] is False and doc["accepted"] is False,
                     "waived a numeric difference or empty coverage")
+
+
+def contracts(suite):
+    schema = decode((ROOT / "crates/rspice-cli/schemas/run-summary-v7.schema.json")
+                    .read_text(encoding="utf8"))
+    with suite.case("efficiency", "efficiency.cir") as c:
+        for kind in ("junit", "tap"):
+            c.invoke(f"run efficiency.cir -q --report-format {kind} --report-file checks.{kind} "
+                     "--summary - --meas-file report.json", 3, reason="energy checksum")
+            doc = summary(c, "efficiency.cir", [False])
+            validate_shape(doc, schema)
+            [entry] = doc["runs"][0]["efficiency"]
+            require(doc["counts"]["failed_efficiency"] == 1 and "xspice" in entry["error"].lower(),
+                    "missing energy checksum evidence")
+            report = c.document(c.read("report.json"), "rspice.measurements")
+            require(report["accepted"] is False and report["runs"][0]["failures"] == ["energy checksum"],
+                    "measurement artifact omits energy failure")
+            if kind == "junit":
+                junit(c.read("checks.junit"), checks=[("energy checksum", False)], failed_runs=1,
+                      invocation=c.invocation)
+            else:
+                tap(c.read("checks.tap"), "energy checksum")
+    with suite.case("schema", "rc.sp") as c:
+        c.invoke("run rc.sp --summary - --meas-file measure.json")
+        doc = summary(c, "rc.sp", [True], measures=[("VPEAK", 4.999773, True, 1e-4),
+                                                   ("RISETIME", 2.197212e-4, True, 1e-7)])
+        validate_shape(doc, schema)
+        measurements = c.document(c.read("measure.json"), "rspice.measurements")
+        for counts in (doc["counts"], measurements):
+            require(counts["measured"] == 2 and counts["verified"] == 0, "invented limits")
+        for rows in (doc["runs"][0]["measurements"], measurements["measurements"]):
+            require([(r["name"], r["unit"], r["classification"]) for r in rows] ==
+                    [("VPEAK", "V", "measured"), ("RISETIME", "s", "measured")],
+                    "missing observation units or classification")
