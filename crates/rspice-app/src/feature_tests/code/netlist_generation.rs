@@ -188,7 +188,8 @@ fn the_generated_netlist_is_the_deck_export_writes() {
 
 /// A design never saved reads a file its directive note includes by its
 /// full path, as a run of it does: the page's check finds nothing at that
-/// line, and the deck reads the file.
+/// line, the deck reads the file, and the deck's outline holds the file as
+/// read, with the text the run reads.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn an_unsaved_designs_include_by_full_path_is_read_as_a_run_reads_it() {
@@ -212,6 +213,23 @@ fn an_unsaved_designs_include_by_full_path_is_read_as_a_run_reads_it() {
     );
     let page = built_page(&mut app);
     assert!(page.contains("params.inc"), "{page}");
+    let document = app
+        .state
+        .model
+        .netlist_artifacts
+        .generated_document
+        .as_ref()
+        .expect("the deck is built");
+    let read = document
+        .dependencies()
+        .iter()
+        .find(|dependency| dependency.requested_locator().ends_with("params.inc"))
+        .unwrap_or_else(|| panic!("the outline holds the file: {:?}", document.dependencies()));
+    assert_eq!(
+        read.source_bytes(),
+        Some(".param gain=10\n".as_bytes()),
+        "{read:?}"
+    );
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);
     for time in [100.0, 100.5, 101.0] {

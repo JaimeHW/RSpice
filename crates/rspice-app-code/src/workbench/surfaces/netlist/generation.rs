@@ -1035,10 +1035,12 @@ pub(super) fn bound_veriloga(
     Ok(bound)
 }
 
-/// The Verilog-A closure of the deck `source`: each source in `veriloga`,
-/// at the directive that names it, with every file it reads. The directive
-/// names a source by its key, or by the file it was read from once the
-/// run's includes were named by the paths they resolved to (`includes`).
+/// The files the deck `source` reads: each Verilog-A source in `veriloga`,
+/// at the directive that names it, with every file it reads; then every
+/// other file the deck's own lines include, as the run read it. The
+/// directive names a source by its key, or by the file it was read from
+/// once the run's includes were named by the paths they resolved to
+/// (`includes`).
 pub(super) fn generated_project_source_dependencies(
     veriloga: &[BoundVerilogA],
     source: &str,
@@ -1177,7 +1179,74 @@ pub(super) fn generated_project_source_dependencies(
             );
         }
     }
+    let locators = include_directives
+        .iter()
+        .map(|directive| directive.locator())
+        .collect::<Vec<_>>();
+    dependencies.extend(read_includes(&locators, &dependencies, includes)?);
     Ok(dependencies)
+}
+
+/// Each include directive of the deck's own lines, by the file it names
+/// (`directives`, in the deck's order), that `known` does not already cover,
+/// resolved to the file the run read for it (`includes`): the
+/// outline and the include's tab say what Run read, by the path the run
+/// found, rather than calling the file unresolved. A directive the run read
+/// no file for is left for the document to mark unresolved.
+fn read_includes(
+    directives: &[&str],
+    known: &[crate::state::DependencyMetadata],
+    includes: &[rspice_core::netlist::ResolvedIncludeDependency],
+) -> Result<Vec<crate::state::DependencyMetadata>, String> {
+    use rspice_core::netlist::ResolvedIncludeDependency;
+    // A file an included file reads is included by that file, not by the
+    // deck's own lines.
+    let nested = includes
+        .iter()
+        .map(ResolvedIncludeDependency::resolved_path)
+        .collect::<std::collections::HashSet<_>>();
+    let mut read = Vec::new();
+    for (index, &locator) in directives.iter().enumerate() {
+        if known
+            .iter()
+            .any(|dependency| dependency.direct_include_index() == Some(index))
+        {
+            continue;
+        }
+        // The directive names the file as it was requested, or by the path
+        // the run found it at once its includes were named by those paths.
+        let Some(include) = includes.iter().find(|include| {
+            !nested.contains(include.owner_path())
+                && (include.requested_path() == locator
+                    || include.resolution().resolved().to_string_lossy() == locator
+                    || include.resolved_path().to_string_lossy() == locator)
+        }) else {
+            continue;
+        };
+        // Named as the deck names it: by the path the search chose, before
+        // links resolve, where that path is absolute.
+        let chosen = include.resolution().resolved();
+        let path = if chosen.is_absolute() {
+            chosen
+        } else {
+            include.resolved_path()
+        };
+        let identity = path.to_string_lossy().into_owned();
+        let name = path.file_name().map_or_else(
+            || identity.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let file = crate::state::SourceLocator::try_new(identity.clone(), name)
+            .and_then(|file| file.with_native_origin(identity))
+            .map_err(|error| error.to_string())?;
+        read.push(
+            crate::state::DependencyMetadata::unresolved_direct_to(index, locator, file)
+                .map_err(|error| error.to_string())?
+                .resolve_utf8(include.source().as_bytes().to_vec())
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(read)
 }
 
 fn project_bundle_locator(
