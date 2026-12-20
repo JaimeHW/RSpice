@@ -816,6 +816,8 @@ counts comparisons of initial values and transitions across signals.
 | `--allow-truncated` | Waive a row-count mismatch and compare the overlap |
 | `--interpolate` | Resample the result onto the golden's scale: analog signals linearly, digital and real event signals by holding their last value. The result must cover the golden range, within four ULPs at the endpoints; nothing is extrapolated |
 | `--fail-fast` | Stop at the first difference |
+| `--policy FILE` | Require numeric probes and override tolerances or golden-coordinate windows with TOML |
+| `--report-format junit --report-file FILE` | Publish a JUnit report alongside the text or JSON verdict |
 | `--json` | Print one `rspice.comparison` document |
 | `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone container (see `convert`) |
 | `--bless` | Accept the result as the new golden |
@@ -877,6 +879,78 @@ pole-zero, Monte Carlo, sensitivity and DC-mismatch results include their
 reserved evidence columns, so a changed verdict fails whatever the tolerances.
 An older flat baseline without those columns verifies only what it retains;
 regenerate it for a complete comparison.
+
+### Per-signal comparison in CI
+
+For a transient RAW reference, save this policy as `limits.toml`. It requires
+the source current over the full trace and checks the output voltage from
+1 µs through 5 µs inclusive. Every other compared signal keeps the global
+tolerances. Omit `section` when comparing two unlabelled tables such as CSV.
+
+```toml
+schema_version = 1
+required = ["I(V1)"]
+
+[[signal]]
+name = "V(out)"
+section = "Transient Analysis"
+unit = "V"
+axis_unit = "s"
+abstol = 1e-4
+reltol = 0.001
+start = 1e-6
+stop = 5e-6
+```
+
+Each rule requires an exact quantity, including its complex part when
+applicable. Names follow the comparator's normal case and quantity rules.
+Use the exact reference section label from `sections.details`. A rule
+without a section applies wherever the quantity matches and must run at
+least once. `required` is shorthand for rules with only a name. Any omitted
+limit inherits its command-line value. A sample passes when either
+tolerance is met. Coordinates still have to agree over the complete grid,
+subject to the usual interpolation and truncation options. Unit declarations
+require matching units on both inputs, with no scaling. Windows use the
+golden coordinates after interpolation. Native VCD and typed FFT comparisons
+support JUnit but require their own comparison semantics and reject policies.
+
+Invalid TOML, overlapping rules, inverted windows and negative or nonfinite
+tolerances exit 78. Missing required probes (even with `--ignore-missing`),
+excluded requirements, wrong units and windows without samples exit 3.
+Policies and JUnit reports both conflict with `--bless` (exit 2). A missing
+reference remains an input error.
+
+With either option, JSON `checks` and JUnit share ordered case IDs, section
+indices, probe names, status and evidence. Numeric checks record the effective
+limits and units, matched points, ignored golden rows, tested range and
+maximum absolute deviation with its zero-based index and coordinate.
+JUnit records waived or skipped probes as skipped and includes the JSON
+check in `system-out`. A verification failure still publishes reports.
+Use a fresh results directory for each job so an input or configuration
+error cannot leave an old report in the upload path.
+
+In Bash, keep both files and return the original status even with `set -e`.
+
+```bash
+reports=$(mktemp -d)
+status=0
+rspice compare actual.raw golden.raw --policy limits.toml --json \
+  --report-format junit --report-file "$reports/checks.xml" \
+  >"$reports/comparison.json" || status=$?
+printf 'Comparison reports in %s\n' "$reports"
+exit "$status"
+```
+
+In PowerShell, capture the native exit code before invoking any other tool.
+
+```powershell
+$reports = New-Item -ItemType Directory -Path ([guid]::NewGuid().ToString())
+rspice compare actual.raw golden.raw --policy limits.toml --json `
+  --report-format junit --report-file "$reports/checks.xml" > "$reports/comparison.json"
+$status = $LASTEXITCODE
+Write-Host "Comparison reports in $reports"
+exit $status
+```
 
 ## Converting results (`convert`)
 

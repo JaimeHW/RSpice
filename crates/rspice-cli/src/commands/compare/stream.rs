@@ -29,7 +29,11 @@ pub(super) fn compare(
     };
     // Interpolation needs arbitrary access to both grids. Multiple probes
     // and fail-fast preserve the original signal-major preview order.
-    let chunked = !args.interpolate && !args.fail_fast && args.variables.len() == 1;
+    let chunked = !args.interpolate
+        && !args.fail_fast
+        && args.policy.is_none()
+        && args.report_file.is_none()
+        && args.variables.len() == 1;
     let mut report: Option<CompareResult> = None;
     loop {
         let Some(a) = left.read_rows(chunked)? else {

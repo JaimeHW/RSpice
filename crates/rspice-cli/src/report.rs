@@ -607,6 +607,89 @@ fn write_measurement_csv<W: Write + ?Sized>(
     Ok(())
 }
 
+/// Render the same ordered checks used for the comparison verdict, including
+/// waived probes, failures outside the numeric samples, and early stops.
+pub(crate) fn write_comparison_junit(
+    path: &Path,
+    checks: &[crate::commands::compare::Check],
+) -> Result<(), CliError> {
+    use crate::commands::compare::Status;
+    let failed = checks
+        .iter()
+        .filter(|check| check.status == Status::Failed)
+        .count();
+    let skipped = checks
+        .iter()
+        .filter(|check| matches!(check.status, Status::Skipped | Status::Waived))
+        .count();
+    let totals = format!(
+        r#"tests="{}" failures="{failed}" errors="0" skipped="{skipped}""#,
+        checks.len()
+    );
+    let run_id = xml_escape(crate::observability::run_id());
+    write_buffered_atomic(path, |writer| {
+        write_line(
+            writer,
+            path,
+            format_args!(r#"<?xml version="1.0" encoding="UTF-8"?>"#),
+        )?;
+        write_line(
+            writer,
+            path,
+            format_args!(
+                r#"<testsuites {totals}><testsuite name="rspice.compare" {totals} run_id="{run_id}">"#
+            ),
+        )?;
+        for check in checks {
+            write_line(
+                writer,
+                path,
+                format_args!(
+                    r#"<testcase classname="section-{}.{}.check-{}" name="{}">"#,
+                    check.section_index,
+                    xml_escape(&check.section),
+                    check.id,
+                    xml_escape(&check.signal)
+                ),
+            )?;
+            match check.status {
+                Status::Passed => {}
+                Status::Failed => {
+                    let reason = check.reason.clone().unwrap_or_else(|| {
+                        format!("{} difference(s) in {}", check.differences, check.signal)
+                    });
+                    write_line(
+                        writer,
+                        path,
+                        format_args!(r#"<failure message="{}"/>"#, xml_escape(&reason)),
+                    )?;
+                }
+                Status::Skipped | Status::Waived => {
+                    let reason = check.reason.as_deref().unwrap_or("not evaluated");
+                    write_line(
+                        writer,
+                        path,
+                        format_args!(r#"<skipped message="{}"/>"#, xml_escape(reason)),
+                    )?;
+                }
+            }
+            let details =
+                serde_json::to_string(check).map_err(|error| CliError::InternalError {
+                    message: format!("could not serialize comparison check: {error}"),
+                })?;
+            write_line(
+                writer,
+                path,
+                format_args!(
+                    "<system-out>{}</system-out></testcase>",
+                    xml_escape(&details)
+                ),
+            )?;
+        }
+        write_line(writer, path, format_args!("</testsuite></testsuites>"))
+    })
+}
+
 fn write_buffered_atomic(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> Result<(), CliError>,

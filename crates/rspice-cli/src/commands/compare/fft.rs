@@ -59,6 +59,7 @@ pub(super) fn compare(
             );
             continue;
         };
+        let before = (comparison.problems.len(), comparison.num_differences);
         for key in ["source", "signal", "sampling", "transform", "status"] {
             if result[key] != golden[key] {
                 comparison
@@ -85,6 +86,7 @@ pub(super) fn compare(
         }
         let names =
             ["real", "imaginary", "magnitude"].map(|field| format!("{id}/spectrum/{field}"));
+        let mut compared = 0;
         for (index, (result, golden)) in result_spectrum
             .bins
             .iter()
@@ -94,6 +96,7 @@ pub(super) fn compare(
             if index.is_multiple_of(256) && crate::abort::reason().is_some() {
                 return Err(CliError::Interrupted);
             }
+            compared += 1;
             let values = [
                 (result.real, golden.real),
                 (result.imaginary, golden.imaginary),
@@ -113,6 +116,14 @@ pub(super) fn compare(
             args,
             &mut comparison,
         )?;
+        if args.report_file.is_some() {
+            comparison.checks.push(Check::series(
+                id,
+                compared,
+                comparison.num_differences - before.1,
+                comparison.problems.get(before.0),
+            ));
+        }
         if args.fail_fast && (!comparison.passed || !comparison.problems.is_empty()) {
             break;
         }

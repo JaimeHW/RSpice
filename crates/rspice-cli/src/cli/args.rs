@@ -1076,6 +1076,23 @@ pub struct ConvertArgs {
 /// Arguments for the `compare` subcommand
 #[derive(Args, Debug)]
 pub struct CompareArgs {
+    /// Require exact signals and apply per-signal tolerances and windows from TOML
+    #[arg(long, value_name = "FILE", conflicts_with = "bless")]
+    pub policy: Option<PathBuf>,
+
+    /// Write a JUnit case for each comparison check
+    #[arg(long, value_parser = ["junit"], requires = "report_file")]
+    pub report_format: Option<String>,
+
+    /// Destination for the comparison report
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "report_format",
+        conflicts_with = "bless"
+    )]
+    pub report_file: Option<PathBuf>,
+
     /// Limit comparison to one RAW/HDF5/Touchstone section by exact name or one-based index
     #[arg(long, value_name = "NAME_OR_INDEX")]
     pub section: Option<String>,

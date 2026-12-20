@@ -62,6 +62,7 @@ pub(super) fn pairs(
     result: &WaveformData,
     golden: &WaveformData,
     args: &CompareArgs,
+    section: &str,
     comparison: &mut CompareResult,
 ) -> Vec<(usize, usize)> {
     let result_names: Vec<_> = result
@@ -82,6 +83,7 @@ pub(super) fn pairs(
             result,
             golden,
             args,
+            section,
             comparison,
             &mut result_index,
             &mut golden_index,
@@ -89,7 +91,7 @@ pub(super) fn pairs(
     } else {
         for (name, parsed) in golden.variables.iter().zip(&golden_names).skip(1) {
             if !result_index.exact.contains_key(&parsed.key) {
-                comparison.missing(name, true, args);
+                comparison.missing(name, true, args, section);
             }
         }
         // Preserve result order for deterministic mismatch previews.
@@ -191,6 +193,7 @@ fn explicit_variable_pairs(
     result: &WaveformData,
     golden: &WaveformData,
     args: &CompareArgs,
+    section: &str,
     cmp_result: &mut CompareResult,
     result_index: &mut VariableIndex<'_>,
     golden_index: &mut VariableIndex<'_>,
@@ -225,10 +228,10 @@ fn explicit_variable_pairs(
 
         if result_indices.is_empty() || golden_indices.is_empty() {
             if result_indices.is_empty() {
-                cmp_result.missing(requested, true, args);
+                cmp_result.missing(requested, true, args, section);
             }
             if golden_indices.is_empty() {
-                cmp_result.missing(requested, false, args);
+                cmp_result.missing(requested, false, args, section);
             }
             continue;
         }
@@ -250,13 +253,13 @@ fn explicit_variable_pairs(
                 }
             }
             if !matched {
-                cmp_result.missing(&result.variables[result_index], false, args);
+                cmp_result.missing(&result.variables[result_index], false, args, section);
             }
         }
 
         for golden_index in golden_indices {
             if !matched_golden.contains(&golden_index) {
-                cmp_result.missing(&golden.variables[golden_index], true, args);
+                cmp_result.missing(&golden.variables[golden_index], true, args, section);
             }
         }
     }

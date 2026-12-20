@@ -298,6 +298,13 @@ fn main() -> ExitCode {
             }
             Commands::Compare(args) => {
                 let compare_args = commands::compare::CompareArgs {
+                    policy: args
+                        .policy
+                        .map(|path| {
+                            commands::compare::Policy::load(path, config.resources.limits())
+                        })
+                        .transpose()?,
+                    report_file: args.report_file,
                     section: args.section,
                     result: args.result,
                     golden: args.golden,

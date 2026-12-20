@@ -132,7 +132,7 @@ pub(super) fn compare(
             for request in &args.variables {
                 match selectors.selected(request)? {
                     Some(i) => mask[i] = true,
-                    None => report.missing(request, from_result, args),
+                    None => report.missing(request, from_result, args, ""),
                 }
             }
         }
@@ -156,7 +156,7 @@ pub(super) fn compare(
                     });
                 }
                 if selected[i] {
-                    report.missing(&variable.scoped_name(), true, args);
+                    report.missing(&variable.scoped_name(), true, args, "");
                 }
                 continue;
             };
@@ -192,6 +192,13 @@ pub(super) fn compare(
         used[candidate] = true;
         if args.fail_fast && (!report.problems.is_empty() || !report.passed) {
             report.coverage.untested.add(&scoped);
+            if args.report_file.is_some() {
+                report.checks.push(Check::issue(
+                    &scoped,
+                    Status::Skipped,
+                    "not tested after --fail-fast".into(),
+                ));
+            }
             continue;
         }
         if actual.changes.is_empty() || expected.changes.is_empty() {
@@ -202,6 +209,7 @@ pub(super) fn compare(
         report.coverage.matched.add(&scoped);
         report.num_signals += 1;
         report.num_variables += 1;
+        let before = (report.num_points, report.num_differences);
         compare_timeline(
             Trace::new(actual, result),
             Trace::new(expected, golden),
@@ -209,6 +217,14 @@ pub(super) fn compare(
             args,
             &mut report,
         )?;
+        if args.report_file.is_some() {
+            report.checks.push(Check::series(
+                &scoped,
+                report.num_points - before.0,
+                report.num_differences - before.1,
+                None,
+            ));
+        }
     }
     for (used, signal) in used.into_iter().zip(&result.signals) {
         if !used {
@@ -296,7 +312,7 @@ fn compare_timeline(
         let before = report.differences.len();
         let differs = match (result.held, golden.held) {
             (Some(VcdValue::Real(a)), Some(VcdValue::Real(b))) if left == right => {
-                report.compare_number(*a, *b, name, index, args)
+                report.compare_number(*a, *b, name, index, args).0
             }
             (Some(VcdValue::Logic(a)), Some(VcdValue::Logic(b))) if a == b => false,
             _ => {

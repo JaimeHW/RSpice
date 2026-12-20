@@ -21,6 +21,8 @@ mod evidence;
 mod fft;
 mod interpolation;
 mod monte_carlo;
+mod policy;
+pub(crate) use policy::{Check, Policy, Status};
 mod promotion;
 mod sections;
 mod selection;
@@ -34,6 +36,8 @@ use std::path::PathBuf;
 /// Arguments for the compare command
 #[derive(Debug, Clone)]
 pub struct CompareArgs {
+    pub policy: Option<std::sync::Arc<Policy>>,
+    pub report_file: Option<PathBuf>,
     pub lossy_table: bool,
     pub section: Option<String>,
     /// Result file to compare
@@ -63,6 +67,8 @@ pub struct CompareArgs {
 impl Default for CompareArgs {
     fn default() -> Self {
         Self {
+            policy: None,
+            report_file: None,
             lossy_table: false,
             section: None,
             result: PathBuf::new(),
@@ -83,6 +89,7 @@ impl Default for CompareArgs {
 /// Comparison result
 #[derive(Debug, Default)]
 pub struct CompareResult {
+    checks: Vec<policy::Check>,
     approval: Option<promotion::Approval>,
     timeline: Option<events::Timeline>,
     lossy_table: bool,
@@ -195,7 +202,7 @@ impl CompareResult {
         }
     }
 
-    fn missing(&mut self, name: &str, from_result: bool, args: &CompareArgs) {
+    fn missing(&mut self, name: &str, from_result: bool, args: &CompareArgs, section: &str) {
         let source = if from_result {
             self.coverage.missing_from_result.add(name);
             "result"
@@ -203,11 +210,28 @@ impl CompareResult {
             self.coverage.missing_from_golden.add(name);
             "golden file"
         };
-        self.problem(
-            args.ignore_missing,
-            "--ignore-missing",
-            format!("variable '{name}' is missing from the {source}"),
-        );
+        let required = args
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.required_id(name, section));
+        let description = if required.is_some() {
+            "required signal"
+        } else {
+            "variable"
+        };
+        let reason = format!("{description} '{name}' is missing from the {source}");
+        let waived = args.ignore_missing && required.is_none();
+        if args.policy.is_some() || args.report_file.is_some() {
+            let status = if waived {
+                Status::Waived
+            } else {
+                Status::Failed
+            };
+            let mut check = Check::issue(name, status, reason.clone());
+            check.rule = required;
+            self.checks.push(check);
+        }
+        self.problem(waived, "--ignore-missing", reason);
     }
 
     /// Record exact totals and extrema while retaining only reportable examples.
@@ -219,7 +243,7 @@ impl CompareResult {
         variable: &str,
         index: usize,
         args: &CompareArgs,
-    ) -> bool {
+    ) -> (bool, f64, f64) {
         let abs_diff = (result - golden).abs();
         let rel_diff = if result == golden {
             0.0
@@ -254,7 +278,7 @@ impl CompareResult {
                 });
             }
         }
-        differs
+        (differs, abs_diff, rel_diff)
     }
 }
 
@@ -356,6 +380,28 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         });
     }
 
+    if let Some(path) = &args.report_file {
+        use publish::destinations::{protect_result_source, protect_sources};
+        protect_sources(path, config.source_paths())?;
+        if let Some(policy) = &args.policy {
+            protect_result_source(path, &policy.path)?;
+        }
+        for input in [&args.result, &args.golden] {
+            protect_result_source(path, input)?;
+            if matches!(
+                detect_format(input),
+                InputFormat::Raw | InputFormat::RawAscii
+            ) {
+                let log = input.with_extension("log");
+                if log.exists() {
+                    protect_result_source(path, &log)?;
+                } else {
+                    protect_sources(path, [log.as_path()])?;
+                }
+            }
+        }
+    }
+
     if !quiet {
         crate::console::line(format_args!(
             "Comparing: {} vs {}",
@@ -388,13 +434,29 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         (comparison, promotion)
     };
     cmp_result.lossy_table = args.lossy_table;
+    if let Some(policy) = &args.policy {
+        policy.enforce(&mut cmp_result);
+    }
+    if args.policy.is_some() || args.report_file.is_some() {
+        cmp_result.finish_checks();
+    }
 
     let blessed = promotion.is_some();
     if let Some((candidate, _)) = &promotion {
         validate_bless_candidate(candidate, &args)?;
     }
 
-    if args.format != OutputFormat::Json {
+    if let Some(path) = &args.report_file {
+        let transaction = publish::begin()?;
+        crate::report::write_comparison_junit(path, &cmp_result.checks)?;
+        transaction.commit_reports(|| {
+            if args.format == OutputFormat::Json {
+                output_json(&cmp_result, false, args.section.as_deref())
+            } else {
+                output_text(&cmp_result, quiet)
+            }
+        })?;
+    } else if args.format != OutputFormat::Json {
         output_text(&cmp_result, quiet)?;
     }
     if let Some((result_data, old_sha256)) = promotion {
@@ -407,7 +469,7 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
             quiet,
         )?);
     }
-    if args.format == OutputFormat::Json {
+    if args.report_file.is_none() && args.format == OutputFormat::Json {
         output_json(&cmp_result, blessed, args.section.as_deref())?;
     }
 
@@ -514,7 +576,19 @@ fn compare_section(
     result: &ComparisonData,
     golden: &ComparisonData,
     args: &CompareArgs,
+    section: &str,
 ) -> Result<CompareResult, CliError> {
+    if args.policy.is_some()
+        && !matches!(
+            (result, golden),
+            (ComparisonData::Waveform(_), ComparisonData::Waveform(_))
+        )
+    {
+        return Err(CliError::InvalidArgument {
+            message: "comparison policies require numeric waveform tables".into(),
+            suggestion: Some("use native comparison for VCD or typed FFT evidence".into()),
+        });
+    }
     match (result, golden) {
         (ComparisonData::Events(left), ComparisonData::Events(right)) => {
             return events::compare(left, right, args);
@@ -543,7 +617,7 @@ fn compare_section(
             if args.bless {
                 validate_promotion_coverage(result, golden, args)?;
             }
-            compare_waveforms(result, golden, args)
+            compare_waveforms(result, golden, args, section)
         }
         (ComparisonData::Fft(result), ComparisonData::Fft(golden)) => {
             fft::compare(result, golden, args)
@@ -839,6 +913,7 @@ fn compare_waveforms(
     result: &WaveformData,
     golden: &WaveformData,
     args: &CompareArgs,
+    section: &str,
 ) -> Result<CompareResult, CliError> {
     let discrete_population =
         monte_carlo::is_population(result) || monte_carlo::is_population(golden);
@@ -868,7 +943,7 @@ fn compare_waveforms(
         ));
     }
 
-    let pairs = selection::pairs(result, golden, args, &mut cmp_result);
+    let pairs = selection::pairs(result, golden, args, section, &mut cmp_result);
     let result_determinations = determinations::Determinations::new(result);
     let golden_determinations = determinations::Determinations::new(golden);
     cmp_result.problems.extend(evidence::problems(result));
@@ -905,10 +980,22 @@ fn compare_waveforms(
     }
 
     let mut pairs = pairs.into_iter();
-    'variables: for (var_idx, golden_idx) in pairs.by_ref() {
+    for (var_idx, golden_idx) in pairs.by_ref() {
         let var_name = &result.variables[var_idx];
+        let mut check = (var_idx != 0 && (args.policy.is_some() || args.report_file.is_some()))
+            .then(|| policy::Check::numeric(args, section, result, var_idx, golden, golden_idx));
+        if let Some(reason) = check.as_ref().and_then(|check| check.reason.clone()) {
+            cmp_result.record_problem(reason);
+            cmp_result.coverage.untested.add(var_name);
+            cmp_result.checks.extend(check);
+            continue;
+        }
 
         if !units_compatible(result, var_idx, golden, golden_idx) {
+            if let Some(mut check) = check {
+                check.fail(format!("'{var_name}': units differ"));
+                cmp_result.checks.push(check);
+            }
             cmp_result
                 .problems
                 .push(format!("'{var_name}': units differ"));
@@ -922,6 +1009,10 @@ fn compare_waveforms(
             &result.variable_types[var_idx],
             &golden.variable_types[golden_idx],
         ) {
+            if let Some(mut check) = check {
+                check.fail(format!("'{var_name}': quantity types differ"));
+                cmp_result.checks.push(check);
+            }
             cmp_result.problems.push(format!(
                 "'{var_name}': quantity types differ: '{}' versus '{}'",
                 result.variable_types[var_idx], golden.variable_types[golden_idx]
@@ -965,7 +1056,32 @@ fn compare_waveforms(
         let mut first_reason_mismatch = None;
         let status =
             result_availability.is_status(var_idx) || golden_availability.is_status(golden_idx);
+        let configured = check.as_mut().map(|probe| {
+            probe.ignored_points = golden_vals.len();
+            if status {
+                probe.abstol = 0.0;
+                probe.reltol = 0.0;
+            }
+            CompareArgs {
+                abstol: probe.abstol,
+                reltol: probe.reltol,
+                ..Default::default()
+            }
+        });
+        let effective = if status || (discrete_population && var_idx == 0) {
+            &exact_args
+        } else if var_idx == 0 {
+            &scale_args
+        } else {
+            configured.as_ref().unwrap_or(args)
+        };
+        let prior_problems = cmp_result.problems.len();
         for i in 0..num_points {
+            if let Some(probe) = &mut check
+                && !probe.includes(golden.values[0][i])
+            {
+                continue;
+            }
             let rv = if let Some(interpolation) = &interpolation {
                 if var_idx == 0 {
                     Some(interpolation.target[i])
@@ -991,21 +1107,12 @@ fn compare_waveforms(
             match (rv, gv) {
                 (Some(rv), Some(gv)) => {
                     defined_points += 1;
-                    if cmp_result.compare_number(
-                        rv,
-                        gv,
-                        var_name,
-                        i,
-                        if status || (discrete_population && var_idx == 0) {
-                            &exact_args
-                        } else if var_idx == 0 {
-                            &scale_args
-                        } else {
-                            args
-                        },
-                    ) && args.fail_fast
-                    {
-                        break 'variables;
+                    let metric = cmp_result.compare_number(rv, gv, var_name, i, effective);
+                    if let Some(probe) = &mut check {
+                        probe.observe(i, golden.values[0][i], metric);
+                    }
+                    if metric.0 && args.fail_fast {
+                        break;
                     }
                 }
                 (None, None) => {
@@ -1040,7 +1147,14 @@ fn compare_waveforms(
                 "'{var_name}': unavailability reasons differ at index {first}"
             ));
         }
-        if let Some(first) = first_undefined_mismatch {
+        if check
+            .as_ref()
+            .is_some_and(|probe| probe.tested_range.is_none())
+        {
+            cmp_result.problems.push(format!(
+                "'{var_name}': policy window includes no overlapping samples"
+            ));
+        } else if let Some(first) = first_undefined_mismatch {
             cmp_result.problems.push(format!(
                 "'{var_name}': {undefined_mismatches} sample(s) are undefined on only one side, first at index {first}"
             ));
@@ -1053,13 +1167,26 @@ fn compare_waveforms(
                 .problems
                 .push(format!("'{var_name}': no defined samples were compared"));
         }
-        if args.fail_fast && !cmp_result.problems.is_empty() {
+        if let Some(mut check) = check {
+            if let Some(problem) = cmp_result.problems.get(prior_problems) {
+                check.fail(problem.clone());
+            }
+            cmp_result.checks.push(check);
+        }
+        if args.fail_fast && (!cmp_result.problems.is_empty() || !cmp_result.passed) {
             break;
         }
     }
     for (index, _) in pairs {
         if index != 0 {
             cmp_result.coverage.untested.add(&result.variables[index]);
+            if args.policy.is_some() || args.report_file.is_some() {
+                cmp_result.checks.push(Check::issue(
+                    &result.variables[index],
+                    Status::Skipped,
+                    "not tested after --fail-fast".into(),
+                ));
+            }
         }
     }
 
@@ -1095,6 +1222,7 @@ fn output_json(
     };
     let json = serde_json::json!({
         "projection": projection,
+        "checks": result.checks,
         "timeline": result.timeline,
         "losses": losses,
         "passed": accepted,
@@ -1255,7 +1383,7 @@ mod tests {
         };
         let result = waveform((2..=100_001).map(f64::from).collect());
         let golden = waveform(vec![1.0; 100_000]);
-        let comparison = compare_waveforms(&result, &golden, &CompareArgs::default()).unwrap();
+        let comparison = compare_waveforms(&result, &golden, &CompareArgs::default(), "").unwrap();
         assert!(!comparison.passed);
         assert_eq!(comparison.num_differences, 100_000);
         assert_eq!(comparison.differences.len(), 10);

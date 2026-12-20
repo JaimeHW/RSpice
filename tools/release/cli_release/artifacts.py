@@ -3,6 +3,7 @@
 import re
 import shutil
 import statistics
+import xml.etree.ElementTree as ET
 
 from .reports import junit, summary
 from .runner import decode, digest, near, number, require
@@ -158,7 +159,79 @@ def digital(suite):
         require("missing or ambiguous" in c.err, "bad section diagnostic")
 
 
+def compare_checks(suite):
+    with suite.case("compare_policy") as c:
+        c.write("actual.csv", "time,V(out),I(src)\n0,50,1\n1,1.25,2\n2,2.5,2.125\n")
+        c.write("golden.csv", "time,V(out),I(src)\n0,1,1\n1,1,2\n2,2,2\n")
+        old = digest(c.path / "golden.csv")
+        pair = "actual.csv golden.csv --policy limits.toml --abstol 0.125 --reltol 0"
+        base = ('schema_version=1\nrequired=["I(src)"]\n[[signal]]\nname="V(out)"\n'
+                'unit="V"\naxis_unit="s"\n')
+        for absolute, relative, passed in ((0.5, 0, True), (0, 0.25, True),
+                                           (0.499, 0, False), (0, 0.249, False)):
+            c.write("limits.toml", base + f"start=1\nstop=2\nabstol={absolute}\nreltol={relative}\n")
+            doc = comparison(c, pair, signals=2, passed=passed)
+            a, b = doc["checks"]
+            require(a["status"] == ("passed" if passed else "failed") and a["matched_points"] == 2
+                    and a["tested_range"] == [1, 2] and a["ignored_points"] == 1
+                    and a["max_coordinate"] == 2 and a["max_abs_diff"] == 0.5
+                    and a["max_rel_diff"] == 0.25 and b["abstol"] == 0.125,
+                    "incorrect applied window, deviation or fallback tolerance")
+        for rule, reason in (("start=3", "overlap"), ('section="absent"', "required signal")):
+            c.write("limits.toml", base + rule)
+            doc = comparison(c, pair, signals=2, passed=False)
+            require(reason in str(doc["problems"]), "missing policy failure")
+        c.write("limits.toml", 'schema_version=1\nrequired=["I(missing)"]')
+        c.invoke("compare actual.csv actual.csv --policy limits.toml --ignore-missing", 3,
+                 reason="required signal")
+        c.invoke("compare actual.csv bootstrap.csv --policy limits.toml --bless", 2)
+        require(not (c.path / "bootstrap.csv").exists(), "policy implicitly approved a golden")
+        for rule, reason in (("start=2\nstop=1", "ordered"), ("reltol=nan", "finite"),
+                             ('[[signal]]\nname="V(out)"', "duplicate")):
+            c.write("limits.toml", base + rule)
+            c.invoke("compare " + pair, 78, reason=reason)
+        require(digest(c.path / "golden.csv") == old, "policy changed the golden")
+
+    with suite.case("compare_junit", "rc_step.raw rc_step.log") as c:
+        c.write("actual.csv", "time,V(a&b),I(src)\n0,9,1\n1,2,2\n")
+        c.write("golden.csv", "time,V(a&b),I(src)\n0,1,1\n1,2,2\n")
+        for source, flags, failed, skipped in (("golden", "", 0, 0), ("actual", "", 1, 0),
+                                                ("actual", "--fail-fast", 1, 1)):
+            cmd = f"{source}.csv golden.csv --report-format junit --report-file checks.xml {flags}"
+            doc = comparison(c, cmd, signals=2 - skipped, passed=not failed)
+            suite_node = ET.fromstring(c.read("checks.xml")).find("testsuite")
+            require(suite_node is not None and suite_node.get("run_id") == doc["run_id"]
+                    and suite_node.get("tests") == "2" and suite_node.get("failures") == str(failed)
+                    and suite_node.get("skipped") == str(skipped), "wrong JUnit comparison totals")
+            cases = suite_node.findall("testcase")
+            require(len(cases) == len(doc["checks"]) == 2
+                    and len({case.get("classname") for case in cases}) == 2,
+                    "missing or duplicated JUnit case")
+            for case, check in zip(cases, doc["checks"]):
+                require(case.get("name") == check["signal"]
+                        and decode(case.findtext("system-out")) == check
+                        and (case.find("failure") is not None) == (check["status"] == "failed")
+                        and (case.find("skipped") is not None) == (check["status"] == "skipped"),
+                        "JUnit case differs from JSON evidence")
+        pair = "rc_step.raw rc_step.raw --variables V(out)"
+        names = comparison(c, pair, signals=3)["sections"]["matched"]["names"]
+        c.write("limits.toml", f'schema_version=1\n[[signal]]\nname="V(out)"\n'
+                f'section="{names[1]}"\nunit="V"\naxis_unit="s"\nabstol=0.25')
+        doc = comparison(c, pair + " --policy limits.toml --report-format junit --report-file steps.xml",
+                         signals=3)
+        checks = doc["checks"]
+        cases = ET.fromstring(c.read("steps.xml")).findall(".//testcase")
+        require([check["section"] for check in checks] == names
+                and [check["section_index"] for check in checks] == [1, 2, 3]
+                and [check["rule"] for check in checks] == [None, 1, None]
+                and checks[1]["abstol"] == 0.25 and len(cases) == 3
+                and len({case.get("classname") for case in cases}) == 3
+                and [decode(case.findtext("system-out")) for case in cases] == checks,
+                "a scoped rule or JUnit case leaked into a different RAW step")
+
+
 def sections(suite):
+    compare_checks(suite)
     with suite.case("noise", "noise.cir", "noise") as c:
         c.invoke("run noise.cir -f ascii -o noise.raw")
         text = c.read("noise.raw")

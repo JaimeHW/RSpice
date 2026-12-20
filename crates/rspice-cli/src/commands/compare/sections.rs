@@ -185,6 +185,11 @@ impl CompareResult {
             }
         }
         self.passed &= part.passed;
+        for mut check in part.checks {
+            check.section = name.to_owned();
+            check.section_index = self.sections.matched.count.max(1);
+            self.checks.push(check);
+        }
         self.timeline = part.timeline;
         self.num_variables += part.num_variables;
         self.num_signals += part.num_signals;
@@ -285,7 +290,16 @@ pub(super) fn compare_data(
             report.sections.untested.add(name);
             return Ok(report);
         }
-        let part = compare_section(left, right, args)?;
+        let part = compare_section(
+            left,
+            right,
+            args,
+            if reference.is_empty() {
+                name
+            } else {
+                reference
+            },
+        )?;
         report.append_section(name, reference, part, false);
         return Ok(report);
     }
@@ -317,7 +331,7 @@ pub(super) fn compare_data(
             report.sections.untested.add(name);
             continue;
         }
-        let part = compare_section(&result.included[index].1, right, args)?;
+        let part = compare_section(&result.included[index].1, right, args, name)?;
         report.append_section(name, name, part, true);
     }
     for (used, (name, _)) in used.into_iter().zip(&result.included) {

@@ -21,7 +21,7 @@ LTSPICE = ROOT / "crates/rspice-core-base/tests/fixtures/ltspice"
 CAPTURE_LIMIT = 2 << 20
 CATEGORY = {2: "usage", 3: "verification", 65: "netlist", 66: "input_not_found",
             69: "capability", 73: "output_commit", 74: "io", 75: "resource_limit",
-            80: "simulation", 124: "timeout", 130: "cancellation"}
+            78: "configuration", 80: "simulation", 124: "timeout", 130: "cancellation"}
 
 
 def require(condition, message):
