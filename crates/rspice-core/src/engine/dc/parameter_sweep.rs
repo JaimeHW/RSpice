@@ -36,6 +36,7 @@ pub(super) struct DcParameterSweepPlan {
     global: bool,
     sources: Vec<ReachedSource>,
     moved: Vec<String>,
+    reusable_linear: bool,
 }
 
 impl DcParameterSweepPlan {
@@ -68,6 +69,7 @@ impl DcParameterSweepPlan {
         parameter: &str,
         value: Value,
         reach: ParameterReach,
+        reusable_linear: bool,
     ) -> Option<Self> {
         if !Self::reaches_only_sources(&reach) {
             return None;
@@ -131,6 +133,7 @@ impl DcParameterSweepPlan {
             global,
             sources,
             moved,
+            reusable_linear,
         };
         // Read again at the observed value, every source must come back as
         // the deck read it (as cloned, so without the ended observation).
@@ -194,6 +197,54 @@ impl DcParameterSweepPlan {
         Ok(deck)
     }
 
+    /// A single moving root DC source can use the ordinary source sweep.
+    /// Read every level first: conditioning needs the entire range,
+    /// including interior zeroes of a nonlinear parameter expression.
+    /// Retain the general point builder if any card changes form or fails.
+    pub(super) fn source_levels(
+        &self,
+        values: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<(&str, Vec<Value>)>, SimulationError> {
+        let [source] = self.sources.as_slice() else {
+            return Ok(None);
+        };
+        if !self.reusable_linear || values.len() < 2 {
+            return Ok(None);
+        }
+        let mut levels = Vec::with_capacity(values.len());
+        for &value in values {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let Ok((SourceSpec::Dc(level), provenance)) = self.read(source, value) else {
+                return Ok(None);
+            };
+            // The source sweep applies M to authored levels. The parsed
+            // specification already contains the multiplied current.
+            let authored = match provenance {
+                crate::netlist::ElementProvenance::MultipliedCurrentSource(scale) => {
+                    if scale.multiplier
+                        != self.base.elements[source.element].current_source_multiplier()
+                    {
+                        return Ok(None);
+                    }
+                    let Some(authored) = scale.authored_dc else {
+                        return Ok(None);
+                    };
+                    authored
+                }
+                _ if self.base.elements[source.element].current_source_multiplier() == 1. => level,
+                _ => return Ok(None),
+            };
+            if !level.is_finite() || !authored.is_finite() {
+                return Ok(None);
+            }
+            levels.push(authored);
+        }
+        Ok(Some((&self.base.elements[source.element].name, levels)))
+    }
+
     /// The root sources each point moves.
     pub(super) fn moved(&self) -> &[String] {
         &self.moved
@@ -236,18 +287,24 @@ impl Engine {
         // The flattener and the builder read the deck's scopes too: a
         // plannable point's circuit is built under the same observation.
         let built = plannable
-            && self
-                .resolved_for_netlist(&deck)
-                .build_dc_mode_circuit_with_abort(&deck, abort)
-                .is_ok();
+            .then(|| {
+                self.resolved_for_netlist(&deck)
+                    .build_dc_mode_circuit_with_abort(&deck, abort)
+                    .ok()
+            })
+            .flatten();
         let Some(reach) = deck.params.end_parameter_reach() else {
             return Ok((deck, bindings, None));
         };
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let plan = if built {
-            DcParameterSweepPlan::new(netlist, &deck, parameter, value, reach)
+        let plan = if let Some(circuit) = built {
+            let reusable = !circuit.has_nonlinear_devices()
+                && circuit.generic_switches.is_empty()
+                && !circuit.has_xspice_devices()
+                && !circuit.has_any_veriloga_devices();
+            DcParameterSweepPlan::new(netlist, &deck, parameter, value, reach, reusable)
         } else {
             None
         };

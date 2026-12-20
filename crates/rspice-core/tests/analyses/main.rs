@@ -29,6 +29,7 @@ mod control_transfer_function;
 mod dc_model_parameter_sweep;
 mod dc_nested_sources;
 mod dc_operating_point_aids;
+mod dc_source_parameter;
 mod dc_topology_policy;
 mod dc_two_source;
 mod distortion_physical_products;

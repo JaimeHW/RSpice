@@ -735,6 +735,14 @@ fn is_dc_mode_analysis(analysis: &crate::netlist::AnalysisCommand) -> bool {
     )
 }
 
+/// Electrical values can differ from the coordinates printed for a
+/// parameter sweep. Ordinary source sweeps share the same slice.
+struct DcSourcePoints<'a> {
+    name: &'a str,
+    levels: &'a [Value],
+    coordinates: &'a [Value],
+}
+
 impl DcSweepSource {
     fn set_value(&self, circuit: &mut CircuitData, value: Value) {
         match self {
@@ -2415,7 +2423,6 @@ impl Engine {
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
         if lifecycle.restart {
             return self.run_dc_restart_points(
                 netlist,
@@ -2428,6 +2435,7 @@ impl Engine {
         }
 
         if source_name.eq_ignore_ascii_case("TEMP") || source_name.eq_ignore_ascii_case("TEMPER") {
+            let engine = self.resolved_for_netlist(netlist);
             lifecycle.sweep_label = "TEMP".to_owned();
             let mut results =
                 Vec::with_capacity(sweep_points.len().min(DC_SWEEP_RESULT_PREALLOC_LIMIT));
@@ -2494,6 +2502,34 @@ impl Engine {
             );
         }
 
+        self.run_dc_source_points_with_lifecycle_and_abort(
+            netlist,
+            DcSourcePoints {
+                name: source_name,
+                levels: sweep_points,
+                coordinates: sweep_points,
+            },
+            lifecycle,
+            linearize,
+            abort,
+        )
+    }
+
+    fn run_dc_source_points_with_lifecycle_and_abort(
+        &self,
+        netlist: &Netlist,
+        points: DcSourcePoints<'_>,
+        lifecycle: &mut DcSweepLifecycle<'_>,
+        mut linearize: Option<DcSweepLinearization<'_, '_>>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
+        let engine = self.resolved_for_netlist(netlist);
+        let DcSourcePoints {
+            name: source_name,
+            levels: sweep_points,
+            coordinates,
+        } = points;
+        debug_assert_eq!(coordinates.len(), sweep_points.len());
         // Choose the resistor layout once for all source values, before
         // resolving branch references and freezing the matrix structure.
         let mut circuit = engine
@@ -2534,7 +2570,7 @@ impl Engine {
             let mut results = Vec::with_capacity(sweep_points.len());
             let mut matrix = Self::model_observation_matrix()?;
             circuit.link_indices(&matrix);
-            for &value in sweep_points {
+            for &value in coordinates {
                 lifecycle.sweep_value = value;
                 let (initial_step, final_step) = lifecycle.flags()?;
                 circuit
@@ -2645,11 +2681,11 @@ impl Engine {
             let mut prev_sweep_value: Option<Value> = None;
             let mut dc_sweep_subdivisions = 2;
 
-            for &sweep_value in sweep_points {
+            for (&sweep_value, &coordinate) in sweep_points.iter().zip(coordinates) {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                lifecycle.sweep_value = sweep_value;
+                lifecycle.sweep_value = coordinate;
                 let (analysis_initial_step, analysis_final_step) = lifecycle.flags()?;
                 circuit
                     .prepare_veriloga_dc_analysis_point(analysis_initial_step, analysis_final_step)
@@ -2806,7 +2842,7 @@ impl Engine {
                 circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
 
                 let mut point = DcSweepPointResult {
-                    sweep_value,
+                    sweep_value: coordinate,
                     result,
                     device_op_report: circuit
                         .device_op_report_for_solution(&solution)
@@ -2983,6 +3019,23 @@ impl Engine {
             let planned = if index == 0 {
                 let (deck, bindings, found) =
                     self.dc_parameter_sweep_start(netlist, param_name, sweep_value, abort)?;
+                if bindings > 0
+                    && linearize.is_none()
+                    && let Some(reuse) = &found
+                    && let Some((name, levels)) = reuse.source_levels(sweep_points, abort)?
+                {
+                    return self.run_dc_source_points_with_lifecycle_and_abort(
+                        &deck,
+                        DcSourcePoints {
+                            name,
+                            levels: &levels,
+                            coordinates: sweep_points,
+                        },
+                        lifecycle,
+                        None,
+                        abort,
+                    );
+                }
                 plan = found;
                 Some((deck, bindings))
             } else {
