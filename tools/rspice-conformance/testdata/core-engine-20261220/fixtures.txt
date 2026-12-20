@@ -1,0 +1,610 @@
+@@ rc_default.cir
+* rc_default
+C1 a 0 1p
+R1 a 0 1k
+.IC V(a)=1
+.tran 0 1m
+.meas tran charge INTEG I(R1)
+.meas tran dis INTEG I(C1)
+.meas tran first FIND V(a) AT=1n
+.meas tran power INTEG (V(a)*I(R1))
+.end
+@@ rc_default_control.cir
+* rc_default_control
+C1 a 0 1p
+R1 a 0 1k
+.IC V(a)=1
+.tran 1p 1m 0 1u
+.meas tran charge INTEG I(R1)
+.meas tran dis INTEG I(C1)
+.meas tran first FIND V(a) AT=1n
+.meas tran power INTEG (V(a)*I(R1))
+.end
+@@ rc_tight.cir
+* rc_tight
+C1 a 0 1p
+R1 a 0 1k
+.IC V(a)=1
+.options reltol=1e-6 trtol=0.1 abstol=1e-15 vntol=1e-9
+.tran 0 1m
+.meas tran charge INTEG I(R1)
+.meas tran dis INTEG I(C1)
+.meas tran first FIND V(a) AT=1n
+.meas tran power INTEG (V(a)*I(R1))
+.end
+@@ rc_tight_control.cir
+* rc_tight_control
+C1 a 0 1p
+R1 a 0 1k
+.IC V(a)=1
+.options reltol=1e-6 trtol=0.1 abstol=1e-15 vntol=1e-9
+.tran 1p 1m 0 1u
+.meas tran charge INTEG I(R1)
+.meas tran dis INTEG I(C1)
+.meas tran first FIND V(a) AT=1n
+.meas tran power INTEG (V(a)*I(R1))
+.end
+@@ rc_tight_explicit.cir
+* rc_tight_explicit
+C1 a 0 1p
+R1 a 0 1k
+.IC V(a)=1
+.options reltol=1e-6 trtol=0.1 abstol=1e-15 vntol=1e-9
+.tran 1u 1m 0 1u
+.meas tran charge INTEG I(R1)
+.meas tran dis INTEG I(C1)
+.meas tran first FIND V(a) AT=1n
+.meas tran power INTEG (V(a)*I(R1))
+.end
+@@ pulseR.cir
+* pulseR
+I1 0 a PWL(0 0 1n 0 1n 1m 1001p 1m 1001p 0)
+R1 a 0 1k
+.tran 100p 10n 0 100p
+.meas tran incr INTEG I(R1)
+.meas tran src INTEG I(I1)
+.meas tran maxv MAX V(a)
+.meas tran check MAX (I(I1)-I(R1))
+.end
+@@ pulseV.cir
+* pulseV
+V1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)
+R1 a 0 1k
+.tran 100p 10n 0 100p
+.meas tran incr INTEG I(R1)
+.meas tran src INTEG I(V1)
+.meas tran maxv MAX V(a)
+.meas tran check MAX (I(V1)+I(R1))
+.end
+@@ asymmetric_500p.cir
+* Delay of a pulse into 1pF
+.va "asymmetric_500p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ asymmetric_500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(absdelay(V(a),531p),469p);
+  V(z)<+V(a);
+end
+endmodule
+@@ asymmetric_5p.cir
+* Delay of a pulse into 1pF
+.va "asymmetric_5p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ asymmetric_5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(absdelay(V(a),531p),469p);
+  V(z)<+V(a);
+end
+endmodule
+@@ bounded_500p.cir
+* Delay of a pulse into 1pF
+.va "bounded_500p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ bounded_500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n,2n);
+  V(z)<+V(a);
+end
+endmodule
+@@ bounded_5p.cir
+* Delay of a pulse into 1pF
+.va "bounded_5p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ bounded_5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n,2n);
+  V(z)<+V(a);
+end
+endmodule
+@@ directarrive.cir
+* directarrive
+.va "directarrive.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ directarrive.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; real s=0; initial begin #2 k=1; #0.010 k=0; end
+analog begin @(k) s=k; I(y)<+-1m*absdelay(k,1n); V(z)<+k; end
+endmodule
+@@ eventarrive.cir
+* eventarrive
+.va "eventarrive.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ eventarrive.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; real s=0; initial begin #2 k=1; #0.010 k=0; end
+analog begin @(k) s=k; I(y)<+-1m*absdelay(s,1n); V(z)<+k; end
+endmodule
+@@ extra_cascade500p.cir
+* extra_cascade500p
+.va "extra_cascade500p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ extra_cascade500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+
+analog begin  I(y)<+ -1m*absdelay(absdelay(V(a),0.5n),0.5n); V(z)<+V(a); end
+endmodule
+@@ extra_cascade5p.cir
+* extra_cascade5p
+.va "extra_cascade5p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ extra_cascade5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+
+analog begin  I(y)<+ -1m*absdelay(absdelay(V(a),0.5n),0.5n); V(z)<+V(a); end
+endmodule
+@@ mixed_500p.cir
+* Delay of a pulse into 1pF
+.va "mixed_500p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ mixed_500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; initial #1 k=1;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n);
+  V(z)<+V(a);
+end
+endmodule
+@@ mixed_5p.cir
+* Delay of a pulse into 1pF
+.va "mixed_5p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ mixed_5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; initial #1 k=1;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n);
+  V(z)<+V(a);
+end
+endmodule
+@@ single_500p.cir
+* Delay of a pulse into 1pF
+.va "single_500p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ single_500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n);
+  V(z)<+V(a);
+end
+endmodule
+@@ single_5p.cir
+* Delay of a pulse into 1pF
+.va "single_5p.vams" module=probe
+X1 a y z probe
+Va a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ single_5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+analog begin
+  I(y)<+ -1m*absdelay(V(a),1n);
+  V(z)<+V(a);
+end
+endmodule
+@@ stored_digital500p.cir
+* stored_digital500p
+.va "stored_digital500p.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ stored_digital500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; initial begin #2 k=1; #0.010 k=0; end
+analog begin  I(y)<+ -1m*absdelay(k,1n); V(z)<+k; end
+endmodule
+@@ stored_digital5p.cir
+* stored_digital5p
+.va "stored_digital5p.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ stored_digital5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; initial begin #2 k=1; #0.010 k=0; end
+analog begin  I(y)<+ -1m*absdelay(k,1n); V(z)<+k; end
+endmodule
+@@ timer_500p.cir
+* Delay of a pulse into 1pF
+.va "timer_500p.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 500p
+.end
+@@ timer_500p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+real k=0;
+analog begin
+@(timer(2n)) k=1; @(timer(2.01n)) k=0;
+  I(y)<+ -1m*absdelay(k,1n);
+  V(z)<+k;
+end
+endmodule
+@@ timer_5p.cir
+* Delay of a pulse into 1pF
+.va "timer_5p.vams" module=probe
+X1 a y z probe
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1k
+.tran 500p 6n 0 5p
+.end
+@@ timer_5p.vams
+`timescale 1ns/1ps
+module probe(a,y,z);
+inout a,y,z; electrical a,y,z;
+real k=0;
+analog begin
+@(timer(2n)) k=1; @(timer(2.01n)) k=0;
+  I(y)<+ -1m*absdelay(k,1n);
+  V(z)<+k;
+end
+endmodule
+@@ condB.cir
+* condB
+V1 vin 0 1
+R2 vin a 1n
+B1 a 0 I=1n
+.save V(a) I(V1) I(R2)
+.op
+.end
+@@ condG.cir
+* condG
+V1 vin 0 1
+R2 vin a 1n
+G1 a 0 vin 0 1n
+.save V(a) I(V1) I(R2)
+.op
+.end
+@@ condI.cir
+* condI
+V1 vin 0 1
+R2 vin a 1n
+I1 a 0 1n
+.save V(a) I(V1) I(R2)
+.op
+.end
+@@ off-ref.cir
+* Use two OFF resistances.
+V1 vin 0 12 ac 1
+R1 vin a 1T
+R2 a b 10u
+R3 b 0 1T
+.op
+.end
+@@ off.cir
+weakOFF10u1T
+V1 vin 0 12
+S1 vin a 0 0 ss
+S3 b 0 0 0 ss
+R2 a b 10u
+.model ss SW(Ron=1 Roff=1T Vt=1)
+.op
+.end
+@@ resistor.cir
+* Replace S2 by its ON resistance.
+V1 vin 0 12 ac 1
+R1 vin a 1T
+R2 a b 100u
+R3 b 0 1T
+.op
+.ac lin 1 1000 1000
+.end
+@@ sw1u_10g.cir
+* sw1u_10g
+V1 in 0 12
+R1 in a 10g
+S2 a b in 0 sw1
+.model sw1 sw(ron=1u roff=1t vt=1)
+R3 b 0 10g
+.save V(a) V(b) I(V1)
+.op
+.end
+@@ sw1u_10g_control.cir
+* sw1u_10g_control
+V1 in 0 12
+R1 in a 10g
+R2 a b 1u
+R3 b 0 10g
+.save V(a) V(b) I(V1)
+.op
+.end
+@@ switch.cir
+on100u1T
+V1 vin 0 12 ac 1
+R1 vin a 1T
+S2 a b vin 0 ss
+R3 b 0 1T
+.model ss SW(Ron=100u Roff=1T Vt=1)
+.op
+.ac lin 1 1000 1000
+.end
+@@ weakOn.cir
+* Strong link in a divider with the same switch on both sides
+V1 vin 0 12
+S1 vin a vin 0 sw1
+S3 b 0 vin 0 sw1
+R2 a b 1n
+.model sw1 SW(Ron=100Meg Roff=1T Vt=5)
+.op
+.end
+@@ bccnoise-kcl.cir
+* bccnoise-kcl
+V1 in 0 0 ac 1
+R1 in 0 1k
+B1 out 0 V={1k*(I(V1)+I(R1))}
+R2 out 0 1k noisy=0
+.noise v(out) V1 lin 2 1 2
+.end
+@@ bccnoise-ref.cir
+* bccnoise-ref
+V1 in 0 0 ac 1
+R1 in n 1k
+Vsense n 0 0
+B1 out 0 V={1k*I(Vsense)}
+R2 out 0 1k noisy=0
+.noise v(out) V1 lin 2 1 2
+.end
+@@ bccnoise.cir
+* bccnoise
+V1 in 0 0 ac 1
+R1 in 0 1k
+B1 out 0 V={1k*I(R1)}
+R2 out 0 1k noisy=0
+.noise v(out) V1 lin 2 1 2
+.end
+@@ lead-sens-observer.cir
+* lead-sens-observer
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+B1 view 0 V=I(L1)
+R2 view 0 1k
+.sens I(L1) R1
+.end
+@@ lead-sens.cir
+* lead-sens
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+.sens I(L1) R1
+.end
+@@ lead-sensac-observer.cir
+* lead-sensac-observer
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+B1 view 0 V=I(L1)
+R2 view 0 1k
+.sens I(L1) R1 ac lin 2 1 1meg
+.end
+@@ lead-sensac.cir
+* lead-sensac
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+.sens I(L1) R1 ac lin 2 1 1meg
+.end
+@@ lead-swept-observer.cir
+* lead-swept-observer
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+B1 view 0 V=I(L1)
+R2 view 0 1k
+.tf I(L1) lin 2 1 1meg
+.end
+@@ lead-swept.cir
+* lead-swept
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+.tf I(L1) lin 2 1 1meg
+.end
+@@ lead-tf-observer.cir
+* lead-tf-observer
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+B1 view 0 V=I(L1)
+R2 view 0 1k
+.tf I(L1) V1
+.end
+@@ lead-tf.cir
+* lead-tf
+V1 in 0 1 ac 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+.tf I(L1) V1
+.end
+@@ behavioral-ac-bias.cir
+* behavioral-ac-bias
+I1 0 out 0 ac 1
+Vbias control 0 1
+R1 out 0 {1000*V(control)} AC=100
+.ac lin 2 1 2
+.end
+@@ behavioral-ac-ref.cir
+* behavioral-ac-ref
+I1 0 out 0 ac 1
+R1 out 0 1k AC=100
+.ac lin 2 1 2
+.end
+@@ behavioral-noise-bias.cir
+* behavioral-noise-bias
+I1 0 out 0 ac 1
+Vbias control 0 1
+R1 out 0 {1000*V(control)} noisy=1
+.noise V(out) I1 lin 2 1 2
+.end
+@@ behavioral-noise-ref.cir
+* behavioral-noise-ref
+I1 0 out 0 ac 1
+R1 out 0 1k noisy=1
+.noise V(out) I1 lin 2 1 2
+.end
+@@ tank_ic.cir
+* tank_ic
+L1 a 0 1m IC=1m
+C1 a x 1u IC=0
+R1 x 0 1k
+.tran 1n 20n
+.end
+@@ tank_ic_explicit.cir
+* tank_ic_explicit
+L1 a 0 1m IC=1m
+C1 a x 1u
+R1 x 0 1k
+.IC V(a,x)=0
+.tran 1n 20n
+.end
+@@ rhs-orderA.cir
+* rhs-orderA
+I1 0 out 10
+I2 0 out 5e-16
+I3 out 0 10
+R1 out 0 1e15
+.op
+.end
+@@ rhs-orderB.cir
+* rhs-orderB
+I1 0 out 10
+I3 out 0 10
+I2 0 out 5e-16
+R1 out 0 1e15
+.op
+.end
