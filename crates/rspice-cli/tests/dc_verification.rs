@@ -1,0 +1,128 @@
+//! Every DC check reads the physical row that produced the solved voltages.
+mod common;
+use serde_json::Value;
+use std::process::Command;
+
+fn summary(deck: &str, args: &[&str], code: i32) -> Value {
+    let dir = common::test_dir("dc_check");
+    std::fs::write(dir.join("circuit.cir"), deck).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "--quiet",
+            "--error-format",
+            "json",
+            "run",
+            "circuit.cir",
+            "--summary",
+            "-",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{deck} {args:?} {output:?}"
+    );
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["passed"], code == 0, "{doc}");
+    doc
+}
+
+#[test]
+fn dc_uses_the_solution_bindings_for_derived_and_direct_parameters() {
+    let deck = include_str!("fixtures/cli_release/param.cir");
+    for args in [&[][..], &["-D", "P=42"]] {
+        let doc = summary(deck, args, 3);
+        let measures = doc["runs"][0]["measurements"].as_array().unwrap();
+        assert_eq!(measures.len(), 3);
+        for m in measures {
+            assert_eq!(m["value"], 6.0, "{m}");
+        }
+        let span = &doc["assertions"][0]["violations"][0];
+        assert_eq!(span["extreme"], 6.0, "{doc}");
+        assert_eq!(span["start"], 2.0);
+        assert_eq!(span["end"], 3.0);
+    }
+}
+
+#[test]
+fn dc_function_free_parameters_and_continuous_checks_follow_the_grid() {
+    let deck = "test\n.param p=1 q={p*2}\n.func f(x) {q+x}\nV1 out 0 {q}\nR1 out 0 1k\n.dc p 1 3 1\n.meas dc foo MAX {f(0)}\n.meas dc_cont crossing FIND {f(1)} WHEN V(out)=4 CROSS=1\n.assert rail expr='f(0)' max=3 level=ERROR\n.end\n";
+    let doc = summary(deck, &[], 3);
+    assert_eq!(doc["runs"][0]["measurements"][0]["value"], 6.0, "{doc}");
+    assert_eq!(doc["runs"][0]["measurements"][1]["value"], 5.0, "{doc}");
+    assert_eq!(
+        doc["assertions"][0]["violations"][0]["extreme"], 6.0,
+        "{doc}"
+    );
+}
+
+#[test]
+fn ascending_and_descending_duration_includes_equality_and_single_points() {
+    for axis in ["0 1 0.25", "1 0 -0.25"] {
+        for (duration, ceiling, code) in [
+            (0.0, 0.5, 3),
+            (0.25, 0.5, 3),
+            (0.26, 0.5, 0),
+            (0.0, 0.75, 3),
+            (0.01, 0.75, 0),
+            (0.0, 1.0, 0),
+        ] {
+            let deck = format!(
+                "test\nV1 out 0 1\nR1 out 0 1k\n.dc V1 {axis}\n.assert rail expr='V(out)' max={ceiling} level=error duration={duration}\n.end\n"
+            );
+            let doc = summary(&deck, &[], code);
+            let spans = doc["assertions"][0]["violations"].as_array().unwrap();
+            assert_eq!(spans.len(), usize::from(code == 3), "{doc}");
+            if let Some(span) = spans.first() {
+                assert_eq!(span["extreme"], 1.0);
+                let length =
+                    (span["end"].as_f64().unwrap() - span["start"].as_f64().unwrap()).abs();
+                assert_eq!(length, 0.75 - ceiling);
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_violations_close_at_each_primary_restart() {
+    // Row 2 of each grid and row 1 of the next both fail. Measuring
+    // across that jump would manufacture a span 1 V long.
+    for primary in ["1 0 -1", "0 1 1"] {
+        for (duration, code) in [(0.0, 3), (0.1, 0)] {
+            let deck = format!(
+                "nested\n.param p=1 scale=1\n.param q={{p+scale}}\nV1 out 0 {{q}}\nR1 out 0 1k\n.dc p {primary} scale 1 2 1\n.meas dc voltage MAX V(out)\n.meas dc computed MAX {{q}}\n.assert middle expr='q' min=1.5 max=2.5 level=error duration={duration}\n.end\n"
+            );
+            let doc = summary(&deck, &[], code);
+            let measures = doc["runs"][0]["measurements"].as_array().unwrap();
+            assert_eq!(measures[0]["value"], 3.0, "{doc}");
+            assert_eq!(measures[1]["value"], 3.0, "{doc}");
+            let spans = doc["assertions"][0]["violations"].as_array().unwrap();
+            assert_eq!(spans.len(), if code == 3 { 2 } else { 0 }, "{doc}");
+            for span in spans {
+                assert_eq!(span["start"], span["end"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn outer_parameter_replay_survives_an_independent_inner_sweep_and_control() {
+    for commands in [
+        ".dc V2 0 1 1 p 1 3 1",
+        ".control\ndc V2 0 1 1 p 1 3 1\n.endc",
+    ] {
+        let deck = format!(
+            "outer\n.param p=1 q={{p*2}}\nV1 out 0 {{q}}\nV2 x 0 0\nR1 out x 1k\n{commands}\n.meas dc computed MAX {{q}}\n.assert upper expr='q' max=3 level=error duration=1\n.end\n"
+        );
+        let doc = summary(&deck, &[], 3);
+        assert_eq!(doc["runs"][0]["measurements"][0]["value"], 6.0, "{doc}");
+        assert_eq!(
+            doc["assertions"][0]["violations"].as_array().unwrap().len(),
+            2,
+            "{doc}"
+        );
+    }
+}

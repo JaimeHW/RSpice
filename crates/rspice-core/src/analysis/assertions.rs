@@ -123,6 +123,7 @@ pub fn evaluate_tran_assertions(
         params: &netlist.params,
         transient: Some(result),
         span: None,
+        dc_segment: None,
         devices: None,
     };
     let mut reports = Vec::new();
@@ -259,6 +260,7 @@ pub fn evaluate_op_assertions(
         AssertAnalysis::Op,
         &[(0.0, result.clone())],
         Some(devices),
+        None,
         &statements,
     )
 }
@@ -272,17 +274,37 @@ pub fn evaluate_dc_assertions(
     if statements.is_empty() {
         return Vec::new();
     }
-    solved_points(netlist, AssertAnalysis::Dc, sweep, None, &statements)
+    solved_points(netlist, AssertAnalysis::Dc, sweep, None, None, &statements)
+}
+
+impl crate::engine::DcSweepResult {
+    /// Evaluate each accepted point against the solved parameter bindings,
+    /// restarting duration accounting on every inner sweep.
+    pub fn assertions(&self, netlist: &Netlist) -> Vec<AssertionReport> {
+        let statements = applicable(netlist, AssertAnalysis::Dc);
+        if statements.is_empty() {
+            return Vec::new();
+        }
+        solved_points(
+            netlist,
+            AssertAnalysis::Dc,
+            &self.points,
+            None,
+            Some(self),
+            &statements,
+        )
+    }
 }
 
 fn solved_points(
     netlist: &Netlist,
     analysis: AssertAnalysis,
-    sweep: &[(Value, SimulationResult)],
+    sweep: &[impl super::measure_signals::DcRow],
     devices: Option<&DeviceOpReport>,
+    grid: Option<&crate::engine::DcSweepResult>,
     statements: &[&AssertStatement],
 ) -> Vec<AssertionReport> {
-    let series = match DcSweepSeries::from_sweep(sweep) {
+    let series = match DcSweepSeries::from_sweep_with_abort(sweep, &crate::NoAbort) {
         Ok(Some(series)) => series,
         Ok(None) => {
             return statements
@@ -304,13 +326,22 @@ fn solved_points(
                 .collect();
         }
     };
+    let mut signals = series.signal_map();
+    if let Some(grid) = grid {
+        for (name, values) in &grid.bindings {
+            signals.insert(name.clone(), values);
+        }
+    }
     let source = Source {
         analysis,
         axis: series.axis(),
-        signals: series.signal_map(),
+        signals,
         params: &netlist.params,
         transient: None,
         span: None,
+        dc_segment: grid
+            .and_then(|grid| grid.axes.last())
+            .map(|axis| axis.values.len()),
         devices,
     };
     let mut reports = Vec::new();
@@ -404,6 +435,7 @@ struct Source<'a> {
     /// The run's first and last accepted time, when `transient` holds only its
     /// first rows: the span its event operands step over.
     span: Option<(Value, Value)>,
+    dc_segment: Option<usize>,
     devices: Option<&'a DeviceOpReport>,
 }
 
@@ -1052,6 +1084,15 @@ fn sampled(
 fn compile<'p>(source: &Source<'p>, text: &str) -> Result<(Program<'p>, Node), String> {
     // Parsed and compiled against `source`'s signal table: a stream compiles against its first
     // rows, which hold every name the whole run does.
+    // An ordinary numeric call evaluates its free variables against the
+    // nominal deck. Expose those leaves to the column compiler on a DC grid.
+    let expanded;
+    let text = if source.analysis == AssertAnalysis::Dc && source.params.function_count() != 0 {
+        expanded = crate::netlist::expr::expand_output_user_functions(text, source.params)?;
+        &expanded
+    } else {
+        text
+    };
     let expression = crate::netlist::expr::parse_expression(text)
         .map_err(|error| format!("'{text}' is not an expression: {error}"))?;
     let mut compiler = Compiler {
@@ -1123,7 +1164,7 @@ fn points(
             });
         } else if statement
             .duration
-            .is_none_or(|duration| reaches(last - first, duration, first, last))
+            .is_none_or(|duration| reaches((last - first).abs(), duration, first, last))
         {
             violations.push(AssertViolation {
                 start: Some(first),
@@ -1134,6 +1175,11 @@ fn points(
         }
     };
     for (row, &coordinate) in source.axis.iter().enumerate() {
+        if source.dc_segment.is_some_and(|n| row.is_multiple_of(n))
+            && let Some(open) = run.take()
+        {
+            close(open, &mut violations);
+        }
         if !operating_point
             && (statement.from.is_some_and(|from| coordinate < from)
                 || statement.to.is_some_and(|to| coordinate > to))
@@ -1650,6 +1696,7 @@ impl<'n> TranAssertStream<'n> {
             params: &netlist.params,
             transient: Some(probe),
             span: Some((first, stop)),
+            dc_segment: None,
             devices: None,
         };
         let time = (probe.time.as_ptr() as usize, probe.time.len());

@@ -363,6 +363,29 @@ pub fn evaluate_dc_continuous_measurements_with_parameter_contexts_limits_and_ab
     limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
+    dc_continuous(netlist, sweep, point_params, None, limits, abort)
+}
+
+impl crate::engine::DcSweepResult {
+    /// Evaluate DC_CONT over the same accepted rows and bindings as DC.
+    pub fn continuous_measurements_with_abort(
+        &self,
+        netlist: &Netlist,
+        limits: &ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
+        dc_continuous(netlist, &self.points, &[], Some(self), limits, abort)
+    }
+}
+
+fn dc_continuous(
+    netlist: &Netlist,
+    sweep: &[impl DcRow],
+    point_params: &[crate::netlist::ParamContext],
+    grid: Option<&crate::engine::DcSweepResult>,
+    limits: &ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
     let selected = statements(netlist, "DC_CONT", limits, abort)?;
     if selected.is_empty() {
         return Ok(Vec::new());
@@ -373,14 +396,14 @@ pub fn evaluate_dc_continuous_measurements_with_parameter_contexts_limits_and_ab
         normalized.push(normalize_dc_measurement_window((*statement).clone()));
     }
     let statements = normalized.iter().collect::<Vec<_>>();
-    if let Some((_, first)) = sweep.first() {
+    if let Some((_, first)) = sweep.first().map(DcRow::row) {
         let mut names = HashSet::new();
         let base = first
             .node_voltages
             .len()
             .saturating_add(first.branch_names.len());
         ensure_series(sweep.len(), base, limits)?;
-        for (row, (_, point)) in sweep.iter().enumerate() {
+        for (row, (_, point)) in sweep.iter().map(DcRow::row).enumerate() {
             poll(abort, row)?;
             for (index, (name, _)) in point.dc_observables.iter().enumerate() {
                 poll(abort, index)?;
@@ -403,6 +426,7 @@ pub fn evaluate_dc_continuous_measurements_with_parameter_contexts_limits_and_ab
         series.axis(),
         sweep
             .first()
+            .map(DcRow::row)
             .map(|(_, point)| point.node_names.as_slice())
             .unwrap_or_default(),
     );
@@ -414,10 +438,13 @@ pub fn evaluate_dc_continuous_measurements_with_parameter_contexts_limits_and_ab
         );
     }
     let parameter_series = parameter_series(point_params, limits, abort)?;
-    for (name, values) in &parameter_series {
+    for (name, values) in parameter_series
+        .iter()
+        .chain(grid.into_iter().flat_map(|grid| &grid.bindings))
+    {
         insert_case_variants(&mut signals, name, values);
     }
-    let segments = dc_primary_segment_starts(netlist, series.axis().len());
+    let segments = dc_segments(grid, netlist, series.axis().len());
     with_aliases(
         netlist,
         OutputAnalysisKind::Dc,

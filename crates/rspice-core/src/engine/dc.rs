@@ -128,7 +128,9 @@ pub struct DcSweepPointResult {
 /// rebuilt outer circuit, so `initial_step("dc")` and `final_step("dc")`
 /// describe the complete public grid instead of each implementation-owned
 /// circuit lifetime.
-struct DcSweepLifecycle {
+struct DcSweepLifecycle<'a> {
+    /// Resolved values of only the parameters this sweep's checks read.
+    bindings: &'a mut [(String, Vec<Value>)],
     next_public_point: usize,
     total_public_points: usize,
     accepted_state: Option<crate::circuit::VerilogADcAcceptedStateCarrier>,
@@ -190,8 +192,11 @@ impl DcSweepKept {
     }
 }
 
-impl DcSweepLifecycle {
-    fn new(total_public_points: usize) -> Result<Self, SimulationError> {
+impl<'a> DcSweepLifecycle<'a> {
+    fn new(
+        total_public_points: usize,
+        bindings: &'a mut [(String, Vec<Value>)],
+    ) -> Result<Self, SimulationError> {
         if total_public_points == 0 {
             return Err(SimulationError::Circuit(
                 "DC sweep lifecycle requires at least one public point".to_string(),
@@ -199,6 +204,7 @@ impl DcSweepLifecycle {
         }
         Ok(Self {
             next_public_point: 0,
+            bindings,
             total_public_points,
             accepted_state: None,
             sweep_value: 0.0,
@@ -308,6 +314,7 @@ impl DcSweepLifecycle {
 
     fn accept_public_point(
         &mut self,
+        netlist: &Netlist,
         circuit: &mut CircuitData,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
@@ -322,6 +329,23 @@ impl DcSweepLifecycle {
                 value: self.sweep_value,
             },
         )?;
+        for (index, (name, values)) in self.bindings.iter_mut().enumerate() {
+            if index.is_multiple_of(64) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let value = netlist.params.get(name).ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "DC parameter '{name}' has no numeric binding at point {}",
+                    self.next_public_point + 1
+                ))
+            })?;
+            if values.len() == values.capacity() {
+                values.try_reserve(1).map_err(|error| {
+                    SimulationError::reserve_failed(values, 1, "DC verification parameters", error)
+                })?;
+            }
+            values.push(value);
+        }
         self.next_public_point += 1;
         self.accepted_state = if !self.finished && self.next_public_point < self.total_public_points
         {
@@ -744,7 +768,7 @@ impl Engine {
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
         mut solution: Vec<Value>,
-        lifecycle: &mut DcSweepLifecycle,
+        lifecycle: &mut DcSweepLifecycle<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
         // Nonempty circuits have just been observed at this exact solution.
@@ -1484,7 +1508,7 @@ impl Engine {
         &self,
         netlist: &Netlist,
         startup: DcOpStartup<'_>,
-        lifecycle: Option<&mut DcSweepLifecycle>,
+        lifecycle: Option<&mut DcSweepLifecycle<'_>>,
         linearize: Option<DcOperatingPointLinearization<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<(SimulationResult, crate::circuit::DeviceOpReport), SimulationError> {
@@ -1571,7 +1595,7 @@ impl Engine {
         &self,
         netlist: &Netlist,
         startup: DcOpStartup<'_>,
-        mut lifecycle: Option<&mut DcSweepLifecycle>,
+        mut lifecycle: Option<&mut DcSweepLifecycle<'_>>,
         linearize: Option<DcOperatingPointLinearization<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<DcOperatingPointState, SimulationError> {
@@ -1679,7 +1703,7 @@ impl Engine {
                 }
             }
             if let Some(state) = lifecycle.as_mut() {
-                state.accept_public_point(&mut circuit, abort)?;
+                state.accept_public_point(netlist, &mut circuit, abort)?;
             } else {
                 circuit
                     .accept_veriloga_analysis_point()
@@ -1809,7 +1833,7 @@ impl Engine {
             .map_err(SimulationError::Circuit)?;
         engine.ensure_result_values(dc_result_value_count(&result, &device_op_report))?;
         if let Some(state) = lifecycle.as_mut() {
-            state.accept_public_point(&mut circuit, abort)?;
+            state.accept_public_point(netlist, &mut circuit, abort)?;
         } else {
             circuit
                 .accept_veriloga_analysis_point()
@@ -1897,6 +1921,7 @@ impl Engine {
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
             false,
+            &mut [],
             abort,
         )
     }
@@ -1920,6 +1945,7 @@ impl Engine {
             outer,
             None,
             false,
+            &mut [],
             abort,
         )
     }
@@ -1946,6 +1972,7 @@ impl Engine {
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
             true,
+            &mut [],
             abort,
         )
     }
@@ -1968,6 +1995,7 @@ impl Engine {
             outer,
             None,
             true,
+            &mut [],
             abort,
         )
     }
@@ -1985,6 +2013,7 @@ impl Engine {
         outer: &[crate::netlist::DcSecondSweep],
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         keep_saves: bool,
+        bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
@@ -1998,6 +2027,7 @@ impl Engine {
                 primary,
                 linearize,
                 keep_saves,
+                bindings,
                 abort,
             );
         };
@@ -2038,7 +2068,7 @@ impl Engine {
                     "Nested DC sweep point count overflows the platform address space".to_string(),
                 )
             })?;
-        let mut lifecycle = DcSweepLifecycle::new(total_point_count)?;
+        let mut lifecycle = DcSweepLifecycle::new(total_point_count, bindings)?;
         lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
         lifecycle.restart = primary.restart;
         lifecycle.sweep_label = sweep2.source.clone();
@@ -2286,10 +2316,12 @@ impl Engine {
             spec,
             None,
             false,
+            &mut [],
             abort,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_dc_sweep_spec_with_linearization_and_abort(
         &self,
         netlist: &Netlist,
@@ -2297,6 +2329,7 @@ impl Engine {
         spec: &crate::netlist::DcSweepSpec,
         linearize: Option<DcSweepLinearization<'_, '_>>,
         keep_saves: bool,
+        bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
@@ -2309,7 +2342,7 @@ impl Engine {
                 "Invalid sweep parameters".to_string(),
             ));
         }
-        let mut lifecycle = DcSweepLifecycle::new(sweep_points.len())?;
+        let mut lifecycle = DcSweepLifecycle::new(sweep_points.len(), bindings)?;
         lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
         lifecycle.restart = spec.restart;
         let mut results = self.run_dc_sweep_points_with_lifecycle_and_abort(
@@ -2329,7 +2362,7 @@ impl Engine {
         netlist: &Netlist,
         source_name: &str,
         sweep_points: &[Value],
-        lifecycle: &mut DcSweepLifecycle,
+        lifecycle: &mut DcSweepLifecycle<'_>,
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2463,7 +2496,7 @@ impl Engine {
                     lifecycle,
                     abort,
                 )?;
-                lifecycle.accept_public_point(&mut circuit, abort)?;
+                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
                 results.push(DcSweepPointResult {
                     sweep_value: value,
                     result: Self::build_empty_dc_result(),
@@ -2736,7 +2769,7 @@ impl Engine {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                lifecycle.accept_public_point(&mut circuit, abort)?;
+                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
                 results.push(point);
                 if lifecycle.finished {
                     break;
@@ -2771,7 +2804,7 @@ impl Engine {
         netlist: &Netlist,
         source_name: &str,
         sweep_points: &[Value],
-        lifecycle: &mut DcSweepLifecycle,
+        lifecycle: &mut DcSweepLifecycle<'_>,
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2878,7 +2911,7 @@ impl Engine {
         netlist: &Netlist,
         param_name: &str,
         sweep_points: &[Value],
-        lifecycle: &mut DcSweepLifecycle,
+        lifecycle: &mut DcSweepLifecycle<'_>,
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {

@@ -5688,12 +5688,84 @@ fn validate_named_result_schema(
     ))
 }
 
+/// Only materialize parameters actually read by a DC waveform or check.
+/// The solver appends the value from its accepted deck, so no evaluation,
+/// temperature replay or random draws need to be repeated after solving.
+pub(crate) fn dc_check_bindings(
+    netlist: &Netlist,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<(String, Vec<Value>)>, SimulationError> {
+    use crate::netlist::{AssertAnalysis, AssertCheck};
+    let mut names = std::collections::BTreeSet::new();
+    let mut visit = |text: &str| {
+        let expression = text
+            .strip_prefix('{')
+            .and_then(|t| t.strip_suffix('}'))
+            .unwrap_or(text);
+        // Use the same compiler as waveform evaluation. It visits a nested
+        // .FUNC once, retaining free parameters but never its formal arguments
+        // or node names in V()/I() calls. Invalid operands are reported by
+        // the ordinary check evaluator.
+        if let Ok(node) = crate::netlist::expr::parse_expression(expression)
+            && let Ok(prepared) =
+                LivePreparedExpression::compile_with_abort(&node, &netlist.params, abort)
+        {
+            names.extend(
+                prepared
+                    .parameters
+                    .into_iter()
+                    .filter(|(name, _)| netlist.params.get(name).is_some())
+                    .map(|(_, param)| param.canonical_measure),
+            );
+        }
+    };
+    for (index, statement) in netlist.measurements.iter().enumerate() {
+        super::measure::continuous::poll(abort, index)?;
+        if statement.analysis.eq_ignore_ascii_case("DC")
+            || statement.analysis.eq_ignore_ascii_case("DC_CONT")
+        {
+            visit_waveforms(statement, &mut visit);
+            if let MeasureType::Equation { expression, .. } = &statement.measure_type {
+                visit(&expression.text);
+            }
+        }
+    }
+    for (index, statement) in super::assertions::applicable(netlist, AssertAnalysis::Dc)
+        .into_iter()
+        .enumerate()
+    {
+        super::measure::continuous::poll(abort, index)?;
+        match &statement.check {
+            AssertCheck::Expression { expression, .. } => visit(expression),
+            AssertCheck::Condition { condition } => visit(condition),
+            _ => {}
+        }
+    }
+    super::measure::continuous::poll(abort, 0)?;
+    Ok(names.into_iter().map(|name| (name, Vec::new())).collect())
+}
+
+/// A DC row can be read directly from a solved grid or a legacy pair.
+pub(crate) trait DcRow {
+    fn row(&self) -> (&Value, &SimulationResult);
+}
+impl DcRow for (Value, SimulationResult) {
+    fn row(&self) -> (&Value, &SimulationResult) {
+        (&self.0, &self.1)
+    }
+}
+impl DcRow for crate::engine::DcSweepPointResult {
+    fn row(&self) -> (&Value, &SimulationResult) {
+        (&self.sweep_value, &self.result)
+    }
+}
+
 fn validate_dc_sweep_schema(
-    sweep: &[(Value, SimulationResult)],
+    sweep: &[impl DcRow],
     first: &SimulationResult,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
-    for (row, (value, result)) in sweep.iter().enumerate() {
+    for (row, (value, result)) in sweep.iter().map(DcRow::row).enumerate() {
         if row.is_multiple_of(64) && abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -5812,19 +5884,19 @@ impl DcSweepSeries {
         Self::from_sweep_with_abort(sweep, &NoAbort)
     }
 
-    fn from_sweep_with_abort(
-        sweep: &[(Value, SimulationResult)],
+    pub(crate) fn from_sweep_with_abort(
+        sweep: &[impl DcRow],
         abort: &dyn AbortSignal,
     ) -> Result<Option<Self>, SimulationError> {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let Some((_, first)) = sweep.first() else {
+        let Some((_, first)) = sweep.first().map(DcRow::row) else {
             return Ok(None);
         };
         validate_dc_sweep_schema(sweep, first, abort)?;
         let mut axis = Vec::with_capacity(sweep.len());
-        for (index, (value, _)) in sweep.iter().enumerate() {
+        for (index, (value, _)) in sweep.iter().map(DcRow::row).enumerate() {
             if index.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
@@ -5844,7 +5916,7 @@ impl DcSweepSeries {
                 continue;
             }
             let mut series = Vec::with_capacity(sweep.len());
-            for (row, (sweep_value, result)) in sweep.iter().enumerate() {
+            for (row, (sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
                 if row.is_multiple_of(64) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -5882,7 +5954,7 @@ impl DcSweepSeries {
                 continue;
             }
             let mut series = Vec::with_capacity(sweep.len());
-            for (row, (sweep_value, result)) in sweep.iter().enumerate() {
+            for (row, (sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
                 if row.is_multiple_of(64) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -5908,7 +5980,7 @@ impl DcSweepSeries {
         // case-insensitive union before requiring a complete waveform so a
         // name first introduced after row zero is not silently omitted.
         let mut observable_names = Vec::<String>::new();
-        for (row, (_sweep_value, result)) in sweep.iter().enumerate() {
+        for (row, (_sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
@@ -5931,7 +6003,7 @@ impl DcSweepSeries {
             }
             let mut values = Vec::with_capacity(sweep.len());
             let mut complete = true;
-            for (row, (_sweep_value, result)) in sweep.iter().enumerate() {
+            for (row, (_sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
                 if row.is_multiple_of(64) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -7146,6 +7218,55 @@ fn measure_expression_signal_index<'a>(
         .with_phase_unit(params.phase_unit))
 }
 
+fn visit_waveforms(statement: &MeasureStatement, mut add: impl FnMut(&str)) {
+    match &statement.measure_type {
+        MeasureType::Delay { trig, targ, .. } => {
+            for clause in [trig, targ] {
+                if let TriggerEvent::When(condition) = &clause.event {
+                    add(&condition.left);
+                    if let MeasureOperand::Waveform(right) = &condition.right {
+                        add(right);
+                    }
+                }
+            }
+        }
+        MeasureType::Find { signal, when, .. } | MeasureType::Derivative { signal, when, .. } => {
+            add(signal);
+            if let Some(when) = when {
+                add(&when.left);
+                if let MeasureOperand::Waveform(right) = &when.right {
+                    add(right);
+                }
+            }
+        }
+        MeasureType::When { condition, .. } => {
+            add(&condition.left);
+            if let MeasureOperand::Waveform(right) = &condition.right {
+                add(right);
+            }
+        }
+        MeasureType::ErrorFunction {
+            measured,
+            comparison,
+            ..
+        } => {
+            add(measured);
+            add(comparison);
+        }
+        MeasureType::FileError { signal, .. }
+        | MeasureType::Min { signal, .. }
+        | MeasureType::Max { signal, .. }
+        | MeasureType::PeakToPeak { signal, .. }
+        | MeasureType::Avg { signal, .. }
+        | MeasureType::Rms { signal, .. }
+        | MeasureType::Integ { signal, .. }
+        | MeasureType::OnOff { signal, .. }
+        | MeasureType::Fourier { signal, .. }
+        | MeasureType::FftMetric { signal, .. } => add(signal),
+        MeasureType::Param { .. } | MeasureType::Equation { .. } => {}
+    }
+}
+
 fn materialize_measure_expression_signals_from_index(
     statements: &[&MeasureStatement],
     axis: &[Value],
@@ -7166,53 +7287,7 @@ fn materialize_measure_expression_signals_from_index(
     };
     for (index, statement) in statements.iter().enumerate() {
         super::measure::continuous::poll(abort, index)?;
-        match &statement.measure_type {
-            MeasureType::Delay { trig, targ, .. } => {
-                for clause in [trig, targ] {
-                    if let TriggerEvent::When(condition) = &clause.event {
-                        add(&condition.left);
-                        if let MeasureOperand::Waveform(right) = &condition.right {
-                            add(right);
-                        }
-                    }
-                }
-            }
-            MeasureType::Find { signal, when, .. }
-            | MeasureType::Derivative { signal, when, .. } => {
-                add(signal);
-                if let Some(when) = when {
-                    add(&when.left);
-                    if let MeasureOperand::Waveform(right) = &when.right {
-                        add(right);
-                    }
-                }
-            }
-            MeasureType::When { condition, .. } => {
-                add(&condition.left);
-                if let MeasureOperand::Waveform(right) = &condition.right {
-                    add(right);
-                }
-            }
-            MeasureType::ErrorFunction {
-                measured,
-                comparison,
-                ..
-            } => {
-                add(measured);
-                add(comparison);
-            }
-            MeasureType::FileError { signal, .. }
-            | MeasureType::Min { signal, .. }
-            | MeasureType::Max { signal, .. }
-            | MeasureType::PeakToPeak { signal, .. }
-            | MeasureType::Avg { signal, .. }
-            | MeasureType::Rms { signal, .. }
-            | MeasureType::Integ { signal, .. }
-            | MeasureType::OnOff { signal, .. }
-            | MeasureType::Fourier { signal, .. }
-            | MeasureType::FftMetric { signal, .. } => add(signal),
-            MeasureType::Param { .. } | MeasureType::Equation { .. } => {}
-        }
+        visit_waveforms(statement, &mut add);
     }
 
     let mut derived = Vec::new();
@@ -7565,7 +7640,7 @@ fn event_only_signal_miss(error: &str, result: &TransientResult) -> Option<Strin
 /// names a net whose entry the signal table deliberately does not hold — and
 /// the same sentence replaces "not found", naming the carrier a transient run
 /// publishes it through.
-fn dc_event_only_signal_miss(error: &str, sweep: &[(Value, SimulationResult)]) -> Option<String> {
+fn dc_event_only_signal_miss(error: &str, sweep: &[impl DcRow]) -> Option<String> {
     let rest = error.strip_prefix("Signal '")?;
     let name = rest.strip_suffix("' not found")?;
     let bare = name
@@ -7574,7 +7649,7 @@ fn dc_event_only_signal_miss(error: &str, sweep: &[(Value, SimulationResult)]) -
         .or_else(|| name.trim().strip_prefix("v("))
         .and_then(|inner| inner.strip_suffix(')'))
         .unwrap_or(name.trim());
-    let (_, first) = sweep.first()?;
+    let (_, first) = sweep.first().map(DcRow::row)?;
     let node = first.node_index_named(bare)?;
     let kind = first.event_only_node_kind(node)?;
     Some(crate::analysis::transient::event_only_voltage_refusal(
@@ -7944,6 +8019,41 @@ pub fn evaluate_dc_measurements_with_parameter_contexts_and_abort(
     point_params: &[crate::netlist::ParamContext],
     abort: &dyn AbortSignal,
 ) -> Result<Vec<MeasureResult>, SimulationError> {
+    dc_measurements(netlist, sweep, point_params, None, abort)
+}
+
+impl crate::engine::DcSweepResult {
+    /// Evaluate the deck's DC checks against the bindings of the accepted grid.
+    pub fn measurements_with_abort(
+        &self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<MeasureResult>, SimulationError> {
+        dc_measurements(netlist, &self.points, &[], Some(self), abort)
+    }
+}
+
+fn dc_segments(
+    grid: Option<&crate::engine::DcSweepResult>,
+    netlist: &Netlist,
+    count: usize,
+) -> Vec<usize> {
+    match grid
+        .and_then(|grid| grid.axes.last())
+        .map(|axis| axis.values.len())
+    {
+        Some(n) if n > 0 => (n..count).step_by(n).collect(),
+        _ => dc_primary_segment_starts(netlist, count),
+    }
+}
+
+fn dc_measurements(
+    netlist: &Netlist,
+    sweep: &[impl DcRow],
+    point_params: &[crate::netlist::ParamContext],
+    grid: Option<&crate::engine::DcSweepResult>,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<MeasureResult>, SimulationError> {
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
@@ -7993,6 +8103,7 @@ pub fn evaluate_dc_measurements_with_parameter_contexts_and_abort(
         series.axis(),
         sweep
             .first()
+            .map(DcRow::row)
             .map(|(_, point)| point.node_names.as_slice())
             .unwrap_or_default(),
     );
@@ -8006,7 +8117,10 @@ pub fn evaluate_dc_measurements_with_parameter_contexts_and_abort(
     } else {
         dc_parameter_context_series(point_params)
     };
-    for (name, waveform) in &parameter_series {
+    for (name, waveform) in parameter_series
+        .iter()
+        .chain(grid.into_iter().flat_map(|grid| &grid.bindings))
+    {
         insert_case_variants(&mut signals, name, waveform);
     }
     let differential_signals = match materialize_differential_voltage_signals(
@@ -8037,7 +8151,7 @@ pub fn evaluate_dc_measurements_with_parameter_contexts_and_abort(
         }
         Err(EquationMeasurementEvaluationError::Detail(error)) => Err(error),
     };
-    let segment_starts = dc_primary_segment_starts(netlist, series.axis().len());
+    let segment_starts = dc_segments(grid, netlist, series.axis().len());
     let policy = MeasureEvaluationPolicy {
         global_default: netlist.options.measure_default_value,
         equation_default: 0.0,

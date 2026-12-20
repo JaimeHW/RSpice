@@ -19,6 +19,9 @@ pub struct DcSweepAxis {
 pub struct DcSweepResult {
     pub axes: Vec<DcSweepAxis>,
     pub points: Vec<DcSweepPointResult>,
+    /// Numeric parameters read by DC verification, in accepted row order.
+    /// Each row comes from the solved deck, including all nested overrides.
+    pub(crate) bindings: Vec<(String, Vec<Value>)>,
 }
 
 impl DcSweepResult {
@@ -40,12 +43,13 @@ impl DcSweepResult {
     }
 
     pub(in crate::engine) fn value_count(&self) -> usize {
-        self.points.iter().fold(
+        let points = self.points.iter().fold(
             self.axes
                 .iter()
                 .fold(0usize, |n, a| n.saturating_add(a.values.len())),
             |n, p| n.saturating_add(super::dc_sweep_point_value_count(p)),
-        )
+        );
+        points.saturating_add(self.bindings.len().saturating_mul(self.points.len()))
     }
 }
 
@@ -142,17 +146,49 @@ impl Engine {
         let axis_values = axes
             .iter()
             .fold(0usize, |n, a| n.saturating_add(a.values.len()));
-        engine.ensure_result_values(axis_values)?;
+        let mut bindings = crate::analysis::measure_signals::dc_check_bindings(netlist, abort)?;
+        // Independent sources on their own never change .PARAM bindings.
+        if !bindings.is_empty() {
+            let mut changes_parameters = false;
+            for axis in &axes {
+                if !matches!(
+                    self.dc_sweep_variable(netlist, &axis.name)?,
+                    super::DcSweepVariable::Source(_)
+                ) {
+                    changes_parameters = true;
+                    break;
+                }
+            }
+            if !changes_parameters {
+                bindings.clear();
+            }
+        }
+        let binding_values = axes.iter().fold(bindings.len(), |count, axis| {
+            count.saturating_mul(axis.values.len())
+        });
+        let retained = axis_values.saturating_add(binding_values);
+        engine.ensure_result_values(retained)?;
         let mut config = engine.config().clone();
-        config.resource_limits.max_result_values -= axis_values;
+        config.resource_limits.max_result_values -= retained;
         let bounded = engine.try_resolved_with_config(config)?;
         let points = bounded.run_dc_sweep2_spec_with_linearization_and_abort(
-            netlist, source, primary, outer, linearize, keep_saves, abort,
+            netlist,
+            source,
+            primary,
+            outer,
+            linearize,
+            keep_saves,
+            &mut bindings,
+            abort,
         )?;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let result = DcSweepResult { axes, points };
+        let result = DcSweepResult {
+            axes,
+            points,
+            bindings,
+        };
         engine.ensure_result_values(result.value_count())?;
         Ok(result)
     }

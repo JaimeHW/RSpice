@@ -564,20 +564,16 @@ pub(super) fn finish_dc_sweep_result(
         crate::console::line(format_args!("DC Sweep: {} points computed", results.len()))?;
     }
 
-    let measurements = rspice_core::analysis::evaluate_dc_measurements_with_abort(
-        ctx.netlist,
-        &results,
-        &crate::abort::ProcessAbort,
-    )
-    .map_err(|source| CliError::CoreSimulationError {
-        source,
-        analysis: Some("DC measurement projection".to_string()),
-    })?;
+    let measurements = result
+        .measurements_with_abort(ctx.netlist, &crate::abort::ProcessAbort)
+        .map_err(|source| CliError::CoreSimulationError {
+            source,
+            analysis: Some("DC measurement projection".to_string()),
+        })?;
     ctx.record_measurements("DC", measurements)?;
-    let continuous_measurements =
-        rspice_core::analysis::evaluate_dc_continuous_measurements_with_limits_and_abort(
+    let continuous_measurements = result
+        .continuous_measurements_with_abort(
             ctx.netlist,
-            &results,
             &ctx.engine.config().resource_limits,
             &crate::abort::ProcessAbort,
         )
@@ -586,10 +582,7 @@ pub(super) fn finish_dc_sweep_result(
             analysis: Some("DC continuous measurement projection".to_string()),
         })?;
     super::shared::record_continuous_measurements(ctx, "DC_CONT", continuous_measurements)?;
-    ctx.record_assertions(rspice_core::analysis::evaluate_dc_assertions(
-        ctx.netlist,
-        &results,
-    ));
+    ctx.record_assertions(result.assertions(ctx.netlist));
 
     // Resolve the authored output contract even when the caller did
     // not request a file. A valid `.SAVE @device[param]` is part of
