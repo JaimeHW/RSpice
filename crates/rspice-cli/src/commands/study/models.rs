@@ -6,7 +6,8 @@ use rspice_core::netlist::{lexer::quote_deck_path, parse_veriloga_source_directi
 use rspice_simulation::{
     execution::HeadlessRunInput,
     netlist_preparation::{
-        IncludeSearchChain, SealedDeckHdl, seal_deck_hdl_sources, splice_before_terminal_end_card,
+        IncludeSearchChain, SealedDeckHdl, seal_deck_hdl_sources_with_preprocessing_limits,
+        splice_before_terminal_end_card,
     },
     veriloga::valid_veriloga_netlist_identifier,
 };
@@ -167,16 +168,21 @@ pub(super) fn bind_models(
     let source = splice_before_terminal_end_card(circuit, &block);
     let search = IncludeSearchChain::resolve(include_search_paths, path.parent())
         .with_explicit_search(config.isolated);
-    let hdl =
-        seal_deck_hdl_sources(&source, Some(path), &search, limits).map_err(|error| match error
-            .resource_limit
-        {
-            Some(source) => CliError::ResourceLimit {
-                path: error.path.clone(),
-                source,
-            },
-            None => invalid(path, error.to_string(), Some(error.line)),
-        })?;
+    let hdl = seal_deck_hdl_sources_with_preprocessing_limits(
+        &source,
+        Some(path),
+        &search,
+        limits,
+        rspice_veriloga::SourceProviderLimits {
+            max_include_depth: limits.max_include_depth,
+            max_expanded_bytes: limits.max_expanded_source_bytes,
+            ..rspice_veriloga::SourceProviderLimits::UNBOUNDED
+        },
+    )
+    .map_err(|error| match error.resource_limit {
+        Some(limit) => super::super::compile_va::source_limit(error.path, limit),
+        None => invalid(path, error.to_string(), Some(error.line)),
+    })?;
     for device in hdl.runtimes.device_runtimes() {
         let alias = device.netlist_alias().to_ascii_lowercase();
         if requested.remove(&alias) != Some(device.module_name()) {

@@ -28,7 +28,10 @@ pub use external_sources::{
 };
 pub(crate) use hdl_sources::included_hdl_source_refusal;
 pub(crate) use hdl_sources::included_line as included_hdl_line;
-pub use hdl_sources::{DeckHdlRefusal, SealedDeckHdl, deck_source_key, seal_deck_hdl_sources};
+pub use hdl_sources::{
+    DeckHdlRefusal, SealedDeckHdl, deck_source_key, seal_deck_hdl_sources,
+    seal_deck_hdl_sources_with_preprocessing_limits,
+};
 pub(crate) use process_programs::{STARTS_PROGRAMS, resolve_process_programs};
 
 mod parsing;

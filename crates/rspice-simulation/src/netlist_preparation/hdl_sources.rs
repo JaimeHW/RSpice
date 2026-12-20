@@ -30,8 +30,8 @@ use rspice_core::veriloga_store::{
     remembered_compiled_module, store_compiled_module, stored_compiled_module,
 };
 use rspice_core::{ElaborationErrorKind, ResourceLimits};
-use rspice_veriloga::ExternalCell;
 use rspice_veriloga::canonical_ir::digital::{DigitalDelaySelect, DigitalRealResolution};
+use rspice_veriloga::{ExternalCell, SourceProviderLimits};
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
 
@@ -105,7 +105,7 @@ pub struct DeckHdlRefusal {
     /// What the reader, resolver or compiler said.
     pub detail: String,
     /// The original resource refusal, including limits on transitive headers.
-    pub resource_limit: Option<rspice_core::ResourceLimitError>,
+    pub resource_limit: Option<rspice_veriloga::preprocessor::SourceResourceLimit>,
 }
 
 impl DeckHdlRefusal {
@@ -217,6 +217,24 @@ pub fn seal_deck_hdl_sources(
     include_search: &IncludeSearchChain,
     limits: ResourceLimits,
 ) -> Result<SealedDeckHdl, Box<DeckHdlRefusal>> {
+    seal_deck_hdl_sources_with_preprocessing_limits(
+        source,
+        origin,
+        include_search,
+        limits,
+        SourceProviderLimits::UNBOUNDED,
+    )
+}
+
+/// Also bound the host pass that discovers headers and expands macros. This
+/// runs before the virtual source bundle can apply its own compiler limits.
+pub fn seal_deck_hdl_sources_with_preprocessing_limits(
+    source: &str,
+    origin: Option<&Path>,
+    include_search: &IncludeSearchChain,
+    limits: ResourceLimits,
+    preprocessing: SourceProviderLimits,
+) -> Result<SealedDeckHdl, Box<DeckHdlRefusal>> {
     let own = deck_hdl_sites(source);
     if own.is_empty() && !includes_name_hdl_sources(source, origin, include_search, limits) {
         return Ok(SealedDeckHdl {
@@ -275,6 +293,7 @@ pub fn seal_deck_hdl_sources(
     }
     let mut sealer = Sealer {
         deck: &deck,
+        preprocessing,
         sets: Vec::new(),
         placed: HashMap::new(),
         runtimes: Vec::new(),
@@ -601,9 +620,14 @@ fn read_source(
         .map_err(|error| {
             let (detail, limit) = match error {
                 ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => (message, None),
-                ParseWithAbortError::Parse(ParseError::ResourceLimit(limit)) => {
-                    (limit.to_string(), Some(limit))
-                }
+                ParseWithAbortError::Parse(ParseError::ResourceLimit(limit)) => (
+                    limit.to_string(),
+                    Some(rspice_veriloga::preprocessor::SourceResourceLimit {
+                        resource: rspice_veriloga::preprocessor::SourceResource::TotalSourceBytes,
+                        requested: limit.requested,
+                        limit: limit.limit,
+                    }),
+                ),
                 other => (other.to_string(), None),
             };
             let mut refusal = site.refusal(
@@ -762,6 +786,7 @@ impl CompileSet {
 
 struct Sealer<'a> {
     deck: &'a DeckContext,
+    preprocessing: SourceProviderLimits,
     sets: Vec<CompileSet>,
     /// The set each source is compiled in, and its place in that set.
     placed: HashMap<SourceUnderMacros, (usize, usize)>,
@@ -852,13 +877,18 @@ impl Sealer<'_> {
                 text: reads[*at].source().to_owned(),
             })
             .collect();
-        let (sources, string_overrides) =
-            closure::read_closure(processor, &roots, first_key, &self.deck.string_overrides)
-                .map_err(|error| {
-                    let mut failure = refusal(error.detail);
-                    failure.resource_limit = error.limit;
-                    failure
-                })?;
+        let (sources, string_overrides) = closure::read_closure(
+            processor,
+            &roots,
+            first_key,
+            &self.deck.string_overrides,
+            self.preprocessing,
+        )
+        .map_err(|error| {
+            let mut failure = refusal(error.to_string());
+            failure.resource_limit = error.resource_limit;
+            failure
+        })?;
         let (bundle, names) =
             closure::bundle(&sources, &first_key.include_paths).map_err(&refusal)?;
         let unit = members.len() > 1;

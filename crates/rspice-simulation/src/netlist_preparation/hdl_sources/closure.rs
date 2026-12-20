@@ -9,12 +9,13 @@
 //! resolved to on the host; a closure the bundle resolves differently is
 //! refused rather than compiled from other bytes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::netlist::{IncludeProcessor, ParseError, ParseWithAbortError};
-use rspice_veriloga::preprocessor::MacroDef;
+use rspice_veriloga::SourceProviderLimits;
+use rspice_veriloga::preprocessor::{MacroDef, SourceResource};
 use rspice_veriloga::{
     Preprocessor, PreprocessorError, SourceDocument, SourceDocumentOrigin, SourceProvider,
     VirtualSourceBundle, VirtualSourceFile,
@@ -25,11 +26,6 @@ use rspice_veriloga::{
 pub(super) struct HostSource {
     pub(super) path: PathBuf,
     pub(super) text: String,
-}
-
-pub(super) struct ClosureError {
-    pub(super) detail: String,
-    pub(super) limit: Option<rspice_core::ResourceLimitError>,
 }
 
 /// The files a compile of `roots`, in order and under `defines`, reads from
@@ -43,12 +39,13 @@ pub(super) fn read_closure(
     roots: &[HostSource],
     profile: &super::SourceUnderMacros,
     string_overrides: &rspice_veriloga::SpectrumParameters,
-) -> Result<(Vec<HostSource>, rspice_veriloga::SpectrumParameters), ClosureError> {
+    limits: SourceProviderLimits,
+) -> Result<(Vec<HostSource>, rspice_veriloga::SpectrumParameters), Box<PreprocessorError>> {
     let provider = HostHeaders {
         processor: RefCell::new(processor),
         roots,
+        limits,
         read: RefCell::new(Vec::new()),
-        limit: Cell::new(None),
     };
     let mut preprocessor = Preprocessor::new();
     preprocessor.set_string_overrides(string_overrides);
@@ -62,12 +59,7 @@ pub(super) fn read_closure(
         preprocessor.define(name, MacroDef::simple(value.as_deref().unwrap_or("")));
     }
     let paths: Vec<_> = roots.iter().map(|root| root.path.as_path()).collect();
-    preprocessor
-        .collect_unit_dependencies(&provider, &paths)
-        .map_err(|error| ClosureError {
-            detail: error.to_string(),
-            limit: provider.limit.get(),
-        })?;
+    preprocessor.collect_unit_dependencies(&provider, &paths)?;
     Ok((
         provider.read.into_inner(),
         preprocessor.selected_spectrum_parameters(),
@@ -80,8 +72,8 @@ pub(super) fn read_closure(
 struct HostHeaders<'a, 'p> {
     processor: RefCell<&'p mut IncludeProcessor>,
     roots: &'a [HostSource],
+    limits: SourceProviderLimits,
     read: RefCell<Vec<HostSource>>,
-    limit: Cell<Option<rspice_core::ResourceLimitError>>,
 }
 
 impl HostHeaders<'_, '_> {
@@ -97,6 +89,10 @@ impl HostHeaders<'_, '_> {
 }
 
 impl SourceProvider for HostHeaders<'_, '_> {
+    fn limits(&self) -> SourceProviderLimits {
+        self.limits
+    }
+
     fn load_root(&self, requested: &Path) -> Result<SourceDocument, PreprocessorError> {
         let root = self
             .roots
@@ -155,8 +151,13 @@ impl SourceProvider for HostHeaders<'_, '_> {
                 .map_err(|error| {
                     let detail = match error {
                         ParseWithAbortError::Parse(ParseError::ResourceLimit(limit)) => {
-                            self.limit.set(Some(limit));
-                            limit.to_string()
+                            return PreprocessorError::resource_limit(
+                                SourceResource::TotalSourceBytes,
+                                limit.requested,
+                                limit.limit,
+                                Some(candidate.clone()),
+                                0,
+                            );
                         }
                         ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => message,
                         other => other.to_string(),

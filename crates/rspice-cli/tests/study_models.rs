@@ -202,3 +202,33 @@ fn configured_header_roots_and_dependency_limits_apply_to_the_model_closure() {
         assert_eq!(diagnostic["error"]["limit"], limit);
     }
 }
+
+#[test]
+fn rejects_header_depth_and_macro_expansion_over_budget_before_compilation() {
+    let (dir, study) = fixture();
+    for (setting, limit, resource) in [
+        ("max_include_depth", 1, "include_depth"),
+        ("max_expanded_source_bytes", 2048, "expanded_source_bytes"),
+    ] {
+        if setting == "max_expanded_source_bytes" {
+            let expanded = "0.0+".repeat(100);
+            fs::write(
+                dir.join("circuits/value.vh"),
+                format!(
+                    "`define PART {expanded}0.0\n`define R ({}1000.0)\n",
+                    "`PART+".repeat(8)
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            dir.join("policy.toml"),
+            format!("[resources]\n{setting}={limit}\n"),
+        )
+        .unwrap();
+        let refused = invoke(&dir, &study, "check", &["--config", "policy.toml"]);
+        refuses(&refused, 75, resource);
+        let diagnostic: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(diagnostic["error"]["limit"], limit);
+    }
+}
