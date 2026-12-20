@@ -176,6 +176,9 @@ impl Engine {
         source.check_capability(&circuit, analysis)?;
         if small_signal {
             circuit.behavioral_sources.enter_small_signal_analysis();
+            for resistor in circuit.behavioral_resistors.values_mut() {
+                resistor.conductance.enter_small_signal_analysis();
+            }
         }
         circuit
             .begin_veriloga_equilibrium_analysis(physical)

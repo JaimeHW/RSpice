@@ -3024,9 +3024,9 @@ impl Engine {
                 continue;
             }
             // KCL rows: I flows np -> nn, linearized I ≈ Σ (df/dx)·x.
-            for (global_idx, df) in source.linearized_partials() {
+            let mut stamp = |global_idx: usize, df: Value| -> Result<(), SimulationError> {
                 if df == 0.0 {
-                    continue;
+                    return Ok(());
                 }
                 if np > 0 {
                     try_stamp_behavioral_ac_coefficient(
@@ -3049,6 +3049,28 @@ impl Engine {
                         &source.name,
                         frequency_hz,
                     )?;
+                }
+                Ok(())
+            };
+            if let Some(resistor) = circuit.behavioral_resistors.get(&index)
+                && let Some(ac) = resistor.ac_resistance
+            {
+                // I = V G(x). AC= replaces only the direct G dV term.
+                // Keep Vbias dG, even if a control shares a terminal.
+                if np > 0 {
+                    stamp(np - 1, ac.recip())?;
+                }
+                if nn > 0 {
+                    stamp(nn - 1, -ac.recip())?;
+                }
+                let bias =
+                    Self::ac_node_voltage(op_voltages, np) - Self::ac_node_voltage(op_voltages, nn);
+                for (column, dg) in resistor.conductance.linearized_partials() {
+                    stamp(column, bias * dg)?;
+                }
+            } else {
+                for (column, df) in source.linearized_partials() {
+                    stamp(column, df)?;
                 }
             }
         }

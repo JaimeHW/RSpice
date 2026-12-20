@@ -133,18 +133,33 @@ pub(in crate::engine::builder) fn add_behavioral_resistor(
         element.nodes[0], element.nodes[1], prepared, policy.scale
     );
 
-    let mut bcs = crate::device::BehavioralCurrentSource::new_with_source_path_and_limits(
-        element.name.clone(),
-        np,
-        nn,
-        &current_expression,
-        netlist.source_path.as_deref(),
-        resource_limits,
-    )
-    .map_err(SimulationError::Circuit)?;
-    bcs.set_expression_dialect(netlist.params.expression_dialect());
-    bcs.set_temperature(policy.temperature_celsius);
-    bcs.set_gmin(expression_gmin);
+    let compile = |law: &str| -> Result<_, SimulationError> {
+        let mut source = crate::device::BehavioralCurrentSource::new_with_source_path_and_limits(
+            element.name.clone(),
+            np,
+            nn,
+            law,
+            netlist.source_path.as_deref(),
+            resource_limits,
+        )
+        .map_err(SimulationError::Circuit)?;
+        source.set_expression_dialect(netlist.params.expression_dialect());
+        source.set_temperature(policy.temperature_celsius);
+        source.set_gmin(expression_gmin);
+        Ok(source)
+    };
+    let mut bcs = compile(&current_expression)?;
+    if policy.ac_resistance.is_some() || policy.noise.enabled {
+        let conductance = compile(&format!("1/(({})*{})", prepared, policy.scale))?;
+        circuit.behavioral_resistors.insert(
+            circuit.behavioral_sources.current_sources.len(),
+            crate::circuit::BehavioralResistor {
+                conductance,
+                ac_resistance: policy.ac_resistance,
+                noise: policy.noise,
+            },
+        );
+    }
     bcs.enable_two_terminal_observables();
     circuit.behavioral_sources.add_current(bcs);
     Ok(())

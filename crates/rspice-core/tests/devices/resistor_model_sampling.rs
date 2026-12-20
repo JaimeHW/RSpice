@@ -1,5 +1,118 @@
 use rspice_core::{Engine, Netlist};
 
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= expected.abs() * 1e-8,
+        "{actual:e} vs {expected:e}"
+    );
+}
+
+#[test]
+fn behavioral_resistor_ac_replaces_direct_conductance_and_retains_control_partials() {
+    let engine = Engine::default();
+    for (drive, control, options, bias, response) in [
+        (1., 0., "AC=100", 1., 100.),
+        (0., 1., "AC=100", 1., 0.1),
+        (0., 1., "AC=100 SCALE=2 M=4", 0.5, 0.05),
+        (0., 1., "", 1., 1.),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "ac resistor\n\
+             I1 0 out DC 1m AC {drive}\n\
+             Vbias control 0 1 AC {control}\n\
+             R1 out 0 {{1000*V(control)}} {options}\n.end\n"
+        ))
+        .unwrap();
+        close(
+            engine
+                .run_dc_op(&deck)
+                .unwrap()
+                .try_voltage_named("out")
+                .unwrap(),
+            bias,
+        );
+        for point in engine.run_ac(&deck, &[1., 2.]).unwrap() {
+            let index = point.node_names.iter().position(|n| n == "OUT").unwrap();
+            close(point.voltages[index].re, response);
+            close(point.voltages[index].im, 0.);
+        }
+    }
+    let invalid =
+        Netlist::parse("invalid AC\nV1 control 0 1\nR1 out 0 {1k*V(control)} AC=0\n.end\n")
+            .unwrap();
+    let err = engine
+        .build_circuit(&invalid)
+        .err()
+        .expect("invalid override")
+        .to_string();
+    assert!(err.contains("R1") && err.contains("AC"), "{err}");
+}
+
+#[test]
+fn behavioral_resistor_noise_matches_the_scalar_policy_at_zero_bias() {
+    use rspice_core::{NoAbort, constants::K_BOLTZMANN};
+    for (options, r, temperature) in [
+        ("NOISY=1", 1000., 300.15),
+        ("", 1000., 300.15),
+        ("NOISY=0", 0., 300.15),
+        ("DTEMP=10 SCALE=2 M=4", 500., 310.15),
+        ("AC=100", 100., 300.15),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "noise resistor\nI1 0 out 0 AC 1\nVbias control 0 1\n\
+             R1 out 0 {{1000*V(control)}} {options}\n.end\n"
+        ))
+        .unwrap();
+        let noise = Engine::default()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[1., 2.],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        for point in noise {
+            close(
+                point.output_noise_density,
+                4. * K_BOLTZMANN * temperature * r,
+            );
+            assert_eq!(point.contributions.len(), usize::from(r > 0.));
+        }
+    }
+}
+
+#[test]
+fn behavioral_resistance_uses_the_held_time_for_ac_and_noise() {
+    use rspice_core::{NoAbort, constants::K_BOLTZMANN, engine::SmallSignalCardResult};
+    let deck = Netlist::parse(
+        "resistor at a held instant\nI1 0 out 1m AC 1\n\
+         R1 out 0 {1000*(1+time/1u)}\n\
+         .tran 100n 2u\n.ac lin 1 1 1\n.noise V(out) I1 lin 2 1 2\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let ac = engine
+        .run_small_signal_at_transient_times(&deck, 1, &[1e-6], &NoAbort)
+        .unwrap();
+    let SmallSignalCardResult::Ac(points) = &ac[0].result else {
+        panic!()
+    };
+    close(points[0].voltages[0].re, 2000.);
+    let noise = engine
+        .run_small_signal_at_transient_times(&deck, 2, &[1e-6], &NoAbort)
+        .unwrap();
+    let SmallSignalCardResult::Noise(points) = &noise[0].result else {
+        panic!()
+    };
+    close(
+        points[0].output_noise_density,
+        4. * K_BOLTZMANN * 300.15 * 2000.,
+    );
+}
+
 fn seeded_values(count: usize) -> Vec<f64> {
     let mut context = rspice_core::netlist::ParamContext::new();
     context.set_random_seed(37);

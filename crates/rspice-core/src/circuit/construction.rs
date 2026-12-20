@@ -121,6 +121,8 @@ impl CircuitData {
             xyce_core_transient_roundoff: Vec::new(),
             transient_max_step_hint: None,
             behavioral_sources: BehavioralSources::new(),
+            behavioral_resistors: Default::default(),
+            small_signal_time: 0.,
             frequency_responses: Vec::new(),
             scheduler: super::scheduler::CircuitScheduler::new(),
             // XSPICE instances
@@ -346,35 +348,40 @@ impl CircuitData {
         let node_lookup = &self.node_map;
         let branch_lookup = &self.branch_names;
         let num_nodes = self.num_nodes;
+        let resolve_node = |name: &str| {
+            node_lookup
+                .get(name)
+                .copied()
+                .or_else(|| node_lookup.get(&name.to_lowercase()).copied())
+                .or_else(|| node_lookup.get(&name.to_uppercase()).copied())
+                .or_else(|| {
+                    node_lookup.iter().find_map(|(candidate, &id)| {
+                        candidate.eq_ignore_ascii_case(name).then_some(id)
+                    })
+                })
+        };
+        let resolve_branch = |name: &str| {
+            if let Some(ordinal) = branch_lookup
+                .get(name)
+                .or_else(|| branch_lookup.get(&name.to_uppercase()))
+                .copied()
+            {
+                crate::device::BehavioralBranchResolution::Branch(num_nodes + ordinal - 1)
+            } else if known_device_names.contains(&name.to_ascii_uppercase()) {
+                crate::device::BehavioralBranchResolution::DeviceWithoutBranch
+            } else {
+                crate::device::BehavioralBranchResolution::MissingDevice
+            }
+        };
         self.behavioral_sources
-            .bind_references(
-                |name: &str| {
-                    node_lookup
-                        .get(name)
-                        .copied()
-                        .or_else(|| node_lookup.get(&name.to_lowercase()).copied())
-                        .or_else(|| node_lookup.get(&name.to_uppercase()).copied())
-                        .or_else(|| {
-                            node_lookup.iter().find_map(|(candidate, &id)| {
-                                candidate.eq_ignore_ascii_case(name).then_some(id)
-                            })
-                        })
-                },
-                |name: &str| {
-                    if let Some(ordinal) = branch_lookup
-                        .get(name)
-                        .or_else(|| branch_lookup.get(&name.to_uppercase()))
-                        .copied()
-                    {
-                        crate::device::BehavioralBranchResolution::Branch(num_nodes + ordinal - 1)
-                    } else if known_device_names.contains(&name.to_ascii_uppercase()) {
-                        crate::device::BehavioralBranchResolution::DeviceWithoutBranch
-                    } else {
-                        crate::device::BehavioralBranchResolution::MissingDevice
-                    }
-                },
-            )
+            .bind_references(resolve_node, resolve_branch)
             .map_err(CircuitError::from)?;
+        for resistor in self.behavioral_resistors.values_mut() {
+            resistor
+                .conductance
+                .bind_references(resolve_node, resolve_branch)
+                .map_err(CircuitError::from)?;
+        }
         self.capacitors
             .bind_value_expression_references(
                 |name: &str| {

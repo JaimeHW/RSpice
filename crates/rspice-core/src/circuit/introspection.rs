@@ -504,16 +504,7 @@ impl CircuitData {
         &mut self,
         dc_solution: &[Value],
     ) -> Result<(), String> {
-        for source in &mut self.behavioral_sources.voltage_sources {
-            source
-                .linearize_at(dc_solution)
-                .map_err(|error| error.to_string())?;
-        }
-        for source in &mut self.behavioral_sources.current_sources {
-            source
-                .linearize_at(dc_solution)
-                .map_err(|error| error.to_string())?;
-        }
+        self.linearize_behavioral_sources_at(dc_solution, self.small_signal_time, 0.)?;
         self.capacitors
             .prepare_solution_dependent_small_signal(dc_solution, 0.0)
     }
@@ -532,14 +523,34 @@ impl CircuitData {
         for source in &mut self.behavioral_sources.voltage_sources {
             if source.is_frequency_dependent() {
                 source
-                    .linearize_at_frequency(dc_solution, frequency)
+                    .linearize_at_state_time_and_frequency(
+                        dc_solution,
+                        self.small_signal_time,
+                        frequency,
+                    )
                     .map_err(|error| error.to_string())?;
             }
         }
         for source in &mut self.behavioral_sources.current_sources {
             if source.is_frequency_dependent() {
                 source
-                    .linearize_at_frequency(dc_solution, frequency)
+                    .linearize_at_state_time_and_frequency(
+                        dc_solution,
+                        self.small_signal_time,
+                        frequency,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        for resistor in self.behavioral_resistors.values_mut() {
+            if resistor.ac_resistance.is_some() && resistor.conductance.is_frequency_dependent() {
+                resistor
+                    .conductance
+                    .linearize_at_state_time_and_frequency(
+                        dc_solution,
+                        self.small_signal_time,
+                        frequency,
+                    )
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -593,6 +604,14 @@ impl CircuitData {
             source
                 .linearize_at_state_time_and_frequency(state, time, frequency)
                 .map_err(|error| error.to_string())?;
+        }
+        for resistor in self.behavioral_resistors.values_mut() {
+            if resistor.ac_resistance.is_some() {
+                resistor
+                    .conductance
+                    .linearize_at_state_time_and_frequency(state, time, frequency)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         Ok(())
     }

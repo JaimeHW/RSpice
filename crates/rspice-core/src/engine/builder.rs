@@ -8331,29 +8331,18 @@ impl Engine {
                                 reported_resistance: resolved.reported_resistance,
                             },
                         );
-                        if let Some(kelvin) = instance_param(instance_params, &["NOISETEMP"]) {
+                        let noise = evaluation.noise_policy()?;
+                        if let Some(temperature) = noise.absolute_temperature {
                             circuit
                                 .resistor_branches
-                                .set_last_absolute_noise_temperature(kelvin);
-                        } else if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-                            let temp_k = crate::constants::celsius_to_kelvin(temp);
+                                .set_last_absolute_noise_temperature(temperature);
+                        } else if noise.temperature_offset != 0. {
                             circuit
                                 .resistor_branches
-                                .set_last_absolute_noise_temperature(
-                                    temp_k + resolved.tnom_celsius,
-                                );
-                        } else if let Some(noise_dtemp) =
-                            instance_param(instance_params, &["DTEMP"])
-                            && noise_dtemp != 0.0
-                        {
-                            circuit
-                                .resistor_branches
-                                .set_last_noise_temperature_offset(noise_dtemp);
+                                .set_last_noise_temperature_offset(noise.temperature_offset);
                         }
-                        if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-                            circuit.resistor_branches.set_last_noisy(noisy != 0.0);
-                        }
-                        if let Some(flicker) = evaluation.flicker_noise()? {
+                        circuit.resistor_branches.set_last_noisy(noise.enabled);
+                        if let Some(flicker) = noise.flicker {
                             circuit.resistor_branches.set_last_flicker_noise(flicker);
                         }
                         continue;
@@ -8378,36 +8367,15 @@ impl Engine {
                     if let Some(thermal_state) = thermal_state {
                         circuit.resistors.set_last_thermal(thermal_state);
                     }
-                    // Per-instance thermal-noise temperature, resnoise.c
-                    // semantics: with TEMP given ngspice passes
-                    // `TEMP - CKTtemp + (TNOM - CtoK)` to the primitive, so
-                    // its resolved source temperature is `TEMP + TNOM_C`.
-                    // Retain that resolved absolute value directly: forming
-                    // the ambient-relative difference first loses all low
-                    // bits when CKTtemp is extreme. Without TEMP, DTEMP stays
-                    // an ordinary ambient-relative offset. An RF port's
-                    // reference resistance makes its noise at the port's own
-                    // temperature, `P ... NOISETEMP=` in kelvin.
-                    if let Some(kelvin) = instance_param(instance_params, &["NOISETEMP"]) {
-                        circuit.set_last_resistor_absolute_noise_temperature(kelvin);
-                    } else if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-                        let temp_k = crate::constants::celsius_to_kelvin(temp);
-                        circuit.set_last_resistor_absolute_noise_temperature(
-                            temp_k + resolved.tnom_celsius,
-                        );
-                    } else if let Some(noise_dtemp) = instance_param(instance_params, &["DTEMP"])
-                        && noise_dtemp != 0.0
-                    {
-                        circuit.set_last_resistor_noise_temperature_offset(noise_dtemp);
+                    let noise = evaluation.noise_policy()?;
+                    if let Some(temperature) = noise.absolute_temperature {
+                        circuit.set_last_resistor_absolute_noise_temperature(temperature);
+                    } else if noise.temperature_offset != 0. {
+                        circuit
+                            .set_last_resistor_noise_temperature_offset(noise.temperature_offset);
                     }
-                    // ngspice `noisy` instance switch (default on): a quiet
-                    // resistor produces no noise at all.
-                    if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-                        circuit.resistors.set_last_noisy(noisy != 0.0);
-                    }
-                    // Model-card flicker noise (resnoise.c), folded with the
-                    // effective noise area at build time.
-                    if let Some(flicker) = evaluation.flicker_noise()? {
+                    circuit.resistors.set_last_noisy(noise.enabled);
+                    if let Some(flicker) = noise.flicker {
                         circuit.resistors.set_last_flicker_noise(flicker);
                     }
                 }

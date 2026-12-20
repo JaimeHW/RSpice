@@ -469,6 +469,24 @@ pub(crate) struct XyceMemristorBinding {
     pub resistance_store: Value,
 }
 
+/// One resistor noise policy, shared by all three electrical stamp forms.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResistorNoisePolicy {
+    pub(crate) enabled: bool,
+    pub(crate) absolute_temperature: Option<Value>,
+    pub(crate) temperature_offset: Value,
+    pub(crate) flicker: Option<ResistorFlickerNoise>,
+}
+
+/// A lowered resistor's conductance alone. At zero terminal voltage its
+/// current is zero even when its conductance and thermal noise are not.
+#[derive(Debug, Clone)]
+pub(crate) struct BehavioralResistor {
+    pub(crate) conductance: crate::device::BehavioralCurrentSource,
+    pub(crate) ac_resistance: Option<Value>,
+    pub(crate) noise: ResistorNoisePolicy,
+}
+
 /// Sparse authored resistor-noise temperatures that must remain absolute.
 ///
 /// Most resistors inherit the analysis temperature, optionally shifted by
@@ -835,6 +853,9 @@ pub struct CircuitData {
 
     // Behavioral sources (expression-based B-elements)
     pub(crate) behavioral_sources: BehavioralSources,
+    /// Indexed by the current source carrying the large-signal law.
+    pub(crate) behavioral_resistors: std::collections::BTreeMap<usize, BehavioralResistor>,
+    pub(crate) small_signal_time: Value,
     /// Behavioral sources that small-signal analyses answer with a measured
     /// frequency response instead of their expression's linearization.
     pub(crate) frequency_responses: Vec<FrequencyResponseSource>,

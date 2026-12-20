@@ -734,6 +734,29 @@ impl<'a> ResistorEvaluation<'a> {
         resolve_resistor_thermal_state(self)
     }
 
+    pub(in crate::engine::builder) fn noise_policy(
+        &self,
+    ) -> Result<crate::circuit::ResistorNoisePolicy, SimulationError> {
+        let params = self.context.instance_params;
+        // An RF port specifies NOISETEMP in kelvin. With TEMP, ngspice
+        // resnoise.c resolves TEMP_K + TNOM_C. Keep the absolute value
+        // directly so a large ambient cannot cancel its low bits.
+        let absolute_temperature = instance_param(params, &["NOISETEMP"]).or_else(|| {
+            instance_param(params, &["TEMP"])
+                .map(|c| crate::constants::celsius_to_kelvin(c) + self.tnom_celsius)
+        });
+        Ok(crate::circuit::ResistorNoisePolicy {
+            enabled: instance_param(params, &["NOISY", "NOISE"]) != Some(0.),
+            absolute_temperature,
+            temperature_offset: if absolute_temperature.is_none() {
+                instance_param(params, &["DTEMP"]).unwrap_or(0.)
+            } else {
+                0.
+            },
+            flicker: self.flicker_noise()?,
+        })
+    }
+
     pub(in crate::engine::builder) fn flicker_noise(
         &self,
     ) -> Result<Option<ResistorFlickerNoise>, SimulationError> {
@@ -1074,6 +1097,8 @@ fn resolve_resistor_instance_value(
 }
 
 pub(in crate::engine::builder) struct ResolvedBehavioralResistorPolicy {
+    pub ac_resistance: Option<f64>,
+    pub noise: crate::circuit::ResistorNoisePolicy,
     pub scale: f64,
     pub temperature_celsius: f64,
 }
@@ -1091,7 +1116,21 @@ pub(in crate::engine::builder) fn resolve_behavioral_resistor_policy(
 ) -> Result<ResolvedBehavioralResistorPolicy, SimulationError> {
     let evaluation = ResistorEvaluation::new(netlist, element_name, context)?;
     let scale = evaluation.effective_parameters(1.0, None)?.resistance;
+    let params = evaluation.context.instance_params;
+    let ac_resistance = if instance_param(params, &["AC"]).is_some() {
+        let ac = resolve_resistor_small_signal_value(element_name, scale, params)?;
+        if !ac.is_finite() || !ac.recip().is_finite() {
+            return Err(SimulationError::Circuit(format!(
+                "Resistor '{element_name}' AC={ac} requires a finite nonzero resistance for a behavioral value"
+            )));
+        }
+        Some(ac)
+    } else {
+        None
+    };
     Ok(ResolvedBehavioralResistorPolicy {
+        ac_resistance,
+        noise: evaluation.noise_policy()?,
         scale,
         temperature_celsius: evaluation.temperature_celsius,
     })

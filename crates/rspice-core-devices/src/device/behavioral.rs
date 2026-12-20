@@ -2119,7 +2119,8 @@ impl BehavioralCurrentSource {
     }
 
     /// `smallsig()` in this source's expression reads 1 from here on.
-    pub(crate) fn enter_small_signal_analysis(&mut self) {
+    #[doc(hidden)]
+    pub fn enter_small_signal_analysis(&mut self) {
         if !self.program.small_signal_constants.is_empty() {
             Arc::make_mut(&mut self.program).enter_small_signal_analysis();
         }

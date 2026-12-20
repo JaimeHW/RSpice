@@ -2810,6 +2810,62 @@ impl Engine {
             }
         }
 
+        // The large-signal expression carries the bias current. AC=, when
+        // present, selects the thermal conductance as for a scalar resistor.
+        for resistor in circuit.behavioral_resistors.values() {
+            let control = &resistor.conductance;
+            let name = &control.name;
+            if !resistor.noise.enabled || circuit.device_is_noiseless(name) {
+                continue;
+            }
+            let np = control.node_pos;
+            let nn = control.node_neg;
+            if np == nn {
+                continue;
+            }
+            if control.is_frequency_dependent() && resistor.ac_resistance.is_none() {
+                return Err(SimulationError::Circuit(format!(
+                    "Resistor '{name}' has a frequency-dependent resistance: specify AC= for thermal noise or NOISY=0"
+                )));
+            }
+            let g = control
+                .clone()
+                .evaluate(dc_solution, circuit.small_signal_time)
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+            let small_signal_g = resistor.ac_resistance.map_or(g, Value::recip);
+            let Some(resistance) = Self::noise_resistance_from_conductance(name, small_signal_g)?
+            else {
+                continue;
+            };
+            let mut thermal = NoiseSource::thermal(name.clone(), np, nn, resistance);
+            thermal.temperature_offset = resistor.noise.temperature_offset;
+            if let Some(temperature) = resistor.noise.absolute_temperature {
+                absolute_temperatures.insert(thermal.identity.clone(), temperature);
+            }
+            noise_sources.push(thermal);
+            if let Some(flicker) = resistor.noise.flicker
+                && flicker.coefficient != 0.
+            {
+                let current = g
+                    * (Self::noise_node_voltage(dc_solution, np)
+                        - Self::noise_node_voltage(dc_solution, nn));
+                if current != 0. || flicker.af <= 0. {
+                    let mut source = NoiseSource::flicker_with_frequency_exponent(
+                        name.clone(),
+                        np,
+                        nn,
+                        flicker.coefficient,
+                        flicker.af,
+                        flicker.ef,
+                        current,
+                    )
+                    .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(name, "FN"));
+                    source.parameter_exponent = flicker.binary_scale;
+                    noise_sources.push(source);
+                }
+            }
+        }
+
         // Thermal and flicker fluctuations share the same AC branch equation.
         // Flicker uses the retained DC current, even with an AC override.
         for i in 0..circuit.resistor_branches.len() {

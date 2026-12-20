@@ -337,8 +337,7 @@ impl Engine {
         {
             adopted.veriloga_point_time = state_time;
         }
-        #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
-        let _ = state_time;
+        adopted.small_signal_time = state_time;
         adopted
             .finish_veriloga_equilibrium_operating_point(physical)
             .map_err(SimulationError::Circuit)?;
