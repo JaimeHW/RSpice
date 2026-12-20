@@ -298,13 +298,33 @@ impl AtomicArtifactSet {
         Ok(())
     }
 
-    pub(crate) fn commit_impl<H>(
-        mut self,
+    /// Deliver a final receipt to a stream after every file has committed.
+    /// A failed stream write rolls the files back while predecessors are
+    /// still available. Bytes already accepted by the stream are irreversible.
+    /// As with [Self::commit], a later cleanup failure is reported separately
+    /// as [AtomicArtifactSetError::Finalize].
+    pub fn commit_with_receipt(
+        self,
+        stream: &Path,
+        deliver: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), AtomicArtifactSetError<io::Error>> {
+        self.commit_and_deliver(&mut AmbientFaults, || {
+            deliver().map_err(|error| (stream.to_owned(), error))
+        })
+    }
+
+    pub(crate) fn commit_impl<H: FaultHooks>(
+        self,
         hooks: &mut H,
-    ) -> Result<(), AtomicArtifactSetError<io::Error>>
-    where
-        H: FaultHooks,
-    {
+    ) -> Result<(), AtomicArtifactSetError<io::Error>> {
+        self.commit_and_deliver(hooks, || Ok(()))
+    }
+
+    fn commit_and_deliver(
+        mut self,
+        hooks: &mut impl FaultHooks,
+        deliver: impl FnOnce() -> Result<(), (PathBuf, io::Error)>,
+    ) -> Result<(), AtomicArtifactSetError<io::Error>> {
         let mut members = std::mem::take(&mut self.members);
         let manifest_index = self.manifest.as_ref().map(|_| members.len());
         members.extend(self.manifest.take());
@@ -385,6 +405,13 @@ impl AtomicArtifactSet {
             }
         }
 
+        if let Err((destination, error)) = deliver() {
+            return Err(AtomicArtifactSetError::Commit {
+                destination,
+                outcome: rollback(&mut members),
+                source: AtomicArtifactError::Write(error),
+            });
+        }
         let mut failures = discard_predecessor_snapshot_failures(&mut members);
         if let Err(error) = sync_member_parents(&members) {
             failures.push(error);
@@ -764,6 +791,46 @@ mod tests {
                 "publish {attempt} left predecessor snapshots: {leaked:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_stream_receipt_sees_every_member_then_restores_the_set() {
+        for preexisting in [false, true] {
+            let directory = TestDirectory::new("receipt");
+            let paths = member_paths(&directory, 3);
+            seed_set(&paths, preexisting);
+            let mut set = AtomicArtifactSet::new();
+            stage_all(&mut set, &paths, &mut AmbientFaults).unwrap();
+            let error = set
+                .commit_with_receipt(Path::new("stdout"), || {
+                    for (index, path) in paths.iter().enumerate() {
+                        assert_eq!(std::fs::read_to_string(path)?, format!("new {index}"));
+                    }
+                    Err(io::ErrorKind::BrokenPipe.into())
+                })
+                .expect_err("the failed receipt must fail publication");
+            assert!(matches!(error, AtomicArtifactSetError::Commit {
+                destination,
+                outcome: RollbackOutcome::PredecessorsRestored,
+                source: AtomicArtifactError::Write(source)
+            } if destination == Path::new("stdout") && source.kind() == io::ErrorKind::BrokenPipe));
+            assert_set_unpublished(&paths, preexisting);
+            assert_no_snapshots(&directory);
+        }
+    }
+
+    #[test]
+    fn a_receipt_is_never_delivered_when_commit_fails() {
+        let directory = TestDirectory::new("no-receipt");
+        let paths = member_paths(&directory, 2);
+        seed_set(&paths, true);
+        let mut set = AtomicArtifactSet::new();
+        stage_all(&mut set, &paths, &mut AmbientFaults).unwrap();
+        let mut hooks = InjectSetFault::new(FaultPoint::Replace, Some(1));
+        set.commit_and_deliver(&mut hooks, || panic!("receipt published before commit"))
+            .expect_err("replacement must fail");
+        assert_set_unpublished(&paths, true);
+        assert_no_snapshots(&directory);
     }
 
     #[test]
