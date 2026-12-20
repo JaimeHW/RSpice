@@ -629,9 +629,9 @@ impl CircuitData {
     }
 
     /// Whether the native storage interpolation bound can also cover this
-    /// circuit's analog loads. A Verilog-A conductance needs Newton assembly
-    /// but stores no charge. Keep stateful models, junction limiting and
-    /// mixed analog feedback on their own timestep controls.
+    /// circuit's analog loads. A Verilog-A `ddt` charge has the same
+    /// charge and companion history as a native capacitor. Other operators,
+    /// junction limiting and mixed feedback have their own timestep controls.
     pub(crate) fn supports_native_storage_interpolation(&self) -> bool {
         if self.has_native_nonlinear_devices() || self.has_xyce_core_inductors() {
             return false;
@@ -647,7 +647,16 @@ impl CircuitData {
                 .iter()
                 .any(crate::xspice::verilog::MixedSignalHost::meets_analog_solution)
             || self.veriloga_devices.iter().any(|device| {
-                device.limits_newton_steps() || !device.analog_operator_inventory().is_empty()
+                device.limits_newton_steps()
+                    || match device.analog_operator_inventory().as_slice() {
+                        [] => false,
+                        ["ddt"] => {
+                            device.num_terminals() != 2
+                                || device.num_internal_nodes() != 0
+                                || device.num_branch_unknowns() != 0
+                        }
+                        _ => true,
+                    }
             })
         {
             return false;

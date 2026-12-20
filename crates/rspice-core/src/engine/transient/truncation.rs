@@ -95,6 +95,33 @@ pub(super) struct ChargeSamples {
     pub cq_prev: Value,
 }
 
+/// Convert the voltage tolerance to a charge tolerance for a Verilog-A
+/// one-port. The secant ΔQ/ΔV is exactly C for a linear capacitor, including
+/// a floating one. The last Newton load already produced the charges.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Copy)]
+pub(super) struct ChargeInterpolation<'a> {
+    pub relative: Value,
+    pub voltage_abstol: Value,
+    pub accepted: &'a [Value],
+    pub candidate: &'a [Value],
+}
+
+#[cfg(feature = "veriloga")]
+impl ChargeInterpolation<'_> {
+    fn voltage_scale(&self, device: &crate::device::veriloga::VerilogADevice) -> Option<Value> {
+        if device.num_terminals() != 2 {
+            return None;
+        }
+        let p = device.node_for_terminal(0);
+        let n = device.node_for_terminal(1);
+        let change = (Engine::differential_voltage(self.candidate, p, n)
+            - Engine::differential_voltage(self.accepted, p, n))
+        .abs();
+        (change > 0.0).then(|| self.voltage_abstol / change)
+    }
+}
+
 /// What one Verilog-A implementation route answers about the charges it owns.
 ///
 /// The three cases are not interchangeable, and collapsing them into an
@@ -2609,6 +2636,7 @@ impl Engine {
     pub(super) fn veriloga_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
+        #[cfg(feature = "veriloga")] interpolation: Option<ChargeInterpolation<'_>>,
         step: TruncationStep,
         accepted_dt_prev: Value,
         accepted_dt_prev_prev: Value,
@@ -2647,6 +2675,7 @@ impl Engine {
             } else {
                 match Self::runtime_veriloga_ngspice_truncation_limit(
                     circuit,
+                    interpolation,
                     step,
                     accepted_dt_prev,
                     accepted_dt_prev_prev,
@@ -2699,6 +2728,7 @@ impl Engine {
     #[cfg(feature = "veriloga")]
     pub(super) fn runtime_veriloga_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
+        interpolation: Option<ChargeInterpolation<'_>>,
         step: TruncationStep,
         accepted_dt_prev: Value,
         accepted_dt_prev_prev: Value,
@@ -2745,6 +2775,9 @@ impl Engine {
         let mut limit = 2.0 * dt;
 
         let mut walk = |device: &crate::device::veriloga::VerilogADevice| {
+            // Most conductances have no charge. Compute the port swing once,
+            // on the first actual charge, then share it across the rows.
+            let mut voltage_scale = None;
             device.visit_dynamic_charges(&mut |charge| {
                 let RuntimeDynamicCharge {
                     current: q_curr,
@@ -2767,14 +2800,28 @@ impl Engine {
                         cq_prev,
                     },
                 );
-                let Some(branch_limit) = truncation.limit(ChargeSamples {
-                    q_curr,
-                    q_prev,
-                    q_prev_prev,
-                    q_prev_prev_prev,
-                    cq_curr,
-                    cq_prev,
-                }) else {
+                // With no resolved port swing, use the same absolute charge
+                // floor as the endpoint LTE estimate.
+                let budget = interpolation.map(|budget| {
+                    let absolute = voltage_scale
+                        .get_or_insert_with(|| budget.voltage_scale(device))
+                        .map(|scale| scale * (q_curr - q_prev).abs())
+                        .filter(|charge| charge.is_finite() && *charge > 0.)
+                        .unwrap_or(tolerances.reltol * tolerances.charge_abstol);
+                    (budget.relative, absolute)
+                });
+                let Some(branch_limit) = truncation.storage_limit(
+                    budget,
+                    1.0,
+                    ChargeSamples {
+                        q_curr,
+                        q_prev,
+                        q_prev_prev,
+                        q_prev_prev_prev,
+                        cq_curr,
+                        cq_prev,
+                    },
+                ) else {
                     return;
                 };
                 limit = limit.min(branch_limit);
@@ -3165,6 +3212,8 @@ impl Engine {
             Self::veriloga_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
+                #[cfg(feature = "veriloga")]
+                None,
                 TruncationStep {
                     method,
                     trap_order,
@@ -5000,6 +5049,7 @@ R2 b 0 1k
         let dt = 1.0e-9;
         let limit = Engine::runtime_veriloga_ngspice_truncation_limit(
             &circuit,
+            None,
             TruncationStep {
                 method: IntegrationMethod::Trapezoidal,
                 trap_order: 1,

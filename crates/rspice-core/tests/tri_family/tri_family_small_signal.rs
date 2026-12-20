@@ -31,12 +31,11 @@ const OUTPUT_NOISE: f64 = 4.144e-18;
 
 /// Accepted transient points for a native 1 pF capacitor at each reltol.
 ///
-/// Re-measured, [135, 217, 598] -> [135, 167, 472], when the default dialect
-/// stopped solving every breakpoint landing at order one. The deck's twenty
-/// PULSE corners are landed trapezoidally now, so the steps into them carry
-/// the second-order truncation error the controller already budgets for
-/// every other step, and fewer of them are needed at the tighter tolerances.
-const NATIVE_CAP_POINTS: [usize; 3] = [135, 167, 472];
+/// Bounding linear interpolation between trapezoidal endpoints raised the
+/// counts from [135, 167, 472]. At reltol 1e-5 the worst midpoint error
+/// fell from 2.47 mV to 0.63 mV. Both representations are checked against
+/// the piecewise RC solution below.
+const NATIVE_CAP_POINTS: [usize; 3] = [165, 313, 1161];
 const RELTOLS: [&str; 3] = ["1e-2", "1e-3", "1e-5"];
 
 //=============================================================================
@@ -370,11 +369,38 @@ fn event_driven_nodes_hold_their_dc_level_through_an_ac_sweep() {
 // Truncation-error authority of an authored charge
 //=============================================================================
 
+/// Exact response to each linear PULSE segment. Time is in ns, so the
+/// unloaded time constant is 1. The authored shunt reduces both the gain
+/// and the time constant by the same factor.
+fn rc_voltage(time: f64, gain: f64) -> f64 {
+    let mut remaining = time * 1e9;
+    let mut voltage = 0.0;
+    while remaining > 0.0 {
+        for (duration, start, slope) in [
+            (1.0, 0.0, 1.0),
+            (10.0, 1.0, 0.0),
+            (1.0, 1.0, -1.0),
+            (8.0, 0.0, 0.0),
+        ] {
+            let h = remaining.min(duration);
+            let initial = gain * (start - slope * gain);
+            voltage = initial + gain * slope * h + (voltage - initial) * (-h / gain).exp();
+            remaining -= h;
+            if remaining <= 0.0 {
+                break;
+            }
+        }
+    }
+    voltage
+}
+
 /// The same RC step response with the capacitance supplied natively or by an
 /// authored `ddt`, swept over three reltols.
 fn charge_step_points(authored: Option<&ModelFile>) -> [usize; 3] {
     let mut points = [0usize; 3];
-    for (slot, reltol) in points.iter_mut().zip(RELTOLS) {
+    // Check the solver endpoints and the linear trace between them in volts.
+    let limits = [(0.010, 0.015), (0.005, 0.010), (0.00025, 0.00075)];
+    for ((slot, reltol), (endpoint, midpoint)) in points.iter_mut().zip(RELTOLS).zip(limits) {
         let (element, include) = match authored {
             Some(model) => (
                 "x1 out 0 m r=1e12 c=1p".to_string(),
@@ -391,11 +417,32 @@ fn charge_step_points(authored: Option<&ModelFile>) -> [usize; 3] {
              {include}.end\n"
         );
         let netlist = Netlist::parse(&deck).expect("charge deck parses");
-        *slot = Engine::default()
+        let result = Engine::default()
             .run_tran(&netlist, 100e-9, 5e-9)
-            .unwrap_or_else(|error| panic!("reltol {reltol}: {error}"))
-            .time
-            .len();
+            .unwrap_or_else(|error| panic!("reltol {reltol}: {error}"));
+        *slot = result.time.len();
+        let out = result.try_voltage_waveform_named("out").unwrap();
+        assert_eq!(out.len(), result.time.len());
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert_eq!(result.time.first(), Some(&0.0));
+        assert_eq!(result.time.last(), Some(&100e-9));
+        assert!(result.time.iter().all(|t| (0.0..=100e-9).contains(t)));
+        assert!(result.time.windows(2).all(|pair| pair[0] < pair[1]));
+        let gain = if authored.is_some() {
+            1.0 / (1.0 + 1e3 / 1e12)
+        } else {
+            1.0
+        };
+        let mut worst = (out[0].abs(), 0.0_f64);
+        for (t, v) in result.time.windows(2).zip(out.windows(2)) {
+            worst.0 = worst.0.max((v[1] - rc_voltage(t[1], gain)).abs());
+            let mid = rc_voltage(0.5 * (t[0] + t[1]), gain);
+            worst.1 = worst.1.max((0.5 * (v[0] + v[1]) - mid).abs());
+        }
+        assert!(
+            worst.0 <= endpoint && worst.1 <= midpoint,
+            "{element}, reltol {reltol}: endpoint and midpoint errors {worst:?} V"
+        );
     }
     points
 }

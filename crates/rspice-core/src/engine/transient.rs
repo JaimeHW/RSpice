@@ -7366,21 +7366,25 @@ impl Engine {
         // native storage as an independent source, even though the bridge
         // participates in Newton. Keep compact models and switches on
         // their existing grids for ordinary driven nonlinear circuits.
-        let passive_interpolation_relative = (self.config.spice_dialect
-            == SpiceDialect::BestAvailable
-            && locked_grid.is_none()
-            && (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
+        let native_storage = !circuit.capacitors.is_empty() || !circuit.inductors.is_empty();
+        let adaptive_storage =
+            self.config.spice_dialect == SpiceDialect::BestAvailable && locked_grid.is_none();
+        let smooth_storage = adaptive_storage
+            && (native_storage || circuit.has_any_veriloga_devices())
             && (is_strictly_linear_transient
                 || (circuit.supports_native_storage_interpolation()
-                    && !Self::xspice_state_escapes_device_truncation(&circuit))
-                || uic_requested
-                || !netlist.initial_conditions.is_empty()
-                || circuit
-                    .capacitors
-                    .ic
-                    .iter()
-                    .chain(&circuit.inductors.ic)
-                    .any(Option::is_some)))
+                    && !Self::xspice_state_escapes_device_truncation(&circuit)));
+        let passive_interpolation_relative = (smooth_storage
+            || (adaptive_storage
+                && native_storage
+                && (uic_requested
+                    || !netlist.initial_conditions.is_empty()
+                    || circuit
+                        .capacitors
+                        .ic
+                        .iter()
+                        .chain(&circuit.inductors.ic)
+                        .any(Option::is_some))))
         .then(|| transient_lte_reltol.powf(2. / 3.));
         // A segment run from a live image (a PSS event-shooting traversal)
         // continues the run the image was captured from: its locked mesh
@@ -12273,6 +12277,15 @@ impl Engine {
                 Self::veriloga_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
+                    #[cfg(feature = "veriloga")]
+                    interpolation_relative
+                        .filter(|_| smooth_storage)
+                        .map(|relative| truncation::ChargeInterpolation {
+                            relative,
+                            voltage_abstol: transient_lte_abstol,
+                            accepted: &solution,
+                            candidate: &new_solution,
+                        }),
                     TruncationStep {
                         method: current_method,
                         trap_order: step_trap_order,
@@ -13179,6 +13192,8 @@ impl Engine {
                             Self::veriloga_ngspice_truncation_limit(
                                 &circuit,
                                 &new_solution,
+                                #[cfg(feature = "veriloga")]
+                                None,
                                 TruncationStep {
                                     method: current_method,
                                     trap_order: accepted_step_trap_order,
