@@ -316,6 +316,9 @@ pub(super) fn resolve_output_path(
     let Some(path) = output else {
         return Ok(None);
     };
+    if path.as_os_str() == "-" {
+        return Ok(Some(path));
+    }
     let Some(dir) = config.output.output_directory.as_ref() else {
         return Ok(Some(path));
     };

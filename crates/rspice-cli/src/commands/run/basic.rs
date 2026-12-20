@@ -794,7 +794,7 @@ pub(super) fn run_transient(
     };
     let internal_max_step = maximum_step(tstop)?;
 
-    let pb = if ctx.quiet {
+    let pb = if ctx.quiet || crate::observability::machine_diagnostics() {
         indicatif::ProgressBar::hidden()
     } else if ctx.show_progress {
         // The engine reports its completed fraction at the abort-poll
@@ -1094,6 +1094,12 @@ fn finish_stored_transient(
     let mut keep = !ctx.args.no_store;
     match written {
         Ok(()) => {}
+        // A redirected stream has no sibling store to preserve on a broken
+        // or full output device. Return the actual stdout error.
+        Err(error) if !stopped && super::stdout_table(ctx.args) => {
+            let _ = stored.rows.publish(None, false);
+            return Err(error);
+        }
         Err(error) if stopped || error.is_storage_full() => {
             crate::observability::diagnostic(
                 "results_store_output_incomplete",

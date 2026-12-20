@@ -205,7 +205,11 @@ pub(super) fn batch_text(
         ),
         ControlPresentationKind::Ignored(reason) => {
             if !quiet {
-                crate::console::diagnostic_line(format_args!("Warning: {reason}"));
+                crate::observability::diagnostic(
+                    "control_ignored",
+                    None,
+                    format_args!("Warning: {reason}"),
+                );
             }
             return Ok(());
         }

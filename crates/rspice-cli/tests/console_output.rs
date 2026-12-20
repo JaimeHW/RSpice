@@ -124,6 +124,152 @@ fn simulation_output_failures_preserve_existing_artifacts() {
 }
 
 #[test]
+fn stdout_tables_are_byte_identical_to_files_without_a_dash_file_or_store() {
+    let directory = common::test_dir("tables with spaces Ω");
+    for analysis in [".op", ".tran 100n 1u", ".dc V1 0 1 0.2", ".ac lin 4 1k 4k"] {
+        std::fs::write(
+            directory.join("déck 1.cir"),
+            format!("* stream\nV1 out 0 DC 1 AC 1\nR1 out 0 1k\n{analysis}\n.end\n"),
+        )
+        .unwrap();
+        for format in ["csv", "tsv"] {
+            let run = |path: &str| {
+                Command::new(env!("CARGO_BIN_EXE_rspice"))
+                    .args([
+                        "run",
+                        "déck 1.cir",
+                        "-o",
+                        path,
+                        "-f",
+                        format,
+                        "--summary",
+                        "résumé.json",
+                        "--no-store",
+                    ])
+                    .current_dir(&directory)
+                    .output()
+                    .unwrap()
+            };
+            let file = run("./-");
+            assert!(file.status.success(), "{file:?}");
+            let expected = std::fs::read(directory.join("-")).unwrap();
+            std::fs::remove_file(directory.join("-")).unwrap();
+            let stream = run("-");
+            assert!(stream.status.success(), "{stream:?}");
+            assert!(!expected.is_empty());
+            assert_eq!(stream.stdout, expected, "{analysis} {format}");
+            let summary = common::read_json(&directory.join("résumé.json"));
+            assert_eq!(summary["outputs"], serde_json::json!(["-"]));
+            assert_eq!(summary["stores"], serde_json::json!([]));
+            for name in ["-", "-.rsr", "-.hdl.log"] {
+                assert!(!directory.join(name).exists(), "{name}");
+            }
+            assert_io_error(&closed_stdout(
+                &directory,
+                &["run", "déck 1.cir", "-o", "-", "-f", format],
+            ));
+        }
+    }
+}
+
+#[test]
+fn reject_competing_or_multi_table_streams_before_any_publication() {
+    let directory = common::test_dir("multiple_tables");
+    for (body, extra) in [
+        (".op", &["--summary", "-"][..]),
+        (".op", &["--meas-file", "-"]),
+        (".op", &["--report-format", "junit", "--report-file", "-"]),
+        (".op\n.tran 1n 9n", &[]),
+        (".tran 1n 9n\n.fft v(out)", &[]),
+        (".step param r 1 2 1\n.op", &[]),
+        (".control\nop\nprint v(out)\n.endc", &[]),
+        (".op\n.alter second\nV1 out 0 2", &[]),
+    ] {
+        std::fs::write(
+            directory.join("deck.cir"),
+            format!("* reject\n.param r=1\nV1 out 0 1\nR1 out 0 1k\n{body}\n.end\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args(["run", "deck.cir", "-o", "-", "-f", "csv"])
+            .args(extra)
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{body}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("stdout"),
+            "{output:?}"
+        );
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn machine_timing_and_hdl_records_leave_the_payload_parseable() {
+    let directory = common::test_dir("machine_streams");
+    std::fs::write(
+        directory.join("mixed.cir"),
+        include_str!("fixtures/cli_release/mixed.cir"),
+    )
+    .unwrap();
+    let code = include_str!("fixtures/cli_release/talker.va").replace(
+        "$display(\"t=%0t\", $time);",
+        "$display(\"hello\"); $error(\"failed check\");",
+    );
+    std::fs::write(directory.join("talker.va"), code).unwrap();
+    for payload in [&["--summary", "-"][..], &["-o", "-", "-f", "csv"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args([
+                "--error-format",
+                "json",
+                "run",
+                "mixed.cir",
+                "--timings",
+                "-",
+            ])
+            .args(payload)
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&output.stderr)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let error = records.last().unwrap();
+        assert_eq!(error["error"]["category"], "verification");
+        assert!(records.iter().all(|r| r["run_id"] == error["run_id"]));
+        assert!(
+            records
+                .iter()
+                .any(|r| r["schema"] == "rspice.timings"
+                    && r["timings"]["run_id"] == error["run_id"])
+        );
+        for message in ["hello", "failed check"] {
+            assert!(
+                records.iter().any(|r| r["diagnostic"]["code"] == "hdl"
+                    && r["diagnostic"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(message)),
+                "{records:?}"
+            );
+        }
+        if payload[0] == "--summary" {
+            let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(doc["accepted"], false);
+            assert_eq!(doc["run_id"], error["run_id"]);
+        } else {
+            assert!(output.stdout.starts_with(b"time,"), "{output:?}");
+        }
+        assert!(!directory.join("-.hdl.log").exists());
+    }
+}
+
+#[test]
 fn authored_control_print_propagates_broken_pipe_without_publishing_partial_results() {
     let directory = common::test_dir("control_pipe");
     std::fs::write(

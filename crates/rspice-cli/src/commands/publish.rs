@@ -339,6 +339,14 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
+    if destinations::claim_stdout(path).map_err(joining_error)? {
+        let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+        write(&mut writer).map_err(AtomicArtifactError::Write)?;
+        return writer.flush().map_err(|source| AtomicArtifactError::Flush {
+            operation: rspice_output::FlushOperation::FlushBuffer,
+            source,
+        });
+    }
     destinations::claim(path).map_err(joining_error)?;
     claimed_artifact(path, write)
 }

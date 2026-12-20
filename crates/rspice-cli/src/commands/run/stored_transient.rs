@@ -345,7 +345,10 @@ pub(super) fn run_with<T: StoreRunEnd>(
 ) -> Result<(StoredTransient, T), CliError> {
     // A control script can choose its transient namespace at runtime. Check
     // it before even opening an earlier segment for an in-place resume.
-    if let Some(output) = ctx.next_output_path("tran") {
+    if let Some(output) = ctx
+        .next_output_path("tran")
+        .filter(|_| !super::stdout_table(ctx.args))
+    {
         reserve_store(&output, !ctx.args.no_store)?;
     }
     let appended = match resume {
@@ -382,7 +385,10 @@ pub(super) fn run_with<T: StoreRunEnd>(
     };
     if !store.in_place {
         store.fingerprint = end.checkpoint_fingerprint();
-        if let Some(output) = ctx.next_output_path("tran") {
+        if let Some(output) = ctx
+            .next_output_path("tran")
+            .filter(|_| !super::stdout_table(ctx.args))
+        {
             match publication_lock(&store_path_beside(&output)) {
                 Ok(lock) => store.publication = Some(lock),
                 Err(error) => {
@@ -451,7 +457,11 @@ pub(super) fn run_with<T: StoreRunEnd>(
 
 /// A new store for a run, under a private name beside its output.
 fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
-    let store = RunStore::create(ctx.output.as_deref())?;
+    let store = RunStore::create(
+        ctx.output
+            .as_deref()
+            .filter(|_| !super::stdout_table(ctx.args)),
+    )?;
     let segment = store.dir.join(StoreDir::segment_name(0));
     let io = match FileIo::create(&segment) {
         Ok(io) => io,
@@ -3063,7 +3073,7 @@ impl RunStore {
             // The store a resumed run appended to is already beside its output.
             return Ok(keep.then_some(self.dir));
         }
-        let Some(output) = output.filter(|_| keep) else {
+        let Some(output) = output.filter(|path| keep && path.as_os_str() != "-") else {
             self.discard();
             return Ok(None);
         };

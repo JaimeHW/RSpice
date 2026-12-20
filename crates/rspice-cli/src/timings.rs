@@ -161,16 +161,25 @@ impl RunTimings {
             self.drain_engine(state);
             document = report(state, command, netlist, total);
         });
-        let mut text =
-            serde_json::to_string_pretty(&document).map_err(|error| CliError::InternalError {
-                message: format!("failed to serialize --timings: {error}"),
-            })?;
+        let stderr = destination.as_os_str() == "-";
+        let mut text = if stderr && crate::observability::machine_diagnostics() {
+            serde_json::to_string(&crate::observability::envelope(
+                "rspice.timings",
+                json!({"timings": document}),
+            ))
+        } else {
+            serde_json::to_string_pretty(&document)
+        }
+        .map_err(|error| CliError::InternalError {
+            message: format!("failed to serialize --timings: {error}"),
+        })?;
         text.push('\n');
-        if destination.as_os_str() == "-" {
+        if stderr {
             use std::io::Write as _;
-            std::io::stderr()
-                .write_all(text.as_bytes())
-                .map_err(|error| CliError::output_error(destination, error))
+            let mut err = std::io::stderr().lock();
+            err.write_all(text.as_bytes())
+                .and_then(|_| err.flush())
+                .map_err(|error| CliError::output_error(Path::new("stderr"), error))
         } else if sources_known {
             crate::commands::publish::claimed_artifact(destination, |writer| {
                 writer

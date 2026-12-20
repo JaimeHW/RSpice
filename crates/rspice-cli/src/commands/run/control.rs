@@ -90,10 +90,11 @@ pub(super) fn run(
                             warning.line,
                         )
                     });
-                    crate::console::diagnostic_line(format_args!(
-                        "Warning: {origin}: {}",
-                        warning.message
-                    ));
+                    crate::observability::diagnostic(
+                        "control_warning",
+                        Some(warning.line),
+                        format_args!("Warning: {origin}: {}", warning.message),
+                    );
                 }
             }
             let Some(command) = command else {

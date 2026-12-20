@@ -82,10 +82,14 @@ pub(in crate::commands::run) fn run_xyce_sensitivity(
         return Ok(());
     }
     if let Some(analysis) = uncomputed_sensitivity_analysis(ctx) {
-        crate::console::diagnostic_line(format_args!(
-            "Warning: .SENS in a {analysis} deck asks for {analysis} sensitivities, which are \
+        crate::observability::diagnostic(
+            "xyce_sensitivity_skipped",
+            None,
+            format_args!(
+                "Warning: .SENS in a {analysis} deck asks for {analysis} sensitivities, which are \
              not computed; the .SENS card is skipped"
-        ));
+            ),
+        );
         return Ok(());
     }
     if !ctx.quiet {

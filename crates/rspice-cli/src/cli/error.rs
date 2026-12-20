@@ -847,6 +847,14 @@ pub(crate) fn map_atomic_output_error(
     error: AtomicArtifactError<CliError>,
 ) -> CliError {
     match error {
+        AtomicArtifactError::Write(CliError::OutputError { source, .. })
+        | AtomicArtifactError::Flush { source, .. }
+            if path.as_os_str() == "-"
+                && crate::commands::publish::destinations::current()
+                    .is_some_and(|d| d.wrote_stdout()) =>
+        {
+            CliError::output_error(Path::new("stdout"), source)
+        }
         AtomicArtifactError::Write(error) => error,
         // Flushing the last bytes can fill the disk as writing them can; the destination is
         // untouched either way, so it is the same full disk.

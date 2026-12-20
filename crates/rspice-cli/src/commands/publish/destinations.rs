@@ -41,6 +41,7 @@ pub(crate) struct Destinations {
 
 #[derive(Default)]
 struct State {
+    stdout: Option<StreamClaim>,
     paths: HashMap<PathBuf, Role>,
     declared: HashMap<PathBuf, Role>,
     sources: HashSet<PathBuf>,
@@ -49,6 +50,12 @@ struct State {
     directories: HashSet<PathBuf>,
     checkpoint_inputs: HashMap<PathBuf, bool>,
     collision: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum StreamClaim {
+    Reserved,
+    Written,
 }
 
 impl State {
@@ -294,6 +301,17 @@ pub(crate) fn enter(registry: Arc<Destinations>) -> DestinationScope {
 }
 
 impl Destinations {
+    pub(crate) fn reserve_stdout(&self) -> Result<(), CliError> {
+        self.lock()?.stdout = Some(StreamClaim::Reserved);
+        Ok(())
+    }
+
+    pub(crate) fn wrote_stdout(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| matches!(s.stdout, Some(StreamClaim::Written)))
+    }
+
     /// Protect the root and configuration before the parser can fail. Once
     /// parsed, the engine adds the dependency graph for each coordinate.
     pub(crate) fn protect_inputs(
@@ -447,6 +465,26 @@ pub(crate) fn protect(source: &Path) -> Result<(), CliError> {
 
 pub(crate) fn refuse_declared(path: &Path) -> Result<(), CliError> {
     current().map_or(Ok(()), |registry| registry.refuse_declared(path))
+}
+
+/// A bare dash has stream semantics only inside a run which explicitly
+/// reserved stdout for its one table. A path such as ./- remains a file.
+pub(super) fn claim_stdout(path: &Path) -> Result<bool, CliError> {
+    if path.as_os_str() != "-" {
+        return Ok(false);
+    }
+    let Some(registry) = current() else {
+        return Ok(false);
+    };
+    let mut state = registry.lock()?;
+    match state.stdout {
+        None => Ok(false),
+        Some(StreamClaim::Reserved) => {
+            state.stdout = Some(StreamClaim::Written);
+            Ok(true)
+        }
+        Some(StreamClaim::Written) => state.reject("cannot send multiple tables to stdout".into()),
+    }
 }
 
 pub(crate) fn claim(path: &Path) -> Result<(), CliError> {

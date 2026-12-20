@@ -432,7 +432,18 @@ pub(super) fn preflight_deck(
     let canonical_plan =
         DeckPlan::from_netlist_with_abort(netlist, &resource_limits, &crate::abort::ProcessAbort)
             .map_err(|error| map_deck_plan_error(error, args))?;
-    let output = resolve_output_path(args.output.clone(), config)?;
+    if stdout_table(args)
+        && (!canonical_plan.axes().is_empty()
+            || netlist.analyses.len() > 1
+            || !netlist.fft_analyses.is_empty()
+            || netlist.control_script.is_some()
+            || run_label.is_some())
+    {
+        return Err(stream_error(
+            "-o - requires one stdout table without run axes, post-processing files or a control script",
+        ));
+    }
+    let output = resolve_output_path(args.output.clone(), config)?.filter(|_| !stdout_table(args));
     if canonical_plan.axes().is_empty() {
         reserve_outputs(
             netlist,
@@ -629,7 +640,7 @@ pub(super) fn build_observed_engine(
     // Only the engine executing this coordinate owns this sink. Compiler
     // and solver workers inherit the same Arc through the core config.
     let console = std::sync::Arc::<crate::console::HdlConsole>::default();
-    console.set_stdout_is_payload(args.summary.as_deref() == Some(std::path::Path::new("-")));
+    console.set_stdout_is_payload(stdout_payload(args));
     let mut resolved = build_sim_config(args, config, netlist);
     resolved.hdl.output = Some(console.clone());
     let compiler = args.warnings.clone();

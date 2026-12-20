@@ -431,7 +431,7 @@ pub struct RunArgs {
     #[arg(value_name = "NETLIST")]
     pub input: PathBuf,
 
-    /// Output file for simulation results
+    /// Output file, or - for one CSV or TSV table on stdout. Use ./- for a literal dash.
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 

@@ -38,7 +38,7 @@ cargo install --path crates/rspice-cli   # puts rspice on PATH
 | Option | Effect |
 | :--- | :--- |
 | `-v`, `--verbose` | More console detail, and debug logging unless `--log-level` is set |
-| `-q`, `--quiet` | Suppress all non-error output |
+| `-q`, `--quiet` | Suppress progress and routine logs. Requested data, script prints, HDL output and errors remain visible |
 | `--config FILE` | Use this configuration file instead of the user and project files |
 | `--log-level LEVEL` | `off`, `error`, `warn`, `info`, `debug` or `trace`; overrides `--verbose` and `RUST_LOG` |
 | `--log-format FORMAT` | `text` (default) or `json` log records on stderr |
@@ -281,9 +281,9 @@ error. Analog `$stop` ends the simulation with a reason and exit 0. An HDL
 `$error` lets the simulation continue and `$fatal` ends it. A violated
 `.ASSERT` at `LEVEL=ERROR` or an assertion that cannot be evaluated also
 gives exit 3. Results are kept, and the text report ends with one row per
-violated assertion. With `-o`, the
-designs' console transcript is also written as `<output stem>.hdl.log`; when
-`--summary -` reserves stdout, design text goes to stderr. With `--error-format json`,
+violated assertion. With `-o FILE`, the designs' console transcript is also
+written as `<output stem>.hdl.log`. When `--summary -` or `-o -` reserves
+stdout, design text goes to stderr. With `--error-format json`,
 the CLI wraps that text in diagnostic records.
 
 A testbench's `$fatal` stops only its own run. The summary marks its later
@@ -303,7 +303,8 @@ Output and reports:
 
 | Flag | Effect |
 | :--- | :--- |
-| `-o`, `--output FILE` | Result file; see Output files below |
+| `-o`, `--output FILE` | Result file, or `-` for one CSV or TSV table on stdout |
+| `--no-store` | Discard the working transient store after writing the output |
 | `-f`, `--format FORMAT` | `raw`, `ascii`, `csv`, `tsv`, `json`, `hdf5` or `vcd` (default: `output.format`, else `raw`) |
 | `--save SIGNAL` | Export only these signals, replacing the deck's `.SAVE`, `.PROBE`, `.PRINT` and `.PLOT` selection (repeatable; `V(out)`, `V(a,b)`, `I(v1)`, `@m1[id]`, `all`) |
 | `--expand-buses` | With `-f vcd`, write each digital-bus member as its own one-bit `$var` |
@@ -1158,6 +1159,53 @@ exit code, message and independent outputs that may remain. Publication
 failure alone exits 73 for a file commit or 74 for a write or pipe failure.
 The first Ctrl-C asks for a cooperative stop. A second forces exit. The
 deadline ends when the simulation verdict is fixed, before report publication.
+
+### Streams and storage
+
+Use `rspice run - -o - -f csv < circuit.cir > results.csv` in Bash to read
+one deck from stdin and redirect the table. In PowerShell, use
+`rspice run "my circuit.cir" -o - -f tsv > results.tsv`. A bare dash
+selects the stream. Use `./-` for a file literally named `-`. A table sent
+to stdout bypasses `output.output_directory` and has no sibling transcript or
+persistent store. A simultaneous file summary lists the stream as `"-"`.
+
+Only a single CSV or TSV table can use `-o -`. The CLI rejects control
+scripts, axes, corners, multiple analyses, extra FFT files and variants
+before they run. An operating point has a signal and a value per row.
+For sampled tables, read the axis and columns from the header and check for
+a final `# RSpiceTableLayoutV1` or `# RSpiceTableLayoutV2` record as described
+under [Reserved columns](#reserved-columns). Always check the exit status
+before accepting redirected data. A failed verification can leave a complete
+table. A closed output pipe is an I/O failure.
+
+`--summary -` reserves stdout for one JSON document and excludes `-o -`.
+Use named files for `--report-file` and `--meas-file`. With `--error-format json`,
+read stderr as one JSON object per line. This includes diagnostics, logs,
+HDL text redirected from a reserved stdout, and a `rspice.timings` record
+with its report under `timings` when `--timings -` is selected. A named
+timing file contains the original `rspice-timings/1` document. Correlate the
+records by `run_id`. On error the fatal diagnostic follows the other records.
+
+A transient normally writes a private results store beside the output while
+solving and keeps it as `<output stem>.rsr/`. Without a file output it uses
+the system temporary directory. `--no-store` still needs working space.
+The CLI estimates the minimum data space in bytes as
+`ceil(max(1, span / max_step) × (slots + 1) × 8 × 1.035)`, with one double
+per real-valued slot plus time. Its likely-size estimate uses the smaller
+of the maximum step and a positive print step. Adaptive steps, events and
+metadata can increase this cost. Budget separately for the final waveform,
+staging files, previous files and any checkpoints. The summary's `stores`
+array reports retained paths, rows, events, bytes, digest and stop reason.
+
+With free-space monitoring the run pauses at a 2 GiB reserve. Free space,
+interrupt the run, or use `--timeout` in unattended jobs. If a drive fills
+during a write, inspect the diagnostic for retained chunks. A later run
+cleans up abandoned private stores when it can take their locks. Use
+`convert` to recover a readable prefix from a damaged store. The
+`results_store_unverified` warning means it cannot establish completeness.
+A checkpoint saves the state for resuming the solver. A compatible retained
+store beside the same output allows `--resume` to append there. A run with
+`--no-store` or `-o -` starts its new output at the checkpoint.
 
 ## Configuration file
 

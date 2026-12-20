@@ -161,7 +161,7 @@ pub(super) fn run_monte_carlo(
         ))?;
     }
 
-    let pb = if ctx.quiet {
+    let pb = if ctx.quiet || crate::observability::machine_diagnostics() {
         indicatif::ProgressBar::hidden()
     } else {
         // The engine runs all iterations in one call without progress

@@ -137,6 +137,62 @@ struct DeckOutcome {
     outputs: Vec<PathBuf>,
 }
 
+fn stdout_table(args: &RunArgs) -> bool {
+    args.output.as_deref().is_some_and(|p| p.as_os_str() == "-")
+}
+
+fn stdout_payload(args: &RunArgs) -> bool {
+    stdout_table(args)
+        || args
+            .summary
+            .as_deref()
+            .is_some_and(|p| p.as_os_str() == "-")
+}
+
+fn stream_error(message: &str) -> CliError {
+    CliError::InvalidArgument {
+        message: message.into(),
+        suggestion: Some(
+            "use -o - -f csv for one table, or name separate output files (./- for a literal dash)"
+                .into(),
+        ),
+    }
+}
+
+fn validate_streams(args: &RunArgs, config: &Config) -> Result<(), CliError> {
+    for (flag, path) in [
+        ("--report-file", &args.report_file),
+        ("--meas-file", &args.meas_file),
+    ] {
+        if path.as_ref().is_some_and(|p| p.as_os_str() == "-") {
+            return Err(stream_error(&format!(
+                "{flag} requires a file and cannot share stdout"
+            )));
+        }
+    }
+    if !stdout_table(args) {
+        return Ok(());
+    }
+    if args.summary.as_ref().is_some_and(|p| p.as_os_str() == "-") {
+        return Err(stream_error(
+            "-o - and --summary - cannot both write stdout",
+        ));
+    }
+    let format = match args.format {
+        Some(format) => format,
+        None => parse_format_name(&config.output.format)?,
+    };
+    if !matches!(format, OutputFormat::Csv | OutputFormat::Tsv) {
+        return Err(stream_error(
+            "-o - supports only CSV and TSV text tables on stdout",
+        ));
+    }
+    if args.corners.is_some() {
+        return Err(stream_error("-o - cannot stream a corner set to stdout"));
+    }
+    Ok(())
+}
+
 pub fn execute(
     mut args: RunArgs,
     config: &Config,
@@ -151,7 +207,10 @@ pub fn execute(
     // One record of the files the run's analyses write, for every engine it
     // builds: each analysis card, sweep coordinate and Monte Carlo trial.
     args.hdl_run_files = Some(Default::default());
-    let quiet = quiet || args.summary.as_deref() == Some(std::path::Path::new("-"));
+    validate_streams(&args, config)?;
+    let quiet = quiet || stdout_payload(&args);
+    // A pipe has no sibling directory for a persistent transient store.
+    args.no_store |= stdout_table(&args);
     let verbose = verbose && !quiet;
     let from_stdin = crate::commands::is_stdin(&args.input);
     if !from_stdin && !args.input.exists() {
@@ -174,7 +233,8 @@ pub fn execute(
         };
         crate::commands::vcd_io::expand_buses_needs_vcd("--expand-buses", format)?;
     }
-    let resolved_output = resolve_output_path(args.output.clone(), config)?;
+    let resolved_output =
+        resolve_output_path(args.output.clone(), config)?.filter(|_| !stdout_table(&args));
     let declared: Vec<_> = [
         (
             publish::destinations::Role::RESULT,
@@ -223,6 +283,9 @@ pub fn execute(
     .filter_map(|(role, path)| path.map(|path| (role, path)))
     .collect();
     let (destinations, destination_scope) = publish::destinations::begin(&declared, &report_paths)?;
+    if stdout_table(&args) {
+        destinations.reserve_stdout()?;
+    }
     destinations.protect_inputs(config, &args.input)?;
     let mut write_timings = |sources_known| {
         timings.take().map_or(Ok(()), |(collector, path, input)| {
@@ -264,7 +327,9 @@ fn execute_with_destinations(
     // A run that was killed (rather than cancelled) cannot clean up after
     // itself, so its staging files stay in the output directory. Reclaim the
     // ones whose writer is gone before this run starts staging its own.
-    if let Some(output) = resolve_output_path(args.output.clone(), config)? {
+    if !stdout_table(&args)
+        && let Some(output) = resolve_output_path(args.output.clone(), config)?
+    {
         let directory = output
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -305,6 +370,11 @@ fn execute_with_destinations(
     }
     naming::disambiguate_run_labels(&mut plan);
     let multi_run = plan.len() > 1;
+    if stdout_table(&args) && (multi_run || plan.iter().any(|d| d.label.is_some())) {
+        return Err(stream_error(
+            "-o - cannot stream multiple deck variants to stdout",
+        ));
+    }
     let mut prepared = Vec::with_capacity(plan.len());
     let mut concrete_runs = 0usize;
     for deck in &plan {
@@ -498,6 +568,9 @@ fn execute_with_destinations(
         },
     };
 
+    if stdout_table(&args) && failure.is_none() && !destinations.wrote_stdout() {
+        return Err(stream_error("no table was delivered to stdout"));
+    }
     let publication = publish_run_reports(
         &args,
         config,
@@ -544,7 +617,8 @@ fn publish_run_reports(
         .collect::<Vec<_>>();
     let passed = failure.is_none();
     // Merge the scoped transcripts in plan order, regardless of scheduling.
-    if let Some(output) = resolve_output_path(args.output.clone(), config)?
+    if !stdout_table(args)
+        && let Some(output) = resolve_output_path(args.output.clone(), config)?
         && reports
             .iter()
             .any(|report| !report.checks.transcript.is_empty())
