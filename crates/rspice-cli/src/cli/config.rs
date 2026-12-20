@@ -479,11 +479,13 @@ impl Config {
     }
 
     fn load_optional_layer(path: &std::path::Path) -> Result<Option<ConfigLayer>, ConfigError> {
-        // Only an absent entry permits fallback. Follow an existing symlink in
-        // load_layer so a broken target or access failure cannot erase a layer.
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        // An optional candidate cannot exist under a regular file, e.g. when
+        // $XDG_CONFIG_HOME/rspice is the executable. Follow an existing final
+        // symlink in load_layer so a broken target still fails.
         match std::fs::symlink_metadata(path) {
             Ok(_) => Self::load_layer(path).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
             Err(source) => Err(ConfigError::IoError {
                 path: path.to_path_buf(),
                 source,

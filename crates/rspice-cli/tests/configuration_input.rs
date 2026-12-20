@@ -86,6 +86,33 @@ fn non_unicode_logging_values_report_configuration_errors() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn implicit_config_skips_an_executable_where_a_directory_would_go() {
+    let directory = common::test_dir("config_archive");
+    std::fs::write(directory.join("rspice"), b"executable").unwrap();
+    let config = directory.join("rspice/config.toml");
+    let health = |explicit: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
+        command
+            .current_dir(&directory)
+            .env("HOME", directory.path())
+            .env("XDG_CONFIG_HOME", directory.path());
+        if explicit {
+            command.arg("--config").arg(&config);
+        }
+        command.args(["health", "--json"]).output().unwrap()
+    };
+    common::passed(&health(false));
+    let output = health(true);
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    let reason = std::fs::read_to_string(&config).unwrap_err().to_string();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(&reason),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn configuration_read_errors_retain_the_filesystem_reason() {
     let directory = common::test_dir("config_read_error");
