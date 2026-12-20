@@ -28,6 +28,9 @@ and analysis before relying on a model.
 
 ## Changes that can affect existing models
 
+* For `absdelay` models, rerun from time zero before saving a new checkpoint.
+  Runtime state version 16 could miss input events. Version 17 rejects those
+  delay histories and upgrades version 16 instances without delay buffers.
 * Analog loop control, short-circuit evaluation and guarded derivatives
   preserve the selected execution path. Check [control-flow examples](tests/analog_control_flow.rs)
   before relying on side effects in a condition.

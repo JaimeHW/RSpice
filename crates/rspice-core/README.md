@@ -117,6 +117,14 @@ prevents exact continuation. Resume also checks that the active sources
 and their gains match at the saved bias. Live images used by `alter`
 and control stops cannot resume noise.
 
+### Verilog-A checkpoints
+
+Runtime Verilog-A state has a separate version inside the checkpoint.
+Version 17 records the input events needed to resume `absdelay`. Version 16
+may have missed events, even when the file lists no pending arrivals.
+For a model with `absdelay`, rerun from time zero to save a new checkpoint.
+The reader upgrades version 16 instances without delay buffers automatically.
+
 ### Periodic analysis cards
 
 `.PSS`, `.PAC`, `.PXF`, `.PNOISE`, `.PSTB` and `.ENVELOPE` are validated whole

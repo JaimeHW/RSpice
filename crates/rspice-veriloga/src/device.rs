@@ -1292,8 +1292,10 @@ impl Clone for VerilogADevice {
 }
 
 /// The accepted-state payload's own version, independent of the outer
-/// checkpoint file format. A payload of any other version is refused.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 16;
+/// checkpoint file format. Version 17 requires complete absdelay input
+/// corners and settled mixed-signal samples. The word layout is unchanged.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 17;
+const BEFORE_DELAY_CORNERS: u32 = 16;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1504,7 +1506,10 @@ impl VerilogADeviceCheckpoint {
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
-        if state_version != RUNTIME_CHECKPOINT_STATE_VERSION {
+        if !matches!(
+            state_version,
+            BEFORE_DELAY_CORNERS | RUNTIME_CHECKPOINT_STATE_VERSION
+        ) {
             return Err(format!(
                 "unsupported runtime Verilog-A state version {state_version}; expected version {RUNTIME_CHECKPOINT_STATE_VERSION}"
             ));
@@ -1518,6 +1523,13 @@ impl VerilogADeviceCheckpoint {
         let state_initialized = decoder.booleans("state initialization flags")?;
 
         let delay_count = decoder.length("delay buffers", 1)?;
+        // Missing arrivals cannot be reconstructed from the sampled values,
+        // even when the restored delay has no pending event in the old file.
+        if state_version == BEFORE_DELAY_CORNERS && delay_count != 0 {
+            return Err(format!(
+                "cannot resume {instance_name} from Verilog-A state version {state_version} because its absdelay history may omit input events. Rerun from time zero to create a new checkpoint."
+            ));
+        }
         let mut delay_buffers = Vec::with_capacity(delay_count);
         for index in 0..delay_count {
             let configuration = match decoder.word(&format!("delay {index} configuration"))? {
@@ -1749,7 +1761,7 @@ impl VerilogADeviceCheckpoint {
             model_name,
             source_digest,
             shape_identity,
-            state_version,
+            state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
             ddt_history,
             accepted: VmAcceptedCheckpoint {
                 time,
