@@ -709,16 +709,8 @@ impl Engine {
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         node_hints: &[StartupVoltageConstraint],
-        reference_solution: &[Value],
     ) -> Result<(), SimulationError> {
-        Self::apply_node_voltage_constraints_at(
-            circuit,
-            matrix,
-            rhs,
-            node_hints,
-            reference_solution,
-            false,
-        )
+        Self::apply_node_voltage_constraints_at(circuit, matrix, rhs, node_hints, &[], false)
     }
 
     fn apply_node_voltage_correction_constraints(
@@ -899,18 +891,17 @@ impl Engine {
                 Self::NODE_VOLTAGE_CLAMP_CONDUCTANCE,
             )
             .map_err(SimulationError::Solver)?;
-        let reference_voltage = if reference == 0 {
-            0.0
-        } else {
+        if reference != 0 {
             matrix
                 .try_add(row, reference - 1, -diagonal)
                 .map_err(SimulationError::Solver)?;
-            reference_solution
-                .get(reference - 1)
-                .copied()
-                .unwrap_or(0.0)
-        };
+        }
         rhs[row] = if correction {
+            let reference_voltage = if reference == 0 {
+                0.
+            } else {
+                reference_solution[reference - 1]
+            };
             diagonal * (reference_voltage + voltage - reference_solution[row])
                 - matrix.row_product_from_column(row, first_current_column, reference_solution)?
         } else {
@@ -1072,7 +1063,7 @@ impl Engine {
                 solution,
                 junction_gmin,
             )?;
-            Self::apply_node_voltage_constraints(circuit, probe, rhs, node_hints, solution)?;
+            Self::apply_node_voltage_constraints(circuit, probe, rhs, node_hints)?;
             Ok(self.residual_probe_fixed_point_converged(circuit, probe, solution, rhs))
         });
         circuit.restore_nonlinear_state(snapshot);
@@ -1125,7 +1116,7 @@ impl Engine {
                 )?;
                 return Ok(self.direct_probe_correction_converged(circuit, probe, solution, rhs));
             }
-            Self::apply_node_voltage_constraints(circuit, probe, rhs, node_hints, solution)?;
+            Self::apply_node_voltage_constraints(circuit, probe, rhs, node_hints)?;
             Ok(self.residual_probe_fixed_point_converged(circuit, probe, solution, rhs))
         });
         circuit.restore_nonlinear_state(snapshot);
@@ -3091,74 +3082,30 @@ impl Engine {
             linear_system,
             constraints,
         } = solve;
-        let size = circuit.matrix_size();
-        let mut roots = constraints
-            .iter()
-            .map(|constraint| {
-                Self::startup_constraint_clamp_orientation(circuit, matrix, constraint).1
-            })
-            .filter(|&node| node != 0)
-            .collect::<Vec<_>>();
-        roots.sort_unstable();
-        roots.dedup();
-
-        let solve_for_roots = |root_values: &[Value],
-                               circuit: &mut CircuitData,
-                               matrix: &mut StaticMatrix|
-         -> Result<Vec<Value>, SimulationError> {
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            matrix.clear_values();
-            let mut rhs = vec![0.0; size];
-            Self::stamp_linear_transient_operating_point_system(
-                circuit,
-                matrix,
-                &mut rhs,
-                time,
-                nodal_gmin,
-                linear_system,
-            )?;
-            let mut reference_solution = vec![0.0; size];
-            for (&root, &value) in roots.iter().zip(root_values) {
-                reference_solution[root - 1] = value;
-            }
-            Self::apply_node_voltage_constraints(
-                circuit,
-                matrix,
-                &mut rhs,
-                constraints,
-                &reference_solution,
-            )?;
-            let values = matrix.solve(&rhs).map_err(SimulationError::Solver)?;
-            if values.iter().all(|value| value.is_finite()) {
-                Ok(values)
-            } else {
-                Err(SimulationError::Solver(
-                    crate::solver::SolverError::SingularMatrix,
-                ))
-            }
-        };
-
-        let zero_roots = vec![0.0; roots.len()];
-        let base = solve_for_roots(&zero_roots, circuit, matrix)?;
-        let root_values = if roots.is_empty() {
-            Vec::new()
-        } else {
-            let mut system = vec![vec![0.0; roots.len()]; roots.len()];
-            let mut rhs = roots.iter().map(|&root| base[root - 1]).collect::<Vec<_>>();
-            for (column, _) in roots.iter().enumerate() {
-                let mut excitation = vec![0.0; roots.len()];
-                excitation[column] = 1.0;
-                let response = solve_for_roots(&excitation, circuit, matrix)?;
-                for (row, &root) in roots.iter().enumerate() {
-                    let transfer = response[root - 1] - rhs[row];
-                    system[row][column] = if row == column { 1.0 } else { 0.0 } - transfer;
-                }
-            }
-            Self::solve_startup_common_modes(&mut system, &mut rhs)?
-        };
-        let mut values = solve_for_roots(&root_values, circuit, matrix)?;
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        matrix.clear_values();
+        let mut rhs = vec![0.0; circuit.matrix_size()];
+        Self::stamp_linear_transient_operating_point_system(
+            circuit,
+            matrix,
+            &mut rhs,
+            time,
+            nodal_gmin,
+            linear_system,
+        )?;
+        // A direct clamp writes the difference into the matrix itself.
+        // Each floating group retains a physical KCL row, so its common
+        // mode and rank are determined in the same sparse solve. Only a
+        // Newton correction depends on a reference solution.
+        Self::apply_node_voltage_constraints(circuit, matrix, &mut rhs, constraints)?;
+        let mut values = matrix.solve(&rhs).map_err(SimulationError::Solver)?;
+        if !values.iter().all(|value| value.is_finite()) {
+            return Err(SimulationError::Solver(
+                crate::solver::SolverError::SingularMatrix,
+            ));
+        }
         Self::enforce_node_voltage_hints(circuit, matrix, &mut values, constraints);
         for constraint in constraints {
             let (clamped, _, _) =
@@ -3194,60 +3141,6 @@ impl Engine {
             }
         }
         Ok(values)
-    }
-
-    fn solve_startup_common_modes(
-        matrix: &mut [Vec<Value>],
-        rhs: &mut [Value],
-    ) -> Result<Vec<Value>, SimulationError> {
-        let order = rhs.len();
-        for pivot in 0..order {
-            let best = (pivot..order)
-                .max_by(|&left, &right| {
-                    matrix[left][pivot]
-                        .abs()
-                        .total_cmp(&matrix[right][pivot].abs())
-                })
-                .unwrap_or(pivot);
-            let scale = matrix[best]
-                .iter()
-                .map(|value| value.abs())
-                .fold(0.0, Value::max)
-                .max(1.0);
-            if matrix[best][pivot].abs() <= 256.0 * Value::EPSILON * scale {
-                return Err(SimulationError::Circuit(
-                    "differential startup constraint system is rank deficient; its common-mode voltage is not determined by the circuit"
-                        .to_string(),
-                ));
-            }
-            matrix.swap(pivot, best);
-            rhs.swap(pivot, best);
-            for row in pivot + 1..order {
-                let factor = matrix[row][pivot] / matrix[pivot][pivot];
-                matrix[row][pivot] = 0.0;
-                // `row > pivot` here, so the pivot row stays in `above`.
-                let (above, below) = matrix.split_at_mut(row);
-                let pivot_row = &above[pivot];
-                let target_row = &mut below[0];
-                for (target, &value) in target_row[pivot + 1..order]
-                    .iter_mut()
-                    .zip(&pivot_row[pivot + 1..order])
-                {
-                    *target -= factor * value;
-                }
-                rhs[row] -= factor * rhs[pivot];
-            }
-        }
-        let mut solution = vec![0.0; order];
-        for row in (0..order).rev() {
-            let remainder = matrix[row][row + 1..]
-                .iter()
-                .zip(&solution[row + 1..])
-                .map(|(coefficient, value)| coefficient * value)
-                .sum::<Value>();
-            solution[row] = (rhs[row] - remainder) / matrix[row][row];
-        }
-        Ok(solution)
     }
 
     pub(in crate::engine) fn solve_nonlinear_transient_op_with_node_hints_and_abort(

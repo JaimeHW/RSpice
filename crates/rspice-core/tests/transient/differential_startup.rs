@@ -7,6 +7,29 @@ fn waveform_at_zero(result: &rspice_core::engine::TransientResult, node: &str) -
         .unwrap_or_else(|| panic!("missing waveform for {node}"))[0]
 }
 
+#[test]
+fn direct_startup_solves_many_common_modes_with_grounded_clamps() {
+    let mut deck =
+        String::from("* independent startup groups\nV1 in 0 1\nR0 c 0 1k\n.IC V(c)=0.125\n");
+    for i in 1..=32 {
+        deck.push_str(&format!(
+            "Ra{i} in a{i} 1k\nRb{i} b{i} 0 1k\n.IC V(a{i},b{i})={}\n",
+            f64::from(i) / 64.
+        ));
+    }
+    deck.push_str(".end\n");
+    let result = Engine::default()
+        .run_tran(&Netlist::parse(&deck).unwrap(), 2e-9, 1e-9)
+        .unwrap();
+    assert_eq!(waveform_at_zero(&result, "c"), 0.125);
+    for i in 1..=32 {
+        let a = waveform_at_zero(&result, &format!("a{i}"));
+        let b = waveform_at_zero(&result, &format!("b{i}"));
+        assert!((a + b - 1.).abs() < 1e-12);
+        assert!((a - b - f64::from(i) / 64.).abs() < 1e-12);
+    }
+}
+
 fn dc_voltage(result: &rspice_core::solver::SimulationResult, node: &str) -> f64 {
     let index = result
         .node_names
