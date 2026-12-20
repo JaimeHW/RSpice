@@ -35,14 +35,26 @@ pub(super) fn snapshot(
     config: &Config,
 ) -> Result<ResultSnapshot, CliError> {
     let limits = config.resources.limits();
+    use rspice_results_store::StoreDir;
+    if result.is_dir() {
+        crate::commands::publish::destinations::protect_sources(
+            golden,
+            [
+                result.join(StoreDir::MANIFEST),
+                result.join(StoreDir::segment_name(0)),
+            ]
+            .iter()
+            .map(PathBuf::as_path),
+        )?;
+    }
     let to = golden_format(golden, limits.max_external_data_bytes)?;
     let staging = Staging::create()?;
     // The staged file carries the golden's name, so it reads back as the golden's format.
     let staged = staging
         .0
         .join(golden.file_name().unwrap_or("golden".as_ref()));
-    crate::commands::convert::execute(
-        ConvertArgs {
+    crate::commands::store_input::stage_golden(
+        &ConvertArgs {
             section: None,
             input: result.to_path_buf(),
             output: staged.clone(),
@@ -53,8 +65,7 @@ pub(super) fn snapshot(
             stop: None,
             expand_buses: false,
         },
-        config,
-        true,
+        limits,
     )?;
     // The converted bytes are the golden's, so a limit they exceed is the golden's.
     ResultSnapshot::read(&staged, limits).map_err(|error| match error {

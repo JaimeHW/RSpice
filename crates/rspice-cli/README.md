@@ -677,10 +677,10 @@ references recursively, and draws no statistical sample.
 
 ## Comparing results (`compare`)
 
-`rspice compare RESULT GOLDEN` reads either side in any supported format,
-detected by extension (`.csv`, `.tsv`, `.json`, `.h5` or `.hdf5`, `.vcd`, and
-Touchstone `.sNp`, `.snp` or `.ts`; anything else is read as a rawfile), so a
-binary rawfile can be checked against a CSV golden. The golden defines the
+`rspice compare RESULT GOLDEN` detects each format by extension. It recognizes
+`.csv`, `.tsv`, `.json`, `.h5`, `.hdf5`, `.vcd`, Touchstone `.sNp`, `.snp` and
+`.ts`, and `.rsr` results stores. Other extensions are read as rawfiles.
+A binary rawfile can be checked against a CSV golden. The golden defines the
 contract:
 
 - a golden variable missing from the result fails, unless `--ignore-missing`;
@@ -714,8 +714,8 @@ contract:
 Reports keep exact mismatch counts and maximum errors, and show the first ten
 differences in JSON and five in text. Mismatches exit 3. `--bless` first checks
 that the result satisfies the requested selection and options, then writes the
-exact bytes it validated; with no golden yet it creates one. It needs the result
-and golden to share a file format, does not combine with `--section`, and
+exact bytes it validated. With no golden yet it creates one. Except for
+results stores, input and golden must share a format. Approval excludes `--section` and
 refuses a Touchstone destination name that would change the decoded network,
 such as a two-port `.s2p` renamed `.s1p`.
 
@@ -723,6 +723,12 @@ Use `--bless` only to accept a reviewed change, outside routine CI.
 The candidate and golden must be distinct paths. A coordinate-only candidate,
 a shorter time span or a candidate missing a requested or existing reference probe cannot be promoted,
 even if ordinary comparison permits missing probes or truncated data.
+
+For a transient results store (`.rsr`), `compare` and `--bless` require one
+completed run with a matching manifest and a verified digest. A store is
+promoted in the golden's format. Use `convert` to inspect the recoverable
+prefix of an interrupted run. The diagnostic `results_store_unverified`
+explains why that data cannot serve as a reference.
 
 Typed results compare by identity. FFT bundles compare request by request and
 cannot be interpolated, and an incomplete spectrum never passes. STB,

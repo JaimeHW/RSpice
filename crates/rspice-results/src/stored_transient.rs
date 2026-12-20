@@ -38,20 +38,25 @@ impl<I: SegmentIo> StoredTransientRun<I> {
     /// trace; a segment closed without it (a crash, a full disk) is named from its schema alone
     /// ([`transient_shell`]).
     pub fn open(io: I) -> Result<Self, StoreError> {
-        Self::open_filling(io, fill_events)
+        Self::open_filling(SegmentReader::open(io)?, fill_events)
     }
 
     /// [`Self::open`] with the digital and real event histories left in the segment, for a
     /// [`StoreEvents`] to read there or [`fill_event_traces`] to read back.
     pub fn open_leaving_events(io: I) -> Result<Self, StoreError> {
-        Self::open_filling(io, fill_impulses)
+        Self::from_reader_leaving_events(SegmentReader::open(io)?)
+    }
+
+    /// Like [`Self::open_leaving_events`], using the same reader a caller
+    /// already checked against a manifest or a resource limit.
+    pub fn from_reader_leaving_events(reader: SegmentReader<I>) -> Result<Self, StoreError> {
+        Self::open_filling(reader, fill_impulses)
     }
 
     fn open_filling(
-        io: I,
+        reader: SegmentReader<I>,
         fill: fn(&SegmentReader<I>, &mut TransientResult) -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
-        let reader = SegmentReader::open(io)?;
         let mut shell = match reader.annotation(TRANSIENT_SHELL_ANNOTATION) {
             Some(bytes) => decode_transient_shell(bytes),
             None => transient_shell(reader.schema()),

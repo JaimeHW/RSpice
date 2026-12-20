@@ -565,6 +565,12 @@ fn load_comparison_data(
     section: Option<&str>,
 ) -> Result<ComparisonData, CliError> {
     let format = detect_format(path);
+    if format == crate::cli::InputFormat::Rsr {
+        let table = crate::commands::store_input::comparison_table(path, resource_limits)?;
+        let data =
+            crate::commands::waveform_io::validate_result(path, table.into(), resource_limits)?;
+        return comparison_data(path, data);
+    }
     // A selected container may be compared against an already extracted table.
     let section = section.filter(|_| supports_sections(format));
     comparison_data(

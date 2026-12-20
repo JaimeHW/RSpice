@@ -902,6 +902,100 @@ fn a_results_store_blesses_an_existing_golden_in_the_golden_s_own_format() {
     assert_eq!(code, Some(0), "the golden now holds the run: {stderr}");
 }
 
+#[test]
+fn a_recovered_store_can_be_inspected_but_cannot_validate_or_replace_a_golden() {
+    use rspice_results_store::StoreDir;
+    let dir = test_dir("recovered_store");
+    let deck = TRAN_DECK.replace(".tran 10u 100u", ".tran 10u 100u 0 10n");
+    let golden = simulate_deck(&dir, &deck, "csv", "full.csv");
+    let full = dir.join("full.rsr");
+    let original = std::fs::read(&golden).unwrap();
+    assert_eq!(common::read_numeric_csv(&golden).1.len(), 10_002);
+    let control = common::compare(&full, &golden, &[]);
+    assert!(control.status.success(), "{control:?}");
+
+    let partial = dir.join("partial.rsr");
+    std::fs::create_dir_all(partial.join("runs")).unwrap();
+    let segment = StoreDir::segment_name(0);
+    let bytes = std::fs::read(full.join(&segment)).unwrap();
+    std::fs::write(partial.join(&segment), &bytes[..bytes.len() * 3 / 4]).unwrap();
+    std::fs::copy(
+        full.join(StoreDir::MANIFEST),
+        partial.join(StoreDir::MANIFEST),
+    )
+    .unwrap();
+    let prefix = dir.join("prefix.csv");
+    let conversion = common::convert_with_flags(&partial, &prefix, "csv", &[]);
+    assert!(conversion.status.success(), "{conversion:?}");
+    assert!(String::from_utf8_lossy(&conversion.stderr).contains("no sound END"));
+    assert_eq!(common::read_numeric_csv(&prefix).1.len(), 4096);
+    for flags in [
+        &[][..],
+        &["--bless"][..],
+        &["--bless", "--allow-truncated", "--ignore-missing"][..],
+    ] {
+        let refused = common::compare(&partial, &golden, flags);
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("no sound END"));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(std::fs::read(&golden).unwrap(), original);
+    }
+    let manifest = full.join(StoreDir::MANIFEST);
+    let before = std::fs::read(&manifest).unwrap();
+    let alias = common::compare(&full, &manifest, &["--bless"]);
+    assert_eq!(alias.status.code(), Some(2), "{alias:?}");
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+}
+
+#[test]
+fn a_stopped_or_unverified_store_cannot_bootstrap_a_golden() {
+    use rspice_results_store::{
+        Axis, FileIo, Manifest, Member, RunMeta, RunStatus, Schema, SegmentWriter, Signal,
+        SignalKind, StopReason, StoreDir,
+    };
+    let dir = test_dir("stopped_store");
+    let store = dir.join("result.rsr");
+    std::fs::create_dir_all(store.join("runs")).unwrap();
+    let golden = dir.join("new.csv");
+    let schema = Schema {
+        x: Axis {
+            name: "time".into(),
+            unit: "s".into(),
+        },
+        signals: vec![Signal::new("v(in)", "V", SignalKind::Real)],
+    };
+    let segment = StoreDir::segment_name(0);
+    let mut writer = SegmentWriter::create(
+        FileIo::create(&store.join(&segment)).unwrap(),
+        &schema,
+        &RunMeta::default(),
+    )
+    .unwrap();
+    writer.push_row(0.0, &[1.0]).unwrap();
+    let status = RunStatus::Stopped(StopReason::Cancelled);
+    let receipt = writer.finish(status.clone()).unwrap().0;
+    let mut manifest = Manifest::default();
+    manifest.upsert(Member {
+        segment,
+        status: Some(status),
+        digest: Some(receipt.digest),
+        ..Member::default()
+    });
+    StoreDir::new(&store).save_manifest(&manifest).unwrap();
+    let output = common::compare(&store, &golden, &["--bless"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stopped early"));
+    assert!(!golden.exists());
+
+    simulate(&dir, "csv", "complete.csv");
+    let complete = dir.join("complete.rsr");
+    std::fs::remove_file(complete.join(StoreDir::MANIFEST)).unwrap();
+    let output = common::compare(&complete, &golden, &["--bless"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("has no manifest"));
+    assert!(!golden.exists());
+}
+
 /// A golden is one result file, so a bless never writes a store.
 #[test]
 fn a_bless_into_a_results_store_golden_is_refused() {

@@ -7,7 +7,7 @@
 //! and the columns it keeps; one the table would refuse, or that keeps a column that is not one
 //! of the store's, reads the whole table and converts it as any result file.
 //!
-//! Every conversion checks the store first ([`store_notes`]): a segment that is not the run its
+//! Every conversion checks the store first ([`inspect_store`]): a segment that is not the run its
 //! manifest names is refused, and a store that cannot show its run is whole converts with a note
 //! saying why.
 
@@ -17,7 +17,9 @@ use std::sync::Mutex;
 
 use rspice_core::analysis::transient::TransientResult;
 use rspice_core::execution::HeldEvents;
-use rspice_results::stored_transient::{StoreEvents, StoredTransientRun, fill_rows};
+use rspice_results::stored_transient::{
+    StoreEvents, StoredTransientRun, fill_event_traces, fill_rows,
+};
 use rspice_results_store::{
     FileIo, RunStatus, SegmentIo, SegmentReader, SegmentState, StopReason, StoreDir, StoreError,
 };
@@ -52,14 +54,19 @@ fn open_io(path: &Path) -> Result<FileIo, CliError> {
     })
 }
 
+#[cfg(test)]
+fn store_notes(path: &Path) -> Result<Vec<String>, CliError> {
+    let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+    inspect_store(path, &reader)
+}
+
 /// What a conversion must say about the store at `path` before it reads it, or why it must
 /// refuse it. A segment whose `END` names other results than its manifest records (a sync or a
 /// copy that brought back an older segment) is refused. A store that cannot show its run is whole
 /// converts with a note for each reason: its run stopped early, its segment has no sound `END` (a
 /// run that did not finish, or an `END` damaged since), or it has no readable manifest to check
 /// its segment against.
-pub(crate) fn store_notes(path: &Path) -> Result<Vec<String>, CliError> {
-    let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+fn inspect_store(path: &Path, reader: &SegmentReader<FileIo>) -> Result<Vec<String>, CliError> {
     let rows = reader.rows();
     let mut notes = Vec::new();
     let held = match reader.state() {
@@ -89,11 +96,15 @@ pub(crate) fn store_notes(path: &Path) -> Result<Vec<String>, CliError> {
         }
     };
     if !path.is_dir() {
+        notes.push("is a standalone segment with no manifest".into());
         return Ok(notes);
     }
     let unchecked = "so its segment is read unchecked against the run it was written for";
     match StoreDir::new(path).load_manifest() {
         Ok(Some(manifest)) => {
+            if manifest.members().len() > 1 {
+                notes.push("contains multiple runs but only member zero can be read".into());
+            }
             let named = manifest.members().iter().find(|member| member.index == 0);
             match (named.and_then(|member| member.digest), held) {
                 (Some(named), Some(held)) if named != held => {
@@ -110,6 +121,17 @@ pub(crate) fn store_notes(path: &Path) -> Result<Vec<String>, CliError> {
                     notes.push(format!(
                         "has a manifest that does not name its segment, {unchecked}"
                     ));
+                }
+                _ if named.is_some_and(|member| {
+                    member.digest.is_none()
+                        || member.status != Some(RunStatus::Completed)
+                        || member.segment != StoreDir::segment_name(0)
+                        || member.analysis != reader.run_meta().analysis
+                }) =>
+                {
+                    notes.push(format!(
+                        "has no matching completed manifest entry, {unchecked}"
+                    ))
                 }
                 _ => {}
             }
@@ -133,11 +155,51 @@ fn stopped_because(reason: &StopReason) -> String {
     }
 }
 
-/// Check the store at `path` before a conversion reads it: refuse it as [`store_notes`] does,
-/// and say each of its notes once however many readers the conversion opens.
-fn check_store(path: &Path) -> Result<(), CliError> {
+#[derive(Clone, Copy)]
+enum Purpose {
+    Convert,
+    Compare,
+    Bless,
+}
+
+/// Recovery is useful for inspection. A CI comparison or promotion needs
+/// a completed run with a verified digest, read through the same handle.
+fn checked_reader(path: &Path, purpose: Purpose) -> Result<SegmentReader<FileIo>, CliError> {
     static NOTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-    let notes = store_notes(path)?;
+    let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+    let checked = inspect_store(path, &reader);
+    if !matches!(purpose, Purpose::Convert) {
+        let action = if matches!(purpose, Purpose::Bless) {
+            "bless"
+        } else {
+            "compare"
+        };
+        let refuse = |detail: String| CliError::VerificationFailed {
+            message: format!(
+                "cannot {action} results store '{}': {detail}",
+                path.display()
+            ),
+        };
+        let notes = checked.map_err(|error| refuse(error.to_string()))?;
+        if !notes.is_empty() {
+            return Err(refuse(notes.join("; ")));
+        }
+        if reader.rows() == 0 {
+            return Err(refuse("the run has no samples".into()));
+        }
+        let calculated = reader
+            .digest_with(&mut |_, _| crate::abort::reason().is_none())
+            .map_err(|error| refuse(error.to_string()))?
+            .ok_or(CliError::Interrupted)?;
+        if !matches!(reader.state(), SegmentState::Complete { status: RunStatus::Completed, digest } if *digest == calculated)
+        {
+            return Err(refuse(
+                "run digest does not match the recorded samples".into(),
+            ));
+        }
+        return Ok(reader);
+    }
+    let notes = checked?;
     let first = NOTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -151,13 +213,15 @@ fn check_store(path: &Path) -> Result<(), CliError> {
             );
         }
     }
-    Ok(())
+    Ok(reader)
 }
 
 /// The transient a store holds, with its event histories read back.
-pub(crate) fn open(path: &Path) -> Result<StoredTransientRun<FileIo>, CliError> {
-    check_store(path)?;
-    StoredTransientRun::open(open_io(path)?).map_err(|error| read_error(path, error))
+fn open(path: &Path, purpose: Purpose) -> Result<StoredTransientRun<FileIo>, CliError> {
+    let mut run = StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose)?)
+        .map_err(|error| read_error(path, error))?;
+    fill_event_traces(&run.reader, &mut run.shell).map_err(|error| read_error(path, error))?;
+    Ok(run)
 }
 
 /// The signals of a table over the rows `shell` holds, as a run with no output request names
@@ -196,7 +260,21 @@ pub(crate) fn load_table(
     path: &Path,
     limits: rspice_core::ResourceLimits,
 ) -> Result<ExportTable, CliError> {
-    let mut run = open(path)?;
+    read_table(path, open(path, Purpose::Convert)?, limits)
+}
+
+pub(crate) fn comparison_table(
+    path: &Path,
+    limits: rspice_core::ResourceLimits,
+) -> Result<ExportTable, CliError> {
+    read_table(path, open(path, Purpose::Compare)?, limits)
+}
+
+fn read_table(
+    path: &Path,
+    mut run: StoredTransientRun<FileIo>,
+    limits: rspice_core::ResourceLimits,
+) -> Result<ExportTable, CliError> {
     run.read_all().map_err(|error| read_error(path, error))?;
     let mut signals = signals(path, &run.shell, limits)?;
     let time = std::mem::take(&mut run.shell.time);
@@ -231,20 +309,28 @@ pub(crate) fn convert_streamed(
         InputFormat::Rsr,
         args.section.as_deref(),
     )?;
-    check_store(path)?;
+    write_streamed(args, limits, &mut open(path, Purpose::Convert)?)
+}
+
+fn write_streamed(
+    args: &ConvertArgs,
+    limits: rspice_core::ResourceLimits,
+    run: &mut StoredTransientRun<FileIo>,
+) -> Result<bool, CliError> {
+    let path = args.input.as_path();
     let StoredTransientRun {
-        mut shell,
-        mut reader,
+        shell,
+        reader,
         targets,
         ..
-    } = StoredTransientRun::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+    } = run;
     let rows = reader.rows();
     if rows < MIN_RESULT_SAMPLES as u64 {
         return Ok(false);
     }
     let probe = reader.chunk_spans().next().map_or(0, |span| span.1);
-    fill_rows(&reader, &targets, &mut shell, 0, probe).map_err(|error| read_error(path, error))?;
-    let Ok(mut signals) = signals(path, &shell, limits) else {
+    fill_rows(reader, targets, shell, 0, probe).map_err(|error| read_error(path, error))?;
+    let Ok(mut signals) = signals(path, shell, limits) else {
         return Ok(false);
     };
     // A mixed run's `D(node)` and `E(node)` columns are sampled from its event histories.
@@ -252,7 +338,7 @@ pub(crate) fn convert_streamed(
         digital: &shell.digital_traces,
         real: &shell.real_traces,
     };
-    let Some(columns) = plan_columns(&shell, &targets, &signals, Some(&events), false) else {
+    let Some(columns) = plan_columns(shell, targets, &signals, Some(&events), false) else {
         return Ok(false);
     };
     for signal in &mut signals {
@@ -287,7 +373,7 @@ pub(crate) fn convert_streamed(
             Column::Digital(_) | Column::Real(_) | Column::Derived(_) => None,
         })
         .collect::<Vec<_>>();
-    let Some((first, points)) = kept_rows(path, &reader, &slots, lo, hi)? else {
+    let Some((first, points)) = kept_rows(path, reader, &slots, lo, hi)? else {
         return Ok(false);
     };
     if let Some(keep) = keep {
@@ -303,7 +389,7 @@ pub(crate) fn convert_streamed(
     let output = args.output.as_path();
     let dir = path.to_path_buf();
     crate::commands::publish::artifact(output, |writer| {
-        let mut cursor = RowCursor::over(&dir, &mut reader, &columns, Some(&events), None, first);
+        let mut cursor = RowCursor::over(&dir, reader, &columns, Some(&events), None, first);
         if args.to == OutputFormat::Hdf5 {
             write_hdf5(writer, output, &table, points, &mut cursor)?;
         } else if args.to == OutputFormat::Json {
@@ -452,17 +538,20 @@ pub(crate) fn convert_vcd_streamed(args: &ConvertArgs) -> Result<bool, CliError>
         InputFormat::Rsr,
         args.section.as_deref(),
     )?;
-    check_store(path)?;
-    let run = StoredTransientRun::open_leaving_events(open_io(path)?)
+    write_vcd(args, Purpose::Convert)
+}
+
+fn write_vcd(args: &ConvertArgs, purpose: Purpose) -> Result<bool, CliError> {
+    let path = args.input.as_path();
+    let run = StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose)?)
         .map_err(|error| read_error(path, error))?;
     let shell = &run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(false);
     }
-    let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
     let stream = crate::commands::vcd_io::event_stream(
         path,
-        StoreEvents::new(reader, shell),
+        StoreEvents::new(run.reader, shell),
         &shell.digital_traces,
         &shell.real_traces,
         &shell.digital_buses,
@@ -479,7 +568,7 @@ pub(crate) fn convert_vcd_streamed(args: &ConvertArgs) -> Result<bool, CliError>
 pub(crate) fn event_traces(
     path: &Path,
 ) -> Result<Option<rspice_core::execution::RawEventTraces>, CliError> {
-    let run = open(path)?;
+    let run = open(path, Purpose::Convert)?;
     let shell = run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(None);
@@ -489,6 +578,29 @@ pub(crate) fn event_traces(
         digital_buses: shell.digital_buses,
         real_traces: shell.real_traces,
     }))
+}
+
+/// Stage only a verified store. If the table needs derived columns, its
+/// fallback reads the same checked segment as the streaming path.
+pub(crate) fn stage_golden(
+    args: &ConvertArgs,
+    limits: rspice_core::ResourceLimits,
+) -> Result<(), CliError> {
+    let path = &args.input;
+    if args.to == OutputFormat::Vcd {
+        if !write_vcd(args, Purpose::Bless)? {
+            return Err(CliError::VerificationFailed {
+                message: "cannot bless a VCD without digital or real event traces".into(),
+            });
+        }
+    } else {
+        let mut run = open(path, Purpose::Bless)?;
+        if !write_streamed(args, limits, &mut run)? {
+            let table = read_table(path, run, limits)?;
+            table.write(&args.output, args.to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
