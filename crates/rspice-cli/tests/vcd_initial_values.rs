@@ -103,12 +103,23 @@ fn comparison_cannot_accept_fabricated_values_for_unassigned_reals() {
     std::fs::write(&source, SOURCE).unwrap();
     let fabricated = "time,D(clock),D(late_bit),E(never),E(later)\n0,0,0.5,0.5,3\n5e-9,1,1,0.5,3\n9e-9,0,1,0.5,4\n";
     std::fs::write(&golden, fabricated).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+    let mut compare = Command::new(env!("CARGO_BIN_EXE_rspice"));
+    compare
         .args(["--quiet", "--error-format", "json", "compare"])
         .arg(&source)
-        .arg(&golden)
-        .output()
-        .unwrap();
+        .arg(&golden);
+    let output = compare.output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["error"]["category"], "usage");
+    let message = diagnostic["error"]["message"].as_str().unwrap();
+    assert!(message.contains("four-state VCD"), "{diagnostic}");
+    let suggestion = diagnostic["error"]["suggestion"].as_str().unwrap();
+    assert!(suggestion.contains("--lossy-table"), "{diagnostic}");
+    assert_eq!(std::fs::read_to_string(&golden).unwrap(), fabricated);
+
+    // Acknowledging a sampled projection never fills in an absent real.
+    let output = compare.arg("--lossy-table").output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     let message = diagnostic["error"]["message"].as_str().unwrap();
