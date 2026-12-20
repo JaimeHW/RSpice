@@ -28,7 +28,8 @@ pub(super) fn approve(
     quiet: bool,
 ) -> Result<Approval, CliError> {
     validate_destination(snapshot, candidate, &args.golden)?;
-    let proposed = if detect_format(&args.result) == InputFormat::Rsr {
+    let converted = detect_format(&args.result) == InputFormat::Rsr;
+    let proposed = if converted {
         // Store conversion has already staged and reopened this file.
         snapshot_data(&args.golden, snapshot, limits)?
     } else {
@@ -46,7 +47,10 @@ pub(super) fn approve(
     // Test the same request an immediate recheck will issue. Also require
     // every source channel to survive, even outside a selected subset. Do
     // not let tolerances, interpolation or waivers hide a lossy encoding.
-    if !args.variables.is_empty() || args.interpolate {
+    // The reverse check alone cannot detect a projection that added probes
+    // or sections. Only a byte-identical single file with the same decoding
+    // can reuse that verdict for a full, unfiltered comparison.
+    if converted || candidate.steps.is_some() || !args.variables.is_empty() || args.interpolate {
         verify(candidate, &proposed, args)?;
     }
     let all = CompareArgs {

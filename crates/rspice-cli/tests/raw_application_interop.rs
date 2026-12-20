@@ -705,8 +705,32 @@ fn stepped_raw_reencoding_retains_boundaries_and_step_assignments() {
     for flags in [&["--bless"][..], &[][..], &["--bless"][..]] {
         let compared = common::compare(&source, &golden, flags);
         assert!(compared.status.success(), "{compared:?}");
+        let report: serde_json::Value = serde_json::from_slice(&compared.stdout).unwrap();
+        if report["blessed"] == true {
+            let matched = &report["approval"]["sections"]["matched"];
+            assert_eq!(matched["count"], 3);
+            assert!(matched["names"][0].as_str().unwrap().contains('='));
+        }
     }
     assert_eq!(std::fs::read(&source_log).unwrap(), original_log);
+    let golden_log = golden.with_extension("log");
+    let assignments = ".step r=1\n.step r=2\n.step r=3\n";
+    std::fs::write(&golden_log, assignments).unwrap();
+    let mismatch = common::compare(&source, &golden, &[]);
+    assert_eq!(mismatch.status.code(), Some(3), "{mismatch:?}");
+    let report: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(report["sections"]["missing"]["count"], 3);
+    assert_eq!(
+        common::compare(&source, &golden, &["--bless"])
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(std::fs::read_to_string(&golden_log).unwrap(), assignments);
+    assert_eq!(
+        std::fs::read(&source).unwrap(),
+        std::fs::read(&golden).unwrap()
+    );
     let conflicting = dir.join("busy.raw");
     let log = conflicting.with_extension("log");
     std::fs::write(&conflicting, "keep raw").unwrap();

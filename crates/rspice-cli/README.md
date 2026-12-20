@@ -799,6 +799,12 @@ and the SHA-256 digests of the old and new primary file in `old_sha256` and
 still reports the original differences. A passing comparison leaves an existing
 golden unchanged and returns `blessed=false` and `approval=null`.
 
+For stepped RAW, those digests cover the RAW file alone. The companion log's
+step assignments appear in the section names under `approval.sections`.
+All sections are verified, with up to 100 names shown. Changing just a step
+assignment makes the old section missing and prevents replacement even when
+the RAW file digest is unchanged.
+
 For a transient results store (`.rsr`), `compare` and `--bless` require one
 completed run with a matching manifest and a verified digest. A store is
 promoted in the golden's format. Use `convert` to inspect the recoverable
