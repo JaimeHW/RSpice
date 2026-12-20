@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from cli_release import IDS
+from cli_release.signals import table
 from cli_release.reports import junit, summary, tap
 from cli_release.runner import (CAPTURE_LIMIT, Case, Suite, decode, execute, validate_inventory,
                                 version)
@@ -82,6 +83,31 @@ class EvidenceTests(unittest.TestCase):
                         dict(runs=[doc["runs"][0] | {"passed": True}])]:
             with self.assertRaises(ValueError):
                 verify(**changes)
+
+    def test_waveforms_must_have_required_signals_and_coverage(self):
+        text = "time,V(out)\n0,1\n1,2\n"
+        names = ("time", "V(out)")
+        self.assertEqual(table(text, names, 2), [(0, 1), (1, 2)])
+        for bad in (text.replace("V(out)", "V(in)"), "time\n0\n1\n", text[:12],
+                    text.replace("1,2", "1,"), text.replace("1,2", "0,2"),
+                    text.replace("1,2", "1,NaN"), text + "2,2\n"):
+            with self.assertRaises(ValueError):
+                table(bad, names, 2)
+
+    def test_wrong_typed_failures_do_not_count(self):
+        from unittest.mock import patch
+
+        suite = Suite(Path(sys.executable), Path("."), "lean", {})
+        suite.tool = {"name": "rspice"}
+        c = Case(suite, Path("."), {"commands": []})
+        error = dict(category="verification", exit_code=3, code="test", message="failed rail")
+        for i, change in enumerate([dict(category="usage"), dict(exit_code=2),
+                                    dict(message="something else")]):
+            payload = json.dumps(dict(error=error | change, schema_version=1, tool=suite.tool,
+                                      run_id=str(i)))
+            with patch("cli_release.runner.execute", return_value=(3, "", payload)):
+                with self.assertRaises(ValueError):
+                    c.invoke("run broken.cir", 3, reason="rail")
 
     def test_capture_is_bounded(self):
         with tempfile.TemporaryDirectory() as folder:

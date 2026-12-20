@@ -45,8 +45,8 @@ def interface(suite):
         for token in ("--summary", "--report-format", "--allow-failed-meas", "--allow-nonfinite",
                       "--hdl-timing-checks", "--hdl-path-delays", "--timeout"):
             require(token in help_text, f"missing help for {token}")
-        require(len(re.findall(r"rspice(?:\.exe)? run \S+\.cir", help_text)) >= 2
-                and re.search(r"(?im)^solver.*:", help_text), "missing grouped help and examples")
+        require(len(re.findall(r"(?im)\brspice(?:\.exe)?\s+run\s+.*?\.(?:cir|sp|net)\b", help_text)) >= 2
+                and re.search(r"(?im)^.*\bsolver\b.*:$", help_text), "missing grouped help and examples")
     with suite.case("stdin", "op.cir") as c:
         c.invoke("run - --summary - -o bias.csv -f csv", stdin=c.read("op.cir"))
         summary(c, "-", [True])

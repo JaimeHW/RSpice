@@ -1,0 +1,198 @@
+"""Independent evidence checks for waveform conversion, comparison and promotion."""
+
+import re
+import shutil
+import statistics
+
+from .reports import junit, summary
+from .runner import decode, digest, near, number, require
+from .signals import RC, STEP, events, first_step, noise, store, table
+
+
+def comparison(c, command, *, signals, points=None, passed=True, bless=False):
+    doc = c.json(f"compare {command} --json", "rspice.comparison", 0 if passed else 3,
+                 reason="compar|differ|mismatch|signal")
+    require(doc["passed"] is passed and doc["accepted"] is passed and doc["blessed"] is bless,
+            "wrong comparison verdict")
+    if not bless:
+        require(doc["comparison_passed"] is passed, "comparison and acceptance disagree")
+        if passed:
+            require(doc["num_differences"] == 0 and not doc["differences"] and not doc["problems"],
+                    "reported differences on a match")
+        else:
+            require(doc["num_differences"] or doc["problems"], "failure without evidence")
+    # v1 counts the axis. A selection covering only the axis is not a signal match.
+    count = doc["num_signals"] if "num_signals" in doc else doc["num_variables"] - 1
+    c.record.update(signals=count, points=doc["num_points"])
+    require(count == signals and (not passed or doc["num_points"] > 0),
+            f"expected {signals} dependent signals, got {count}")
+    if points is not None:
+        require(doc["num_points"] == points, f"expected {points} points")
+    return doc
+
+
+def quickstart(suite):
+    with suite.case("quickstart", "rc.sp", "rc") as c:
+        c.invoke("run rc.sp -o rc.h5 -f hdf5 --summary - --report-format junit "
+                 "--report-file rc.xml --timeout 60")
+        doc = summary(c, "rc.sp", [True], measures=[("VPEAK", 4.999773, True, 1e-4),
+                                                    ("RISETIME", 2.197212e-4, True, 1e-7)])
+        junit(c.read("rc.xml"), checks=[("VPEAK", True), ("RISETIME", True)])
+        [receipt] = doc["stores"]
+        rows = store(c.path / "rc.rsr")
+        require(receipt["path"] == "rc.rsr" and receipt["rows"] == rows
+                and receipt["stopped"] is None and doc["outputs"] == ["rc.h5"],
+                "incorrect RC output or store receipt")
+        with (c.path / "rc.h5").open("rb") as f:
+            require(f.read(8) == b"\x89HDF\r\n\x1a\n", "invalid HDF5 signature")
+        c.record["rows"] = rows
+    with suite.case("quick_convert", group="rc") as c:
+        c.invoke("convert rc.h5 rc.csv --to csv")
+        c.invoke("convert rc.rsr exact.csv --to csv")
+        rows = table(c.read("rc.csv"), RC, store(c.path / "rc.rsr"))
+        require(rows == table(c.read("exact.csv"), RC), "HDF5 and exact store differ")
+        near(rows[0][0], 0)
+        near(rows[-1][0], 1e-3)
+        near(rows[-1][2], 4.999773, 1e-4)
+        for _, source, out, iv, ir, ic in rows:
+            near(ir, (source - out) / 1000, 1e-10)
+            near(iv, -ir, 1e-10)
+            near(ic, ir, 1e-10)
+        c.record["rows"] = len(rows)
+    with suite.case("quick_compare", group="rc") as c:
+        rows = table(c.read("rc.csv"), RC)
+        comparison(c, "rc.h5 rc.csv", signals=5, points=len(rows))
+        require(rows[0][0] < rows[-1][0], "empty time range")
+
+
+def digital(suite):
+    for a, b in (("x", "x"), ("0", "1"), ("x", "z")):
+        with suite.case("vcd_" + a + b, "x.vcd") as c:
+            for value in {a, b} - {"x"}:
+                c.write(value + ".vcd", c.read("x.vcd").replace("x!", value + "!"))
+            doc = comparison(c, f"{a}.vcd {b}.vcd --abstol 0 --reltol 0", signals=1, passed=a == b)
+            if a != b:
+                [difference] = doc["differences"]
+                require("clk" in difference["variable"] and difference.get("tick", difference.get("index")) == 1,
+                        "wrong digital mismatch location")
+                for side, value in (("result", a), ("golden", b)):
+                    actual = difference[side]
+                    require(actual == value or (value.isdigit() and actual == int(value)),
+                            f"lost logic state {value}")
+    with suite.case("vcd_names", "x.vcd") as c:
+        c.write("case.vcd", c.read("x.vcd").replace("clk", "CLK"))
+        doc = comparison(c, "case.vcd x.vcd", signals=0, passed=False)
+        require(any("clk" in msg for msg in doc["problems"]), "missing scoped clock identity")
+    with suite.case("axis_bless", "axis.csv") as c:
+        c.invoke("compare axis.csv axis-golden.csv --bless --json", 3, reason="no dependent signals")
+        require(not (c.path / "axis-golden.csv").exists(), "published a scale-only golden")
+    with suite.case("axis_compare", "actual.csv axis.csv") as c:
+        doc = comparison(c, "actual.csv axis.csv", signals=0, passed=False)
+        require("no dependent signals" in " ".join(doc["problems"]).lower(), "wrong coverage error")
+    with suite.case("select_convert", "clk.csv") as c:
+        c.invoke("convert clk.csv picked.csv --to csv --variables clk")
+        require(table(c.read("picked.csv"), ("time", "D(clk)")) == [(0, 0), (1, 1)], "wrong clk")
+    with suite.case("select_compare", "clk.csv") as c:
+        comparison(c, "clk.csv clk.csv --variables clk", signals=1, points=2)
+
+
+def sections(suite):
+    with suite.case("noise", "noise.cir", "noise") as c:
+        c.invoke("run noise.cir -f ascii -o noise.raw")
+        text = c.read("noise.raw")
+        c.record["integrated_noise"] = noise(text)
+        header, last = text.rstrip().rsplit("\n", 1)
+        fields = last.split()
+        fields[1] = "9.0e-7"
+        c.write("changed.raw", header + "\n" + "\t".join(fields) + "\n")
+    for name, flags in (("auto", ""), ("totals", "--section 2")):
+        with suite.case("noise_" + name, group="noise") as c:
+            doc = comparison(c, f"changed.raw noise.raw --abstol 0 --reltol 0 {flags}",
+                             signals=4 if name == "auto" else 2, passed=False)
+            [item] = doc["differences"]
+            require("v(onoise_total)" in item["variable"], "wrong noise quantity")
+            near(item["result"], 9e-7, 1e-18)
+            near(item["golden"], noise(c.read("noise.raw")), 1e-18)
+    with suite.case("step_convert", "rc_step.raw rc_step.log", "steps") as c:
+        c.invoke("convert rc_step.raw steps.raw --to ascii")
+        raw = c.read("steps.raw")
+        require(re.search(r"(?im)^Flags:.*\bstepped\b", raw)
+                and re.search(r"(?im)^No. Points:\s*105$", raw), "missing steps or flags")
+    for source in ("rc_step", "steps"):
+        with suite.case("extract_" + source, group="steps") as c:
+            c.invoke(f"convert {source}.raw {source}.csv --to csv --section 1")
+            rows = table(c.read(source + ".csv"), STEP, 55)
+            require(rows == first_step(c.path / "rc_step.raw"), "first step differs from LTspice input")
+            c.record["rows"] = len(rows)
+    with suite.case("step_compare", group="steps") as c:
+        doc = comparison(c, "rc_step.raw rc_step.csv --section 1", signals=5, points=55)
+        require(str(doc["section"]) == "1", "wrong RAW section")
+
+
+def stores(suite):
+    with suite.case("event_run", "events.cir", "events") as c:
+        c.invoke("run events.cir -o events.vcd -f vcd")
+        c.record["rows"] = store(c.path / "events.rsr", events=True)
+        c.record["transitions"] = events(c.read("events.vcd"))[0]
+    for name, flag in (("bless", "--bless"), ("recheck", "")):
+        with suite.case("event_" + name, group="events") as c:
+            comparison(c, f"events.rsr event-golden.vcd {flag}", signals=2, bless=bool(flag))
+            require(events(c.read("events.vcd")) == events(c.read("event-golden.vcd")),
+                    "published VCD differs from original")
+    with suite.case("chunk_run", "chunks.cir tiny.toml", "chunks") as c:
+        c.invoke("run chunks.cir -o full.csv -f csv")
+        rows = table(c.read("full.csv"), RC, 10002)
+        require(store(c.path / "full.rsr") == len(rows), "incomplete source")
+        near(rows[-1][0], 1e-4)
+        c.record["rows"] = len(rows)
+    for name, command, output in (("csv", "convert full.csv c.tsv --to tsv", "c.tsv"),
+                                  ("store", "convert full.rsr s.tsv --to tsv", "s.tsv"),
+                                  ("compare", "compare full.rsr full.csv", None)):
+        with suite.case("cap_" + name, group="chunks") as c:
+            if output:
+                c.write(output, "prior")
+            c.invoke(command, 75, config="tiny.toml", reason="external_data_values")
+            require(c.error["resource"] == "external_data_values" and c.error["limit"] == 10
+                    and c.error["requested"] > 10, "wrong resource budget")
+            require(not output or c.read(output) == "prior", "failed conversion replaced output")
+    with suite.case("partial_bless", group="chunks") as c:
+        require(store(c.path / "full.rsr") == 10002, "missing complete source")
+        shutil.copytree(c.path / "full.rsr", c.path / "partial.rsr")
+        segment = c.path / "partial.rsr/runs/000000.rsr"
+        with segment.open("r+b") as file:
+            file.truncate(segment.stat().st_size * 3 // 4)
+        golden = c.path / "prev.csv"
+        shutil.copyfile(c.path / "full.csv", golden)
+        table(c.read("prev.csv"), RC, 10002)
+        before = digest(golden)
+        try:
+            c.invoke("compare partial.rsr prev.csv --bless --json", 3, reason="no sound END|incomplete")
+        finally:
+            c.record["golden_preserved"] = golden.is_file() and digest(golden) == before
+        require(c.record["golden_preserved"], "truncated golden replaced prior result")
+        if c.out:
+            doc = c.document(c.out, "rspice.comparison")
+            require(doc["accepted"] is False and doc["blessed"] is False, "false approval")
+
+
+def sweep(suite):
+    with suite.case("sweep_perf", "sweep.cir") as c:
+        samples = []
+        for i in range(6):  # one untimed warm-up followed by five independent measurements
+            c.invoke(f"run sweep.cir -q --timings t{i}.json")
+            data = decode(c.read(f"t{i}.json"))
+            op = data["operating_point"]
+            require(data["schema"] == "rspice-timings/1" and data["command"] == "run"
+                    and data["netlist"] == "sweep.cir" and op["solves"] == 128
+                    and len(data["analyses"]) == 128 and data["circuit_builds"] > 0,
+                    "incomplete timings or sweep")
+            for analysis in data["analyses"]:
+                require(analysis["analysis"] == "op" and analysis["operating_point"]["solves"] == 1,
+                        "missing OP solve")
+            if i:
+                sample = {k: data[k] for k in ("total_wall_s", "preflight_s", "build_s", "circuit_builds")}
+                sample.update(op_s=op["wall_s"], solves=op["solves"])
+                require(all(number(value) >= 0 for value in sample.values()), "invalid timing")
+                samples.append(sample)
+        c.record["samples"] = samples
+        c.record["median"] = {key: statistics.median(x[key] for x in samples) for key in samples[0]}
