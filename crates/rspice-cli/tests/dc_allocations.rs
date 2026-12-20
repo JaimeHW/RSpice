@@ -89,9 +89,7 @@ fn native_projection_avoids_the_nested_sweep_copy() {
                 rspice_core::execution::dc_sweep_observable_series(&result.points)
             });
             assert_eq!(old, new);
-            eprintln!(
-                "2048-row {name} sweep observable projection: {baseline:?} -> {borrowed:?}"
-            );
+            eprintln!("2048-row {name} sweep observable projection: {baseline:?} -> {borrowed:?}");
             assert!(borrowed.calls < baseline.calls);
             assert!(borrowed.bytes < baseline.bytes);
             assert!(borrowed.peak < baseline.peak);

@@ -1298,34 +1298,47 @@ fn step_batch_limit_retains_typed_resource_metadata() {
 }
 
 #[test]
-fn implicit_step_charges_its_single_aggregate_report_once() {
+fn implicit_step_charges_each_coordinate_report_once() {
     let dir = test_dir("aggregate_report_limit");
     let deck = dir.join("aggregate.sp");
     let config = dir.join("rspice.toml");
     std::fs::write(
         &deck,
-        "* one aggregate report for implicit STEP compatibility\n\
+        "* named OP measurement per implicit coordinate\n\
          .param p=0\n\
          .step param p list 1 2 3 4\n\
          .meas op constant param='1'\n\
          .end\n",
     )
     .expect("write aggregate STEP deck");
-    std::fs::write(&config, "[resources]\nmax_result_values = 8\n").expect("write resource config");
-
-    let run = run_rspice(&[
-        "--config",
-        config.to_str().unwrap(),
-        "--quiet",
-        "run",
-        deck.to_str().unwrap(),
-        "--allow-failed-meas",
-    ]);
-    assert!(
-        run.status.success(),
-        "the four OP payloads and single aggregate report fit exactly; stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    // Four coordinate reports, each with one measured and one raw value.
+    for (limit, code) in [(11, 75), (12, 0)] {
+        std::fs::write(
+            &config,
+            format!("[resources]\nmax_result_values = {limit}\n"),
+        )
+        .unwrap();
+        let run = run_rspice(&[
+            "--config",
+            config.to_str().unwrap(),
+            "--quiet",
+            "run",
+            deck.to_str().unwrap(),
+            "--summary",
+            "-",
+        ]);
+        assert_eq!(run.status.code(), Some(code), "{run:?}");
+        if code == 0 {
+            let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            assert_eq!(doc["runs"].as_array().unwrap().len(), 4);
+            assert_eq!(doc["counts"]["measured"], 4);
+        } else {
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains("requested 12, limit 11"),
+                "{run:?}"
+            );
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

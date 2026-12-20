@@ -325,10 +325,6 @@ fn run_implicit_step_op_table(
     contracts: &[StepCoordinateContract],
     run_label: Option<&str>,
 ) -> Result<DeckOutcome, CliError> {
-    // Every coordinate's documents, and the run's report, name the code
-    // that ran it.
-    let recorder = rspice_core::backends::BackendRecorder::new();
-    let _recording = recorder.install();
     let first_coordinate =
         materializer
             .coordinates()
@@ -364,7 +360,14 @@ fn run_implicit_step_op_table(
             analyses: PlannedAnalysisIdentities::default(),
         },
     )?;
-    let start_time = Instant::now();
+    let mut reports = Vec::with_capacity(materializer.len());
+    let report_budget = ReportValueBudget::new(engine.config().resource_limits.max_result_values);
+    let base_name = args
+        .input
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| *stem != "-")
+        .unwrap_or("stdin");
     let mut retained_values = 0usize;
     let mut preflight = Vec::with_capacity(materializer.len());
 
@@ -404,8 +407,33 @@ fn run_implicit_step_op_table(
                 ),
             });
         }
+        // A topology change may introduce a different backend. Attribute it
+        // only to the coordinate that used it.
+        let recorder = rspice_core::backends::BackendRecorder::new();
+        let _recording = recorder.install();
         let (coordinate_engine, hdl_console) =
             build_observed_engine(args, config, materialized.netlist(), quiet)?;
+        let start_time = Instant::now();
+        let label = compose_run_label(run_label, Some(&canonical_coordinate.stable_tag()))
+            .ok_or_else(|| CliError::InternalError {
+                message: "implicit coordinate unexpectedly has no output namespace".to_string(),
+            })?;
+        let point = RunContext::new(
+            &coordinate_engine,
+            materialized.netlist(),
+            args,
+            config,
+            verbose,
+            quiet,
+            Some(&label),
+            RunIdentity {
+                coordinate: Some(canonical_coordinate),
+                topology: None,
+                name_topology: false,
+                analyses: PlannedAnalysisIdentities::default(),
+            },
+        )?;
+        point.plan_checks(&[]);
         // Aggregation compares every coordinate's topology, which each
         // coordinate names from the circuit its operating point built.
         let retained_topology = coordinate_engine.retain_built_topology(materialized.netlist());
@@ -436,13 +464,6 @@ fn run_implicit_step_op_table(
                 ));
             }
         };
-        {
-            let mut checks = ctx.checks.borrow_mut();
-            let mut point = crate::checks::RunChecks::default();
-            point.capture_hdl(&hdl_console);
-            point.finish_hdl(&hdl_console);
-            checks.append(point);
-        }
         let topology = match rspice_core::execution::topology_fingerprint_with_abort(
             &coordinate_engine,
             materialized.netlist(),
@@ -488,12 +509,37 @@ fn run_implicit_step_op_table(
                 }
             })?;
         shared::ensure_finite_series(
-            || ctx.waive_nonfinite(),
+            || point.waive_nonfinite(),
             "Step",
             signals
                 .iter()
                 .map(|signal| (signal.display_name.as_str(), signal.values.as_slice())),
         )?;
+        basic::verify_dc_op(&point, &result, &device_report)?;
+        point.finish_checks(None);
+        {
+            let mut checks = point.checks.borrow_mut();
+            checks.capture_hdl(&hdl_console);
+            checks.finish_hdl(&hdl_console);
+            checks.close((hdl_console.fatals() > 0).then_some("design reported $fatal"));
+        }
+        point.record_unevaluated_measurements()?;
+        let mut report = SimulationReport {
+            checks: point.checks.into_inner(),
+            accepted: false,
+            passed: false,
+            backends: recorder.snapshot(),
+            name: format!("{base_name} [{label}]"),
+            netlist: args.input.display().to_string(),
+            duration_secs: start_time.elapsed().as_secs_f64(),
+            error: None,
+            error_details: None,
+            measurements: point.measurements.into_inner(),
+        };
+        report.finalize(args.allow_failed_meas);
+        super::print_backends(report.backends.as_ref(), quiet)?;
+        report_budget.admit_reports(std::slice::from_ref(&report))?;
+        reports.push(report);
         retained_values = retained_values
             .saturating_add(result.retained_value_count())
             .saturating_add(1);
@@ -528,6 +574,7 @@ fn run_implicit_step_op_table(
         return Err(cancellation_cli_error(args.timeout));
     }
 
+    crate::checks::verify_coordinate_count(materializer.len(), &reports)?;
     let schema_union =
         rspice_core::execution::SignalSchema::union(preflight.iter().map(|run| {
             rspice_core::execution::CoordinateSchema::new(run.coordinate_id, &run.schema)
@@ -693,36 +740,7 @@ fn run_implicit_step_op_table(
         outputs.push(manifest_path);
         outputs.extend(set_manifest_path);
     }
-    ctx.record_unevaluated_measurements()?;
-    let measurements = ctx.measurements.borrow().clone();
-    let base_name = args
-        .input
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| *stem != "-")
-        .unwrap_or("stdin")
-        .to_string();
-    let report_name = match run_label {
-        Some(label) => format!("{base_name} [{label}]"),
-        None => base_name,
-    };
-    let backends = recorder.snapshot();
-    super::print_backends(backends.as_ref(), quiet)?;
-    Ok(DeckOutcome {
-        reports: vec![SimulationReport {
-            checks: ctx.checks.into_inner(),
-            accepted: args.allow_failed_meas || measurements.iter().all(|m| m.passed),
-            backends,
-            name: report_name,
-            netlist: args.input.display().to_string(),
-            passed: measurements.iter().all(|measurement| measurement.passed),
-            duration_secs: start_time.elapsed().as_secs_f64(),
-            error: None,
-            error_details: None,
-            measurements,
-        }],
-        outputs,
-    })
+    Ok(DeckOutcome { reports, outputs })
 }
 
 struct ImplicitStepCoordinate {

@@ -63,22 +63,13 @@ pub(super) fn run_dc_op(ctx: &RunContext<'_>) -> Result<(), CliError> {
     }
 }
 
-pub(super) fn finish_dc_op_result(
+/// Verify the actual solution before any implicit sweep aggregation.
+/// Explicit OP, scalar default OP and implicit STEP all own the same checks.
+pub(super) fn verify_dc_op(
     ctx: &RunContext<'_>,
     result: &rspice_core::solver::SimulationResult,
     op_report: &rspice_core::circuit::DeviceOpReport,
 ) -> Result<(), CliError> {
-    let operating_point_signals = checked_dc_operating_point_signals(result)
-        .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
-    let modules = ctx.engine.module_variable_units();
-    let exported_operating_point_signals = project_dc_operating_point(
-        ctx.netlist,
-        &modules,
-        result,
-        &operating_point_signals,
-        &crate::abort::ProcessAbort,
-    )
-    .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
     super::shared::ensure_finite_series(
         || ctx.waive_nonfinite(),
         "DC OP",
@@ -106,6 +97,40 @@ pub(super) fn finish_dc_op_result(
                     }),
             ),
     )?;
+    ctx.record_assertions(rspice_core::analysis::evaluate_op_assertions(
+        ctx.netlist,
+        result,
+        op_report,
+    ));
+    let measurements = rspice_core::analysis::evaluate_op_measurements_with_abort(
+        ctx.netlist,
+        result,
+        &crate::abort::ProcessAbort,
+    )
+    .map_err(|source| CliError::CoreSimulationError {
+        source,
+        analysis: Some("OP measurement projection".to_string()),
+    })?;
+    ctx.record_measurements("OP", measurements)?;
+    Ok(())
+}
+
+pub(super) fn finish_dc_op_result(
+    ctx: &RunContext<'_>,
+    result: &rspice_core::solver::SimulationResult,
+    op_report: &rspice_core::circuit::DeviceOpReport,
+) -> Result<(), CliError> {
+    let operating_point_signals = checked_dc_operating_point_signals(result)
+        .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
+    let modules = ctx.engine.module_variable_units();
+    let exported_operating_point_signals = project_dc_operating_point(
+        ctx.netlist,
+        &modules,
+        result,
+        &operating_point_signals,
+        &crate::abort::ProcessAbort,
+    )
+    .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
     super::shared::ensure_finite_series(
         || ctx.waive_nonfinite(),
         "DC OP output projection",
@@ -156,21 +181,7 @@ pub(super) fn finish_dc_op_result(
         print_device_op_report(op_report, ctx.verbose)?;
     }
 
-    ctx.record_assertions(rspice_core::analysis::evaluate_op_assertions(
-        ctx.netlist,
-        result,
-        op_report,
-    ));
-    let measurements = rspice_core::analysis::evaluate_op_measurements_with_abort(
-        ctx.netlist,
-        result,
-        &crate::abort::ProcessAbort,
-    )
-    .map_err(|source| CliError::CoreSimulationError {
-        source,
-        analysis: Some("OP measurement projection".to_string()),
-    })?;
-    ctx.record_measurements("OP", measurements)?;
+    verify_dc_op(ctx, result, op_report)?;
 
     if let Some(output) = ctx.resolve_output("op") {
         let analysis_id = output.analysis("op")?;
