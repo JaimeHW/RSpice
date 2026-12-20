@@ -487,8 +487,9 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
 
 /// A deck built before an edit the design cannot be built after stays on
 /// the page with nothing over it: Netlist details say it cannot be built,
-/// and Problems states why once, in Run's words, going where it is mended. Run's
-/// own check stating the same cause leaves it one finding.
+/// and Problems states why once, in Run's words, at the Generated netlist,
+/// going where it is mended. Run's own check stating the same cause leaves
+/// it one finding.
 #[test]
 fn a_deck_the_design_has_moved_past_says_why_on_problems() {
     use rspice_app_state::state::{GenerationRefusal, PreflightIssue, PreflightReport};
@@ -556,6 +557,24 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
         app.state.model.generated_netlist_refusal_finding(),
         Some(*id),
         "Problems lists it as the Generated netlist's finding"
+    );
+    let located = app
+        .state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| &batch.records)
+        .find(|record| record.canonical.diagnostic_id == *id)
+        .map(|record| {
+            (
+                record.subject.cell_view.clone(),
+                record.subject.source_line.clone(),
+            )
+        });
+    assert_eq!(
+        located,
+        Some((None, Some("Generated netlist".to_owned()))),
+        "a cause with no drawing to point at is located at the Generated netlist"
     );
 
     let mut report = PreflightReport::retained_for_test(0);

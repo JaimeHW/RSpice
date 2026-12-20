@@ -308,11 +308,13 @@ impl Model {
                 .as_ref()
                 .map_or_else(|| "Generated netlist".to_owned(), remediation_subject),
         );
+        // Located where it points: the drawing that holds the part, net or
+        // note that cannot be netlisted, else the Generated netlist itself.
         let subject = match remedy {
             Some(PreflightRemediation::Drawing { cell_view, .. }) => {
                 subject.in_cell_view(cell_view.clone())
             }
-            _ => subject,
+            _ => subject.on_source_line(Some("Generated netlist".to_owned())),
         };
         let mut record =
             DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, observed.clone())
