@@ -2607,6 +2607,54 @@ pub struct CurrentSources {
     pwl_records: Vec<PwlRecord>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
+    incidence: OnceLock<Arc<CurrentRows>>,
+}
+
+/// Shared rows receive dense scratch slots. A circuit with one source
+/// per row never allocates correction storage. The node arrays are public,
+/// so a cached proof must match their current contents before reuse.
+#[derive(Debug)]
+struct CurrentRows {
+    positive: Vec<NodeId>,
+    negative: Vec<NodeId>,
+    slots: Vec<[usize; 2]>,
+    shared: Vec<usize>,
+}
+
+impl CurrentRows {
+    fn new(positive: &[NodeId], negative: &[NodeId]) -> Self {
+        let mut first = std::collections::HashMap::new();
+        let mut shared = Vec::new();
+        let mut slots = Vec::new();
+        for (i, (&p, &n)) in positive.iter().zip(negative).enumerate() {
+            if p == n {
+                continue;
+            }
+            for (side, node) in [p, n].into_iter().enumerate() {
+                if node == 0 {
+                    continue;
+                }
+                let (source, terminal) = *first.entry(node).or_insert((i, side));
+                if source == i {
+                    continue;
+                }
+                if slots.is_empty() {
+                    slots.resize(positive.len(), [usize::MAX; 2]);
+                }
+                if slots[source][terminal] == usize::MAX {
+                    slots[source][terminal] = shared.len();
+                    shared.push(node - 1);
+                }
+                slots[i][side] = slots[source][terminal];
+            }
+        }
+        Self {
+            positive: positive.to_vec(),
+            negative: negative.to_vec(),
+            slots,
+            shared,
+        }
+    }
 }
 
 impl CurrentSources {
@@ -2799,6 +2847,7 @@ impl CurrentSources {
     }
 
     pub fn add(&mut self, name: String, node_pos: NodeId, node_neg: NodeId, dc_value: Value) {
+        self.incidence.take();
         self.names.push(name);
         self.node_pos.push(node_pos);
         self.node_neg.push(node_neg);
@@ -2838,6 +2887,7 @@ impl CurrentSources {
             ac_phase,
             source_spec,
         } = excitation;
+        self.incidence.take();
         self.names.push(name);
         self.node_pos.push(node_pos);
         self.node_neg.push(node_neg);
@@ -2871,41 +2921,18 @@ impl CurrentSources {
     /// Stamp all current sources
     #[inline]
     pub fn stamp_all(&self, rhs: &mut [Value]) {
-        for i in 0..self.names.len() {
-            let np = self.node_pos[i];
-            let nn = self.node_neg[i];
-            if np == nn {
-                continue;
-            }
-            let current = self.finite_dc_value(i);
-
-            if np > 0 {
-                rhs[np - 1] -= current;
-            }
-            if nn > 0 {
-                rhs[nn - 1] += current;
-            }
-        }
+        self.stamp_all_scaled(rhs, 1.);
     }
 
     /// Stamp current sources with scaled values (for source stepping)
     #[inline]
     pub fn stamp_all_scaled(&self, rhs: &mut [Value], scale: Value) {
-        for i in 0..self.names.len() {
-            let np = self.node_pos[i];
-            let nn = self.node_neg[i];
-            if np == nn {
-                continue;
-            }
-            let current = self.finite_dc_value(i) * scale;
-
-            if np > 0 {
-                rhs[np - 1] -= current;
-            }
-            if nn > 0 {
-                rhs[nn - 1] += current;
-            }
-        }
+        self.stamp_currents(
+            rhs,
+            |i| Some(self.finite_dc_value(i) * scale),
+            crate::numerics::compensated_add,
+        )
+        .expect("DC excitations are always defined");
     }
 
     /// Stamp every independent current source at the requested transient time.
@@ -2923,13 +2950,12 @@ impl CurrentSources {
         time: Value,
         side: SourceTimeSide,
     ) {
-        for i in 0..self.names.len() {
-            // The incidence is exactly zero for tied terminals. Subtracting
-            // and re-adding a large value can erase other source contributions.
-            if self.node_pos[i] != self.node_neg[i] {
-                self.stamp_incidence(rhs, i, self.value_at_time_on_side(i, time, side));
-            }
-        }
+        self.stamp_currents(
+            rhs,
+            |i| Some(self.value_at_time_on_side(i, time, side)),
+            crate::numerics::compensated_add,
+        )
+        .expect("transient excitations are always defined");
     }
 
     /// Assemble the rate of the current-source incidence on one side of
@@ -2940,26 +2966,119 @@ impl CurrentSources {
         time: Value,
         side: SourceTimeSide,
     ) -> Option<()> {
+        self.stamp_currents(
+            rhs,
+            |i| self.time_derivative_at_on_side(i, time, 1, side),
+            crate::numerics::compensated_add,
+        )
+    }
+
+    pub(crate) fn stamp_ac_rhs(&self, rhs: &mut [Complex64]) {
+        self.stamp_currents(
+            rhs,
+            |i| {
+                let magnitude = self.ac_magnitudes[i];
+                Some(if magnitude == 0. {
+                    Complex64::default()
+                } else {
+                    Complex64::from_polar(magnitude, self.ac_phases[i])
+                })
+            },
+            |sum, correction, value| {
+                crate::numerics::compensated_add(&mut sum.re, &mut correction.re, value.re);
+                crate::numerics::compensated_add(&mut sum.im, &mut correction.im, value.im);
+            },
+        )
+        .expect("AC excitations are always defined");
+    }
+
+    /// Keep ordinary disjoint incidence on the direct path.
+    #[inline]
+    fn stamp_currents<T>(
+        &self,
+        rhs: &mut [T],
+        current: impl Fn(usize) -> Option<T>,
+        add: impl Fn(&mut T, &mut T, T),
+    ) -> Option<()>
+    where
+        T: Copy + Default + PartialEq + std::ops::Neg<Output = T> + std::ops::AddAssign,
+    {
+        if self.names.len() > 1 {
+            let rows = self
+                .incidence
+                .get_or_init(|| Arc::new(CurrentRows::new(&self.node_pos, &self.node_neg)));
+            let fresh;
+            let plan = if self.node_pos == rows.positive && self.node_neg == rows.negative {
+                rows.as_ref()
+            } else {
+                fresh = CurrentRows::new(&self.node_pos, &self.node_neg);
+                &fresh
+            };
+            if !plan.shared.is_empty() {
+                return self.stamp_shared(rhs, current, add, plan);
+            }
+        }
         for i in 0..self.names.len() {
-            if self.node_pos[i] != self.node_neg[i] {
-                self.stamp_incidence(rhs, i, self.time_derivative_at_on_side(i, time, 1, side)?);
+            let (p, n) = (self.node_pos[i], self.node_neg[i]);
+            if p == n {
+                continue;
+            }
+            let value = current(i)?;
+            if p > 0 {
+                rhs[p - 1] += -value;
+            }
+            if n > 0 {
+                rhs[n - 1] += value;
             }
         }
         Some(())
     }
 
-    /// `value` leaving source `index`'s positive node for its negative one.
-    fn stamp_incidence(&self, rhs: &mut [Value], index: usize, value: Value) {
-        if value == 0.0 {
-            return;
+    /// Compensate in source order. Scratch belongs to just this assembly
+    /// and worker, even when multiple analyses share the same incidence.
+    fn stamp_shared<T>(
+        &self,
+        rhs: &mut [T],
+        current: impl Fn(usize) -> Option<T>,
+        add: impl Fn(&mut T, &mut T, T),
+        plan: &CurrentRows,
+    ) -> Option<()>
+    where
+        T: Copy + Default + PartialEq + std::ops::Neg<Output = T> + std::ops::AddAssign,
+    {
+        let mut inline = [T::default(); 8];
+        let mut spill;
+        let errors: &mut [T] = if plan.shared.len() <= inline.len() {
+            &mut inline
+        } else {
+            spill = vec![T::default(); plan.shared.len()];
+            &mut spill
+        };
+        for (i, slots) in plan.slots.iter().enumerate() {
+            let (p, n) = (self.node_pos[i], self.node_neg[i]);
+            if p == n {
+                continue;
+            }
+            let value = current(i)?;
+            if value == T::default() {
+                continue;
+            }
+            for (node, term, slot) in [(p, -value, slots[0]), (n, value, slots[1])] {
+                if node == 0 {
+                    continue;
+                }
+                let sum = &mut rhs[node - 1];
+                if let Some(error) = errors.get_mut(slot) {
+                    add(sum, error, term);
+                } else {
+                    *sum += term;
+                }
+            }
         }
-        let (np, nn) = (self.node_pos[index], self.node_neg[index]);
-        if np > 0 {
-            rhs[np - 1] -= value;
+        for (&row, &error) in plan.shared.iter().zip(errors.iter()) {
+            rhs[row] += error;
         }
-        if nn > 0 {
-            rhs[nn - 1] += value;
-        }
+        Some(())
     }
 
     /// Maximum absolute change expected from time-varying current sources over [t0, t1].

@@ -6,6 +6,85 @@ use rspice_core::{Engine, Netlist};
 
 const DIALECTS: [ExpressionDialect; 2] = [ExpressionDialect::Ngspice, ExpressionDialect::Xyce];
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn current_source_cancellation_tracks_remapped_nodes_and_repeated_assemblies() {
+    let mut sources = rspice_core::circuit::CurrentSources::new();
+    for i in 1..=12 {
+        sources.add(format!("I{i}"), 0, i, 10.);
+    }
+    let mut rhs = [0.; 24];
+    sources.stamp_all(&mut rhs);
+    assert_eq!(rhs[..12], [10.; 12]);
+    for i in 1..=12 {
+        sources.add(format!("small{i}"), 0, i, 5e-16);
+        sources.add(format!("opposite{i}"), i, 0, 10.);
+    }
+    for _ in 0..2 {
+        rhs.fill(0.);
+        sources.stamp_all(&mut rhs);
+        assert_eq!(rhs[..12], [5e-16; 12]);
+    }
+    let mut copy = sources.clone();
+    for node in copy.node_neg.iter_mut().chain(&mut copy.node_pos) {
+        if *node != 0 {
+            *node += 12;
+        }
+    }
+    copy.stamp_all(&mut rhs);
+    assert_eq!(rhs, [5e-16; 24]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn current_source_cancellation_is_order_independent_in_dc_ac_and_transient() {
+    let engine = Engine::default();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut netlist = String::from("* opposing current sources\n");
+        let mut sources = rspice_core::circuit::CurrentSources::new();
+        for index in order {
+            let (value, p, n) = [(10., 0, 1), (5e-16, 0, 1), (10., 1, 0)][index];
+            let terminals = if p == 0 { "0 out" } else { "out 0" };
+            netlist.push_str(&format!(
+                "I{index} {terminals} DC {value:e} AC {value:e} 45\n"
+            ));
+            sources.add(format!("I{index}"), p, n, value);
+        }
+        for scale in [1., 0.25, 0., 0.5, 1.] {
+            let mut rhs = [0.];
+            sources.stamp_all_scaled(&mut rhs, scale);
+            assert_eq!(rhs[0], scale * 5e-16, "{order:?} scale={scale}");
+        }
+        netlist.push_str("R1 out 0 1e15\n.options abstol=1e-18\n.end\n");
+        let deck = Netlist::parse(&netlist).unwrap();
+        let op = engine
+            .run_dc_op_with_abort(&deck, &rspice_core::NoAbort)
+            .unwrap();
+        assert!(
+            (op.try_voltage_named("out").unwrap() - 0.5).abs() < 1e-8,
+            "{order:?}"
+        );
+        let ac = engine.run_ac(&deck, &[1.]).unwrap()[0].voltages[0];
+        let component = 0.5 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            (ac.re - component).abs() < 1e-8 && (ac.im - component).abs() < 1e-8,
+            "{order:?} {ac:?}"
+        );
+        let tr = engine.run_tran(&deck, 100e-9, 10e-9).unwrap();
+        assert!(
+            tr.voltages[0].iter().all(|v| (v - 0.5).abs() < 1e-8),
+            "{order:?}"
+        );
+    }
+}
+
 fn parse(source: &str, expression_dialect: ExpressionDialect) -> Netlist {
     Netlist::parse_with_options(
         source,

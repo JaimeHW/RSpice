@@ -315,6 +315,9 @@ impl CircuitData {
             }
         }
 
+        // Preserve Xyce's selected load order. The direct Core DAE also
+        // checks every terminal and value before using its incidence.
+        let mut corrections = std::collections::BTreeMap::<usize, Value>::new();
         for &source_index in self.xyce_load_plan.current_sources() {
             let source = self
                 .current_sources
@@ -347,12 +350,18 @@ impl CircuitData {
             if node_pos == node_neg {
                 continue;
             }
-            if node_pos > 0 {
-                b[node_pos - 1] -= source;
+            for (node, value) in [(node_pos, -source), (node_neg, source)] {
+                if node > 0 {
+                    let mut error = 0.;
+                    crate::numerics::compensated_add(&mut b[node - 1], &mut error, value);
+                    if error != 0. {
+                        *corrections.entry(node - 1).or_default() += error;
+                    }
+                }
             }
-            if node_neg > 0 {
-                b[node_neg - 1] += source;
-            }
+        }
+        for (row, error) in corrections {
+            b[row] += error;
         }
 
         validate_vector("Q", q)?;
