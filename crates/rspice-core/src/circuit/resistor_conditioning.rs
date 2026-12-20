@@ -66,7 +66,10 @@ fn waveform_levels(
     abort: &dyn AbortSignal,
     mut visit: impl FnMut(Value),
 ) -> Result<(), SimulationError> {
-    use SourceSpec::*;
+    use SourceSpec::{
+        AcTransient, DcAcTransient, DcTransient, Distortion, Exp, Pat, Pulse, Pwl, RfPort, Sffm,
+        Sin,
+    };
     let mut last = 0.0_f64;
     let mut level = |value: Value| {
         if value.is_finite() {
