@@ -1,0 +1,250 @@
+{
+  "version": {"major":1,"minor":0,"patch":0},
+  "workspace": {
+    "project": {"id":"b53eb3f0-e81f-4368-ace8-f71d6090b198","schema_version":2,"revision":1,"name":"Untitled Project","path":null,"root_library":"user","top_cell":"top","top_view":"schematic","description":""},
+    "configuration_sets": {"schema_version":3,"configurations":[],"active_configuration_id":null},
+    "design_management": {
+      "schema_version": 3,
+      "revision": 1,
+      "sheet_catalogs": {},
+      "drawing_sheet_settings": {
+        "default_format": {
+          "orientation": "landscape",
+          "authored_size": {"kind":"standard","standard":"iso-a4"},
+          "display_unit": "millimetres",
+          "border": "standard",
+          "zones": {"mode":"automatic"},
+          "marks": {"centring":true},
+          "title_block": {
+            "template": "compact-form",
+            "fields": {
+              "project": {"value":"","visible":false},
+              "cell-view": {"value":"","visible":true},
+              "sheet-title": {"value":"","visible":true},
+              "page": {"value":"","visible":true},
+              "revision": {"value":"","visible":true},
+              "paper-size": {"value":"","visible":false},
+              "drawn-by": {"value":"","visible":true},
+              "approved-by": {"value":"","visible":true},
+              "date": {"value":"","visible":true},
+              "organization": {"value":"","visible":true},
+              "document-id": {"value":"","visible":true},
+              "document-type": {"value":"","visible":true}
+            }
+          },
+          "inheritance": "project-default"
+        },
+        "document_control": {"revision":""},
+        "title_block_field_values": {"organization":"","document-id":""},
+        "new_sheet_policy": "project-default",
+        "remember_last_explicit_format": false,
+        "last_explicit_format": null
+      }
+    },
+    "standard_value_series": "E24",
+    "active_view": {"library":"user","cell":"top","view":"schematic"},
+    "open_views": [{"reference":{"library":"user","cell":"top","view":"schematic"},"view_type":"Schematic","dirty":false,"occurrence":{"root":{"library":"user","cell":"top","view":"schematic"}},"read_only_reference":false}],
+    "schematic_buffers": {
+      "user/top/schematic": {
+        "components": [
+          {"id":1,"kind":"VoltageSource","pos":{"x":0,"y":0},"rotation":"R0","name":"V1","value":"{vscale}","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null},
+          {"id":2,"kind":"Resistor","pos":{"x":250,"y":0},"rotation":"R0","name":"R1","value":"1k","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null},
+          {
+            "id": 3,
+            "kind": "CellInstance",
+            "pos": {"x":500,"y":0},
+            "rotation": "R0",
+            "name": "Xload",
+            "value": "load",
+            "params": "",
+            "symbol_variant": null,
+            "name_label_pos": "Auto",
+            "value_label_pos": "Auto",
+            "display_mode": "inherit",
+            "mirror_h": false,
+            "mirror_v": false,
+            "library_cell": {"library":"user","cell":"load","view":"schematic","source_path":null,"module_name":null,"netlist_template":null,"reference_prefix":null,"parameter_order":[],"terminal_order":["p","n"],"terminal_dirs":["InOut","InOut"],"interface_bound":true,"builtin_functional":null,"generated_veriloga":null},
+            "multiplicity": null
+          },
+          {"id":4,"kind":"Ground","pos":{"x":750,"y":0},"rotation":"R0","name":"GND1","value":"","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null},
+          {"id":6,"kind":"Diode","pos":{"x":1000,"y":0},"rotation":"R0","name":"D1","value":"dkit","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null}
+        ],
+        "wires": [],
+        "buses": [],
+        "bus_taps": [],
+        "design_notes": [{"id":5,"pos":{"x":0,"y":350},"kind":"spice_directive","text":".include \"vendor.inc\"","layer":"drawing_annotation"}],
+        "documentation_shapes": [],
+        "probes": [],
+        "grid_size": 10,
+        "document_policy": {"grid_pitch":"2.5mm","wire_junctions":"orthogonal-automatic","selection_crossing":"directional","net_naming":"strict-case-sensitive","property_commit":"atomic","operating_point_annotations":"voltages-and-selected-currents","page_size":"a4","custom_page_size":null,"page_orientation":"landscape"},
+        "net_labels": [
+          {"id":100,"pos":{"x":0,"y":-20},"name":"in","kind":"local"},
+          {"id":101,"pos":{"x":0,"y":20},"name":"g","kind":"local"},
+          {"id":102,"pos":{"x":230,"y":0},"name":"in","kind":"local"},
+          {"id":103,"pos":{"x":270,"y":0},"name":"out","kind":"local"},
+          {"id":104,"pos":{"x":540,"y":-10},"name":"out","kind":"local"},
+          {"id":105,"pos":{"x":540,"y":10},"name":"g","kind":"local"},
+          {"id":106,"pos":{"x":750,"y":-10},"name":"g","kind":"local"},
+          {"id":107,"pos":{"x":980,"y":0},"name":"g","kind":"local"},
+          {"id":108,"pos":{"x":1020,"y":0},"name":"in","kind":"local"}
+        ],
+        "junctions": [],
+        "connections": []
+      },
+      "user/load/schematic": {
+        "components": [
+          {"id":10,"kind":"Port","pos":{"x":0,"y":0},"rotation":"R0","name":"P1","value":"p","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null},
+          {"id":11,"kind":"Port","pos":{"x":250,"y":0},"rotation":"R0","name":"P2","value":"n","params":"","symbol_variant":null,"name_label_pos":"Auto","value_label_pos":"Auto","display_mode":"inherit","mirror_h":false,"mirror_v":false,"library_cell":null,"multiplicity":null},
+          {
+            "id": 12,
+            "kind": "CellInstance",
+            "pos": {"x":500,"y":0},
+            "rotation": "R0",
+            "name": "Xgain",
+            "value": "gain",
+            "params": "",
+            "symbol_variant": null,
+            "name_label_pos": "Auto",
+            "value_label_pos": "Auto",
+            "display_mode": "inherit",
+            "mirror_h": false,
+            "mirror_v": false,
+            "library_cell": {
+              "library": "user",
+              "cell": "gain",
+              "view": "veriloga",
+              "source_path": "__rspice_project__/b53eb3f0-e81f-4368-ace8-f71d6090b198/206959fd-40e7-45c2-b6b4-b8e94eac98a8/87c03862edef0de22f0607ba34449e1c5d8cfe099989e7fd07f5589de328dc22/56f5d56235a806fbcd9246dd36cbd49a7da243f2808ce9c5f0de62b02a1505da/gain.va",
+              "module_name": "gain",
+              "netlist_template": null,
+              "reference_prefix": null,
+              "parameter_order": [],
+              "terminal_order": ["p","n"],
+              "terminal_dirs": ["InOut","InOut"],
+              "interface_bound": true,
+              "builtin_functional": null,
+              "generated_veriloga": null
+            },
+            "multiplicity": null
+          }
+        ],
+        "wires": [],
+        "buses": [],
+        "bus_taps": [],
+        "design_notes": [],
+        "documentation_shapes": [],
+        "probes": [],
+        "grid_size": 10,
+        "document_policy": {"grid_pitch":"2.5mm","wire_junctions":"orthogonal-automatic","selection_crossing":"directional","net_naming":"strict-case-sensitive","property_commit":"atomic","operating_point_annotations":"voltages-and-selected-currents","page_size":"a4","custom_page_size":null,"page_orientation":"landscape"},
+        "net_labels": [{"id":100,"pos":{"x":-10,"y":0},"name":"p","kind":"local"},{"id":101,"pos":{"x":240,"y":0},"name":"n","kind":"local"},{"id":102,"pos":{"x":540,"y":-10},"name":"p","kind":"local"},{"id":103,"pos":{"x":540,"y":10},"name":"n","kind":"local"}],
+        "junctions": [],
+        "connections": []
+      }
+    },
+    "specs": [],
+    "simulation_plan_payloads": [{"plan_id":"35f3ebbe-5837-4c11-831a-ae314b71f6f9","payload":{"design_variables":[],"saved_outputs":[],"save_blocks":[],"specs":[],"specification_definitions":[],"specification_policy":{"nominal_failure":"block","monte_carlo":{"kind":"not-gated"},"regression":"limit-and-waveform","missing_measurement":"fail-closed"},"regression_baseline_run":null,"regression_tolerances":[]}}],
+    "hardcopy_setups": {"schema_version":1,"documents":{}},
+    "hardcopy_receipts": {"receipts":[]},
+    "project_sources": {"schema_version":2,"bundles":[{"id":"206959fd-40e7-45c2-b6b4-b8e94eac98a8","owner":{"kind":"cell-view","reference":{"library":"user","cell":"gain","view":"veriloga"}},"root":{"id":"4b6f2f2a-9fa6-5893-ac4c-139f75b2b27e","file_name":"gain.va","content":"module gain(p,n);\n inout p,n;\n electrical p,n;\n analog I(p,n) <+ V(p,n)/1000.0;\nendmodule\n","revision":1},"revision":1}]}
+  },
+  "libraries": {
+    "libraries": {
+      "user": {
+        "name": "user",
+        "cells": {
+          "load": {"name":"load","views":{"schematic":{"name":"schematic","view_type":"Schematic","file_path":null,"modified":false,"metadata":{}}},"description":"","metadata":{}},
+          "gain": {"name":"gain","views":{"veriloga":{"name":"veriloga","view_type":"VerilogA","file_path":null,"modified":false,"metadata":{"veriloga.module":"gain","veriloga.ports":"[\"p\",\"n\"]"}}},"description":"","metadata":{}},
+          "top": {"name":"top","views":{"schematic":{"name":"schematic","view_type":"Schematic","file_path":null,"modified":false,"metadata":{}}},"description":"","metadata":{}}
+        },
+        "technology": "",
+        "read_only": false,
+        "metadata": {}
+      }
+    },
+    "selected_library": null,
+    "selected_cell": null,
+    "selected_view": null,
+    "revision": 1
+  },
+  "execution_context": {
+    "schema_version": 38,
+    "simulation_plan": {
+      "reference_pvt": {"temperature_celsius":27.0},
+      "run_set": {"revision":1,"sequence":1,"dimensions":[],"composition":{"mode":"cartesian","excluded_points":[]}},
+      "model_file_choices": [],
+      "save_policy": {"output_selection_mode":"save_all","live_streaming_enabled":true,"retain_failure_diagnostics":true,"levels":null,"currents":"selected","power":false,"device_quantities":false,"precision":"double","digital_events":true,"kept_points":"every_solved","relative_tolerance":0.001,"absolute_tolerance":1e-06,"interval":null},
+      "active_plan_name": "Default test",
+      "active_plan_position": 0,
+      "inactive_plans": [],
+      "analysis_plan": {
+        "id": "35f3ebbe-5837-4c11-831a-ae314b71f6f9",
+        "revision": 3,
+        "instances": [
+          {
+            "id": "b6215741-f5ca-4a0e-bc11-f1343748187d",
+            "kind": "op",
+            "draft": {"kind":"op","draft":{"temperature_mode_idx":0,"temperature":"27","initial_guess_idx":0,"node_initialization_idx":0,"homotopy_idx":0,"annotation_idx":0,"device_detail_idx":0,"save_device_op_idx":0,"accuracy_idx":1,"bias_load":"","bias_save":""}},
+            "enabled": true,
+            "dependencies": [],
+            "lifecycle": "draft",
+            "created_revision": 2,
+            "modified_revision": 2
+          }
+        ],
+        "tombstones": [{"id":"69e43e08-967f-43e0-b8ec-c2f979f07966","kind":"tran","created_revision":1,"last_modified_revision":1,"removed_revision":3,"prior_run_ids":[]}]
+      },
+      "options": {
+        "reltol": 0.001,
+        "residual_reltol": 0.001,
+        "vntol": 1e-06,
+        "iabstol": 1e-12,
+        "chgtol": 1e-14,
+        "pivrel": 0.001,
+        "pivtol": 1e-13,
+        "itl1": 50,
+        "itl4": 6,
+        "trtol": 7.0,
+        "transient_lte_reltol": null,
+        "transient_lte_abstol": null,
+        "statistical_seed": null,
+        "gmin_stepping": true,
+        "source_stepping": true,
+        "pseudo_transient": true,
+        "arc_length": false,
+        "gmin": 1e-12,
+        "damping": "VoltageLimiting",
+        "method": "Trap",
+        "solver": "Lu",
+        "bypass_enabled": false,
+        "bypass_reltol": 0.001,
+        "bypass_abstol": 1e-06,
+        "min_timestep": 1e-15,
+        "max_timestep": null,
+        "tnom": 27.0
+      }
+    },
+    "model_libraries": [
+      {
+        "name": "kit",
+        "pdk_name": "",
+        "technology_node": "",
+        "root_path": "/rspice-browser/model-sources/638a1371d12703b499833400a6d6dbb2d2ad584eb562998b98d9dfee4f081551/kit.lib",
+        "source_authority": {"kind":"retained_import","source_id":"3d5363f1-ddfa-4790-9db7-528f9f71c0a3","digest":"77064d40cb34a2c7661570a81a837c0b836b0aec7116506b440dd3fd5b8f835b"},
+        "source_closure": [{"path":"/rspice-browser/model-sources/638a1371d12703b499833400a6d6dbb2d2ad584eb562998b98d9dfee4f081551/kit.lib","digest":"77064d40cb34a2c7661570a81a837c0b836b0aec7116506b440dd3fd5b8f835b"}],
+        "source_contents": [{"path":"/rspice-browser/model-sources/638a1371d12703b499833400a6d6dbb2d2ad584eb562998b98d9dfee4f081551/kit.lib","bytes":"Lm1vZGVsIGRraXQgRChJcz0xZS0xNCkK"}],
+        "source_edges": [],
+        "models": {
+          "dkit": {"name":"dkit","model_type":"Diode","spice_type":"D","level":"Unknown","spice_level":null,"model_version":null,"description":"","l_min":null,"l_max":null,"w_min":null,"w_max":null,"vdd":null,"vth0":null,"file_path":"/rspice-browser/model-sources/638a1371d12703b499833400a6d6dbb2d2ad584eb562998b98d9dfee4f081551/kit.lib","parameters":{"is":1e-14},"string_parameters":{},"source_line":1}
+        },
+        "top_level_models": {
+          "dkit": {"name":"dkit","model_type":"Diode","spice_type":"D","level":"Unknown","spice_level":null,"model_version":null,"description":"","l_min":null,"l_max":null,"w_min":null,"w_max":null,"vdd":null,"vth0":null,"file_path":"/rspice-browser/model-sources/638a1371d12703b499833400a6d6dbb2d2ad584eb562998b98d9dfee4f081551/kit.lib","parameters":{"is":1e-14},"string_parameters":{},"source_line":1}
+        },
+        "section_models": {},
+        "subcircuits": {},
+        "model_definition_metadata": {},
+        "corners": {},
+        "declared_sections": [],
+        "version": ""
+      }
+    ]
+  }
+}

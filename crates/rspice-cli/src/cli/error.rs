@@ -333,6 +333,9 @@ pub enum CliError {
     #[error("Invalid Verilog input: {message}")]
     HdlInput { message: String },
 
+    #[error("Cannot prepare project {path}: {message}")]
+    ProjectInput { path: PathBuf, message: String },
+
     #[error("Invalid study {path}: {message}")]
     StudyInput {
         path: PathBuf,
@@ -496,6 +499,7 @@ impl CliError {
             }
             CliError::ParseError { .. }
             | CliError::HdlInput { .. }
+            | CliError::ProjectInput { .. }
             | CliError::StudyInput { .. }
             | CliError::AddResistorsMaterialization { .. } => {
                 Category::Engine(SimulationErrorCategory::Netlist)
@@ -664,6 +668,11 @@ impl CliError {
                 details
             }
             Self::HdlInput { .. } => ErrorDetails::new("hdl.invalid_input", category, false),
+            Self::ProjectInput { path, .. } => {
+                let mut details = ErrorDetails::new("project.invalid_input", category, false);
+                details.path = Some(path.display().to_string());
+                details
+            }
             Self::StudyInput { path, line, .. } => {
                 let mut details = ErrorDetails::new("study.invalid_input", category, false);
                 details.path = Some(path.display().to_string());

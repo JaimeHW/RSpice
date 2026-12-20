@@ -334,6 +334,7 @@ fn main() -> ExitCode {
             Commands::Hdl(cli::hdl::HdlCommands::Run(args)) => {
                 commands::hdl::execute(args, &config, cli.quiet)
             }
+            Commands::Netlist(args) => commands::netlist::execute(args, &config, cli.quiet),
             Commands::PzStudy(args) => commands::pz_study::execute(args, &config, cli.quiet),
             Commands::Health(args) => commands::health(args, &config, cli.quiet),
             Commands::Capabilities(args) => commands::capabilities::execute(args, cli.quiet),

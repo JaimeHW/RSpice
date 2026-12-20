@@ -26,6 +26,7 @@ pub mod hdl;
 pub mod health;
 pub mod info;
 pub(crate) mod input;
+pub mod netlist;
 pub(crate) mod preflight;
 pub(crate) mod publish;
 pub mod pz_study;

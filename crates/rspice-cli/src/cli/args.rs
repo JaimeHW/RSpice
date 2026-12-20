@@ -238,6 +238,13 @@ pub enum Commands {
     #[command(subcommand)]
     Hdl(super::hdl::HdlCommands),
 
+    /// Export the saved test of a native project as a runnable SPICE deck.
+    ///
+    /// Uses the application's hierarchy, design checks and execution preparation.
+    /// Requires a single-point test with self-contained stimuli. Model sections
+    /// and includes are expanded. Verilog-A files go beside the deck.
+    Netlist(ProjectNetlistArgs),
+
     /// Study Verilog-A sampled filters in z or approximate transport delays in s.
     ///
     /// Use a single operating-point .pz card. The result is a separate report
@@ -432,6 +439,29 @@ pub struct CampaignArgs {
     /// Reuse verified successes from an earlier campaign.json and retry other jobs
     #[arg(long, value_name = "FILE")]
     pub retry: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct ProjectNetlistArgs {
+    /// Saved native project containing a simulation plan.
+    #[arg(value_name = "PROJECT")]
+    pub project: PathBuf,
+
+    /// Schematic to prepare. Defaults to the saved test's configured root.
+    #[arg(long, value_name = "LIB/CELL/VIEW")]
+    pub top: Option<String>,
+
+    /// Additional project include folder (repeatable).
+    #[arg(short = 'I', long = "include", value_name = "DIR")]
+    pub includes: Vec<PathBuf>,
+
+    /// Destination file for the deck.
+    #[arg(short = 'o', long, value_name = "DECK")]
+    pub output: PathBuf,
+
+    /// Bindings, include closure and line origins (default <DECK>.json, '-' for stdout).
+    #[arg(long, value_name = "FILE")]
+    pub summary: Option<PathBuf>,
 }
 
 /// Parsing options shared by simulation, validation and inspection.
