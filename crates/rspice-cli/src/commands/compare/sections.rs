@@ -1,10 +1,12 @@
 //! Pair complete result containers by section identity and occurrence.
 use super::*;
+use rspice_core::execution::{AnalysisInstanceId, AnalysisKind};
 use std::collections::{HashMap, VecDeque};
 
 pub(super) struct ComparisonInput {
     included: Vec<(String, ComparisonData)>,
     excluded: Vec<String>,
+    single_analysis: Option<AnalysisInstanceId>,
     pub(super) steps: Option<crate::commands::waveform_io::StepLog>,
 }
 
@@ -13,6 +15,7 @@ impl ComparisonInput {
         Self {
             included: vec![(String::new(), ComparisonData::Events(Box::new(document)))],
             excluded: Vec::new(),
+            single_analysis: None,
             steps: None,
         }
     }
@@ -26,10 +29,62 @@ impl ComparisonInput {
     }
 }
 
+// Direct RAW writers use conventional plot names. A converted typed result
+// spells out both its result kind and analysis ID, while HDF5 names a group
+// after its ID or uses "table" and keeps the typed label in the title.
+// Only translate exact producer spellings. A bare plot does not identify a
+// second instance, and user labels and step assignments must stay distinct.
+fn generated_analysis(name: &str) -> Option<AnalysisInstanceId> {
+    use AnalysisKind::*;
+    let kind = match name {
+        "Operating Point" => Op,
+        "DC transfer characteristic" => Dc,
+        "AC Analysis" => Ac,
+        "Transient Analysis" => Tran,
+        "Noise Spectral Density Curves" => Noise,
+        "S-Parameters" => Sp,
+        "STB Loop Gain" => Stb,
+        "PSTB Loop Gain" => Pstb,
+        "Volterra Distortion Analysis" => Distortion,
+        "Pole-Zero Analysis" => PoleZero,
+        "Sensitivity Analysis" => Sensitivity,
+        "Periodic Steady State" => Pss,
+        "Periodic AC" => Pac,
+        "Periodic Transfer Function" => Pxf,
+        "Periodic Noise" => PNoise,
+        "Harmonic Balance Waveform" => HarmonicBalance,
+        _ => {
+            let (result, id) = match name.split_once(" (") {
+                Some((result, tail)) => (Some(result), tail.strip_suffix(')')?),
+                None => (None, name),
+            };
+            let (family, ordinal) = id.rsplit_once('-')?;
+            let kind = AnalysisKind::from_tag(family)?;
+            if result.is_some() && result != Some(kind.result_kind()?.tag()) {
+                return None;
+            }
+            let instance =
+                AnalysisInstanceId::new(kind, ordinal.parse::<u32>().ok()?.checked_sub(1)?);
+            return (instance.tag() == id).then_some(instance);
+        }
+    };
+    Some(AnalysisInstanceId::new(kind, 0))
+}
+
 pub(super) fn comparison_data(
     path: &std::path::Path,
     sections: ImportedSections,
 ) -> Result<ComparisonInput, CliError> {
+    let single_analysis = match sections.included.as_slice() {
+        [(name, ImportedResult::Table(table))] if sections.steps.is_none() => {
+            if name == "table" && detect_format(path) == InputFormat::Hdf5 {
+                generated_analysis(&table.plot_name)
+            } else {
+                generated_analysis(name)
+            }
+        }
+        _ => None,
+    };
     let included = sections
         .included
         .into_iter()
@@ -38,6 +93,7 @@ pub(super) fn comparison_data(
     Ok(ComparisonInput {
         included,
         excluded: sections.excluded,
+        single_analysis,
         steps: sections.steps,
     })
 }
@@ -187,7 +243,11 @@ pub(super) fn compare_data(
             || result.steps.is_some()
             || golden.steps.is_some()
             || detect_format(&args.result) == detect_format(&args.golden);
-        if require_identity && !name.is_empty() && !reference.is_empty() && name != reference {
+        let differs = match (result.single_analysis, golden.single_analysis) {
+            (Some(left), Some(right)) => left != right,
+            _ => require_identity && !name.is_empty() && !reference.is_empty() && name != reference,
+        };
+        if differs {
             let message =
                 format!("result section '{name}' differs from golden section '{reference}'");
             if args.bless {

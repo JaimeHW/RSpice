@@ -217,6 +217,30 @@ fn equal_numbers_from_different_named_sections_cannot_satisfy_a_selector() {
 }
 
 #[test]
+fn direct_and_typed_plot_titles_match_only_the_same_analysis_instance() {
+    let dir = test_dir("generated_identity");
+    let left = dir.join("left.raw");
+    let right = dir.join("right.raw");
+    for (direct, typed, expected) in [
+        ("STB Loop Gain", "stb (stb-001)", 0),
+        ("Transient Analysis", "tran (tran-001)", 0),
+        ("AC Analysis", "ac (ac-002)", 3),
+        ("AC Analysis", "tran (ac-001)", 3),
+        ("AC Analysis", "tran (tran-001)", 3),
+        ("STB Loop Gain", "PSTB Loop Gain", 3),
+    ] {
+        std::fs::write(&left, raw_plot(direct, 1.0)).unwrap();
+        std::fs::write(&right, raw_plot(typed, 1.0)).unwrap();
+        let result = common::compare(&left, &right, &["--section", "1"]);
+        assert_eq!(
+            result.status.code(),
+            Some(expected),
+            "{direct} vs {typed}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn default_noise_comparison_verifies_integrated_totals_on_their_own_axis() {
     let dir = test_dir("noise_totals");
     let deck = dir.join("noise.cir");
