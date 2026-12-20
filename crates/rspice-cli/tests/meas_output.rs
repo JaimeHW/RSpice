@@ -356,6 +356,7 @@ fn xyce_continuous_failvalue_is_reachable_through_the_cli() {
          V1 out 0 PWL(0 -1 1 1 2 -1)\n\
          R1 out 0 1k\n\
          .TRAN 0.1 2\n\
+         .MEASURE TRAN peak MAX V(out)\n\
          .MEASURE TRAN_CONT crossings WHEN V(out)=0 CROSS=1 FAILVALUE=1\n\
          .END\n",
     )
@@ -382,9 +383,20 @@ fn xyce_continuous_failvalue_is_reachable_through_the_cli() {
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&json_path).expect("read JSON report"))
             .expect("parse JSON report");
-    let rows = json["measurements"]
+    let all = json["measurements"]
         .as_array()
-        .expect("continuous measurement rows");
+        .expect("mixed scalar and continuous measurement rows");
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0]["name"], "PEAK");
+    assert_eq!(all[0]["unit"], "V");
+    assert_eq!(all[0]["classification"], "measured");
+    let rows = &all[1..];
+    for (i, verdict) in ["verified", "failed"].into_iter().enumerate() {
+        assert_eq!(rows[i]["name"], "CROSSINGS");
+        assert_eq!(rows[i]["unit"], "s");
+        assert_eq!(rows[i]["source"]["occurrence"], i + 1);
+        assert_eq!(rows[i]["classification"], verdict);
+    }
     assert_eq!(rows.len(), 2, "every crossing must remain a distinct row");
     assert_eq!(rows[0]["record_index"], 0);
     assert_eq!(rows[0]["event_axis"], 0.5);
@@ -398,7 +410,7 @@ fn xyce_continuous_failvalue_is_reachable_through_the_cli() {
     assert_eq!(rows[1]["passed"], false);
     assert_eq!(rows[1]["aggregate_policy"], "all_records_must_pass");
 
-    let expected_summary_rows: Vec<_> = rows
+    let expected_summary_rows: Vec<_> = all
         .iter()
         .map(|row| {
             let mut row = row.as_object().expect("measurement object").clone();
@@ -411,6 +423,10 @@ fn xyce_continuous_failvalue_is_reachable_through_the_cli() {
         serde_json::from_slice(&std::fs::read(&summary_path).expect("read summary"))
             .expect("parse summary");
     assert_eq!(summary["passed"], false);
+    for counts in [&summary["counts"], &json] {
+        assert_eq!(counts["measured"], 1);
+        assert_eq!(counts["verified"], 1);
+    }
     assert_eq!(summary["counts"]["failed_measurements"], 1);
     assert_eq!(
         summary["runs"][0]["measurements"],

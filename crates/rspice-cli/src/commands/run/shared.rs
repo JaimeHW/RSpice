@@ -262,9 +262,19 @@ pub(super) fn measurement_unit(
         | M::PeakToPeak { signal, .. } => signal,
         _ => return None,
     };
-    match signal.as_bytes() {
-        [b'V' | b'v', b'(', .., b')'] => Some("V"),
-        [b'I' | b'i', b'(', .., b')'] => Some("A"),
+    direct_probe_unit(signal)
+}
+
+fn direct_probe_unit(signal: &str) -> Option<&'static str> {
+    let (probe, args) = signal.trim().strip_suffix(')')?.split_once('(')?;
+    // A compound expression such as V(out)*I(V1) also starts and ends
+    // like a probe. Only accept a single, flat argument list.
+    if args.contains(['(', ')']) || args.split(',').any(|arg| arg.trim().is_empty()) {
+        return None;
+    }
+    match probe {
+        "V" | "v" if args.matches(',').count() <= 1 => Some("V"),
+        "I" | "i" if !args.contains(',') => Some("A"),
         _ => None,
     }
 }
@@ -364,12 +374,16 @@ pub(super) fn record_continuous_measurements(
         }
     }
 
+    let statements = ctx
+        .netlist
+        .measurements
+        .iter()
+        .filter(|card| card.analysis.eq_ignore_ascii_case(analysis))
+        .map(|card| (card.name.to_ascii_uppercase(), card))
+        .collect::<std::collections::HashMap<_, _>>();
     for result in results {
         let policy = result.aggregate_policy();
-        let statement = ctx.netlist.measurements.iter().find(|statement| {
-            statement.analysis.eq_ignore_ascii_case(analysis)
-                && statement.name.eq_ignore_ascii_case(&result.name)
-        });
+        let statement = statements.get(&result.name.to_ascii_uppercase()).copied();
         let authored_failure_limit = statement.and_then(|s| s.fail_value);
         let unit = statement.and_then(measurement_unit);
 
@@ -420,6 +434,16 @@ pub(super) fn record_continuous_measurements(
 mod tests {
     use super::*;
     use rspice_core::netlist::StepSweep;
+
+    #[test]
+    fn units_require_one_direct_voltage_or_current_probe() {
+        assert_eq!(direct_probe_unit("v(x.y)"), Some("V"));
+        assert_eq!(direct_probe_unit("V(plus, minus)"), Some("V"));
+        assert_eq!(direct_probe_unit("i(V1)"), Some("A"));
+        for expression in ["V(out)*I(V1)", "I(v1)/V(out)", "V(V(x))", "V()", "I(a,b)"] {
+            assert_eq!(direct_probe_unit(expression), None, "{expression}");
+        }
+    }
 
     #[test]
     fn frequency_grid_allocation_failure_uses_core_metadata_and_resource_exit_status() {
