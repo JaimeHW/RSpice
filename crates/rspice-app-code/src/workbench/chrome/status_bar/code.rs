@@ -26,12 +26,17 @@ pub struct DialectCell {
 }
 
 /// The dialect cell for the file the page shows, as its last check read it;
-/// `None` before the first check, and for a comparison, which is no deck.
+/// `None` before the first check, for a comparison, which is no deck, and
+/// with every tab closed.
 pub fn dialect_cell(
     model: &Model,
     netlist: &NetlistDocumentState,
     messages: MessageCatalog,
 ) -> Option<DialectCell> {
+    // With every tab closed nothing is read, as no caret stands.
+    if netlist.shows_nothing() {
+        return None;
+    }
     let source = shown_source_in(model, netlist)?;
     let reading = netlist.diagnostics.reading()?;
     Some(DialectCell {

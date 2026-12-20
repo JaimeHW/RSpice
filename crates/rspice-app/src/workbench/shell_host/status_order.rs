@@ -59,7 +59,7 @@ pub struct StatusReadings {
     /// pressing it does describe the same engine.
     availability: EngineAvailability,
     /// Where the caret of the Netlist page's editor stood when it was last
-    /// drawn, while the page shows.
+    /// drawn, while the page shows a netlist.
     caret: Option<CaretPlace>,
 }
 
@@ -80,11 +80,13 @@ pub(super) fn status_readings(
     if let Some(reason) = rspice_app_workbench::ui::widgets::take_refused_press(ctx) {
         state.workbench.prompt_warning(reason);
     }
-    // The caret the editor holds, as it published it when it last drew.
-    let caret = (state.workbench.workspace == Workspace::Netlist)
-        .then_some(state.workbench.active_source_editor)
-        .flatten()
-        .and_then(|editor| caret_place(ctx, editor.id));
+    // The caret the editor holds, as it published it when it last drew;
+    // none with every tab of the page closed, where no editor draws.
+    let caret = (state.workbench.workspace == Workspace::Netlist
+        && !state.code.netlist.shows_nothing())
+    .then_some(state.workbench.active_source_editor)
+    .flatten()
+    .and_then(|editor| caret_place(ctx, editor.id));
     StatusReadings {
         pass: ctx.cumulative_pass_nr(),
         prompt: current_prompt(ctx, &mut state.workbench.prompt),

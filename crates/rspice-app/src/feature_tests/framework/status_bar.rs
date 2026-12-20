@@ -836,6 +836,49 @@ fn the_netlist_page_reports_where_the_caret_stands() {
     assert!(shown.contains(&all), "{all}: {shown:?}");
 }
 
+/// With every tab of the Netlist page closed nothing is open to stand a
+/// caret in or to read: the bar names neither where a caret stands nor a
+/// dialect.
+#[test]
+fn with_every_tab_closed_the_bar_names_no_caret_and_no_dialect() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame};
+    use rspice_app_workbench::workbench::chrome::document_bar::close_document;
+    let (ctx, mut app) = netlist_page("closing fixture\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n");
+    let labels = |output: &egui::FullOutput| {
+        bar_cells(output)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect::<Vec<_>>()
+    };
+    let shown = labels(&frame(&ctx, &mut app, DESKTOP));
+    assert!(
+        shown.iter().any(|label| label == "Ln 1, Col 1"),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|label| label == "RSpice"), "{shown:?}");
+
+    loop {
+        let documents =
+            rspice_app_code::workbench::chrome::document_bar::code::netlist_workspace_documents(
+                app.state
+                    .code
+                    .netlist_tabs(&app.state.model, app.state.workbench.messages()),
+            );
+        let Some(tab) = documents.first().map(|document| document.id.clone()) else {
+            break;
+        };
+        assert!(close_document(&mut app.state, &tab, &documents), "{tab:?}");
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    assert!(app.state.code.netlist.shows_nothing());
+    let shown = labels(&frame(&ctx, &mut app, DESKTOP));
+    assert!(
+        !shown.iter().any(|label| label.starts_with("Ln ")),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|label| label == "RSpice"), "{shown:?}");
+}
+
 /// On a deck the dialect cell opens the dialects a deck can declare, and
 /// the one picked is declared in the deck.
 #[test]
