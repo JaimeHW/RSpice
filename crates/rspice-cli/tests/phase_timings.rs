@@ -11,6 +11,162 @@ use std::process::{Command, Output};
 const OP_DECK: &str =
     "* timings op\nV1 in 0 1\nR1 in out 1k\nD1 out 0 DX\n.model DX D(IS=1e-14)\n.op\n.end\n";
 
+fn invoke(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn run_and_check_reserve_every_input_before_publishing_timings() {
+    let dir = test_dir("timing_inputs");
+    let deck = "* includes\n.include child.inc\n.lib models.lib tt\nV1 out 0 {supply}\nR1 out 0 {load}\n.op\n.end\n";
+    let sources = [
+        ("deck.cir", deck),
+        ("child.inc", ".param supply=2\n"),
+        ("models.lib", "* lib\n.lib tt\n.param load=1k\n.endl tt\n"),
+        ("settings.toml", "# config\n"),
+    ];
+    for (name, text) in sources {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    for command in ["run", "check"] {
+        let attempt = |path: &str| {
+            invoke(
+                &dir,
+                &[
+                    "--config",
+                    "settings.toml",
+                    command,
+                    "deck.cir",
+                    "--timings",
+                    path,
+                ],
+            )
+        };
+        passed(&attempt("time.json"));
+        for (name, text) in sources {
+            let output = attempt(&format!("./{name}"));
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{command} {name}: {output:?}"
+            );
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
+        }
+        #[cfg(windows)]
+        assert_eq!(attempt("CHILD.INC").status.code(), Some(2));
+    }
+}
+
+#[test]
+fn timing_destinations_do_not_compete_with_generated_files() {
+    let dir = test_dir("timing_files");
+    std::fs::write(dir.join("deck.cir"), TRAN_DECK).unwrap();
+    for arguments in [
+        &["-o", "same"][..],
+        &["--checkpoint", "same"],
+        &["--resume", "same"],
+        &["--summary", "same"],
+        &["--report-format", "junit", "--report-file", "same"],
+        &["--meas-file", "same"],
+        &[
+            "-o",
+            "wave.csv",
+            "--report-format",
+            "junit",
+            "--report-file",
+            "wave.hdl.log",
+        ],
+    ] {
+        let mut args = vec!["run", "deck.cir", "--timings", "./same"];
+        args.extend_from_slice(arguments);
+        let output = invoke(&dir, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        for name in ["same", "wave.csv", "wave.hdl.log"] {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn timings_on_parse_failure_can_only_create_a_fresh_file() {
+    let dir = test_dir("timing_parse_error");
+    let broken = "Rbad\n";
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* error\n.include bad.inc\n.op\n.end\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("bad.inc"), broken).unwrap();
+    for command in ["run", "check"] {
+        let expected = invoke(&dir, &[command, "deck.cir"]);
+        assert!(!expected.status.success());
+        let alias = invoke(&dir, &[command, "deck.cir", "--timings", "bad.inc"]);
+        assert_eq!(alias.status, expected.status, "{alias:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("bad.inc")).unwrap(),
+            broken
+        );
+        let fresh = format!("{command}.json");
+        let recorded = invoke(&dir, &[command, "deck.cir", "--timings", &fresh]);
+        assert_eq!(recorded.status, expected.status, "{recorded:?}");
+        assert_front_end(&read_report(&dir.join(fresh)), command);
+    }
+}
+
+#[test]
+fn timing_write_failure_cannot_announce_a_passing_summary() {
+    let dir = test_dir("timing_summary");
+    std::fs::write(dir.join("deck.cir"), OP_DECK).unwrap();
+    let output = invoke(
+        &dir,
+        &[
+            "run",
+            "deck.cir",
+            "--summary",
+            "-",
+            "--timings",
+            "missing/time.json",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("\"passed\": true"));
+}
+
+#[test]
+fn timing_timeout_cannot_damage_a_dependency() {
+    let dir = test_dir("timing_timeout");
+    let dependency = "* include\n";
+    std::fs::write(dir.join("child.inc"), dependency).unwrap();
+    std::fs::write(
+        dir.join("deck.cir"),
+        format!(
+            "* timeout\n.include child.inc\n{}\n{OP_DECK}",
+            "* slow\n".repeat(100_000)
+        ),
+    )
+    .unwrap();
+    let output = invoke(
+        &dir,
+        &[
+            "run",
+            "deck.cir",
+            "--timeout",
+            "0.000001",
+            "--timings",
+            "child.inc",
+        ],
+    );
+    assert!(matches!(output.status.code(), Some(2 | 124)), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("child.inc")).unwrap(),
+        dependency
+    );
+}
+
 const TRAN_DECK: &str = "* timings tran\nV1 in 0 PULSE(0 1 0 1u 1u 5u 10u)\nR1 in out 1k\n\
 C1 out 0 1n\nD1 out 0 DX\n.model DX D(IS=1e-14 CJO=1p)\n.tran 0.1u 20u\n.end\n";
 

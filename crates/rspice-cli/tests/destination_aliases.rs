@@ -3,6 +3,45 @@ use std::process::Command;
 
 const DECK: &str = "* source alias\nV1 in 0 1\nR1 in 0 1k\n.tran 1n 2n\n.end\n";
 
+#[test]
+fn sidecars_replace_distinct_hard_links_without_mutating_the_input() {
+    let dir = common::test_dir("sidecar_link");
+    let mixed = "* mixed\nx1 p 0 talker\nrp p 0 1k\n.va \"talker.va\" talker\n.tran 1n 6n\n.end\n";
+    let hdl = "`timescale 1ns/1ns\nmodule talker(p,n);\n inout p,n;\n electrical p,n;\n \
+        initial begin #1 $display(\"hello\"); end\n analog I(p,n) <+ V(p,n)/1000.0;\nendmodule\n";
+    let source = dir.join("mixed.cir");
+    let model = dir.join("talker.va");
+    std::fs::write(&source, mixed).unwrap();
+    std::fs::write(&model, hdl).unwrap();
+    for command in ["run", "check"] {
+        let start = || {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_rspice"));
+            child.current_dir(&dir).args([command, "mixed.cir"]);
+            child
+        };
+        let collision = start().args(["--timings", "talker.va"]).output().unwrap();
+        assert_eq!(collision.status.code(), Some(2), "{collision:?}");
+        assert_eq!(std::fs::read_to_string(&model).unwrap(), hdl);
+        let timings = dir.join(format!("{command}.json"));
+        std::fs::hard_link(&source, &timings).unwrap();
+        let mut child = start();
+        if command == "run" {
+            std::fs::hard_link(&model, dir.join("wave.hdl.log")).unwrap();
+            child.args(["-o", "wave.csv", "-f", "csv"]);
+        }
+        let output = child.arg("--timings").arg(&timings).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(common::read_json(&timings)["command"], command);
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), mixed);
+        assert_eq!(std::fs::read_to_string(&model).unwrap(), hdl);
+    }
+    assert!(
+        std::fs::read_to_string(dir.join("wave.hdl.log"))
+            .unwrap()
+            .contains("hello")
+    );
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -16,7 +55,13 @@ mod unix {
 
     #[test]
     fn parent_components_after_directory_links_cannot_replace_sources() {
-        for flag in ["-o", "--checkpoint", "--summary", "--meas-file"] {
+        for flag in [
+            "-o",
+            "--checkpoint",
+            "--summary",
+            "--meas-file",
+            "--timings",
+        ] {
             let dir = common::test_dir("parent_link_source");
             link_to_nested_directory(&dir);
             let source = dir.join("real/deck.cir");
@@ -140,6 +185,7 @@ mod windows {
             vec!["-o"],
             vec!["--checkpoint"],
             vec!["--summary"],
+            vec!["--timings"],
             vec!["--meas-file"],
             vec!["--report-format", "junit", "--report-file"],
         ] {

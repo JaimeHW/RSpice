@@ -38,7 +38,7 @@ mod planning;
 mod quasi_periodic;
 mod restart;
 mod shared;
-mod sources;
+pub(super) mod sources;
 mod stored_transient;
 mod transient_json;
 mod wave_files;
@@ -168,7 +168,7 @@ pub fn execute(
     verbose: bool,
     quiet: bool,
 ) -> Result<(), CliError> {
-    let timings = args.timings.clone().map(|path| {
+    let mut timings = args.timings.clone().map(|path| {
         let collector = crate::timings::RunTimings::new();
         args.phase_timings = Some(std::sync::Arc::clone(&collector));
         (collector, path, args.input.clone())
@@ -207,7 +207,19 @@ pub fn execute(
     .into_iter()
     .filter_map(|(role, path)| path.map(|path| (role, path)))
     .collect();
+    // Even a conditional HDL message can create a transcript. Reserve it
+    // before any analysis publishes its first output.
+    let transcript = resolved_output
+        .as_deref()
+        .map(|path| path.with_extension("hdl.log"));
     let report_paths: Vec<_> = [
+        ("HDL transcript", transcript.as_deref()),
+        (
+            "timings",
+            args.timings
+                .as_deref()
+                .filter(|path| path.as_os_str() != "-"),
+        ),
         ("CI report", args.report_file.as_deref()),
         ("measurement report", args.meas_file.as_deref()),
         (
@@ -221,6 +233,12 @@ pub fn execute(
     .filter_map(|(role, path)| path.map(|path| (role, path)))
     .collect();
     let (destinations, destination_scope) = publish::destinations::begin(&declared, &report_paths)?;
+    destinations.protect_inputs(config, &args.input)?;
+    let mut write_timings = |sources_known| {
+        timings.take().map_or(Ok(()), |(collector, path, input)| {
+            collector.write(&path, "run", &input, sources_known)
+        })
+    };
     let result = execute_with_destinations(
         args,
         config,
@@ -228,14 +246,15 @@ pub fn execute(
         quiet,
         destinations.clone(),
         destination_scope,
+        &mut write_timings,
     );
-    let timings_written = timings.map_or(Ok(()), |(collector, path, input)| {
-        collector.write(&path, "run", &input)
-    });
     // Publication can wrap a collision in an I/O or simulation error. Keep its
     // argument-error category even when execution exits before writing reports.
     destinations.finish()?;
-    result.and(timings_written)
+    if let Err(error) = write_timings(false) {
+        crate::observability::diagnostic("timings_unavailable", None, error);
+    }
+    result
 }
 
 fn execute_with_destinations(
@@ -245,23 +264,9 @@ fn execute_with_destinations(
     quiet: bool,
     destinations: std::sync::Arc<publish::destinations::Destinations>,
     destination_scope: publish::destinations::DestinationScope,
+    write_timings: &mut impl FnMut(bool) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let from_stdin = crate::commands::is_stdin(&args.input);
-    for path in config.source_paths() {
-        destinations.protect(path)?;
-    }
-    if !from_stdin {
-        destinations.protect(&args.input)?;
-        // Also retain the target of a root source accessed through a file alias.
-        let canonical = args
-            .input
-            .canonicalize()
-            .map_err(|source| CliError::InputReadError {
-                path: args.input.clone(),
-                source,
-            })?;
-        destinations.protect(&canonical)?;
-    }
     // Held for the whole cancellable region. Dropping it on any exit path
     // closes the completion latch, so a deadline that expires after the run
     // is already over cannot announce a cancellation that never happened.
@@ -487,7 +492,6 @@ fn execute_with_destinations(
     // by that report while unwinding the failed invocation.
     destinations.finish()?;
     drop(destination_scope);
-    write_report_files(&reports, &args, verbose)?;
 
     let failed_measurements: Vec<&str> = reports
         .iter()
@@ -529,9 +533,16 @@ fn execute_with_destinations(
         hdl_console.transcript(),
     ) {
         let log = output.with_extension("hdl.log");
-        std::fs::write(&log, text).map_err(|error| CliError::output_error(&log, error))?;
+        rspice_output::write_atomic(&log, |writer| {
+            writer
+                .write_all(text.as_bytes())
+                .map_err(|error| CliError::output_error(&log, error))
+        })
+        .map_err(|error| map_atomic_output_error(&log, error))?;
     }
 
+    write_timings(true)?;
+    write_report_files(&reports, &args, verbose)?;
     if let Some(ref summary_path) = args.summary {
         outputs.dedup();
         write_run_summary(

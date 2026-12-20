@@ -149,6 +149,32 @@ pub(crate) fn enter(registry: Arc<Destinations>) -> DestinationScope {
 }
 
 impl Destinations {
+    /// Protect the root and configuration before the parser can fail. Once
+    /// parsed, the engine adds the dependency graph for each coordinate.
+    pub(crate) fn protect_inputs(
+        &self,
+        config: &crate::cli::Config,
+        input: &Path,
+    ) -> Result<(), CliError> {
+        for path in config.source_paths() {
+            self.protect(path)?;
+        }
+        if !crate::commands::is_stdin(input) {
+            self.protect(input)?;
+            match input.canonicalize() {
+                Ok(canonical) => self.protect(&canonical)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(CliError::InputReadError {
+                        path: input.to_owned(),
+                        source,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Resume state may only be replaced by an explicitly requested checkpoint
     /// at the same path. Ordinary artifacts and reports never own this input.
     pub(crate) fn protect_checkpoint(

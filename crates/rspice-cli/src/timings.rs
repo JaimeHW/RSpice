@@ -153,6 +153,7 @@ impl RunTimings {
         destination: &Path,
         command: &str,
         netlist: &Path,
+        sources_known: bool,
     ) -> Result<(), CliError> {
         let total = self.started.elapsed();
         let mut document = Json::Null;
@@ -170,9 +171,26 @@ impl RunTimings {
             std::io::stderr()
                 .write_all(text.as_bytes())
                 .map_err(|error| CliError::output_error(destination, error))
+        } else if sources_known {
+            rspice_output::write_atomic(destination, |writer| {
+                writer
+                    .write_all(text.as_bytes())
+                    .map_err(|error| CliError::output_error(destination, error))
+            })
+            .map_err(|error| crate::cli::map_atomic_output_error(destination, error))
         } else {
-            std::fs::write(destination, text)
-                .map_err(|error| CliError::output_error(destination, error))
+            // A failed parse or interrupted preflight can leave an include,
+            // model, or later deck unregistered. Never replace a directory
+            // entry, even if it appears while the timings are being staged.
+            use std::io::Write as _;
+            let failed = |error| CliError::output_error(destination, std::io::Error::other(error));
+            let mut file =
+                rspice_output::AtomicArtifactFile::prepare(destination).map_err(failed)?;
+            file.write_all(text.as_bytes())
+                .map_err(|error| CliError::output_error(destination, error))?;
+            file.prepare_for_commit()
+                .and_then(|staged| staged.commit_new())
+                .map_err(failed)
         }
     }
 }

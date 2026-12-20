@@ -326,6 +326,20 @@ impl AtomicArtifactFile {
 }
 
 impl PreparedAtomicArtifact {
+    /// Publish only if the destination is absent, including at the instant
+    /// of publication. Filesystems without hard links return an error and
+    /// leave the destination alone. No check-then-replace fallback is safe.
+    pub fn commit_new(mut self) -> Result<(), AtomicArtifactError<io::Error>> {
+        let stage = self.cleanup.path().map_err(precommit_error)?;
+        std::fs::hard_link(stage, &self.destination).map_err(precommit_error)?;
+        self.cleanup.remove_now();
+        sync_parent_directory(&self.destination).map_err(|source| AtomicArtifactError::Commit {
+            operation: CommitOperation::SyncParent,
+            destination_state: DestinationState::PublishedDurabilityUncertain,
+            source,
+        })
+    }
+
     /// Atomically replace the destination with this fully prepared artifact.
     pub fn commit(self) -> Result<(), AtomicArtifactError<io::Error>> {
         self.commit_impl::<io::Error, _>(&mut AmbientFaults)
@@ -852,6 +866,27 @@ mod tests {
                 .expect("list stages")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn commit_new_never_replaces_a_file_created_during_staging() {
+        let directory = TestDirectory::new("prepared-new");
+        let destination = directory.destination();
+        for occupied in [true, false] {
+            let mut artifact = AtomicArtifactFile::prepare(&destination).unwrap();
+            artifact.write_all(b"complete").unwrap();
+            let prepared = artifact.prepare_for_commit().unwrap();
+            if occupied {
+                std::fs::write(&destination, b"other").unwrap();
+                prepared.commit_new().unwrap_err();
+                assert_eq!(std::fs::read(&destination).unwrap(), b"other");
+                std::fs::remove_file(&destination).unwrap();
+            } else {
+                prepared.commit_new().unwrap();
+                assert_eq!(std::fs::read(&destination).unwrap(), b"complete");
+            }
+            assert_no_stages(&destination);
+        }
     }
 
     #[test]

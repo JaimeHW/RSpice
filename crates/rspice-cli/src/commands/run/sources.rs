@@ -19,7 +19,7 @@ fn check_abort(timeout: Option<f64>) -> Result<(), CliError> {
     }
 }
 
-pub(super) fn protect(
+pub(in crate::commands) fn protect(
     netlist: &Netlist,
     engine: &Engine,
     timeout: Option<f64>,

@@ -42,24 +42,36 @@ impl ValidationResult {
 
 /// Execute the check command
 pub fn execute(mut args: CheckArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
-    let timings = args.timings.clone().map(|path| {
-        let collector = crate::timings::RunTimings::new();
-        args.phase_timings = Some(std::sync::Arc::clone(&collector));
-        (collector, path, args.input.clone())
-    });
-    let checked = check(args, config, quiet);
-    let timings_written = timings.map_or(Ok(()), |(collector, path, input)| {
-        collector.write(&path, "check", &input)
-    });
-    checked.and(timings_written)
-}
-
-fn check(args: CheckArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
+    args.phase_timings = args
+        .timings
+        .as_ref()
+        .map(|_| crate::timings::RunTimings::new());
+    let destinations = args
+        .timings
+        .as_deref()
+        .filter(|path| path.as_os_str() != "-")
+        .map(|path| super::publish::destinations::begin(&[], &[("timings", path)]))
+        .transpose()?;
+    if let Some((registry, _scope)) = &destinations {
+        registry.protect_inputs(config, &args.input)?;
+    }
     if !quiet && !args.json {
         crate::console::line(format_args!("Checking: {}", args.input.display()))?;
     }
 
-    let result = match validate_input(&args, config) {
+    let checked = validate_input(&args, config, destinations.is_some());
+    if let Some((registry, _scope)) = &destinations {
+        registry.finish()?;
+    }
+    if let (Some(timings), Some(path)) = (&args.phase_timings, &args.timings)
+        && let Err(error) = timings.write(path, "check", &args.input, checked.is_ok())
+    {
+        if checked.is_ok() {
+            return Err(error);
+        }
+        crate::observability::diagnostic("timings_unavailable", None, error);
+    }
+    let result = match checked {
         Ok(n) => n,
         Err(e @ CliError::InputNotFound { .. } | e @ CliError::InputReadError { .. }) => {
             return Err(e);
@@ -149,7 +161,11 @@ fn validation_failure(error: CliError, issues: &[ValidationIssue]) -> CliError {
     CliError::reported(message, Some(details))
 }
 
-fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult, CliError> {
+fn validate_input(
+    args: &CheckArgs,
+    config: &Config,
+    protect_sources: bool,
+) -> Result<ValidationResult, CliError> {
     use rspice_core::execution::{DeckPlan, DeckPlanError, MaterializedRunError};
     let limits = config.resources.limits();
     let timings = args.phase_timings.as_deref();
@@ -210,6 +226,9 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
                 DeckPlan::from_netlist_with_abort(&netlist, &limits, &crate::abort::ProcessAbort)
                     .map_err(plan_error)?;
             let engine = validation_engine(&netlist, args, config)?;
+            if protect_sources {
+                super::run::sources::protect(&netlist, &engine, None)?;
+            }
             let materializer = engine
                 .prepare_deck_plan_materializer_with_abort(
                     &netlist,
@@ -236,6 +255,9 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
                 let coordinate = materializer
                     .materialize_netlist_with_abort(index, &crate::abort::ProcessAbort)
                     .map_err(materialization_error)?;
+                if protect_sources && !plan.axes().is_empty() {
+                    super::run::sources::protect(&coordinate, &engine, None)?;
+                }
                 let name = if plan.axes().is_empty() {
                     deck.label.clone()
                 } else {

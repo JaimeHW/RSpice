@@ -279,6 +279,12 @@ violated assertion. With `-o`, the
 designs' console transcript is also written as `<output stem>.hdl.log`; when
 `--summary -` reserves stdout, design text goes to stderr.
 
+Both `run` and `check` accept `--timings FILE` for a JSON phase report.
+`--timings -` sends the report to stderr. Choose separate paths for inputs,
+results, reports, timings and the potential HDL transcript. A timing write
+after an incomplete parse can create a new file but cannot replace an
+existing one because the full set of source files may still be unknown.
+
 ### `run` flag reference
 
 Output and reports:
