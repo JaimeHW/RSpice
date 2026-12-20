@@ -619,6 +619,9 @@ pub struct NoiseSource {
     pub node_pos: usize,
     /// Node where noise current is injected (-)
     pub node_neg: usize,
+    /// One-based AC constitutive equation and resistance of a branch-form
+    /// resistor. The spectral law stays in current units for both forms.
+    pub(crate) ac_series: Option<(usize, Value)>,
     /// Spectral parameter: R for thermal, I for shot, or the flicker
     /// coefficient before applying `parameter_exponent`.
     pub parameter: Value,
@@ -772,6 +775,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -794,6 +798,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -836,6 +841,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -859,6 +865,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -915,6 +922,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -942,6 +950,7 @@ impl NoiseSource {
             bsim4_flicker: Some(std::sync::Arc::new(model)),
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -969,6 +978,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: Some(std::sync::Arc::new(model)),
             spectrum: None,
+            ac_series: None,
         }
     }
 
@@ -1003,6 +1013,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
+            ac_series: None,
         }
     }
 

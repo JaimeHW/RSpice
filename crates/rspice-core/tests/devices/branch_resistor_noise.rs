@@ -1,6 +1,6 @@
 use rspice_core::NoAbort;
-use rspice_core::analysis::NoiseSourceType;
 use rspice_core::analysis::harmonic_balance::HbConfig;
+use rspice_core::analysis::{IntegratedNoise, NoiseSourceType};
 use rspice_core::constants::K_BOLTZMANN;
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
@@ -94,6 +94,84 @@ fn branch_form_thermal_noise_matches_nodal_and_preserves_authored_identity() {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("RAuth thermal"))
     );
+}
+
+#[test]
+fn sensed_branch_noise_matches_a_series_meter_and_obeys_kcl() {
+    let frequencies = [1., 2.];
+    let thermal = 4. * K_BOLTZMANN * TEMPERATURE * 1000.;
+    for flicker in [0., 1e-16] {
+        for reverse in [false, true] {
+            let run = |meter, sum| {
+                let other = if meter { "n" } else { "0" };
+                let ends = if reverse {
+                    format!("{other} in")
+                } else {
+                    format!("in {other}")
+                };
+                let sense = if meter { "VSENSE n 0 0" } else { "" };
+                let branch = match (meter, reverse) {
+                    (true, _) => "I(VSENSE)",
+                    (false, true) => "-I(R1)",
+                    (false, false) => "I(R1)",
+                };
+                let extra = if sum { "+I(V1)" } else { "" };
+                let netlist = Netlist::parse(&format!(
+                    "physical resistor current\n\
+                     V1 in 0 DC 1 AC 1\n\
+                     R1 {ends} RM 1k\n\
+                     .model RM R (KF={flicker:e} AF=2 EF=1)\n\
+                     {sense}\n\
+                     B1 out 0 V={{1k*({branch}{extra})}}\n\
+                     R2 out 0 1k noisy=0\n\
+                     .end\n"
+                ))
+                .unwrap();
+                Engine::default()
+                    .run_noise_named_with_input_source_and_abort(
+                        &netlist,
+                        "out",
+                        None,
+                        "V1",
+                        &frequencies,
+                        TEMPERATURE,
+                        &NoAbort,
+                    )
+                    .unwrap()
+            };
+            let direct = run(false, false);
+            let metered = run(true, false);
+            let balanced = run(false, true);
+            for (i, f) in frequencies.into_iter().enumerate() {
+                let expected = (thermal + flicker / f).sqrt();
+                for result in [&direct[i], &metered[i]] {
+                    assert_relative(
+                        result.output_noise_rms(),
+                        expected,
+                        1e-10,
+                        "spectral amplitude",
+                    );
+                    assert!(
+                        result
+                            .contributions
+                            .iter()
+                            .all(|c| c.identity.device == "R1")
+                    );
+                }
+                assert!(balanced[i].output_noise_rms() <= 1e-16);
+            }
+            let integral = IntegratedNoise::new(direct).total_output_noise();
+            assert_relative(
+                integral,
+                IntegratedNoise::new(metered).total_output_noise(),
+                1e-10,
+                "integrated RMS",
+            );
+            if flicker == 0. {
+                assert_relative(integral, thermal.sqrt(), 1e-10, "one-hertz bandwidth");
+            }
+        }
+    }
 }
 
 #[test]

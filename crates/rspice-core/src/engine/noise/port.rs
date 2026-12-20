@@ -528,9 +528,11 @@ impl PortNoiseLinearization {
                 continue;
             }
             let scale = density.sqrt();
-            let amplitude = solve_transfer(source.node_pos, source.node_neg)?
-                .into_iter()
-                .map(|gain| gain * scale)
+            let amplitude = (0..self.num_ports)
+                .map(|port| {
+                    let adjoint = &workspace.port_adjoint[port * stride..(port + 1) * stride];
+                    Engine::elementary_noise_transfer(adjoint, source) * scale
+                })
                 .collect::<Vec<_>>();
             Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
         }

@@ -984,6 +984,16 @@ impl Engine {
         positive - negative
     }
 
+    // For Vp - Vn - R I = 0, drive that equation with R times the Norton
+    // current. A separate current across Vp and Vn would bypass the I read
+    // by dependent sources. Scale the transfer, avoiding an explicit R².
+    fn elementary_noise_transfer(adjoint: &[Complex64], source: &NoiseSource) -> Complex64 {
+        match source.ac_series {
+            Some((row, resistance)) => adjoint[row - 1] * resistance,
+            None => Self::noise_transfer_from_adjoint(adjoint, source.node_pos, source.node_neg),
+        }
+    }
+
     #[cfg(feature = "veriloga-builtins-base")]
     fn generated_noise_source(
         circuit: &CircuitData,
@@ -2800,10 +2810,8 @@ impl Engine {
             }
         }
 
-        // Finite branch-form resistors use the exact same Norton noise model
-        // as nodal resistors. Their DC current is an explicit MNA unknown, so
-        // model-card flicker is evaluated from that retained branch solution
-        // without reconstructing current through a reciprocal conductance.
+        // Thermal and flicker fluctuations share the same AC branch equation.
+        // Flicker uses the retained DC current, even with an AC override.
         for i in 0..circuit.resistor_branches.len() {
             if !circuit.branch_resistor_noise_enabled(i) {
                 continue;
@@ -2823,7 +2831,18 @@ impl Engine {
             }
             let np = circuit.resistor_branches.node_pos[i];
             let nn = circuit.resistor_branches.node_neg[i];
+            let ordinal = circuit.resistor_branches.branch_indices[i];
+            let row = circuit
+                .num_nodes()
+                .checked_add(ordinal)
+                .filter(|&row| ordinal > 0 && row <= dc_solution.len())
+                .ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "Noise source '{name}' has invalid branch ordinal {ordinal}"
+                    ))
+                })?;
             let mut source = NoiseSource::thermal(name.clone(), np, nn, resistance);
+            source.ac_series = Some((row, resistance));
             let source_temperature = circuit.resistor_branches.noise_temperature(i, 0.0);
             if let Some(temperature) = circuit.resistor_branches.absolute_noise_temperatures[i] {
                 absolute_temperatures.insert(source.identity.clone(), temperature);
@@ -2840,22 +2859,7 @@ impl Engine {
             }) = circuit.resistor_branches.flicker[i]
                 && coefficient != 0.0
             {
-                let branch_ordinal = circuit.resistor_branches.branch_indices[i];
-                let matrix_index = circuit
-                    .num_nodes()
-                    .checked_add(branch_ordinal)
-                    .and_then(|index| index.checked_sub(1))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "Noise source '{name}:FN' has invalid branch ordinal {branch_ordinal}"
-                        ))
-                    })?;
-                let current = *dc_solution.get(matrix_index).ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        "Noise source '{name}:FN' requires branch-current solution index {matrix_index}, but the operating point has {} values",
-                        dc_solution.len()
-                    ))
-                })?;
+                let current = dc_solution[row - 1];
                 if !current.is_finite() {
                     return Err(SimulationError::Circuit(format!(
                         "Noise source '{name}:FN' branch current is non-finite ({current:e})"
@@ -2872,6 +2876,7 @@ impl Engine {
                         current,
                     )
                     .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(name, "FN"));
+                    source.ac_series = Some((row, resistance));
                     source.parameter_exponent = binary_scale;
                     noise_sources.push(source);
                 }
@@ -3110,7 +3115,8 @@ impl Engine {
     /// Run noise analysis
     ///
     /// Computes thermal, shot, and flicker noise at each frequency point.
-    /// Returns integrated noise results.
+    /// Sensed resistor currents include the device's intrinsic thermal and
+    /// flicker fluctuations, as measured by an ideal series ammeter.
     pub fn run_noise(
         &self,
         netlist: &Netlist,
@@ -3704,11 +3710,7 @@ impl Engine {
                     Self::elementary_noise_temperature(temperature, absolute_temperature);
                 let si = Self::evaluated_noise_density(source, freq, source_temperature)?;
                 let output_v2 = if si > 0.0 {
-                    let transfer = Self::noise_transfer_from_adjoint(
-                        transfer_solution,
-                        source.node_pos,
-                        source.node_neg,
-                    );
+                    let transfer = Self::elementary_noise_transfer(transfer_solution, source);
                     Self::transferred_noise_density(
                         &Self::noise_source_label(&source.identity),
                         si,
