@@ -240,6 +240,11 @@ path = "tests/process_kits.rs"
 required-features = ["circuit-suites"]
 
 [[test]]
+name = "core_engine_20261220"
+path = "tests/core_engine_20261220.rs"
+required-features = ["verilog-digital"]
+
+[[test]]
 name = "verilog_ivtest"
 path = "tests/verilog_ivtest.rs"
 required-features = ["verilog-digital"]
