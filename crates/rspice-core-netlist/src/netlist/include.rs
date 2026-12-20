@@ -947,6 +947,12 @@ impl IncludeProcessor {
         self
     }
 
+    /// Suppress ambient lookups on an existing processor. Adding another
+    /// search chain must never reopen an already isolated resolver.
+    pub fn restrict_to_explicit_search(&mut self) {
+        self.explicit_search_paths_only = true;
+    }
+
     /// Apply an explicit resource policy to subsequent expansion work.
     pub fn with_resource_limits(mut self, resource_limits: ResourceLimits) -> Self {
         self.resource_limits = resource_limits;

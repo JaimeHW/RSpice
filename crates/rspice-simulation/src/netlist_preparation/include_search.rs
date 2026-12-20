@@ -48,15 +48,25 @@ impl IncludeSearchEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IncludeSearchChain {
     entries: Vec<IncludeSearchEntry>,
+    explicit_only: bool,
     editor_sources: Vec<(PathBuf, std::sync::Arc<str>)>,
 }
 
 impl IncludeSearchChain {
+    /// Keep the declaring directory and explicitly supplied paths while
+    /// excluding process-wide and working-directory fallbacks.
+    #[must_use]
+    pub fn with_explicit_search(mut self, explicit_only: bool) -> Self {
+        self.explicit_only = explicit_only;
+        self
+    }
+
     /// Resolve the persisted entries against a project data root.
     #[must_use]
     pub fn resolve(authored: &[PathBuf], data_root: Option<&Path>) -> Self {
         Self {
             editor_sources: Vec::new(),
+            explicit_only: false,
             entries: authored
                 .iter()
                 .map(|entry| {
@@ -140,6 +150,9 @@ impl IncludeSearchChain {
 
     /// Seed an include processor with this chain, in order.
     pub fn apply_to(&self, processor: &mut IncludeProcessor) {
+        if self.explicit_only {
+            processor.restrict_to_explicit_search();
+        }
         for (path, text) in &self.editor_sources {
             processor.add_editor_source(path, text.clone());
         }
@@ -163,6 +176,8 @@ impl IncludeSearchChain {
         // A run reads a deck's includes from the deck's folder and never from
         // the process's working directory, so the deck is checked from there
         // too, and a missing file names the folders the run would look in.
+        let mut options = options;
+        options.explicit_search_paths_only |= self.explicit_only;
         let folder = |path: &Path| -> PathBuf {
             if path.is_dir() {
                 path.to_path_buf()
