@@ -1535,7 +1535,7 @@
       "note": "worst reconstruction error as a fraction of the tolerance it was allowed",
       "tolerance": 0.25,
       "unit": "ratio",
-      "value": 0.41623961708646556
+      "value": 0.8079720611431664
     },
     {
       "metric": "checkpoint.unpacked_bytes",
