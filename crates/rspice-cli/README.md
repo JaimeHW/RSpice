@@ -1519,9 +1519,13 @@ store beside the same output allows `--resume` to append there. A run with
 For a reproducible CI job, use `rspice --isolated --shipped-limits --config ci.toml run amp.cir`.
 The configuration file is optional. Isolation ignores `RSPICE_*`, `NGSPICE_INPUT_DIR`,
 `RAYON_NUM_THREADS` and `RUST_LOG` before initializing configuration, model
-discovery or solver workers. Paths in the deck and explicit configuration still
-resolve normally. Isolation does not sandbox file access. Resource limits still
-reflect the host unless you request shipped limits.
+discovery or solver workers. A relative `.include`, `.lib` or `.hdl` searches
+the directory of the file that declared it, then explicit `-I` and configuration
+roots. A nested include no longer falls back to the top deck's directory, the
+working directory or nearby `lib` and `models` folders. For stdin the working
+directory is the root. Absolute paths and explicit relative paths still work.
+Isolation does not sandbox file access. Resource limits still reflect the host
+unless you request shipped limits.
 
 Configuration merges, in increasing priority: built-in defaults, the user
 file, the project file `./.rspicerc`, environment variables, and command-line

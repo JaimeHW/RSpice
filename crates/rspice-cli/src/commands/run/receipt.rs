@@ -158,7 +158,7 @@ fn settings(
             .any(|a| a.kind() == AxisKind::Temperature)
     }) {
         "axis"
-    } else if deck.options.temp.is_some() {
+    } else if deck.options.temp.is_some() && !deck.ast_overlay().used_default_temperature {
         "deck"
     } else if config.temperature_supplied {
         "configuration"

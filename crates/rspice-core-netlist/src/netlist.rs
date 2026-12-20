@@ -1185,6 +1185,10 @@ pub enum ElementParameterDirection {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct NetlistAstOverlay {
+    /// Replaying an isolated parse must never reintroduce ambient directories.
+    pub explicit_search_paths_only: bool,
+    /// True when the resolved temperature came from the host's default.
+    pub used_default_temperature: bool,
     /// The host's ambient temperature stays a fallback on every replay.
     pub default_temperature: Option<DefaultTemperature>,
     /// Extra HDL header roots supplied by the execution host. Retain them on
@@ -2504,7 +2508,9 @@ impl Netlist {
             }
             None => IncludeProcessor::new_with_execution_dir(file_path, Some(execution_dir)),
         };
-        let include_processor = processor().with_resource_limits(options.resource_limits);
+        let include_processor = processor()
+            .with_explicit_search(options.explicit_search_paths_only)
+            .with_resource_limits(options.resource_limits);
         let mut initcond_resource_limits = options.resource_limits;
         initcond_resource_limits.max_dependency_source_bytes = initcond_resource_limits
             .max_dependency_source_bytes
@@ -2625,6 +2631,7 @@ impl Netlist {
         overrides: &[parser::ParameterOverride],
         abort: &dyn AbortSignal,
     ) -> Result<Self, ParseWithAbortError> {
+        options.explicit_search_paths_only |= self.ast_overlay.explicit_search_paths_only;
         options.retain_control_script |= self.control_script.is_some();
         options.skip_unreferenced_models |= self.skip_unreferenced_models;
         options.default_temperature = self
@@ -2976,6 +2983,7 @@ impl Netlist {
     ) -> Result<Self, ParseWithAbortError> {
         Self::enforce_root_source_limits_with_abort(input, options.resource_limits, abort)?;
         let mut processor = IncludeProcessor::new_with_execution_dir(path, Some(execution_dir))
+            .with_explicit_search(options.explicit_search_paths_only)
             .with_resource_limits(options.resource_limits)
             .with_expression_dialect(options.expression_dialect);
         for (index, dir) in search_paths.iter().enumerate() {

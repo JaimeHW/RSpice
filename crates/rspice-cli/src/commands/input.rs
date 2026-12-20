@@ -75,6 +75,7 @@ pub(crate) fn parse_source(
     timeout: Option<f64>,
     temperature_celsius: Option<f64>,
 ) -> Result<Netlist, CliError> {
+    options.explicit_search_paths_only = config.isolated;
     let mut paths = args.includes.clone();
     paths.extend(config.paths.include_paths.iter().cloned());
     paths.extend(config.paths.library_paths.iter().cloned());

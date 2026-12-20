@@ -48,6 +48,7 @@ impl Engine {
             })
             .collect::<Vec<_>>();
         let parse_options = NetlistParseOptions {
+            explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
             default_temperature: netlist.ast_overlay().default_temperature,
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: StatisticalParamMode::Sample,

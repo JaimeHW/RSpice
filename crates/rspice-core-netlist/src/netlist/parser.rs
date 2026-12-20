@@ -376,6 +376,9 @@ impl DefaultTemperature {
 /// Options that affect netlist parsing and immediate parameter evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetlistParseOptions {
+    /// For relative includes, search only the declaring file's directory
+    /// followed by the paths explicitly passed to this parser.
+    pub explicit_search_paths_only: bool,
     /// Ambient temperature when neither the deck nor its caller overrides it.
     pub default_temperature: Option<DefaultTemperature>,
     /// Retain ordered control scripts for an execution host instead of
@@ -417,6 +420,7 @@ pub struct NetlistParseOptions {
 impl Default for NetlistParseOptions {
     fn default() -> Self {
         Self {
+            explicit_search_paths_only: false,
             default_temperature: None,
             retain_control_script: false,
             statistical_mode: StatisticalParamMode::Sample,
@@ -1308,7 +1312,9 @@ fn parse_netlist_impl(
     if let Some(temperature) = replayed_temperature(overrides)? {
         netlist.options.temp = Some(temperature);
     }
+    netlist.ast_overlay.explicit_search_paths_only = options.explicit_search_paths_only;
     if let Some(default) = options.default_temperature {
+        netlist.ast_overlay.used_default_temperature = netlist.options.temp.is_none();
         netlist.options.temp.get_or_insert(default.0);
         netlist.ast_overlay.default_temperature = Some(default);
     }

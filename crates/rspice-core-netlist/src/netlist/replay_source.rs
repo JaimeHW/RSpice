@@ -29,6 +29,7 @@ pub(crate) struct ReplaySource {
     /// The directory the reading resolved the root's includes from.
     base_dir: PathBuf,
     expression_dialect: ExpressionDialect,
+    explicit_search_paths_only: bool,
     retain_control_script: bool,
     resource_limits: ResourceLimits,
     /// What the include processor recorded reading.
@@ -70,6 +71,7 @@ impl ReplaySource {
             file_path: file_path.to_path_buf(),
             base_dir: processor.base_dir().to_path_buf(),
             expression_dialect: options.expression_dialect,
+            explicit_search_paths_only: options.explicit_search_paths_only,
             retain_control_script: options.retain_control_script,
             resource_limits: options.resource_limits,
             dependencies: processor.resolved_dependencies().to_vec(),
@@ -101,6 +103,7 @@ impl ReplaySource {
         let control = self.retain_control_script == options.retain_control_script
             || self.retain_control_script && self.control_script.is_none();
         control
+            && self.explicit_search_paths_only == options.explicit_search_paths_only
             && self.expression_dialect == options.expression_dialect
             && self.resource_limits == options.resource_limits
             && self.file_path == file_path

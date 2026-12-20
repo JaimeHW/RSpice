@@ -389,6 +389,7 @@ pub struct IncludeProcessor {
     active_includes: HashSet<IncludeKey>,
     /// Additional library search paths
     lib_paths: Vec<PathBuf>,
+    explicit_search_paths_only: bool,
     /// Optional authenticated in-memory resolver. When present, every source
     /// lookup is confined to this bundle and filesystem fallback is forbidden.
     sealed_sources: Option<SealedSourceBundle>,
@@ -919,6 +920,7 @@ impl IncludeProcessor {
             execution_dir,
             active_includes: HashSet::new(),
             lib_paths: Vec::new(),
+            explicit_search_paths_only: false,
             sealed_sources: None,
             editor_sources: HashMap::new(),
             resource_limits: ResourceLimits::default(),
@@ -935,6 +937,11 @@ impl IncludeProcessor {
     /// The directory the root's includes resolve from first.
     pub(crate) fn base_dir(&self) -> &Path {
         &self.base_dir
+    }
+
+    pub(crate) fn with_explicit_search(mut self, explicit_only: bool) -> Self {
+        self.explicit_search_paths_only = explicit_only;
+        self
     }
 
     /// Apply an explicit resource policy to subsequent expansion work.
@@ -1614,18 +1621,21 @@ impl IncludeProcessor {
         let relative_path = spice_relative_path(clean_name);
         let mut chain = Vec::with_capacity(7 + self.lib_paths.len());
         chain.push((IncludeSearchStage::IncludingFile, base_dir.to_path_buf()));
-        chain.push((IncludeSearchStage::TopLevel, self.base_dir.clone()));
-        chain.push((IncludeSearchStage::Execution, self.execution_dir.clone()));
+        if !self.explicit_search_paths_only {
+            chain.push((IncludeSearchStage::TopLevel, self.base_dir.clone()));
+            chain.push((IncludeSearchStage::Execution, self.execution_dir.clone()));
+        }
         for (index, lib_path) in self.lib_paths.iter().enumerate() {
             chain.push((IncludeSearchStage::LibraryPath(index), lib_path.clone()));
         }
-        for common in CONVENTIONAL_LIBRARY_DIRECTORIES {
-            chain.push((
-                IncludeSearchStage::Conventional(common),
-                base_dir.join(common),
-            ));
+        if !self.explicit_search_paths_only {
+            for common in CONVENTIONAL_LIBRARY_DIRECTORIES {
+                chain.push((
+                    IncludeSearchStage::Conventional(common),
+                    base_dir.join(common),
+                ));
+            }
         }
-
         let mut seen = HashSet::new();
         let mut tried = Vec::with_capacity(chain.len());
         let mut looked_in = Vec::with_capacity(chain.len());

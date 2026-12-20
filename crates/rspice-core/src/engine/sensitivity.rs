@@ -699,6 +699,7 @@ impl Engine {
             return Ok((perturbed, defined_parameters + applied_device_overrides));
         };
         let parse_options = crate::netlist::NetlistParseOptions {
+            explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
             default_temperature: netlist.ast_overlay().default_temperature,
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: netlist.params.statistical_mode(),
