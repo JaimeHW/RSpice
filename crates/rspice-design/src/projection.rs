@@ -615,11 +615,11 @@ fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> 
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigurationExecutionPlanError {
-    #[error("configuration hierarchy is unresolved: {0}")]
+    #[error("The configuration hierarchy is unresolved: {0}")]
     Unresolved(String),
-    #[error("configuration root {0} has no materialized schematic buffer")]
+    #[error("The configuration root {0} has no materialized schematic buffer")]
     MissingRoot(String),
-    #[error("design-management projection is invalid: {0}")]
+    #[error("The design-management projection is invalid: {0}")]
     DesignManagement(String),
     /// The simulation plan names a configuration that cannot be run, in
     /// words that say which and what to do.
