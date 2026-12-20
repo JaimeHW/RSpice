@@ -7331,6 +7331,23 @@ impl Engine {
             })
             .unwrap_or((None, None));
         let mut locked_cursor = 0usize;
+        // Unforced relaxation from an imposed initial condition has no
+        // source-activity bound. Keep compact model and switching control
+        // on their existing grids for ordinary driven nonlinear circuits.
+        let passive_interpolation_relative = (self.config.spice_dialect
+            == SpiceDialect::BestAvailable
+            && locked_grid.is_none()
+            && (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
+            && (is_strictly_linear_transient
+                || uic_requested
+                || !netlist.initial_conditions.is_empty()
+                || circuit
+                    .capacitors
+                    .ic
+                    .iter()
+                    .chain(&circuit.inductors.ic)
+                    .any(Option::is_some)))
+        .then(|| transient_lte_reltol.powf(2. / 3.));
         // A segment run from a live image (a PSS event-shooting traversal)
         // continues the run the image was captured from: its locked mesh
         // fixes where it lands, but a landing on a source breakpoint is
@@ -11897,6 +11914,16 @@ impl Engine {
                 } else {
                     None
                 };
+            let interpolation_relative = if passive_interpolation_relative.is_some()
+                && effective_companion_method == IntegrationMethod::Trapezoidal
+                && !first_accepted_transient_step
+                && !at_breakpoint
+                && !breakpoints.crosses_edge_from(t)
+            {
+                passive_interpolation_relative
+            } else {
+                None
+            };
             let capacitor_truncation_limit = if use_ngspice_charge_truncation
                 && !first_accepted_transient_step
                 && !circuit.capacitors.is_empty()
@@ -11906,6 +11933,7 @@ impl Engine {
                     self.capacitor_ngspice_truncation_limit_parallel(
                         &circuit,
                         &new_solution,
+                        interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
                         TruncationStep {
                             method: current_method,
                             trap_order: step_trap_order,
@@ -11926,6 +11954,7 @@ impl Engine {
                     Self::capacitor_ngspice_truncation_limit(
                         &circuit,
                         &new_solution,
+                        interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
                         TruncationStep {
                             method: current_method,
                             trap_order: step_trap_order,
@@ -11946,6 +11975,7 @@ impl Engine {
                 let limit = Self::capacitor_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
+                    interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
                     TruncationStep {
                         method: current_method,
                         trap_order: step_trap_order,
@@ -11974,6 +12004,7 @@ impl Engine {
                 Self::inductor_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
+                    interpolation_relative.map(|rel| (rel, self.current_abstol())),
                     TruncationStep {
                         method: current_method,
                         trap_order: step_trap_order,
@@ -12920,6 +12951,7 @@ impl Engine {
                         Self::capacitor_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
+                            None,
                             TruncationStep {
                                 method: current_method,
                                 trap_order: accepted_step_trap_order,
@@ -12943,6 +12975,7 @@ impl Engine {
                         Self::inductor_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
+                            None,
                             TruncationStep {
                                 method: current_method,
                                 trap_order: accepted_step_trap_order,

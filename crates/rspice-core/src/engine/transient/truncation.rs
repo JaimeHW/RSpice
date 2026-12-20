@@ -265,6 +265,32 @@ impl NgspiceChargeTruncationContext {
         (limit.is_finite() && limit > 0.0).then_some(limit)
     }
 
+    /// Charge LTE bounds the local error at the next accepted endpoint.
+    /// Between endpoints a linear trace has a different leading error,
+    /// h^2 |q''| / 8 at its midpoint. Use the two companion derivatives to
+    /// estimate that error on smooth native trapezoidal intervals. The
+    /// relative budget scales like LTE^(2/3), since LTE is cubic in h here.
+    #[inline]
+    fn storage_limit(
+        &self,
+        interpolation: Option<(Value, Value)>,
+        coefficient: Value,
+        samples: ChargeSamples,
+    ) -> Option<Value> {
+        let limit = self.limit(samples)?;
+        if let Some((rel, abs)) = interpolation {
+            let change = (samples.cq_curr - samples.cq_prev).abs();
+            let budget = 8.
+                * (rel * samples.q_curr.abs().max(samples.q_prev.abs()) + abs * coefficient.abs());
+            // A step grows at most twofold. Also limit the proposed next
+            // interval, avoiding a rejection on every smooth growth step.
+            if change * self.dt > 0.25 * budget && budget > 0. {
+                return Some(limit.min((self.dt * budget / change).sqrt()));
+            }
+        }
+        Some(limit)
+    }
+
     /// Apply the MOS1 gate-charge CKTterr walk to q/cq values already
     /// evaluated by the accepted candidate's companion kernel. Capacitance
     /// eligibility is reconstructed exactly so even subnormal/underflow edge
@@ -521,6 +547,7 @@ impl Engine {
     pub(super) fn capacitor_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
+        interpolation: Option<(Value, Value)>,
         step: TruncationStep,
         prev_dt: Value,
         prev_prev_dt: Value,
@@ -616,14 +643,18 @@ impl Engine {
                 });
             }
 
-            let Some(branch_limit) = truncation.limit(ChargeSamples {
-                q_curr,
-                q_prev,
-                q_prev_prev,
-                q_prev_prev_prev,
-                cq_curr,
-                cq_prev,
-            }) else {
+            let Some(branch_limit) = truncation.storage_limit(
+                interpolation,
+                capacitance,
+                ChargeSamples {
+                    q_curr,
+                    q_prev,
+                    q_prev_prev,
+                    q_prev_prev_prev,
+                    cq_curr,
+                    cq_prev,
+                },
+            ) else {
                 continue;
             };
             found_branch = true;
@@ -662,6 +693,7 @@ impl Engine {
     pub(super) fn inductor_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
+        interpolation: Option<(Value, Value)>,
         step: TruncationStep,
         prev_dt: Value,
         prev_prev_dt: Value,
@@ -739,14 +771,18 @@ impl Engine {
             let cq_curr = req * i_curr - veq;
             let cq_prev = v_prev;
 
-            let Some(branch_limit) = truncation.limit(ChargeSamples {
-                q_curr,
-                q_prev,
-                q_prev_prev,
-                q_prev_prev_prev,
-                cq_curr,
-                cq_prev,
-            }) else {
+            let Some(branch_limit) = truncation.storage_limit(
+                interpolation,
+                inductance,
+                ChargeSamples {
+                    q_curr,
+                    q_prev,
+                    q_prev_prev,
+                    q_prev_prev_prev,
+                    cq_curr,
+                    cq_prev,
+                },
+            ) else {
                 continue;
             };
             found_branch = true;
@@ -802,6 +838,7 @@ impl Engine {
         &self,
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
+        interpolation: Option<(Value, Value)>,
         step: TruncationStep,
         prev_dt: Value,
         prev_prev_dt: Value,
@@ -919,14 +956,18 @@ impl Engine {
                             current: accepted_current,
                         };
 
-                        if let Some(branch_limit) = truncation.limit(ChargeSamples {
-                            q_curr,
-                            q_prev,
-                            q_prev_prev,
-                            q_prev_prev_prev,
-                            cq_curr,
-                            cq_prev,
-                        }) {
+                        if let Some(branch_limit) = truncation.storage_limit(
+                            interpolation,
+                            capacitance,
+                            ChargeSamples {
+                                q_curr,
+                                q_prev,
+                                q_prev_prev,
+                                q_prev_prev_prev,
+                                cq_curr,
+                                cq_prev,
+                            },
+                        ) {
                             chunk_limit =
                                 Self::min_truncation_limit(chunk_limit, Some(branch_limit));
                         }
@@ -941,6 +982,7 @@ impl Engine {
             Err(_) => Self::capacitor_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
+                interpolation,
                 TruncationStep {
                     method,
                     trap_order,
@@ -2931,6 +2973,7 @@ impl Engine {
             Self::capacitor_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
+                None,
                 TruncationStep {
                     method,
                     trap_order,
@@ -2954,6 +2997,7 @@ impl Engine {
             Self::inductor_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
+                None,
                 TruncationStep {
                     method,
                     trap_order,
@@ -3871,6 +3915,7 @@ C1 n 0 2p\n\
         let _ = Engine::capacitor_ngspice_truncation_limit(
             &circuit,
             &candidate,
+            None,
             TruncationStep {
                 method,
                 trap_order,
@@ -3918,6 +3963,7 @@ C1 n 0 2p\n\
         let _ = Engine::capacitor_ngspice_truncation_limit(
             &circuit,
             &candidate,
+            None,
             TruncationStep {
                 method,
                 trap_order,
@@ -3967,6 +4013,7 @@ L1 n 0 2.5u\n\
                 let actual = Engine::inductor_ngspice_truncation_limit(
                     &circuit,
                     &candidate,
+                    None,
                     TruncationStep {
                         method,
                         trap_order,
@@ -4062,6 +4109,7 @@ K12 L1 L2 0.9\n\
             Engine::inductor_ngspice_truncation_limit(
                 &circuit,
                 &candidate,
+                None,
                 TruncationStep {
                     method: IntegrationMethod::Trapezoidal,
                     trap_order: 1,
@@ -4667,6 +4715,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
         let serial_limit = Engine::capacitor_ngspice_truncation_limit(
             &circuit,
             &candidate,
+            Some((0.01, 1e-6)),
             TruncationStep {
                 method,
                 trap_order,
@@ -4687,6 +4736,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
         let parallel_limit = engine.capacitor_ngspice_truncation_limit_parallel(
             &circuit,
             &candidate,
+            Some((0.01, 1e-6)),
             TruncationStep {
                 method,
                 trap_order,
