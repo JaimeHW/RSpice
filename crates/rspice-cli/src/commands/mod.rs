@@ -36,6 +36,7 @@ mod store_input;
 pub mod study;
 mod touchstone_name;
 pub(crate) mod vcd_io;
+pub(crate) mod warnings;
 pub(crate) mod waveform_io;
 
 pub use check::execute as check;

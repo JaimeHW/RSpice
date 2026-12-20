@@ -216,6 +216,7 @@ fn validate_input(
             let options =
                 crate::commands::input::parse_options(&args.netlist_options, limits, true);
             let netlist = crate::timings::time(timings, crate::timings::Phase::Parse, || {
+                super::preflight::source(&deck.source, &args.input)?;
                 crate::commands::input::parse_source(
                     &deck.source,
                     &args.input,
@@ -449,6 +450,19 @@ fn check_circuit_build(
     );
     match build {
         Ok(circuit) => {
+            super::warnings::converter_warnings(
+                circuit.converter_insertions(),
+                &circuit.converter_report(),
+                |code, message| {
+                    result.warnings.push(ValidationIssue {
+                        compiler_diagnostic: None,
+                        message,
+                        element: None,
+                        line: None,
+                        code: Some(code.into()),
+                    })
+                },
+            );
             result.converters.extend(
                 circuit
                     .converter_insertions()

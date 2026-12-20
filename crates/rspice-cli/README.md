@@ -88,7 +88,12 @@ reference at the end of this section.
 
 Without a `.control` block, `run` executes every physical analysis card in
 authored order and then the transient post-processors. A deck that authors no
-analysis runs a DC operating point.
+analysis runs a DC operating point. A title alone, a standalone HDL module and
+an unclosed control block are input errors (exit 65). Load HDL with `.hdl`
+inside a SPICE deck. A required analysis unavailable in this build (for
+example, `.HBAC`) stops the entire run before solving any sibling analysis,
+variant or coordinate (exit 69). `check` reports the card as a warning and
+`check --strict` exits 2.
 
 | Card | Executes |
 | :--- | :--- |
@@ -200,8 +205,9 @@ before execution unless every run executes a Monte Carlo analysis.
 
 `--corners tt,ss,ff` runs the deck's own analyses once per corner. With
 `--corner-lib FILE`, each corner's deck gains `.lib "FILE" <corner>` after its
-title line; without it every corner runs the nominal models and the sweep only
-checks convergence. Corner names are letters, digits, `_` and `-`, unique
+title line. Without it every corner runs the nominal models, the sweep only
+checks convergence, and the run warns with `NOMINAL_CORNERS`.
+Corner names are letters, digits, `_` and `-`, unique
 without regard to case. Outputs are tagged per corner (`res.csv` becomes
 `res.tt.csv`), measurement names gain a `<corner>:` prefix, each corner keeps
 its own report entry and failure category, and the run exits nonzero if any
@@ -654,6 +660,13 @@ of convergence.
   validation;
 - reports parser diagnostics and Verilog-A compiler warnings, with their
   original source locations, as warnings.
+
+Both `check --json` and `run --summary -` include a `warnings` array. Mixed
+designs can report inferred or default supplies (`INFERRED_BOUNDARY_SUPPLY`,
+`DEFAULT_BOUNDARY_SUPPLY`), built-in converter levels (`DEFAULT_CONVERTER`)
+and inherited HDL timescales (`VA-UNIT-TIMESCALE-INHERITED`). These records
+remain available with `--quiet`. Add `--error-format json` for structured run
+diagnostics on stderr.
 
 | Option | Effect |
 | :--- | :--- |

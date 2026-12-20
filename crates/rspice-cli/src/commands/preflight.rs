@@ -8,12 +8,69 @@ use rspice_core::netlist::{AnalysisCommand, ControlScriptSource, DcSweepSpec, Ne
 use rspice_core::{ResourceKind, ResourceLimitError, ResourceLimits};
 use std::path::Path;
 
+/// SPICE consumes the first physical line as its title. Catch a standalone
+/// HDL module there before a parser can turn it into a zero-device OP.
+pub(crate) fn source(source: &str, path: &Path) -> Result<(), CliError> {
+    let source = source.trim_start_matches('\u{feff}');
+    let mut lines = source.lines();
+    let first = lines.next().unwrap_or_default().trim_start();
+    let hdl_name = path.extension().is_some_and(|ext| {
+        ["v", "sv", "va", "vams"]
+            .iter()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+    });
+    if first.split_ascii_whitespace().next() == Some("module")
+        || first.starts_with('`')
+        || first.starts_with("//")
+        || first.is_empty()
+        || hdl_name
+    {
+        // A legal SPICE title can be arbitrary text, even an entire HDL
+        // example. Only classify a complete standalone module as misrouted.
+        let mut body = source.lines().enumerate().filter_map(|(index, line)| {
+            let code = line.split_once("//").map_or(line, |(code, _)| code).trim();
+            (!code.is_empty() && !code.starts_with('`')).then_some((index + 1, code))
+        });
+        if let Some((line, start)) = body.next()
+            && start.split_ascii_whitespace().next() == Some("module")
+            && body
+                .last()
+                .map_or(start, |(_, code)| code)
+                .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .find(|word| !word.is_empty())
+                == Some("endmodule")
+        {
+            return Err(CliError::ParseError {
+                message: "standalone Verilog HDL module supplied as a SPICE deck".into(),
+                line: Some(line),
+                suggestion: Some(
+                    "use a SPICE deck with .hdl, an instance of the module and a .tran card".into(),
+                ),
+            });
+        }
+    }
+    if !lines.any(|line| {
+        let line = line.trim();
+        !line.is_empty() && !line.starts_with('*') && !line.eq_ignore_ascii_case(".end")
+    }) && !rspice_core::netlist::is_spectre_source(path, source)
+    {
+        return Err(CliError::ParseError {
+            message: "SPICE deck has no circuit or control commands after its title".into(),
+            line: Some(1),
+            suggestion: Some(
+                "put a title on line one and circuit elements on the following lines".into(),
+            ),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn control_program(
     script: &ControlScriptSource,
     input: &Path,
     limits: ResourceLimits,
 ) -> Result<ControlProgram, CliError> {
-    ControlProgram::parse_deck_with_abort(
+    let program = ControlProgram::parse_deck_with_abort(
         script.text(),
         ControlLimits {
             max_source_bytes: limits.max_expanded_source_bytes,
@@ -23,7 +80,19 @@ pub(crate) fn control_program(
         },
         &crate::abort::ProcessAbort,
     )
-    .map_err(|error| control_error(error, script, input))
+    .map_err(|error| control_error(error, script, input))?;
+    if let Some((line, keyword)) = program.unclosed_block() {
+        return Err(control_error(
+            ControlError::new(
+                line,
+                ControlErrorKind::Syntax,
+                format!("unclosed `{keyword}` block has no matching `end`"),
+            ),
+            script,
+            input,
+        ));
+    }
+    Ok(program)
 }
 
 pub(crate) fn control_error(
@@ -107,12 +176,18 @@ pub(crate) fn netlist(
     limits: ResourceLimits,
     transient_stop: Option<f64>,
 ) -> Result<(), CliError> {
-    if let Some(script) = netlist.control_script.as_deref() {
-        control_program(script, input, limits)?;
-        // Declarative cards may be executed by `run`, but a script is also
-        // allowed to replace them. Validate the program without executing it.
-        return Ok(());
+    netlist.require_supported_analyses()?;
+    if netlist.control_script.is_some() {
+        return check_requests(netlist, input, limits).map(|_| ());
     }
+    check_declarative(netlist, limits, transient_stop)
+}
+
+fn check_declarative(
+    netlist: &Netlist,
+    limits: ResourceLimits,
+    transient_stop: Option<f64>,
+) -> Result<(), CliError> {
     measurement_analyses(netlist)?;
     for (index, analysis) in netlist.analyses.iter().enumerate() {
         let result = analysis_request(netlist, analysis, limits, transient_stop);
@@ -309,7 +384,7 @@ pub(crate) fn check_requests(
 ) -> Result<Vec<usize>, CliError> {
     use rspice_core::engine::{ControlCircuit, ControlExecutionError};
     let Some(script) = netlist.control_script.as_deref() else {
-        return self::netlist(netlist, input, limits, None).map(|()| Vec::new());
+        return check_declarative(netlist, limits, None).map(|()| Vec::new());
     };
     let program = control_program(script, input, limits)?;
     // A `run` with no analysis card left is harmless once the script runs an

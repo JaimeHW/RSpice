@@ -189,6 +189,7 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
         .expect("absolute file has parent")
         .join(&document.circuit.path);
     let circuit = super::read_netlist_input(&circuit_path, &NetlistOptions::default(), config)?;
+    super::preflight::source(&circuit, &circuit_path)?;
     let mut include_search_paths = document.circuit.include_search_paths.clone();
     include_search_paths.extend(config.paths.include_paths.iter().cloned());
     include_search_paths.extend(config.paths.library_paths.iter().cloned());

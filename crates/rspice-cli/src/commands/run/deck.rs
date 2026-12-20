@@ -513,7 +513,6 @@ pub(super) fn load_netlist_from_source(
     source: &str,
     args: &RunArgs,
     config: &Config,
-    emit_diagnostics: bool,
 ) -> Result<Netlist, CliError> {
     let parse_options = parse_options_for_run(args, config.resources.limits());
     let mut netlist = crate::commands::input::parse_source(
@@ -525,6 +524,7 @@ pub(super) fn load_netlist_from_source(
         args.timeout,
         args.temp,
     )?;
+    netlist.require_supported_analyses()?;
     super::sources::protect(
         &netlist,
         &build_engine(args, config, &netlist)?,
@@ -594,10 +594,6 @@ pub(super) fn load_netlist_from_source(
         }
     }
 
-    if emit_diagnostics {
-        crate::commands::emit_netlist_diagnostics(&netlist, false);
-    }
-
     Ok(netlist)
 }
 
@@ -636,13 +632,15 @@ pub(super) fn build_observed_engine(
     console.set_stdout_is_payload(args.summary.as_deref() == Some(std::path::Path::new("-")));
     let mut resolved = build_sim_config(args, config, netlist);
     resolved.hdl.output = Some(console.clone());
-    let engine = Engine::try_new_with_resolved_config(resolved)?.with_compiler_diagnostic_handler(
-        move |diagnostic| {
-            if !quiet {
-                crate::observability::compiler_diagnostic(diagnostic);
-            }
-        },
-    );
+    let compiler = args.warnings.clone();
+    let converters = args.warnings.clone();
+    let engine = Engine::try_new_with_resolved_config(resolved)?
+        .with_compiler_diagnostic_handler(move |diagnostic| compiler.compiler(diagnostic, quiet))
+        .with_converter_observer(move |records, groups| {
+            crate::commands::warnings::converter_warnings(records, groups, |code, message| {
+                converters.warn(code, message, quiet)
+            });
+        });
     Ok((engine, console))
 }
 
@@ -765,7 +763,6 @@ mod tests {
              R1 in 0 1k\nR2 out 0 1k\n.op\n.end\n",
             &args,
             &config,
-            false,
         )
         .unwrap();
         let op = build_engine(&args, &config, &netlist)

@@ -15,11 +15,12 @@ pub(super) enum PreflightedDeck {
 
 impl PreparedDeck {
     pub fn prepare(source: &str, args: &RunArgs, config: &Config) -> Result<Self, CliError> {
+        crate::commands::preflight::source(source, &args.input)?;
         if args.corners.is_some() {
             Ok(Self::Corners(corners::prepare(source, args, config)?))
         } else {
             Ok(Self::Single(Box::new(load_netlist_from_source(
-                source, args, config, false,
+                source, args, config,
             )?)))
         }
     }
@@ -87,9 +88,7 @@ impl PreflightedDeck {
         match self {
             Self::Corners(corners) => corners::run(corners, args, config, quiet, label),
             Self::Single(netlist, preflight) => {
-                if !quiet {
-                    crate::commands::emit_netlist_diagnostics(netlist, false);
-                }
+                args.warnings.netlist(netlist, quiet);
                 validate_pss_flag_conflict(netlist, args)?;
                 validate_step_frontend_compatibility(netlist, args)?;
                 let derived = materialize_addresistors_artifact(

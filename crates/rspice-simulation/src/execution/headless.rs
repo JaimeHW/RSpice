@@ -229,6 +229,7 @@ pub fn prepare_headless_run(
         },
         abort,
     )?;
+    parsed.require_supported_analyses()?;
     if !parsed.analyses.is_empty()
         || !parsed.fft_analyses.is_empty()
         || parsed.lin_analysis.is_some()

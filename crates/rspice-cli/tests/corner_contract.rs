@@ -22,7 +22,9 @@ fn corners_preserve_output_errors_in_each_report() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(73), "{output:?}");
-        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        let diagnostic: serde_json::Value =
+            serde_json::from_str(diagnostics.lines().next_back().unwrap()).unwrap();
         assert_eq!(diagnostic["error"]["exit_code"], 73);
         assert!(
             diagnostic["error"]["path"]

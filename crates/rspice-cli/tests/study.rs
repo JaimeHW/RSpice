@@ -48,6 +48,26 @@ fn save(root: &Path, document: &Value) -> std::path::PathBuf {
 }
 
 #[test]
+fn unavailable_analysis_rejects_a_study_before_publication() {
+    let root = common::test_dir("study-hbac");
+    let path = save(&root, &fixture(&root));
+    let result = root.join("result.json");
+    std::fs::write(root.join("circuits/resistors.inc"), "R1 in 0 1k\n.hbac\n").unwrap();
+    for mode in ["check", "plan", "run"] {
+        let mut args = vec!["study", mode, path.to_str().unwrap(), "--json"];
+        if mode == "run" {
+            args.extend(["--output", result.to_str().unwrap()]);
+        }
+        let output = invoke(&root, &args);
+        assert_eq!(output.status.code(), Some(69), "{mode} {output:?}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["capability"], "analysis.unrun_card");
+        assert_eq!(error["error"]["line"], 2);
+        assert!(!result.exists());
+    }
+}
+
+#[test]
 fn study_check_and_plan_capture_relative_sources_and_stable_execution_order() {
     let root = common::test_dir("study-plan");
     let mut document = fixture(&root);

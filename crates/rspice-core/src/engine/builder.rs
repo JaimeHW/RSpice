@@ -5840,12 +5840,16 @@ fn add_template_xspice_auto_bridge(
 /// State the converters the build inserted, one line per kind of boundary
 /// with the ports that caused each underneath, and warn for each kind the
 /// built-in rule set chose because no connect rule of the design reached it.
-fn report_converters(circuit: &CircuitData) {
+fn report_converters(circuit: &CircuitData, engine: &Engine) {
     let groups = circuit.converter_report();
     if groups.is_empty() {
         return;
     }
     say_bridge_inserted(crate::circuit::converter_report_text(&groups));
+    if let Some(observer) = &engine.converter_observer {
+        observer(circuit.converter_insertions(), &groups);
+        return;
+    }
     for warning in groups
         .iter()
         .filter_map(crate::circuit::ConverterGroup::default_warning)
@@ -12410,7 +12414,7 @@ impl Engine {
 
         // The run says where it converted, by kind of boundary, and warns
         // where only the built-in rule set chose how.
-        report_converters(&circuit);
+        report_converters(&circuit, self);
 
         // Which nodes an analog stamp reaches, classified once for the whole
         // build, after the planned auto-bridges are in the circuit so a

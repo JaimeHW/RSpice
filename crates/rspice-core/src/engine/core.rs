@@ -64,8 +64,13 @@ use std::collections::{HashMap, HashSet};
 pub(super) type FinalDeviceState =
     std::sync::Arc<std::sync::Mutex<Option<crate::circuit::DeviceOpReport>>>;
 
+pub(super) type ConverterObserver = std::sync::Arc<
+    dyn Fn(&[crate::circuit::ConverterInsertion], &[crate::circuit::ConverterGroup]) + Send + Sync,
+>;
+
 /// Main simulation engine
 pub struct Engine {
+    pub(super) converter_observer: Option<ConverterObserver>,
     #[cfg(feature = "veriloga")]
     pub(super) compiler_diagnostics:
         std::sync::Arc<super::compiler_diagnostics::CompilerDiagnosticState>,
@@ -207,6 +212,19 @@ impl Drop for StartupDirectiveScope<'_> {
 }
 
 impl Engine {
+    /// Receive the converter records and grouped levels on each mixed build.
+    /// Installing a host reporter takes over the grouped default warnings.
+    pub fn with_converter_observer(
+        mut self,
+        observer: impl Fn(&[crate::circuit::ConverterInsertion], &[crate::circuit::ConverterGroup])
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.converter_observer = Some(std::sync::Arc::new(observer));
+        self
+    }
+
     /// Validate and flatten `netlist`'s startup directives once, and keep the
     /// result available to every hint collector that runs while the returned
     /// scope is alive.
@@ -302,6 +320,7 @@ impl Engine {
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostic_handler: None,
+            converter_observer: None,
             startup_directives: std::sync::Mutex::new(None),
             small_signal_state: None,
             final_device_state: None,
@@ -335,6 +354,7 @@ impl Engine {
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostic_handler: None,
+            converter_observer: None,
             startup_directives: std::sync::Mutex::new(None),
             small_signal_state: None,
             final_device_state: None,
@@ -368,6 +388,7 @@ impl Engine {
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostic_handler: None,
+            converter_observer: None,
             startup_directives: std::sync::Mutex::new(None),
             small_signal_state: None,
             final_device_state: None,
@@ -403,6 +424,7 @@ impl Engine {
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostic_handler: None,
+            converter_observer: None,
             startup_directives: std::sync::Mutex::new(None),
             small_signal_state: None,
             final_device_state: None,
@@ -722,6 +744,7 @@ impl Engine {
         // report a clean run no matter what the solver actually did.
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
+        resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.hdl_run_files = self.hdl_run_files.clone();
@@ -802,6 +825,7 @@ impl Engine {
         let mut resolved_engine = Self::try_new_with_resolved_config(config)?;
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
+        resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.hdl_run_files = self.hdl_run_files.clone();

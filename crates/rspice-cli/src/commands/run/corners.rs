@@ -96,7 +96,7 @@ pub(super) fn prepare(
             } else {
                 source.to_string()
             };
-            let netlist = load_netlist_from_source(&source, &child, config, false)?;
+            let netlist = load_netlist_from_source(&source, &child, config)?;
             Ok(PreparedCorner {
                 name,
                 netlist,
@@ -146,11 +146,16 @@ pub(super) fn run(
             "Running process corner sweep: {} corners on {jobs} workers",
             prepared.len()
         ))?;
-        if args.corner_lib.is_none() {
-            crate::console::line(format_args!(
-                "  No --corner-lib supplied; each corner uses the nominal models."
-            ))?;
-        }
+    }
+    if args.corner_lib.is_none() {
+        args.warnings.warn(
+            "NOMINAL_CORNERS",
+            "No --corner-lib supplied. Each corner repeats the nominal models.".into(),
+            quiet,
+        );
+    }
+    for corner in prepared {
+        args.warnings.netlist(&corner.corner.netlist, quiet);
     }
     let transaction = publish::current();
     let destinations = publish::destinations::current();

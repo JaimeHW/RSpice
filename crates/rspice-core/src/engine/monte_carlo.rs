@@ -794,8 +794,8 @@ impl Engine {
                         let _log_scope = crate::log_scope::enter(log_scope.clone());
                         // The run's Stop reaches a Verilog-A loop on this thread too.
                         super::with_loop_abort(abort, || {
-                            #[cfg_attr(not(feature = "veriloga"), allow(unused_mut))]
                             let mut engine = Self::new(worker_config.clone());
+                            engine.converter_observer = self.converter_observer.clone();
                             // A sample's compiler findings are the run's, reported
                             // once across every worker.
                             #[cfg(feature = "veriloga")]

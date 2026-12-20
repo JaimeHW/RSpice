@@ -117,11 +117,10 @@ fn control_write_publishes_a_raw_file_under_the_run_ownership_rules() {
     assert!(!dir.parent().unwrap().join("escaped.raw").exists());
 }
 
-/// A block the script never closes runs none of itself and nothing after it;
-/// ngspice-46 prints `before` alone and exits 0, saying nothing of the
-/// block, and the run also warns which block is unclosed.
+/// A block the script never closes invalidates the entire request, even if
+/// an earlier command could produce an apparently successful result.
 #[test]
-fn control_unclosed_block_warns_and_skips_the_rest_of_the_script() {
+fn control_unclosed_block_fails_before_the_first_command() {
     let dir = test_dir("control-unclosed");
     let deck = dir.join("unclosed.cir");
     std::fs::write(
@@ -137,13 +136,14 @@ fn control_unclosed_block_warns_and_skips_the_rest_of_the_script() {
         .arg(dir.join("result.csv"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(65), "{output:?}");
+    assert!(!dir.join("result.csv").exists());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("before\n"), "{stdout}");
+    assert!(!stdout.contains("before\n"), "{stdout}");
     assert!(!stdout.contains("inside"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("unclosed.cir:7: `if` has no matching `end`"),
+        stderr.contains("unclosed.cir:7") && stderr.contains("unclosed `if`"),
         "{stderr}"
     );
 }

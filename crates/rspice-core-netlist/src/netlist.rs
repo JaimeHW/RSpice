@@ -1609,6 +1609,26 @@ impl Netlist {
         &self.included_source_paths
     }
 
+    /// Execution cannot satisfy a required analysis that the parser only
+    /// recognized. Inspection hosts may still display the parse diagnostic.
+    pub fn require_supported_analyses(&self) -> Result<(), ParseError> {
+        if let Some(card) = self
+            .diagnostics
+            .iter()
+            .find(|card| card.code == "unsupported-analysis")
+        {
+            return Err(ParseError::UnsupportedCapability {
+                origin: card
+                    .origin
+                    .clone()
+                    .unwrap_or_else(|| NetlistSourceLocation::in_memory(card.line)),
+                capability: "analysis.unrun_card",
+                detail: card.message.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Every `.INCLUDE`/`.LIB` edge the parser resolved, in the order it read
     /// them: one per line that names a file, so a file two lines name is two
     /// edges. Files loaded later by device elaboration are not listed.
