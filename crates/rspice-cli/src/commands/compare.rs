@@ -1049,7 +1049,24 @@ fn compare_waveforms(
             || strip_outer_call(var_name, "D").is_some()
             || strip_outer_call(var_name, "E").is_some();
 
-        let mut defined_points = 0usize;
+        // A common regression run reproduces every sample. Dense inputs
+        // were already admitted as finite. Equal pairs contribute zero to
+        // both maxima, so count the matching prefix in one contiguous scan.
+        // Keep the normal path for windows, reports and availability masks.
+        let equal_prefix = if check.is_none()
+            && interpolation.is_none()
+            && result.validity[var_idx].is_none()
+            && golden.validity[golden_idx].is_none()
+        {
+            result_vals
+                .iter()
+                .zip(golden_vals)
+                .position(|(a, b)| a != b)
+                .unwrap_or(num_points)
+        } else {
+            0
+        };
+        let mut defined_points = equal_prefix;
         let mut undefined_mismatches = 0usize;
         let mut first_undefined_mismatch = None;
         let mut determined_points = 0usize;
@@ -1076,7 +1093,7 @@ fn compare_waveforms(
             configured.as_ref().unwrap_or(args)
         };
         let prior_problems = cmp_result.problems.len();
-        for i in 0..num_points {
+        for i in equal_prefix..num_points {
             if let Some(probe) = &mut check
                 && !probe.includes(golden.values[0][i])
             {

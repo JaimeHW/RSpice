@@ -26,6 +26,23 @@ fn failed(output: Output) -> serde_json::Value {
 }
 
 #[test]
+fn equal_prefixes_preserve_counts_extrema_and_first_mismatch() {
+    let golden = "time,V(x),V(y)\n0,0,4\n1,1,4\n2,2,4\n3,3,4\n";
+    let result = "time,V(x),V(y)\n0,-0,4\n1,1,4\n2,2,5\n3,3,8\n";
+    for (flags, differences, max_abs, max_rel) in
+        [(&["--fail-fast"][..], 1, 1.0, 0.25), (&[][..], 2, 4.0, 1.0)]
+    {
+        let json = failed(compare(result, golden, flags));
+        assert_eq!(json["num_points"], 4);
+        assert_eq!(json["num_signals"], 2);
+        assert_eq!(json["num_differences"], differences);
+        assert_eq!(json["differences"][0]["index"], 2);
+        assert_eq!(json["max_abs_diff"], max_abs);
+        assert_eq!(json["max_rel_diff"], max_rel);
+    }
+}
+
+#[test]
 fn voltage_cannot_supply_a_missing_current() {
     let voltage = "time,V(x)\n0,1\n1,2\n";
     for golden in ["time,I(x)\n0,1\n1,2\n", "time,V(x),I(x)\n0,1,9\n1,2,8\n"] {
