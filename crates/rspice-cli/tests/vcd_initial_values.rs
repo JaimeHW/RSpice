@@ -121,7 +121,7 @@ fn comparison_cannot_accept_fabricated_values_for_unassigned_reals() {
     // Acknowledging a sampled projection never fills in an absent real.
     let output = compare.arg("--lossy-table").output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let diagnostic = common::error_after_warnings(&output, &["lossy_comparison"]);
     let message = diagnostic["error"]["message"].as_str().unwrap();
     assert!(message.contains("E(never)"), "{diagnostic}");
     assert!(message.contains("undefined"), "{diagnostic}");
