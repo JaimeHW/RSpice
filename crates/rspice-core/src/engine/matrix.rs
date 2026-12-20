@@ -511,6 +511,21 @@ impl Engine {
             let n = sw.node_neg;
             let cp = sw.ctrl_pos;
             let cn = sw.ctrl_neg;
+            if let Some(row) = sw.current_row {
+                triplets.push((row - 1, row - 1, 0.));
+                for node in [p, n] {
+                    if node != 0 {
+                        triplets.push((node - 1, row - 1, 0.));
+                        triplets.push((row - 1, node - 1, 0.));
+                    }
+                }
+                for control in [sw.ctrl_pos, sw.ctrl_neg] {
+                    if control != 0 {
+                        triplets.push((row - 1, control - 1, 0.));
+                    }
+                }
+                continue;
+            }
             if p > 0 {
                 triplets.push((p - 1, p - 1, 0.0));
             }
@@ -541,6 +556,21 @@ impl Engine {
         for sw in &circuit.iswitches {
             let p = sw.node_pos;
             let n = sw.node_neg;
+            if let Some(row) = sw.current_row {
+                triplets.push((row - 1, row - 1, 0.));
+                for node in [p, n] {
+                    if node != 0 {
+                        triplets.push((node - 1, row - 1, 0.));
+                        triplets.push((row - 1, node - 1, 0.));
+                    }
+                }
+                for control in [sw.ctrl_branch.unwrap_or(0)] {
+                    if control != 0 {
+                        triplets.push((row - 1, control - 1, 0.));
+                    }
+                }
+                continue;
+            }
             if p > 0 {
                 triplets.push((p - 1, p - 1, 0.0));
             }

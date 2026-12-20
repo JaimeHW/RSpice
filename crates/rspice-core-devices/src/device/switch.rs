@@ -786,6 +786,9 @@ const DEFAULT_LEVEL2_CURRENT_LIMIT: Value = 10.0;
 pub struct VoltageSwitch {
     /// Instance name
     pub name: String,
+    /// One-based MNA current row for an ill-conditioned link. Stays
+    /// allocated across every state and trial of the switch.
+    pub current_row: Option<NodeId>,
     /// Positive terminal
     pub node_pos: NodeId,
     /// Negative terminal
@@ -996,6 +999,7 @@ impl VoltageSwitch {
     ) -> Self {
         Self {
             name,
+            current_row: None,
             node_pos,
             node_neg,
             ctrl_pos,
@@ -1281,6 +1285,9 @@ impl VoltageSwitch {
     /// Current from the positive to the negative terminal at `solution`.
     #[doc(hidden)]
     pub fn terminal_current(&self, solution: &[Value]) -> Value {
+        if let Some(row) = self.current_row {
+            return solution.get(row - 1).copied().unwrap_or(Value::NAN);
+        }
         let voltage = |node: NodeId| {
             if node == 0 {
                 0.0
@@ -1740,6 +1747,32 @@ impl VoltageSwitch {
     }
 }
 
+/// KCL sees an explicit current. Normalize its constitutive row by the
+/// larger of 1 and |g|, giving Vp - Vn - R I = 0 for a strong ohmic link
+/// and g (Vp - Vn) - I = 0 for a weak one. A clamped (zero-slope) branch
+/// remains a current equation without forming an infinite resistance.
+#[inline]
+fn stamp_switch_current(
+    matrix: &mut impl MatrixStamper,
+    row: NodeId,
+    terminals: (NodeId, NodeId),
+    slope: Value,
+    controls: &[(NodeId, Value)],
+    offset: Value,
+) {
+    let (p, n) = terminals;
+    let scale = 1. / slope.abs().max(1.);
+    matrix.stamp(p, row, 1.);
+    matrix.stamp(n, row, -1.);
+    matrix.stamp(row, p, slope * scale);
+    matrix.stamp(row, n, -slope * scale);
+    matrix.stamp(row, row, -scale);
+    for &(column, derivative) in controls {
+        matrix.stamp(row, column, derivative * scale);
+    }
+    matrix.stamp_rhs(row, -offset * scale);
+}
+
 impl NonlinearDevice for VoltageSwitch {
     fn update(&mut self, voltages: &[Value]) {
         if self.initial_load_pending {
@@ -1783,6 +1816,20 @@ impl NonlinearDevice for VoltageSwitch {
         // I(p->n) = g(vctrl) * (vp - vn), bent by any current limit.
         let (i, g, di_dg) = self.main_branch(conductance, vmain);
         let gm_ctrl = dg_dvctrl * di_dg;
+
+        if let Some(row) = self.current_row {
+            // Form the linearization at the differential voltage before
+            // multiplying by g. Separate g*vp and g*vn lose weak currents.
+            stamp_switch_current(
+                matrix,
+                row,
+                (self.node_pos, self.node_neg),
+                g,
+                &[(self.ctrl_pos, gm_ctrl), (self.ctrl_neg, -gm_ctrl)],
+                i - g * vmain - gm_ctrl * vctrl,
+            );
+            return;
+        }
 
         // Linearization: I ≈ Σ J_k * x_k + Ieq
         let ieq = i - (g * vp) - (-g * vn) - (gm_ctrl * vctrl_pos) - (-gm_ctrl * vctrl_neg);
@@ -1829,6 +1876,9 @@ impl NonlinearDevice for VoltageSwitch {
 pub struct CurrentSwitch {
     /// Instance name
     pub name: String,
+    /// One-based MNA current row for an ill-conditioned link. Stays
+    /// allocated across every state and trial of the switch.
+    pub current_row: Option<NodeId>,
     /// Positive terminal
     pub node_pos: NodeId,
     /// Negative terminal
@@ -1876,6 +1926,7 @@ impl CurrentSwitch {
     pub fn new(name: String, node_pos: NodeId, node_neg: NodeId, ctrl_source: String) -> Self {
         Self {
             name,
+            current_row: None,
             node_pos,
             node_neg,
             ctrl_branch: None,
@@ -2415,6 +2466,18 @@ impl NonlinearDevice for CurrentSwitch {
         let vmain = vp - vn;
         let (g, dg_dictrl) = self.control_sensitivity(ictrl);
         let g_ctrl = dg_dictrl * vmain;
+
+        if let Some(row) = self.current_row {
+            stamp_switch_current(
+                matrix,
+                row,
+                (self.node_pos, self.node_neg),
+                g,
+                &[(self.ctrl_branch.unwrap_or(0), g_ctrl)],
+                -g_ctrl * ictrl,
+            );
+            return;
+        }
 
         let i = g * vmain;
         let ieq = i - (g * vp) - (-g * vn) - (g_ctrl * ictrl);

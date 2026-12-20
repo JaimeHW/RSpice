@@ -48,6 +48,25 @@ enum Excitation<'a> {
     Ac,
 }
 
+// Append switch edges after the ordinary resistor indices in the
+// preflight graph. Their device order is voltage then current controls.
+#[derive(Clone, Copy)]
+struct SwitchLink {
+    p: NodeId,
+    n: NodeId,
+    strong: Value,
+}
+
+impl SwitchLink {
+    fn new(p: NodeId, n: NodeId, on: Value, off: Value) -> Self {
+        Self {
+            p,
+            n,
+            strong: on.min(off).recip(),
+        }
+    }
+}
+
 // At a zero crossing the allowable current error is absolute. The risk
 // test compares against a one-ppm fraction of the supplied scale.
 fn load_scale(amps: Value, current_abstol: Value) -> Value {
@@ -311,6 +330,7 @@ impl CircuitData {
     fn vulnerable_links(
         &self,
         excitation: Excitation<'_>,
+        switches: &[SwitchLink],
         held: &mut Option<Vec<bool>>,
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
@@ -327,21 +347,19 @@ impl CircuitData {
             (&r.conductances, self.global_shunt_conductance)
         };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
-        let max = if let [g] = conductances.as_slice() {
-            // A lone link cannot obscure another resistor. Its only
-            // possible weak loads are the shunt and the sources below.
-            if *g == 0. || !g.is_finite() {
-                return Ok(());
+        let mut max = 0.0_f64;
+        scan_magnitudes(conductances, abort, |g| {
+            min = min.min(g);
+            max = max.max(g);
+        })?;
+        for link in switches {
+            if link.strong.is_finite() {
+                max = max.max(link.strong);
             }
-            g.abs()
-        } else {
-            let mut max = 0.0_f64;
-            scan_magnitudes(conductances, abort, |g| {
-                min = min.min(g);
-                max = max.max(g);
-            })?;
-            max
-        };
+        }
+        if max == 0. {
+            return Ok(());
+        }
 
         let mut weakest = Vec::new();
         self.weak_current_loads(excitation, max, &mut min, &mut weakest, abort)?;
@@ -381,6 +399,14 @@ impl CircuitData {
             }
         }
 
+        for (i, &SwitchLink { p, n, strong }) in switches.iter().enumerate() {
+            if p != 0 && n != 0 && p != n && strong.is_finite() && at_risk(strong, min) {
+                let index = r.len() + i;
+                links.entry(p).or_default().push(index);
+                links.entry(n).or_default().push(index);
+            }
+        }
+
         if shunt > 0.0 && at_risk(max, shunt) {
             for &node in links.keys() {
                 if self.has_global_shunt_at(node - 1) {
@@ -411,18 +437,19 @@ impl CircuitData {
                     return Err(SimulationError::Aborted);
                 }
                 for index in edges {
-                    let g = conductances[index].abs();
-                    if at_risk(g, weak) {
+                    let (p, n, g) = if index < r.len() {
                         let stamp = r.stamps[index];
-                        let (p, n) = (stamp.pp.row, stamp.nn.row);
+                        (stamp.pp.row, stamp.nn.row, conductances[index].abs())
+                    } else {
+                        let switch = switches[index - r.len()];
+                        (switch.p, switch.n, switch.strong)
+                    };
+                    if at_risk(g, weak) {
                         let other = if p == node { n } else { p };
                         if !links.contains_key(&other) {
                             continue;
                         }
-                        log::trace!(
-                            "{} on nodes {p}/{n} has {g} S beside {weak} S",
-                            r.names[index]
-                        );
+                        log::trace!("link {index} on nodes {p}/{n} has {g} S beside {weak} S");
                         promote.push(index);
                         if !held[other] {
                             stack.push(other);
@@ -443,12 +470,24 @@ impl CircuitData {
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
-        if r.is_empty() {
+        let switches = self
+            .vswitches
+            .iter()
+            .map(|sw| SwitchLink::new(sw.node_pos, sw.node_neg, sw.ron, sw.roff))
+            .chain(
+                self.iswitches
+                    .iter()
+                    .map(|sw| SwitchLink::new(sw.node_pos, sw.node_neg, sw.ron, sw.roff)),
+            )
+            .collect::<Vec<_>>();
+        if switches.is_empty() && r.is_empty() {
             return Ok(());
         }
         // A grounded resistor has no mutual stamp. With just one resistor
         // we can exclude it before inspecting any source or sweep columns.
-        if let [stamp] = r.stamps.as_slice() {
+        if switches.is_empty()
+            && let [stamp] = r.stamps.as_slice()
+        {
             let (p, n) = (stamp.pp.row, stamp.nn.row);
             if p == 0
                 || n == 0
@@ -467,6 +506,7 @@ impl CircuitData {
                 sweep,
                 current_abstol,
             },
+            &switches,
             &mut held,
             &mut promote,
             abort,
@@ -474,10 +514,11 @@ impl CircuitData {
         // The open-terminal check uses the DC voltage. A lone link has
         // no AC comparison left without a current drive or an AC shunt.
         if r.len() > 1
+            || !switches.is_empty()
             || !self.current_sources.is_empty()
             || self.global_shunt_conductance != self.large_signal_shunt_conductance
         {
-            self.vulnerable_links(Excitation::Ac, &mut held, &mut promote, abort)?;
+            self.vulnerable_links(Excitation::Ac, &switches, &mut held, &mut promote, abort)?;
         }
         promote.sort_unstable();
         promote.dedup();
@@ -490,9 +531,31 @@ impl CircuitData {
             max_unknowns,
         )?;
         log::debug!(
-            "using branch equations for {} high-contrast resistor links",
+            "using branch equations for {} high-contrast resistive links",
             promote.len()
         );
+        let count = r.len();
+        let first_switch = promote.partition_point(|&i| i < count);
+        for &index in &promote[first_switch..] {
+            let index = index - count;
+            let nv = self.vswitches.len();
+            let name = if index < nv {
+                self.vswitches[index].name.clone()
+            } else {
+                self.iswitches[index - nv].name.clone()
+            };
+            let branch = self.allocate_branch_named(&name);
+            let row = Some(self.get_branch_matrix_index(branch));
+            if index < nv {
+                self.vswitches[index].current_row = row;
+            } else {
+                self.iswitches[index - nv].current_row = row;
+            }
+        }
+        promote.truncate(first_switch);
+        if promote.is_empty() {
+            return Ok(());
+        }
         for &i in &promote {
             let name = std::mem::take(&mut self.resistors.names[i]);
             let branch = self.allocate_branch_named(&name);

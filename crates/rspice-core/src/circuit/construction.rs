@@ -673,6 +673,20 @@ impl CircuitData {
             }
         }
 
+        // Bridges and machine internals can add nodes after link
+        // conditioning. Bind each reserved switch row to the final count.
+        let nodes = self.num_nodes();
+        for switch in &mut self.vswitches {
+            if switch.current_row.is_some() {
+                switch.current_row = Some(nodes + self.branch_names[&switch.name]);
+            }
+        }
+        for switch in &mut self.iswitches {
+            if switch.current_row.is_some() {
+                switch.current_row = Some(nodes + self.branch_names[&switch.name]);
+            }
+        }
+
         // Resolve current-controlled switch control branches.
         // CurrentSwitch expects a matrix variable index (1-based) so convert
         // from branch ordinal after final node count is known.

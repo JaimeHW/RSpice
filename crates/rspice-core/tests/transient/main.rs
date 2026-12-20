@@ -12,6 +12,7 @@ mod differential_startup;
 mod dynamic_state_topology;
 mod energy_ledger;
 mod inductor_ic_start;
+mod link_conditioning;
 mod monte_carlo_checkpoint_identity;
 mod source_limits;
 mod startup_accuracy;
