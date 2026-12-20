@@ -381,7 +381,7 @@ impl Engine {
     /// a contribution that small is negligible, not invalid. One above the
     /// range is refused.
     fn compose_positive(
-        label: &str,
+        label: impl std::fmt::Display,
         mantissa: Value,
         exponent: i32,
         frequency: Value,
@@ -468,7 +468,7 @@ impl Engine {
     }
 
     fn scaled_amplitude_density(
-        label: &str,
+        label: impl std::fmt::Display,
         amplitude: Option<BinaryScaledComplex>,
         frequency: Value,
     ) -> Result<Value, SimulationError> {
@@ -494,7 +494,7 @@ impl Engine {
     }
 
     fn transferred_noise_density(
-        label: &str,
+        label: impl std::fmt::Display,
         psd: Value,
         transfer: Complex64,
         frequency: Value,
@@ -512,7 +512,7 @@ impl Engine {
     }
 
     fn correlated_transferred_noise_density(
-        label: &str,
+        label: impl std::fmt::Display,
         first_gain: Complex64,
         second_gain: Complex64,
         densities: crate::analysis::noise::CorrelatedNoiseDensities,
@@ -567,7 +567,7 @@ impl Engine {
     }
 
     fn referred_noise_density(
-        label: &str,
+        label: impl std::fmt::Display,
         output_density: Value,
         gain_squared: Value,
         frequency: Value,
@@ -634,10 +634,7 @@ impl Engine {
     pub(in crate::engine) fn noise_source_label(
         identity: &crate::analysis::NoiseSourceIdentity,
     ) -> String {
-        identity.mechanism.as_ref().map_or_else(
-            || identity.device.clone(),
-            |mechanism| format!("{}:{mechanism}", identity.device),
-        )
+        identity.to_string()
     }
 
     /// Give each physical `.OPTIONS RSHUNT` resistor a stable contributor
@@ -3770,12 +3767,7 @@ impl Engine {
                 let si = Self::evaluated_noise_density(source, freq, source_temperature)?;
                 let output_v2 = if si > 0.0 {
                     let transfer = Self::elementary_noise_transfer(transfer_solution, source);
-                    Self::transferred_noise_density(
-                        &Self::noise_source_label(&source.identity),
-                        si,
-                        transfer,
-                        freq,
-                    )?
+                    Self::transferred_noise_density(&source.identity, si, transfer, freq)?
                 } else {
                     0.0
                 };
@@ -3812,12 +3804,7 @@ impl Engine {
                     process.mechanism.clone(),
                 );
                 let output_v2 = if density > 0.0 {
-                    Self::transferred_noise_density(
-                        &Self::noise_source_label(&identity),
-                        density,
-                        transfer,
-                        freq,
-                    )?
+                    Self::transferred_noise_density(&identity, density, transfer, freq)?
                 } else {
                     0.0
                 };
@@ -3860,7 +3847,7 @@ impl Engine {
                 );
 
                 let output_v2 = Self::correlated_transferred_noise_density(
-                    &Self::noise_source_label(&source.identity),
+                    &source.identity,
                     first_gain,
                     second_gain,
                     densities,
@@ -3904,7 +3891,7 @@ impl Engine {
                 };
                 contrib.input_contribution = if has_input_source {
                     Self::referred_noise_density(
-                        &Self::noise_source_label(&contrib.identity),
+                        &contrib.identity,
                         contrib.output_contribution,
                         input_gain_sq,
                         freq,

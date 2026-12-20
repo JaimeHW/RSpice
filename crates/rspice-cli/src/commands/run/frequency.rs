@@ -1675,6 +1675,7 @@ fn finish_noise_projected(
         }
     }
 
+    let band = rspice_core::analysis::IntegratedNoise::from_slice(results);
     let measurements = match coordinates {
         Some(table) => rspice_core::analysis::evaluate_noise_table_measurements_with_abort(
             ctx.netlist,
@@ -1751,7 +1752,7 @@ fn finish_noise_projected(
         }
 
         if integrate {
-            print_noise_contribution_summary(results, ctx.verbose)?;
+            print_noise_contribution_summary(&band, ctx.verbose)?;
         } else {
             crate::console::line(format_args!(
                 "  Total-noise integration unavailable: DATA requires at least two strictly increasing frequencies with every other coordinate constant"
@@ -1818,9 +1819,8 @@ fn finish_noise_projected(
         };
         let output_unit = NoiseInputQuantity::Voltage.amplitude_density_unit();
         let input_unit = input_quantity.amplitude_density_unit();
-        let totals = integrate.then(|| {
-            rspice_core::analysis::IntegratedNoise::new(results.to_vec()).spice_band_totals()
-        });
+        let totals =
+            (integrate && raw_format(ctx.format).is_some()).then(|| band.spice_band_totals());
 
         let table = match &printed {
             Some(signals) => super::export::complex_table(
@@ -1979,11 +1979,10 @@ const INTEGRATED_NOISE_PLOT: &str = "Integrated Noise";
 /// device, mechanism, integrated output power, and share of the total so
 /// the dominant contributor is visible at a glance.
 fn print_noise_contribution_summary(
-    results: &[rspice_core::analysis::NoiseResult],
+    band: &rspice_core::analysis::IntegratedNoise<&[rspice_core::analysis::NoiseResult]>,
     verbose: bool,
 ) -> Result<(), CliError> {
-    let integrated = rspice_core::analysis::IntegratedNoise::new(results.to_vec());
-    let summary = integrated.contribution_summary();
+    let (summary, rms) = band.contribution_summary_with_total();
     if summary.is_empty() {
         return Ok(());
     }
@@ -2025,7 +2024,7 @@ fn print_noise_contribution_summary(
     }
     crate::console::line(format_args!(
         "  Total integrated output noise: {:.6e} V rms",
-        integrated.total_output_noise()
+        rms
     ))?;
     Ok(())
 }

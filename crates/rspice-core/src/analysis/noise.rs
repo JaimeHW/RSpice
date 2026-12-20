@@ -592,6 +592,16 @@ pub struct NoiseSourceIdentity {
     pub mechanism: Option<String>,
 }
 
+impl std::fmt::Display for NoiseSourceIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.device)?;
+        if let Some(mechanism) = &self.mechanism {
+            write!(f, ":{mechanism}")?;
+        }
+        Ok(())
+    }
+}
+
 impl NoiseSourceIdentity {
     pub fn device(device: impl Into<String>) -> Self {
         Self {
@@ -1514,9 +1524,9 @@ impl NoiseResult {
 
 /// Calculator for integrated noise over a frequency band
 #[derive(Debug)]
-pub struct IntegratedNoise {
+pub struct IntegratedNoise<R = Vec<NoiseResult>> {
     /// Results at each frequency point
-    results: Vec<NoiseResult>,
+    results: R,
 }
 
 /// Nonnegative sum with a shared binary exponent. Products are admitted as
@@ -1724,6 +1734,14 @@ const FLAT_NOISE_SLOPE: Value = 1e-10;
 /// a step from 0 Hz and a step with a zero density at either end have no
 /// slope to fit and take the trapezoid rule.
 fn add_noise_step(total: &mut ScaledPositiveSum, left: (Value, Value), right: (Value, Value)) {
+    noise_step_products(left, right, |a, b, c| total.add_product(a, b, c));
+}
+
+fn noise_step_products(
+    left: (Value, Value),
+    right: (Value, Value),
+    mut add: impl FnMut(Value, Value, Value),
+) {
     let ((left_frequency, left_density), (right_frequency, right_density)) = (left, right);
     let width = right_frequency - left_frequency;
     if left_frequency > 0.0 && left_density > 0.0 && right_density > 0.0 {
@@ -1743,13 +1761,13 @@ fn add_noise_step(total: &mut ScaledPositiveSum, left: (Value, Value), right: (V
             };
             let multiplier = log_ratio * shape;
             if multiplier > 0.0 && multiplier.is_finite() {
-                total.add_product(density, frequency, multiplier);
+                add(density, frequency, multiplier);
                 return;
             }
         }
     }
-    total.add_product(left_density, width, 0.5);
-    total.add_product(right_density, width, 0.5);
+    add(left_density, width, 0.5);
+    add(right_density, width, 0.5);
 }
 
 /// Hand each elementary source's `density` at both ends of one frequency step
@@ -1762,46 +1780,63 @@ fn for_each_source_step<'a>(
     density: impl Fn(&NoiseContribution) -> Value,
     mut step: impl FnMut(&'a NoiseContribution, Value, Value),
 ) {
+    for_each_source_pair(
+        &left.contributions,
+        &right.contributions,
+        |first, second| {
+            if let Some(source) = first.or(second) {
+                step(
+                    source,
+                    first.map_or(0.0, &density),
+                    second.map_or(0.0, &density),
+                );
+            }
+        },
+    );
+}
+
+// Preserve occurrence order even if a sparse mechanism changes position.
+// The common, aligned case requires neither a lookup nor an allocation.
+fn for_each_source_pair<'a>(
+    left: &'a [NoiseContribution],
+    right: &'a [NoiseContribution],
+    mut step: impl FnMut(Option<&'a NoiseContribution>, Option<&'a NoiseContribution>),
+) {
     use std::collections::HashMap;
 
-    let aligned = left.contributions.len() == right.contributions.len()
+    let aligned = left.len() == right.len()
         && left
-            .contributions
             .iter()
-            .zip(&right.contributions)
+            .zip(right)
             .all(|(left, right)| left.identity == right.identity);
     if aligned {
-        for (left, right) in left.contributions.iter().zip(&right.contributions) {
-            step(left, density(left), density(right));
+        for (left, right) in left.iter().zip(right) {
+            step(Some(left), Some(right));
         }
         return;
     }
     let mut right_by_identity: HashMap<&NoiseSourceIdentity, Vec<&NoiseContribution>> =
         HashMap::new();
-    for contribution in &right.contributions {
+    for contribution in right {
         right_by_identity
             .entry(&contribution.identity)
             .or_default()
             .push(contribution);
     }
     let mut left_seen: HashMap<&NoiseSourceIdentity, usize> = HashMap::new();
-    for contribution in &left.contributions {
+    for contribution in left {
         let seen = left_seen.entry(&contribution.identity).or_default();
         let partner = right_by_identity
             .get(&contribution.identity)
             .and_then(|partners| partners.get(*seen));
         *seen += 1;
-        step(
-            contribution,
-            density(contribution),
-            partner.map_or(0.0, |partner| density(partner)),
-        );
+        step(Some(contribution), partner.copied());
     }
     let mut right_seen: HashMap<&NoiseSourceIdentity, usize> = HashMap::new();
-    for contribution in &right.contributions {
+    for contribution in right {
         let seen = right_seen.entry(&contribution.identity).or_default();
         if *seen >= left_seen.get(&contribution.identity).copied().unwrap_or(0) {
-            step(contribution, 0.0, density(contribution));
+            step(None, Some(contribution));
         }
         *seen += 1;
     }
@@ -1964,6 +1999,13 @@ impl IntegratedNoise {
         Self { results }
     }
 
+    /// Integrate an existing sweep without copying the AC traces or sources.
+    pub fn from_slice(results: &[NoiseResult]) -> IntegratedNoise<&[NoiseResult]> {
+        IntegratedNoise { results }
+    }
+}
+
+impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
     /// Calculate total integrated output noise over the frequency band (V RMS)
     ///
     /// Each source's output density is integrated over every step on its own
@@ -2032,6 +2074,12 @@ impl IntegratedNoise {
     /// ranked descending by integrated power — the ranked noise-summary
     /// table analog designers read first.
     pub fn contribution_summary(&self) -> Vec<IntegratedContribution> {
+        self.contribution_summary_with_total().0
+    }
+
+    /// Return the ranked contributions and the same RMS as
+    /// [Self::total_output_noise], sharing the per-source integrations.
+    pub fn contribution_summary_with_total(&self) -> (Vec<IntegratedContribution>, Value) {
         use std::collections::HashMap;
 
         fn contribution_mechanism(contribution: &NoiseContribution) -> &str {
@@ -2069,12 +2117,12 @@ impl IntegratedNoise {
         });
         if invalid_series {
             let mut invalid = HashMap::new();
-            for result in &self.results {
+            for result in self.results.iter() {
                 for contribution in &result.contributions {
                     invalid
                         .entry((
-                            contribution.identity.device.clone(),
-                            contribution_mechanism(contribution).to_string(),
+                            contribution.identity.device.as_str(),
+                            contribution_mechanism(contribution),
                         ))
                         .or_insert((
                             contribution.noise_type,
@@ -2087,8 +2135,8 @@ impl IntegratedNoise {
                 .map(
                     |((device_name, mechanism), (noise_type, mechanism_declared))| {
                         IntegratedContribution {
-                            device_name,
-                            mechanism,
+                            device_name: device_name.to_owned(),
+                            mechanism: mechanism.to_owned(),
                             mechanism_declared,
                             noise_type,
                             integrated_power: Value::NAN,
@@ -2103,9 +2151,10 @@ impl IntegratedNoise {
                     (&right.device_name, &right.mechanism),
                 )
             });
-            return invalid;
+            return (invalid, self.total_output_noise());
         }
-        let mut totals: HashMap<(String, String), (NoiseSourceType, bool, ScaledPositiveSum)> =
+        let mut power = ScaledPositiveSum::default();
+        let mut totals: HashMap<(&str, &str), (NoiseSourceType, bool, ScaledPositiveSum)> =
             HashMap::new();
 
         for window in self.results.windows(2) {
@@ -2118,18 +2167,21 @@ impl IntegratedNoise {
             for_each_source_step(a, b, output, |contribution, left_density, right_density| {
                 let entry = totals
                     .entry((
-                        contribution.identity.device.clone(),
-                        contribution_mechanism(contribution).to_string(),
+                        contribution.identity.device.as_str(),
+                        contribution_mechanism(contribution),
                     ))
                     .or_insert((
                         contribution.noise_type,
                         contribution.identity.mechanism.is_some(),
                         ScaledPositiveSum::default(),
                     ));
-                add_noise_step(
-                    &mut entry.2,
+                noise_step_products(
                     (a.frequency, left_density),
                     (b.frequency, right_density),
+                    |density, frequency, factor| {
+                        entry.2.add_product(density, frequency, factor);
+                        power.add_product(density, frequency, factor);
+                    },
                 );
             });
         }
@@ -2140,9 +2192,9 @@ impl IntegratedNoise {
         let mut totals = totals.into_iter().collect::<Vec<_>>();
         totals.sort_by(
             |(left_name, (_, _, left_power)), (right_name, (_, _, right_power))| {
-                right_power.compare_power(*left_power).then_with(|| {
-                    compare_identity((&left_name.0, &left_name.1), (&right_name.0, &right_name.1))
-                })
+                right_power
+                    .compare_power(*left_power)
+                    .then_with(|| compare_identity(*left_name, *right_name))
             },
         );
         let mut total_scaled = ScaledPositiveSum::default();
@@ -2151,13 +2203,24 @@ impl IntegratedNoise {
                 total_scaled.add_scaled(significand, exponent);
             }
         }
-        totals
+        let output = if self.results.iter().any(|result| {
+            result.contributions.is_empty()
+                || !result.output_noise_density.is_finite()
+                || result.output_noise_density < 0.0
+                || !result.frequency.is_finite()
+                || result.frequency < 0.0
+        }) {
+            self.total_output_noise()
+        } else {
+            power.square_root()
+        };
+        let summary = totals
             .into_iter()
             .map(
                 |((device_name, mechanism), (noise_type, mechanism_declared, power))| {
                     IntegratedContribution {
-                        device_name,
-                        mechanism,
+                        device_name: device_name.to_owned(),
+                        mechanism: mechanism.to_owned(),
                         mechanism_declared,
                         noise_type,
                         integrated_power: power.value(),
@@ -2165,7 +2228,8 @@ impl IntegratedNoise {
                     }
                 },
             )
-            .collect()
+            .collect();
+        (summary, output)
     }
 
     /// Calculate integrated input-referred noise (V RMS)
@@ -2186,41 +2250,55 @@ impl IntegratedNoise {
     /// noisean.c, each device's INT_NOIZ pass; cktnoise.c:121 takes the root
     /// unless `sqrnoise` is set). Returns `(output, input)`.
     pub fn spice_band_totals(&self) -> (Value, Value) {
-        // noisedef.h:105 N_MINLOG and :106 N_MINGAIN.
-        let ln = |density: Value| density.max(1e-38).ln();
-        let (mut output, mut input) = (0.0, 0.0);
+        let mut band = SpiceNoiseBand::default();
         for pair in self.results.windows(2) {
-            let [last, point] = pair else { continue };
-            let step = SpiceNoiseStep {
-                del_freq: point.frequency - last.frequency,
-                ln_freq: point.frequency.max(1e-38).ln(),
-                ln_last_freq: last.frequency.max(1e-38).ln(),
-            };
-            let gain_inverse = 1.0 / point.input_gain_squared.max(1e-20);
-            for (index, source) in point.contributions.iter().enumerate() {
-                let previous = last
-                    .contributions
-                    .get(index)
-                    .filter(|previous| previous.identity == source.identity)
-                    .or_else(|| {
-                        last.contributions
-                            .iter()
-                            .find(|previous| previous.identity == source.identity)
-                    });
-                let Some(previous) = previous else { continue };
-                let density = source.output_contribution;
-                let step_output =
-                    step.integral(density, ln(density), ln(previous.output_contribution));
-                output += step_output;
-                input += gain_inverse * step_output;
-            }
+            band.add_step(&pair[0], &pair[1]);
         }
-        (output.sqrt(), input.sqrt())
+        band.totals()
     }
 
     /// Get all results
     pub fn results(&self) -> &[NoiseResult] {
         &self.results
+    }
+}
+
+/// In-order accumulation for the rawfile's "Integrated Noise" plot.
+#[derive(Default)]
+pub(crate) struct SpiceNoiseBand {
+    output: Value,
+    input: Value,
+}
+
+impl SpiceNoiseBand {
+    pub(crate) fn add_step(&mut self, last: &NoiseResult, point: &NoiseResult) {
+        // noisedef.h:105 N_MINLOG and :106 N_MINGAIN.
+        let ln = |density: Value| density.max(1e-38).ln();
+        let step = SpiceNoiseStep {
+            del_freq: point.frequency - last.frequency,
+            ln_freq: point.frequency.max(1e-38).ln(),
+            ln_last_freq: last.frequency.max(1e-38).ln(),
+        };
+        let gain_inverse = 1.0 / point.input_gain_squared.max(1e-20);
+        // Iterate in the upper point's order as SPICE does, integrating
+        // only those elementary sources that exist at both endpoints.
+        for_each_source_pair(
+            &point.contributions,
+            &last.contributions,
+            |source, previous| {
+                if let (Some(source), Some(previous)) = (source, previous) {
+                    let density = source.output_contribution;
+                    let step_output =
+                        step.integral(density, ln(density), ln(previous.output_contribution));
+                    self.output += step_output;
+                    self.input += gain_inverse * step_output;
+                }
+            },
+        );
+    }
+
+    pub(crate) fn totals(&self) -> (Value, Value) {
+        (self.output.sqrt(), self.input.sqrt())
     }
 }
 
@@ -2902,6 +2980,47 @@ mod summary_tests {
         ]);
         assert!(negative.total_output_noise().is_nan());
         assert!(negative.total_input_referred_noise().is_nan());
+    }
+
+    #[test]
+    fn borrowed_band_pairs_reordered_duplicate_sources_by_occurrence() {
+        let contribution = |device: &str, density| NoiseContribution {
+            identity: NoiseSourceIdentity::device(device),
+            noise_type: NoiseSourceType::White,
+            output_contribution: density,
+            input_contribution: density,
+            percentage: 0.0,
+        };
+        let points = [
+            custom_result(
+                1.,
+                14.,
+                14.,
+                vec![
+                    contribution("A", 1.),
+                    contribution("A", 9.),
+                    contribution("B", 4.),
+                ],
+            ),
+            custom_result(
+                2.,
+                14.,
+                14.,
+                vec![
+                    contribution("B", 4.),
+                    contribution("A", 1.),
+                    contribution("A", 9.),
+                ],
+            ),
+        ];
+        let band = IntegratedNoise::from_slice(&points);
+        assert!(std::ptr::eq(band.results(), &points[..]));
+        let (summary, rms) = band.contribution_summary_with_total();
+        assert_eq!(summary.len(), 2);
+        assert_eq!(summary[0].device_name, "A");
+        assert_eq!(summary[0].integrated_power, 10.);
+        assert_eq!(rms, band.total_output_noise());
+        assert_eq!(band.spice_band_totals(), (14_f64.sqrt(), 14_f64.sqrt()));
     }
 
     #[test]
