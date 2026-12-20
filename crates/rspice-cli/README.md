@@ -283,6 +283,7 @@ For a deck with Verilog sources, these options control the HDL run.
 | :--- | :--- |
 | `+PLUSARG …` | Plusargs after the netlist (`rspice run tb.cir +VERBOSE +N=4`) for `$test$plusargs` and `$value$plusargs`; they precede the deck's `.options hdl_plusargs`, and the first match wins |
 | `--hdl-run-dir DIR` | Directory that relative HDL file paths resolve against (default: the deck's directory) |
+| `--hdl-output-bytes BYTES` | Invocation-wide limit per channel for transcript text and retained HDL diagnostics, default 16 MiB |
 | `--hdl-unrestricted-io` | Let HDL file writes leave the run directory |
 | `--hdl-delay-select WHICH` | Which value of each HDL `min:typ:max` expression the design elaborates with: `typ` (default), `min` or `max`; it takes precedence over the deck's `.options hdl_delay_select` |
 
@@ -296,6 +297,16 @@ violated assertion. With `-o FILE`, the designs' console transcript is also
 written as `<output stem>.hdl.log`. When `--summary -` or `-o -` reserves
 stdout, design text goes to stderr. With `--error-format json`,
 the CLI wraps that text in diagnostic records.
+
+The byte limit applies to whole transcript records and separately to retained
+diagnostic records including their source metadata. The summary reports retained
+bytes, omitted records and bytes, and severity counts in `hdl_output`.
+Workers share both budgets. Once either fills, scheduling can affect which
+records fit. Run headers and the truncation marker are outside the transcript
+budget. The limit leaves live console delivery unchanged. At zero, a requested
+transcript with output is replaced by a truncation marker. The summary keeps
+counts and the first omitted failure location per run in `omitted_hdl`.
+Omitted errors and fatals still fail the run and appear in JUnit and TAP.
 
 A testbench's `$fatal` stops only its own run. The summary marks its later
 analyses as skipped and records the reason. Other variants keep running.

@@ -935,3 +935,108 @@ fn a_node_any_code_model_voltage_output_drives_has_no_dc_path_warning() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_shared_hdl_byte_limit_retains_late_failure_counts_and_provenance() {
+    let dir = common::test_dir("hdl_budget");
+    std::fs::write(
+        dir.join("parallel.cir"),
+        include_str!("fixtures/cli_release/parallel.cir"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("trial.va"),
+        include_str!("fixtures/cli_release/trial.va").replace(
+            "$display(\"case=%0d\",bad);",
+            "$display(\"case=%0d\",bad); if(bad) $error(\"mismatch\");",
+        ),
+    )
+    .unwrap();
+    for limit in ["0", "7"] {
+        std::fs::write(dir.join("out.hdl.log"), "stale").unwrap();
+        let out = rspice_in(
+            &dir,
+            &[
+                "--error-format",
+                "json",
+                "run",
+                "parallel.cir",
+                "--jobs",
+                "2",
+                "--allow-failed-meas",
+                "--hdl-output-bytes",
+                limit,
+                "-o",
+                "out.csv",
+                "-f",
+                "csv",
+                "--summary",
+                "-",
+                "--report-file",
+                "checks.xml",
+                "--report-format",
+                "junit",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(summary["accepted"], false);
+        assert_eq!(summary["counts"]["hdl_failures"], 2);
+        assert_eq!(summary["counts"]["accepted_runs"], 1);
+        let budget = &summary["hdl_output"];
+        assert_eq!(
+            budget["transcript"]["retained_bytes"],
+            limit.parse::<u64>().unwrap()
+        );
+        assert!(budget["transcript"]["dropped_records"].as_u64().unwrap() >= 5);
+        assert_eq!(budget["diagnostics"]["retained_bytes"], 0);
+        assert_eq!(budget["diagnostics"]["dropped_records"], 2);
+        assert_eq!(budget["diagnostics"]["errors"], 1);
+        assert_eq!(budget["diagnostics"]["fatals"], 1);
+        assert_eq!(summary["hdl_diagnostics"], serde_json::json!([]));
+        let omitted = &summary["runs"][1]["omitted_hdl"];
+        assert_eq!(omitted["records"], 2);
+        assert_eq!(omitted["errors"], 1);
+        assert_eq!(omitted["fatals"], 1);
+        assert_eq!(omitted["first_failure"]["line"], 6);
+        assert!(
+            omitted["first_failure"]["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("trial.va")
+        );
+        let text = std::fs::read_to_string(dir.join("out.hdl.log")).unwrap();
+        assert_eq!(
+            text.matches("case=").count(),
+            usize::from(limit == "7"),
+            "{text}"
+        );
+        assert!(
+            text.contains("HDL output truncated") && !text.contains("stale"),
+            "{text}"
+        );
+        let xml = std::fs::read_to_string(dir.join("checks.xml")).unwrap();
+        assert!(
+            xml.contains("$error: 1, $fatal: 1") && xml.contains("trial.va:6"),
+            "{xml}"
+        );
+        let diagnostics: Vec<serde_json::Value> = std::str::from_utf8(&out.stderr)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|d| d["diagnostic"]["code"] == "hdl_output_truncated")
+                .count(),
+            1
+        );
+        assert!(diagnostics.iter().any(|d| {
+            d["diagnostic"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("trial failed")
+        }));
+    }
+}

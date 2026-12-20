@@ -10,6 +10,7 @@ pub(super) enum Check<'a> {
     Assertion(&'a RunAssertion),
     Efficiency(&'a EfficiencyCheck),
     Hdl(&'a CheckSource, &'a HdlOutputRecord, HdlSeverity),
+    Omitted(&'a crate::console::OmittedHdl),
     Missing(&'a str),
     Nonfinite(&'a AnalysisOutcome),
 }
@@ -29,6 +30,13 @@ impl SimulationReport {
                         HdlStream::Diagnostic { severity } => Some(Check::Hdl(source, r, severity)),
                         _ => None,
                     }),
+            )
+            .chain(
+                self.checks
+                    .omitted_hdl
+                    .first_failure
+                    .as_ref()
+                    .map(|_| Check::Omitted(&self.checks.omitted_hdl)),
             )
             .chain(self.checks.missing.iter().map(|text| Check::Missing(text)))
             .chain(
@@ -78,7 +86,7 @@ impl Check<'_> {
             Self::Hdl(_, _, severity) => {
                 !matches!(severity, HdlSeverity::Error | HdlSeverity::Fatal)
             }
-            Self::Missing(_) | Self::Nonfinite(_) => false,
+            Self::Omitted(_) | Self::Missing(_) | Self::Nonfinite(_) => false,
         }
     }
 
@@ -100,6 +108,7 @@ impl Check<'_> {
             Self::Hdl(_, record, severity) => {
                 format!("HDL {} {}", severity.task(), record.text.trim_end())
             }
+            Self::Omitted(summary) => summary.description(),
             Self::Missing(message) => format!("missing evidence: {message}"),
             Self::Nonfinite(a) => format!("non-finite results in {}", a.id),
         }
@@ -111,7 +120,7 @@ impl Check<'_> {
             Self::Assertion(a) => Some(&a.source),
             Self::Efficiency(e) => Some(&e.source),
             Self::Hdl(source, ..) => Some(source),
-            Self::Missing(_) | Self::Nonfinite(_) => None,
+            Self::Omitted(_) | Self::Missing(_) | Self::Nonfinite(_) => None,
         };
         if let Some(source) = source {
             format!(

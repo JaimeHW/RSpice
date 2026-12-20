@@ -60,7 +60,8 @@ pub(crate) struct RunChecks {
     pub nonfinite: usize,
     pub hdl: Vec<(CheckSource, rspice_core::config::HdlOutputRecord)>,
     pub hdl_failures: u32,
-    pub transcript: String,
+    pub omitted_hdl: crate::console::OmittedHdl,
+    pub transcript: Vec<std::sync::Arc<rspice_output::StagedArtifact>>,
     next: usize,
     first_assertion: usize,
     first_measurement: usize,
@@ -218,12 +219,8 @@ impl RunChecks {
 
     pub fn finish_hdl(&mut self, console: &crate::console::HdlConsole) {
         console.report_repeats();
-        let transcript = console.take_transcript();
-        if self.transcript.is_empty() {
-            self.transcript = transcript;
-        } else {
-            self.transcript.push_str(&transcript);
-        }
+        self.omitted_hdl.merge(console.take_omitted());
+        self.transcript.extend(console.take_transcript());
     }
 
     pub fn close(&mut self, stopped: Option<&str>) {
@@ -255,7 +252,8 @@ impl RunChecks {
         self.nonfinite += dataset.nonfinite;
         self.hdl.append(&mut dataset.hdl);
         self.hdl_failures += dataset.hdl_failures;
-        self.transcript.push_str(&dataset.transcript);
+        self.omitted_hdl.merge(dataset.omitted_hdl);
+        self.transcript.append(&mut dataset.transcript);
         self.next = self.analyses.len();
     }
 

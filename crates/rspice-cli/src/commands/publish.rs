@@ -150,6 +150,15 @@ pub fn begin() -> Result<RunTransaction, CliError> {
     Ok(RunTransaction { state: Some(state) })
 }
 
+/// Include an already synced report in the final publication.
+pub(crate) fn adopt_report(staged: StagedArtifact) -> Result<(), CliError> {
+    current()
+        .ok_or_else(|| CliError::InternalError {
+            message: "missing report transaction".into(),
+        })?
+        .adopt(staged, false)
+}
+
 /// The transaction publications on this thread join, if any.
 #[must_use]
 pub fn current() -> Option<Arc<RunTransactionState>> {

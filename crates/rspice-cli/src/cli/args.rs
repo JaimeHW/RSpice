@@ -842,6 +842,11 @@ pub struct RunArgs {
     #[arg(help_heading = "HDL")]
     pub hdl_run_dir: Option<PathBuf>,
 
+    /// Invocation-wide byte limit for each of the HDL transcript and retained
+    /// diagnostics. Zero keeps counts and live output only.
+    #[arg(long, value_name="BYTES", default_value_t=crate::console::HDL_OUTPUT_BYTES)]
+    pub hdl_output_bytes: usize,
+
     /// Let HDL file writes leave the run directory
     #[arg(long)]
     #[arg(help_heading = "HDL")]

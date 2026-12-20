@@ -1,13 +1,15 @@
 //! Fallible command output. A disconnected pipe is an I/O outcome, not a panic.
 
 use crate::cli::CliError;
+use rspice_core::config::HdlOrigin;
 use rspice_core::config::{HdlOutputRecord, HdlOutputSink, HdlSeverity, HdlStream};
+use rspice_output::{AtomicArtifactFile, StagedArtifact};
 use std::collections::BTreeMap;
 use std::fmt::Arguments;
 use std::io::{self, BufWriter, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 pub(crate) fn line(arguments: Arguments<'_>) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
@@ -50,14 +52,146 @@ pub(crate) fn write_json(
         .map_err(|error| CliError::output_error(Path::new("stdout"), error))
 }
 
+/// Retain complete records or drop them. A shared limit applies to the
+/// invocation even with parallel runs or repeated control datasets.
+#[derive(Default, Debug, Clone, serde::Serialize)]
+struct Budget {
+    retained_bytes: usize,
+    dropped_records: u64,
+    dropped_bytes: u64,
+}
+
+impl Budget {
+    fn admit(&mut self, limit: usize, bytes: usize) -> bool {
+        if self.dropped_records == 0 && bytes <= limit - self.retained_bytes {
+            self.retained_bytes += bytes;
+            true
+        } else {
+            self.dropped_records += 1;
+            self.dropped_bytes += bytes as u64;
+            false
+        }
+    }
+}
+
+#[derive(Default, Debug, serde::Serialize)]
+struct Diagnostics {
+    #[serde(flatten)]
+    budget: Budget,
+    info: u64,
+    warnings: u64,
+    errors: u64,
+    fatals: u64,
+}
+
+impl Diagnostics {
+    fn admit(&mut self, limit: usize, bytes: usize, severity: HdlSeverity) -> bool {
+        match severity {
+            HdlSeverity::Info => self.info += 1,
+            HdlSeverity::Warning => self.warnings += 1,
+            HdlSeverity::Error => self.errors += 1,
+            HdlSeverity::Fatal => self.fatals += 1,
+        }
+        self.budget.admit(limit, bytes)
+    }
+}
+
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub(crate) struct OmittedHdl {
+    pub records: u64,
+    pub errors: u64,
+    pub fatals: u64,
+    pub first_failure: Option<Box<HdlOrigin>>,
+}
+
+impl OmittedHdl {
+    fn count(&mut self, severity: HdlSeverity, origin: &HdlOrigin) {
+        self.records += 1;
+        match severity {
+            HdlSeverity::Error => self.errors += 1,
+            HdlSeverity::Fatal => self.fatals += 1,
+            _ => return,
+        }
+        self.first_failure
+            .get_or_insert_with(|| Box::new(origin.clone()));
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.records += other.records;
+        self.errors += other.errors;
+        self.fatals += other.fatals;
+        if self.first_failure.is_none() {
+            self.first_failure = other.first_failure;
+        }
+    }
+
+    pub(crate) fn description(&self) -> String {
+        let mut text = format!(
+            "HDL diagnostic limit exceeded ($error: {}, $fatal: {})",
+            self.errors, self.fatals
+        );
+        if let Some(origin) = &self.first_failure {
+            text.push_str(&origin_place(origin));
+        }
+        text
+    }
+}
+
+pub(crate) const HDL_OUTPUT_BYTES: usize = 16 << 20;
+
 /// Sink callbacks cannot return errors. Preserve the first failed delivery
 /// until the run can combine it with any verification failure.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct HdlOutput {
     error: Mutex<Option<CliError>>,
+    pub transcript: Option<PathBuf>,
+    log_failed: std::sync::atomic::AtomicBool,
+    limit: usize,
+    log: Mutex<Budget>,
+    diagnostics: Mutex<Diagnostics>,
+}
+
+impl Default for HdlOutput {
+    fn default() -> Self {
+        Self::new(None, HDL_OUTPUT_BYTES)
+    }
 }
 
 impl HdlOutput {
+    pub(crate) fn new(transcript: Option<PathBuf>, limit: usize) -> Self {
+        Self {
+            transcript,
+            limit,
+            log: Mutex::default(),
+            log_failed: Default::default(),
+            diagnostics: Mutex::default(),
+            error: Mutex::default(),
+        }
+    }
+
+    fn budget<T>(budget: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn stats(&self) -> serde_json::Value {
+        serde_json::json!({
+            "limit_bytes": self.limit,
+            "transcript": *Self::budget(&self.log),
+            "diagnostics": *Self::budget(&self.diagnostics),
+        })
+    }
+
+    pub(crate) fn truncation(&self) -> Option<String> {
+        let log = Self::budget(&self.log);
+        let diagnostics = Self::budget(&self.diagnostics);
+        (log.dropped_records != 0 || diagnostics.budget.dropped_records != 0).then(||format!(
+            "HDL output truncated at {} bytes per channel. Omitted {} transcript records ({} bytes) and {} diagnostic records ({} bytes).",
+            self.limit, log.dropped_records, log.dropped_bytes, diagnostics.budget.dropped_records, diagnostics.budget.dropped_bytes
+        ))
+    }
+
     fn failed(&self, error: CliError) {
         self.error
             .lock()
@@ -92,9 +226,8 @@ pub(crate) struct HdlConsole {
     /// `$fatal` reports, each of which ends its deck's run.
     fatals: AtomicU32,
     warnings: AtomicU32,
-    transcript: Mutex<Transcript>,
-    /// The severity-task records, for the JSON summary, up to the bytes
-    /// [`kept_bytes`] allows.
+    transcript: Mutex<Option<BufWriter<AtomicArtifactFile>>>,
+    /// The severity-task records retained for the JSON summary.
     diagnostics: Mutex<Kept>,
     /// The severity reports a call made after its first, by call.
     repeats: Mutex<BTreeMap<ReportingCall, Repeated>>,
@@ -104,7 +237,7 @@ pub(crate) struct HdlConsole {
 #[derive(Debug, Default)]
 struct Kept {
     records: Vec<HdlOutputRecord>,
-    bytes: usize,
+    omitted: OmittedHdl,
 }
 
 /// A severity-task call of one instance: its file, line, instance and task,
@@ -117,36 +250,6 @@ type ReportingCall = (String, u32, String, HdlSeverity, String);
 struct Repeated {
     count: u64,
     last: Option<HdlOutputRecord>,
-}
-
-#[derive(Debug, Default)]
-struct Transcript {
-    text: String,
-    truncated: bool,
-}
-
-/// How many bytes the transcript, and apart from it the JSON summary's
-/// records, may hold: an eighth of the memory installed, or 64 MiB where the
-/// machine cannot say.
-fn kept_bytes() -> usize {
-    static BYTES: OnceLock<usize> = OnceLock::new();
-    *BYTES.get_or_init(|| {
-        rspice_simulation::execution::run_memory::machine_memory().map_or(64 << 20, |memory| {
-            usize::try_from(memory.installed_bytes / 8).unwrap_or(usize::MAX)
-        })
-    })
-}
-
-/// `bytes` in the largest binary unit that keeps it a whole number of tenths.
-fn byte_size(bytes: usize) -> String {
-    const GIB: f64 = (1u64 << 30) as f64;
-    const MIB: f64 = (1u64 << 20) as f64;
-    let bytes = bytes as f64;
-    if bytes >= GIB {
-        format!("{:.1} GB", bytes / GIB)
-    } else {
-        format!("{:.0} MB", bytes / MIB)
-    }
 }
 
 impl HdlConsole {
@@ -216,20 +319,33 @@ impl HdlConsole {
         std::mem::take(&mut diagnostics.records)
     }
 
-    pub(crate) fn take_transcript(&self) -> String {
-        let mut transcript = std::mem::take(
-            &mut *self
-                .transcript
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if transcript.truncated {
-            transcript.text.push_str(&format!(
-                "The rest of the designs' output is not in this file: it holds the first {}, an eighth of this machine's memory.\n",
-                byte_size(kept_bytes())
-            ));
+    pub(crate) fn take_omitted(&self) -> OmittedHdl {
+        let mut diagnostics = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut diagnostics.omitted)
+    }
+
+    /// Close the file now, so a sweep never holds a descriptor per run.
+    pub(crate) fn take_transcript(&self) -> Option<Arc<StagedArtifact>> {
+        let path = self.output.transcript.as_ref()?;
+        let writer = self
+            .transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        let file = writer
+            .into_inner()
+            .map_err(|e| e.into_error())
+            .and_then(|file| file.prepare_for_commit().map_err(|e| e.into_io_error()));
+        match file {
+            Ok(prepared) => Some(Arc::new(StagedArtifact::from_prepared(prepared))),
+            Err(error) => {
+                self.output.failed(CliError::output_error(path, error));
+                None
+            }
         }
-        transcript.text
     }
 
     fn stderr(&self, text: &str) {
@@ -320,14 +436,34 @@ impl HdlConsole {
     }
 
     fn record(&self, text: &str) {
-        let mut transcript = self
+        let Some(path) = self.output.transcript.as_ref() else {
+            return;
+        };
+        if text.is_empty()
+            || self.output.log_failed.load(Ordering::Relaxed)
+            || !HdlOutput::budget(&self.output.log).admit(self.output.limit, text.len())
+        {
+            return;
+        }
+        let mut pending = self
             .transcript
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if transcript.text.len() + text.len() > kept_bytes() {
-            transcript.truncated = true;
-        } else {
-            transcript.text.push_str(text);
+        let file = match &mut *pending {
+            Some(file) => file,
+            None => match AtomicArtifactFile::prepare(path) {
+                Ok(file) => pending.insert(BufWriter::with_capacity(64 << 10, file)),
+                Err(error) => {
+                    self.output.log_failed.store(true, Ordering::Relaxed);
+                    self.output
+                        .failed(CliError::output_error(path, error.into_io_error()));
+                    return;
+                }
+            },
+        };
+        if let Err(error) = file.write_all(text.as_bytes()) {
+            self.output.log_failed.store(true, Ordering::Relaxed);
+            self.output.failed(CliError::output_error(path, error));
         }
     }
 }
@@ -361,14 +497,24 @@ impl HdlOutputSink for HdlConsole {
                 let bytes = std::mem::size_of::<HdlOutputRecord>()
                     + record.text.len()
                     + record.origin.file.len()
-                    + record.origin.scope.len();
-                if diagnostics.bytes + bytes <= kept_bytes() {
-                    diagnostics.bytes += bytes;
+                    + record.origin.scope.len()
+                    + record.origin.card.as_ref().map_or(0, |card| {
+                        card.device.len() + card.path.as_ref().map_or(0, String::len)
+                    });
+                let retained = HdlOutput::budget(&self.output.diagnostics).admit(
+                    self.output.limit,
+                    bytes,
+                    *severity,
+                );
+                if retained {
                     diagnostics.records.push(record.clone());
+                } else {
+                    diagnostics.omitted.count(*severity, &record.origin);
                 }
                 drop(diagnostics);
-                // A `$fatal` ends the run, so it is never a repeat.
-                if *severity != HdlSeverity::Fatal && self.repeats(record, *severity) {
+                // Keep the repeat index bounded by the same records. Later
+                // calls are still delivered live and count toward failure.
+                if retained && *severity != HdlSeverity::Fatal && self.repeats(record, *severity) {
                     return;
                 }
                 let task = record.origin.report_name(*severity);
@@ -409,7 +555,10 @@ impl HdlOutputSink for HdlConsole {
 /// ` (file:line, scope)`, the file by its name alone; what a record does not
 /// carry is left out.
 fn place(record: &HdlOutputRecord) -> String {
-    let origin = &record.origin;
+    origin_place(&record.origin)
+}
+
+fn origin_place(origin: &HdlOrigin) -> String {
     // A module RSpice wrote is placed at the card it was written for.
     if let Some(card) = &origin.card {
         return match card.path.as_deref() {
@@ -490,8 +639,19 @@ mod tests {
         use super::*;
         use rspice_core::config::{HdlOrigin, HdlPoint};
         use std::sync::Barrier;
-        let good = HdlConsole::default();
-        let bad = HdlConsole::default();
+        let path = std::env::temp_dir().join(format!("hdl-console-{}.log", std::process::id()));
+        let output = Arc::new(HdlOutput::new(Some(path.clone()), 1024));
+        let good = HdlConsole::new(output.clone(), false);
+        let bad = HdlConsole::new(output.clone(), false);
+        let read = |console: &HdlConsole| {
+            let mut bytes = Vec::new();
+            console
+                .take_transcript()
+                .unwrap()
+                .copy_to(&mut bytes)
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
         let barrier = Barrier::new(2);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -520,11 +680,38 @@ mod tests {
             });
             barrier.wait();
         });
-        assert_eq!(good.take_transcript(), "first\nsecond\n");
+        assert_eq!(read(&good), "first\nsecond\n");
         assert!(good.take_diagnostics().is_empty());
-        assert!(bad.take_transcript().contains("stopped"));
+        assert!(read(&bad).contains("stopped"));
         assert_eq!(bad.take_diagnostics().len(), 1);
         assert_eq!(bad.fatals(), 1);
+        output.check_delivery().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn transcript_admission_never_splits_a_record_or_resumes_after_the_limit() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("hdl-record-{}.log", std::process::id()));
+        let output = Arc::new(HdlOutput::new(Some(path.clone()), 5));
+        let console = HdlConsole::new(output.clone(), false);
+        for record in ["é\n", "Ω\n", "x"] {
+            console.record(record);
+        }
+        let mut kept = Vec::new();
+        console
+            .take_transcript()
+            .unwrap()
+            .copy_to(&mut kept)
+            .unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), "é\n");
+        assert_eq!(output.stats()["transcript"]["dropped_bytes"], 4);
+        assert_eq!(output.stats()["transcript"]["dropped_records"], 2);
+        assert!(!path.exists());
+        let unused = HdlConsole::default();
+        unused.record("text without a transcript");
+        assert!(unused.take_transcript().is_none());
+        assert_eq!(unused.output.stats()["transcript"]["retained_bytes"], 0);
     }
 
     #[test]

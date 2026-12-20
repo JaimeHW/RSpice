@@ -253,6 +253,10 @@ pub fn execute(
     let transcript = resolved_output
         .as_deref()
         .map(|path| path.with_extension("hdl.log"));
+    args.hdl_output = std::sync::Arc::new(crate::console::HdlOutput::new(
+        transcript.clone(),
+        args.hdl_output_bytes,
+    ));
     let report_paths: Vec<_> = [
         (
             publish::destinations::Role::TRANSCRIPT,
@@ -574,7 +578,7 @@ fn execute_with_destinations(
     let publication = publish_run_reports(
         &args,
         config,
-        &reports,
+        &mut reports,
         &outputs,
         workers,
         duration,
@@ -592,13 +596,58 @@ fn execute_with_destinations(
     failure.map_or(Ok(()), Err)
 }
 
+/// Merge staged parts in plan order. The common one-run, one-file case
+/// joins the existing file directly without reading the transcript back.
+fn stage_transcript(
+    output: &crate::console::HdlOutput,
+    reports: &mut [SimulationReport],
+) -> Result<(), CliError> {
+    let truncation = output.truncation();
+    if let Some(text) = &truncation {
+        crate::observability::diagnostic("hdl_output_truncated", None, text);
+    }
+    let Some(log) = output.transcript.as_deref() else {
+        return Ok(());
+    };
+    if truncation.is_none() {
+        if reports.iter().all(|r| r.checks.transcript.is_empty()) {
+            return Ok(());
+        }
+        if let [report] = reports
+            && report.checks.transcript.len() == 1
+            && let Some(part) = report.checks.transcript.pop()
+        {
+            match std::sync::Arc::try_unwrap(part) {
+                Ok(part) => return publish::adopt_report(part),
+                Err(part) => report.checks.transcript.push(part),
+            }
+        }
+    }
+    publish::artifact(log, |writer| {
+        let error = |e| CliError::output_error(log, e);
+        for report in reports.iter() {
+            if reports.len() > 1 && !report.checks.transcript.is_empty() {
+                writeln!(writer, "=== {} ===", report.name).map_err(error)?;
+            }
+            for part in &report.checks.transcript {
+                part.copy_to(writer).map_err(error)?;
+            }
+        }
+        if let Some(text) = truncation {
+            writeln!(writer, "\n=== {text} ===").map_err(error)?;
+        }
+        Ok(())
+    })
+    .map_err(|error| map_atomic_output_error(log, error))
+}
+
 /// Files in this transaction are invocation-level evidence. Results, stores
 /// and checkpoints can already be independently complete. Stage all reports
 /// before committing the summary, then deliver the console receipt last.
 fn publish_run_reports(
     args: &RunArgs,
     config: &Config,
-    reports: &[SimulationReport],
+    reports: &mut [SimulationReport],
     outputs: &[PathBuf],
     workers: usize,
     duration: f64,
@@ -611,39 +660,13 @@ fn publish_run_reports(
     let transaction = publish::begin()?;
     write_timings(true)?;
     args.hdl_output.check_delivery()?;
+    stage_transcript(&args.hdl_output, reports)?;
     let resource_limits = config.resources.limits();
     let assertions = reports
         .iter()
         .flat_map(|r| &r.checks.assertions)
         .collect::<Vec<_>>();
     let passed = failure.is_none();
-    // Merge the scoped transcripts in plan order, regardless of scheduling.
-    if !stdout_table(args)
-        && let Some(output) = resolve_output_path(args.output.clone(), config)?
-        && reports
-            .iter()
-            .any(|report| !report.checks.transcript.is_empty())
-    {
-        let log = output.with_extension("hdl.log");
-        publish::artifact(&log, |writer| {
-            for report in reports {
-                let text = &report.checks.transcript;
-                if text.is_empty() {
-                    continue;
-                }
-                if reports.len() > 1 {
-                    writeln!(writer, "=== {} ===", report.name)
-                        .map_err(|error| CliError::output_error(&log, error))?;
-                }
-                writer
-                    .write_all(text.as_bytes())
-                    .map_err(|error| CliError::output_error(&log, error))?;
-            }
-            Ok(())
-        })
-        .map_err(|error| map_atomic_output_error(&log, error))?;
-    }
-
     write_report_files(reports, args)?;
     let mut stdout_summary = None;
     if let Some(ref summary_path) = args.summary {
@@ -919,6 +942,7 @@ fn stage_run_summary(
                 "missing": report.missing_checks(),
                 "efficiency": report.checks.efficiency,
                 "hdl_failures": report.checks.hdl_failures,
+                "omitted_hdl": report.checks.omitted_hdl,
                 "accepted": report.accepted,
                 "waived_measurements": report.waived_measurements(args.allow_failed_meas),
                 "waived_nonfinite_analyses": report.checks.nonfinite,
@@ -931,6 +955,7 @@ fn stage_run_summary(
             })
         }).collect::<Vec<_>>(),
         "assertions": assertions.iter().copied().map(crate::checks::assertion_json).collect::<Vec<_>>(),
+        "hdl_output": args.hdl_output.stats(),
         "hdl_diagnostics": reports.iter().flat_map(|r| r.checks.hdl.iter()
             .filter_map(|(source, record)| crate::checks::hdl_json(&r.name, source, record)))
             .collect::<Vec<_>>(),
