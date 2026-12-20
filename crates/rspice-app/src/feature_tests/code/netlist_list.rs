@@ -176,6 +176,29 @@ fn decks_in_folders_of_one_name_are_told_apart_by_the_end_of_their_paths() {
     );
 }
 
+/// Run names the deck it runs as the list's rows and the tabs do: by its
+/// folder too, while another deck shares its name.
+#[test]
+fn run_names_a_deck_whose_name_another_deck_shares_by_its_folder() {
+    use rspice_app_simulate::workbench::simulate::chrome::run_deck;
+    let folder = Folder::new();
+    let a = folder.write("a/main.cir", DECK);
+    let b = folder.write("b/main.cir", DECK);
+    let mut app = app_with_deck(&a);
+    let named = |app: &RSpiceApp| {
+        run_deck(
+            Workspace::Netlist,
+            &*app.state.code,
+            &app.state.model,
+            app.state.workbench.messages(),
+        )
+        .1
+    };
+    assert_eq!(named(&app).as_deref(), Some("main.cir"));
+    assert!(app.state.open_deck_at(&b, false));
+    assert_eq!(named(&app).as_deref(), Some("main.cir \u{b7} b"));
+}
+
 #[test]
 fn a_row_says_its_deck_is_unsaved_or_not_found_and_a_press_brings_it_to_the_front() {
     let (folder, mut replay) = three_decks();

@@ -128,6 +128,20 @@ pub trait CodePort {
     fn unreadable_run_deck(&self) -> Option<DeckId> {
         None
     }
+    /// The deck Run runs on the Netlist workspace, whether it is open, being
+    /// read or has a file that cannot be read; `None` while Run runs the
+    /// plan. A port with no netlist editor names none.
+    fn netlist_run_deck(&self) -> Option<DeckId> {
+        None
+    }
+    /// The folder that tells the deck `id` of `model` apart from another
+    /// deck of its name, as the Netlists list and the tabs name it; `None`
+    /// while no other deck shares its name. A port with no netlist editor
+    /// names none.
+    fn deck_folder_hint(&self, model: &Model, id: DeckId) -> Option<String> {
+        let _ = (model, id);
+        None
+    }
     /// The deck Run runs from every other workspace while `model`'s
     /// simulation is its deck, a project opened from a deck with no design;
     /// `None` while Run runs the plan. A port with no netlist editor names

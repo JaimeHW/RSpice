@@ -204,6 +204,24 @@ impl CodePort for SourceState {
         }
     }
 
+    fn netlist_run_deck(&self) -> Option<crate::state::DeckId> {
+        match self.netlist.run_target() {
+            crate::workbench::documents::netlist_tabs::RunTarget::Deck(id) => Some(id),
+            crate::workbench::documents::netlist_tabs::RunTarget::Plan => None,
+        }
+    }
+
+    fn deck_folder_hint(
+        &self,
+        model: &crate::workbench::app_state::Model,
+        id: crate::state::DeckId,
+    ) -> Option<String> {
+        crate::workbench::documents::deck_files::deck_folder_hints(model)
+            .into_iter()
+            .find(|(deck, _)| *deck == id)
+            .map(|(_, folder)| folder)
+    }
+
     fn project_run_deck(
         &self,
         model: &crate::workbench::app_state::Model,

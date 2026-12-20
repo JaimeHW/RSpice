@@ -166,7 +166,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     };
     let mut primary = entry(primary);
     let mut check = entry(SimulateCommand::Check.key());
-    let (unreadable, deck) = run_deck(cx.wb.workspace, cx.peers.code(), cx.model);
+    let (unreadable, deck) = run_deck(cx.wb.workspace, cx.peers.code(), cx.model, cx.wb.messages());
     // The menu names what Run and Check run: "Run front_end.sp" for a deck,
     // which is not the open test, and "Run ota_ac" for the open test.
     if let Some(deck) = deck.as_deref()
@@ -318,7 +318,8 @@ fn known_after(model: &Model, run: &crate::state::SimulationRun) -> Option<(usiz
     (ran > 0 && ran < trials as usize).then_some((ran, trials))
 }
 
-/// The deck Run runs as the context stands, by its file's name, and the
+/// The deck Run runs as the context stands, by its file's name (with the
+/// folder that tells it apart from another deck of its name), and the
 /// project's entry for it while that file cannot be read; no name while Run
 /// runs the plan. On the Netlist workspace that is the deck tab Run runs;
 /// elsewhere, the project's deck while the deck is the project's
@@ -328,7 +329,19 @@ pub fn run_deck<'m>(
     workspace: Workspace,
     code: &dyn CodePort,
     model: &'m Model,
+    messages: crate::workbench::localization::MessageCatalog,
 ) -> (Option<&'m crate::state::ProjectDeck>, Option<String>) {
+    // Two decks of one name are told apart by their folders, as the
+    // Netlists list and the tabs tell them apart.
+    let named = |id: Option<crate::state::DeckId>, name: String| match id
+        .and_then(|id| code.deck_folder_hint(model, id))
+    {
+        Some(folder) => messages.format(
+            crate::workbench::localization::MessageId::NetlistTabNameInFolder,
+            &[("name", &name), ("folder", &folder)],
+        ),
+        None => name,
+    };
     let project_deck = |id| {
         model
             .workspace
@@ -343,12 +356,18 @@ pub fn run_deck<'m>(
             .manual_deck()
             .map(|deck| deck.name.to_owned())
             .or_else(|| unreadable.map(crate::state::ProjectDeck::name));
-        (unreadable, deck)
+        (
+            unreadable,
+            deck.map(|name| named(code.netlist_run_deck(), name)),
+        )
     } else {
         let run_deck = code.project_run_deck(model);
-        let named = run_deck.and_then(|deck| project_deck(deck.id));
-        let unreadable = named.filter(|_| run_deck.is_some_and(|deck| deck.missing));
-        (unreadable, named.map(crate::state::ProjectDeck::name))
+        let deck = run_deck.and_then(|deck| project_deck(deck.id));
+        let unreadable = deck.filter(|_| run_deck.is_some_and(|deck| deck.missing));
+        (
+            unreadable,
+            deck.map(|deck| named(Some(deck.id), deck.name())),
+        )
     }
 }
 
