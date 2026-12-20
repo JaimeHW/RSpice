@@ -3,9 +3,9 @@
 //! Converts expression AST into efficient bytecode for the VM.
 
 use super::ast::{BinaryOp, Expr, Function, UnaryOp};
-use super::vm::{CompiledExpr, Context, Instruction, fold_program};
 #[cfg(test)]
 use super::vm::Vm;
+use super::vm::{CompiledExpr, Context, Instruction, fold_program};
 use crate::Value;
 use std::sync::Arc;
 
@@ -33,8 +33,51 @@ pub fn compile_shared(expr: &Arc<Expr>) -> CompiledExpr {
 #[doc(hidden)]
 pub fn compile_time_expression(expr: &Expr, context: &Context<'_>) -> CompiledExpr {
     let mut program = CompiledExpr::new();
-    compile_expr(expr, &mut program, Some(context));
+    let Some(install) = super::kernel::value_kernel_installer() else {
+        compile_expr(expr, &mut program, Some(context));
+        return program;
+    };
+    // A host that compiles kernels lowers one from the specialized tree,
+    // whose program computes the same bits.
+    let specialized = specialize(expr, context);
+    compile_expr(&specialized, &mut program, Some(context));
+    program.set_source(Arc::new(specialized));
+    install(
+        &mut program,
+        context.expression_dialect,
+        context.logarithm_domain,
+    );
     program
+}
+
+/// `expr` with each constant subexpression replaced by its value in
+/// `context`, as compiling it in that context folds it: the tree a kernel of
+/// the specialized program is lowered from.
+fn specialize(expr: &Expr, context: &Context<'_>) -> Expr {
+    if let Some(value) = constant_value(expr, context) {
+        return Expr::Const(value);
+    }
+    let specialized = |expr: &Expr| Box::new(specialize(expr, context));
+    match expr {
+        Expr::LookupTable { input, table } => Expr::LookupTable {
+            input: specialized(input),
+            table: table.clone(),
+        },
+        Expr::Binary { op, left, right } => Expr::Binary {
+            op: *op,
+            left: specialized(left),
+            right: specialized(right),
+        },
+        Expr::Unary { op, operand } => Expr::Unary {
+            op: *op,
+            operand: specialized(operand),
+        },
+        Expr::Function { func, args } => Expr::Function {
+            func: *func,
+            args: args.iter().map(|arg| specialize(arg, context)).collect(),
+        },
+        other => other.clone(),
+    }
 }
 
 #[doc(hidden)]

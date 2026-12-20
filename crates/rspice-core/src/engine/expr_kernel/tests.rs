@@ -3,7 +3,7 @@
 //! derivative evaluator's value, abandonment, every Newton partial and its
 //! derivative along a direction.
 
-use super::install::{Refusal, Site, compiles_alone, install};
+use super::install::{Refusal, Site, compiles_alone, compiles_alone_to, install};
 use super::lower::{Entries, Entry, lower};
 use super::set_behavioral_kernels;
 use crate::abort_signal::NoAbort;
@@ -1001,8 +1001,180 @@ fn time_derivative_steps_match_the_bytecode_walk_bit_for_bit() {
     assert!(tally[0] > 0 && tally[1] > 0 && copies > 0);
 }
 
-/// A time expression's steps compile on the first call in each logarithm
-/// domain, once for every expression of the shape.
+/// A program an analysis specializes for itself gets a kernel for its value
+/// on a host that compiles kernels, and it answers as the bytecode does; its
+/// interval enclosures, from the compiled steps, are the walk's to the bit.
+#[test]
+fn analysis_programs_compile_and_enclose_as_the_walk_does() {
+    super::install::register_analysis_kernels(1 << 26);
+    let mut rng = Rng(0x2d6a_f190_4c3b_e875);
+    let mut trees: Vec<Expr> = (0..300).map(|_| time_tree(&mut rng, 4)).collect();
+    // A fold of `min` and `max` arguments, which the jet steps carry for
+    // the enclosure alone.
+    for _ in 0..40 {
+        let count = 1 + rng.below(4);
+        trees.push(Expr::Function {
+            func: [Function::Min, Function::Max][rng.below(2)],
+            args: (0..count).map(|_| time_tree(&mut rng, 3)).collect(),
+        });
+    }
+    let intervals = [
+        (0.0, 1.0e-6),
+        (0.37, 0.38),
+        (-1.3, -1.2),
+        (2.0e-6, 3.0e-6),
+        (12.5, 12.501),
+        (0.0, 10.0),
+        (0.999, 0.999),
+    ];
+    let bits = |bounds: Option<crate::expr::TimeBounds>| {
+        bounds.map(|bounds| {
+            [
+                bounds.value.lower.to_bits(),
+                bounds.value.upper.to_bits(),
+                bounds.slope.lower.to_bits(),
+                bounds.slope.upper.to_bits(),
+                u64::from(bounds.continuous),
+                u64::from(bounds.vm_monotone),
+                bounds.interpolation_error(0.5).to_bits(),
+                bounds.interpolation_error(1.0e-3).to_bits(),
+            ]
+        })
+    };
+    let mut enclosed = 0;
+    for tree in &trees {
+        for dialect in DIALECTS {
+            for domain in DOMAINS {
+                let mut context = Context::transient(&[], &[], 0.25)
+                    .with_expression_dialect(dialect)
+                    .with_temperature(41.5)
+                    .with_frequency(2.5e3)
+                    .with_gmin(3.0e-11);
+                if domain == LogarithmDomain::Ieee {
+                    context = context.with_ieee_logarithm();
+                }
+                let compiled = crate::expr::compile_time_expression(tree, &context);
+                set_behavioral_kernels(false);
+                let plain = crate::expr::compile_time_expression(tree, &context);
+                set_behavioral_kernels(true);
+                assert!(plain.kernel().is_none());
+                if compiled.kernel().is_none() {
+                    continue;
+                }
+                for time in [0.0, 0.37, -1.3, 2.0e-6, 12.5] {
+                    let point = context.at_time(time);
+                    assert_eq!(
+                        Vm::new().execute_raw(&compiled, &point).to_bits(),
+                        Vm::new().execute_raw(&plain, &point).to_bits(),
+                        "{tree:?} in {dialect:?} ({domain:?}) at t={time}"
+                    );
+                }
+                for stop in [1.0, 1.0e-3] {
+                    let (Some(mut fast), Some(mut slow)) = (
+                        crate::expr::TimeEnclosure::new(&compiled, stop),
+                        crate::expr::TimeEnclosure::new(&plain, stop),
+                    ) else {
+                        continue;
+                    };
+                    for &(lower, upper) in &intervals {
+                        let interval = crate::expr::TimeInterval { lower, upper };
+                        let case = format!(
+                            "{tree:?} in {dialect:?} ({domain:?}) over [{lower}, {upper}] to {stop}"
+                        );
+                        let walked = bits(slow.evaluate(interval, &context));
+                        enclosed += usize::from(walked.is_some());
+                        assert_eq!(bits(fast.evaluate(interval, &context)), walked, "{case}");
+                        assert_eq!(
+                            bits(fast.evaluate_centered(interval, &context)),
+                            bits(slow.evaluate_centered(interval, &context)),
+                            "centred: {case}"
+                        );
+                        for order in [1, 2] {
+                            assert_eq!(
+                                fast.regular_on(interval, &context, order, &NoAbort),
+                                slow.regular_on(interval, &context, order, &NoAbort),
+                                "regular to order {order}: {case}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(enclosed > 1000, "{enclosed} enclosures");
+}
+
+/// The inline Taylor arithmetic gives the walk's derivatives to the bit, or
+/// raises its flag and leaves them to the jet steps, which do; and it is the
+/// path taken for most points, including every point of a periodic forcing
+/// waveform.
+#[test]
+fn inline_time_derivatives_match_the_bytecode_walk_bit_for_bit() {
+    let mut rng = Rng(0x51d2_8e07_c3a9_64fb);
+    let mut trees: Vec<Expr> = (0..400).map(|_| time_tree(&mut rng, 4)).collect();
+    let forcing = "0.51+0.15*sin(6283.185307179586*time+0.1)+0.2*cos(12566.370614359172*time)*sin(6283.185307179586*time+0.05)+0.05*tanh(sin(18849.55592153876*time))";
+    trees.push(crate::expr::parse_expression_strict(forcing).unwrap());
+    let forcing_tree = trees.last().cloned().unwrap();
+    let mut tally = [0_usize; 3];
+    for case in cases(trees) {
+        if !TimeDerivatives::supports(&case.plain) {
+            continue;
+        }
+        let kernel = case.compiled.kernel().expect("installed");
+        for &time in &[0.0, -0.0, 0.37, -1.3, 2.0e-6, 12.5, 1.0e-4, 0.999] {
+            for domain in DOMAINS {
+                let mut context = Context::transient(&[], &[], time)
+                    .with_expression_dialect(case.dialect)
+                    .with_temperature(41.5)
+                    .with_frequency(2.5e3)
+                    .with_gmin(3.0e-11);
+                if domain == LogarithmDomain::Ieee {
+                    context = context.with_ieee_logarithm();
+                }
+                for order in [0, 1, 2, 3, 5, 8] {
+                    let derivatives = |program: &CompiledExpr| {
+                        TimeDerivatives::new(program, order, 1 << 24, &NoAbort)
+                            .and_then(|plan| plan.evaluate(&context, &NoAbort))
+                            .map(|values| values.iter().map(|value| value.to_bits()).collect())
+                            .map_err(|error| format!("{error:?}"))
+                    };
+                    let compiled: Result<Vec<u64>, String> = derivatives(&case.compiled);
+                    let walked = derivatives(&case.plain);
+                    assert_eq!(
+                        compiled, walked,
+                        "{:?} in {:?} at t={time} ({domain:?}), order {order}",
+                        case.source, case.dialect
+                    );
+                    let mut values = vec![0.0; order + 1];
+                    let inline = kernel.time_taylor(&case.compiled, &context, &mut values);
+                    let taken = matches!(inline, Some(Some(_)));
+                    if *case.source == forcing_tree {
+                        assert!(
+                            taken,
+                            "the forcing waveform at t={time} left the inline path"
+                        );
+                    }
+                    tally[if taken {
+                        0
+                    } else if inline.is_some() {
+                        1
+                    } else {
+                        2
+                    }] += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "inline time derivatives: {} inline, {} off the ordinary path, {} without a kernel",
+        tally[0], tally[1], tally[2]
+    );
+    assert!(tally[0] > tally[1] + tally[2]);
+}
+
+/// A time expression's inline derivatives compile on the first call in each
+/// logarithm domain, once for every expression of the shape, and its jet
+/// steps, which only an off-path point needs, not at all.
 #[test]
 fn time_derivative_steps_compile_once_per_domain() {
     let expressions = [
@@ -1017,17 +1189,18 @@ fn time_derivative_steps_compile_once_per_domain() {
         .into_iter()
         .filter(|case| case.dialect == ExpressionDialect::Ngspice)
         .collect::<Vec<_>>();
-    for domain in DOMAINS {
-        assert_eq!(
-            compiles_alone(
+    let compiles = |entry, order| {
+        DOMAINS.map(|domain| {
+            compiles_alone_to(
                 &cases[0].compiled,
                 ExpressionDialect::Ngspice,
                 domain,
-                Entry::Jets
-            ),
-            0
-        );
-    }
+                entry,
+                order,
+            )
+        })
+    };
+    assert_eq!(compiles(Entry::Taylor, 4), [0, 0]);
     for case in &cases {
         for domain in DOMAINS {
             let mut context = Context::transient(&[], &[], 0.25);
@@ -1038,17 +1211,8 @@ fn time_derivative_steps_compile_once_per_domain() {
             plan.evaluate(&context, &NoAbort).unwrap();
         }
     }
-    for domain in DOMAINS {
-        assert_eq!(
-            compiles_alone(
-                &cases[0].compiled,
-                ExpressionDialect::Ngspice,
-                domain,
-                Entry::Jets
-            ),
-            1
-        );
-    }
+    assert_eq!(compiles(Entry::Taylor, 4), [1, 1]);
+    assert_eq!(compiles(Entry::Jets, 0), [0, 0]);
 }
 
 /// A behavioural source's kernel compiles without its rounding companion:

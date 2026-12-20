@@ -31,6 +31,9 @@ use rspice_veriloga_runtime::spice_expr::DEFAULT_RANDOM_SEED;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
+#[path = "taylor.rs"]
+mod taylor;
+
 /// The variables every kernel reads, by slot: the context the evaluators
 /// read, then three per `sdt` occurrence (its accepted time, input and
 /// integral).
@@ -63,16 +66,22 @@ pub(super) enum Entry {
     /// A time expression's Taylor jets, a call per instruction to the tape
     /// bound for the call, then what the bytecode VM computes.
     Jets,
+    /// A time expression's Taylor jets through [`Layout::taylor_order`],
+    /// their arithmetic inline, whether every step stayed on the ordinary
+    /// path the inline arithmetic reproduces, then what the bytecode VM
+    /// computes.
+    Taylor,
 }
 
 impl Entry {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Value,
         Self::Linearize,
         Self::Direction,
         Self::Physical,
         Self::Rounding,
         Self::Jets,
+        Self::Taylor,
     ];
 }
 
@@ -133,6 +142,9 @@ pub(super) struct Layout {
     /// The variables each kernel, by [`Entry`], uses past its outputs and
     /// inputs: where a table of many computed knots keeps them.
     pub(super) scratch: [usize; Entry::ALL.len()],
+    /// The highest Taylor coefficient the Taylor kernel computes; zero for
+    /// a shape with no Taylor kernel.
+    pub(super) taylor_order: usize,
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -229,6 +241,23 @@ impl Layout {
         self.jet_status() + 1 + self.scratch[5]
     }
 
+    /// The Taylor kernel's flag, 1 where a step left the ordinary path its
+    /// inline arithmetic reproduces, otherwise 0.
+    pub(super) fn taylor_flag(&self) -> usize {
+        self.abandon_flag()
+    }
+
+    /// The Taylor kernel's derivative of order `order`, its coefficient
+    /// times `order!`.
+    pub(super) fn taylor_derivative(&self, order: usize) -> usize {
+        self.taylor_flag() + 1 + order
+    }
+
+    /// How many variables the Taylor kernel needs.
+    pub(super) fn taylor_variables(&self) -> usize {
+        self.taylor_derivative(self.taylor_order + 1) + self.scratch[6]
+    }
+
     /// How many variables `entry`'s kernel needs.
     fn variables(&self, entry: Entry) -> usize {
         match entry {
@@ -238,6 +267,7 @@ impl Layout {
             Entry::Physical => self.physical_variables(),
             Entry::Rounding => self.rounding_variables(),
             Entry::Jets => self.jets_variables(),
+            Entry::Taylor => self.taylor_variables(),
         }
     }
 }
@@ -270,6 +300,19 @@ pub(super) fn lower(
     domain: LogarithmDomain,
     entries: Entries,
 ) -> Result<Lowered, Unsupported> {
+    lower_with(program, source, dialect, domain, entries, 0)
+}
+
+/// [`lower`], a Taylor kernel among `entries` computing the derivatives
+/// through `taylor_order`.
+pub(super) fn lower_with(
+    program: &CompiledExpr,
+    source: &Expr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    entries: Entries,
+    taylor_order: usize,
+) -> Result<Lowered, Unsupported> {
     let tables = table_order(source);
     if tables.len() != program.lookup_tables.len()
         || tables
@@ -299,6 +342,11 @@ pub(super) fn lower(
         direction_abandon: Abandon::Never,
         environment: 0,
         scratch: [0; Entry::ALL.len()],
+        taylor_order: if entries.has(Entry::Taylor) {
+            taylor_order
+        } else {
+            0
+        },
     };
     if entries.has(Entry::Direction) && layout.branches != 0 {
         return Err(Unsupported(
@@ -318,7 +366,9 @@ pub(super) fn lower(
             Entry::Direction => Family::Direction,
             // Each walk sets its own.
             Entry::Physical => Family::Time,
-            Entry::Value | Entry::Linearize | Entry::Rounding | Entry::Jets => Family::Newton,
+            Entry::Value | Entry::Linearize | Entry::Rounding | Entry::Jets | Entry::Taylor => {
+                Family::Newton
+            }
         };
         let mut lowering = Lowering::new(
             program, dialect, domain, &mut pool, &mut knots, layout, &tables, family,
@@ -341,6 +391,19 @@ pub(super) fn lower(
             let (status, value) = lowering.jets()?;
             lowering.builder.output(layout.value(), value);
             lowering.builder.output(layout.jet_status(), status);
+            layout.environment |= lowering.environment;
+            kernels[entry as usize] = Some(lowering.finish()?);
+            continue;
+        }
+        if entry == Entry::Taylor {
+            let (derivatives, flag, value) = lowering.taylor(layout.taylor_order)?;
+            lowering.builder.output(layout.value(), value);
+            lowering.builder.output(layout.taylor_flag(), flag);
+            for (order, derivative) in derivatives.into_iter().enumerate() {
+                lowering
+                    .builder
+                    .output(layout.taylor_derivative(order), derivative);
+            }
             layout.environment |= lowering.environment;
             kernels[entry as usize] = Some(lowering.finish()?);
             continue;
@@ -390,7 +453,8 @@ pub(super) fn lower(
                 | Entry::Linearize
                 | Entry::Physical
                 | Entry::Rounding
-                | Entry::Jets => layout.abandon = abandon,
+                | Entry::Jets
+                | Entry::Taylor => layout.abandon = abandon,
             }
         }
         layout.environment |= lowering.environment;
@@ -1020,6 +1084,37 @@ impl<'a> Lowering<'a> {
                 (None, Instruction::Dup) => {
                     let top = *stack.last().ok_or_else(refused)?;
                     (JetOp::Copy, self.constant(top as f64), unused)
+                }
+                (None, Instruction::Min(count) | Instruction::Max(count)) => {
+                    // A fold of steps, each under this step's number: the
+                    // first over the first two arguments, each later one
+                    // over the fold so far and the next argument. A lone
+                    // argument is one step over it twice, which no fold of
+                    // two arguments is.
+                    let op = if matches!(instruction, Instruction::Min(_)) {
+                        JetOp::Min
+                    } else {
+                        JetOp::Max
+                    };
+                    let start = stack.len().checked_sub(*count).ok_or_else(refused)?;
+                    let arguments = stack.split_off(start);
+                    let (&first, rest) = arguments.split_first().ok_or_else(refused)?;
+                    let step = self.constant(index as f64);
+                    if rest.is_empty() {
+                        let a = self.constant(first as f64);
+                        status = self.call(SpiceFunction::Jet(op), &[status, step, a, a])?;
+                        stack.push(index);
+                        continue;
+                    }
+                    let mut fold = first;
+                    for &argument in rest {
+                        let a = self.constant(fold as f64);
+                        let b = self.constant(argument as f64);
+                        status = self.call(SpiceFunction::Jet(op), &[status, step, a, b])?;
+                        fold = index;
+                    }
+                    stack.push(fold);
+                    continue;
                 }
                 (None, _) => {
                     let op = TimeDerivatives::step(instruction).ok_or_else(refused)?;

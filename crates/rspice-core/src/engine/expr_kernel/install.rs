@@ -7,7 +7,7 @@
 //! trial or a rerun of the same deck compiles nothing.
 
 use super::instance::{CompiledShape, InstalledKernel};
-use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower};
+use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower, lower_with};
 use super::{Kernels, compile_kernels};
 use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
@@ -21,6 +21,7 @@ use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
 use rspice_veriloga::spice_kernel::{JitError, Kernel};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 /// A shape: its kernels' operations, by [`Entry`], and the layout they
@@ -99,6 +100,46 @@ pub(super) fn take_installed() -> Vec<(&'static str, Entries)> {
 #[doc(hidden)]
 pub fn set_behavioral_kernels(enabled: bool) {
     ENABLED.with(|cell| cell.set(enabled));
+}
+
+/// The shared cache budget of the latest circuit build, which kernels of the
+/// programs an analysis specializes for itself keep within.
+static ANALYSIS_CACHE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Have every program an analysis specializes for itself, such as a source
+/// expression with its constants folded for breakpoint scheduling, get a
+/// kernel for its value on this host, as the circuit's own programs do.
+pub(super) fn register_analysis_kernels(cache_bytes: usize) {
+    if !super::kernels_available() {
+        return;
+    }
+    ANALYSIS_CACHE_BYTES.store(cache_bytes, Ordering::Relaxed);
+    crate::expr::register_value_kernel_installer(install_analysis_kernel);
+}
+
+/// Install on `program`, which holds its source tree, a kernel for its value
+/// in `dialect` and `domain`, when circuits built on this thread get kernels
+/// and the program compiles.
+fn install_analysis_kernel(
+    program: &mut CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+) {
+    if !ENABLED.with(Cell::get) {
+        return;
+    }
+    let cache_bytes = ANALYSIS_CACHE_BYTES.load(Ordering::Relaxed);
+    if let Some(kernel) = compile_alone(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entry::Value,
+        "Analysis expression",
+        0,
+    ) {
+        program.install_kernel(Arc::new(kernel));
+    }
 }
 
 /// A program a kernel is installed on, as its owner holds it.
@@ -210,6 +251,7 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
     ) -> Result<(), SimulationError> {
+        register_analysis_kernels(self.config.resource_limits.max_shared_cache_bytes);
         self.install_expression_kernels(
             &mut circuit.behavioral_sources,
             circuit.capacitors.value_expressions.iter_mut().flatten(),
@@ -570,6 +612,8 @@ pub(super) fn install(
             physical: OnceLock::new(),
             rounding: site.entries.has(Entry::Rounding).then(OnceLock::new),
             jets: Default::default(),
+            taylor: Default::default(),
+            siblings: Default::default(),
             cache_bytes,
         }));
     }
@@ -618,6 +662,7 @@ pub(super) fn compile_physical(
         cache_bytes,
         Entry::Physical,
         "Physical event",
+        0,
     )
 }
 
@@ -637,6 +682,7 @@ pub(super) fn compile_rounding(
         cache_bytes,
         Entry::Rounding,
         "Behavioural source",
+        0,
     )
 }
 
@@ -656,13 +702,37 @@ pub(super) fn compile_jets(
         cache_bytes,
         Entry::Jets,
         "Time derivative",
+        0,
+    )
+}
+
+/// The kernel of `program`'s time derivatives through `order`, their
+/// arithmetic inline, in `dialect` and `domain`, from the compiled shapes or
+/// compiled now within `cache_bytes`; `None` where it has none or they do
+/// not compile.
+pub(super) fn compile_taylor(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    order: usize,
+    cache_bytes: usize,
+) -> Option<InstalledKernel> {
+    compile_alone(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entry::Taylor,
+        "Time derivative",
+        order,
     )
 }
 
 /// The kernel of `program`'s `entry` alone, an expression of `owner`'s, in
 /// `dialect` and `domain`: from the compiled shapes, or from a compile of the
 /// same shape another worker has under way, or compiled now within
-/// `cache_bytes`. `None` where it has none or it does not compile.
+/// `cache_bytes`. `None` where it has none or it does not compile. A Taylor
+/// kernel computes the derivatives through `taylor_order`.
 fn compile_alone(
     program: &CompiledExpr,
     dialect: ExpressionDialect,
@@ -670,10 +740,45 @@ fn compile_alone(
     cache_bytes: usize,
     entry: Entry,
     owner: &'static str,
+    taylor_order: usize,
+) -> Option<InstalledKernel> {
+    let kernel = compile_entries(
+        program,
+        dialect,
+        domain,
+        cache_bytes,
+        Entries::only(entry),
+        owner,
+        taylor_order,
+    );
+    #[cfg(test)]
+    if kernel.is_some() {
+        INSTALLED.with(|installed| installed.borrow_mut().push((owner, Entries::only(entry))));
+    }
+    kernel
+}
+
+/// The kernel of `program`'s `entries`, an expression of `owner`'s, in
+/// `dialect` and `domain`, as [`compile_alone`] gives one entry's.
+pub(super) fn compile_entries(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    cache_bytes: usize,
+    entries: Entries,
+    owner: &'static str,
+    taylor_order: usize,
 ) -> Option<InstalledKernel> {
     let source = program.source()?;
-    let lowered = lower(program, source, dialect, domain, Entries::only(entry)).ok()?;
-    let kernel = lowered.kernels[entry as usize].as_ref()?;
+    let lowered = lower_with(program, source, dialect, domain, entries, taylor_order).ok()?;
+    let picked = Entry::ALL
+        .into_iter()
+        .filter(|&entry| entries.has(entry))
+        .map(|entry| Some((entry, lowered.kernels[entry as usize].as_ref()?)))
+        .collect::<Option<Vec<_>>>()?;
+    if picked.is_empty() {
+        return None;
+    }
     let key = ShapeKey::of(&lowered);
     // Under the lock of the shapes compiling, a shape is compiled, or
     // compiling, or this caller's to compile: a compile caches its shape
@@ -694,9 +799,13 @@ fn compile_alone(
                     {
                         *locked(&COMPILES).entry(key.clone()).or_default() += 1;
                     }
-                    let kernels = Arc::new(compile_kernels(&[kernel], || vec![owner]).ok()?);
+                    let kernels: Vec<_> = picked.iter().map(|&(_, kernel)| kernel).collect();
+                    let kernels =
+                        Arc::new(compile_kernels(&kernels, || vec![owner; picked.len()]).ok()?);
                     let mut entries = [None; Entry::ALL.len()];
-                    entries[entry as usize] = Some(0);
+                    for (index, &(entry, _)) in picked.iter().enumerate() {
+                        entries[entry as usize] = Some(index);
+                    }
                     let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
                         8 * key.words(),
                         kernels.code_bytes() + std::mem::size_of::<CompiledShape>(),
@@ -720,8 +829,6 @@ fn compile_alone(
             shape?
         }
     };
-    #[cfg(test)]
-    INSTALLED.with(|installed| installed.borrow_mut().push((owner, Entries::only(entry))));
     Some(InstalledKernel {
         shape,
         pool: lowered.pool.into_boxed_slice(),
@@ -731,6 +838,8 @@ fn compile_alone(
         physical: OnceLock::new(),
         rounding: None,
         jets: Default::default(),
+        taylor: Default::default(),
+        siblings: Default::default(),
         cache_bytes,
     })
 }
@@ -744,9 +853,28 @@ pub(super) fn compiles_alone(
     domain: LogarithmDomain,
     entry: Entry,
 ) -> usize {
+    compiles_alone_to(program, dialect, domain, entry, 0)
+}
+
+/// [`compiles_alone`] for a Taylor kernel through `taylor_order`.
+#[cfg(test)]
+pub(super) fn compiles_alone_to(
+    program: &CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    entry: Entry,
+    taylor_order: usize,
+) -> usize {
     let source = program.source().expect("a program with its source tree");
-    let lowered =
-        lower(program, source, dialect, domain, Entries::only(entry)).expect("the entry lowers");
+    let lowered = lower_with(
+        program,
+        source,
+        dialect,
+        domain,
+        Entries::only(entry),
+        taylor_order,
+    )
+    .expect("the entry lowers");
     locked(&COMPILES)
         .get(&ShapeKey::of(&lowered))
         .copied()

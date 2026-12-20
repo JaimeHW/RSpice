@@ -7,6 +7,7 @@
 
 use super::{CompiledExpr, Context, Instruction, LOGARITHM_MIN_ARGUMENT};
 use crate::Value;
+use rspice_veriloga_runtime::spice_expr::{FAILED_JET_STATUS, JetOp, JetTape};
 
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
@@ -448,6 +449,17 @@ fn propagated_error(sensitivity: Value, error: Value) -> Value {
 }
 
 impl Dual {
+    /// The bounds this enclosure gives its caller.
+    fn bounds(self) -> TimeBounds {
+        TimeBounds {
+            value: self.value,
+            slope: self.slope,
+            continuous: self.continuous,
+            vm_monotone: self.order.numeric(),
+            roundoff: self.roundoff,
+        }
+    }
+
     fn constant(value: Value) -> Self {
         Self {
             value: TimeInterval::point(value),
@@ -1413,6 +1425,8 @@ impl Dual {
 pub struct TimeEnclosure<'a> {
     program: &'a CompiledExpr,
     stack: Vec<Dual>,
+    /// The compiled steps' enclosures, kept between calls.
+    duals: Vec<Option<(Dual, bool)>>,
     stop: Value,
 }
 
@@ -1474,14 +1488,20 @@ impl<'a> TimeEnclosure<'a> {
         Some(Self {
             program,
             stack: Vec::with_capacity(32),
+            duals: Vec::new(),
             stop,
         })
     }
 
     #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn evaluate(&mut self, time: TimeInterval, context: &Context<'_>) -> Option<TimeBounds> {
-        rspice_veriloga_runtime::vm_census!("expr time enclosure: interval walk");
-        self.evaluate_internal(time, context, false, None)
+        self.evaluate_internal(
+            "expr time enclosure: interval walk",
+            time,
+            context,
+            false,
+            None,
+        )
     }
 
     #[cfg_attr(feature = "vm-census", track_caller)]
@@ -1490,8 +1510,13 @@ impl<'a> TimeEnclosure<'a> {
         time: TimeInterval,
         context: &Context<'_>,
     ) -> Option<TimeBounds> {
-        rspice_veriloga_runtime::vm_census!("expr time enclosure: centred interval walk");
-        self.evaluate_internal(time, context, true, None)
+        self.evaluate_internal(
+            "expr time enclosure: centred interval walk",
+            time,
+            context,
+            true,
+            None,
+        )
     }
 
     /// A finite first derivative permits corners in a continuous source.
@@ -1506,88 +1531,160 @@ impl<'a> TimeEnclosure<'a> {
         order: usize,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> bool {
-        rspice_veriloga_runtime::vm_census!("expr time enclosure: regularity walk");
-        self.evaluate_internal(time, context, false, Some((abort, order > 1)))
-            .is_some_and(|bounds| {
-                bounds.continuous && bounds.value.is_finite() && bounds.slope.is_finite()
-            })
+        self.evaluate_internal(
+            "expr time enclosure: regularity walk",
+            time,
+            context,
+            false,
+            Some((abort, order > 1)),
+        )
+        .is_some_and(|bounds| {
+            bounds.continuous && bounds.value.is_finite() && bounds.slope.is_finite()
+        })
     }
 
     fn analytic_instruction(&self, instruction: &Instruction, context: &Context<'_>) -> Option<()> {
-        let last = || self.stack.last().copied();
-        let strictly_outside = |range: TimeInterval, limit: Value| {
-            range.upper < -limit
-                || range.lower > limit
-                || (range.lower > -limit && range.upper < limit)
-        };
-        let regular = match instruction {
-            Instruction::Div => !last()?.value.contains(0.0),
-            Instruction::Pow | Instruction::FunctionPow | Instruction::Pwr | Instruction::Pwrs => {
-                let exponent = last()?;
-                let base = self.stack.get(self.stack.len().checked_sub(2)?)?;
-                if !base.value.contains(0.0) || base.constant && exponent.constant {
-                    true
-                } else {
-                    let power = exponent.center;
-                    let integer = exponent.constant && power >= 0.0 && power.fract() == 0.0;
-                    let xyce = context.expression_dialect == crate::config::ExpressionDialect::Xyce;
-                    let signed = matches!(instruction, Instruction::Pwrs)
-                        || (!xyce && matches!(instruction, Instruction::Pwr));
-                    let absolute = !xyce && matches!(instruction, Instruction::FunctionPow);
-                    integer
-                        && if signed {
-                            power.rem_euclid(2.0) == 1.0
-                        } else if absolute {
-                            power.rem_euclid(2.0) == 0.0
-                        } else {
-                            true
-                        }
-                }
-            }
-            Instruction::Abs | Instruction::Sqrt => {
-                let a = last()?;
-                a.constant || !a.value.contains(0.0)
-            }
-            Instruction::Ln | Instruction::Log | Instruction::Log10 => {
-                let a = last()?;
-                a.constant || !a.value.contains(super::LOGARITHM_MIN_ARGUMENT)
-            }
-            Instruction::Asin | Instruction::Acos => {
-                let a = last()?;
-                a.constant || strictly_outside(a.value, 1.0)
-            }
-            Instruction::Acosh => {
-                let a = last()?;
-                a.constant || a.value.lower > 1.0
-            }
-            Instruction::Atanh => {
-                let a = last()?;
-                a.constant
-                    || if context.expression_dialect == crate::config::ExpressionDialect::Xyce {
-                        strictly_outside(a.value, 1.0 - super::XYCE_ATANH_EPSILON)
+        let second = self
+            .stack
+            .len()
+            .checked_sub(2)
+            .and_then(|index| self.stack.get(index))
+            .copied();
+        analytic(instruction, self.stack.last().copied(), second, context)
+    }
+}
+
+/// The enclosure operator `instruction` gives over `a`, its operand, or its
+/// left operand when `b` is its right one; `None` for an operator without
+/// an interval rule, or where its rule leaves the real domain unresolved.
+fn rule(
+    instruction: &Instruction,
+    a: Dual,
+    b: Option<Dual>,
+    context: &Context<'_>,
+) -> Option<Dual> {
+    let right = || b;
+    Some(match instruction {
+        Instruction::Add => a.add(right()?)?,
+        Instruction::Sub => a.add(right()?.neg())?,
+        Instruction::Mul => a.mul(right()?)?,
+        Instruction::Div => a.div(right()?)?,
+        Instruction::Pow | Instruction::FunctionPow | Instruction::Pwr | Instruction::Pwrs => {
+            a.power(right()?, instruction, context)?
+        }
+        Instruction::Atan2 => a.polar_angle(right()?)?,
+        Instruction::Neg => a.neg(),
+        Instruction::Abs => a.absolute(),
+        Instruction::Sqrt => a.square_root(),
+        Instruction::Sin => a.trigonometric(false)?,
+        Instruction::Cos => a.trigonometric(true)?,
+        Instruction::Tan => a.tangent()?,
+        Instruction::Asin => a.circular_inverse(false)?,
+        Instruction::Acos => a.circular_inverse(true)?,
+        Instruction::Atan
+        | Instruction::Sinh
+        | Instruction::Cosh
+        | Instruction::Tanh
+        | Instruction::Asinh
+        | Instruction::Acosh
+        | Instruction::Atanh => a.hyperbolic_or_atan(instruction, context)?,
+        Instruction::Exp => a.exponential(),
+        Instruction::Ln => a.logarithm(false),
+        Instruction::Log10 => a.logarithm(true),
+        Instruction::Log => {
+            a.logarithm(context.expression_dialect == crate::config::ExpressionDialect::Xyce)
+        }
+        Instruction::Sqr => a.square(),
+        _ => return None,
+    })
+}
+
+/// Whether `instruction` stays on one analytic branch over operands whose
+/// enclosures are `top`, the stack's top, and `second`, the one below it.
+fn analytic(
+    instruction: &Instruction,
+    top: Option<Dual>,
+    second: Option<Dual>,
+    context: &Context<'_>,
+) -> Option<()> {
+    let last = || top;
+    let strictly_outside = |range: TimeInterval, limit: Value| {
+        range.upper < -limit || range.lower > limit || (range.lower > -limit && range.upper < limit)
+    };
+    let regular = match instruction {
+        Instruction::Div => !last()?.value.contains(0.0),
+        Instruction::Pow | Instruction::FunctionPow | Instruction::Pwr | Instruction::Pwrs => {
+            let exponent = last()?;
+            let base = second?;
+            if !base.value.contains(0.0) || base.constant && exponent.constant {
+                true
+            } else {
+                let power = exponent.center;
+                let integer = exponent.constant && power >= 0.0 && power.fract() == 0.0;
+                let xyce = context.expression_dialect == crate::config::ExpressionDialect::Xyce;
+                let signed = matches!(instruction, Instruction::Pwrs)
+                    || (!xyce && matches!(instruction, Instruction::Pwr));
+                let absolute = !xyce && matches!(instruction, Instruction::FunctionPow);
+                integer
+                    && if signed {
+                        power.rem_euclid(2.0) == 1.0
+                    } else if absolute {
+                        power.rem_euclid(2.0) == 0.0
                     } else {
-                        a.value.lower > -1.0 && a.value.upper < 1.0
+                        true
                     }
             }
-            Instruction::Tanh
-                if context.expression_dialect == crate::config::ExpressionDialect::Xyce =>
-            {
-                let a = last()?;
-                a.constant || strictly_outside(a.value, super::XYCE_TANH_SATURATION_THRESHOLD)
-            }
-            Instruction::Atan2 => {
-                let x = last()?;
-                let y = self.stack.get(self.stack.len().checked_sub(2)?)?;
-                (x.constant && y.constant) || x.value.lower > 0.0 || !y.value.contains(0.0)
-            }
-            Instruction::Min(_) | Instruction::Max(_) => false,
-            _ => true,
-        };
-        regular.then_some(())
-    }
+        }
+        Instruction::Abs | Instruction::Sqrt => {
+            let a = last()?;
+            a.constant || !a.value.contains(0.0)
+        }
+        Instruction::Ln | Instruction::Log | Instruction::Log10 => {
+            let a = last()?;
+            a.constant || !a.value.contains(super::LOGARITHM_MIN_ARGUMENT)
+        }
+        Instruction::Asin | Instruction::Acos => {
+            let a = last()?;
+            a.constant || strictly_outside(a.value, 1.0)
+        }
+        Instruction::Acosh => {
+            let a = last()?;
+            a.constant || a.value.lower > 1.0
+        }
+        Instruction::Atanh => {
+            let a = last()?;
+            a.constant
+                || if context.expression_dialect == crate::config::ExpressionDialect::Xyce {
+                    strictly_outside(a.value, 1.0 - super::XYCE_ATANH_EPSILON)
+                } else {
+                    a.value.lower > -1.0 && a.value.upper < 1.0
+                }
+        }
+        Instruction::Tanh
+            if context.expression_dialect == crate::config::ExpressionDialect::Xyce =>
+        {
+            let a = last()?;
+            a.constant || strictly_outside(a.value, super::XYCE_TANH_SATURATION_THRESHOLD)
+        }
+        Instruction::Atan2 => {
+            let x = last()?;
+            let y = second?;
+            (x.constant && y.constant) || x.value.lower > 0.0 || !y.value.contains(0.0)
+        }
+        Instruction::Min(_) | Instruction::Max(_) => false,
+        _ => true,
+    };
+    regular.then_some(())
+}
 
+impl TimeEnclosure<'_> {
+    /// The enclosure over `time`: from the program's compiled steps where
+    /// it has a kernel, otherwise by walking its bytecode, which counts as a
+    /// walk of `kind`.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn evaluate_internal(
         &mut self,
+        kind: &'static str,
         time: TimeInterval,
         context: &Context<'_>,
         centered: bool,
@@ -1596,6 +1693,34 @@ impl<'a> TimeEnclosure<'a> {
         let center = time.lower + 0.5 * (time.upper - time.lower);
         let radius =
             (((center - time.lower).abs().max((time.upper - center).abs())) / self.stop).next_up();
+        if let Some(kernel) = self.program.kernel() {
+            let mut duals = std::mem::take(&mut self.duals);
+            duals.clear();
+            duals.resize(self.program.instructions.len(), None);
+            let mut steps = Steps {
+                time,
+                center,
+                radius,
+                stop: self.stop,
+                centered,
+                analytic,
+                context,
+                duals,
+                last: 0,
+            };
+            let ran = kernel.time_jets(self.program, context, &mut steps);
+            let bounds = match ran {
+                Some((0.0, _)) => steps.operand(steps.last).map(Dual::bounds),
+                _ => None,
+            };
+            self.duals = steps.duals;
+            if ran.is_some() {
+                return bounds;
+            }
+            super::record_kernel_decline(super::KernelDecline::Family);
+        }
+        let _ = kind;
+        rspice_veriloga_runtime::vm_census!(kind);
         self.stack.clear();
         for (index, instruction) in self.program.instructions.iter().enumerate() {
             if let Some((abort, higher)) = analytic {
@@ -1626,53 +1751,19 @@ impl<'a> TimeEnclosure<'a> {
                     ))
                 }
                 Instruction::PushGmin => Dual::constant(context.gmin),
-                Instruction::Add | Instruction::Sub | Instruction::Mul | Instruction::Div => {
-                    let right = self.stack.pop()?;
-                    let left = self.stack.pop()?;
-                    match instruction {
-                        Instruction::Add => left.add(right)?,
-                        Instruction::Sub => left.add(right.neg())?,
-                        Instruction::Mul => left.mul(right)?,
-                        Instruction::Div => left.div(right)?,
-                        _ => return None,
-                    }
-                }
-                Instruction::Pow
+                Instruction::Add
+                | Instruction::Sub
+                | Instruction::Mul
+                | Instruction::Div
+                | Instruction::Pow
                 | Instruction::FunctionPow
                 | Instruction::Pwr
-                | Instruction::Pwrs => {
-                    let exponent = self.stack.pop()?;
-                    let base = self.stack.pop()?;
-                    base.power(exponent, instruction, context)?
+                | Instruction::Pwrs
+                | Instruction::Atan2 => {
+                    let right = self.stack.pop()?;
+                    let left = self.stack.pop()?;
+                    rule(instruction, left, Some(right), context)?
                 }
-                Instruction::Neg => self.stack.pop()?.neg(),
-                Instruction::Abs => self.stack.pop()?.absolute(),
-                Instruction::Sqrt => self.stack.pop()?.square_root(),
-                Instruction::Sin => self.stack.pop()?.trigonometric(false)?,
-                Instruction::Cos => self.stack.pop()?.trigonometric(true)?,
-                Instruction::Tan => self.stack.pop()?.tangent()?,
-                Instruction::Asin => self.stack.pop()?.circular_inverse(false)?,
-                Instruction::Acos => self.stack.pop()?.circular_inverse(true)?,
-                Instruction::Atan2 => {
-                    let x = self.stack.pop()?;
-                    self.stack.pop()?.polar_angle(x)?
-                }
-                Instruction::Atan
-                | Instruction::Sinh
-                | Instruction::Cosh
-                | Instruction::Tanh
-                | Instruction::Asinh
-                | Instruction::Acosh
-                | Instruction::Atanh => {
-                    self.stack.pop()?.hyperbolic_or_atan(instruction, context)?
-                }
-                Instruction::Exp => self.stack.pop()?.exponential(),
-                Instruction::Ln => self.stack.pop()?.logarithm(false),
-                Instruction::Log10 => self.stack.pop()?.logarithm(true),
-                Instruction::Log => self.stack.pop()?.logarithm(
-                    context.expression_dialect == crate::config::ExpressionDialect::Xyce,
-                ),
-                Instruction::Sqr => self.stack.pop()?.square(),
                 Instruction::Min(count) | Instruction::Max(count) => {
                     let start = self.stack.len().checked_sub(*count)?;
                     let mut values = self.stack.drain(start..);
@@ -1681,7 +1772,7 @@ impl<'a> TimeEnclosure<'a> {
                         left.extremum(right, matches!(instruction, Instruction::Max(_)))
                     })
                 }
-                _ => return None,
+                _ => rule(instruction, self.stack.pop()?, None, context)?,
             };
             if value.value.lower.is_nan() || value.value.upper.is_nan() {
                 return None;
@@ -1692,16 +1783,129 @@ impl<'a> TimeEnclosure<'a> {
             self.stack.push(value);
         }
         (self.stack.len() == 1)
-            .then(|| {
-                self.stack.first().map(|value| TimeBounds {
-                    value: value.value,
-                    slope: value.slope,
-                    continuous: value.continuous,
-                    vm_monotone: value.order.numeric(),
-                    roundoff: value.roundoff,
-                })
-            })
+            .then(|| self.stack.first().copied().map(Dual::bounds))
             .flatten()
+    }
+}
+
+/// The enclosures of one compiled call: each step's under the step's own
+/// number, as the walk's stack holds it.
+struct Steps<'a, 'c> {
+    time: TimeInterval,
+    center: Value,
+    radius: Value,
+    stop: Value,
+    centered: bool,
+    analytic: Option<(&'a dyn crate::abort_signal::AbortSignal, bool)>,
+    context: &'a Context<'c>,
+    /// Each step's enclosure, and whether it is complete: a fold of `min`
+    /// or `max` arguments is checked and tightened once, as a whole, as the
+    /// walk pushes it.
+    duals: Vec<Option<(Dual, bool)>>,
+    /// The step written last, which the stack's top holds.
+    last: usize,
+}
+
+impl Steps<'_, '_> {
+    /// `value` as the walk pushes it: `None` where an endpoint is NaN, and
+    /// tightened about the centre in a centred evaluation.
+    fn pushed(&self, mut value: Dual) -> Option<Dual> {
+        if value.value.lower.is_nan() || value.value.upper.is_nan() {
+            return None;
+        }
+        if self.centered {
+            value.tighten_centered(self.radius);
+        }
+        Some(value)
+    }
+
+    /// Step `step`'s enclosure, complete, as an operand reads it.
+    fn operand(&mut self, step: usize) -> Option<Dual> {
+        let (value, complete) = self.duals.get(step).copied().flatten()?;
+        if complete {
+            return Some(value);
+        }
+        let value = self.pushed(value)?;
+        self.duals[step] = Some((value, true));
+        Some(value)
+    }
+
+    /// Apply `op` as the walk applies its instruction; `None` where the walk
+    /// gives no enclosure.
+    fn step(&mut self, op: JetOp, operands: &[Value]) -> Option<()> {
+        let &[_, step, a, b] = operands else {
+            return None;
+        };
+        let index = step as usize;
+        let fold = matches!(op, JetOp::Min | JetOp::Max);
+        let first = match op {
+            JetOp::Constant | JetOp::Time => None,
+            // A later fold step reads the fold so far, still incomplete.
+            _ if fold && a as usize == index => Some(self.duals.get(index).copied().flatten()?.0),
+            _ => Some(self.operand(a as usize)?),
+        };
+        let second = if op.arity() == 2 {
+            Some(self.operand(b as usize)?)
+        } else {
+            None
+        };
+        if let Some((abort, higher)) = self.analytic {
+            if index.is_multiple_of(64) && abort.is_aborted() {
+                return None;
+            }
+            if higher {
+                let instruction = match op {
+                    JetOp::Min => Instruction::Min(2),
+                    JetOp::Max => Instruction::Max(2),
+                    JetOp::Constant | JetOp::Time | JetOp::Copy => Instruction::Dup,
+                    _ => super::time_derivatives::operator_of(op)?,
+                };
+                let (top, below) = match second {
+                    Some(right) => (Some(right), first),
+                    None => (first, None),
+                };
+                analytic(&instruction, top, below, self.context)?;
+            }
+        }
+        let value = match op {
+            JetOp::Constant => Dual::constant(a),
+            JetOp::Time => Dual {
+                value: self.time,
+                slope: TimeInterval::point(self.stop),
+                center: self.center,
+                constant: false,
+                continuous: true,
+                roundoff: 0.0,
+                order: TimeOrder::Increasing,
+            },
+            JetOp::Copy => first?,
+            // A lone argument, as both operands, is the whole fold.
+            JetOp::Min | JetOp::Max if a == b => first?,
+            JetOp::Min | JetOp::Max => first?.extremum(second?, op == JetOp::Max),
+            _ => rule(
+                &super::time_derivatives::operator_of(op)?,
+                first?,
+                second,
+                self.context,
+            )?,
+        };
+        let value = if fold { value } else { self.pushed(value)? };
+        *self.duals.get_mut(index)? = Some((value, !fold));
+        self.last = index;
+        Some(())
+    }
+}
+
+impl JetTape for Steps<'_, '_> {
+    fn apply(&mut self, op: JetOp, operands: &[Value]) -> Value {
+        match operands.first() {
+            Some(&status) if status != 0.0 => status,
+            Some(_) => match self.step(op, operands) {
+                Some(()) => 0.0,
+                None => FAILED_JET_STATUS,
+            },
+            None => FAILED_JET_STATUS,
+        }
     }
 }
 
@@ -2562,6 +2766,7 @@ mod tests {
                         for centered in [false, true] {
                             let domain = bounds
                                 .evaluate_internal(
+                                    "test",
                                     TimeInterval { lower, upper },
                                     &context,
                                     centered,

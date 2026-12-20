@@ -833,19 +833,21 @@ impl<'a> TimeDerivatives<'a> {
     #[doc(hidden)]
     #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn evaluate(&self, context: &Context<'_>, abort: &dyn AbortSignal) -> Result<Vec<Value>> {
-        rspice_veriloga_runtime::vm_census!("expr time derivatives: Taylor walk");
         let ops = Operations {
             count: self.order + 1,
             abort,
         };
         ops.check(0)?;
-        if let Some(values) = self
-            .program
-            .kernel()
-            .and_then(|kernel| self.compiled(kernel, &ops, context))
-        {
-            return values;
+        if let Some(kernel) = self.program.kernel() {
+            if let Some(values) = self.inline(kernel, &ops, context) {
+                return values;
+            }
+            rspice_veriloga_runtime::vm_census!("expr time derivatives: compiled jet steps");
+            if let Some(values) = self.compiled(kernel, &ops, context) {
+                return values;
+            }
         }
+        rspice_veriloga_runtime::vm_census!("expr time derivatives: Taylor walk");
         if self.order == 0 {
             let point = super::Vm::new().execute(self.program, context);
             ops.check(0)?;
@@ -922,6 +924,37 @@ impl<'a> TimeDerivatives<'a> {
         self.finish(jet, &ops, || vm.execute(self.program, context))
     }
 
+    /// [`Self::evaluate`] by the inline arithmetic of `program`'s installed
+    /// `kernel`; `None`, having evaluated nothing, where it has none for
+    /// `context` or a step left the ordinary path that arithmetic takes.
+    fn inline(
+        &self,
+        kernel: &ExprKernelRef,
+        ops: &Operations<'_>,
+        context: &Context<'_>,
+    ) -> Option<Result<Vec<Value>>> {
+        let mut values = vec![0.0; self.order + 1];
+        let raw = match kernel.time_taylor(self.program, context, &mut values)? {
+            Some(raw) => raw,
+            None => {
+                // A step left the ordinary path: the jet steps take it.
+                super::record_kernel_decline(KernelDecline::Wide);
+                return None;
+            }
+        };
+        let point = super::normalize_expression_boundary(raw, context.expression_dialect);
+        Some(ops.check(0).and_then(|()| {
+            if self.order == 0 {
+                return if point.is_finite() {
+                    Ok(vec![point])
+                } else {
+                    Err(TimeDerivativeError::NonFinite)
+                };
+            }
+            Self::replace_point(values, point)
+        }))
+    }
+
     /// [`Self::evaluate`] by the steps of `program`'s installed `kernel`;
     /// `None`, having evaluated nothing, where it has none for `context`.
     fn compiled(
@@ -990,6 +1023,12 @@ impl<'a> TimeDerivatives<'a> {
         ops.check(0)?;
         let point = point();
         ops.check(0)?;
+        Self::replace_point(values, point)
+    }
+
+    /// `values` with the value replaced by the VM's, `point`, where the two
+    /// agree.
+    fn replace_point(mut values: Vec<Value>, point: Value) -> Result<Vec<Value>> {
         let scale = point.abs().max(values[0].abs());
         if !point.is_finite()
             || (point != values[0] && (point - values[0]).abs() > 8.0 * Value::EPSILON * scale)
@@ -1041,9 +1080,9 @@ impl<'a> TimeDerivatives<'a> {
 
 /// The operator instruction of step `op`, which [`TimeDerivatives::step`]
 /// maps back to `op`; `None` for a leaf or a copy.
-fn operator_of(op: JetOp) -> Option<Instruction> {
+pub(super) fn operator_of(op: JetOp) -> Option<Instruction> {
     Some(match op {
-        JetOp::Constant | JetOp::Time | JetOp::Copy => return None,
+        JetOp::Constant | JetOp::Time | JetOp::Copy | JetOp::Min | JetOp::Max => return None,
         JetOp::Add => Instruction::Add,
         JetOp::Subtract => Instruction::Sub,
         JetOp::Multiply => Instruction::Mul,
@@ -1111,6 +1150,8 @@ fn fixed(op: JetOp, operands: &[Value], context: &Context<'_>) -> Value {
         JetOp::Asinh => SpiceOp::Asinh,
         JetOp::Acosh => SpiceOp::Acosh,
         JetOp::Atanh => SpiceOp::atanh(dialect),
+        JetOp::Min => SpiceOp::Min,
+        JetOp::Max => SpiceOp::Max,
         JetOp::Constant | JetOp::Time | JetOp::Copy => return Value::NAN,
     };
     op.eval(operands)

@@ -517,7 +517,7 @@ impl EventSchedule<'_> {
         if roots.peek().is_none() {
             return Ok(());
         }
-        let program = compile(expr);
+        let program = compile_time_expression(expr, context);
         if !program.node_map.is_empty() || !program.branch_map.is_empty() || program.sdt_count != 0
         {
             return Ok(());

@@ -38,6 +38,8 @@ pub use kernel::{
     ExprKernelRef, ExpressionKernel, KernelDecline, Linearized, Partials, kernel_declines,
     record_kernel_decline,
 };
+#[doc(hidden)]
+pub use kernel::{ValueKernelInstaller, register_value_kernel_installer};
 pub use parser::{ParseError, parse_expression, parse_expression_strict};
 #[doc(hidden)]
 pub use parser::{ParseExpressionWithAbortError, parse_expression_strict_with_abort};
@@ -55,7 +57,7 @@ pub(crate) use rspice_veriloga_runtime::spice_expr::{
 #[doc(hidden)]
 pub use time_derivatives::{TimeDerivativeError, TimeDerivatives};
 #[doc(hidden)]
-pub use time_enclosure::{TimeEnclosure, TimeInterval};
+pub use time_enclosure::{TimeBounds, TimeEnclosure, TimeInterval};
 pub(crate) use vm::spice_waveform_value_and_time_derivative;
 #[doc(hidden)]
 pub use vm::{

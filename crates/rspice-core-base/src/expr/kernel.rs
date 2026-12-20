@@ -15,8 +15,34 @@ use super::{CompiledExpr, Context, Derivative, SdtState};
 use crate::Value;
 use rspice_veriloga_runtime::spice_expr::JetTape;
 use std::fmt::Debug;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+/// How a host that compiles kernels installs one on a program an analysis
+/// specialized for itself, such as a source's expression with its constants
+/// folded for breakpoint scheduling: the program, holding its source tree,
+/// and the dialect and logarithm domain it evaluates in. `rspice-core`
+/// registers it when it builds a circuit on such a host.
+#[doc(hidden)]
+pub type ValueKernelInstaller = fn(
+    &mut CompiledExpr,
+    crate::config::ExpressionDialect,
+    rspice_veriloga_runtime::spice_expr::LogarithmDomain,
+);
+
+static VALUE_KERNELS: OnceLock<ValueKernelInstaller> = OnceLock::new();
+
+/// Register how this host installs a kernel on an analysis's own program.
+#[doc(hidden)]
+pub fn register_value_kernel_installer(installer: ValueKernelInstaller) {
+    let _ = VALUE_KERNELS.set(installer);
+}
+
+/// The installer registered for an analysis's own programs, when this host
+/// compiles kernels.
+pub(super) fn value_kernel_installer() -> Option<ValueKernelInstaller> {
+    VALUE_KERNELS.get().copied()
+}
 
 /// A compiled form of one [`CompiledExpr`], bound to that program's inputs.
 ///
@@ -111,6 +137,25 @@ pub trait ExpressionKernel: Debug + Send + Sync {
         tape: &mut dyn JetTape,
     ) -> Option<(Value, Value)> {
         let _ = (program, context, tape);
+        None
+    }
+
+    /// `program`'s time derivatives at `context` through the order
+    /// `derivatives` has room for, as
+    /// [`TimeDerivatives::evaluate`](super::TimeDerivatives::evaluate)
+    /// computes them before it replaces the value, with their arithmetic
+    /// compiled inline: `Some(Some(raw))`, the derivatives written and the
+    /// VM's raw value at `context`, where every step stayed on the ordinary
+    /// path that arithmetic reproduces; `Some(None)` where one left it, and
+    /// `derivatives` holds nothing to read. `None`, the default, from a
+    /// kernel with no such derivatives for `context`.
+    fn time_taylor(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        derivatives: &mut [Value],
+    ) -> Option<Option<Value>> {
+        let _ = (program, context, derivatives);
         None
     }
 }

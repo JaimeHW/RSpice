@@ -1,8 +1,10 @@
 //! The kernel installed on one behavioural expression's program.
 
 use super::Kernels;
-use super::install::{compile_jets, compile_physical, compile_rounding};
-use super::lower::{Abandon, Entry, Layout, variable};
+use super::install::{
+    compile_entries, compile_jets, compile_physical, compile_rounding, compile_taylor,
+};
+use super::lower::{Abandon, Entries, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{BehavioralDerivativeContext, DerivativeTarget};
@@ -13,7 +15,7 @@ use crate::expr::{
 use rspice_veriloga::spice_kernel::{Arrays, KnotTable, RunError, Tables};
 use rspice_veriloga_runtime::spice_expr::{JetTape, with_jet_tape};
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One shape's compiled entries, shared by every expression of that shape.
 #[derive(Debug)]
@@ -48,6 +50,14 @@ pub(super) struct InstalledKernel {
     /// may differ from the expression's own domain. `None` where the
     /// expression has none.
     pub(super) jets: [OnceLock<Option<Box<InstalledKernel>>>; 2],
+    /// The kernels of the time derivatives with their arithmetic inline,
+    /// each compiled when a solve first asks for its order in a logarithm
+    /// domain.
+    pub(super) taylor: TaylorKernels,
+    /// This expression's kernel in each other dialect and logarithm domain,
+    /// by [`sibling_place`], each compiled when a call first asks in them:
+    /// a periodic solve's context may differ from the circuit's own.
+    pub(super) siblings: [OnceLock<Option<Box<InstalledKernel>>>; 4],
     /// The shared cache budget those kernels compile within.
     pub(super) cache_bytes: usize,
 }
@@ -64,6 +74,63 @@ impl std::fmt::Debug for InstalledKernel {
             .field("domain", &self.domain)
             .field("cache_bytes", &self.cache_bytes)
             .finish_non_exhaustive()
+    }
+}
+
+/// A kernel compiled on first use, or `None` where it does not compile.
+type Compiled = Option<Arc<InstalledKernel>>;
+
+/// The Taylor kernels of one expression, by logarithm domain and order.
+#[derive(Default)]
+pub(super) struct TaylorKernels {
+    /// The first order a solve asks for in each domain, and its kernel: the
+    /// one a solve asks for every time after.
+    first: [OnceLock<(usize, Compiled)>; 2],
+    /// Every other order asked for, by domain and order.
+    others: Mutex<Vec<(usize, usize, Compiled)>>,
+}
+
+impl TaylorKernels {
+    /// `run` on the kernel of `order` in `domain`, compiled by `compile`
+    /// where none was asked for before; `None` where it does not compile.
+    fn with<R>(
+        &self,
+        domain: LogarithmDomain,
+        order: usize,
+        compile: impl FnOnce() -> Option<InstalledKernel>,
+        run: impl FnOnce(&InstalledKernel) -> Option<R>,
+    ) -> Option<R> {
+        let place = match domain {
+            LogarithmDomain::Guarded => 0,
+            LogarithmDomain::Ieee => 1,
+        };
+        let mut compile = Some(compile);
+        let (first, kernel) = self.first[place].get_or_init(|| {
+            (
+                order,
+                compile.take().and_then(|compile| compile()).map(Arc::new),
+            )
+        });
+        if *first == order {
+            return run(kernel.as_deref()?);
+        }
+        let kernel = {
+            let mut others = self
+                .others
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            match others.iter().find(|(other_place, other_order, _)| {
+                *other_place == place && *other_order == order
+            }) {
+                Some((_, _, kernel)) => kernel.clone(),
+                None => {
+                    let kernel = compile.take().and_then(|compile| compile()).map(Arc::new);
+                    others.push((place, order, kernel.clone()));
+                    kernel
+                }
+            }
+        };
+        run(&*kernel?)
     }
 }
 
@@ -176,11 +243,54 @@ impl InstalledKernel {
     /// Whether this kernel computes for `dialect` and `domain`, counting the
     /// decline where it does not.
     fn accepts(&self, dialect: ExpressionDialect, domain: LogarithmDomain) -> bool {
-        if dialect != self.dialect || domain != self.domain {
-            record_kernel_decline(KernelDecline::Context);
-            return false;
+        dialect == self.dialect && domain == self.domain
+    }
+
+    /// This expression's kernel in `dialect` and `domain`, which differ
+    /// from its own, with the entries this one has, compiled from `program`
+    /// when a call first asks; `None`, the decline counted, where it does
+    /// not compile.
+    #[cold]
+    fn sibling(
+        &self,
+        program: &CompiledExpr,
+        dialect: ExpressionDialect,
+        domain: LogarithmDomain,
+    ) -> Option<&InstalledKernel> {
+        let kernel = self.siblings[sibling_place(dialect, domain)].get_or_init(|| {
+            let entries = Entry::ALL
+                .into_iter()
+                .filter(|&entry| {
+                    self.shape.entries[entry as usize].is_some()
+                        && !matches!(
+                            entry,
+                            Entry::Physical | Entry::Rounding | Entry::Jets | Entry::Taylor
+                        )
+                })
+                .fold(None, |entries: Option<Entries>, entry| {
+                    Some(entries.map_or(Entries::only(entry), |entries| {
+                        entries.with(Entries::only(entry))
+                    }))
+                })?;
+            let mut kernel = compile_entries(
+                program,
+                dialect,
+                domain,
+                self.cache_bytes,
+                entries,
+                "Behavioural source",
+                0,
+            )?;
+            kernel.rounding = self.rounding.as_ref().map(|_| OnceLock::new());
+            Some(Box::new(kernel))
+        });
+        match kernel {
+            Some(kernel) => Some(kernel),
+            None => {
+                record_kernel_decline(KernelDecline::Context);
+                None
+            }
         }
-        true
     }
 
     /// Run entry `entry` at `point` with `sdt`'s accepted history and the
@@ -309,10 +419,16 @@ impl InstalledKernel {
         context: &Context<'_>,
         sdt: &mut [SdtState],
     ) -> Option<Value> {
-        let entry = self.entry(Entry::Value)?;
         if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
-            return None;
+            return self
+                .sibling(
+                    program,
+                    context.expression_dialect,
+                    context.logarithm_domain(),
+                )?
+                .execute_raw(program, context, sdt);
         }
+        let entry = self.entry(Entry::Value)?;
         let layout = *self.layout();
         let point = Self::point(program, context);
         self.run(
@@ -342,7 +458,13 @@ impl InstalledKernel {
             return None;
         }
         if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
-            return None;
+            return self
+                .sibling(
+                    program,
+                    context.expression_dialect,
+                    context.logarithm_domain(),
+                )?
+                .linearize(program, context, sdt, node_partials, branch_partials);
         }
         let point = Self::point(program, context);
         self.run(
@@ -374,7 +496,13 @@ impl InstalledKernel {
             return None;
         }
         if !self.accepts(context.expression_dialect, context.logarithm_domain) {
-            return None;
+            return self
+                .sibling(
+                    context.program,
+                    context.expression_dialect,
+                    context.logarithm_domain,
+                )?
+                .direction(context, seeds);
         }
         let abandon = layout.direction_abandon;
         if abandon == Abandon::Always {
@@ -415,6 +543,7 @@ impl InstalledKernel {
             return None;
         }
         if !self.accepts(context.expression_dialect, context.logarithm_domain) {
+            record_kernel_decline(KernelDecline::Context);
             return None;
         }
         self.run(
@@ -510,10 +639,16 @@ impl ExpressionKernel for InstalledKernel {
                 return None;
             }
         };
-        let entry = self.entry(Entry::Linearize)?;
         if !self.accepts(context.expression_dialect, context.logarithm_domain) {
-            return None;
+            return self
+                .sibling(
+                    context.program,
+                    context.expression_dialect,
+                    context.logarithm_domain,
+                )?
+                .derivative(context);
         }
+        let entry = self.entry(Entry::Linearize)?;
         if layout.abandon == Abandon::Always {
             return Some(None);
         }
@@ -544,6 +679,15 @@ impl ExpressionKernel for InstalledKernel {
         context: &BehavioralDerivativeContext<'_>,
         derivatives: &mut [Option<Derivative>],
     ) -> Option<()> {
+        if !self.accepts(context.expression_dialect, context.logarithm_domain) {
+            return self
+                .sibling(
+                    context.program,
+                    context.expression_dialect,
+                    context.logarithm_domain,
+                )?
+                .physical(context, derivatives);
+        }
         let kernel = self.physical.get_or_init(|| {
             compile_physical(context.program, self.dialect, self.domain, self.cache_bytes)
                 .map(Box::new)
@@ -602,7 +746,13 @@ impl ExpressionKernel for InstalledKernel {
             return None;
         };
         if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
-            return None;
+            return self
+                .sibling(
+                    program,
+                    context.expression_dialect,
+                    context.logarithm_domain(),
+                )?
+                .rounding_bound(program, context, sdt);
         }
         let kernel = rounding.get_or_init(|| {
             compile_rounding(program, self.dialect, self.domain, self.cache_bytes).map(Box::new)
@@ -621,8 +771,9 @@ impl ExpressionKernel for InstalledKernel {
         tape: &mut dyn JetTape,
     ) -> Option<(Value, Value)> {
         if context.expression_dialect != self.dialect {
-            record_kernel_decline(KernelDecline::Context);
-            return None;
+            return self
+                .sibling(program, context.expression_dialect, self.domain)?
+                .time_jets(program, context, tape);
         }
         let domain = context.logarithm_domain();
         let place = match domain {
@@ -637,6 +788,34 @@ impl ExpressionKernel for InstalledKernel {
             return None;
         };
         kernel.steps(program, context, tape)
+    }
+
+    fn time_taylor(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        derivatives: &mut [Value],
+    ) -> Option<Option<Value>> {
+        if context.expression_dialect != self.dialect {
+            return self
+                .sibling(program, context.expression_dialect, self.domain)?
+                .time_taylor(program, context, derivatives);
+        }
+        let domain = context.logarithm_domain();
+        let order = derivatives.len().checked_sub(1)?;
+        let found = self.taylor.with(
+            domain,
+            order,
+            || compile_taylor(program, self.dialect, domain, order, self.cache_bytes),
+            |kernel| Some(kernel.taylor_run(program, context, derivatives)),
+        );
+        match found {
+            Some(result) => result,
+            None => {
+                record_kernel_decline(KernelDecline::Family);
+                None
+            }
+        }
     }
 }
 
@@ -664,6 +843,33 @@ impl InstalledKernel {
                 (value.is_finite() && bound.is_finite()).then_some(bound)
             },
         )?
+    }
+
+    /// [`ExpressionKernel::time_taylor`] by this kernel's own Taylor entry.
+    fn taylor_run(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        derivatives: &mut [Value],
+    ) -> Option<Option<Value>> {
+        let entry = self.entry(Entry::Taylor)?;
+        let layout = *self.layout();
+        self.run(
+            entry,
+            layout.taylor_variables(),
+            &Self::point(program, context),
+            History::Accepted(&[]),
+            &[],
+            |outputs, wide| {
+                if wide || outputs[layout.taylor_flag()] != 0.0 {
+                    return None;
+                }
+                for (order, derivative) in derivatives.iter_mut().enumerate() {
+                    *derivative = outputs[layout.taylor_derivative(order)];
+                }
+                Some(outputs[layout.value()])
+            },
+        )
     }
 
     /// [`ExpressionKernel::time_jets`] by this kernel's own jets entry.
@@ -723,4 +929,11 @@ fn linearized(
         Partials::Computed
     };
     Linearized { value, partials }
+}
+
+/// Where [`InstalledKernel::siblings`] keeps the kernel of `dialect` and
+/// `domain`.
+fn sibling_place(dialect: ExpressionDialect, domain: LogarithmDomain) -> usize {
+    2 * usize::from(dialect == ExpressionDialect::Xyce)
+        + usize::from(domain == LogarithmDomain::Ieee)
 }

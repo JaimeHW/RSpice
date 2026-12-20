@@ -49,11 +49,17 @@ pub enum JetOp {
     Asinh,
     Acosh,
     Atanh,
+    /// One step of `min(…)`, folded left to right over its arguments: the
+    /// step's own number again as the first operand after the first fold,
+    /// and a lone argument as both operands.
+    Min,
+    /// One step of `max(…)`, as [`Self::Min`].
+    Max,
 }
 
 impl JetOp {
     /// Every step, each at its own index.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::Constant,
         Self::Time,
         Self::Copy,
@@ -86,6 +92,8 @@ impl JetOp {
         Self::Asinh,
         Self::Acosh,
         Self::Atanh,
+        Self::Min,
+        Self::Max,
     ];
 
     /// How many other steps' jets this one reads.
@@ -100,7 +108,9 @@ impl JetOp {
             | Self::FunctionPow
             | Self::Pwr
             | Self::Pwrs
-            | Self::Atan2 => 2,
+            | Self::Atan2
+            | Self::Min
+            | Self::Max => 2,
             _ => 1,
         }
     }
