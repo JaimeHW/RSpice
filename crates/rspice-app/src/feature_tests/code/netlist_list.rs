@@ -176,6 +176,38 @@ fn decks_in_folders_of_one_name_are_told_apart_by_the_end_of_their_paths() {
     );
 }
 
+/// The split between the list and the outline, dragged down, gives the
+/// list more of the panel.
+#[test]
+fn the_split_between_the_list_and_the_outline_moves_when_dragged() {
+    let (_folder, mut replay) = three_decks();
+    let split = |controls: &[Control]| {
+        controls
+            .iter()
+            .find(|control| control.label == "Split between the list and the outline")
+            .map(|control| control.center)
+            .expect("the split stands between the list and the outline")
+    };
+    let from = split(&replay.frames(Vec::new()));
+    assert_eq!(replay.app.state.code.netlist.panel.list_share, None);
+    let to = from + egui::vec2(0.0, 60.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: if pressed { from } else { to },
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    replay.frames(vec![egui::Event::PointerMoved(from), button(true)]);
+    replay.frames(vec![egui::Event::PointerMoved(to)]);
+    replay.frames(vec![button(false)]);
+    let moved = split(&replay.frames(Vec::new()));
+    assert!(
+        replay.app.state.code.netlist.panel.list_share.is_some(),
+        "the drag moved the split"
+    );
+    assert!(moved.y > from.y + 30.0, "{from:?} -> {moved:?}");
+}
+
 /// Run names the deck it runs as the list's rows and the tabs do: by its
 /// folder too, while another deck shares its name.
 #[test]

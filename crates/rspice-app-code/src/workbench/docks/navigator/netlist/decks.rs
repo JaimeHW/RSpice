@@ -106,7 +106,8 @@ enum DeckMenu {
 /// The tallest share of the panel the list takes before the reader moves
 /// the split.
 const LIST_SHARE_AT_FIRST: f32 = 0.4;
-/// The split's grab band, in points.
+/// The split's grab band, in points: centred on the outline header's top
+/// edge, it takes no room of its own.
 const SPLIT_BAND: f32 = 6.0;
 
 /// The room an unsaved row's dot keeps at the row's end.
@@ -136,6 +137,9 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
     // panel and the outline has no section.
     let outlined = !parts.netlist.shows_nothing();
     let outline_closed = layout.outline_closed || !outlined;
+    // Where the list ends and the outline's header starts, when the reader
+    // can move the split between them.
+    let mut split_at = None;
     if !layout.list_closed {
         let natural = if rows.is_empty() {
             height * 2.0
@@ -170,7 +174,7 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
                 });
         });
         if !outline_closed {
-            split(ui, parts, top + header, total);
+            split_at = Some(ui.cursor().min.y);
         }
     }
     if !outlined {
@@ -179,6 +183,12 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
 
     let (title, words, path) = outline_title(parts);
     let band = section_header_folding(ui, &title, words.as_deref(), !layout.outline_closed);
+    // The outline's header follows the list's last row at the rows' pitch;
+    // the hairline its top edge draws is the split, grabbed after the
+    // header so it lies over the header's edge.
+    if let Some(at) = split_at {
+        split(ui, parts, top + header, total, at);
+    }
     let band = match path {
         // A missing deck's header says where its file was looked for last.
         Some(path) => band.on_hover_text(path),
@@ -226,12 +236,18 @@ fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Optio
     )
 }
 
-/// The band between the list and the outline: dragged, it moves the split,
-/// which the panel keeps as the list's share of the panel's height below
-/// the list's header at `top`.
-fn split(ui: &mut Ui, parts: &mut NetlistNavigator<'_>, top: f32, total: f32) {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SPLIT_BAND),
+/// The band over the line `at` between the list and the outline: dragged,
+/// it moves the split, which the panel keeps as the list's share of the
+/// panel's height below the list's header at `top`. The outline header's
+/// top edge draws the line; the band only lights it while held or hovered.
+fn split(ui: &mut Ui, parts: &mut NetlistNavigator<'_>, top: f32, total: f32, at: f32) {
+    let rect = egui::Rect::from_x_y_ranges(
+        ui.max_rect().x_range(),
+        at - SPLIT_BAND * 0.5..=at + SPLIT_BAND * 0.5,
+    );
+    let response = ui.interact(
+        rect,
+        ui.id().with("workbench.netlist.split"),
         egui::Sense::drag(),
     );
     response.widget_info(|| {
@@ -241,14 +257,15 @@ fn split(ui: &mut Ui, parts: &mut NetlistNavigator<'_>, top: f32, total: f32) {
             parts.messages.text(MessageId::NetlistNavigatorSplit),
         )
     });
-    let t = Tokens::get(ui.ctx());
-    let stroke = if response.hovered() || response.dragged() {
+    if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        egui::Stroke::new(1.0, t.color.accent)
-    } else {
-        egui::Stroke::new(1.0, t.color.border)
-    };
-    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+        let t = Tokens::get(ui.ctx());
+        ui.painter().hline(
+            rect.x_range(),
+            at - 0.5,
+            egui::Stroke::new(1.0, t.color.accent),
+        );
+    }
     if response.dragged()
         && let Some(pointer) = response.interact_pointer_pos()
         && total > 0.0
