@@ -1601,84 +1601,90 @@ mod tests {
         assert!(verify_architecture_probe(&bytes).is_err());
     }
 
-    /// Opcodes a module hands to the scalar `eval_op_v1` capability.
-    ///
-    /// The emitter writes the same five-instruction prefix before every helper
-    /// call -- the frame local, the opcode, two auxiliary words and the 64-bit
-    /// auxiliary -- and the call that follows says which capability receives
-    /// it, so reading the module back is how the opcode a source construct
-    /// reaches is observed rather than assumed.
-    fn scalar_helper_opcodes(bytes: &[u8]) -> Vec<i32> {
-        use wasmparser::{Operator, Parser, Payload};
+    #[derive(Debug, PartialEq)]
+    enum IntegrationHelper {
+        Scalar(i32),
+        Framed { operator: i32, operands: i32 },
+    }
 
-        enum Step {
-            Frame,
-            I32(i32),
-            I64,
-            Call(u32),
-            Other,
-        }
+    /// Read back actual capability calls. Each fixture has one integration
+    /// site (slot zero). Both imports start with the frame, opcode, slot,
+    /// operator and reserved word. Only the slice import takes a count.
+    fn integration_helpers(bytes: &[u8]) -> Vec<IntegrationHelper> {
+        use super::codegen::{HELPER_FUNCTION_INDEX, SLICE_HELPER_FUNCTION_INDEX};
+        use wasmparser::Operator::{Call, I32Const, I64Const, LocalGet};
+        use wasmparser::{Parser, Payload};
 
-        let mut opcodes = Vec::new();
+        let mut calls = Vec::new();
         for payload in Parser::new(0).parse_all(bytes) {
             let Payload::CodeSectionEntry(body) = payload.expect("parse the emitted module") else {
                 continue;
             };
-            let mut operators = body
+            let steps = body
                 .get_operators_reader()
-                .expect("read an emitted function body");
-            let mut steps = Vec::new();
-            while !operators.eof() {
-                steps.push(
-                    match operators.read().expect("decode an emitted operator") {
-                        Operator::LocalGet { local_index: 0 } => Step::Frame,
-                        Operator::I32Const { value } => Step::I32(value),
-                        Operator::I64Const { .. } => Step::I64,
-                        Operator::Call { function_index } => Step::Call(function_index),
-                        _ => Step::Other,
-                    },
-                );
-            }
-            let mut pending = None;
-            for (index, step) in steps.iter().enumerate() {
-                if let (Step::Frame, Some(Step::I32(opcode))) = (step, steps.get(index + 1))
-                    && matches!(steps.get(index + 2), Some(Step::I32(_)))
-                    && matches!(steps.get(index + 3), Some(Step::I32(_)))
-                    && matches!(steps.get(index + 4), Some(Step::I64))
-                {
-                    pending = Some(*opcode);
-                }
-                if let Step::Call(function_index) = step
-                    && let Some(opcode) = pending.take()
-                    && *function_index == super::codegen::HELPER_FUNCTION_INDEX
-                {
-                    opcodes.push(opcode);
+                .unwrap()
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            for index in 0..steps.len() {
+                let [
+                    LocalGet { local_index: 0 },
+                    I32Const { value: opcode },
+                    I32Const { value: 0 },
+                    I32Const { value: operator },
+                    I64Const { value: 0 },
+                    args @ ..,
+                ] = &steps[index..]
+                else {
+                    continue;
+                };
+                match args {
+                    [
+                        I32Const { value: operands },
+                        Call {
+                            function_index: SLICE_HELPER_FUNCTION_INDEX,
+                        },
+                        ..,
+                    ] if *opcode == 485 => calls.push(IntegrationHelper::Framed {
+                        operator: *operator,
+                        operands: *operands,
+                    }),
+                    [
+                        _,
+                        _,
+                        _,
+                        _,
+                        _,
+                        Call {
+                            function_index: HELPER_FUNCTION_INDEX,
+                        },
+                        ..,
+                    ] if *operator == 0 => calls.push(IntegrationHelper::Scalar(*opcode)),
+                    _ => {}
                 }
             }
         }
-        opcodes.sort_unstable();
-        opcodes.dedup();
-        opcodes
+        calls
     }
 
-    /// A `ddt` or `idt` tangent lowers to a site-aware state helper, so the
-    /// browser reaches those sites through the scalar capability and the
-    /// primary module's dispatch predicate has to classify their opcodes.
-    /// This pins the chain the predicate is keyed on: renumbering a helper
-    /// here without reclassifying it there fails in a browser and nowhere
-    /// else.
-    ///
-    /// The integral carries an initial condition deliberately. A
-    /// one-argument `idt` is materialized into a solver unknown whose
-    /// equation integrates with `ddt`, so it reaches 440 and 482 and never
-    /// the integral helpers; two arguments keep the explicit integration
-    /// site, which is the only shape that emits 480.
+    /// A two-argument integral carries a derivative column for periodic
+    /// analysis. Its ABI 24 slice holds the primal, input and initial
+    /// condition tangents, then the column. A direct charge contribution
+    /// still uses the scalar time derivative.
     #[test]
-    fn integration_tangents_reach_the_site_aware_scalar_helpers() {
-        let mut observed = Vec::new();
-        for (module_name, integral, opcode) in [
-            ("wasm_idt_tangent", "idt(V(p, n), V(c, n) * V(c, n))", 480),
-            ("wasm_ddt_tangent", "ddt(V(p, n))", 482),
+    fn integration_tangents_reach_the_site_aware_helpers() {
+        use IntegrationHelper::{Framed, Scalar};
+        for (module_name, integral, primal, tangent) in [
+            (
+                "wasm_idt_tangent",
+                "idt(V(p, n), V(c, n) * V(c, n))",
+                442,
+                Framed {
+                    operator: 1,
+                    operands: 4,
+                },
+            ),
+            ("wasm_ddt_tangent", "ddt(V(p, n))", 440, Scalar(482)),
         ] {
             let source = format!(
                 r#"
@@ -1695,13 +1701,16 @@ endmodule
                 .expect("compile an integration tangent");
             let module = compile_model_value_module(&report.model, &report.canonical_ir)
                 .expect("compile an integration tangent module");
-            let emitted = scalar_helper_opcodes(module.module().bytes());
-            observed.push((module_name, opcode, emitted.contains(&opcode), emitted));
+            let emitted = integration_helpers(module.module().bytes());
+            assert!(
+                emitted.contains(&Scalar(primal)),
+                "{module_name}: {emitted:?}"
+            );
+            assert!(
+                emitted.contains(&tangent),
+                "{module_name}: expected {tangent:?}, got {emitted:?}"
+            );
         }
-        assert!(
-            observed.iter().all(|(_, _, present, _)| *present),
-            "an integration tangent did not reach its scalar helper opcode: {observed:?}"
-        );
     }
 
     /// A module whose assignment pass has no steps emits no kernel for it, and

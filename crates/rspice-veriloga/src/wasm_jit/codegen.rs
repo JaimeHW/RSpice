@@ -56,7 +56,7 @@ const SLICE_HELPER_TYPE_INDEX: u32 = 4;
 pub(super) const HELPER_FUNCTION_INDEX: u32 = 0;
 const MATH1_FUNCTION_INDEX: u32 = 1;
 const MATH2_FUNCTION_INDEX: u32 = 2;
-const SLICE_HELPER_FUNCTION_INDEX: u32 = 3;
+pub(super) const SLICE_HELPER_FUNCTION_INDEX: u32 = 3;
 /// Imported functions occupy the low indices, so generated entries start after
 /// the whole capability surface.
 const ENTRY_FUNCTION_INDEX: u32 = 4;

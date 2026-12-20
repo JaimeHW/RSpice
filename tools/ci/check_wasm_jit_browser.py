@@ -43,8 +43,10 @@ EXPECTED_STAMPS = 20000
 # ABI 23 adds the SPICE expression functions from opcode 4096 on the unary,
 # binary and slice entry points; an extended-range derivative that leaves
 # the ordinary doubles reports status -3.
-EXPECTED_WASM_JIT_ABI_VERSION = 23
-EXPECTED_ABI_CHECKS = 64
+# ABI 24 adds the framed derivative slice (485). The integral payload
+# includes a fourth operand for the column, within the existing frame.
+EXPECTED_WASM_JIT_ABI_VERSION = 24
+EXPECTED_ABI_CHECKS = 66
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a

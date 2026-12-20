@@ -263,7 +263,7 @@ fn evaluate_stateful_helper(
     operands: [f64; 5],
     session: &mut WasmJitRuntimeSession,
 ) -> Result<f64, HelperError> {
-    if matches!(opcode, 405 | 421 | 429 | 445 | 481) {
+    if matches!(opcode, 405 | 421 | 429 | 445 | 481 | 485) {
         return Err(session.fail(
             "WASM JIT variable-arity operation reached the five-operand scalar helper; the slice helper is required",
         ));
@@ -519,10 +519,12 @@ fn evaluate_framed_derivative(
     session: &mut WasmJitRuntimeSession,
 ) -> Result<f64, HelperError> {
     use crate::jit::expr::FramedOperator;
-    let decoded = u8::try_from(operator).ok().and_then(|operator| {
-        FramedOperator::unpack(usize::from(operator)).map(|(operator, _)| operator)
-    });
-    let Some(operator) = decoded.filter(|_| reserved == 0) else {
+    // The slice carries the slot separately. Only an unadorned operator
+    // tag is valid, even when the low bits of a packed slot name a real tag.
+    let decoded = usize::try_from(operator)
+        .ok()
+        .and_then(FramedOperator::unpack);
+    let Some((operator, 0)) = decoded.filter(|_| reserved == 0) else {
         return Err(session.fail("WASM JIT framed derivative names no operator"));
     };
     let Some((column, own)) = operands
@@ -1157,10 +1159,8 @@ pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
 /// — evaluate the same model. 480 and 482 were missing: an `idt` carrying an
 /// initial condition and every `ddt` tangent respectively.
 ///
-/// The variable-arity operations 405, 421, 429, 445 and 481 are included although
-/// they arrive at `eval_op_slice_v1`, which lends the session
-/// unconditionally: the scalar entry point rejects those four by name, and
-/// that rejection only reaches its diagnostic when it is given the session.
+/// The slice-only operations are included so a mistaken scalar call
+/// reaches the diagnostic that requires the slice helper.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn is_stateful_opcode(opcode: i32) -> bool {
     matches!(
@@ -1409,7 +1409,7 @@ mod tests {
         for opcode in [
             400, 402, 403, 404, 405, 410, 411, 412, 420, 421, 422, 423, 424, 425, 426, 427, 428,
             429, 432, 440, 442, 443, 444, 445, 446, 447, 448, 449, 460, 461, 462, 463, 464, 465,
-            466, 470, 471, 480, 481, 482, 483, 484,
+            466, 470, 471, 480, 481, 482, 483, 484, 485,
         ] {
             assert!(
                 is_stateful_opcode(opcode),
@@ -2017,6 +2017,57 @@ mod tests {
         .expect("evaluate Gear-2 Laplace candidate");
         assert!((gear2_output - 2.65).abs() <= 32.0 * f64::EPSILON);
         assert!(session.take_error().is_none());
+    }
+
+    #[test]
+    fn framed_integral_tangent_tracks_its_column_and_delegates_without_a_frame() {
+        use crate::vm::{
+            PeriodicOperatorAxis, PeriodicOperatorFrame, PeriodicOperatorKind, PeriodicOperatorSite,
+        };
+
+        let mut context = VmContext::with_states(0, 1);
+        context
+            .try_set_integration_coefficients(IntegrationCoefficients::backward_euler(0.5).unwrap())
+            .unwrap();
+        let mut session = WasmJitRuntimeSession::new(context);
+        let value = evaluate_helper_with_session(
+            442,
+            0,
+            0,
+            0,
+            [2.0, 5.0, 0.0, 0.0, 0.0],
+            &[],
+            Some(&mut session),
+        )
+        .unwrap();
+        // On the first step the derivative is dIC + dt * dInput.
+        let terms = [value, 0.5, 0.25, 3.0];
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 1, 0, &terms, &mut session),
+            Ok(0.5)
+        );
+
+        let site = PeriodicOperatorSite {
+            kind: PeriodicOperatorKind::Integral,
+            slot: 0,
+        };
+        let mut frame = PeriodicOperatorFrame::new([site].into(), [].into());
+        frame.prepare(&[value], Some(0));
+        session.context_mut().periodic_frame = Some(Box::new(frame));
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 1, 0, &terms, &mut session),
+            Ok(1.0)
+        );
+        let record = &session.context().periodic_frame.as_ref().unwrap().record;
+        let key = (0, PeriodicOperatorAxis::Node(3));
+        assert_eq!(record.input_partials[&key], 0.5);
+        assert_eq!(record.initial_condition_partials[&key], 0.25);
+
+        // A slot packed into the operator word must not alias the integral.
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 9, 0, &terms, &mut session),
+            Err(HelperError::StatefulRuntimeFailed)
+        );
     }
 
     #[test]
