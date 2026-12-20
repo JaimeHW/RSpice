@@ -72,6 +72,7 @@ mod paths;
 mod repetition;
 mod sdf;
 mod threads;
+use super::paged::Paged;
 pub(crate) use coupled::DeferredHost;
 use coupled::ExchangeHost;
 use coupled::NoActiveParticipant;
@@ -590,9 +591,9 @@ pub struct DigitalHost {
     event_updates: BTreeMap<u64, EventCapture>,
     expression_updates: BTreeMap<u64, DigitalDeferredUpdate>,
     expression_processes: BTreeMap<u64, usize>,
-    event_waiters: Vec<BTreeSet<u64>>,
+    event_waiters: Paged<BTreeSet<u64>>,
     event_candidates: Vec<u64>,
-    slots: Vec<ProcessSlot>,
+    slots: Paged<ProcessSlot>,
     /// Child slots whose thread has ended, reused lowest first so that slot
     /// numbers, and with them same-tick order, are deterministic.
     free_threads: BTreeSet<usize>,
@@ -604,7 +605,7 @@ pub struct DigitalHost {
     /// batch skips it. Empty outside a batch, so never in a checkpoint.
     withdrawn: BTreeSet<usize>,
     /// Net to waiting-process index, ascending within each net.
-    waiters: Vec<Vec<usize>>,
+    waiters: Paged<Vec<usize>>,
     /// Processes deferred to the inactive region, in the order they deferred.
     inactive: Vec<usize>,
     /// Read barriers in encounter order, serviced before later HDL regions.
@@ -876,7 +877,7 @@ impl DigitalHost {
             event_updates: BTreeMap::new(),
             expression_updates: BTreeMap::new(),
             expression_processes: BTreeMap::new(),
-            event_waiters: vec![BTreeSet::new(); plan.signals.len()],
+            event_waiters: vec![BTreeSet::new(); plan.signals.len()].into(),
             event_candidates: Vec::new(),
             store: DigitalSignalStore::from_plan(Arc::clone(&plan)),
             scheduler,
@@ -885,7 +886,7 @@ impl DigitalHost {
             free_threads: BTreeSet::new(),
             disabling: None,
             withdrawn: BTreeSet::new(),
-            waiters: vec![Vec::new(); plan.signals.len()],
+            waiters: vec![Vec::new(); plan.signals.len()].into(),
             inactive: Vec::new(),
             analog_ready: None,
             analog_waiters: Vec::new(),

@@ -996,11 +996,11 @@ impl<T: Clone> MixedCell<T> {
     /// [`Self::make_mut`], refilling `spare` instead of allocating when the
     /// payload is shared.
     ///
-    /// The copy is still a whole copy: `clone_from` overwrites every field
-    /// with the shared payload's, so the image this produces is the one
-    /// [`Self::make_mut`] produces and is counted the same way. What it saves
-    /// is the allocator — the queues and tables of the image a trial left
-    /// behind a moment ago are refilled rather than freed and asked for again.
+    /// The image this produces is the one [`Self::make_mut`] produces, and is
+    /// counted the same way. What it saves is the copying: the queues of the
+    /// image a trial left behind a moment ago are refilled rather than freed
+    /// and asked for again, and a table held in pages (`paged.rs`) takes
+    /// only the pages the two images no longer share.
     #[inline]
     fn make_mut_recycling(&mut self, spare: &mut MixedSpare<T>) -> &mut T {
         if Arc::get_mut(&mut self.0).is_none()

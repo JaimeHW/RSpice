@@ -76,6 +76,7 @@ pub mod host;
 #[cfg(test)]
 mod linked_tests;
 mod mixed;
+mod paged;
 #[doc(hidden)]
 pub mod store;
 #[cfg(test)]

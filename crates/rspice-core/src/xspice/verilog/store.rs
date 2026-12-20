@@ -92,6 +92,7 @@ pub(crate) use overrides::OverridesImage;
 mod traces;
 pub(crate) use traces::TraceSource;
 mod bindings;
+use super::paged::Paged;
 use bindings::ConnectedBits;
 #[doc(hidden)]
 pub use bindings::{DigitalBitChange, DigitalBitConnection, ExternalBitDriverId};
@@ -360,7 +361,7 @@ pub(crate) struct DigitalSignalStore {
     /// Satisfied automatic waits interleaved by the number of signal
     /// transitions preceding the local write in this dispatch.
     frame_wakes: Vec<(usize, u64)>,
-    expression_inputs: Vec<BTreeSet<u64>>,
+    expression_inputs: Paged<BTreeSet<u64>>,
     expression_scratch: DigitalEvalScratch,
     /// Every resolution function the plan declares, made ready to run and
     /// held in resolver id order (IEEE 1800-2017 section 6.6.7). Empty for
@@ -381,20 +382,20 @@ pub(crate) struct DigitalSignalStore {
     /// live, and paying a zero-width value for a real net is cheaper than a
     /// second index from signal id to real slot that could disagree with this
     /// one.
-    values: Vec<FourStateValue>,
+    values: Paged<FourStateValue>,
     /// Current value of every real net (Verilog-AMS LRM 2.4 section 3.7), in
     /// the same signal space and read only for a signal the plan calls real.
-    reals: Vec<RealSlot>,
+    reals: Paged<RealSlot>,
     /// What each signal carries, cached from the plan.
-    kinds: Vec<DigitalSignalKind>,
+    kinds: Arc<[DigitalSignalKind]>,
     /// Declared width per signal, cached so a hot path does not walk the plan.
-    widths: Vec<u32>,
+    widths: Arc<[u32]>,
     /// Whether each signal is a variable (`reg`) rather than a net.
-    variables: Vec<bool>,
+    variables: Arc<[bool]>,
     /// Contributions, grouped by net. Indexed through [`Self::spans`].
     contributions: Vec<Contribution>,
     /// Each net's slice of [`Self::contributions`].
-    spans: Vec<DriverSpan>,
+    spans: Arc<[DriverSpan]>,
     /// Nonblocking and otherwise deferred updates, in the order they were
     /// evaluated. The host partitions them by region when it drains.
     deferred: Vec<ReadyUpdate>,
@@ -934,13 +935,13 @@ impl DigitalSignalStore {
             bridged,
             charge,
             connected_reals,
-            values,
-            reals,
-            kinds,
-            widths,
-            variables,
+            values: values.into(),
+            reals: reals.into(),
+            kinds: kinds.into(),
+            widths: widths.into(),
+            variables: variables.into(),
             contributions,
-            spans,
+            spans: spans.into(),
             deferred: Vec::new(),
             deferred_ordered: true,
             event_captures: Vec::new(),
@@ -963,7 +964,7 @@ impl DigitalSignalStore {
             external_batch: None,
             expression_waits: BTreeMap::new(),
             frame_wakes: Vec::new(),
-            expression_inputs: vec![BTreeSet::new(); count],
+            expression_inputs: vec![BTreeSet::new(); count].into(),
             expression_scratch: DigitalEvalScratch::new(),
             real_resolvers,
             resolver_failure: OnceLock::new(),

@@ -119,14 +119,14 @@ pub(super) struct ConnectedBits {
     topology: Arc<BitTopology>,
     /// Each net's value as its receivers, the design's and XSPICE's, see it:
     /// every driver resolved, but on a segregated net the converter's drive.
-    resolved: Vec<DigitalValue>,
-    external_values: Vec<DigitalValue>,
-    other_driver_values: Vec<DigitalValue>,
+    resolved: Paged<DigitalValue>,
+    external_values: Paged<DigitalValue>,
+    other_driver_values: Paged<DigitalValue>,
     /// Each net's drivers as the driver access functions read them, at the
     /// last resolution, for a net with `driver_update` counters; empty for
     /// every other net.
-    driver_values: Vec<Vec<(i8, i8)>>,
-    pending: Vec<Option<FourStateValue>>,
+    driver_values: Paged<Vec<(i8, i8)>>,
+    pending: Paged<Option<FourStateValue>>,
     touched: Vec<DigitalSignalId>,
 }
 
@@ -210,10 +210,10 @@ impl ConnectedBits {
         }
         Ok(BitCheckpoint {
             topology: super::checkpoint::fingerprint(self.topology.as_ref())?,
-            resolved: self.resolved.clone(),
-            external: self.external_values.clone(),
-            other_drivers: self.other_driver_values.clone(),
-            driver_values: self.driver_values.clone(),
+            resolved: self.resolved.to_vec(),
+            external: self.external_values.to_vec(),
+            other_drivers: self.other_driver_values.to_vec(),
+            driver_values: self.driver_values.to_vec(),
         })
     }
 
@@ -227,22 +227,21 @@ impl ConnectedBits {
             return Err("bit checkpoint topology or dimensions differ".into());
         }
         let mut restored = Self::fresh(Arc::clone(&self.topology));
-        restored.resolved.clone_from(&image.resolved);
-        restored.external_values.clone_from(&image.external);
-        restored
-            .other_driver_values
-            .clone_from(&image.other_drivers);
-        restored.driver_values.clone_from(&image.driver_values);
+        restored.resolved = image.resolved.clone().into();
+        restored.external_values = image.external.clone().into();
+        restored.other_driver_values = image.other_drivers.clone().into();
+        restored.driver_values = image.driver_values.clone().into();
         Ok(restored)
     }
 
     fn fresh(topology: Arc<BitTopology>) -> Self {
         Self {
-            resolved: vec![DigitalValue::high_z(); topology.nets.len()],
-            external_values: vec![DigitalValue::high_z(); topology.external_sources.len()],
-            other_driver_values: vec![DigitalValue::high_z(); topology.external_sources.len()],
-            driver_values: vec![Vec::new(); topology.nets.len()],
-            pending: vec![None; topology.by_signal.len()],
+            resolved: vec![DigitalValue::high_z(); topology.nets.len()].into(),
+            external_values: vec![DigitalValue::high_z(); topology.external_sources.len()].into(),
+            other_driver_values: vec![DigitalValue::high_z(); topology.external_sources.len()]
+                .into(),
+            driver_values: vec![Vec::new(); topology.nets.len()].into(),
+            pending: vec![None; topology.by_signal.len()].into(),
             touched: Vec::new(),
             topology,
         }

@@ -8,6 +8,12 @@
 //! `*self = source.clone()`, a fresh allocation for every queue, table and
 //! index below and a free for every one it replaces.
 //!
+//! The tables as long as the design — each signal's value, waiters and bits,
+//! each thread's slot — are held in pages ([`super::super::paged::Paged`]).
+//! The image a trial left behind shares every page with the one it is
+//! refilled from except those either has written since, so a refill costs
+//! what the last trial wrote rather than the size of the design.
+//!
 //! Both methods destructure the host, so a field added to it does not compile
 //! until it has been placed here.
 
