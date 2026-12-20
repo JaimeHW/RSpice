@@ -175,11 +175,15 @@ struct EventLocation {
 }
 
 impl CompareResult {
+    fn record_problem(&mut self, problem: String) {
+        if self.problems.len() < 100 {
+            self.problems.push(problem);
+        }
+    }
+
     fn problem(&mut self, waived: bool, option: &'static str, problem: String) {
         if !waived {
-            if self.problems.len() < 100 {
-                self.problems.push(problem);
-            }
+            self.record_problem(problem);
         } else {
             self.waived_count += 1;
             if self.waived_problems.len() < 10 {

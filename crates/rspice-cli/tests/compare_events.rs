@@ -94,6 +94,47 @@ fn scoped_aliases_and_vector_ranges_identify_one_timeline() {
 }
 
 #[test]
+fn selection_excludes_unrelated_alias_conflicts_but_cannot_approve_them() {
+    let dir = test_dir("unselected_alias");
+    let result = dir.join("result.vcd");
+    let golden = dir.join("golden.vcd");
+    let declarations = format!("{CLOCK}\n$var wire 1 @ a $end\n$var wire 1 @ b $end");
+    let original = dump(&declarations, "#0\n0!\n0@\n#2\n1!");
+    std::fs::write(&golden, &original).unwrap();
+    std::fs::write(
+        &result,
+        dump(
+            &declarations.replace("@ b", "% b"),
+            "#0\n0!\n0@\n1%\n#2\n1!",
+        ),
+    )
+    .unwrap();
+    let selected = compare(&result, &golden, &["--variables", "clk"]);
+    assert!(selected.status.success(), "{selected:?}");
+    for args in [&[][..], &["--variables", "clk", "--bless"][..]] {
+        let output = compare(&result, &golden, args);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&golden).unwrap(), original);
+    }
+}
+
+#[test]
+fn missing_event_assignment_diagnostics_are_bounded() {
+    let dir = test_dir("missing_events");
+    let result = dir.join("result.vcd");
+    let mut declarations = CLOCK.to_string();
+    for index in 0..300 {
+        declarations.push_str(&format!("\n$var wire 1 i{index} a{index} $end"));
+    }
+    std::fs::write(&result, dump(&declarations, "#0\n1!")).unwrap();
+    let output = compare(&result, &result, &[]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["problems"].as_array().unwrap().len(), 100);
+    assert_eq!(report["coverage"]["untested"]["count"], 300);
+}
+
+#[test]
 fn approval_preserves_missing_or_shorter_reference_timelines() {
     let dir = test_dir("event_approval");
     let candidate = dir.join("candidate.vcd");

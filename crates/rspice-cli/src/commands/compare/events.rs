@@ -136,6 +136,9 @@ pub(super) fn compare(
     let mut assigned = HashSet::new();
     let names = vcd_io::column_names(golden);
     for (i, expected) in golden.signals.iter().enumerate() {
+        if !selected[i] && !args.bless {
+            continue;
+        }
         let scoped = expected.variables[0].scoped_name();
         let mut found = None;
         for variable in &expected.variables {
@@ -161,7 +164,7 @@ pub(super) fn compare(
                 if args.bless {
                     return Err(CliError::VerificationFailed { message });
                 }
-                report.problems.push(message);
+                report.record_problem(message);
             }
         }
         let Some(candidate) = found else { continue };
@@ -175,7 +178,7 @@ pub(super) fn compare(
                 return Err(CliError::VerificationFailed { message });
             }
             if selected[i] {
-                report.problems.push(message);
+                report.record_problem(message);
             }
             continue;
         }
@@ -188,9 +191,7 @@ pub(super) fn compare(
             continue;
         }
         if actual.changes.is_empty() || expected.changes.is_empty() {
-            report
-                .problems
-                .push(format!("signal '{scoped}' has no recorded assignments"));
+            report.record_problem(format!("signal '{scoped}' has no recorded assignments"));
             report.coverage.untested.add(&scoped);
             continue;
         }
@@ -214,9 +215,7 @@ pub(super) fn compare(
         }
     }
     if report.num_signals == 0 {
-        report
-            .problems
-            .push("no dependent signals matched the requested comparison".into());
+        report.record_problem("no dependent signals matched the requested comparison".into());
     }
     report.passed &= report.problems.is_empty();
     Ok(report)
