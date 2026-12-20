@@ -5,6 +5,7 @@ use super::{
     SimulationError, SpiceDialect, Value,
 };
 
+pub(super) mod accuracy;
 mod held_capacitors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11834,6 +11834,35 @@ impl Engine {
                 // two clean accepted points before the truncation estimators
                 // can difference them meaningfully.
                 || lte_warmup_skips > 0;
+            if analysis_first_step_pending
+                && effective_companion_method == IntegrationMethod::BackwardEuler
+                && t == 0.0
+                && self.config.spice_dialect == SpiceDialect::BestAvailable
+                && locked_grid.is_none()
+                && !physical_event
+                && !landed_device_event
+                && (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
+            {
+                let trial = startup::accuracy::FirstInterval {
+                    circuit: &circuit,
+                    solution: &new_solution,
+                    dt,
+                    side: trial_source_side,
+                    replay_allowed: !at_breakpoint
+                        && !has_linear_events
+                        && transient_noise.is_none(),
+                    gmin: transient_baseline_diag_gmin,
+                };
+                if let Some(retry_dt) =
+                    trial.retry(self, &mut matrix, timestep.hard_min_dt(), abort)?
+                {
+                    self.record_convergence(|quality| quality.record_timestep_reduction());
+                    timestep.force_step(retry_dt);
+                    restore_rejected_transient_nonlinear_state!();
+                    total_trunc_nanos += truncation_phase_start.elapsed().as_nanos();
+                    continue;
+                }
+            }
             // Xyce OneStep/Gear12 uses ck*WRMS(x_candidate-x_predictor) as
             // its sole compact-device LTE authority.  Its DAE-Q norm is
             // calculated for diagnostics but is not returned by

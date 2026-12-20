@@ -14,6 +14,7 @@ mod energy_ledger;
 mod inductor_ic_start;
 mod monte_carlo_checkpoint_identity;
 mod source_limits;
+mod startup_accuracy;
 mod steady_state;
 mod step_ceiling;
 mod timestep_sequence;
