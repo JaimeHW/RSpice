@@ -324,11 +324,21 @@ impl CircuitData {
             (&r.conductances, self.global_shunt_conductance)
         };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
-        let mut max = 0.0_f64;
-        scan_magnitudes(conductances, abort, |g| {
-            min = min.min(g);
-            max = max.max(g);
-        })?;
+        let max = if let [g] = conductances.as_slice() {
+            // A lone link cannot obscure another resistor. Its only
+            // possible weak loads are the shunt and the sources below.
+            if *g == 0. || !g.is_finite() {
+                return Ok(());
+            }
+            g.abs()
+        } else {
+            let mut max = 0.0_f64;
+            scan_magnitudes(conductances, abort, |g| {
+                min = min.min(g);
+                max = max.max(g);
+            })?;
+            max
+        };
 
         let mut weakest = Vec::new();
         self.weak_current_loads(excitation, max, &mut min, &mut weakest, abort)?;
@@ -433,6 +443,18 @@ impl CircuitData {
         if r.is_empty() {
             return Ok(());
         }
+        // A grounded resistor has no mutual stamp. With just one resistor
+        // we can exclude it before inspecting any source or sweep columns.
+        if let [stamp] = r.stamps.as_slice() {
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            if p == 0
+                || n == 0
+                || p == n
+                || (self.voltage_sources.is_empty() && !self.has_global_shunt())
+            {
+                return Ok(());
+            }
+        }
         // Keep DC and AC scales separate. They never share a diagonal.
         let mut promote = Vec::new();
         let mut held = None;
@@ -446,7 +468,14 @@ impl CircuitData {
             &mut promote,
             abort,
         )?;
-        self.vulnerable_links(Excitation::Ac, &mut held, &mut promote, abort)?;
+        // The open-terminal check uses the DC voltage. A lone link has
+        // no AC comparison left without a current drive or an AC shunt.
+        if r.len() > 1
+            || !self.current_sources.is_empty()
+            || self.global_shunt_conductance != self.large_signal_shunt_conductance
+        {
+            self.vulnerable_links(Excitation::Ac, &mut held, &mut promote, abort)?;
+        }
         promote.sort_unstable();
         promote.dedup();
         if promote.is_empty() {
