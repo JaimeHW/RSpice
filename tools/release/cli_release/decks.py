@@ -20,6 +20,10 @@ def interface(suite):
     with suite.case("version") as c:
         suite.tool = version(c.invoke("--version", config=None))
         require(suite.expected.items() <= suite.tool.items(), f"expected {suite.expected}")
+        lines = c.invoke("--version --verbose", config=None).splitlines()
+        require(version(lines[0]) == suite.tool, "verbose identity changed the version line")
+        state = "enabled" if suite.build == "catalog" else "disabled"
+        require(f"generated-veriloga-catalog: {state}" in lines, "incorrect verbose feature state")
     with suite.case("health") as c:
         doc = c.json("health --json", None)
         require(doc["ready"] is True and doc["status"] == "ready" and doc["mode"] == "readiness",
@@ -40,6 +44,13 @@ def interface(suite):
                 "capabilities must describe study input v2")
         require(caps["generated_veriloga_catalog"] is (suite.build == "catalog"),
                 "advertised catalog differs from selected build")
+        require(caps["study"] == dict(input_version=2, result_version=1, summary_version=1),
+                "study input and retained results have separate contracts")
+        pz = next(w for w in caps["workflows"] if w["id"] == "pz-study")
+        require(pz["methods"]["delay-pade"]["status"] == "approximate", "incorrect delay scope")
+        models = caps["generated_veriloga_models"]
+        require(("bsimsoi_va" in models["names"]) is (suite.build == "catalog"),
+                "model inventory disagrees with the B4SOI fixture")
     with suite.case("run_help") as c:
         help_text = c.invoke("run --help")
         for token in ("--summary", "--report-format", "--allow-failed-meas", "--allow-nonfinite",
@@ -81,6 +92,34 @@ def interface(suite):
                 manual = (ROOT / path).read_text(encoding="utf8")
                 forbidden = r"rspice models\b" if name == "models" else r"(?<![\w-])--meas(?![\w-])"
                 require(not re.search(forbidden, manual), f"{path} still advertises {command}")
+    with suite.case("docs") as c:
+        caps = c.json("capabilities --json", "rspice.capabilities")
+        for path in ("README.md", "crates/rspice-cli/README.md"):
+            manual = (ROOT / path).read_text(encoding="utf8")
+            table = manual.split("<!-- CLI commands from Clap -->")[1].split("<!-- end CLI commands -->")[0]
+            require(re.findall(r"(?m)^\| `(?:rspice )?([\w-]+)`", table) == caps["commands"],
+                    f"{path} command inventory differs from executable")
+            for term in ("--features generated-veriloga-catalog", "--version --verbose",
+                         "--models --json", "--meas-file"):
+                require(term in manual, f"{path} missing {term}")
+        config = manual.split("## Configuration file")[1].split("```toml")[1].split("```")[0]
+        require(not re.search(r"(?m)^max_timestep\s*=", config), "maximum timestep defaults to unset")
+        c.write("documented.toml", config)
+        help_text = c.invoke("run --help")
+        for heading in ("Solver", "HDL", "RF and analog analyses", "Verification exceptions",
+                        "Storage and output", "Reporting", "Diagnostics"):
+            require(f"{heading}:" in help_text, f"missing help group {heading}")
+        deck = re.search(r"(?ms)^  (\* RC circuit.*?^  \.end)$", help_text).group(1)
+        c.write("demo.cir", deck.replace("\n  ", "\n") + "\n")
+        local, ci = re.findall(r"(?m)^  rspice (run demo\.cir .*)$", help_text)
+        c.invoke(local, config="documented.toml")
+        require(c.read("demo.csv").startswith("time,"), "local example did not write CSV")
+        c.invoke(ci, config="documented.toml")
+        require(c.document(c.out)["passed"] and "PEAK" in c.read("checks.xml"), "invalid CI example")
+        require("version 2" in c.invoke("study --help"), "study help does not name schema version")
+        for shell in ("bash", "zsh", "fish", "elvish", "powershell"):
+            script = c.invoke("completions " + shell)
+            require(all(name in script for name in caps["commands"]), f"incomplete {shell} completions")
 
 
 def protection(suite):
