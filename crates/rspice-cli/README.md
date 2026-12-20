@@ -30,6 +30,9 @@ Keep `rspice --version --verbose` and `rspice capabilities --json` with
 each CI job. They identify the tested commit, target, profile, compiled
 models and catalog feature.
 
+* To [preview a job](#plan-a-run-in-ci), use `--isolated run DECK --dry-run`.
+  Check that `plan_digest` agrees with the execution summary. A plan can
+  identify work whose outputs depend on simulation.
 * Require exit 0. Verification includes assertions, HDL failures, missing
   checks and implicit operating-point checks. A solved deck can still fail.
 * For [version 7 summaries](schemas/run-summary-v7.schema.json), check
@@ -56,9 +59,14 @@ a waiver. Run it from the repository root with the selected binary on PATH.
 import json
 import subprocess
 
-command = ["rspice", "run", "crates/rspice-cli/tests/fixtures/cli_release/meas_pass.cir",
+command = ["rspice", "--isolated", "--shipped-limits", "run",
+           "crates/rspice-cli/tests/fixtures/cli_release/meas_pass.cir",
            "--no-store", "--summary", "-"]
+plan = json.loads(subprocess.check_output(command + ["--dry-run"]))
 receipt = json.loads(subprocess.check_output(command))
+if (plan["schema"] != "rspice.run.plan" or plan["schema_version"] != 1
+        or plan["plan_digest"] != receipt["plan_digest"]):
+    raise SystemExit("expected the planned job")
 if (receipt["schema"] != "rspice.run.summary" or receipt["schema_version"] != 7
         or receipt["accepted"] is not True or receipt["raw_passed"] is not True
         or receipt["counts"]["verified"] != 1):
@@ -1402,6 +1410,7 @@ parameters, and `ports` describes each header port):
 | `rspice.info` | `info --json` |
 | `rspice.comparison` | `compare --json` |
 | `rspice.compile_va` | `compile-va -o` |
+| `rspice.run.plan` | `run --dry-run` |
 | `rspice.hdl.summary` | `hdl run --summary` |
 | `rspice.capabilities` | `capabilities --json` |
 | `rspice.measurements` | `run --meas-file` in JSON |
