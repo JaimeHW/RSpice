@@ -36,6 +36,7 @@ mod ddt_history;
 mod delay;
 mod pole_zero;
 pub use ddt_history::DdtHistory;
+pub use delay::DelayDriver;
 pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
 
 use crate::canonical_ir::CanonicalIrArtifact;
@@ -5211,6 +5212,16 @@ impl VerilogADevice {
         Ok(())
     }
 
+    /// Conservatively mark every delay at a source corner before validation.
+    /// Circuit hosts with input dependencies use [`Self::stage_delay_corners`].
+    pub fn mark_accepted_source_corner(&mut self) {
+        if self.context.analysis_type == 2 {
+            for buffer in &mut self.context.delay_buffers {
+                buffer.declare_candidate_corner();
+            }
+        }
+    }
+
     /// Whether the module holds an `absdelay`, the one operator the corners
     /// of the circuit's sources matter to
     /// ([`Self::stage_delay_corners`]).
@@ -5261,7 +5272,7 @@ impl VerilogADevice {
     pub fn validate_advance_state(&self) -> Result<(), VmError> {
         self.validate_initialization_ready()?;
         self.validate_discontinuity_state()?;
-        self.context.validate_advance_state()
+        self.context.validate_acceptance(self.delay_inputs.is_some())
     }
 
     fn validate_initialization_ready(&self) -> Result<(), VmError> {

@@ -5013,40 +5013,71 @@ impl CircuitData {
     /// Say whether the transient point about to be accepted lies on a corner
     /// of the circuit's sources, which an input an `absdelay` reads may
     /// share: the delay then lands a time point on its arrival.
-    pub(crate) fn set_veriloga_source_corner(&mut self, time: Value, at_corner: bool) {
+    pub(crate) fn set_veriloga_source_corner(
+        &mut self,
+        time: Value,
+        at_corner: bool,
+    ) -> Result<(), crate::SimulationError> {
         #[cfg(feature = "veriloga")]
         {
-            let arrival = self
-                .veriloga_analog_devices()
-                .any(|device| device.delay_arrives_at(time));
+            let mut arrival = false;
+            for device in self.veriloga_analog_devices() {
+                arrival |= device.delay_arrives_at(time).map_err(|error| {
+                    crate::SimulationError::Circuit(format!(
+                        "Verilog-A delay arrival in '{}': {error}",
+                        device.name
+                    ))
+                })?;
+            }
             self.veriloga_devices.set_source_corner(at_corner, arrival);
         }
         #[cfg(not(feature = "veriloga"))]
         let _ = (time, at_corner);
+        Ok(())
     }
 
     /// An independent voltage source to ground fixes its node regardless of
     /// other delays. A node in the rest of the circuit may carry feedback.
-    pub(crate) fn plan_veriloga_delay_inputs(&mut self) {
+    pub(crate) fn plan_veriloga_delay_inputs(&mut self, stop: f64) {
+        #[cfg(not(feature = "veriloga"))]
+        let _ = stop;
         #[cfg(feature = "veriloga")]
         {
-            let mut driven = std::collections::HashSet::from([0]);
-            for (&pos, &neg) in self
+            use crate::netlist::SourceSpec;
+            use rspice_veriloga::device::DelayDriver;
+            let mut driven = std::collections::HashMap::from([(0, DelayDriver::Constant(0.0))]);
+            for (i, (&pos, &neg)) in self
                 .voltage_sources
                 .node_pos
                 .iter()
                 .zip(&self.voltage_sources.node_neg)
+                .enumerate()
             {
                 if pos == 0 || neg == 0 {
-                    driven.insert(pos.max(neg));
+                    let drive = match &self.voltage_sources.source_specs[i] {
+                        Some(SourceSpec::Pwl {
+                            points,
+                            delay: 0.0,
+                            repeat_from: None,
+                        }) if neg == 0 => DelayDriver::Pwl(points),
+                        None | Some(SourceSpec::Dc(_) | SourceSpec::DcAc { .. }) => {
+                            DelayDriver::Constant(if neg == 0 {
+                                self.voltage_sources.dc_values[i]
+                            } else {
+                                -self.voltage_sources.dc_values[i]
+                            })
+                        }
+                        _ => DelayDriver::Independent,
+                    };
+                    driven.insert(pos.max(neg), drive);
                 }
             }
-            let pinned = |node| driven.contains(&node);
+            let pinned = |node| driven.get(&node).copied().unwrap_or(DelayDriver::Circuit);
             for device in self.veriloga_devices.iter_mut() {
-                device.plan_delay_inputs(pinned);
+                device.plan_delay_inputs(stop, pinned);
             }
             for host in &mut self.mixed_signal_hosts {
-                host.plan_delay_inputs(pinned);
+                host.plan_delay_inputs(stop, pinned);
             }
         }
     }

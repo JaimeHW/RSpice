@@ -1465,6 +1465,10 @@ impl VmContext {
 
     /// Validate every fallible accepted-state action without mutating the VM.
     pub(crate) fn validate_advance_state(&self) -> Result<(), VmError> {
+        self.validate_acceptance(false)
+    }
+
+    pub(crate) fn validate_acceptance(&self, planned_delays: bool) -> Result<(), VmError> {
         if let Some(journal) = &self.analog_effects {
             journal
                 .validate_candidate()
@@ -1582,6 +1586,11 @@ impl VmContext {
             })?;
         }
         for (index, buffer) in self.delay_buffers.iter().enumerate() {
+            if planned_delays && self.analysis_type == 2 && buffer.unresolved_bounded_clock() {
+                return Err(invalid(format!(
+                    "absdelay site {index} cannot certify the moving delay trajectory. Use an instance constant or affine time or inline PWL control."
+                )));
+            }
             buffer
                 .validate_commit(time)
                 .map_err(|error| invalid(format!("delay {index} commit failed: {error}")))?;

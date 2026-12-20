@@ -2699,9 +2699,13 @@ impl MixedSignalHost {
         &self.analog
     }
 
-    pub(crate) fn plan_delay_inputs(&mut self, driven: impl Fn(usize) -> bool) {
+    pub(crate) fn plan_delay_inputs<'a>(
+        &mut self,
+        stop: f64,
+        driven: impl Fn(usize) -> rspice_veriloga::device::DelayDriver<'a>,
+    ) {
         if self.analog.has_delays() {
-            self.analog.make_mut().plan_delay_inputs(driven);
+            self.analog.make_mut().plan_delay_inputs(stop, driven);
         }
     }
 

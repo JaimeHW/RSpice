@@ -566,6 +566,64 @@ endmodule"#,
     }
 }
 
+#[test]
+fn delayed_moving_read_head_crosses_the_same_pulse_in_both_directions() {
+    let source = Source::new(
+        r#"`timescale 1ps/1ps
+module moving(d,y,z);
+ inout d,y,z; electrical d,y,z;
+ reg k=0;
+ initial begin #2400 k=1; #100 k=0; end
+ analog begin
+   V(y)<+absdelay(k,V(d)*1n,4n);
+   V(z)<+absdelay(k,1n+0.25*$abstime,4n);
+ end
+endmodule"#,
+    );
+    let deck=Netlist::parse(&format!(
+        "* nonmonotonic transport\n.va \"{}\" module=moving\nX1 d y z moving\nVd d 0 PWL(0 1 4n 1 5n 3 7n 3)\nRy y 0 1k\nRz z 0 1k\n.end\n",
+        source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 7e-9, 500e-12).unwrap();
+    // t - td runs through 2.4..2.5 ns forwards, backwards, then forwards.
+    for (t, value) in [
+        (3.4, 0.),
+        (3.5, 1.),
+        (4.5, 0.),
+        (4.6, 1.),
+        (5.4, 0.),
+        (5.5, 1.),
+    ] {
+        let v = endpoint(&result, "y", t * 1e-9);
+        assert!((v - value).abs() < 1e-8, "at {t} ns y={v}");
+    }
+    for (t, value) in [(3.4 / 0.75, 0.), (3.5 / 0.75, 1.)] {
+        assert!((endpoint(&result, "z", t * 1e-9) - value).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn delayed_uncertified_trajectory_is_diagnosed() {
+    let source = Source::new(
+        r#"module uncertain(d,y);
+ inout d,y; electrical d,y;
+ analog V(y)<+absdelay(V(d),1n+1p*V(d)*V(d),4n);
+endmodule"#,
+    );
+    let deck=Netlist::parse(&format!(
+        "* nonlinear duration\n.va \"{}\" module=uncertain\nX1 d y uncertain\nVd d 0 PWL(0 1 4n 2)\nRy y 0 1k\n.end\n",
+        source.path()
+    )).unwrap();
+    let message = Engine::default()
+        .run_tran(&deck, 7e-9, 500e-12)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("absdelay") && message.contains("trajectory"),
+        "{message}"
+    );
+}
+
 /// Save immediately at each edge with a pending right limit. The restart
 /// must keep the integral up to the edge and the event assignment after it.
 #[test]

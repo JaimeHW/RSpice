@@ -105,7 +105,10 @@ impl DelayBuffer {
             return Ok(None);
         };
         let Some(delay) = self.configuration.and_then(|c| self.clock_delay(c)) else {
-            unreachable!("fixed arrival validated by next_discontinuity_after")
+            return Ok(Some(DelayEventArrival {
+                time: arrival,
+                order: DelayEventOrder::Unknown,
+            }));
         };
         let previous = DelayTarget::new(time, delay);
         let target = DelayTarget::new(arrival, delay);
