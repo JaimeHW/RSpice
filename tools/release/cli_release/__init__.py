@@ -1,0 +1,22 @@
+"""Black-box acceptance checks for an explicit RSpice executable."""
+
+# Independent of the drivers. Removing a check or accidentally reusing a name
+# must fail qualification, even if all remaining commands report success.
+NAMES = """
+version health capabilities run_help stdin output_dash quickstart quick_convert
+quick_compare timeout check_timings_alias run_timings_alias timings_result_alias
+normal_result_alias missing_timings_directory delay_min delay_typ delay_max
+paths_default paths_override transcript_alias rail step_implicit step_explicit
+unsupported_only unsupported_beside_op unsupported_step meas_fail meas_pass
+hdl_error rail_tap hdl_error_tap meas_fail_tap corners_1 corners_2 duplicate_cases
+strict reuse_good reuse_bad vcd_xx vcd_01 vcd_xz vcd_names catalog models
+meas_flag study_v1 study_v2 study_assert temp_flag temp_deck temp_env define_override
+define_literal dc_ascending dc_descending dc_derived check_control.cir
+run_control.cir check_tb.v run_tb.v wrapped_hdl converter_warnings timing_default
+timing_override fatal_plain fatal_file parallel_0 parallel_1 parallel_2 parallel_3
+parallel_4 parallel_5 axis_bless axis_compare select_convert select_compare noise
+noise_auto noise_totals event_run event_bless event_recheck chunk_run cap_csv
+cap_store cap_compare partial_bless step_convert extract_rc_step extract_steps
+step_compare sweep_perf
+""".split()
+IDS = {name: f"CLI{i:03}" for i, name in enumerate(NAMES, 1)}

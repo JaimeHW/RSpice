@@ -1,0 +1,223 @@
+"""Isolated execution, machine record identity and the frozen case inventory."""
+
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import IDS, NAMES
+
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "crates/rspice-cli/tests/fixtures/cli_release"
+LTSPICE = ROOT / "crates/rspice-core-base/tests/fixtures/ltspice"
+CAPTURE_LIMIT = 2 << 20
+CATEGORY = {2: "usage", 3: "verification", 65: "netlist", 66: "input_not_found",
+            69: "capability", 73: "output_commit", 74: "io", 75: "resource_limit",
+            80: "simulation", 124: "timeout"}
+
+
+def require(condition, message):
+    # These checks must also execute under python -O.
+    if not condition:
+        raise ValueError(message)
+
+
+def number(value):
+    require(type(value) in (int, float) and math.isfinite(value), f"invalid number {value!r}")
+    return value
+
+
+def near(value, expected, tolerance=1e-12):
+    require(abs(number(value) - expected) <= tolerance, f"expected {expected}, got {value!r}")
+
+
+def decode(text):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(pairs) == len(obj), "duplicate JSON field")
+        return obj
+
+    doc = json.loads(text, object_pairs_hook=unique, parse_constant=lambda s: number(float(s)),
+                     parse_float=lambda s: number(float(s)))
+    require(isinstance(doc, dict) and doc, "expected a nonempty JSON object")
+    return doc
+
+
+def version(line):
+    match = re.fullmatch(
+        r"rspice (?P<version>\S+) \((?P<target>[\w.-]+), (?P<profile>\w+) build, "
+        r"commit (?P<commit>[a-f0-9]{40})\)\n?", line
+    )
+    require(match, f"invalid --version {line[:200]!r}")
+    return {"name": "rspice", **match.groupdict()}
+
+
+def digest(path):
+    state = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            state.update(chunk)
+    return state.hexdigest()
+
+
+def execute(command, folder, env, stdin, timeout=60):
+    """Drain both pipes concurrently, killing a noisy process before unbounded buffering."""
+    def capture(stream):
+        data = stream.read(CAPTURE_LIMIT + 1)
+        if len(data) > CAPTURE_LIMIT:
+            proc.kill()
+            raise ValueError("process output exceeded capture limit")
+        return data.decode("utf8").replace("\r\n", "\n")
+
+    with subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stdout, stderr = (pool.submit(capture, pipe) for pipe in (proc.stdout, proc.stderr))
+            try:
+                # Only the small OP deck is ever sent to stdin.
+                with proc.stdin:
+                    proc.stdin.write(stdin.encode("utf8"))
+                proc.wait(timeout=timeout)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            return proc.returncode, stdout.result(), stderr.result()
+
+
+class Suite:
+    def __init__(self, binary, directory, build, expected):
+        self.binary = binary.resolve(strict=True)
+        self.directory = directory
+        self.build = build
+        self.expected = expected
+        self.tool = {}
+        self.results = []
+        self.run_ids = set()
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.upper().startswith(("RSPICE_", "RUST_LOG"))}
+        self.env["RSPICE_VERILOGA_CACHE_DIR"] = str(directory / "model cache")
+
+    @contextmanager
+    def case(self, name, files="", group=None):
+        # A producer and its consumers may explicitly name the same scratch
+        # directory. No other case can read their results.
+        record = dict(id=IDS[name], name=name, commands=[], passed=False)
+        self.results.append(record)
+        path = self.directory / (group or IDS[name])
+        try:
+            path.mkdir(exist_ok=group is not None)
+            (path / "clean.toml").write_bytes(b"")
+            for filename in files.split():
+                base = LTSPICE if filename.startswith("rc_step.") else FIXTURES
+                shutil.copyfile(base / filename, path / filename)
+            yield Case(self, path, record)
+            require(record["commands"], "case did not execute")
+            record["passed"] = True
+        except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError,
+                subprocess.TimeoutExpired) as error:
+            record["failure"] = f"{type(error).__name__}: {error}"[:650]
+
+    def report(self):
+        report = dict(schema="rspice.cli.release", schema_version=1, build=self.build,
+                      tool=self.tool, binary_sha256=digest(self.binary), cases=self.results,
+                      passed=all(r["passed"] for r in self.results))
+        validate_inventory(report)
+        return report
+
+
+def validate_inventory(report):
+    require(len(NAMES) == len(IDS) == 93, "release case list must contain 93 unique names")
+    records = report["cases"]
+    require(sorted((r["name"], r["id"]) for r in records) == sorted(IDS.items()),
+            "missing, duplicated or substituted release case")
+    for record in records:
+        if record["passed"] is True:
+            require(record["commands"] and "failure" not in record, "empty or failed case")
+            for command in record["commands"]:
+                require(type(command["exit"]) is int and command["exit"] in command["expected"],
+                        f"{record['id']} unexpected exit")
+        else:
+            require(record["passed"] is False and record["failure"], "missing failure evidence")
+    require(report["passed"] is all(r["passed"] for r in records), "incorrect aggregate verdict")
+
+
+class Case:
+    def __init__(self, suite, path, record):
+        self.suite = suite
+        self.path = path
+        self.record = record
+        self.error = None
+        self.invocation = None
+
+    def read(self, name):
+        file = self.path / name
+        require(file.stat().st_size <= 8 << 20, f"unexpectedly large {name}")
+        return file.read_text(encoding="utf-8-sig")
+
+    def write(self, name, text):
+        (self.path / name).write_text(text, encoding="utf8")
+
+    def replace(self, name, old, new):
+        text = self.read(name)
+        require(text.count(old) == 1, f"fixture {name} must contain {old!r} once")
+        self.write(name, text.replace(old, new))
+
+    def document(self, text, schema=None):
+        obj = decode(text)
+        if schema:
+            require(obj["schema"] == schema, f"wrong schema, expected {schema}")
+        require(type(obj["schema_version"]) is int and obj["schema_version"] > 0,
+                "missing schema version")
+        require(self.suite.tool and self.suite.tool.items() <= obj["tool"].items(),
+                "tool identity differs from --version")
+        identity = obj["run_id"]
+        require(isinstance(identity, str) and identity.strip(), "empty run ID")
+        if self.invocation is None:
+            require(identity not in self.suite.run_ids, "reused invocation ID")
+            self.suite.run_ids.add(identity)
+            self.invocation = identity
+            self.record["commands"][-1]["run_id"] = identity
+        require(identity == self.invocation, "mismatched invocation IDs")
+        return obj
+
+    def invoke(self, args, expected=0, *, reason=None, config="clean.toml", env=None, stdin=""):
+        """Use fixed tokens. Neither the executable nor the scratch path goes through a shell."""
+        exits = [expected] if isinstance(expected, int) else list(expected)
+        flags = ["--config", config] if config else []
+        if reason:
+            flags += ["--error-format", "json"]
+        argv = flags + args.split()
+        entry = {"args": argv, "expected": exits}
+        self.record["commands"].append(entry)
+        if env:
+            entry["settings"] = env
+        self.invocation = self.error = None
+        self.code, self.out, self.err = execute(
+            [self.suite.binary, *argv], self.path, self.suite.env | (env or {}), stdin
+        )
+        entry["exit"] = self.code
+        if self.err:
+            entry["stderr"] = self.err.replace(str(self.path), "<scratch>")[:360]
+        require(self.code in exits, f"expected exit {exits}, got {self.code}")
+        if self.code and reason:
+            docs = [self.document(line) for line in self.err.splitlines()]
+            errors = [d["error"] for d in docs if "error" in d]
+            require(len(errors) == 1, "expected one fatal diagnostic")
+            self.error = error = errors[0]
+            require(error["exit_code"] == self.code and error["category"] == CATEGORY[self.code],
+                    f"wrong failure category for exit {self.code}")
+            require(error["code"] and re.search(reason, error["message"], re.I),
+                    f"wrong failure reason, expected /{reason}/")
+            entry["category"] = error["category"]
+            entry["code"] = error["code"]
+        return self.out
+
+    def json(self, args, schema, expected=0, **kwargs):
+        return self.document(self.invoke(args, expected, **kwargs), schema)

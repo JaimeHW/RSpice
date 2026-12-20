@@ -1,0 +1,94 @@
+"""Negative controls for the CLI qualification harness. No executable required."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from cli_release import IDS
+from cli_release.reports import junit, summary, tap
+from cli_release.runner import (CAPTURE_LIMIT, Case, Suite, decode, execute, validate_inventory,
+                                version)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_case_coverage(self):
+        cases = [{"name": name, "id": code, "passed": True,
+                  "commands": [{"expected": [3], "exit": 3}]} for name, code in IDS.items()]
+        validate_inventory(dict(cases=cases, passed=True))
+        for bad in ([], cases[1:], cases[:-1] + cases[:1], cases + cases[:1],
+                    [{**cases[0], "name": "new"}, *cases[1:]]):
+            with self.assertRaises(ValueError):
+                validate_inventory(dict(cases=bad, passed=True))
+        for command in ([], [{"expected": [3], "exit": 0}], [{"expected": [3], "exit": 70}]):
+            cases[0]["commands"] = command
+            with self.assertRaises(ValueError):
+                validate_inventory(dict(cases=cases, passed=True))
+
+    def test_strict_json(self):
+        for broken in ("", "{}", "[]", "truncated", '{"x":false,"x":true}', '{"x":NaN}',
+                       '{"x":1e500}', '{"passed":true} extra', '{"x":1}\n{"y":2}'):
+            with self.assertRaises(ValueError):
+                decode(broken)
+
+    def test_reports_must_contain_named_failures(self):
+        xml = ('<testsuites tests="2" failures="2"><testsuite tests="2" failures="2">'
+               '<testcase classname="a" name="simulation"><failure/></testcase>'
+               '<testcase classname="a" name="VMAX"><failure/></testcase>'
+               '</testsuite></testsuites>')
+        args = {"checks": [("VMAX", False)], "failed_runs": 1}
+        junit(xml, **args)
+        for bad in (xml[:-1], '<testsuites tests="0" failures="0"/>', xml.replace("VMAX", "other"),
+                    xml.replace("VMAX", "simulation"), xml.replace("<failure/>", "", 1),
+                    xml.replace('tests="2"', 'tests="1"')):
+            with self.assertRaises(ValueError):
+                junit(bad, **args)
+        with self.assertRaises(ValueError):
+            junit(xml, invocation="new", **args)
+        plan = "TAP version 13\n1..2\nnot ok 1 - run\nnot ok 2 - VMAX\n"
+        tap(plan, "VMAX")
+        for bad in (plan.replace("1..2", "1..0"), plan.replace("not ok 2", "ok 2"),
+                    plan.replace("VMAX", "changed"), plan.replace("ok 2", "ok 1"),
+                    plan + "  ---\n", plan + "Bail out!\n"):
+            with self.assertRaises(ValueError):
+                tap(bad, "VMAX")
+
+    def test_required_checks_and_identity(self):
+        suite = Suite(Path(sys.executable), Path("."), "lean", {})
+        suite.tool = version("rspice 0.1.0 (test-target, debug build, commit " + "1" * 40 + ")")
+        case = Case(suite, Path("."), {"commands": [{}]})
+        case.code = 3
+        doc = dict(tool=suite.tool, run_id="new", netlist="test.cir", schema_version=6,
+                   status="failed", passed=False, outputs=[], hdl_diagnostics=[],
+                   assertions=[dict(name="rail", passed=False, error=None, level="error",
+                                    target="V(out)", analysis="op", violations=[dict(extreme=1)])],
+                   runs=[dict(name="test", passed=False, measurements=[
+                       dict(name="VMAX", value=1, passed=True)])],
+                   counts=dict(runs=1, passed_runs=0, failed_runs=1, outputs=0, measurements=1,
+                               passed_measurements=1, failed_measurements=0,
+                               assertions=1, failed_assertions=1))
+
+        def verify(**changes):
+            summary(case, "test.cir", [False], text=json.dumps(doc | changes),
+                    assertions=[("op", "V(out)", 1)], measures=[("VMAX", 1, True)])
+
+        verify()
+        for changes in [dict(tool=suite.tool | {"commit": "2" * 40}), dict(run_id="old"),
+                        dict(assertions=[]), dict(passed=True), dict(runs=[]),
+                        dict(counts=doc["counts"] | {"failed_runs": 0}),
+                        dict(runs=[doc["runs"][0] | {"measurements": []}]),
+                        dict(runs=[doc["runs"][0] | {"passed": True}])]:
+            with self.assertRaises(ValueError):
+                verify(**changes)
+
+    def test_capture_is_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "capture limit"):
+                execute([sys.executable, "-c", f"print('a'*{CAPTURE_LIMIT})"], folder,
+                        os.environ, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
