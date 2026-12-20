@@ -58,6 +58,67 @@ fn load_scale(amps: Value, current_abstol: Value) -> Value {
     }
 }
 
+// Read only levels already in the circuit. Do not open a PWL file or
+// evaluate a noise generator. A random train already expanded by the
+// transient builder is an ordinary in-memory PWL here.
+fn waveform_levels(
+    mut spec: &SourceSpec,
+    abort: &dyn AbortSignal,
+    mut visit: impl FnMut(Value),
+) -> Result<(), SimulationError> {
+    use SourceSpec::*;
+    let mut last = 0.0_f64;
+    let mut level = |value: Value| {
+        if value.is_finite() {
+            if (last < 0. && value > 0.) || (last > 0. && value < 0.) {
+                visit(0.);
+            }
+            visit(value);
+            last = value;
+        }
+    };
+    let (first, second) = loop {
+        match spec {
+            Distortion { inner, .. }
+            | RfPort { inner, .. }
+            | DcTransient {
+                transient: inner, ..
+            }
+            | AcTransient {
+                transient: inner, ..
+            }
+            | DcAcTransient {
+                transient: inner, ..
+            } => spec = inner,
+            Pulse { v1, v2, .. } | Exp { v1, v2, .. } => break (*v1, *v2),
+            Pat { vlo, vhi, .. } => break (*vlo, *vhi),
+            Sin {
+                offset, amplitude, ..
+            }
+            | Sffm {
+                offset, amplitude, ..
+            } => {
+                break (offset - amplitude, offset + amplitude);
+            }
+            Pwl { points, .. } => {
+                for chunk in points.chunks(4096) {
+                    if abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    for &(_, value) in chunk {
+                        level(value);
+                    }
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+    };
+    level(first);
+    level(second);
+    Ok(())
+}
+
 impl CircuitData {
     /// Nodes an ideal voltage element holds to ground, directly or through
     /// other ideal voltage elements. Such an element carries whatever current
@@ -122,6 +183,13 @@ impl CircuitData {
         };
         let mut voltage = 0.0_f64;
         scan_magnitudes(voltages, abort, |v| voltage = voltage.max(v))?;
+        // An ordinary build can also be reused for a transient. Include
+        // known levels once here instead of revisiting the topology at steps.
+        if matches!(excitation, Excitation::Dc { sweep: None, .. }) && !loads.is_empty() {
+            for spec in drives.source_specs.iter().flatten() {
+                waveform_levels(spec, abort, |v| voltage = voltage.max(v.abs()))?;
+            }
+        }
         let mut swept_load = None;
         if let Excitation::Dc {
             sweep: Some((name, points)),
@@ -205,6 +273,17 @@ impl CircuitData {
                 && swept == index
             {
                 load = load.min(scale);
+            }
+            if let Excitation::Dc {
+                sweep: None,
+                current_abstol,
+                ..
+            } = excitation
+                && let Some(spec) = &loads.source_specs[index]
+            {
+                waveform_levels(spec, abort, |i| {
+                    load = load.min(load_scale(i, current_abstol))
+                })?;
             }
             if !load.is_finite() {
                 continue;

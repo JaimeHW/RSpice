@@ -189,6 +189,29 @@ fn an_open_link_has_zero_current_with_or_without_an_explicit_zero_load() {
 }
 
 #[test]
+fn time_varying_drives_use_levels_beyond_the_operating_point() {
+    let engine = Engine::default();
+    for drives in [
+        "V1 vin 0 PULSE(0 12 1u 1u 1u 5u 10u)\nI1 a 0 1n",
+        "V1 vin 0 12\nI1 a 0 SIN(0 1n 1k)",
+        "V1 vin 0 12\nI1 a 0 DC 0 PWL(0 0 1u 1n 2u 0)",
+    ] {
+        for (link, promoted) in [("1m", true), ("1k", false)] {
+            let deck = Netlist::parse(&format!(
+                "transient levels\n{drives}\nR1 vin a {link}\n.tran 100n 4u\n.end\n"
+            ))
+            .unwrap();
+            let circuit = engine.build_circuit(&deck).unwrap();
+            assert_eq!(
+                circuit.resistor_branches.len(),
+                usize::from(promoted),
+                "{drives} at {link}"
+            );
+        }
+    }
+}
+
+#[test]
 fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
     let deck = Netlist::parse(
         "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\
