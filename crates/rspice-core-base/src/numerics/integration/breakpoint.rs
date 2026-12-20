@@ -217,6 +217,10 @@ pub struct BreakpointManager {
     /// The solver's hard minimum step, once the stepper declares it
     /// ([`Self::set_step_floor`]).
     step_floor: Option<Value>,
+    /// Whether that floor, rather than the merge tolerance, says how far
+    /// ahead of a time a breakpoint is reached: ngspice's rule, not Xyce's
+    /// ([`Self::set_step_floor`]).
+    floor_reaches: bool,
     /// The runtime breakpoints that complete a zero-duration edge
     /// ([`Self::replace_edge_completions`]).
     edge_completions: BTreeSet<BreakpointTimeKey>,
@@ -280,6 +284,7 @@ impl BreakpointManager {
             BreakpointStepPolicy::Ngspice => (NGSPICE_BREAKPOINT_RESTART_STEP_SCALE, true, false),
             BreakpointStepPolicy::Xyce => (XYCE_BREAKPOINT_RESTART_STEP_SCALE, false, true),
         };
+        let floor_reaches = policy == BreakpointStepPolicy::Ngspice;
         Self {
             breakpoints: Vec::new(),
             pending: BTreeSet::new(),
@@ -297,6 +302,7 @@ impl BreakpointManager {
                 DEFAULT_BREAKPOINT_TOLERANCE
             },
             step_floor: None,
+            floor_reaches,
             edge_completions: BTreeSet::new(),
             model_requests: Vec::new(),
             model_landings: Vec::new(),
@@ -328,6 +334,15 @@ impl BreakpointManager {
     /// although it had been integrated only to its own end. ngspice's
     /// `dctran.c` takes a breakpoint as reached within `CKTdelmin` ahead and
     /// keeps `CKTminBreak` for merging breakpoints, as this does.
+    ///
+    /// A Xyce schedule keeps its merge tolerance for both parts. Xyce's
+    /// floor, ten machine epsilons of the clock, is below the 1e-20 s
+    /// tolerance for the first 4.5 us of a run, and below the rounding a
+    /// clock gathers over many steps: a thousand 50 ps steps end 9.8e-22 s,
+    /// nine floors, short of 50 ns. Taken as a step target, that remainder
+    /// became a step of its own, the restart after it was no longer than that
+    /// step, as Xyce's is, and the run crawled from the breakpoint at
+    /// zeptosecond steps until its retries ran out.
     #[doc(hidden)]
     pub fn set_step_floor(&mut self, floor: Value) {
         if floor.is_finite() && floor > 0.0 {
@@ -336,9 +351,11 @@ impl BreakpointManager {
     }
 
     /// How far ahead of a time a breakpoint counts as reached: the floor,
-    /// never more than the merge tolerance.
+    /// never more than the merge tolerance, where the floor decides
+    /// ([`Self::set_step_floor`]).
     fn reach(&self) -> Value {
         self.step_floor
+            .filter(|_| self.floor_reaches)
             .map_or(self.tolerance, |floor| floor.min(self.tolerance))
     }
 
@@ -380,6 +397,7 @@ impl BreakpointManager {
             inclusive_tolerance: self.inclusive_tolerance,
             tolerance: self.tolerance,
             step_floor: self.step_floor,
+            floor_reaches: self.floor_reaches,
             edge_completions: BTreeSet::new(),
             model_requests: Vec::new(),
             model_landings: Vec::new(),
@@ -1156,7 +1174,8 @@ impl BreakpointManager {
         //
         // Otherwise a breakpoint the time has reached is behind it: one less
         // than the merge tolerance ahead, or less than the floor ahead once
-        // the stepper has declared one (`set_step_floor`).
+        // the stepper has declared one where the floor decides
+        // (`set_step_floor`).
         let reach = self.reach();
         let threshold = if self.just_passed_breakpoint || reach < self.tolerance {
             time
@@ -1265,8 +1284,8 @@ impl BreakpointManager {
     }
 
     /// Whether `time` has reached a breakpoint: one at or before it within
-    /// the merge tolerance, or less than a floor after it
-    /// ([`Self::set_step_floor`]).
+    /// the merge tolerance, or less than a floor after it where the floor
+    /// decides ([`Self::set_step_floor`]).
     pub fn at_breakpoint(&self, time: Value) -> bool {
         self.reached_breakpoint(time).is_some()
     }
@@ -2162,6 +2181,30 @@ mod breakpoint_manager_tests {
             breakpoints.snap_to_breakpoint(4.0e-14 + 5.0 * floor),
             4.0e-14
         );
+    }
+
+    #[test]
+    fn a_xyce_schedule_reaches_a_breakpoint_within_its_merge_tolerance_under_any_floor() {
+        let mut breakpoints = BreakpointManager::new_with_tolerance_and_policy(
+            XYCE_BREAKPOINT_TOLERANCE,
+            BreakpointStepPolicy::Xyce,
+        );
+        // Xyce's floor at 50 ns, under its merge tolerance.
+        let floor = crate::numerics::xyce_hard_min_timestep(5.0e-8);
+        assert!(floor < XYCE_BREAKPOINT_TOLERANCE / 10.0);
+        breakpoints.set_step_floor(floor);
+        breakpoints.add(5.0e-8);
+        breakpoints.add(1.0e-7);
+        // A thousand 50 ps steps from zero: nine floors short of 50 ns.
+        let clock = (0..1000).fold(0.0, |time: Value, _| time + 5.0e-11);
+        assert!(5.0e-8 - clock > 5.0 * floor && 5.0e-8 - clock < XYCE_BREAKPOINT_TOLERANCE);
+        assert!(breakpoints.at_breakpoint(clock));
+        assert_eq!(breakpoints.snap_to_breakpoint(clock), 5.0e-8);
+        assert_eq!(breakpoints.next_after(clock), Some(1.0e-7));
+        // Ahead by more than the tolerance, it is the next step's target.
+        let short = 5.0e-8 - 2.0 * XYCE_BREAKPOINT_TOLERANCE;
+        assert!(!breakpoints.at_breakpoint(short));
+        assert_eq!(breakpoints.next_after(short), Some(5.0e-8));
     }
 
     #[test]
