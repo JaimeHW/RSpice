@@ -603,7 +603,7 @@ endmodule"#,
 }
 
 #[test]
-fn delayed_dc_ignores_unrelated_sources_but_tracks_reconnected_corners() {
+fn delayed_pinned_inputs_ignore_unrelated_sources_but_track_reconnected_corners() {
     let run = |step, node| {
         let terms = (0..8)
             .map(|i| format!("absdelay(V(a)+{i},{}p)", 4000 + i * step))
@@ -615,7 +615,8 @@ fn delayed_dc_ignores_unrelated_sources_but_tracks_reconnected_corners() {
         ));
         let deck = Netlist::parse(&format!(
             "* disjoint source\n.va \"{}\" module=delays\nX1 {node} y delays
-             Va a 0 1\nVb b 0 PWL(0 0 500p 0 600p 1 700p 0)\nRy y 0 1k\n.end\n",
+             Va a 0 1\nVb b 0 PWL(0 0 500p 0 600p 1 700p 0)
+             Vc c 0 PWL(0 1 7n 1 7.5n 0)\nVd d 0 PWL(0 0 500p 1)\nRy y 0 1k\n.end\n",
             source.path()
         ))
         .unwrap();
@@ -623,13 +624,25 @@ fn delayed_dc_ignores_unrelated_sources_but_tracks_reconnected_corners() {
     };
     let staggered = run(3, "a");
     assert_eq!(staggered.time, run(0, "a").time);
+    // The first transition on c arrives beyond TSTOP. Events on b and d
+    // must not force extra samples in the delayed waveform.
+    let remote = run(3, "c");
+    assert_eq!(remote.time, staggered.time);
     for &time in &staggered.time {
         assert!((endpoint(&staggered, "y", time) - 1.).abs() < 1e-8);
+        assert!((endpoint(&remote, "y", time) - 1.).abs() < 1e-8);
     }
     let connected = run(3, "b");
+    let startup = run(3, "d");
     for i in 0..8 {
+        let _ = endpoint(&startup, "y", f64::from(4000 + 3 * i) * 1e-12);
         for t in [4500, 4600, 4700] {
-            let _ = endpoint(&connected, "y", f64::from(t + 3 * i) * 1e-12);
+            let ps = t + 3 * i;
+            let value = endpoint(&connected, "y", f64::from(ps) * 1e-12);
+            let sum: f64 = (0..8)
+                .map(|j| (1. - f64::from(ps - 4600 - 3 * j).abs() / 100.).max(0.))
+                .sum();
+            assert!((value - (28. + sum) / 36.).abs() < 1e-8, "{ps} ps {value}");
         }
     }
 }

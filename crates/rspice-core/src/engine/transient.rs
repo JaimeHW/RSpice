@@ -6224,7 +6224,7 @@ impl Engine {
         // `absdelay` carries each to a time point one delay later, and no
         // other stop is a corner of anything it reads.
         let veriloga_source_corners = if circuit.veriloga_has_delays() {
-            circuit.plan_veriloga_delay_inputs(tstop);
+            circuit.plan_veriloga_delay_inputs(tstop, breakpoints.merge_tolerance());
             Some(breakpoints.permanent_snapshot())
         } else {
             None

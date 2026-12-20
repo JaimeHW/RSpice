@@ -5038,9 +5038,9 @@ impl CircuitData {
 
     /// An independent voltage source to ground fixes its node regardless of
     /// other delays. A node in the rest of the circuit may carry feedback.
-    pub(crate) fn plan_veriloga_delay_inputs(&mut self, stop: f64) {
+    pub(crate) fn plan_veriloga_delay_inputs(&mut self, stop: f64, tolerance: f64) {
         #[cfg(not(feature = "veriloga"))]
-        let _ = stop;
+        let _ = (stop, tolerance);
         #[cfg(feature = "veriloga")]
         {
             use crate::netlist::SourceSpec;
@@ -5059,7 +5059,7 @@ impl CircuitData {
                             points,
                             delay: 0.0,
                             repeat_from: None,
-                        }) if neg == 0 => DelayDriver::Pwl(points),
+                        }) if neg == 0 => DelayDriver::pwl(points, tolerance),
                         None | Some(SourceSpec::Dc(_) | SourceSpec::DcAc { .. }) => {
                             DelayDriver::Constant(if neg == 0 {
                                 self.voltage_sources.dc_values[i]
@@ -5072,7 +5072,8 @@ impl CircuitData {
                     driven.insert(pos.max(neg), drive);
                 }
             }
-            let pinned = |node| driven.get(&node).copied().unwrap_or(DelayDriver::Circuit);
+            let unknown = DelayDriver::Circuit;
+            let pinned = |node| driven.get(&node).unwrap_or(&unknown);
             for device in self.veriloga_devices.iter_mut() {
                 device.plan_delay_inputs(stop, pinned);
             }

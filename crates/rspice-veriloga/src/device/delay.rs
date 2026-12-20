@@ -2,14 +2,30 @@
 //! because ideal voltage sources pin different terminals in each circuit.
 use super::{Instruction, VerilogADevice, VmError, parameter_only_operands, trailing_operands};
 use rspice_veriloga_runtime::transport_delay::DelayTrajectory;
+use std::sync::{Arc, OnceLock};
 
 /// Only a prescribed node voltage can certify a time-dependent duration.
-#[derive(Clone, Copy)]
 pub enum DelayDriver<'a> {
     Circuit,
     Independent,
     Constant(f64),
-    Pwl(&'a [(f64, f64)]),
+    Pwl {
+        points: &'a [(f64, f64)],
+        tolerance: f64,
+        times: OnceLock<Option<Arc<[f64]>>>,
+    },
+}
+
+impl<'a> DelayDriver<'a> {
+    /// Share a clock across all sites and instances reading the same source.
+    /// A PWL used only for other parts of the circuit needs no time array.
+    pub fn pwl(points: &'a [(f64, f64)], tolerance: f64) -> Self {
+        Self::Pwl {
+            points,
+            tolerance,
+            times: OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -25,7 +41,7 @@ fn clock<'a>(
     maximum: &[Instruction],
     context: &mut super::VmContext,
     stop: f64,
-    drive: impl Fn(usize) -> DelayDriver<'a>,
+    drive: impl Fn(usize) -> &'a DelayDriver<'a>,
 ) -> Option<Clock> {
     use Instruction::*;
     let mut value = |ops: &[Instruction]| {
@@ -52,9 +68,9 @@ fn clock<'a>(
                     PushTime => &times[..],
                     PushVoltage(p, n) if n == crate::expr_converter::GROUND_NODE => {
                         match drive(p) {
-                            DelayDriver::Pwl(points) => points,
+                            DelayDriver::Pwl { points, .. } => *points,
                             DelayDriver::Constant(v) => {
-                                stack.push((v, 0.));
+                                stack.push((*v, 0.));
                                 continue;
                             }
                             _ => return None,
@@ -94,7 +110,7 @@ fn clock<'a>(
     DelayTrajectory::new(&points, maximum).map(Clock::Moving)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Input {
     /// Only parameters, literals and DC-clamped terminals.
     Static,
@@ -102,16 +118,78 @@ pub(super) enum Input {
     Discrete,
     /// An independent voltage source, possibly through static arithmetic.
     Source,
+    /// The only changing operand is this non-repeating, prescribed waveform.
+    Pwl { times: Arc<[f64]>, tolerance: f64 },
     /// A nested delay, evaluated on the same analog pass.
     Local(usize),
     /// Unresolved paths through the circuit (including feedback).
     Circuit,
 }
 
+impl Input {
+    /// Include both ends of every changing segment, including a ramp at
+    /// the origin. A flat prefix at zero is not a delayed event. Keep the
+    /// conservative schedule for out-of-order tables and pre-zero ramps.
+    fn pwl_edges(points: &[(f64, f64)]) -> Option<Arc<[f64]>> {
+        let mut edges = Vec::new();
+        for pair in points.windows(2) {
+            let (a, x) = pair[0];
+            let (b, y) = pair[1];
+            if !(0. <= a && a <= b && b.is_finite()) {
+                return None;
+            }
+            if x != y {
+                if edges.last() != Some(&a) {
+                    edges.push(a);
+                }
+                if b != a {
+                    edges.push(b);
+                }
+            }
+        }
+        Some(edges.into())
+    }
+
+    fn with_terminal(self, driver: &DelayDriver<'_>) -> Option<Self> {
+        match driver {
+            DelayDriver::Constant(_) => Some(self),
+            DelayDriver::Circuit => None,
+            DelayDriver::Pwl {
+                points,
+                times,
+                tolerance,
+            } => {
+                let Some(times) = times.get_or_init(|| Self::pwl_edges(points)) else {
+                    return Some(Self::Source);
+                };
+                if times.is_empty() {
+                    return Some(self);
+                }
+                match self {
+                    Self::Static => Some(Self::Pwl {
+                        times: times.clone(),
+                        // Allow for source merging and landing on that clock.
+                        tolerance: 2. * tolerance,
+                    }),
+                    Self::Pwl {
+                        times: ref other, ..
+                    } if Arc::ptr_eq(times, other) => Some(self),
+                    _ => Some(Self::Source),
+                }
+            }
+            DelayDriver::Independent => Some(Self::Source),
+        }
+    }
+}
+
 impl VerilogADevice {
     /// Compute after binding the terminals. The schedule is derived again on
     /// resume. All event times and values live in the accepted delay histories.
-    pub fn plan_delay_inputs<'a>(&mut self, stop: f64, driven: impl Fn(usize) -> DelayDriver<'a>) {
+    pub fn plan_delay_inputs<'a>(
+        &mut self,
+        stop: f64,
+        driven: impl Fn(usize) -> &'a DelayDriver<'a>,
+    ) {
         if !self.has_delays() {
             return;
         }
@@ -119,13 +197,15 @@ impl VerilogADevice {
         let mut inputs = vec![None; self.context.delay_buffers.len()];
         let mut bounds = vec![None; inputs.len()];
         let mut parameters = None;
+        let ground = DelayDriver::Constant(0.);
+        let unknown = DelayDriver::Circuit;
         let driver = |node| {
             if node == crate::expr_converter::GROUND_NODE {
-                DelayDriver::Constant(0.)
+                &ground
             } else if node < self.model.num_terminals {
                 driven(self.node_for_terminal(node))
             } else {
-                DelayDriver::Circuit
+                &unknown
             }
         };
         Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
@@ -173,11 +253,7 @@ impl VerilogADevice {
                                 for op in parts[0] {
                                     if let PushVoltage(p, n) = op {
                                         for node in [*p, *n] {
-                                            match driver(node) {
-                                                DelayDriver::Constant(_) => (),
-                                                DelayDriver::Circuit => return None,
-                                                _ => input = Input::Source,
-                                            }
+                                            input = input.with_terminal(driver(node))?;
                                         }
                                     }
                                 }
@@ -187,7 +263,7 @@ impl VerilogADevice {
                     })
                     .unwrap_or(Input::Circuit);
                 let entry = &mut inputs[slot];
-                *entry = Some(if entry.is_some_and(|prior| prior != input) {
+                *entry = Some(if entry.as_ref().is_some_and(|prior| *prior != input) {
                     Input::Circuit
                 } else {
                     input
@@ -244,13 +320,19 @@ impl VerilogADevice {
             let input = self
                 .delay_inputs
                 .as_ref()
-                .map_or(Input::Circuit, |inputs| inputs[index]);
+                .map_or(&Input::Circuit, |inputs| &inputs[index]);
             let mark = match input {
                 Input::Static | Input::Discrete => false,
                 Input::Source => source,
+                Input::Pwl { times, tolerance } => {
+                    source
+                        && times
+                            .get(times.partition_point(|&t| t < time - tolerance))
+                            .is_some_and(|&t| t <= time + tolerance)
+                }
                 Input::Local(upstream) => {
                     arrival
-                        && buffers[upstream]
+                        && buffers[*upstream]
                             .event_arrives_at(time)
                             .map_err(VmError::InvalidRuntimeOperation)?
                 }
@@ -258,7 +340,7 @@ impl VerilogADevice {
             };
             if mark {
                 buffers[index].declare_candidate_corner();
-                nested |= input != Input::Source;
+                nested |= matches!(input, Input::Local(_) | Input::Circuit);
             }
         }
         if nested && arrival && buffers.len() > 1 && self.context.delay_step_arrives() {
