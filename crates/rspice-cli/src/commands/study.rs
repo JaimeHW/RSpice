@@ -15,6 +15,9 @@ use crate::cli::{CliError, Config, NetlistOptions, StudyArgs, StudyCommands, Stu
 mod failure;
 mod run;
 
+pub(super) const RESULT_VERSION: u32 = 1;
+pub(super) const SUMMARY_VERSION: u32 = 1;
+
 pub fn execute(args: StudyArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
     match args.command {
         StudyCommands::Check(args) => inspect(args, config, quiet, false),

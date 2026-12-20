@@ -31,6 +31,67 @@ fn row<'a>(document: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn identity_reports_the_linked_models_and_independent_study_contracts() {
+    let dir = common::test_dir("build_identity");
+    let config = dir.join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let doc = capabilities(&config);
+    assert!(doc["run_id"].as_str().is_some_and(|id| !id.is_empty()));
+    let short = invoke(&config, &["--version"]);
+    let expected = format!(
+        "rspice {} ({}, {} build, commit {})\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("RSPICE_BUILD_TARGET"),
+        env!("RSPICE_BUILD_PROFILE"),
+        env!("RSPICE_BUILD_COMMIT")
+    );
+    assert_eq!(String::from_utf8(short.stdout).unwrap(), expected);
+    let verbose = invoke(&config, &["--version", "--verbose"]);
+    assert_eq!(
+        verbose.stdout,
+        invoke(&config, &["--verbose", "--version"]).stdout
+    );
+    let text = String::from_utf8(verbose.stdout).unwrap();
+    assert!(text.starts_with(&expected));
+    let feature = cfg!(feature = "generated-veriloga-catalog");
+    let state = if feature { "enabled" } else { "disabled" };
+    assert_eq!(doc["generated_veriloga_catalog"], feature);
+    assert!(text.contains(&format!("generated-veriloga-catalog: {state}")));
+    let mut models: Vec<_> =
+        rspice_core::device::veriloga_builtins::generated_veriloga_model_descriptors()
+            .iter()
+            .map(|m| m.model_name)
+            .collect();
+    models.sort_unstable();
+    assert_eq!(
+        doc["generated_veriloga_models"]["names"],
+        serde_json::json!(models)
+    );
+    assert!(text.contains(&format!("models ({})", models.len())));
+    assert!(models.iter().all(|name| text.contains(name)));
+    assert_eq!(
+        doc["study"]["input_version"],
+        rspice_simulation::study_document::STUDY_SCHEMA_VERSION
+    );
+    assert_eq!(doc["study"]["result_version"], 1);
+    assert_eq!(doc["study"]["summary_version"], 1);
+    let pz = doc["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "pz-study")
+        .unwrap();
+    assert_eq!(pz["methods"]["delay-pade"]["status"], "approximate");
+    assert_eq!(pz["methods"]["sampled"]["status"], "supported");
+    assert!(
+        doc["commands"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("pz-study"))
+    );
+}
+
+#[test]
 fn discovery_includes_unexposed_analyses_and_separates_control_support() {
     let dir = common::test_dir("capability-inventory");
     let config = dir.join("config.toml");

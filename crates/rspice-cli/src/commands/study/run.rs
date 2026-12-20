@@ -38,7 +38,11 @@ pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Resul
             if args.study.json {
                 crate::console::line(format_args!(
                     "{}",
-                    crate::observability::envelope("rspice.study.run", summary)
+                    crate::observability::versioned_envelope(
+                        "rspice.study.run",
+                        super::SUMMARY_VERSION,
+                        summary
+                    )
                 ))?;
             } else if !quiet {
                 crate::console::line(format_args!("Study completed: {}", args.output.display()))?;
@@ -54,8 +58,9 @@ pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Resul
             if args.study.json {
                 crate::console::line(format_args!(
                     "{}",
-                    crate::observability::envelope(
+                    crate::observability::versioned_envelope(
                         "rspice.study.run",
+                        super::SUMMARY_VERSION,
                         json!({
                             "success": false, "output": args.output,
                             "error": {"message": error.to_string(), "details": error.details()},
@@ -276,7 +281,7 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
     })?;
     let artifact = StudyRunArtifact {
         schema: "rspice.study.results",
-        schema_version: 1,
+        schema_version: super::RESULT_VERSION,
         run_id: crate::observability::run_id(),
         tool: super::super::health::tool_identity(),
         study: &prepared.document,

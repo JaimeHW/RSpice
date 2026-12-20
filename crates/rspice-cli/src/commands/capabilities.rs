@@ -5,12 +5,14 @@
 //! does not imply that a flat file can retain all its evidence.
 
 use crate::cli::{CapabilitiesArgs, CliError, InputFormat, OutputFormat};
-use clap::ValueEnum;
+use clap::{CommandFactory, ValueEnum};
+use rspice_core::device::veriloga_builtins::generated_veriloga_model_descriptors;
 use rspice_core::engine::ControlCircuit;
 use rspice_core::execution::{
     ANALYSIS_CAPABILITY_MATRIX, ANALYSIS_RESULT_DOCUMENT_SCHEMA, ANALYSIS_RESULT_DOCUMENT_VERSION,
     AnalysisKind, MappingStatus, analysis_result_kind,
 };
+use rspice_simulation::study_document::STUDY_SCHEMA_VERSION;
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -26,6 +28,8 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
         return Ok(());
     }
     crate::console::line(format_args!("RSpice CLI capabilities"))?;
+    crate::console::line(format_args!("{}", build_summary()))?;
+    crate::console::line(format_args!("Commands: {}", commands().join(", ")))?;
     crate::console::line(format_args!("{SCOPE}"))?;
     crate::console::line(format_args!(
         "{:<14} {:<13} {:<13} Result family (typed JSON)",
@@ -49,7 +53,8 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
         }
     }
     crate::console::line(format_args!("Additional workflows:"))?;
-    crate::console::line(format_args!("  study_files: partial — {STUDY_SUPPORT}"))?;
+    crate::console::line(format_args!("  study_files: partial — {}", study_support()))?;
+    crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
     for (name, reason) in WORKFLOW_GAPS {
         crate::console::line(format_args!("  {name}: unsupported — {reason}"))?;
     }
@@ -57,6 +62,41 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
         "Use --json for result mappings, format names, schema versions, and build identity."
     ))
 }
+
+const CATALOG: bool = cfg!(feature = "generated-veriloga-catalog");
+
+fn models() -> Vec<&'static str> {
+    let mut names: Vec<_> = generated_veriloga_model_descriptors()
+        .iter()
+        .map(|descriptor| descriptor.model_name)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+pub(crate) fn build_summary() -> String {
+    let names = models();
+    let state = if CATALOG { "enabled" } else { "disabled" };
+    let list = if names.is_empty() {
+        "unavailable".to_owned()
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "generated-veriloga-catalog: {state}\nGenerated Verilog-A models ({}): {list}",
+        names.len()
+    )
+}
+
+fn commands() -> Vec<String> {
+    crate::cli::Cli::command()
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .map(|command| command.get_name().to_string())
+        .collect()
+}
+
+const PZ_STUDY: &str = "Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.";
 
 #[derive(serde::Serialize)]
 struct Support {
@@ -154,7 +194,17 @@ fn mapping(status: MappingStatus) -> Value {
     })
 }
 
-const STUDY_SUPPORT: &str = "study check/plan/run prepare and execute version 1 typed task graphs with retained result JSON. Custom execution limits are enforced by basic analyses, STB, S-parameter, TF, distortion, DC mismatch, SOA, shooting PSS (including its spectrum), HB, QPSS, QPAC, QPXF, QPNOISE, PAC, PXF, PNOISE, PSTB, PSP, HBSP, HBNOISE, Fourier, recorded FFT, Envelope, and optimization; remaining advanced routes reject overrides. Study tasks refuse structured sweeps (Monte Carlo, parametric and corner specifications), and study files offer no external compiled model binding or saved-study-result conversion; run sweeps and corners from a deck with rspice run (.STEP, .MC, --monte-carlo, --corners).";
+fn study_support() -> String {
+    format!(
+        "Study check, plan and run accept version {STUDY_SCHEMA_VERSION} typed task graphs. \
+         Retained results use version {} and run summaries use version {}. \
+         Some advanced routes reject custom execution limits. \
+         Structured sweeps, external compiled model binding and saved study result conversion are unavailable. \
+         Use rspice run for .STEP, .MC, --monte-carlo or --corners.",
+        super::study::RESULT_VERSION,
+        super::study::SUMMARY_VERSION
+    )
+}
 
 const WORKFLOW_GAPS: [(&str, &str); 4] = [
     (
@@ -221,12 +271,33 @@ fn report() -> Value {
         .collect();
     workflows.insert(
         0,
-        json!({ "id": "study_files", "support": Support::partial(STUDY_SUPPORT) }),
+        json!({ "id": "study_files", "support": { "status": "partial", "reason": study_support() } }),
     );
+    workflows.push(json!({
+        "id": "pz-study",
+        "support": Support::partial(PZ_STUDY),
+        "methods": {
+            "sampled": { "status": "supported", "domain": "z", "scope": "single-rate filters below Nyquist" },
+            "delay-pade": { "status": "approximate", "domain": "s", "scope": "first-order Padé, error bound on each delay operator" },
+        },
+    }));
+    let models = models();
     json!({
         "schema": "rspice.capabilities",
         "schema_version": 1,
+        "run_id": crate::observability::run_id(),
         "tool": super::health::tool_identity(),
+        "commands": commands(),
+        "generated_veriloga_catalog": CATALOG,
+        "generated_veriloga_models": {
+            "status": if models.is_empty() { "unavailable" } else { "supported" },
+            "names": models,
+        },
+        "study": {
+            "input_version": STUDY_SCHEMA_VERSION,
+            "result_version": super::study::RESULT_VERSION,
+            "summary_version": super::study::SUMMARY_VERSION,
+        },
         "scope": SCOPE,
         "analyses": analyses,
         "result_document": {

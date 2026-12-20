@@ -53,6 +53,11 @@ cd RSpice
 cargo build --release -p rspice-cli
 ```
 
+This builds a lean CLI. To include the generated Verilog-A compact model
+catalog, build with `cargo build --release -p rspice-cli --features generated-veriloga-catalog`.
+Use `target/release/rspice --version --verbose` to check the build and see
+the generated model names. The `--release` profile alone leaves that feature off.
+
 Describe a circuit, `rc_lowpass.sp`:
 
 ```spice
@@ -219,19 +224,27 @@ own model sources.
 
 Built for scripted runs and CI.
 
+<!-- CLI commands from Clap -->
+
 | Command | Purpose |
 | :--- | :--- |
-| `rspice run` | Execute the analyses a netlist requests |
-| `rspice study` | Check, plan and run a versioned study over named analysis tasks |
-| `rspice check` | Validate syntax and connectivity |
-| `rspice info` | Print parsed netlist information |
-| `rspice models` | List the shipped SPICE model packs and look up parts in them |
-| `rspice compare` | Compare output against a golden result |
-| `rspice convert` | Convert between raw, ASCII raw, CSV, TSV, JSON, HDF5 and VCD |
-| `rspice health` | Probe process liveness or parser-to-solver readiness |
-| `rspice capabilities` | Describe the execution routes and result representations this build supports |
-| `rspice compile-va` | Compile a Verilog-A model |
-| `rspice completions` | Generate shell completion scripts |
+| `rspice run` | Run a SPICE simulation |
+| `rspice pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
+| `rspice health` | Probe backend liveness or numerical readiness |
+| `rspice capabilities` | Describe available CLI execution routes and result representations |
+| `rspice study` | Prepare and execute a versioned study over named analysis tasks |
+| `rspice info` | Display netlist information without simulating |
+| `rspice compile-va` | Check a Verilog-A, Verilog-AMS or supported digital module |
+| `rspice check` | Validate netlist syntax and connectivity |
+| `rspice convert` | Convert between output formats |
+| `rspice compare` | Compare results against golden file (regression testing) |
+| `rspice completions` | Generate shell completions on stdout |
+
+<!-- end CLI commands -->
+
+Use `rspice info circuit.sp --models --json` to inspect models declared by
+a deck. Running a deck prints its `.MEAS` results by default. Add
+`--meas-file measures.json` to keep the measurements for automation.
 
 The exit status is the verification contract: a deck whose measurements fail,
 or whose results are non-finite, does not exit 0. Every nonzero code derives

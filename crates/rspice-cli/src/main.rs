@@ -153,6 +153,7 @@ fn main() -> ExitCode {
             // Clap cannot produce the full CLI on a usage error. Still honor
             // the explicitly requested diagnostic format, up to `--`.
             let mut json = false;
+            let mut verbose = false;
             let mut arguments = arguments.iter().skip(1);
             while let Some(argument) = arguments.next() {
                 if argument == "--" {
@@ -160,6 +161,8 @@ fn main() -> ExitCode {
                 }
                 if argument == "--error-format" {
                     json = arguments.next().is_some_and(|value| value == "json");
+                } else if argument == "--verbose" || argument == "-v" {
+                    verbose = true;
                 } else if let Some(value) = argument
                     .to_str()
                     .and_then(|value| value.strip_prefix("--error-format="))
@@ -187,6 +190,23 @@ fn main() -> ExitCode {
                         },
                     );
                     return error.exit_code().into();
+                }
+                // Clap finishes parsing at --version, including before a
+                // trailing --verbose. Keep its packaging line untouched.
+                if verbose
+                    && error.kind() == clap::error::ErrorKind::DisplayVersion
+                    && let Err(output) =
+                        console::line(format_args!("{}", commands::capabilities::build_summary()))
+                {
+                    print_cli_error(
+                        &output,
+                        if json {
+                            cli::ErrorFormat::Json
+                        } else {
+                            cli::ErrorFormat::Text
+                        },
+                    );
+                    return output.exit_code().into();
                 }
                 // Failed stderr diagnostics cannot change the usage verdict.
                 return ExitCode::from(error.exit_code() as u8);

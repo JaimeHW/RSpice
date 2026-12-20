@@ -9,29 +9,40 @@ files, configuration and exit codes. `rspice <command> --help` lists the same
 flags.
 
 ```bash
-cargo build --release -p rspice-cli      # target/release/rspice
-cargo install --path crates/rspice-cli   # puts rspice on PATH
+cargo build --release -p rspice-cli      # lean binary in target/release
+cargo build --release -p rspice-cli --features generated-veriloga-catalog
+cargo install --path crates/rspice-cli --features generated-veriloga-catalog
 ```
 
-| Flag | Effect |
-| :--- | :--- |
-| `generated-veriloga-catalog` | Forwards to `rspice-simulation` so the build ships the generated Verilog-A compact models (Mextram, PSP, BSIM-CMG, HICUM and the rest of `crates/rspice-veriloga-models`). Every release binary sets it; a build without it refuses a card that needs one of those models with exit code 80, naming the model's feature |
+The `--release` profile controls optimization. The separate
+`generated-veriloga-catalog` feature adds compact models including Mextram,
+PSP, BSIM-CMG and HICUM. A lean build rejects cards that need a missing
+generated model with exit 80 and names the required feature.
+
+`rspice --version` prints the version, target, profile and commit on one line.
+`rspice --version --verbose` appends the catalog feature state and the generated
+models compiled into this binary. For a deck's own model definitions, use
+`rspice info circuit.sp --models --json`.
 
 ## Commands
 
+<!-- CLI commands from Clap -->
+
 | Command | Purpose |
 | :--- | :--- |
-| `run` | Execute the analyses a netlist requests, or one requested on the command line |
-| `study` | `check`, `plan` or `run` a typed JSON study with explicit task dependencies |
-| `check` | Validate syntax, analysis requests, output symbols, topology and device construction without simulating |
-| `info` | Summarize a netlist without simulating it |
-| `compare` | Compare a result against a golden reference |
-| `convert` | Convert a result between file formats |
-| `pz-study` | Analyze a sampled Verilog-A filter or a bounded transport delay approximation |
-| `compile-va` | Inspect a Verilog-A/AMS module and optionally construct its native executable |
-| `health` | Probe liveness or numerical readiness |
-| `capabilities` | Report this build's execution routes, control-script coverage, result mappings and unsupported workflows |
-| `completions` | Print a shell completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish` |
+| `run` | Run a SPICE simulation |
+| `pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
+| `health` | Probe backend liveness or numerical readiness |
+| `capabilities` | Describe available CLI execution routes and result representations |
+| `study` | Prepare and execute a versioned study over named analysis tasks |
+| `info` | Display netlist information without simulating |
+| `compile-va` | Check a Verilog-A, Verilog-AMS or supported digital module |
+| `check` | Validate netlist syntax and connectivity |
+| `convert` | Convert between output formats |
+| `compare` | Compare results against golden file (regression testing) |
+| `completions` | Generate shell completions on stdout |
+
+<!-- end CLI commands -->
 
 ### Global options
 
@@ -260,7 +271,7 @@ A failed measurement fails the run with exit 3, whether it missed its goal, did
 not evaluate, or belongs to an analysis that never ran. `--allow-failed-meas`
 restores exit 0 while every report keeps the individual verdicts. Results
 containing NaN or Inf fail the run with exit 80 unless `--allow-nonfinite` is
-given. `--meas` prints the results; `--meas-file FILE` writes them as JSON, or
+given. The console prints measurements by default. `--meas-file FILE` writes them as JSON, or
 as CSV with `--meas-format csv`, to enough digits to recover every stored value
 exactly.
 
@@ -1051,14 +1062,19 @@ CLI executes it, whether the control-script host runs it and which typed result
 family it maps to, followed by the workflows the CLI does not offer. `--json`
 prints the `rspice.capabilities` document, also under `--quiet`, without
 reading a netlist; it adds the result-document schema and version, the format
-names and the build identity. These declarations describe adapters, not whether
-a particular circuit is admitted or numerically qualified. What the command
-reports the CLI does not offer, or offers in part:
+names and the build identity. `commands` lists the commands exposed by Clap.
+`generated_veriloga_catalog` identifies the build feature and
+`generated_veriloga_models.names` lists the registered model names.
+`study.input_version`, `study.result_version` and `study.summary_version`
+identify independent JSON contracts. `workflows` distinguishes sampled
+`pz-study` support from the approximate `delay-pade` method. Circuit
+admission and numerical qualification still depend on the deck.
 
 <!-- capability gaps: written from `rspice capabilities` by crates/rspice-cli/src/commands/capabilities/readme_gaps.rs -->
 
 - `optimize`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
-- `study_files` (partial): study check/plan/run prepare and execute version 1 typed task graphs with retained result JSON. Custom execution limits are enforced by basic analyses, STB, S-parameter, TF, distortion, DC mismatch, SOA, shooting PSS (including its spectrum), HB, QPSS, QPAC, QPXF, QPNOISE, PAC, PXF, PNOISE, PSTB, PSP, HBSP, HBNOISE, Fourier, recorded FFT, Envelope, and optimization; remaining advanced routes reject overrides. Study tasks refuse structured sweeps (Monte Carlo, parametric and corner specifications), and study files offer no external compiled model binding or saved-study-result conversion; run sweeps and corners from a deck with rspice run (.STEP, .MC, --monte-carlo, --corners).
+- `study_files` (partial): Study check, plan and run accept version 2 typed task graphs. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Structured sweeps, external compiled model binding and saved study result conversion are unavailable. Use rspice run for .STEP, .MC, --monte-carlo or --corners.
+- `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
 - `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
 - `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
@@ -1224,7 +1240,9 @@ deck's `.OPTIONS` sit between the configuration and the command line.
 Files are TOML. Unknown keys are rejected rather than ignored, and values are
 validated on load (positive tolerances and timesteps,
 `min_timestep <= max_timestep`, known enum names), so a bad file or environment
-override exits 78 naming the key. Every recognized key, with its default:
+override exits 78 naming the key. The example uses the simulation and output
+defaults and explicitly selects the shipped resource limits. Omit the
+`[resources]` section for automatic sizing based on machine memory.
 
 ```toml
 [simulation]
@@ -1234,7 +1252,7 @@ abstol = 1e-12
 reltol = 1e-3
 residual_reltol = 1e-3
 min_timestep = 1e-12
-max_timestep = 1e-3
+# max_timestep = 1e-3         # unset by default
 compress_waveforms = false
 compression_tolerance = 1e-4
 convergence_mode = "default"  # "fast" | "default" | "robust"
@@ -1245,12 +1263,12 @@ show_progress = false            # default for --progress
 # output_directory = "results"   # relative -o paths land here (created on demand)
 
 [paths]
-include_paths = ["./models", "./lib"]   # extra .include/.lib search dirs for run/check/info
+include_paths = []                      # extra .include/.lib search dirs for run/check/info
 library_paths = []                      # extra .include/.lib search dirs for run/check/info
 veriloga_includes = []                  # extra HDL include dirs for compile-va, check and run
 
 [resources]
-# shipped_limits = true                  # start from the engine's shipped limits
+shipped_limits = true                    # start from the engine's shipped limits
 max_netlist_bytes = 67108864             # 64 MiB root deck
 max_netlist_lines = 2000000
 max_expanded_source_bytes = 268435456    # includes and retained multi-run decks
