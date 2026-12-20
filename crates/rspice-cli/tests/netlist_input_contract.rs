@@ -110,3 +110,120 @@ fn overrides_are_visible_to_conditionals_and_do_not_change_subcircuit_local_para
         .unwrap();
     assert!((current + 0.0005).abs() < 1e-9, "{csv}");
 }
+
+fn run_summary(source: &str, args: &[&str], code: i32) -> serde_json::Value {
+    let dir = test_dir("replay");
+    std::fs::write(dir.join("deck.cir"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args(["run", "deck.cir", "--summary", "-"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{source} {args:?}: {output:?}"
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn root_defines_survive_replay_but_the_sweep_owns_its_parameter() {
+    let deck = "* sweep\n.param k=2 p=1\nV1 out 0 {p*k}\nR1 out 0 1k\n\
+        .step param p 1 3 1\n.op\n.meas op val param='k*p'\n\
+        .assert rail expr='V(out)' max=6.5 level=error\n.end\n";
+    for (source, args) in [
+        (deck.replace("k=2", "k=3"), vec![]),
+        (deck.to_owned(), vec!["-D", "k=3"]),
+        (deck.replace("k=2", ""), vec!["-D", "k=3", "-D", "P=42"]),
+    ] {
+        let summary = run_summary(&source, &args, 3);
+        let runs = summary["runs"].as_array().unwrap();
+        let checks = summary["assertions"].as_array().unwrap();
+        assert_eq!(runs.len(), 3);
+        assert_eq!(checks.len(), 3);
+        for (index, value) in [3.0, 6.0, 9.0].into_iter().enumerate() {
+            assert_eq!(runs[index]["measurements"][0]["value"], value);
+            assert_eq!(checks[index]["passed"], index < 2);
+        }
+        assert_eq!(checks[2]["violations"][0]["extreme"], 9.0);
+    }
+}
+
+#[test]
+fn replay_refolds_conditionals_and_derived_bindings_without_shadowing_local_names() {
+    let deck = "* bindings\n.param p=1\n.param gain={p*k}\n\
+        .if (gain > 5)\nV1 out 0 {gain+1}\n.else\nV1 out 0 {gain}\n.endif\n\
+        .subckt load a\n.param k=2k\nR1 a 0 {k}\n.ends\nX1 out load\n\
+        .step param p list 1 2\n.op\n.meas op voltage max V(out)\n\
+        .meas op load_current max I(V1)\n.end\n";
+    for (source, args) in [
+        (deck.replace("p=1", "p=1 k=3"), vec![]),
+        (deck.to_owned(), vec!["-D", "k=3"]),
+    ] {
+        let summary = run_summary(&source, &args, 0);
+        for (index, value) in [3.0, 7.0].into_iter().enumerate() {
+            let results = &summary["runs"][index]["measurements"];
+            assert_eq!(results[0]["value"], value);
+            let current = results[1]["value"].as_f64().unwrap();
+            assert!((current + value / 2000.0).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn command_line_only_bindings_survive_dc_temperature_alter_and_corner_runs() {
+    let deck = "* replay\n.param p=1\nV1 out 0 {p*k}\nR1 out 0 1k\n";
+    for (cards, extra, expected) in [
+        (".dc p 1 3 1\n.meas dc peak max V(out)", vec![], vec![9.0]),
+        (
+            ".temp 25 85\n.op\n.meas op vout max V(out)",
+            vec![],
+            vec![3.0, 3.0],
+        ),
+        (
+            ".op\n.meas op vout max V(out)\n.alter high\n.param p=2",
+            vec!["-j", "2"],
+            vec![3.0, 6.0],
+        ),
+        (
+            ".op\n.meas op vout max V(out)",
+            vec!["--corners", "tt,ff"],
+            vec![3.0, 3.0],
+        ),
+    ] {
+        let source = format!("{deck}{cards}\n.end\n");
+        let mut args = extra.clone();
+        args.extend(["-D", "K=3"]);
+        for summary in [
+            run_summary(&source, &args, 0),
+            run_summary(&source.replace("p=1", "p=1 k=3"), &extra, 0),
+        ] {
+            let runs = summary["runs"].as_array().unwrap();
+            assert_eq!(runs.len(), expected.len());
+            for (run, &value) in runs.iter().zip(&expected) {
+                assert_eq!(run["measurements"][0]["value"], value, "{cards}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_command_line_bindings_are_usage_errors() {
+    let dir = test_dir("duplicate_define");
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* duplicate\nV1 out 0 {k}\n.op\n.end\n",
+    )
+    .unwrap();
+    for command in ["run", "check", "info"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([command, "deck.cir", "-D", "k=1", "-D", "K=2"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--define"));
+    }
+}

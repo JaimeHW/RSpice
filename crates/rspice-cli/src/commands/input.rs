@@ -83,6 +83,13 @@ pub(crate) fn parse_source(
         .iter()
         .map(|definition| parse_define(definition))
         .collect::<Result<Vec<_>, _>>()?;
+    overrides.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if let Some(pair) = overrides.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(CliError::InvalidArgument {
+            message: format!("--define specifies '{}' more than once", pair[0].0),
+            suggestion: Some("supply one value per parameter".into()),
+        });
+    }
     // Fold conditionals, models and source values at the same temperature
     // that the run engine will use, including on later parameter replays.
     if let Some(temp) = temperature_celsius {
@@ -120,5 +127,5 @@ fn parse_define(definition: &str) -> Result<(String, f64), CliError> {
     }
     let value = crate::cli::spice_value(value.trim())
         .map_err(|error| invalid(format!("invalid value in --define '{definition}': {error}")))?;
-    Ok((name.to_string(), value))
+    Ok((name.to_ascii_uppercase(), value))
 }

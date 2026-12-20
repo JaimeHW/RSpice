@@ -69,6 +69,10 @@ a warning, and `error` rejects the redefinition.
 Pass `-` as the netlist path to read the deck from stdin; includes then resolve
 against the working directory. `-D` values apply before conditional parsing and
 expression evaluation, and subcircuit-local parameters keep their own scope.
+Supply each name once, ignoring case. A sweep or Monte Carlo trial sets the
+parameters it varies at each point. Other `-D` values stay in effect, including
+parameters defined only on the command line. Expressions that depend on the
+varied parameters are evaluated again at the new point.
 Numeric flag values accept SPICE magnitude suffixes (`--pss-freq 2.4G`,
 `--max-step 1u`, `-D RLOAD=4.7k`); `--temp` and `--sens-value` also take a
 negative value as a separate word (`--temp -40`). A node named on the command

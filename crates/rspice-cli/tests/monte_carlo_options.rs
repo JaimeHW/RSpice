@@ -44,6 +44,28 @@ fn documents(directory: &Path, stem: &str) -> BTreeMap<String, Value> {
 }
 
 #[test]
+fn seeded_sampling_keeps_unsampled_command_line_bindings() {
+    let dir = common::test_dir("mc_binding");
+    let deck = dir.join("study.cir");
+    let results = dir.join("results.json");
+    let mut payloads = Vec::new();
+    for (source, args) in [
+        (STUDY.replace("supply=5", "supply=8"), vec![]),
+        (STUDY.to_owned(), vec!["-D", "supply=8"]),
+        (STUDY.replace("supply=5", ""), vec!["-D", "supply=8"]),
+    ] {
+        std::fs::write(&deck, source).unwrap();
+        let output = run(&deck, &results, &args);
+        assert!(output.status.success(), "{output:?}");
+        let document = common::read_json(&results);
+        assert_eq!(scalar(&document, "completed_runs"), &json!(4));
+        payloads.push(document["payload"].clone());
+    }
+    assert_eq!(payloads[0], payloads[1]);
+    assert_eq!(payloads[0], payloads[2]);
+}
+
+#[test]
 fn seed_override_preserves_the_authored_monte_carlo_study() {
     let dir = common::test_dir("mc_authored_seed");
     let authored = dir.join("authored.sp");

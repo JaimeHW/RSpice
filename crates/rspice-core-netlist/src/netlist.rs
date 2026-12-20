@@ -2831,7 +2831,8 @@ impl Netlist {
     /// Parse a frontend's root source with include search paths and root-scope
     /// parameter overrides. Overrides are bindings applied before expression
     /// and conditional evaluation, independently of authored .PARAM duplicate
-    /// policy. Subcircuit-local bindings retain their normal scope.
+    /// policy. Subcircuit-local bindings retain their normal scope. A replay
+    /// starts with these same root bindings and replaces only its own axes.
     pub fn parse_with_root_parameter_overrides_and_abort(
         input: &str,
         path: &std::path::Path,
@@ -2851,7 +2852,7 @@ impl Netlist {
                 reach: false,
             })
             .collect();
-        if search_paths.is_empty() {
+        let mut netlist = if search_paths.is_empty() {
             Self::parse_with_path_execution_dir_options_and_abort(
                 input, path, None, options, &overrides, None, abort,
             )
@@ -2867,7 +2868,25 @@ impl Netlist {
                 None,
                 abort,
             )
+        }?;
+        if !overrides.is_empty() {
+            // Keep only the supplied bindings. Retaining evaluated .PARAM
+            // values here would freeze their dependencies across coordinates.
+            for mut parameter in overrides {
+                parameter.name.make_ascii_uppercase();
+                netlist
+                    .ast_overlay
+                    .parameters
+                    .insert(parameter.name, parameter.value);
+            }
+            crate::resource::ResourceLimitError::ensure(
+                crate::resource::ResourceKind::NetlistBytes,
+                netlist.retained_source_bytes(),
+                options.resource_limits.max_netlist_bytes,
+            )
+            .map_err(ParseError::from)?;
         }
+        Ok(netlist)
     }
 
     /// Parse source text with search paths, explicit options, and cancellation.
