@@ -307,6 +307,27 @@ fn checks_the_design_as_it_stands(
         )
 }
 
+/// The analyses a Run of the open test runs as `model` stands, by name, in
+/// the plan's order: for a plan nobody has edited, the ones Run picks from
+/// the design's sources, which the Generated netlist writes; else the plan's
+/// own enabled analyses.
+#[must_use]
+pub fn analyses_run_runs(model: &Model) -> Vec<String> {
+    match first_run::first_analysis_plan(model) {
+        Some(Ok((plan, _))) => plan
+            .instances()
+            .iter()
+            .filter(|instance| instance.enabled())
+            .map(|instance| instance.display_name().to_owned())
+            .collect(),
+        _ => model
+            .sim_setup
+            .enabled_analysis_instances()
+            .map(|instance| instance.display_name().to_owned())
+            .collect(),
+    }
+}
+
 /// The blocker a preparation failure stands as: a limit the run would go
 /// past said in `state`'s words, never the engine's.
 pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {

@@ -248,11 +248,23 @@ impl OverviewSnapshot {
         }
         if netlist_first || !model.workspace.content.decks.is_empty() {
             let includes = deck.as_ref().map(|deck| deck.includes.len());
-            let deck = command_gate(cx, ids::open_workspace(Workspace::Netlist));
+            let netlist = ids::open_workspace(Workspace::Netlist);
+            let gate = command_gate(cx, netlist);
+            // Several decks are named together, and open where the Netlists
+            // list holds them all.
+            let (label, open) = if model.workspace.content.decks.len() > 1 {
+                (
+                    "Source decks",
+                    Action::new("Open in Netlist", OverviewIntent::Command(netlist), gate),
+                )
+            } else {
+                (
+                    "Source deck",
+                    Action::new("Open deck", OverviewIntent::OpenProjectDeck, gate),
+                )
+            };
             design.push(
-                SummaryFact::of("Source deck", health::source_deck(model, includes)).linked(Some(
-                    Action::new("Open deck", OverviewIntent::OpenProjectDeck, deck),
-                )),
+                SummaryFact::of(label, health::source_deck(model, includes)).linked(Some(open)),
             );
         }
         if !netlist_first {
@@ -397,20 +409,17 @@ fn checks(cx: &Cx<'_, ProjectFeature>) -> SummaryFact {
 }
 
 /// The newest run: how it went, when and for how long, which opens it in
-/// Results, and what it analysed. Before the first run, what the plan will
-/// analyse, the table's empty state saying there is no run yet; a deck's
-/// Runs fact says what it will run.
+/// Results, and what it analysed. Before the first run, what a Run of the
+/// test will analyse (for a plan nobody has edited, what Run picks from the
+/// design's sources), the table's empty state saying there is no run yet; a
+/// deck's Runs fact says what it will run.
 fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFact> {
     let model = &*cx.model;
     let Some(run) = model.simulation.retained.runs.first() else {
         if netlist_first {
             return Vec::new();
         }
-        let planned = model
-            .sim_setup
-            .enabled_analysis_instances()
-            .map(|analysis| analysis.display_name())
-            .collect::<Vec<_>>();
+        let planned = rspice_app_runs::workbench::preflight::analyses_run_runs(model);
         let planned = if planned.is_empty() {
             "None".to_owned()
         } else {

@@ -173,6 +173,42 @@ fn the_band_states_the_analyses_the_newest_run_ran() {
     assert!(!analyses.contains(';'), "{analyses}");
 }
 
+/// Before any run the band states what a Run of the test would analyse:
+/// for a plan nobody has edited, what Run picks from the design's sources,
+/// which is what the Generated netlist writes, not the plan's untouched
+/// default.
+#[test]
+fn before_any_run_the_band_states_what_run_would_analyse() {
+    let mut app = RSpiceApp::test_instance();
+    app.state = hierarchy_reference::build().state;
+    let analyses = fact(&snapshot_of(&mut app), "Analyses").value;
+    assert_eq!(analyses, "Operating point");
+}
+
+/// A project with several decks names them all, in the Netlists list's
+/// order, and its value opens the Netlist page that lists them.
+#[test]
+fn several_decks_are_named_together() {
+    let folder =
+        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("overview-decks");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let deck = "V1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
+    for name in ["first.cir", "second.cir"] {
+        std::fs::write(folder.join(name), deck).expect("the deck");
+    }
+    let mut app = RSpiceApp::test_instance();
+    app.state = hierarchy_reference::build().state;
+    assert!(app.state.open_deck_at(&folder.join("first.cir"), false));
+    assert!(app.state.open_deck_at(&folder.join("second.cir"), false));
+    let snapshot = snapshot_of(&mut app);
+    assert_eq!(snapshot.fact("Source deck"), None);
+    let decks = fact(&snapshot, "Source decks");
+    assert_eq!(decks.value, "first.cir \u{b7} second.cir");
+    let link = decks.link.expect("the value opens the decks");
+    assert_eq!(link.label, "Open in Netlist");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Before any run the table offers the plan's Run, as the dispatcher
 /// answers it for Simulate's.
 #[test]

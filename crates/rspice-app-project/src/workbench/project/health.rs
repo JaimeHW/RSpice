@@ -96,9 +96,16 @@ pub fn deck_name(model: &Model) -> Option<String> {
 }
 
 /// The project's deck: its name, and how many files its include lines name
-/// where its text is at hand (`None` where it is not). A netlist-first
+/// where its text is at hand (`None` where it is not). A project with
+/// several decks names them all, in the Netlists list's order; how many
+/// files each includes is for the Netlist page to say. A netlist-first
 /// project with no deck has nothing to run.
 pub fn source_deck(model: &Model, includes: Option<usize>) -> SubjectStatus {
+    let decks = &model.workspace.content.decks;
+    if decks.len() > 1 {
+        let names = decks.iter().map(|deck| deck.name()).collect::<Vec<_>>();
+        return SubjectStatus::neutral(names.join(" \u{b7} "), String::new());
+    }
     let Some(name) = deck_name(model) else {
         return SubjectStatus::new(Tone::Error, "Unavailable", "The project has no deck");
     };
