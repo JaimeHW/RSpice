@@ -105,13 +105,13 @@ impl CircuitData {
             return;
         };
         for (&branch, &lead) in &leads.branches {
-            currents[branch] = self.real_lead(lead, solution, currents[branch], false);
+            currents[branch] = self.real_lead(lead, solution, currents[branch], None);
         }
         currents.extend(
             leads
                 .capacitors
                 .values()
-                .map(|&lead| self.real_lead(lead, solution, 0., false)),
+                .map(|&lead| self.real_lead(lead, solution, 0., None)),
         );
     }
 
@@ -187,7 +187,13 @@ impl CircuitData {
         );
     }
 
-    fn real_lead(&self, lead: Lead, solution: &[Value], mut base: Value, transient: bool) -> Value {
+    fn real_lead(
+        &self,
+        lead: Lead,
+        solution: &[Value],
+        mut base: Value,
+        capacitor_currents: Option<&[Value]>,
+    ) -> Value {
         if let Some(index) = lead.series {
             return solution[self.num_nodes() + index];
         }
@@ -200,8 +206,8 @@ impl CircuitData {
         if let Some(index) = lead.resistor_branch {
             base += solution[self.num_nodes() + index];
         }
-        if transient && let Some(index) = lead.capacitance {
-            base += self.capacitors.i_prev[index];
+        if let (Some(currents), Some(index)) = (capacitor_currents, lead.capacitance) {
+            base += currents[index];
         }
         base
     }
@@ -213,26 +219,49 @@ impl CircuitData {
         solution: &[Value],
         base: Value,
     ) -> Value {
+        self.transient_lead_current_with_capacitors(branch, solution, base, &self.capacitors.i_prev)
+    }
+
+    /// At an ordinary finite jump the outgoing capacitor currents belong
+    /// only to the measurement. Never replace the accepted history with them.
+    #[inline]
+    pub(crate) fn transient_lead_current_with_capacitors(
+        &self,
+        branch: usize,
+        solution: &[Value],
+        base: Value,
+        currents: &[Value],
+    ) -> Value {
         match self
             .passive_leads
             .as_ref()
             .and_then(|p| p.branches.get(&branch))
         {
             None => base,
-            Some(&lead) => self.real_lead(lead, solution, base, true),
+            Some(&lead) => self.real_lead(lead, solution, base, Some(currents)),
         }
     }
 
     #[inline]
     pub(crate) fn capacitor_lead_current(&self, index: usize, solution: &[Value]) -> Value {
-        let base = self.capacitors.i_prev[index];
+        self.capacitor_lead_current_with_capacitors(index, solution, &self.capacitors.i_prev)
+    }
+
+    #[inline]
+    pub(crate) fn capacitor_lead_current_with_capacitors(
+        &self,
+        index: usize,
+        solution: &[Value],
+        currents: &[Value],
+    ) -> Value {
+        let base = currents[index];
         match self
             .passive_leads
             .as_ref()
             .and_then(|p| p.capacitors.get(&index))
         {
             None => base,
-            Some(&lead) => self.real_lead(lead, solution, base, true),
+            Some(&lead) => self.real_lead(lead, solution, base, Some(currents)),
         }
     }
 }

@@ -3081,7 +3081,7 @@ impl Engine {
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
         num_nodes: usize,
-        time: Value,
+        (time, source_side): (Value, SourceTimeSide),
         uic_requested: bool,
         derived_branches: &[DerivedTransientBranchCurrent],
     ) -> Result<Vec<Vec<Value>>, SimulationError> {
@@ -3107,7 +3107,7 @@ impl Engine {
                 Self::derived_transient_branch_current(
                     circuit,
                     solution,
-                    (time, SourceTimeSide::Published),
+                    (time, source_side),
                     None,
                     branch,
                 )?
@@ -6809,6 +6809,9 @@ impl Engine {
         )?;
         let mut current_limits = if has_linear_events
             || charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
+            || (self.config.spice_dialect == SpiceDialect::BestAvailable
+                && !netlist.measurements.is_empty()
+                && source_events::may_jump(&circuit, abort)?)
         {
             current_limits::plan(
                 netlist,
@@ -6857,11 +6860,23 @@ impl Engine {
             step_sizes.push(0.0);
             step_sizes
         };
+        // A default-dialect checkpoint at an ordinary source jump has no
+        // separate event image. The accepted solution itself is incoming.
+        let seam_side = if resume.is_some()
+            && resume_time > 0.0
+            && self.config.locked_time_grid.is_none()
+            && self.config.spice_dialect == SpiceDialect::BestAvailable
+            && current_limits::jumps(&circuit, resume_time)
+        {
+            SourceTimeSide::LeftLimit
+        } else {
+            SourceTimeSide::Published
+        };
         let branch_currents = Self::initial_transient_branch_currents(
             &mut circuit,
             &solution,
             num_nodes,
-            resume_time,
+            (resume_time, seam_side),
             uic_requested,
             &derived_branch_currents,
         )?;
@@ -7096,7 +7111,7 @@ impl Engine {
         }
         if let Some(waves) = wave_outputs.as_ref() {
             waves.borrow_mut().accept(
-                (resume_time, SourceTimeSide::Published),
+                (resume_time, seam_side),
                 &mut circuit,
                 &solution,
                 num_nodes,
@@ -7878,7 +7893,7 @@ impl Engine {
         let restart_source_side = if published_row_is_not_restart_state {
             SourceTimeSide::RightLimit
         } else {
-            SourceTimeSide::Published
+            seam_side
         };
         if resumed {
             // Derived branches are initialized before checkpoint injection
@@ -7904,12 +7919,18 @@ impl Engine {
         if !current_limits.is_empty() {
             current_limits::accept(
                 &mut current_limits,
-                published_row_is_not_restart_state,
+                current_limits::LimitPoint {
+                    physical: published_row_is_not_restart_state,
+                    time: resume_time,
+                    side: restart_source_side,
+                    options: &physical_options,
+                    flux_tolerance: physical_flux_tolerance,
+                },
                 &mut circuit,
                 &solution,
-                resume_time,
                 &derived_branch_currents,
                 &diode_history,
+                abort,
             )?;
             current_limits::initial(&current_limits, &mut rows, &mut result.store_traces)?;
         }
@@ -13426,12 +13447,18 @@ impl Engine {
                     if !current_limits.is_empty() {
                         current_limits::accept(
                             &mut current_limits,
-                            left_limit.is_some(),
+                            current_limits::LimitPoint {
+                                physical: left_limit.is_some(),
+                                time: t,
+                                side: trial_source_side,
+                                options: &physical_options,
+                                flux_tolerance: physical_flux_tolerance,
+                            },
                             &mut circuit,
                             &solution,
-                            t,
                             &derived_branch_currents,
                             &diode_history,
+                            abort,
                         )?;
                     }
                     let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {
@@ -14288,12 +14315,18 @@ impl Engine {
             if !current_limits.is_empty() {
                 current_limits::accept(
                     &mut current_limits,
-                    left_limit.is_some(),
+                    current_limits::LimitPoint {
+                        physical: left_limit.is_some(),
+                        time: t,
+                        side: trial_source_side,
+                        options: &physical_options,
+                        flux_tolerance: physical_flux_tolerance,
+                    },
                     &mut circuit,
                     &solution,
-                    t,
                     &derived_branch_currents,
                     &diode_history,
+                    abort,
                 )?;
             }
             let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {

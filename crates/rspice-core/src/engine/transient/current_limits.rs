@@ -2,10 +2,15 @@
 //! Keep the finite outgoing value as a companion store column only for
 //! branch currents integrated by a TRAN measurement. Impulses are separate.
 use super::{
+    AbortSignal, DerivedTransientBranchCurrentKind,
+    charge_event::{EventOptions, circuit::PreparedEventCircuit},
+};
+use super::{
     DerivedTransientBranchCurrent, DiodeTransientHistory, Engine, Netlist, SimulationError,
     TransientRows, Value,
 };
 use crate::analysis::measure::{MeasureType, canonical_measure_signal_name};
+use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::engine::TransientStoreTrace;
 
 pub(super) struct CurrentLimit {
@@ -66,29 +71,141 @@ pub(super) fn plan(
     limits
 }
 
+/// An ordinary breakpoint advances from the same storage as the incoming
+/// solve. The algebraic solution and the finite rates can nevertheless jump.
+/// Physical events already carry their own outgoing solution.
+pub(super) struct LimitPoint<'a> {
+    pub physical: bool,
+    pub side: SourceTimeSide,
+    pub time: Value,
+    pub options: &'a EventOptions,
+    pub flux_tolerance: Value,
+}
+
+pub(super) fn jumps(circuit: &CircuitData, time: Value) -> bool {
+    use SourceTimeSide::{LeftLimit, RightLimit};
+    let i = &circuit.current_sources;
+    let v = &circuit.voltage_sources;
+    (0..i.len()).any(|k| {
+        i.value_at_time_on_side(k, time, LeftLimit) != i.value_at_time_on_side(k, time, RightLimit)
+    }) || (0..v.len()).any(|k| {
+        v.transient_value_at_on_side(k, time, LeftLimit)
+            != v.transient_value_at_on_side(k, time, RightLimit)
+    })
+}
+
+/// Solve only for the requested outgoing observations. The sampler reads the
+/// accepted voltages, inductor currents and source table without accepting a
+/// second timestep or touching device history.
+fn finite_outgoing(
+    circuit: &CircuitData,
+    incoming: &[Value],
+    point: &LimitPoint<'_>,
+    abort: &dyn AbortSignal,
+) -> Result<(Vec<Value>, Vec<Value>), SimulationError> {
+    use SourceTimeSide::{LeftLimit, RightLimit};
+    let (time, options) = (point.time, point.options);
+    let mut sampler =
+        PreparedEventCircuit::for_finite_voltages(circuit, point.flux_tolerance, options, abort)?;
+    let left = sampler.sample(time, LeftLimit, incoming, &[], options, abort)?;
+    let topology = sampler.topology(time, RightLimit, options, abort)?;
+    let right = topology.solve(
+        incoming,
+        left.charge_values(),
+        options,
+        abort,
+        |solution, abort| sampler.sample(time, RightLimit, solution, &[], options, abort),
+    )?;
+    let rate = |node: usize| -> Result<Value, SimulationError> {
+        if node == 0 {
+            return Ok(0.);
+        }
+        right.coordinate_rates[node - 1].ok_or_else(|| {
+            SimulationError::Circuit(
+                "missing capacitor voltage derivative at a current measurement breakpoint".into(),
+            )
+        })
+    };
+    let caps = &circuit.capacitors;
+    let mut currents = Vec::with_capacity(caps.len());
+    for (k, cap) in caps.stamps.iter().enumerate() {
+        currents.push(if let Some(ordinal) = caps.ic_branch_indices[k] {
+            right.solution[circuit.num_nodes() + ordinal - 1]
+        } else {
+            caps.capacitances[k] * (rate(cap.pp.row)? - rate(cap.nn.row)?)
+        });
+    }
+    Ok((right.solution, currents))
+}
+
 pub(super) fn accept(
     limits: &mut [CurrentLimit],
-    event: bool,
-    circuit: &mut crate::circuit::CircuitData,
+    point: LimitPoint<'_>,
+    circuit: &mut CircuitData,
     solution: &[Value],
-    time: Value,
     derived: &[DerivedTransientBranchCurrent],
     diodes: &DiodeTransientHistory,
+    abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
+    let time = point.time;
+    let jump = !point.physical && point.side == SourceTimeSide::LeftLimit && jumps(circuit, time);
+    let branches = circuit.num_branches();
+    let independent = |limit: &CurrentLimit| {
+        limit.branch.checked_sub(branches).is_some_and(|index| {
+            matches!(
+                derived[index].kind,
+                DerivedTransientBranchCurrentKind::IndependentCurrentSource
+            )
+        })
+    };
+    let outgoing = if jump
+        && !limits.iter().all(independent)
+        && PreparedEventCircuit::has_linear_equations(circuit)
+    {
+        Some(finite_outgoing(circuit, solution, &point, abort)?)
+    } else {
+        None
+    };
+    let state = outgoing.as_ref().map_or(solution, |(x, _)| x.as_slice());
     for limit in limits {
-        limit.outgoing = if !event {
+        limit.outgoing = if !point.physical && outgoing.is_none() && !(jump && independent(limit)) {
             None
-        } else if let Some(index) = limit.branch.checked_sub(circuit.num_branches()) {
-            Some(Engine::derived_transient_branch_current(
-                circuit,
-                solution,
-                (time, crate::circuit::SourceTimeSide::RightLimit),
-                Some(diodes),
-                derived[index],
-            )?)
+        } else if let Some(index) = limit.branch.checked_sub(branches) {
+            let branch = derived[index];
+            if matches!(
+                branch.kind,
+                DerivedTransientBranchCurrentKind::LinearCapacitor
+            ) {
+                Some(
+                    circuit.capacitor_lead_current_with_capacitors(
+                        branch.index,
+                        state,
+                        outgoing
+                            .as_ref()
+                            .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
+                    ),
+                )
+            } else {
+                Some(Engine::derived_transient_branch_current(
+                    circuit,
+                    state,
+                    (time, SourceTimeSide::RightLimit),
+                    Some(diodes),
+                    branch,
+                )?)
+            }
         } else {
-            let value = solution[circuit.num_nodes() + limit.branch];
-            Some(circuit.transient_lead_current(limit.branch, solution, value))
+            let value = state[circuit.num_nodes() + limit.branch];
+            Some(
+                circuit.transient_lead_current_with_capacitors(
+                    limit.branch,
+                    state,
+                    value,
+                    outgoing
+                        .as_ref()
+                        .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
+                ),
+            )
         };
     }
     Ok(())

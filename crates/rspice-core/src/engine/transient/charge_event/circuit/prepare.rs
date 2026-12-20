@@ -224,32 +224,37 @@ impl<'a> PreparedEventCircuit<'a> {
     pub(in crate::engine::transient) fn supports_linear_events(
         circuit: &crate::CircuitData,
     ) -> bool {
+        // A purely algebraic circuit has no charge/flux to transfer and
+        // keeps its established DC/IC startup contract.
+        (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
+            && Self::has_linear_equations(circuit)
+    }
+
+    /// A resistive solve can have two finite solutions at a source jump
+    /// even though the integrator has no charge or flux to transfer.
+    pub(in crate::engine::transient) fn has_linear_equations(circuit: &crate::CircuitData) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, Cccs, Ccvs, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling,
             Resistor, ResistorBranch, Vccs, Vcvs, VoltageSource,
         };
-        // A purely algebraic circuit has no charge/flux to transfer and
-        // keeps its established DC/IC startup contract.
-        (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
-            && PeriodicDeviceFamily::ALL.into_iter().all(|family| {
-                family.instance_count(circuit) == 0
-                    || matches!(
-                        family,
-                        Resistor
-                            | ResistorBranch
-                            | Capacitor
-                            | Inductor
-                            | VoltageSource
-                            | CurrentSource
-                            | Vcvs
-                            | Vccs
-                            | Cccs
-                            | Ccvs
-                            | InductorCoupling
-                            | CoupledInductorPair
-                    )
-            })
-            && circuit.resistors.thermal.iter().all(Option::is_none)
+        PeriodicDeviceFamily::ALL.into_iter().all(|family| {
+            family.instance_count(circuit) == 0
+                || matches!(
+                    family,
+                    Resistor
+                        | ResistorBranch
+                        | Capacitor
+                        | Inductor
+                        | VoltageSource
+                        | CurrentSource
+                        | Vcvs
+                        | Vccs
+                        | Cccs
+                        | Ccvs
+                        | InductorCoupling
+                        | CoupledInductorPair
+                )
+        }) && circuit.resistors.thermal.iter().all(Option::is_none)
             && circuit
                 .capacitors
                 .value_expressions

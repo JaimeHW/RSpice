@@ -282,6 +282,30 @@ fn pwl_jumps_at_activation(spec: &SourceSpec, rules: SourceRules) -> bool {
     }
 }
 
+/// Avoid companion columns for ordinary sources whose waveform is
+/// continuous from time zero. Check actual limits only on landed clocks.
+pub(super) fn may_jump(
+    circuit: &crate::CircuitData,
+    abort: &dyn AbortSignal,
+) -> Result<bool, SimulationError> {
+    if circuit.voltage_sources.is_empty() && circuit.current_sources.is_empty() {
+        return Ok(false);
+    }
+    let (basis, rules) = circuit.independent_source_event_basis().map_err(failure)?;
+    for spec in circuit
+        .voltage_sources
+        .source_specs
+        .iter()
+        .chain(&circuit.current_sources.source_specs)
+        .flatten()
+    {
+        if !continuous(spec, basis, rules, abort)? || activation(spec, basis, rules) > 0.0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Engine {
     pub(super) fn collect_physical_source_events(
         circuit: &crate::CircuitData,
