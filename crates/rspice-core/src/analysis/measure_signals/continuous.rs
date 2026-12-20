@@ -378,7 +378,7 @@ impl crate::engine::DcSweepResult {
     }
 }
 
-fn dc_continuous(
+pub(super) fn dc_continuous(
     netlist: &Netlist,
     sweep: &[impl DcRow],
     point_params: &[crate::netlist::ParamContext],

@@ -2155,21 +2155,52 @@ impl DcSweepSpec {
         reject_limit: bool,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SweepPointGenerationError> {
-        match &self.mode {
-            DcSweepMode::Linear => linear_sweep_points_controlled(
-                self.start,
-                self.stop,
-                self.step,
-                max_points,
-                reject_limit,
-                abort,
-            ),
+        self.mode.generate(
+            self.start,
+            self.stop,
+            self.step,
+            max_points,
+            reject_limit,
+            abort,
+        )
+    }
+}
+
+impl DcSweepMode {
+    /// Count exactly the points the solver can materialize. This walks the
+    /// same endpoint, spacing, resource-limit and cancellation checks without
+    /// copying explicit lists or retaining generated coordinates.
+    pub fn point_count_bounded_with_abort(
+        &self,
+        start: Value,
+        stop: Value,
+        step: Value,
+        max_points: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, SweepPointGenerationError> {
+        self.generate::<PointCount>(start, stop, step, max_points, true, abort)
+            .map(|points| points.count)
+    }
+
+    fn generate<S: SweepSink>(
+        &self,
+        start: Value,
+        stop: Value,
+        step: Value,
+        max_points: usize,
+        reject_limit: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<S, SweepPointGenerationError> {
+        match self {
+            DcSweepMode::Linear => {
+                linear_sweep_points_controlled(start, stop, step, max_points, reject_limit, abort)
+            }
             DcSweepMode::List(values) => {
                 copy_sweep_values_controlled(values, max_points, reject_limit, abort)
             }
             DcSweepMode::Decade { points_per_decade } => logarithmic_sweep_points_controlled(
-                self.start,
-                self.stop,
+                start,
+                stop,
                 *points_per_decade,
                 10.0,
                 max_points,
@@ -2177,8 +2208,8 @@ impl DcSweepSpec {
                 abort,
             ),
             DcSweepMode::Octave { points_per_octave } => logarithmic_sweep_points_controlled(
-                self.start,
-                self.stop,
+                start,
+                stop,
                 *points_per_octave,
                 2.0,
                 max_points,
@@ -2186,6 +2217,50 @@ impl DcSweepSpec {
                 abort,
             ),
         }
+    }
+}
+
+/// A count needs only its predecessor for spacing validation.
+trait SweepSink: Default {
+    fn with_capacity(capacity: usize) -> Self;
+    fn previous(&self) -> Option<Value>;
+    fn push(&mut self, value: Value);
+
+    fn single(value: Value) -> Self {
+        let mut points = Self::with_capacity(1);
+        points.push(value);
+        points
+    }
+}
+
+impl SweepSink for Vec<Value> {
+    fn with_capacity(capacity: usize) -> Self {
+        Vec::with_capacity(capacity)
+    }
+    fn previous(&self) -> Option<Value> {
+        self.last().copied()
+    }
+    fn push(&mut self, value: Value) {
+        Vec::push(self, value);
+    }
+}
+
+#[derive(Default)]
+struct PointCount {
+    count: usize,
+    previous: Option<Value>,
+}
+
+impl SweepSink for PointCount {
+    fn with_capacity(_: usize) -> Self {
+        Self::default()
+    }
+    fn previous(&self) -> Option<Value> {
+        self.previous
+    }
+    fn push(&mut self, value: Value) {
+        self.previous = Some(value);
+        self.count += 1;
     }
 }
 
@@ -2238,12 +2313,12 @@ fn poll_sweep_abort(
     }
 }
 
-fn copy_sweep_values_controlled(
+fn copy_sweep_values_controlled<S: SweepSink>(
     values: &[Value],
     max_values: usize,
     reject_limit: bool,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Value>, SweepPointGenerationError> {
+) -> Result<S, SweepPointGenerationError> {
     if reject_limit && values.len() > max_values {
         return Err(SweepPointGenerationError::LimitExceeded {
             requested: values.len(),
@@ -2251,27 +2326,27 @@ fn copy_sweep_values_controlled(
         });
     }
     let retained = values.len().min(max_values);
-    let mut result = Vec::with_capacity(retained);
+    let mut result = S::with_capacity(retained);
     for (index, value) in values.iter().take(retained).copied().enumerate() {
         poll_sweep_abort(abort, index)?;
         if !value.is_finite() {
-            return Ok(Vec::new());
+            return Ok(S::default());
         }
         result.push(value);
     }
     Ok(result)
 }
 
-fn linear_sweep_points_controlled(
+fn linear_sweep_points_controlled<S: SweepSink>(
     start: Value,
     stop: Value,
     step: Value,
     max_points: usize,
     reject_limit: bool,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Value>, SweepPointGenerationError> {
+) -> Result<S, SweepPointGenerationError> {
     if !start.is_finite() || !stop.is_finite() || !step.is_finite() || step == 0.0 {
-        return Ok(Vec::new());
+        return Ok(S::default());
     }
     if (stop > start && step < 0.0) || (stop < start && step > 0.0) {
         return if max_points == 0 && reject_limit {
@@ -2280,11 +2355,11 @@ fn linear_sweep_points_controlled(
                 limit: 0,
             })
         } else {
-            Ok(vec![start])
+            Ok(S::single(start))
         };
     }
 
-    let mut points = Vec::new();
+    let mut points = S::default();
     let eps = (step.abs() * 1e-9).max(f64::EPSILON * start.abs().max(stop.abs()));
     let mut point_index = 0usize;
 
@@ -2316,11 +2391,11 @@ fn linear_sweep_points_controlled(
 
         // Never replace the authored start with a nearby stop. Test progress
         // before snapping so sub-ULP increments cannot manufacture a grid.
-        if points.last().is_some_and(|previous| {
+        if points.previous().is_some_and(|previous| {
             if step > 0.0 {
-                value <= *previous
+                value <= previous
             } else {
-                value >= *previous
+                value >= previous
             }
         }) {
             return Err(SweepPointGenerationError::UnrepresentableSpacing);
@@ -2342,14 +2417,14 @@ fn linear_sweep_points_controlled(
         }
     }
 
-    if points.is_empty() {
+    if points.previous().is_none() {
         points.push(start);
     }
 
     Ok(points)
 }
 
-fn logarithmic_sweep_points_controlled(
+fn logarithmic_sweep_points_controlled<S: SweepSink>(
     start: Value,
     stop: Value,
     points_per_interval: usize,
@@ -2357,14 +2432,14 @@ fn logarithmic_sweep_points_controlled(
     max_points: usize,
     reject_limit: bool,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Value>, SweepPointGenerationError> {
+) -> Result<S, SweepPointGenerationError> {
     if !start.is_finite()
         || !stop.is_finite()
         || start <= 0.0
         || stop <= 0.0
         || points_per_interval == 0
     {
-        return Ok(Vec::new());
+        return Ok(S::default());
     }
 
     if start > stop {
@@ -2374,7 +2449,7 @@ fn logarithmic_sweep_points_controlled(
                 limit: 0,
             })
         } else {
-            Ok(vec![start])
+            Ok(S::single(start))
         };
     }
 
@@ -2395,7 +2470,7 @@ fn logarithmic_sweep_points_controlled(
         });
     }
     let count = requested.min(max_points);
-    let mut points = Vec::with_capacity(count);
+    let mut points = S::with_capacity(count);
     for index in 0..count {
         poll_sweep_abort(abort, index)?;
         let factor = i32::try_from(index)
@@ -2416,7 +2491,7 @@ fn logarithmic_sweep_points_controlled(
         if !value.is_finite()
             || value < start
             || value > stop
-            || points.last().is_some_and(|previous| value <= *previous)
+            || points.previous().is_some_and(|previous| value <= previous)
         {
             return Err(SweepPointGenerationError::UnrepresentableSpacing);
         }

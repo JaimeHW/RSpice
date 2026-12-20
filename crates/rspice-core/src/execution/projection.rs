@@ -664,7 +664,7 @@ impl SignalProjection {
     pub fn ordered_dc_columns(
         &self,
         netlist: &Netlist,
-        sweep: &[(Value, crate::solver::SimulationResult)],
+        sweep: &[impl crate::analysis::measure_signals::DcRow],
         limits: crate::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Option<Vec<ProjectedSignal>>, SimulationError> {
@@ -1384,11 +1384,15 @@ pub fn operating_point_observable_series(
 /// padded: a partially present observable is not a signal the sweep supplies,
 /// and projecting it would have to invent values.
 pub fn dc_sweep_observable_series(
-    sweep: &[(Value, crate::solver::SimulationResult)],
+    sweep: &[impl crate::analysis::measure_signals::DcRow],
 ) -> Vec<(String, Vec<Value>)> {
     let mut order = Vec::<String>::new();
     let mut values = HashMap::<String, Vec<Option<Value>>>::new();
-    for (row, (_, result)) in sweep.iter().enumerate() {
+    for (row, (_, result)) in sweep
+        .iter()
+        .map(crate::analysis::measure_signals::DcRow::row)
+        .enumerate()
+    {
         for (name, value) in &result.dc_observables {
             let slot = values.entry(name.clone()).or_insert_with(|| {
                 order.push(name.clone());

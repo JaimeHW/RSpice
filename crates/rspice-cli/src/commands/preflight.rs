@@ -4,7 +4,7 @@ use crate::cli::CliError;
 use rspice_core::execution::control::{
     ControlError, ControlErrorKind, ControlLimits, ControlProgram,
 };
-use rspice_core::netlist::{AnalysisCommand, ControlScriptSource, DcSweepSpec, Netlist};
+use rspice_core::netlist::{AnalysisCommand, ControlScriptSource, DcSweepMode, Netlist};
 use rspice_core::{ResourceKind, ResourceLimitError, ResourceLimits};
 use std::path::Path;
 
@@ -168,10 +168,22 @@ fn frequency(
     })
 }
 
-fn dc_points(spec: DcSweepSpec, limits: ResourceLimits) -> Result<usize, CliError> {
+fn dc_points(
+    mode: &DcSweepMode,
+    start: f64,
+    stop: f64,
+    step: f64,
+    limits: ResourceLimits,
+) -> Result<usize, CliError> {
     use rspice_core::netlist::SweepPointGenerationError;
-    let values = spec
-        .points_bounded_with_abort(limits.max_result_values, &crate::abort::ProcessAbort)
+    let count = mode
+        .point_count_bounded_with_abort(
+            start,
+            stop,
+            step,
+            limits.max_result_values,
+            &crate::abort::ProcessAbort,
+        )
         .map_err(|error| match error {
             SweepPointGenerationError::Aborted => CliError::Interrupted,
             SweepPointGenerationError::LimitExceeded { requested, limit } => {
@@ -179,10 +191,10 @@ fn dc_points(spec: DcSweepSpec, limits: ResourceLimits) -> Result<usize, CliErro
             }
             error => invalid(error),
         })?;
-    if values.is_empty() {
+    if count == 0 {
         return Err(invalid("DC sweep must produce at least one finite point"));
     }
-    Ok(values.len())
+    Ok(count)
 }
 
 pub(crate) fn netlist(
@@ -339,21 +351,13 @@ fn analysis_request(
             further_sweeps,
             ..
         } => {
-            let inner = dc_points(
-                DcSweepSpec {
-                    start: *start,
-                    stop: *stop,
-                    step: *step,
-                    mode: mode.clone(),
-                    restart: false,
-                },
-                limits,
-            )?;
+            let inner = dc_points(mode, *start, *stop, *step, limits)?;
             let outer = sweep2
                 .iter()
                 .chain(further_sweeps)
                 .try_fold(1usize, |count, sweep| {
-                    dc_points(sweep.spec(), limits).map(|points| count.saturating_mul(points))
+                    dc_points(&sweep.mode, sweep.start, sweep.stop, sweep.step, limits)
+                        .map(|points| count.saturating_mul(points))
                 })?;
             let count = inner.saturating_mul(outer);
             if count > limits.max_result_values {

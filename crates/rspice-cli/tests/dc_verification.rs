@@ -126,3 +126,18 @@ fn outer_parameter_replay_survives_an_independent_inner_sweep_and_control() {
         );
     }
 }
+
+#[test]
+fn missing_derived_binding_never_reuses_the_nominal_value() {
+    let deck = "missing\n.param p=1\n.if (p<2)\n.param q={2*p}\n.endif\nV1 a 0 {p}\nR1 a 0 1k\n.dc p 1 3 1\n.meas dc x MAX {q}\n.end\n";
+    let doc = summary(deck, &[], 80);
+    let run = &doc["runs"][0];
+    assert!(
+        run["error"]
+            .as_str()
+            .unwrap()
+            .contains("'Q' has no numeric binding at point 2"),
+        "{doc}"
+    );
+    assert!(run["measurements"][0]["value"].is_null());
+}

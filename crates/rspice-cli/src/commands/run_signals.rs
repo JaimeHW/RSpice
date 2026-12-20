@@ -683,9 +683,12 @@ fn schema_difference(
 }
 
 pub(crate) fn dc_sweep_signals(
-    results: &[(Value, SimulationResult)],
+    results: &[impl rspice_core::analysis::measure_signals::DcRow],
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
-    let Some((first_scale, first_result)) = results.first() else {
+    let Some((first_scale, first_result)) = results
+        .first()
+        .map(rspice_core::analysis::measure_signals::DcRow::row)
+    else {
         return Ok(Vec::new());
     };
 
@@ -712,7 +715,11 @@ pub(crate) fn dc_sweep_signals(
         })
         .collect::<Vec<_>>();
 
-    for (point_index, (scale, result)) in results.iter().enumerate() {
+    for (point_index, (scale, result)) in results
+        .iter()
+        .map(rspice_core::analysis::measure_signals::DcRow::row)
+        .enumerate()
+    {
         let point = format!("sweep point {} ({scale:.16e})", point_index + 1);
         let mut actual = scalar_point_index(dc_point_signals(result, &point)?, &point)?;
         let actual_display = actual
@@ -973,7 +980,7 @@ pub(crate) fn project_dc_operating_point<'a>(
 pub(crate) fn dc_export_signals(
     netlist: &rspice_core::Netlist,
     modules: &ModuleVariableUnits,
-    results: &[(Value, SimulationResult)],
+    results: &[impl rspice_core::analysis::measure_signals::DcRow],
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
@@ -1014,7 +1021,10 @@ pub(crate) fn dc_export_signals(
         }
     }
     let lookup = rspice_core::execution::observable_lookup(&observables);
-    let axis = results.iter().map(|(scale, _)| *scale).collect::<Vec<_>>();
+    let axis = results
+        .iter()
+        .map(|point| *point.row().0)
+        .collect::<Vec<_>>();
     project_scalar_sources(
         netlist,
         &projection,

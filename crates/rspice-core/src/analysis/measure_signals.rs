@@ -2460,7 +2460,7 @@ pub(crate) fn evaluate_tran_output_requests(
 /// only a card that names SENS prints there: Xyce has no unqualified card.
 fn evaluate_dc_output_columns_with_abort(
     netlist: &Netlist,
-    sweep: &[(Value, SimulationResult)],
+    sweep: &[impl DcRow],
     analysis: OutputAnalysisKind,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
@@ -2486,18 +2486,24 @@ fn evaluate_dc_output_columns_with_abort(
     // from an empty column, because `node_voltages` is dense, and it is
     // aligned with `node_names` — ground included at index 0 — which is the
     // alignment the wildcard expansion reads it under.
-    let event_only = sweep.first().map_or_else(Vec::new, |(_, result)| {
-        result
-            .event_only_nodes()
-            .iter()
-            .map(Option::is_some)
-            .collect()
-    });
-    let node_metadata = sweep.first().map(|(_, result)| RealOutputNodeMetadata {
-        names: result.node_names.as_slice(),
-        voltage_count: result.node_voltages.len(),
-        event_only: &event_only,
-    });
+    let event_only = sweep
+        .first()
+        .map(DcRow::row)
+        .map_or_else(Vec::new, |(_, result)| {
+            result
+                .event_only_nodes()
+                .iter()
+                .map(Option::is_some)
+                .collect()
+        });
+    let node_metadata = sweep
+        .first()
+        .map(DcRow::row)
+        .map(|(_, result)| RealOutputNodeMetadata {
+            names: result.node_names.as_slice(),
+            voltage_count: result.node_voltages.len(),
+            event_only: &event_only,
+        });
     let projection = preflight_real_output_requests(
         &requests,
         analysis,
@@ -2530,7 +2536,7 @@ fn evaluate_dc_output_columns_with_abort(
     let measure_error = |detail| output_request_error(first_request, analysis, 0, None, detail);
     let printed = match (analysis == OutputAnalysisKind::Dc
         && printed::prints_measures(netlist, "DC"))
-    .then(|| DcSweepSeries::from_sweep(sweep))
+    .then(|| DcSweepSeries::from_sweep_with_abort(sweep, abort))
     .transpose()
     .map_err(|error| measure_error(error.to_string()))?
     .flatten()
@@ -2546,11 +2552,7 @@ fn evaluate_dc_output_columns_with_abort(
                 measure_series.axis(),
                 &measure_signals,
                 None,
-                |measured| {
-                    evaluate_dc_continuous_measurements_with_limits_and_abort(
-                        measured, sweep, &limits, abort,
-                    )
-                },
+                |measured| continuous::dc_continuous(measured, sweep, &[], None, &limits, abort),
                 abort,
             )?
         }
@@ -2699,7 +2701,7 @@ impl DcSweepVariables {
 /// resolved by canonical signal name rather than result-vector position.
 pub fn evaluate_dc_output_requests_with_abort(
     netlist: &Netlist,
-    sweep: &[(Value, SimulationResult)],
+    sweep: &[impl DcRow],
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<FrontendOutputColumn>, SimulationError> {
@@ -3271,7 +3273,7 @@ impl From<ResourceLimitError> for DcOutputSeriesBuildError {
 
 impl DcOutputSeries {
     fn from_sweep_with_abort(
-        sweep: &[(Value, SimulationResult)],
+        sweep: &[impl DcRow],
         limits: ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Self, DcOutputSeriesBuildError> {
@@ -3294,7 +3296,7 @@ impl DcOutputSeries {
         // module's `gm` and `GM` are.
         let mut slots = HashMap::<String, Slot>::new();
         let mut order = Vec::<String>::new();
-        for (row, (_sweep_value, result)) in sweep.iter().enumerate() {
+        for (row, (_sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(DcOutputSeriesBuildError::Aborted);
             }
@@ -3455,7 +3457,7 @@ impl DcOutputSeries {
             })
             .collect();
         let mut axis = Vec::with_capacity(point_count);
-        for (row, (value, _)) in sweep.iter().enumerate() {
+        for (row, (value, _)) in sweep.iter().map(DcRow::row).enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(DcOutputSeriesBuildError::Aborted);
             }
@@ -5746,8 +5748,13 @@ pub(crate) fn dc_check_bindings(
 }
 
 /// A DC row can be read directly from a solved grid or a legacy pair.
-pub(crate) trait DcRow {
+pub trait DcRow {
     fn row(&self) -> (&Value, &SimulationResult);
+}
+impl DcRow for (Value, &SimulationResult) {
+    fn row(&self) -> (&Value, &SimulationResult) {
+        (&self.0, self.1)
+    }
 }
 impl DcRow for (Value, SimulationResult) {
     fn row(&self) -> (&Value, &SimulationResult) {

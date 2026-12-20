@@ -123,6 +123,7 @@ pub fn evaluate_tran_assertions(
         params: &netlist.params,
         transient: Some(result),
         span: None,
+        abort: &crate::NoAbort,
         dc_segment: None,
         devices: None,
     };
@@ -258,10 +259,11 @@ pub fn evaluate_op_assertions(
     solved_points(
         netlist,
         AssertAnalysis::Op,
-        &[(0.0, result.clone())],
+        DcSweepSeries::from_sweep_with_abort(&[(0.0, result)], &crate::NoAbort),
         Some(devices),
         None,
         &statements,
+        &crate::NoAbort,
     )
 }
 
@@ -274,37 +276,63 @@ pub fn evaluate_dc_assertions(
     if statements.is_empty() {
         return Vec::new();
     }
-    solved_points(netlist, AssertAnalysis::Dc, sweep, None, None, &statements)
+    solved_points(
+        netlist,
+        AssertAnalysis::Dc,
+        DcSweepSeries::from_sweep(sweep),
+        None,
+        None,
+        &statements,
+        &crate::NoAbort,
+    )
 }
 
 impl crate::engine::DcSweepResult {
     /// Evaluate each accepted point against the solved parameter bindings,
     /// restarting duration accounting on every inner sweep.
-    pub fn assertions(&self, netlist: &Netlist) -> Vec<AssertionReport> {
+    pub fn assertions_with_abort(
+        &self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<AssertionReport>, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
         let statements = applicable(netlist, AssertAnalysis::Dc);
         if statements.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        solved_points(
+        let series = DcSweepSeries::from_sweep_with_abort(&self.points, abort);
+        if matches!(series, Err(SimulationError::Aborted)) {
+            return Err(SimulationError::Aborted);
+        }
+        let reports = solved_points(
             netlist,
             AssertAnalysis::Dc,
-            &self.points,
+            series,
             None,
             Some(self),
             &statements,
-        )
+            abort,
+        );
+        if abort.is_aborted() {
+            Err(SimulationError::Aborted)
+        } else {
+            Ok(reports)
+        }
     }
 }
 
 fn solved_points(
     netlist: &Netlist,
     analysis: AssertAnalysis,
-    sweep: &[impl super::measure_signals::DcRow],
+    series: Result<Option<DcSweepSeries>, SimulationError>,
     devices: Option<&DeviceOpReport>,
     grid: Option<&crate::engine::DcSweepResult>,
     statements: &[&AssertStatement],
+    abort: &dyn AbortSignal,
 ) -> Vec<AssertionReport> {
-    let series = match DcSweepSeries::from_sweep_with_abort(sweep, &crate::NoAbort) {
+    let series = match series {
         Ok(Some(series)) => series,
         Ok(None) => {
             return statements
@@ -339,6 +367,7 @@ fn solved_points(
         params: &netlist.params,
         transient: None,
         span: None,
+        abort,
         dc_segment: grid
             .and_then(|grid| grid.axes.last())
             .map(|axis| axis.values.len()),
@@ -346,6 +375,9 @@ fn solved_points(
     };
     let mut reports = Vec::new();
     for statement in statements {
+        if abort.is_aborted() {
+            break;
+        }
         evaluate_statement(netlist, statement, &source, &mut reports);
     }
     reports
@@ -435,6 +467,7 @@ struct Source<'a> {
     /// The run's first and last accepted time, when `transient` holds only its
     /// first rows: the span its event operands step over.
     span: Option<(Value, Value)>,
+    abort: &'a dyn AbortSignal,
     dc_segment: Option<usize>,
     devices: Option<&'a DeviceOpReport>,
 }
@@ -1175,6 +1208,9 @@ fn points(
         }
     };
     for (row, &coordinate) in source.axis.iter().enumerate() {
+        if row.is_multiple_of(64) && source.abort.is_aborted() {
+            return Err("DC assertion cancelled".into());
+        }
         if source.dc_segment.is_some_and(|n| row.is_multiple_of(n))
             && let Some(open) = run.take()
         {
@@ -1696,6 +1732,7 @@ impl<'n> TranAssertStream<'n> {
             params: &netlist.params,
             transient: Some(probe),
             span: Some((first, stop)),
+            abort: &crate::NoAbort,
             dc_segment: None,
             devices: None,
         };

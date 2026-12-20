@@ -539,12 +539,9 @@ pub(super) fn finish_dc_sweep_result(
         rspice_core::execution::SignalUnit::Custom(unit) if unit == "degC" => "temperature",
         _ => "notype",
     };
-    let results = result
-        .points
-        .iter()
-        .map(|p| (p.sweep_value, p.result.clone()))
-        .collect::<Vec<_>>();
-    for (_, point) in &results {
+    let results = &result.points;
+    for row in results {
+        let point = &row.result;
         super::shared::ensure_finite_series(
             || ctx.waive_nonfinite(),
             "DC Sweep",
@@ -582,7 +579,14 @@ pub(super) fn finish_dc_sweep_result(
             analysis: Some("DC continuous measurement projection".to_string()),
         })?;
     super::shared::record_continuous_measurements(ctx, "DC_CONT", continuous_measurements)?;
-    ctx.record_assertions(result.assertions(ctx.netlist));
+    ctx.record_assertions(
+        result
+            .assertions_with_abort(ctx.netlist, &crate::abort::ProcessAbort)
+            .map_err(|source| CliError::CoreSimulationError {
+                source,
+                analysis: Some("DC assertion projection".to_owned()),
+            })?,
+    );
 
     // Resolve the authored output contract even when the caller did
     // not request a file. A valid `.SAVE @device[param]` is part of
@@ -591,7 +595,7 @@ pub(super) fn finish_dc_sweep_result(
     let signals = dc_export_signals(
         ctx.netlist,
         &ctx.engine.module_variable_units(),
-        &results,
+        results,
         ctx.engine.config().resource_limits,
         &crate::abort::ProcessAbort,
     )
@@ -606,7 +610,7 @@ pub(super) fn finish_dc_sweep_result(
                 "DC transfer characteristic",
                 source,
                 axis_type,
-                results.iter().map(|(value, _)| *value).collect(),
+                results.iter().map(|point| point.sweep_value).collect(),
                 &signals,
             ))
         },
@@ -614,7 +618,7 @@ pub(super) fn finish_dc_sweep_result(
 
     if let Some(output) = ctx.resolve_output("dc") {
         let analysis_id = output.analysis("dc")?;
-        let sweep_vals: Vec<f64> = results.iter().map(|(v, _)| *v).collect();
+        let sweep_vals: Vec<f64> = results.iter().map(|point| point.sweep_value).collect();
         super::shared::ensure_finite_series(
             || ctx.waive_nonfinite(),
             "DC Sweep output projection",
