@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from cli_release import artifacts, decks, verification
+from cli_release import artifacts, decks, extensions, verification
 from cli_release.runner import Suite
 
 
@@ -23,6 +23,7 @@ def qualify(binary, build, expected, *, packaged=False):
     if not packaged:
         from cli_release import campaign
         groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication)
+        groups += (extensions.remeasure,)
         groups += (campaign.cases,)
     with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
         suite = Suite(binary, Path(folder), build, expected, packaged=packaged)
