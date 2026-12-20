@@ -266,14 +266,20 @@ pub fn prepare_project_netlist<'a, R, A, W>(
     execution_projection: rspice_design::projection::ConfigurationExecutionProjection,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
     limits: rspice_core::ResourceLimits,
+    explicit_search_paths_only: bool,
 ) -> Result<(PreparedRunSnapshot, NetlistOrigins), PreparationError>
 where
     R: AsRef<rspice_results::run::SimulationRun<A>>,
     A: AsRef<rspice_results::analysis_result::AnalysisResult<W>> + 'a,
     W: AsRef<rspice_results::waveform::RetainedWaveform> + 'a,
 {
-    let (snapshot, origins) =
-        prepare_run_set(inputs, execution_projection, abort, &|_| {}, Some(limits))?;
+    let (snapshot, origins) = prepare_run_set(
+        inputs,
+        execution_projection,
+        abort,
+        &|_| {},
+        Some((limits, explicit_search_paths_only)),
+    )?;
     Ok((snapshot, origins.expect("export requested provenance")))
 }
 
@@ -282,7 +288,7 @@ fn prepare_run_set<'a, R, A, W>(
     execution_projection: rspice_design::projection::ConfigurationExecutionProjection,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
     progress: &dyn Fn(super::PreparationProgress),
-    export_limits: Option<rspice_core::ResourceLimits>,
+    export: Option<(rspice_core::ResourceLimits, bool)>,
 ) -> Result<(PreparedRunSnapshot, Option<NetlistOrigins>), PreparationError>
 where
     R: AsRef<rspice_results::run::SimulationRun<A>>,
@@ -539,7 +545,7 @@ where
             })?,
         )
     };
-    if export_limits.is_some()
+    if export.is_some()
         && (analysis_lines.len() != tasks.len()
             || tasks.iter().any(|t| !t.dependencies().is_empty()))
     {
@@ -634,12 +640,15 @@ where
         netlist = crate::netlist_preparation::splice_before_terminal_end_card(&netlist, options);
     }
     let mut expansion = rspice_core::netlist::ExpandedLineMap::default();
+    let include_search = inputs
+        .include_search()
+        .with_explicit_search(export.is_some_and(|(_, explicit)| explicit));
     let (expanded_netlist, sealed_source_dependencies) = expand_generated_dependencies_mapped(
         &netlist,
         root_schematic.current_file(),
-        &inputs.include_search(),
+        &include_search,
         Some(&sealed_models),
-        export_limits.map(|limits| (&mut expansion, limits)),
+        export.map(|(limits, _)| (&mut expansion, limits)),
         abort,
     )?;
     netlist = measurements::materialize(
@@ -702,7 +711,7 @@ where
         inputs.execution_limits(),
         abort,
     )? {
-        if export_limits.is_some() {
+        if export.is_some() {
             return Err(PreparationError::new(
                 PreparationStage::SourceChecks,
                 "Exporting saved bias loads is unsupported",
@@ -776,7 +785,7 @@ where
     )?;
     let deck_temperature = hierarchy.parsed.options.temp;
 
-    let origins = if export_limits.is_some() {
+    let origins = if export.is_some() {
         if !measurement_references.is_empty() || !data_files.host_paths().is_empty() {
             return Err(PreparationError::new(
                 PreparationStage::SourceChecks,

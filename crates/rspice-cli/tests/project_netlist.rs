@@ -209,3 +209,17 @@ fn replacing_a_distinct_hard_link_leaves_the_nested_include_intact() {
     refused(&export(&dir, &["--summary", "PARAMS.INC"]), 2);
     assert_eq!(fs::read(source).unwrap(), contents);
 }
+
+#[test]
+fn isolated_export_resolves_nested_files_only_in_declared_directories() {
+    let dir = project();
+    fs::create_dir(dir.join("src")).unwrap();
+    for name in ["bench.rspiceproj", "vendor.inc"] {
+        fs::rename(dir.join(name), dir.join("src").join(name)).unwrap();
+    }
+    let args = ["netlist", "src/bench.rspiceproj", "-o", "deck.cir"];
+    let error = refused(&command(&dir, &args), 65);
+    assert!(error.to_string().contains("params.inc"));
+    assert!(!dir.join("deck.cir").exists());
+    passed(&command(&dir, &[&args[..], &["-I", "."]].concat()));
+}

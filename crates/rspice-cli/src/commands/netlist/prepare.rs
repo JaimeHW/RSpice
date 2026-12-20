@@ -212,9 +212,14 @@ pub(super) fn prepare(
         design_checks,
         retention: RunRetention::DEFAULT,
     };
-    let (snapshot, origins) =
-        prepare_project_netlist(&inputs, projection.clone(), &ProcessAbort, limits)
-            .map_err(|error| invalid(format!("{key} ({:?}): {error}", error.stage())))?;
+    let (snapshot, origins) = prepare_project_netlist(
+        &inputs,
+        projection.clone(),
+        &ProcessAbort,
+        limits,
+        config.isolated,
+    )
+    .map_err(|error| invalid(format!("{key} ({:?}): {error}", error.stage())))?;
     Ok(Prepared {
         projection,
         snapshot,
