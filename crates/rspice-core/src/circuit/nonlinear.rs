@@ -597,7 +597,7 @@ impl CircuitData {
             && !has_dynamic_veriloga
     }
 
-    fn has_non_xspice_nonlinear_devices(&self) -> bool {
+    fn has_native_nonlinear_devices(&self) -> bool {
         self.capacitors.has_solution_dependent_values()
             || !self.diodes.is_empty()
             || !self.bjts.is_empty()
@@ -622,26 +622,37 @@ impl CircuitData {
                 .iter()
                 .any(|binding| binding.device.is_xyce_core())
             || self.behavioral_sources.has_solution_dependent_sources()
-            || {
-                #[cfg(feature = "veriloga-builtins-base")]
-                {
-                    self.has_generated_veriloga_devices()
-                }
-                #[cfg(not(feature = "veriloga-builtins-base"))]
-                {
-                    false
-                }
-            }
-            || {
-                #[cfg(feature = "veriloga")]
-                {
-                    self.has_veriloga_devices() || self.has_mixed_signal_hosts()
-                }
-                #[cfg(not(feature = "veriloga"))]
-                {
-                    false
-                }
-            }
+    }
+
+    fn has_non_xspice_nonlinear_devices(&self) -> bool {
+        self.has_native_nonlinear_devices() || self.has_any_veriloga_devices()
+    }
+
+    /// Whether the native storage interpolation bound can also cover this
+    /// circuit's analog loads. A Verilog-A conductance needs Newton assembly
+    /// but stores no charge. Keep stateful models, junction limiting and
+    /// mixed analog feedback on their own timestep controls.
+    pub(crate) fn supports_native_storage_interpolation(&self) -> bool {
+        if self.has_native_nonlinear_devices() || self.has_xyce_core_inductors() {
+            return false;
+        }
+        #[cfg(feature = "veriloga-builtins-base")]
+        if self.has_generated_veriloga_devices() {
+            return false;
+        }
+        #[cfg(feature = "veriloga")]
+        if self.mixed_module_drives_analog_load
+            || self
+                .mixed_signal_hosts
+                .iter()
+                .any(crate::xspice::verilog::MixedSignalHost::meets_analog_solution)
+            || self.veriloga_devices.iter().any(|device| {
+                device.limits_newton_steps() || !device.analog_operator_inventory().is_empty()
+            })
+        {
+            return false;
+        }
+        true
     }
 
     /// Whether a transient segment takes every charge the circuit stores

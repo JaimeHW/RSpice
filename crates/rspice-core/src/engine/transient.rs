@@ -7327,13 +7327,17 @@ impl Engine {
             .unwrap_or((None, None));
         let mut locked_cursor = 0usize;
         // Unforced relaxation from an imposed initial condition has no
-        // source-activity bound. Keep compact model and switching control
-        // on their existing grids for ordinary driven nonlinear circuits.
+        // source-activity bound. A one-way event bridge drives the same
+        // native storage as an independent source, even though the bridge
+        // participates in Newton. Keep compact models and switches on
+        // their existing grids for ordinary driven nonlinear circuits.
         let passive_interpolation_relative = (self.config.spice_dialect
             == SpiceDialect::BestAvailable
             && locked_grid.is_none()
             && (!circuit.capacitors.is_empty() || !circuit.inductors.is_empty())
             && (is_strictly_linear_transient
+                || (circuit.supports_native_storage_interpolation()
+                    && !Self::xspice_state_escapes_device_truncation(&circuit))
                 || uic_requested
                 || !netlist.initial_conditions.is_empty()
                 || circuit
