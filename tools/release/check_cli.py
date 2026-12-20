@@ -21,10 +21,10 @@ def qualify(binary, build, expected, *, packaged=False):
               verification.reports, decks.studies, verification.inputs, verification.hdl,
               artifacts.digital, artifacts.sections, artifacts.stores, decks.streams)
     if not packaged:
-        from cli_release import campaign
+        from cli_release import campaign, mc_continue
         groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication)
         groups += (extensions.remeasure, extensions.spectrum_subset)
-        groups += (campaign.cases,)
+        groups += (campaign.cases, mc_continue.cases)
     with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
         suite = Suite(binary, Path(folder), build, expected, packaged=packaged)
         for group in groups:
