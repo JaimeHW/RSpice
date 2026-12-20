@@ -508,8 +508,7 @@ fn environment(config: &Config) -> Vec<String> {
 }
 
 struct Root {
-    directory: PathBuf,
-    canonical: PathBuf,
+    bases: Vec<(PathBuf, PathBuf)>,
 }
 impl Root {
     fn new(input: &Path) -> Result<Self, CliError> {
@@ -521,21 +520,38 @@ impl Root {
             .parent()
             .unwrap_or(Path::new("."))
             .to_owned();
-        let canonical = directory
-            .canonicalize()
-            .unwrap_or_else(|_| directory.clone());
-        Ok(Self {
-            directory,
-            canonical,
-        })
+        let mut bases = Vec::new();
+        let mut add = |base: &Path, relative: PathBuf| {
+            if let Ok(canonical) = base.canonicalize()
+                && canonical != base
+            {
+                bases.push((canonical, relative.clone()));
+            }
+            bases.push((base.to_owned(), relative));
+        };
+        add(&directory, PathBuf::new());
+        // CI often invokes a subdirectory deck with configuration and models
+        // beside it in the checkout. Spell these relative to the deck too,
+        // without folding unrelated absolute host paths or guessing a VCS root.
+        if let Ok(cwd) = std::env::current_dir()
+            && let Ok(subdir) = directory.strip_prefix(&cwd)
+            && !subdir.as_os_str().is_empty()
+            && subdir
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            add(&cwd, subdir.components().map(|_| "..").collect());
+        }
+        Ok(Self { bases })
     }
     fn name(&self, path: &Path) -> String {
         let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        let relative = absolute
-            .strip_prefix(&self.canonical)
-            .or_else(|_| absolute.strip_prefix(&self.directory))
-            .unwrap_or(path);
-        relative.to_string_lossy().replace('\\', "/")
+        for (base, relative) in &self.bases {
+            if let Ok(suffix) = absolute.strip_prefix(base) {
+                return relative.join(suffix).to_string_lossy().replace('\\', "/");
+            }
+        }
+        path.to_string_lossy().replace('\\', "/")
     }
     fn dependencies(
         &self,

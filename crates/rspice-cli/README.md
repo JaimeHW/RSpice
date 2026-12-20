@@ -431,7 +431,9 @@ Both documents carry a unique `run_id` and a stable `plan_digest`. Compare
 the latter for the same invocation options and input contents. It uses the
 study format's canonical SHA-256 encoding and excludes elapsed time, process
 identity, plan versus execution mode and the summary destination. Files
-under the deck directory use relative names in the digest. The
+under the deck directory use relative names in the digest. When the
+working directory contains the deck, this also applies to files elsewhere
+under that directory, such as `../ci.toml` for `decks/amp.cir`. The
 `reproducibility` record includes dependency hashes, effective settings
 keyed by each plan run's `settings_id`, seeds, overrides, configuration
 sources, feature flags, worker count, limits and waivers. HDL plusargs
@@ -1536,6 +1538,9 @@ working directory or nearby `lib` and `models` folders. For stdin the working
 directory is the root. Absolute paths and explicit relative paths still work.
 Isolation does not sandbox file access. Resource limits still reflect the host
 unless you request shipped limits.
+Study preparation follows the same rule for relative includes and library
+files. Add any needed lookup directories to the study's
+`circuit.include_search_paths` or the explicit configuration.
 
 Configuration merges, in increasing priority: built-in defaults, the user
 file, the project file `./.rspicerc`, environment variables, and command-line

@@ -230,3 +230,94 @@ fn digest_uses_decoded_snapshots_and_respects_separate_external_file_budget() {
         );
     }
 }
+
+#[test]
+fn identical_project_roots_have_the_same_digest_for_a_subdirectory_deck() {
+    let dir = common::test_dir("plan-relocate");
+    let plan = |label: &str| {
+        let root = dir.join(label);
+        std::fs::create_dir_all(root.join("decks")).unwrap();
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::write(root.join("ci.toml"), "[simulation]\nreltol=1e-4\n").unwrap();
+        std::fs::write(root.join("folder/value.inc"), ".param gain=1\n").unwrap();
+        std::fs::write(
+            root.join("decks/amp.cir"),
+            "bias\n.include value.inc\nV1 out 0 {gain}\nR1 out 0 1k\n.op\n.end\n",
+        )
+        .unwrap();
+        json(&run(
+            &root,
+            &[
+                "--config",
+                "ci.toml",
+                "run",
+                "decks/amp.cir",
+                "--dry-run",
+                "-I",
+                "folder",
+                "-o",
+                "out.csv",
+                "-f",
+                "csv",
+            ],
+        ))
+    };
+    let a = plan("one");
+    let b = plan("two");
+    assert_ne!(a["run_id"], b["run_id"]);
+    assert_eq!(a["plan_digest"], b["plan_digest"]);
+    assert_eq!(
+        a["reproducibility"]["configuration"]["files"],
+        serde_json::json!(["../ci.toml"])
+    );
+    assert!(
+        a["reproducibility"]["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["path"] == "../folder/value.inc")
+    );
+}
+
+#[test]
+fn coordinate_preflight_never_runs_hdl_initial_tasks() {
+    let dir = common::test_dir("plan-hdl");
+    let model = include_str!("fixtures/cli_release/talker.va").replace(
+        "#(1:2:3) $display(\"t=%0t\", $time);",
+        "$fatal(1, \"unexpected execution\");",
+    );
+    let circuit = include_str!("fixtures/cli_release/mixed.cir").replace(
+        "rp p 0 1k",
+        ".param k=1\n.step param k list 1 2\nrp p 0 {k*1000}",
+    );
+    std::fs::write(dir.join("talker.va"), model).unwrap();
+    std::fs::write(dir.join("mixed.cir"), circuit).unwrap();
+    let mut args = vec![
+        "run",
+        "mixed.cir",
+        "--summary",
+        "-",
+        "-o",
+        "wave.csv",
+        "-f",
+        "csv",
+        "--dry-run",
+    ];
+    let plan = json(&run(&dir, &args));
+    assert_eq!(plan["runs"].as_array().unwrap().len(), 2);
+    assert!(
+        !plan["reproducibility"]["dynamic_work"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    args.pop();
+    let execution = run(&dir, &args);
+    assert_eq!(execution.status.code(), Some(3), "{execution:?}");
+    let result: Value = serde_json::from_slice(&execution.stdout).unwrap();
+    assert_eq!(result["plan_digest"], plan["plan_digest"]);
+    for point in result["runs"].as_array().unwrap() {
+        assert_eq!(point["hdl_failures"], 1);
+    }
+}
