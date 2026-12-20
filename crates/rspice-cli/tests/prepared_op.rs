@@ -2,8 +2,8 @@
 #[path = "../../rspice-core/tests/common/allocations.rs"]
 mod allocations;
 use allocations::measured_stats;
-use rspice_core::engine::PreparedOperatingPoint;
 use rspice_core::execution::DeckPlan;
+use rspice_core::execution::PreparedOperatingPoint;
 use rspice_core::{Engine, Netlist, NoAbort, SimulationError};
 
 #[test]

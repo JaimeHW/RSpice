@@ -18,22 +18,16 @@ mod saved;
 pub use result::{DcSweepAxis, DcSweepResult};
 use saved::{ResistorFields, SavedLayout};
 
-/// A validated, unsolved coordinate. Keeping its deck and resolved engine
-/// private prevents any binding, model or configuration from being substituted
-/// between validation and execution. A solve consumes its circuit exactly once.
-pub struct PreparedOperatingPoint {
-    coordinate: crate::execution::MaterializedCoordinate,
-    engine: Engine,
-    circuit: std::sync::Mutex<Option<Box<CircuitData>>>,
-}
+/// Validated but unsolved DC state. Its owner retains the matching engine and
+/// netlist. Consuming the state transfers the original allocation to the solver.
+pub(crate) struct PreparedDcCircuit(Box<CircuitData>);
 
-impl PreparedOperatingPoint {
-    pub fn prepare(
-        engine: Engine,
-        coordinate: crate::execution::MaterializedCoordinate,
+impl PreparedDcCircuit {
+    pub(crate) fn build(
+        engine: &Engine,
+        netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<Self, SimulationError> {
-        let netlist = coordinate.netlist();
         let circuit = {
             let resolved = engine.resolved_for_netlist(netlist);
             let circuit = resolved.build_dc_mode_circuit_with_abort(netlist, abort)?;
@@ -44,40 +38,22 @@ impl PreparedOperatingPoint {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        Ok(Self {
-            coordinate,
-            engine,
-            circuit: std::sync::Mutex::new(Some(circuit)),
-        })
+        Ok(Self(circuit))
     }
 
-    pub fn coordinate(&self) -> &crate::execution::MaterializedCoordinate {
-        &self.coordinate
-    }
-
-    pub fn engine(&self) -> &Engine {
-        &self.engine
-    }
-
-    pub fn solve_with_abort(
-        &self,
+    pub(crate) fn solve(
+        self,
+        engine: &Engine,
+        netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<(SimulationResult, crate::circuit::DeviceOpReport), SimulationError> {
-        let circuit = self
-            .circuit
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .ok_or_else(|| {
-                SimulationError::Circuit("prepared operating point already consumed".to_owned())
-            })?;
-        self.engine
+        engine
             .solved_dc_op_with_startup_and_lifecycle_report_and_abort(
-                self.coordinate.netlist(),
+                netlist,
                 DcOpStartup::Automatic { use_hints: true },
                 None,
                 None,
-                Some(circuit),
+                Some(self.0),
                 abort,
             )
             .map(|state| (state.result, state.report))

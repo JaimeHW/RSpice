@@ -161,9 +161,10 @@ pub use config_resolver::{
     ConvergencePreset, SimulationConfigOverrides, resolve_simulation_config,
 };
 pub use core::Engine;
+pub(crate) use dc::PreparedDcCircuit;
 pub use dc::{
-    DcSweepAxis, DcSweepPointResult, DcSweepRange, DcSweepResult, PreparedOperatingPoint,
-    bounded_dc_sweep_points, canonical_device_parameter_sweep_source,
+    DcSweepAxis, DcSweepPointResult, DcSweepRange, DcSweepResult, bounded_dc_sweep_points,
+    canonical_device_parameter_sweep_source,
 };
 pub use error::{
     ContinuationAid, ContinuationFailure, ContinuationStage, ElaborationError,

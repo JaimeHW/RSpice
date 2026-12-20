@@ -1082,7 +1082,7 @@ struct ConcreteDeckOutcome {
 /// and a line of its console output.
 fn run_concrete_deck(
     netlist: &Netlist,
-    prepared: Option<&rspice_core::engine::PreparedOperatingPoint>,
+    prepared: Option<&rspice_core::execution::PreparedOperatingPoint>,
     args: &RunArgs,
     config: &Config,
     verbose: bool,
@@ -1117,7 +1117,7 @@ fn print_backends(
 
 fn run_recorded_deck(
     netlist: &Netlist,
-    prepared: Option<&rspice_core::engine::PreparedOperatingPoint>,
+    prepared: Option<&rspice_core::execution::PreparedOperatingPoint>,
     args: &RunArgs,
     config: &Config,
     verbose: bool,

@@ -129,7 +129,7 @@ fn canonical_assignment_target(assignment: &AxisAssignment) -> String {
 pub(super) struct StepCoordinateContract {
     signature: Vec<&'static str>,
     materialized: Option<Box<MaterializedCoordinate>>,
-    prepared: Option<Box<rspice_core::engine::PreparedOperatingPoint>>,
+    prepared: Option<Box<rspice_core::execution::PreparedOperatingPoint>>,
 }
 
 // Bound resident deck copies and device storage independently. Hierarchy,
@@ -312,7 +312,7 @@ pub(super) fn preflight_step_coordinates(
         let (materialized, prepared) = if keep {
             let coordinate_engine =
                 super::deck::build_engine(args, config, materialized.netlist())?;
-            let prepared = rspice_core::engine::PreparedOperatingPoint::prepare(
+            let prepared = rspice_core::execution::PreparedOperatingPoint::prepare(
                 coordinate_engine,
                 materialized,
                 &crate::abort::ProcessAbort,

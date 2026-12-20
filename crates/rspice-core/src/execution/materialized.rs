@@ -14,7 +14,8 @@ use super::{
 use crate::Netlist;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::engine::{
-    Engine, MaterializationMismatchError, SimulationError, StepPlan, StepPlanLimits,
+    Engine, MaterializationMismatchError, PreparedDcCircuit, SimulationError, StepPlan,
+    StepPlanLimits,
 };
 use crate::netlist::{AnalysisCommand, StepCommand, StepSweep, StepTarget};
 
@@ -128,6 +129,59 @@ impl MaterializedCoordinate {
     /// configurations.
     pub fn into_parts(self) -> (RunCoordinate, Netlist, Vec<MaterializedAnalysis>) {
         (self.coordinate, self.netlist, self.analyses)
+    }
+}
+
+/// A validated, unsolved coordinate. Keeping its deck and resolved engine
+/// private prevents any binding, model or configuration from being substituted
+/// between validation and execution. A solve consumes its circuit exactly once.
+pub struct PreparedOperatingPoint {
+    coordinate: MaterializedCoordinate,
+    engine: Engine,
+    circuit: std::sync::Mutex<Option<PreparedDcCircuit>>,
+}
+
+impl PreparedOperatingPoint {
+    pub fn prepare(
+        engine: Engine,
+        coordinate: MaterializedCoordinate,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, SimulationError> {
+        let circuit = PreparedDcCircuit::build(&engine, coordinate.netlist(), abort)?;
+        Ok(Self {
+            coordinate,
+            engine,
+            circuit: std::sync::Mutex::new(Some(circuit)),
+        })
+    }
+
+    pub fn coordinate(&self) -> &MaterializedCoordinate {
+        &self.coordinate
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn solve_with_abort(
+        &self,
+        abort: &dyn AbortSignal,
+    ) -> Result<
+        (
+            crate::solver::SimulationResult,
+            crate::circuit::DeviceOpReport,
+        ),
+        SimulationError,
+    > {
+        let circuit = self
+            .circuit
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .ok_or_else(|| {
+                SimulationError::Circuit("prepared operating point already consumed".to_owned())
+            })?;
+        circuit.solve(&self.engine, self.coordinate.netlist(), abort)
     }
 }
 
