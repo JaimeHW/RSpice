@@ -3463,7 +3463,7 @@ fn dc_observables_preserve_module_case_distinctions_and_spice_aliases() {
             module.quantities.push(ModuleOpQuantity {
                 name: name.into(),
                 value,
-                units: "S".into(),
+                units: if name == "gm" { "S" } else { "V" }.into(),
                 description: String::new(),
             });
         }
@@ -3476,9 +3476,10 @@ fn dc_observables_preserve_module_case_distinctions_and_spice_aliases() {
         }
     };
     let points = [
-        point(0, &[("gm", 1.), ("GM", 2.)]),
-        point(1, &[("GM", 3.), ("gm", 4.)]),
-        point(2, &[("gm", 5.)]),
+        point(0, &[("gm", 0.)]),
+        point(1, &[("gm", 1.), ("GM", 2.)]),
+        point(2, &[("GM", 3.), ("gm", 4.)]),
+        point(3, &[("gm", 5.)]),
     ];
     let document = AnalysisResultDocument::from_nested_dc_sweep(
         instance(AnalysisKind::Dc),
@@ -3498,12 +3499,30 @@ fn dc_observables_preserve_module_case_distinctions_and_spice_aliases() {
     let columns = &payload.observables;
     assert_eq!(
         columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-        ["I(R1)", "X1:gm", "X1:GM", "i(r1)"]
+        ["I(R1)", "X1:gm", "i(r1)", "X1:GM"]
     );
-    assert_eq!(columns[0].values, [Some(0.), Some(1.), Some(2.)]);
-    assert_eq!(columns[1].values, [Some(1.), Some(4.), Some(5.)]);
-    assert_eq!(columns[2].values, [Some(2.), Some(3.), None]);
-    assert_eq!(columns[3].values, columns[0].values);
+    assert_eq!(columns[0].values, [Some(0.), Some(1.), Some(2.), Some(3.)]);
+    assert_eq!(columns[1].values, [Some(0.), Some(1.), Some(4.), Some(5.)]);
+    assert_eq!(columns[2].values, columns[0].values);
+    assert_eq!(columns[3].values, [None, Some(2.), Some(3.), None]);
+    assert_eq!(columns[1].unit, Some(SignalUnit::Siemens));
+    assert_eq!(columns[3].unit, Some(SignalUnit::Volt));
+
+    let mut decoded = AnalysisResultDocument::from_json(&document.to_json().unwrap()).unwrap();
+    assert_eq!(decoded, document);
+    let parameters = &mut decoded.device_states[0].parameters;
+    assert_eq!(parameters[0].values, columns[1].values);
+    assert_eq!(parameters[1].values, columns[3].values);
+    assert_eq!(parameters[0].unit, columns[1].unit);
+    assert_eq!(parameters[1].unit, columns[3].unit);
+    parameters[1].name = "gm".into();
+    assert!(matches!(
+        decoded.to_json(),
+        Err(ResultDocumentError::DuplicateSeries {
+            location: "device parameter",
+            ..
+        })
+    ));
 }
 
 #[test]

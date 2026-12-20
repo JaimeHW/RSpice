@@ -1762,7 +1762,9 @@ impl DeviceStateSeries {
             for value in &parameter.values {
                 finite_optional("device parameter", *value)?;
             }
-            if !names.insert(parameter.name.to_ascii_lowercase()) {
+            // Published parameter names can include case-sensitive Verilog-A
+            // identifiers. SPICE probe matching is handled at lookup time.
+            if !names.insert(parameter.name.as_str()) {
                 return Err(ResultDocumentError::DuplicateSeries {
                     location: "device parameter",
                     name: parameter.name.clone(),

@@ -371,20 +371,28 @@ fn require_named_columns(
 /// The units the Verilog-A instances of `reports` state for what they
 /// report, so an observable that reads one (`X1:gm`) is in them.
 fn report_units(reports: &[&DeviceOpReport]) -> ModuleVariableUnits {
-    let mut units = ModuleVariableUnits::default();
+    // Each point may report a different subset. Keep the first declaration
+    // of every exact name, matching device_states_from_reports.
+    let mut declared: HashMap<String, HashMap<&str, &str>> = HashMap::new();
     for report in reports {
         for entry in &report.entries {
             if let Some(module) = &entry.module {
-                units.insert(
-                    &entry.name,
-                    module
-                        .quantities
-                        .iter()
-                        .map(|quantity| (quantity.name.clone(), quantity.units.clone()))
-                        .collect(),
-                );
+                let instance = declared.entry(entry.name.to_ascii_lowercase()).or_default();
+                for quantity in &module.quantities {
+                    instance.entry(&quantity.name).or_insert(&quantity.units);
+                }
             }
         }
+    }
+    let mut units = ModuleVariableUnits::default();
+    for (instance, variables) in declared {
+        units.insert(
+            &instance,
+            variables
+                .into_iter()
+                .map(|(name, unit)| (name.to_owned(), unit.to_owned()))
+                .collect(),
+        );
     }
     units
 }
