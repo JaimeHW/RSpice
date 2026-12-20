@@ -150,6 +150,57 @@ def hdl(suite):
                     "wrong variant identity or schedule")
 
 
+    inputs = "clock.cir clock.v design.v selftest.v source.vh bench.f fatal.v tb.v runaway.v"
+    with suite.case("digital_cli", inputs) as c:
+        bench = "hdl run --top selftest -I include -DEXPECTED=0 --hdl-delay-select max"
+        (c.path / "include").mkdir()
+        (c.path / "source.vh").rename(c.path / "include/source.vh")
+        commands = [(9, "design.v selftest.v"), (9, "-f bench.f"), (15, "-f bench.f")]
+        draws = []
+        for seed, files in commands:
+            text = c.invoke(f"{bench} --seed {seed} {files} +EXPECT=1 +EXPECT=0 -q")
+            match = re.fullmatch(r"expect=1\nat=4000 random=(-?\d+)\nPASS", text.strip())
+            require(match, f"wrong plusarg, timing or verdict: {text[:160]}")
+            draws.append(match[1])
+        require(draws[0] == draws[1] != draws[2], "seed or file-list disagreement")
+        schema = "rspice.hdl.summary"
+        failed = c.json(f"{bench} -f bench.f --summary -", schema, 3, reason="expected")
+        require(failed["accepted"] is False and failed["hdl_failures"] == 1
+                and failed["hdl_diagnostics"][0]["line"] == 14
+                and failed["hdl_diagnostics"][0]["file"].endswith("selftest.v"),
+                "macro not applied or failed check missing source")
+        for file, reason, tick in (("fatal.v", "bad clock", 2000), ("tb.v", "failed", 0)):
+            result = c.json(f"hdl run --top tb {file} --summary - "
+                            "--report-format junit --report-file suite.xml",
+                            schema, 3, reason=reason)
+            require(result["accepted"] is False and result["hdl_failures"] == 1
+                    and result["end_tick"] == tick
+                    and result["hdl_diagnostics"][0]["file"] == file,
+                    "wrong failing bench verdict or attribution")
+            junit(c.read("suite.xml"), checks=[(reason, False)], failed_runs=1,
+                  invocation=c.invocation)
+        absent = c.json("hdl run --top missing clock.v --summary -", schema, 65, reason="missing")
+        require(absent["passed"] is False and absent["error_details"]["code"] ==
+                "hdl.invalid_input" and absent["end"] is None, "missing top was accepted")
+        runaway = c.json("hdl run --top tb runaway.v --timeout 0.2 --summary -",
+                         schema, 124, reason="timeout|timed out")
+        require(runaway["passed"] is False and runaway["status"] == "timed_out",
+                "infinite clock timeout lost")
+        for time, tick in (("1n", 1000), ("1.9999n", 1000), ("2n", 2000)):
+            stop = c.json(f"hdl run --top tb runaway.v --end-time {time} --summary -", schema)
+            require(stop["end"] == "end_time" and stop["end_tick"] == tick
+                    and stop["passed"] is True, "wrong fractional stop boundary")
+        direct = c.json("hdl run --top tb clock.v --summary - --vcd direct.vcd", schema)
+        require(direct["passed"] is True and direct["end_tick"] == 4, "wrong clock end")
+        c.invoke("run clock.cir -o mixed.vcd -f vcd")
+        for filename in ("direct.vcd", "mixed.vcd"):
+            vcd = c.read(filename)
+            require(re.search(r"\$timescale\s+1\s*ns\s+\$end", vcd)
+                    and re.search(r"(?i)\$var \w+ 1 ! clk \$end", vcd)
+                    and re.findall(r"(?m)^(?:#\d+|[01xz]!)$", vcd) ==
+                    ["#0", "0!", "#2", "1!", "#4", "0!"], f"incorrect clock in {filename}")
+
+
 def waivers(suite):
     with suite.case("waivers", "meas_fail.cir") as c:
         c.write("both.cir", c.read("meas_fail.cir").replace(
