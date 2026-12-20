@@ -56,7 +56,13 @@ digital-oracle = [
 # Stamp every Verilog-A instance under a periodic frame both compiled and
 # interpreted, and refuse any difference: the differential test of the
 # compiled frame. Never shipped.
-frame-oracle = ["veriloga-native", "rspice-veriloga/frame-oracle"]
+frame-oracle = [
+    "veriloga-native",
+    "rspice-veriloga/frame-oracle",
+    "rspice-core-base/frame-oracle",
+    "rspice-core-netlist/frame-oracle",
+    "rspice-core-devices/frame-oracle",
+]
 # Browser JIT compiler. Runtime module compilation/instantiation is performed
 # by the owning Web Worker; the core retains the authenticated artifacts and
 # synchronous solver integration.
