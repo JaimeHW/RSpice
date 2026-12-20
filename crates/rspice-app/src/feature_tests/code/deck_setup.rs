@@ -137,6 +137,34 @@ fn a_row_opens_the_deck_it_belongs_to_at_its_line() {
     assert_eq!(replay.app.state.code.netlist.cursor_line, 3);
 }
 
+/// With a comparison in front of the Netlist page, Simulate's setup still
+/// lists the deck Run names, not the first deck open.
+#[test]
+fn the_setup_lists_the_deck_run_names_with_a_comparison_in_front() {
+    use rspice_app_code::workbench::documents::netlist_document::{self, CompareSide};
+    let (mut app, first, second) = two_deck_app();
+    netlist_document::compare(
+        &mut app.state.model,
+        &mut app.state.code.netlist,
+        &app.state.runs,
+        CompareSide::Deck(first),
+        CompareSide::Deck(second),
+        app.state.workbench.messages(),
+    )
+    .expect("the two decks compare");
+    assert!(app.state.code.netlist.front.is_comparison());
+    assert_eq!(
+        app.state.code.netlist.run_deck().map(|deck| deck.id),
+        Some(second),
+        "a comparison leaves Run as it was"
+    );
+    app.state.workbench.activate(Workspace::Simulate);
+
+    let text = painted_application(&mut app);
+    assert!(text.lines().any(|line| line == "2n 2u"), "{text}");
+    assert!(!text.lines().any(|line| line == "1n 1u"), "{text}");
+}
+
 #[test]
 fn the_toolbar_opens_the_deck_in_the_netlist_workspace() {
     let mut replay = Replay::of(netlist_first_app());

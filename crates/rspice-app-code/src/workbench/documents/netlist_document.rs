@@ -1426,10 +1426,14 @@ impl NetlistDocumentState {
     }
 
     /// The deck the pages away from the Netlist workspace read, Simulate's
-    /// setup among them: [`Self::front_deck`], else the first open deck.
+    /// setup among them: [`Self::run_deck`], the deck Run runs, whatever tab
+    /// is in front (a comparison or a run's input leaves Run as it was);
+    /// else [`Self::front_deck`], else the first open deck.
     #[must_use]
     pub fn root_deck(&self) -> Option<&super::deck_files::OpenDeck> {
-        self.front_deck().or_else(|| self.decks.first())
+        self.run_deck()
+            .or_else(|| self.front_deck())
+            .or_else(|| self.decks.first())
     }
 
     /// [`Self::front_deck`], to change.
