@@ -329,6 +329,14 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn("wasmJitFunctionTable = module.rspiceUiWasmJitFunctionTable();", worker)
         self.assertIn("table.set(oldest.handle + index, unknownKernel);", worker)
         self.assertIn("const handle = slots ? slots.handle : table.grow(kernels);", worker)
+        # A digital design's compiled processes install the same way: their
+        # module imports the table to call the worker's helpers, and their
+        # evicted slots answer the unknown-kernel status by their own
+        # signature.
+        self.assertIn("rspice_jit: { ...wasmJitImports(primaryWasmExports), table },", worker)
+        self.assertIn('digital: "rspice_wasm_jit_digital_",', worker)
+        self.assertIn('oldest.family === "digital"', worker)
+        self.assertIn("function wasmJitUnknownDigitalKernelFunction()", worker)
         self.assertNotIn("rspiceWasmJitDispatchKernel", worker)
         self.assertRegex(
             worker,

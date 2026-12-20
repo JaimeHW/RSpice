@@ -66,11 +66,19 @@ let wasmJitCacheBytes = 0;
 // its bytes and retries the call once, and installed again it returns to them.
 // So a slot only ever holds its own module's kernel, and the table grows with
 // the distinct modules a worker compiles, not with how often it evicts them.
+// A digital design's processes compile to a module of the same kind, whose
+// kernels take a context, a frame of cells and an entry, and call the
+// worker module's helpers through the same table, which they import.
 const wasmJitKernelCache = new Map();
 const wasmJitKernelSlots = new Map();
 const WASM_JIT_STATUS_UNKNOWN_KERNEL = -4;
+const WASM_JIT_KERNEL_FAMILIES = {
+  expression: "rspice_wasm_jit_value_",
+  digital: "rspice_wasm_jit_digital_",
+};
 let wasmJitKernelCacheBytes = 0;
 let wasmJitUnknownKernel = null;
+let wasmJitUnknownDigitalKernel = null;
 let wasmJitFunctionTable = null;
 let wasmJitCapability = {
   available: false,
@@ -459,6 +467,24 @@ function wasmJitUnknownKernelFunction() {
   return wasmJitUnknownKernel;
 }
 
+// The same answer for a digital module's slots, by its kernels' signature:
+// (context, cells, entry) to an i64 status, sign-extended.
+function wasmJitUnknownDigitalKernelFunction() {
+  if (!wasmJitUnknownDigitalKernel) {
+    const status = WASM_JIT_STATUS_UNKNOWN_KERNEL & 0x7f;
+    const bytes = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x08, 0x01, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7e,
+      0x03, 0x02, 0x01, 0x00,
+      0x07, 0x0b, 0x01, 0x07, 0x75, 0x6e, 0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x00, 0x00,
+      0x0a, 0x06, 0x01, 0x04, 0x00, 0x42, status, 0x0b,
+    ]);
+    wasmJitUnknownDigitalKernel = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports
+      .unknown;
+  }
+  return wasmJitUnknownDigitalKernel;
+}
+
 function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitterVersion) {
   if (!(primaryWasmExports?.memory instanceof WebAssembly.Memory)) {
     throw new Error("RSpice worker memory is unavailable for kernel installation.");
@@ -494,17 +520,21 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
     );
   }
   const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
-    rspice_jit: wasmJitImports(primaryWasmExports),
+    rspice_jit: { ...wasmJitImports(primaryWasmExports), table },
   });
+  const exportName = (family, index) =>
+    `${WASM_JIT_KERNEL_FAMILIES[family]}${index.toString(16).padStart(8, "0")}`;
+  const family = typeof instance.exports[exportName("digital", 0)] === "function"
+    ? "digital"
+    : "expression";
   const entries = [];
   for (let index = 0; index < kernels; index += 1) {
-    const name = `rspice_wasm_jit_value_${index.toString(16).padStart(8, "0")}`;
+    const name = exportName(family, index);
     if (typeof instance.exports[name] !== "function") {
       throw new Error(`WASM JIT kernel module is missing export ${name}.`);
     }
     entries.push(instance.exports[name]);
   }
-  const unknownKernel = wasmJitUnknownKernelFunction();
   while (wasmJitKernelCacheBytes + bytes.byteLength > WASM_JIT_CACHE_MAX_BYTES) {
     const oldestKey = wasmJitKernelCache.keys().next().value;
     if (oldestKey === undefined) {
@@ -513,6 +543,9 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
     const oldest = wasmJitKernelCache.get(oldestKey);
     wasmJitKernelCache.delete(oldestKey);
     wasmJitKernelCacheBytes -= oldest.moduleBytes;
+    const unknownKernel = oldest.family === "digital"
+      ? wasmJitUnknownDigitalKernelFunction()
+      : wasmJitUnknownKernelFunction();
     for (let index = 0; index < oldest.kernels; index += 1) {
       table.set(oldest.handle + index, unknownKernel);
     }
@@ -526,7 +559,7 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
     wasmJitKernelSlots.set(cacheKey, { handle, kernels });
   }
   entries.forEach((entry, index) => table.set(handle + index, entry));
-  wasmJitKernelCache.set(cacheKey, { handle, kernels, moduleBytes: bytes.byteLength });
+  wasmJitKernelCache.set(cacheKey, { handle, kernels, family, moduleBytes: bytes.byteLength });
   wasmJitKernelCacheBytes += bytes.byteLength;
   return handle;
 }
