@@ -799,6 +799,11 @@ impl Trial<'_> {
                 .expect("a participant is an instance");
             rest = tail;
             offset = index + 1;
+            let (source, arrival) = circuit.veriloga_devices.delay_corners();
+            if source || arrival {
+                host.stage_delay_corners(source, arrival)
+                    .map_err(|error| mixed_error(host.instance_name(), error))?;
+            }
             reservations.push(
                 host.prepare_circuit_acceptance()
                     .map_err(|(instance, error)| mixed_error(&instance, error))?,

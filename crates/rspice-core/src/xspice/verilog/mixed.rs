@@ -2699,6 +2699,26 @@ impl MixedSignalHost {
         &self.analog
     }
 
+    pub(crate) fn plan_delay_inputs(&mut self, driven: impl Fn(usize) -> bool) {
+        if self.analog.has_delays() {
+            self.analog.make_mut().plan_delay_inputs(driven);
+        }
+    }
+
+    pub(crate) fn stage_delay_corners(
+        &mut self,
+        source: bool,
+        arrival: bool,
+    ) -> Result<(), MixedSignalError> {
+        if self.analog.has_delays() {
+            self.analog
+                .make_mut()
+                .stage_delay_corners(source, arrival)
+                .map_err(analog_error)?;
+        }
+        Ok(())
+    }
+
     /// The analog half's small-signal linearization at `operating_point`,
     /// for the analysis whose runtime code is `analysis`, at the circuit's
     /// point time `time`.

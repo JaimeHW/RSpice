@@ -140,7 +140,7 @@ pub struct VerilogADevices {
     newton_currents_unsettled: bool,
     /// Whether the transient point being accepted lies on a corner of the
     /// circuit's sources; see [`Self::mark_pending_source_corner`].
-    source_corner: bool,
+    source_corner: (bool, bool),
 }
 
 /// Field by field, so that [`Clone::clone_from`] reuses every buffer of every
@@ -518,20 +518,26 @@ impl VerilogADevices {
 
     /// Say whether the transient point about to be accepted lies on a corner
     /// of the circuit's sources.
-    pub(crate) fn set_source_corner(&mut self, at_corner: bool) {
-        self.source_corner = at_corner;
+    pub(crate) fn set_source_corner(&mut self, source: bool, arrival: bool) {
+        self.source_corner = (source, arrival);
     }
 
-    /// At a source corner, after the final evaluation of the point and
-    /// before its acceptance is validated: each `absdelay` lands a time point
-    /// on the corner's arrival one delay later (see
-    /// [`rspice_veriloga::device::VerilogADevice::mark_accepted_source_corner`]).
-    pub(crate) fn mark_pending_source_corner(&mut self) {
-        if std::mem::take(&mut self.source_corner) {
+    pub(crate) fn delay_corners(&self) -> (bool, bool) {
+        self.source_corner
+    }
+
+    /// Mark the candidate after the last evaluation but before validation.
+    /// The mixed hosts need the same clocks until the entire barrier commits.
+    pub(crate) fn mark_pending_source_corner(&mut self) -> Result<(), String> {
+        let (source, arrival) = self.source_corner;
+        if source || arrival {
             for device in self.devices.edit() {
-                device.mark_accepted_source_corner();
+                device
+                    .stage_delay_corners(source, arrival)
+                    .map_err(|error| format!("Verilog-A delay in '{}': {error}", device.name))?;
             }
         }
+        Ok(())
     }
 
     pub(crate) fn validate_timestep_acceptance(&self) -> Result<(), String> {
@@ -554,6 +560,7 @@ impl VerilogADevices {
     }
 
     pub(crate) fn apply_validated_timestep_acceptance(&mut self) {
+        self.source_corner = (false, false);
         for device in self.devices.edit() {
             device.apply_validated_advance_state();
         }

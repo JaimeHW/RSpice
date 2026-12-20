@@ -6222,6 +6222,7 @@ impl Engine {
         // `absdelay` carries each to a time point one delay later, and no
         // other stop is a corner of anything it reads.
         let veriloga_source_corners = if circuit.veriloga_has_delays() {
+            circuit.plan_veriloga_delay_inputs();
             let mut corners = breakpoints.empty_like();
             Self::collect_transient_source_breakpoints(
                 &circuit,
@@ -6890,7 +6891,7 @@ impl Engine {
                 Self::evaluate_analog_candidate(&mut circuit, &mut matrix, &solution)?;
                 // The origin is where every waveform starts: a delayed copy
                 // starts one delay later.
-                circuit.set_veriloga_source_corner(true);
+                circuit.set_veriloga_source_corner(0.0, true);
                 if circuit.has_coupled_event_nets() {
                     self.accept_transient_models(
                         abort,
@@ -13245,7 +13246,9 @@ impl Engine {
                         .map_or(trial_phase_context, |event| event.phase_context());
                     // A source corner here reaches an `absdelay` output one
                     // delay later; the delay lands a point on it.
-                    circuit.set_veriloga_source_corner(at_source_corner(t));
+                    if veriloga_source_corners.is_some() {
+                        circuit.set_veriloga_source_corner(t, at_source_corner(t));
+                    }
                     let (model_discontinuity, static_history) = self.accept_transient_models(
                         abort,
                         &mut circuit,
@@ -14112,7 +14115,9 @@ impl Engine {
                 .map_or(trial_phase_context, |event| event.phase_context());
             // A source corner here reaches an `absdelay` output one delay
             // later; the delay lands a point on it.
-            circuit.set_veriloga_source_corner(at_source_corner(t));
+            if veriloga_source_corners.is_some() {
+                circuit.set_veriloga_source_corner(t, at_source_corner(t));
+            }
             let (model_discontinuity, static_history) = self.accept_transient_models(
                 abort,
                 &mut circuit,

@@ -508,6 +508,38 @@ endmodule"#,
     }
 }
 
+#[test]
+fn delayed_nested_pulse_and_independent_source_reach_mixed_hosts() {
+    let source = Source::new(
+        r#"`timescale 1ps/1ps
+module chain(a,y,z);
+ inout a,y,z; electrical a,y,z;
+ reg k=0;
+ initial begin #2000 k<=1; #10 k<=0; end
+ analog begin
+   V(y)<+absdelay(absdelay(k,531p),469p);
+   V(z)<+absdelay(absdelay(V(a),500p),500p);
+ end
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* chained delays\n.va \"{}\" module=chain\nX1 a y z chain\nVa a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)\nRy y 0 1k\nRz z 0 1k\n.end\n",
+        source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 6e-9, 500e-12).unwrap();
+    for (t, expected) in [(3e-9, 0.), (3.01e-9, 1.), (6e-9, 0.)] {
+        assert!((endpoint(&result, "y", t) - expected).abs() < 1e-8);
+    }
+    for (t, expected) in [
+        (2.999e-9, 0.),
+        (3.001e-9, 1.),
+        (3.009e-9, 1.),
+        (3.011e-9, 0.),
+    ] {
+        assert!((endpoint(&result, "z", t) - expected).abs() < 1e-8);
+    }
+}
+
 /// Save immediately at each edge with a pending right limit. The restart
 /// must keep the integral up to the edge and the event assignment after it.
 #[test]

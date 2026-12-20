@@ -33,6 +33,7 @@
 //! targeted audit before expanding that boundary.
 
 mod ddt_history;
+mod delay;
 mod pole_zero;
 pub use ddt_history::DdtHistory;
 pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
@@ -906,6 +907,14 @@ impl NegativeNoiseReports {
 /// every one reads only constants and parameters; `None` when any reads
 /// anything else or the operands do not resolve.
 fn parameter_only_operands(before: &[Instruction], count: usize) -> Option<Vec<&[Instruction]>> {
+    trailing_operands(before, count, |_| false)
+}
+
+fn trailing_operands(
+    before: &[Instruction],
+    count: usize,
+    leaf: impl Fn(&Instruction) -> bool,
+) -> Option<Vec<&[Instruction]>> {
     let mut end = before.len();
     let mut operands = Vec::with_capacity(count);
     for _ in 0..count {
@@ -958,6 +967,7 @@ fn parameter_only_operands(before: &[Instruction], count: usize) -> Option<Vec<&
                 | Instruction::And
                 | Instruction::Or => 2,
                 Instruction::IfElse => 3,
+                op if leaf(op) => 0,
                 _ => return None,
             };
             needed = needed - 1 + pops;
@@ -1052,6 +1062,7 @@ pub struct VerilogADevice {
     /// (`begin_initial_junction_limiting`) rather than at every one: a DC
     /// sweep starts an operating point per point. Clones share the list.
     named_limiter_slots: std::sync::OnceLock<std::sync::Arc<[usize]>>,
+    delay_inputs: Option<std::sync::Arc<[delay::Input]>>,
     /// Native compiled model. In native mode this is required: construction
     /// fails if a complete native image cannot be produced.
     #[cfg(feature = "native")]
@@ -1124,6 +1135,7 @@ impl Clone for VerilogADevice {
             noise_gain_live_variables,
             equation_live_variables,
             named_limiter_slots,
+            delay_inputs,
             #[cfg(feature = "native")]
             native_model,
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -1167,6 +1179,7 @@ impl Clone for VerilogADevice {
             noise_gain_live_variables: noise_gain_live_variables.clone(),
             equation_live_variables: equation_live_variables.clone(),
             named_limiter_slots: named_limiter_slots.clone(),
+            delay_inputs: delay_inputs.clone(),
             #[cfg(feature = "native")]
             native_model: native_model.clone(),
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -1213,6 +1226,7 @@ impl Clone for VerilogADevice {
             noise_gain_live_variables,
             equation_live_variables,
             named_limiter_slots,
+            delay_inputs,
             #[cfg(feature = "native")]
             native_model,
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -1258,6 +1272,7 @@ impl Clone for VerilogADevice {
         self.equation_live_variables
             .clone_from(equation_live_variables);
         self.named_limiter_slots.clone_from(named_limiter_slots);
+        self.delay_inputs.clone_from(delay_inputs);
         #[cfg(feature = "native")]
         self.native_model.clone_from(native_model);
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -3440,6 +3455,7 @@ impl VerilogADevice {
             noise_gain_live_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
             named_limiter_slots: std::sync::OnceLock::new(),
+            delay_inputs: None,
             #[cfg(feature = "native")]
             native_model,
             #[cfg(feature = "frame-oracle")]
@@ -5195,16 +5211,9 @@ impl VerilogADevice {
         Ok(())
     }
 
-    /// The transient point about to be accepted lies on a corner of the
-    /// circuit's sources: each `absdelay` carries it to a time point one
-    /// delay later. Call before validating the acceptance.
-    pub fn mark_accepted_source_corner(&mut self) {
-        self.context.mark_delay_corners();
-    }
-
     /// Whether the module holds an `absdelay`, the one operator the corners
     /// of the circuit's sources matter to
-    /// ([`Self::mark_accepted_source_corner`]).
+    /// ([`Self::stage_delay_corners`]).
     pub fn has_delays(&self) -> bool {
         !self.context.delay_buffers.is_empty()
     }
@@ -5223,6 +5232,9 @@ impl VerilogADevice {
             pass.sample_discrete_state(slot, value)?;
         }
         pass.context.event_pass = true;
+        for buffer in &mut pass.context.delay_buffers {
+            buffer.read_outgoing_arrivals();
+        }
         let mode = pass.context.evaluation_mode;
         pass.try_evaluate_with_task_recording(mode, false)?;
         self.context.take_delay_steps(&pass.context)

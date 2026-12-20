@@ -215,6 +215,8 @@ impl DelayDifferenceEvaluation {
 /// interpolation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelayBuffer {
+    /// Only set on a disposable copy evaluating the right side of an edge.
+    outgoing_arrivals: bool,
     samples: VecDeque<(f64, f64)>,
     left_limits: VecDeque<(f64, f64)>,
     event_orders: VecDeque<(f64, u32)>,
@@ -241,6 +243,7 @@ impl DelayBuffer {
     /// Create a delay buffer with an allocation hint, not a retention limit.
     pub fn new(capacity: usize) -> Self {
         Self {
+            outgoing_arrivals: false,
             samples: VecDeque::with_capacity(capacity.min(MAX_DELAY_HISTORY_SAMPLES)),
             left_limits: VecDeque::new(),
             event_orders: VecDeque::new(),
@@ -335,7 +338,14 @@ impl DelayBuffer {
         delay: f64,
         max_delay: Option<f64>,
     ) -> Result<DelayEvaluation, String> {
-        self.eval_candidate(time, value, delay, max_delay, true)
+        self.eval_candidate(time, value, delay, max_delay, !self.outgoing_arrivals)
+    }
+
+    /// A second pass over an isolated image of a cascade needs the values
+    /// *after* the arrivals at this point. Ordinary history interpolation
+    /// already uses those right values at exact knots.
+    pub fn read_outgoing_arrivals(&mut self) {
+        self.outgoing_arrivals = true;
     }
 
     fn eval_candidate(
@@ -1438,6 +1448,7 @@ impl DelayBuffer {
     pub fn from_checkpoint(checkpoint: DelayCheckpoint) -> Result<Self, String> {
         Self::validate_checkpoint(&checkpoint)?;
         Ok(Self {
+            outgoing_arrivals: false,
             samples: checkpoint.samples.into(),
             left_limits: checkpoint.left_limits.into(),
             event_orders: checkpoint.event_orders.into(),

@@ -4982,7 +4982,7 @@ impl CircuitData {
     /// pinning tiny steps forever.
     pub(crate) fn accept_all_veriloga_timestep(&mut self) -> Result<bool, String> {
         #[cfg(feature = "veriloga")]
-        self.veriloga_devices.mark_pending_source_corner();
+        self.veriloga_devices.mark_pending_source_corner()?;
         self.validate_nonmixed_model_acceptance()?;
         let discontinuity = self.veriloga_discontinuity_rising();
         #[cfg(feature = "veriloga")]
@@ -4999,6 +4999,10 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             self.veriloga_devices.has_delays()
+                || self
+                    .mixed_signal_hosts
+                    .iter()
+                    .any(|host| host.analog_device().has_delays())
         }
         #[cfg(not(feature = "veriloga"))]
         {
@@ -5009,11 +5013,42 @@ impl CircuitData {
     /// Say whether the transient point about to be accepted lies on a corner
     /// of the circuit's sources, which an input an `absdelay` reads may
     /// share: the delay then lands a time point on its arrival.
-    pub(crate) fn set_veriloga_source_corner(&mut self, at_corner: bool) {
+    pub(crate) fn set_veriloga_source_corner(&mut self, time: Value, at_corner: bool) {
         #[cfg(feature = "veriloga")]
-        self.veriloga_devices.set_source_corner(at_corner);
+        {
+            let arrival = self
+                .veriloga_analog_devices()
+                .any(|device| device.delay_arrives_at(time));
+            self.veriloga_devices.set_source_corner(at_corner, arrival);
+        }
         #[cfg(not(feature = "veriloga"))]
-        let _ = at_corner;
+        let _ = (time, at_corner);
+    }
+
+    /// An independent voltage source to ground fixes its node regardless of
+    /// other delays. A node in the rest of the circuit may carry feedback.
+    pub(crate) fn plan_veriloga_delay_inputs(&mut self) {
+        #[cfg(feature = "veriloga")]
+        {
+            let mut driven = std::collections::HashSet::from([0]);
+            for (&pos, &neg) in self
+                .voltage_sources
+                .node_pos
+                .iter()
+                .zip(&self.voltage_sources.node_neg)
+            {
+                if pos == 0 || neg == 0 {
+                    driven.insert(pos.max(neg));
+                }
+            }
+            let pinned = |node| driven.contains(&node);
+            for device in self.veriloga_devices.iter_mut() {
+                device.plan_delay_inputs(pinned);
+            }
+            for host in &mut self.mixed_signal_hosts {
+                host.plan_delay_inputs(pinned);
+            }
+        }
     }
 
     /// One acceptance entry point for generated, runtime and mixed HDL models.
