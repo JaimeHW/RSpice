@@ -45,6 +45,8 @@ pub struct Config {
     /// Avoid manufacturing a deck TEMP option for the built-in default.
     #[serde(skip)]
     pub(crate) temperature_supplied: bool,
+    #[serde(skip)]
+    pub(crate) isolated: bool,
 }
 
 /// Simulation-related configuration
@@ -346,6 +348,27 @@ impl Config {
             shipped_limits,
             rspice_simulation::execution::run_memory::machine_memory(),
         )
+    }
+
+    /// Use the same defaults and explicit layer without discovering user
+    /// or working-directory files. The binary has already isolated the
+    /// environment, including the solver's own variables.
+    pub fn load_isolated(
+        path: Option<&std::path::Path>,
+        shipped_limits: bool,
+    ) -> Result<Self, ConfigError> {
+        let layers = path
+            .map(Self::load_layer)
+            .transpose()?
+            .into_iter()
+            .collect();
+        let mut config = Self::with_layers(
+            layers,
+            shipped_limits,
+            rspice_simulation::execution::run_memory::machine_memory(),
+        )?;
+        config.isolated = true;
+        Ok(config)
     }
 
     /// Load configuration from a specific file (applied over defaults)

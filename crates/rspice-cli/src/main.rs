@@ -145,6 +145,57 @@ fn print_cli_error(error: &cli::CliError, format: cli::ErrorFormat) {
     }
 }
 
+// Some solver and HDL settings are read directly by the engine. Isolate
+// them before logging, configuration, worker creation or model discovery.
+// No marker is needed. A clean environment takes the direct path.
+fn isolate_environment(arguments: &[std::ffi::OsString]) -> std::io::Result<()> {
+    let keys = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            let key = key.to_string_lossy().to_ascii_uppercase();
+            key.starts_with("RSPICE_")
+                || matches!(
+                    key.as_str(),
+                    "NGSPICE_INPUT_DIR" | "RUST_LOG" | "RAYON_NUM_THREADS"
+                )
+        })
+        .collect::<Vec<_>>();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        // Replace the current image to preserve all pipes, signals and exit
+        // status without mutating a potentially shared POSIX environment.
+        use std::os::unix::process::CommandExt;
+        let mut process = std::process::Command::new(std::env::current_exe()?);
+        process.args(arguments.iter().skip(1));
+        for key in keys {
+            process.env_remove(key);
+        }
+        Err(process.exec())
+    }
+    #[cfg(windows)]
+    {
+        let _ = arguments;
+        for key in keys {
+            // SAFETY: remove_var is thread-safe on Windows. No other platform
+            // executes this branch. The process keeps its console handlers.
+            unsafe {
+                std::env::remove_var(key);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = arguments;
+        Err(std::io::Error::other(
+            "environment isolation is unavailable on this platform",
+        ))
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().collect();
     let cli = match Cli::try_parse_from(&arguments) {
@@ -228,6 +279,15 @@ fn main() -> ExitCode {
     } else {
         cli.error_format
     };
+    if cli.isolated
+        && let Err(error) = isolate_environment(&arguments)
+    {
+        let err = cli::CliError::ConfigError {
+            message: format!("cannot isolate process environment: {error}"),
+        };
+        print_cli_error(&err, error_format);
+        return err.exit_code().into();
+    }
     observability::set_machine_diagnostics(error_format == cli::ErrorFormat::Json);
 
     // Quiet execution has no observable log records, so avoid constructing
@@ -247,27 +307,21 @@ fn main() -> ExitCode {
     }
 
     // Load configuration
-    let config = if let Some(ref config_path) = cli.config {
-        match Config::load_file(config_path, cli.shipped_limits) {
-            Ok(c) => c,
-            Err(e) => {
-                let err = cli::CliError::ConfigError {
-                    message: e.to_string(),
-                };
-                print_cli_error(&err, error_format);
-                return err.exit_code().into();
-            }
-        }
+    let loaded = if cli.isolated {
+        Config::load_isolated(cli.config.as_deref(), cli.shipped_limits)
+    } else if let Some(ref config_path) = cli.config {
+        Config::load_file(config_path, cli.shipped_limits)
     } else {
-        match Config::load(cli.shipped_limits) {
-            Ok(c) => c,
-            Err(e) => {
-                let err = cli::CliError::ConfigError {
-                    message: e.to_string(),
-                };
-                print_cli_error(&err, error_format);
-                return err.exit_code().into();
-            }
+        Config::load(cli.shipped_limits)
+    };
+    let config = match loaded {
+        Ok(config) => config,
+        Err(error) => {
+            let err = cli::CliError::ConfigError {
+                message: error.to_string(),
+            };
+            print_cli_error(&err, error_format);
+            return err.exit_code().into();
         }
     };
 

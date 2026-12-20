@@ -52,6 +52,7 @@ models compiled into this binary. For a deck's own model definitions, use
 | `-v`, `--verbose` | More console detail, and debug logging unless `--log-level` is set |
 | `-q`, `--quiet` | Suppress progress and routine logs. Requested data, script prints, HDL output and errors remain visible |
 | `--config FILE` | Use this configuration file instead of the user and project files |
+| `--isolated` | Skip user and project settings, RSpice environment overrides and implicit search-path overrides. Keep explicit `--config`, `-I` and deck inputs. |
 | `--log-level LEVEL` | `off`, `error`, `warn`, `info`, `debug` or `trace`; overrides `--verbose` and `RUST_LOG` |
 | `--log-format FORMAT` | `text` (default) or `json` log records on stderr |
 | `--error-format FORMAT` | `text` (default) or `json` diagnostics on stderr; `json` also selects JSON logs |
@@ -1407,6 +1408,13 @@ store beside the same output allows `--resume` to append there. A run with
 `--no-store` or `-o -` starts its new output at the checkpoint.
 
 ## Configuration file
+
+For a reproducible CI job, use `rspice --isolated --shipped-limits --config ci.toml run amp.cir`.
+The configuration file is optional. Isolation ignores `RSPICE_*`, `NGSPICE_INPUT_DIR`,
+`RAYON_NUM_THREADS` and `RUST_LOG` before initializing configuration, model
+discovery or solver workers. Paths in the deck and explicit configuration still
+resolve normally. Isolation does not sandbox file access. Resource limits still
+reflect the host unless you request shipped limits.
 
 Configuration merges, in increasing priority: built-in defaults, the user
 file, the project file `./.rspicerc`, environment variables, and command-line

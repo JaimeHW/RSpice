@@ -182,6 +182,11 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
+    /// Ignore user and project configuration, environment overrides and implicit search paths.
+    /// An explicit --config FILE and declared input paths still apply.
+    #[arg(long, global = true)]
+    pub isolated: bool,
+
     /// Keep the engine's shipped resource limits, as a service running decks
     /// it did not write does
     ///
