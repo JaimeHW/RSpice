@@ -503,13 +503,11 @@ pub(super) fn preflight_deck(
             &crate::abort::ProcessAbort,
         )
         .map_err(|error| map_materialized_run_error(error, args, "Step planning preflight"))?;
-    let aggregate_report_values =
-        (base_signature.is_empty() && netlist.control_script.is_none()).then_some(1);
     let coordinates = preflight_step_coordinates(
         &engine,
         &materializer,
         &base_signature,
-        aggregate_report_values,
+        config,
         args,
         run_label,
         output.as_deref(),

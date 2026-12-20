@@ -162,8 +162,8 @@ pub use config_resolver::{
 };
 pub use core::Engine;
 pub use dc::{
-    DcSweepAxis, DcSweepPointResult, DcSweepRange, DcSweepResult, bounded_dc_sweep_points,
-    canonical_device_parameter_sweep_source,
+    DcSweepAxis, DcSweepPointResult, DcSweepRange, DcSweepResult, PreparedOperatingPoint,
+    bounded_dc_sweep_points, canonical_device_parameter_sweep_source,
 };
 pub use error::{
     ContinuationAid, ContinuationFailure, ContinuationStage, ElaborationError,

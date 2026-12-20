@@ -18,6 +18,73 @@ mod saved;
 pub use result::{DcSweepAxis, DcSweepResult};
 use saved::{ResistorFields, SavedLayout};
 
+/// A validated, unsolved coordinate. Keeping its deck and resolved engine
+/// private prevents any binding, model or configuration from being substituted
+/// between validation and execution. A solve consumes its circuit exactly once.
+pub struct PreparedOperatingPoint {
+    coordinate: crate::execution::MaterializedCoordinate,
+    engine: Engine,
+    circuit: std::sync::Mutex<Option<Box<CircuitData>>>,
+}
+
+impl PreparedOperatingPoint {
+    pub fn prepare(
+        engine: Engine,
+        coordinate: crate::execution::MaterializedCoordinate,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, SimulationError> {
+        let netlist = coordinate.netlist();
+        let circuit = {
+            let resolved = engine.resolved_for_netlist(netlist);
+            let circuit = resolved.build_dc_mode_circuit_with_abort(netlist, abort)?;
+            // Preflight also proves that the elaborated matrix can be built.
+            super::BuiltTopology::of(&resolved, &circuit)?;
+            Box::new(circuit)
+        };
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        Ok(Self {
+            coordinate,
+            engine,
+            circuit: std::sync::Mutex::new(Some(circuit)),
+        })
+    }
+
+    pub fn coordinate(&self) -> &crate::execution::MaterializedCoordinate {
+        &self.coordinate
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn solve_with_abort(
+        &self,
+        abort: &dyn AbortSignal,
+    ) -> Result<(SimulationResult, crate::circuit::DeviceOpReport), SimulationError> {
+        let circuit = self
+            .circuit
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .ok_or_else(|| {
+                SimulationError::Circuit("prepared operating point already consumed".to_owned())
+            })?;
+        self.engine
+            .solved_dc_op_with_startup_and_lifecycle_report_and_abort(
+                self.coordinate.netlist(),
+                DcOpStartup::Automatic { use_hints: true },
+                None,
+                None,
+                Some(circuit),
+                abort,
+            )
+            .map(|state| (state.result, state.report))
+            .map_err(SimulationError::into_exhausted_circuit_error)
+    }
+}
+
 const DC_SWEEP_CONTINUATION_MAX_SUBDIVISIONS: usize = 128;
 const DC_SWEEP_RESULT_PREALLOC_LIMIT: usize = 4096;
 
@@ -1513,7 +1580,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<(SimulationResult, crate::circuit::DeviceOpReport), SimulationError> {
         self.solved_dc_op_with_startup_and_lifecycle_report_and_abort(
-            netlist, startup, lifecycle, linearize, abort,
+            netlist, startup, lifecycle, linearize, None, abort,
         )
         .map(|state| (state.result, state.report))
         .map_err(SimulationError::into_exhausted_circuit_error)
@@ -1533,6 +1600,7 @@ impl Engine {
             DcOpStartup::Automatic { use_hints: true },
             None,
             Some(linearize),
+            None,
             abort,
         )
         .map(|state| state.result)
@@ -1554,7 +1622,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<DcOperatingPointState, SimulationError> {
         self.solved_dc_op_with_startup_and_lifecycle_report_and_abort(
-            netlist, startup, None, None, abort,
+            netlist, startup, None, None, None, abort,
         )
         .map_err(SimulationError::into_exhausted_circuit_error)
     }
@@ -1597,6 +1665,7 @@ impl Engine {
         startup: DcOpStartup<'_>,
         mut lifecycle: Option<&mut DcSweepLifecycle<'_>>,
         linearize: Option<DcOperatingPointLinearization<'_>>,
+        prepared: Option<Box<CircuitData>>,
         abort: &dyn AbortSignal,
     ) -> Result<DcOperatingPointState, SimulationError> {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
@@ -1610,8 +1679,12 @@ impl Engine {
         }
         let engine = self.resolved_for_netlist(netlist);
 
-        // Build circuit from netlist
-        let mut circuit = engine.build_dc_mode_circuit_with_abort(netlist, abort)?;
+        let mut circuit = if let Some(circuit) = prepared {
+            engine.record_built_topology(netlist, &circuit);
+            *circuit
+        } else {
+            engine.build_dc_mode_circuit_with_abort(netlist, abort)?
+        };
         // An operating point publishes no voltage for a net only the event
         // domain resolves, so a card that named one asserted something this
         // run cannot honour. Refused here, before the solve, for the same

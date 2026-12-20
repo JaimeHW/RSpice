@@ -1035,6 +1035,7 @@ struct ConcreteDeckOutcome {
 /// and a line of its console output.
 fn run_concrete_deck(
     netlist: &Netlist,
+    prepared: Option<&rspice_core::engine::PreparedOperatingPoint>,
     args: &RunArgs,
     config: &Config,
     verbose: bool,
@@ -1045,7 +1046,9 @@ fn run_concrete_deck(
     let recorder = rspice_core::backends::BackendRecorder::new();
     let mut outcome = {
         let _recording = recorder.install();
-        run_recorded_deck(netlist, args, config, verbose, quiet, run_label, identity)?
+        run_recorded_deck(
+            netlist, prepared, args, config, verbose, quiet, run_label, identity,
+        )?
     };
     outcome.report.finalize(args.allow_failed_meas);
     outcome.report.backends = recorder.snapshot();
@@ -1067,6 +1070,7 @@ fn print_backends(
 
 fn run_recorded_deck(
     netlist: &Netlist,
+    prepared: Option<&rspice_core::engine::PreparedOperatingPoint>,
     args: &RunArgs,
     config: &Config,
     verbose: bool,
@@ -1083,12 +1087,14 @@ fn run_recorded_deck(
         crate::console::line(format_args!("Analyses: {}", netlist.analyses.len()))?;
     }
 
-    let (engine, hdl_console) = build_observed_engine(args, config, netlist, quiet)?;
+    let (observed, hdl_console) = build_observed_engine(args, config, netlist, quiet)?;
+    let engine = prepared.map_or(&observed, |point| point.engine());
     let unnamed = identity.topology.is_none();
     let name_topology = identity.name_topology;
-    let ctx = RunContext::new(
-        &engine, netlist, args, config, verbose, quiet, run_label, identity,
+    let mut ctx = RunContext::new(
+        engine, netlist, args, config, verbose, quiet, run_label, identity,
     )?;
+    ctx.prepared_op = prepared;
     xyce_files::record_coordinate(&ctx);
     // Typed and HDF5 results, and a coordinate set's manifest, name the
     // topology of the circuit the analyses build. Keeping that build's

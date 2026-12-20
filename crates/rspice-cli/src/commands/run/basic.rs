@@ -45,10 +45,13 @@ pub(super) fn run_dc_op(ctx: &RunContext<'_>) -> Result<(), CliError> {
         crate::console::line(format_args!("Running DC operating point..."))?;
     }
 
-    match ctx
-        .engine
-        .run_dc_op_with_report_and_abort(ctx.netlist, &crate::abort::ProcessAbort)
-    {
+    let solved = match ctx.prepared_op {
+        Some(prepared) => prepared.solve_with_abort(&crate::abort::ProcessAbort),
+        None => ctx
+            .engine
+            .run_dc_op_with_report_and_abort(ctx.netlist, &crate::abort::ProcessAbort),
+    };
+    match solved {
         Ok((result, op_report)) => finish_dc_op_result(ctx, &result, &op_report),
         Err(error) => {
             if matches!(error, rspice_core::SimulationError::Aborted) {

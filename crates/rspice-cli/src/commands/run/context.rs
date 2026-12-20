@@ -23,6 +23,7 @@ pub(super) type XyceDcSensitivity =
 
 pub(super) struct RunContext<'a> {
     pub(super) engine: &'a Engine,
+    pub(super) prepared_op: Option<&'a rspice_core::engine::PreparedOperatingPoint>,
     pub(super) netlist: &'a Netlist,
     pub(super) args: &'a RunArgs,
     /// Resolved output format: CLI flag, else config `output.format`, else raw.
@@ -320,6 +321,7 @@ impl<'a> RunContext<'a> {
 
         Ok(Self {
             engine,
+            prepared_op: None,
             netlist,
             args,
             format,

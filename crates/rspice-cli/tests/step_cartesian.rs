@@ -1790,6 +1790,42 @@ R2 out 0 1k
     assert_eq!(three, 6, "per coordinate: preflight, then the solve");
 }
 
+#[test]
+fn flat_op_sweeps_consume_preflight_circuits_in_coordinate_order() {
+    for extra in ["", ".if (p>1)\nR2 out 0 {p}\n.endif\n"] {
+        let deck = format!(
+            "small sweep\n.param p=1\nV1 out 0 1\nR1 out 0 {{p}}\n{extra}.step param p 1 3 1\n.op\n.meas op load max I(V1)\n.end\n"
+        );
+        assert_eq!(elaborated_circuits(&deck, "flat_op"), 3);
+    }
+}
+
+#[test]
+fn late_invalid_model_after_prepared_resistors_stops_before_any_solve() {
+    let dir = test_dir("late_bad_model");
+    let deck = dir.join("deck.sp");
+    let timings = dir.join("times.json");
+    let report = dir.join("result.json");
+    std::fs::write(&deck, "late failure\n.param p=1\nV1 in 0 1\nR1 in a {p}\nR2 a 0 1k\n.if (p>2)\nD1 a 0 dmod area=-1\n.model dmod D(IS=1e-14)\n.endif\n.step param p 1 3 1\n.op\n.end\n").unwrap();
+    std::fs::write(&report, "previous").unwrap();
+    let output = run_rspice(&[
+        "run",
+        deck.to_str().unwrap(),
+        "--timings",
+        timings.to_str().unwrap(),
+        "-o",
+        report.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("preflight"),
+        "{output:?}"
+    );
+    let times = common::read_json(&timings);
+    assert_eq!(times["operating_point"]["solves"], 0, "{times}");
+    assert_eq!(std::fs::read_to_string(&report).unwrap(), "previous");
+}
+
 /// A coordinate whose circuit cannot take its value refuses the whole set
 /// before any coordinate solves, even when it comes last: LTspice 26.1.1
 /// refuses this deck with no iteration taken and an empty raw file.

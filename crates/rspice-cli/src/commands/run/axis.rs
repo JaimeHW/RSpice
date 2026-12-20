@@ -124,13 +124,52 @@ fn canonical_assignment_target(assignment: &AxisAssignment) -> String {
 /// own solve built, and only when something publishes it, so the topology a
 /// manifest records is the one that coordinate ran.
 ///
-/// A plan of one coordinate keeps the coordinate its preflight materialized,
-/// and the execution runs that instead of materializing it again. A larger
-/// plan re-materializes each coordinate as it runs, so no more than one
-/// coordinate netlist is held at a time.
+/// Small flat operating-point sweeps keep the exact circuit each point
+/// validated. Larger plans re-materialize one coordinate at a time.
 pub(super) struct StepCoordinateContract {
     signature: Vec<&'static str>,
-    materialized: Option<MaterializedCoordinate>,
+    materialized: Option<Box<MaterializedCoordinate>>,
+    prepared: Option<Box<rspice_core::engine::PreparedOperatingPoint>>,
+}
+
+// Bound resident deck copies and device storage independently. Hierarchy,
+// model cards and external code can expand far beyond their source size.
+// Each eligible point owns its engine and circuit, including a conditional
+// topology or a different temperature. Nothing is reused across points.
+fn can_keep_operating_point(
+    netlist: &Netlist,
+    points: usize,
+    args: &RunArgs,
+    run_label: Option<&str>,
+) -> bool {
+    use rspice_core::netlist::{ElementKind, SourceSpec};
+    points <= 128
+        && run_label.is_none()
+        && requested_mode_name(args).is_none()
+        && args.plusargs.is_empty()
+        && netlist
+            .source_text
+            .as_ref()
+            .is_some_and(|text| text.len() <= 4096)
+        && netlist.included_source_paths().is_empty()
+        && netlist.control_script.is_none()
+        && matches!(netlist.analyses.as_slice(), [AnalysisCommand::Op])
+        && netlist.models.is_empty()
+        && netlist.subcircuits.is_empty()
+        && netlist.veriloga_includes.is_empty()
+        && netlist.spef_includes.is_empty()
+        && netlist.vector_files.is_empty()
+        && netlist.wave_files.is_empty()
+        && !netlist.has_startup_directives()
+        && netlist.elements.len() <= 32
+        && netlist.elements.iter().all(|element| {
+            matches!(
+                &element.kind,
+                ElementKind::Resistor { model: None, .. }
+                    | ElementKind::VoltageSource(SourceSpec::Dc(_))
+                    | ElementKind::CurrentSource(SourceSpec::Dc(_))
+            )
+        })
 }
 
 impl StepCoordinateContract {
@@ -141,7 +180,10 @@ impl StepCoordinateContract {
         materializer: &DeckPlanMaterializer<'_>,
         run_index: usize,
     ) -> Result<std::borrow::Cow<'a, MaterializedCoordinate>, MaterializedRunError> {
-        match &self.materialized {
+        if let Some(prepared) = &self.prepared {
+            return Ok(std::borrow::Cow::Borrowed(prepared.coordinate()));
+        }
+        match self.materialized.as_deref() {
             Some(materialized) => Ok(std::borrow::Cow::Borrowed(materialized)),
             None => materializer
                 .materialize_coordinate_with_abort(run_index, &crate::abort::ProcessAbort)
@@ -154,13 +196,15 @@ pub(super) fn preflight_step_coordinates(
     engine: &Engine,
     materializer: &DeckPlanMaterializer<'_>,
     base_signature: &[&'static str],
-    aggregate_report_values: Option<usize>,
+    config: &Config,
     args: &RunArgs,
     run_label: Option<&str>,
     output: Option<&std::path::Path>,
 ) -> Result<Vec<StepCoordinateContract>, CliError> {
     let mut contracts = Vec::with_capacity(materializer.len());
-    let mut retained_report_values = aggregate_report_values.unwrap_or(0);
+    // Every explicit and implicit coordinate retains a report duration.
+    // Charge data-dependent measurement rows only once their values are known.
+    let retained_report_values = materializer.len();
     let retained_limit = engine.config().resource_limits.max_result_values;
     if retained_report_values > retained_limit {
         return Err(map_step_core_error(
@@ -188,9 +232,13 @@ pub(super) fn preflight_step_coordinates(
         let materialized = materializer
             .materialize_coordinate_with_abort(run_index, &crate::abort::ProcessAbort)
             .map_err(preflight_error)?;
-        materializer
-            .validate_coordinate_build_with_abort(&materialized, &crate::abort::ProcessAbort)
-            .map_err(preflight_error)?;
+        let keep =
+            can_keep_operating_point(materialized.netlist(), materializer.len(), args, run_label);
+        if !keep {
+            materializer
+                .validate_coordinate_build_with_abort(&materialized, &crate::abort::ProcessAbort)
+                .map_err(preflight_error)?;
+        }
         super::deck::validate_seed_usage(materialized.netlist(), args)?;
         super::sources::protect(materialized.netlist(), engine, args.timeout)?;
         let label = compose_run_label(run_label, Some(&canonical_coordinate.stable_tag()));
@@ -237,28 +285,27 @@ pub(super) fn preflight_step_coordinates(
                 ),
             });
         }
+        let (materialized, prepared) = if keep {
+            let coordinate_engine =
+                super::deck::build_engine(args, config, materialized.netlist())?;
+            let prepared = rspice_core::engine::PreparedOperatingPoint::prepare(
+                coordinate_engine,
+                materialized,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|error| preflight_error(MaterializedRunError::Simulation(error)))?;
+            (None, Some(Box::new(prepared)))
+        } else {
+            (
+                (materializer.len() == 1).then(|| Box::new(materialized)),
+                None,
+            )
+        };
         contracts.push(StepCoordinateContract {
             signature,
-            materialized: (materializer.len() == 1).then_some(materialized),
+            materialized,
+            prepared,
         });
-
-        // A duration is known before execution. Measurement payloads depend
-        // on solved events and are admitted against the budget as retained;
-        // a declaration alone cannot predict the number of continuous rows.
-        if aggregate_report_values.is_none() {
-            retained_report_values = retained_report_values.saturating_add(1);
-            if retained_report_values > retained_limit {
-                return Err(map_step_core_error(
-                    rspice_core::SimulationError::ResourceLimit(rspice_core::ResourceLimitError {
-                        resource: rspice_core::ResourceKind::ResultValues,
-                        requested: retained_report_values,
-                        limit: retained_limit,
-                    }),
-                    args.timeout,
-                    "Step reporting preflight",
-                ));
-            }
-        }
     }
     Ok(contracts)
 }
@@ -1059,6 +1106,7 @@ pub(super) fn run_deck(
         // second elaboration to learn what it already planned.
         let outcome = run_concrete_deck(
             netlist,
+            None,
             args,
             config,
             verbose,
@@ -1202,6 +1250,7 @@ pub(super) fn run_deck(
         }
         let outcome = match run_concrete_deck(
             materialized.netlist(),
+            expected.prepared.as_deref(),
             args,
             config,
             verbose,
