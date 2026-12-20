@@ -21,6 +21,8 @@ impl VerilogADevice {
         }
         use Instruction::*;
         let mut inputs = vec![None; self.context.delay_buffers.len()];
+        let mut bounds = vec![None; inputs.len()];
+        let mut parameters = None;
         let independent = |node| {
             node == crate::expr_converter::GROUND_NODE
                 || (node < self.model.num_terminals && driven(self.node_for_terminal(node)))
@@ -33,6 +35,22 @@ impl VerilogADevice {
                     _ => continue,
                 };
                 let before = &program.instructions[..at];
+                if args == 2 {
+                    let duration = parameter_only_operands(before, args).and_then(|parts| {
+                        let context = parameters.get_or_insert_with(|| self.context.clone());
+                        super::Vm::new(context)
+                            .execute(&crate::codegen::BytecodeProgram {
+                                instructions: parts[0].to_vec(),
+                            })
+                            .ok()
+                    });
+                    let entry = &mut bounds[slot];
+                    *entry = Some(if entry.is_some_and(|prior| prior != duration) {
+                        None
+                    } else {
+                        duration
+                    });
+                }
                 let input = parameter_only_operands(before, args).and_then(|duration| {
                     let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
                     let signal = &before[..end];
@@ -51,6 +69,9 @@ impl VerilogADevice {
                 });
             }
         });
+        for (buffer, bound) in self.context.delay_buffers.iter_mut().zip(bounds) {
+            buffer.set_bounded_constant(bound.flatten());
+        }
         self.delay_inputs = Some(
             inputs
                 .into_iter()

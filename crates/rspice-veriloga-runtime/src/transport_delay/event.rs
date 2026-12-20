@@ -104,7 +104,7 @@ impl DelayBuffer {
         let Some(arrival) = self.next_discontinuity_after(time)? else {
             return Ok(None);
         };
-        let Some(DelayConfiguration::Fixed { delay }) = self.configuration else {
+        let Some(delay) = self.configuration.and_then(|c| self.clock_delay(c)) else {
             unreachable!("fixed arrival validated by next_discontinuity_after")
         };
         let previous = DelayTarget::new(time, delay);

@@ -2486,14 +2486,7 @@ impl VmContext {
             .delay_buffers
             .iter()
             .enumerate()
-            .filter(|(_, buffer)| {
-                matches!(
-                    buffer.accepted_configuration(),
-                    Some(
-                        rspice_veriloga_runtime::transport_delay::DelayConfiguration::Fixed { .. }
-                    )
-                )
-            })
+            .filter(|(_, buffer)| buffer.has_arrival_clock())
             .map(|(index, buffer)| {
                 buffer.next_discontinuity_after(self.time).map_err(|error| {
                     VmError::InvalidRuntimeOperation(format!(

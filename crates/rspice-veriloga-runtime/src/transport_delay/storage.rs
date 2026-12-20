@@ -140,6 +140,7 @@ impl DelayBuffer {
     pub fn try_clone(&self) -> Result<Self, TryReserveError> {
         Ok(Self {
             outgoing_arrivals: self.outgoing_arrivals,
+            bounded_constant: self.bounded_constant,
             samples: copy_records(&self.samples)?.into(),
             left_limits: copy_records(&self.left_limits)?.into(),
             event_orders: copy_records(&self.event_orders)?.into(),

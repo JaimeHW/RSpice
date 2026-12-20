@@ -540,6 +540,32 @@ endmodule"#,
     }
 }
 
+#[test]
+fn delayed_parameter_with_explicit_bound_clips_and_replans_per_instance() {
+    let source = Source::new(
+        r#"module bounded(a,y);
+ inout a,y; electrical a,y;
+ parameter real tr=1n;
+ analog V(y)<+absdelay(V(a),tr,2n);
+endmodule"#,
+    );
+    let deck=Netlist::parse(&format!(
+        "* bounded delays\n.va \"{}\" module=bounded\nX1 a y bounded\nX2 a z bounded tr=3n\nVa a 0 PWL(0 0 1.999n 0 2.001n 1 2.009n 1 2.011n 0)\nRy y 0 1k\nRz z 0 1k\n.end\n",
+        source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 6e-9, 500e-12).unwrap();
+    for (node, duration) in [("y", 1e-9), ("z", 2e-9)] {
+        for (t, expected) in [
+            (1.999e-9, 0.),
+            (2.001e-9, 1.),
+            (2.009e-9, 1.),
+            (2.011e-9, 0.),
+        ] {
+            assert!((endpoint(&result, node, t + duration) - expected).abs() < 1e-8);
+        }
+    }
+}
+
 /// Save immediately at each edge with a pending right limit. The restart
 /// must keep the integral up to the edge and the event assignment after it.
 #[test]

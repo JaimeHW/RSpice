@@ -215,6 +215,8 @@ impl DelayDifferenceEvaluation {
 /// interpolation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelayBuffer {
+    /// Per-run proof from the bound instance. Never inferred from samples.
+    bounded_constant: Option<f64>,
     /// Only set on a disposable copy evaluating the right side of an edge.
     outgoing_arrivals: bool,
     samples: VecDeque<(f64, f64)>,
@@ -243,6 +245,7 @@ impl DelayBuffer {
     /// Create a delay buffer with an allocation hint, not a retention limit.
     pub fn new(capacity: usize) -> Self {
         Self {
+            bounded_constant: None,
             outgoing_arrivals: false,
             samples: VecDeque::with_capacity(capacity.min(MAX_DELAY_HISTORY_SAMPLES)),
             left_limits: VecDeque::new(),
@@ -370,12 +373,16 @@ impl DelayBuffer {
 
         let (configuration, effective_delay, delay_scale) =
             self.resolve_configuration(delay, max_delay)?;
-        let arriving =
-            if before_arrival && matches!(configuration, DelayConfiguration::Fixed { .. }) {
-                self.arriving_event(time, effective_delay)?
-            } else {
-                None
-            };
+        let arriving = if before_arrival && self.clock_delay(configuration).is_some() {
+            if self.clock_delay(configuration) != Some(effective_delay) {
+                return Err(
+                    "absdelay duration changed after planning a constant arrival clock".into(),
+                );
+            }
+            self.arriving_event(time, effective_delay)?
+        } else {
+            None
+        };
         let evaluation = match arriving {
             Some((_, left)) => DelayEvaluation {
                 output: left,
@@ -1100,15 +1107,12 @@ impl DelayBuffer {
         if !time.is_finite() || time < 0.0 {
             return Err("delay arrival query time must be finite and non-negative".into());
         }
-        let delay = match self.configuration {
-            Some(DelayConfiguration::Fixed { delay }) => delay,
-            Some(DelayConfiguration::Bounded { .. }) => {
-                return Err(
-                    "variable-delay arrivals require the owning solver's delay trajectory".into(),
-                );
-            }
-            None => return Ok(None),
+        let Some(configuration) = self.configuration else {
+            return Ok(None);
         };
+        let delay = self
+            .clock_delay(configuration)
+            .ok_or("variable-delay arrivals require the owning solver's delay trajectory")?;
         let target = DelayTarget::new(time, delay);
         let index = self
             .left_limits
@@ -1226,11 +1230,33 @@ impl DelayBuffer {
         self.configuration
     }
 
+    /// Install a duration evaluated from constants and instance parameters
+    /// only. The authored maximum still controls history retention, clipping,
+    /// and checkpoint validation.
+    pub fn set_bounded_constant(&mut self, duration: Option<f64>) {
+        self.bounded_constant = duration.filter(|d| d.is_finite() && *d > 0.0);
+    }
+
+    fn clock_delay(&self, configuration: DelayConfiguration) -> Option<f64> {
+        match configuration {
+            DelayConfiguration::Fixed { delay } => Some(delay),
+            DelayConfiguration::Bounded { max_delay } => {
+                self.bounded_constant.map(|d| d.min(max_delay))
+            }
+        }
+    }
+
+    pub fn has_arrival_clock(&self) -> bool {
+        self.configuration
+            .and_then(|c| self.clock_delay(c))
+            .is_some()
+    }
+
     /// Whether an accepted event's fixed-delay arrival is at `time` exactly,
     /// where a read takes the event's left limit ([`Self::eval_with_coefficients`]).
     pub fn event_arrives_at(&self, time: f64) -> Result<bool, String> {
-        match self.configuration {
-            Some(DelayConfiguration::Fixed { delay }) if !self.left_limits.is_empty() => {
+        match self.configuration.and_then(|c| self.clock_delay(c)) {
+            Some(delay) if !self.left_limits.is_empty() => {
                 Ok(self.arriving_event(time, delay)?.is_some())
             }
             _ => Ok(false),
@@ -1258,7 +1284,8 @@ impl DelayBuffer {
         let Some(candidate) = self.candidate.as_mut() else {
             return Ok(());
         };
-        if !matches!(candidate.configuration, DelayConfiguration::Fixed { .. })
+        if (self.bounded_constant.is_none()
+            && !matches!(candidate.configuration, DelayConfiguration::Fixed { .. }))
             || right.to_bits() == candidate.value.to_bits()
         {
             return Ok(());
@@ -1285,7 +1312,8 @@ impl DelayBuffer {
         let Some(candidate) = self.candidate.as_mut() else {
             return;
         };
-        if matches!(candidate.configuration, DelayConfiguration::Fixed { .. })
+        if (self.bounded_constant.is_some()
+            || matches!(candidate.configuration, DelayConfiguration::Fixed { .. }))
             && candidate.left_limit.is_none()
         {
             candidate.left_limit = Some(candidate.value);
@@ -1448,6 +1476,7 @@ impl DelayBuffer {
     pub fn from_checkpoint(checkpoint: DelayCheckpoint) -> Result<Self, String> {
         Self::validate_checkpoint(&checkpoint)?;
         Ok(Self {
+            bounded_constant: None,
             outgoing_arrivals: false,
             samples: checkpoint.samples.into(),
             left_limits: checkpoint.left_limits.into(),
