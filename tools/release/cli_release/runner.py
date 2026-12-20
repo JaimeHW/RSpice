@@ -1,5 +1,6 @@
 """Isolated execution, machine record identity and the frozen case inventory."""
 
+import csv
 import hashlib
 import json
 import math
@@ -120,7 +121,7 @@ class Suite:
             yield Case(self, path, record)
             require(record["commands"], "case did not execute")
             record["passed"] = True
-        except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError,
+        except (OSError, ValueError, csv.Error, KeyError, IndexError, TypeError, ArithmeticError,
                 subprocess.TimeoutExpired) as error:
             record["failure"] = f"{type(error).__name__}: {error}"[:650]
 

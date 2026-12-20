@@ -1,0 +1,146 @@
+"""Point, analysis and testbench outcomes that hardware CI depends on."""
+
+import re
+from collections import Counter
+
+from .decks import operating_point
+from .reports import junit, summary, tap
+from .runner import near, require
+
+RAIL = ("op", "V(out)", 1)
+
+
+def prepare_error(c):
+    c.write("hdl_error.cir", c.read("mixed.cir"))
+    c.replace("talker.va", '", $time);', '", $time);\n    #1 $error("mismatch");')
+
+
+def reports(suite):
+    for name in ("rail", "step_implicit", "step_explicit", "meas_fail", "meas_pass", "hdl_error"):
+        deck = name + ".cir"
+        with suite.case(name, "mixed.cir talker.va" if name == "hdl_error" else deck) as c:
+            count = 2 if name.startswith("step_") else 1
+            passed = name == "meas_pass"
+            if name == "hdl_error":
+                prepare_error(c)
+                token, reason = "mismatch", "hdl"
+                expected = {"hdl": ("error", "mismatch", "talker.va", 3e-9)}
+            elif name.startswith("meas_"):
+                token = reason = "VMAX"
+                expected = {"measures": [("VMAX", 1, passed)]}
+            else:
+                token = reason = "rail"
+                expected = {"assertions": [RAIL] * count}
+            c.invoke(f"run {deck} --summary - --report-format junit --report-file checks.xml",
+                     0 if passed else 3, reason=reason)
+            summary(c, deck, [passed] * count, **expected)
+            junit(c.read("checks.xml"), checks=[(token, passed)] * count, runs=count,
+                  failed_runs=0 if passed else count)
+
+    for name, token in (("rail", "rail"), ("hdl_error", "mismatch"), ("meas_fail", "VMAX")):
+        with suite.case(name + "_tap", "mixed.cir talker.va" if name == "hdl_error" else name + ".cir") as c:
+            if name == "hdl_error":
+                prepare_error(c)
+            c.invoke(f"run {name}.cir --report-format tap --report-file checks.tap", 3)
+            tap(c.read("checks.tap"), token)
+
+    for jobs in (1, 2):
+        with suite.case(f"corners_{jobs}", "corner.cir corners.lib") as c:
+            c.invoke(f"run corner.cir --corners tt,ss -j {jobs} --corner-lib corners.lib "
+                     "--summary corners.json -o corner.csv -f csv", 3, reason="rail")
+            doc = summary(c, "corner.cir", [True, False], text=c.read("corners.json"),
+                          assertions=[("op", "V(out)", None), ("op", "V(out)", 7.5)])
+            require(doc["execution"]["workers"] == jobs and len(doc["outputs"]) == 2,
+                    "wrong corner count or schedule")
+            for name, voltage, status in (("tt", 5, "PASS"), ("ss", 7.5, "FAIL")):
+                [file] = [f for f in doc["outputs"] if name in f]
+                rows = dict(row.split(",") for row in c.read(file).splitlines())
+                near(float(rows["V(OUT)"]), voltage)
+                require(re.search(rf"\b{name}\b.*\b{status}\b", c.out, re.I),
+                        f"wrong {name} status in text output")
+
+    with suite.case("duplicate_cases", "twice.cir") as c:
+        c.invoke("run twice.cir --report-format junit --report-file twice.xml --summary -",
+                 3, reason="PEAK")
+        doc = summary(c, "twice.cir", [False], measures=[("PEAK", 1, True), ("PEAK", 2, False)])
+        first, second = doc["runs"][0]["measurements"]
+        require(any(first.get(key) and second.get(key) and first[key] != second[key]
+                    for key in ("analysis_id", "check_id", "id")), "missing PEAK identities")
+        junit(c.read("twice.xml"), checks=[("PEAK", True), ("PEAK", False)], failed_runs=1)
+
+
+def inputs(suite):
+    for name in ("flag", "deck", "env"):
+        with suite.case("temp_" + name, "hot.cir") as c:
+            if name == "deck":
+                c.replace("hot.cir", ".if", ".options temp=125\n.if")
+            env = {"RSPICE_TEMPERATURE": "125"} if name == "env" else {}
+            flag = "--temp 125" if name == "flag" else ""
+            c.invoke(f"run hot.cir {flag} -o hot.csv -f csv", 3, reason="rail", env=env)
+            operating_point(c.read("hot.csv"), 1.2)
+
+    for name in ("override", "literal"):
+        with suite.case("define_" + name, "define.cir") as c:
+            if name == "literal":
+                c.replace("define.cir", "k=2", "k=3")
+            flag = "-D k=3" if name == "override" else ""
+            c.invoke(f"run define.cir {flag} --summary -", 3, reason="rail")
+            summary(c, "define.cir", [True, True, False],
+                    measures=[("VAL", v, True) for v in (3, 6, 9)],
+                    assertions=[("op", "V(out)", v) for v in (None, None, 9)])
+    for name in ("ascending", "descending"):
+        with suite.case("dc_" + name, "dc.cir") as c:
+            if name == "descending":
+                c.replace("dc.cir", "0 1 0.1", "1 0 -0.1")
+            c.invoke("run dc.cir --summary -", 3, reason="rail")
+            doc = summary(c, "dc.cir", [False], assertions=[("dc", "V(out)", 1)])
+            span = doc["assertions"][0]["violations"][0]
+            low, high = sorted([span["start"], span["end"]])
+            near(low, 0.6)
+            near(high, 1)
+    with suite.case("dc_derived", "param.cir") as c:
+        c.invoke("run param.cir --summary -", 3, reason="rail")
+        summary(c, "param.cir", [False], assertions=[("dc", "p*2", 6)],
+                measures=[(key, 6, True) for key in ("EXPECTED", "ACTUAL", "DIRECT")])
+
+
+def hdl(suite):
+    for time, mode in enumerate(("min", "typ", "max"), 1):
+        with suite.case("delay_" + mode, "min.cir talker.va") as c:
+            c.invoke(f"run min.cir -q --hdl-delay-select {mode}")
+            require(c.out.strip() == f"t={time}", f"expected t={time}, got {c.out[:100]}")
+    for variant in ("default", "override"):
+        with suite.case("paths_" + variant, "paths.cir paths.va") as c:
+            if variant == "override":
+                c.replace("paths.cir", ".tran", ".options hdl_path_delays=0\n.tran")
+            c.invoke("run paths.cir --hdl-path-delays yes -q")
+            require([s for s in c.out.splitlines() if s.startswith("y=1")] == ["y=1 t=4"],
+                    f"wrong delayed transition {c.out[:100]}")
+        with suite.case("timing_" + variant, "setup.cir check.va") as c:
+            if variant == "override":
+                c.replace("setup.cir", ".tran", ".options hdl_timing_checks=0\n.tran")
+            c.invoke("run setup.cir --hdl-timing-checks yes", 3)
+            require("$setup" in c.err and "$error at 2 ns" in c.err and "setup violation" in c.err,
+                    "wrong setup violation")
+    with suite.case("wrapped_hdl", "wrapped.cir tb.v") as c:
+        c.invoke("run wrapped.cir --summary -", 3)
+        summary(c, "wrapped.cir", [False], hdl=("error", "failed", "tb.v", 0))
+    for name, flags in (("plain", ""), ("file", "-o fatal.csv -f csv")):
+        with suite.case("fatal_" + name, "fatal.cir trial.va") as c:
+            c.invoke(f"run fatal.cir --summary - {flags}", 3)
+            doc = summary(c, "fatal.cir", [False], hdl=("fatal", "trial failed", "trial.va", 2e-9))
+            require(len(doc["outputs"]) == int(bool(flags)) and not list(c.path.glob("*tran-002*")),
+                    "incorrect post-fatal output set")
+            analyses = doc["runs"][0]["analyses"]
+            require(len(analyses) == 2 and analyses[1]["status"] == "skipped"
+                    and "fatal" in analyses[1]["reason"].lower(), "missing skip after fatal")
+    for trial, jobs in enumerate((1, 2, 2, 2, 2, 2)):
+        with suite.case(f"parallel_{trial}", "parallel.cir trial.va") as c:
+            c.invoke(f"run parallel.cir -j {jobs} -q --summary parallel.json", 3)
+            c.record["sibling_completions"] = c.out.splitlines().count("passed")
+            require(Counter(c.out.splitlines()) == Counter({"case=0": 2, "passed": 2, "case=1": 1}),
+                    "missing or repeated sibling work")
+            doc = summary(c, "parallel.cir", [True, False], text=c.read("parallel.json"),
+                          hdl=("fatal", "trial failed", "trial.va", 2e-9))
+            require(doc["execution"]["workers"] == jobs and "violation" in doc["runs"][1]["name"],
+                    "wrong variant identity or schedule")

@@ -1,0 +1,195 @@
+"""Deck execution, option precedence, diagnostics, study and report checks."""
+
+import csv
+import io
+import re
+
+from .reports import junit, summary, tap
+from .runner import ROOT, decode, digest, near, require, version
+
+
+def operating_point(text, voltage):
+    rows = list(csv.reader(io.StringIO(text), strict=True))
+    require(rows[0] == ["signal", "value"] and len(rows) == 3, "wrong OP table")
+    values = {name.upper(): float(value) for name, value in rows[1:]}
+    near(values["V(OUT)"], voltage)
+    near(values["I(V1)"], -voltage / 1000)
+
+
+def interface(suite):
+    with suite.case("version") as c:
+        suite.tool = version(c.invoke("--version", config=None))
+        require(suite.expected.items() <= suite.tool.items(), f"expected {suite.expected}")
+    with suite.case("health") as c:
+        doc = c.json("health --json", None)
+        require(doc["ready"] is True and doc["status"] == "ready" and doc["mode"] == "readiness",
+                "readiness failed")
+        for name in ("configuration", "parser", "solver"):
+            require(doc["checks"][name]["status"] == "pass", f"{name} probe failed")
+        near(doc["checks"]["solver"]["output_voltage"], 1)
+    with suite.case("capabilities") as c:
+        caps = c.json("capabilities --json", "rspice.capabilities")
+        analyses = {a["id"]: a["execution"]["status"] for a in caps["analyses"]}
+        require(len(analyses) == len(caps["analyses"]) and all(
+            analyses[k] == "supported" for k in ("implicit-op", "op", "ac", "dc", "tran", "noise")
+        ), "missing basic analysis or duplicate ID")
+        workflows = {w["id"]: w["support"] for w in caps["workflows"]}
+        require(workflows["study_files"]["status"] == "partial", "wrong study scope")
+        text = c.invoke("capabilities")
+        require("version 2" in text and "version 2" in workflows["study_files"]["reason"],
+                "capabilities must describe study input v2")
+        require(caps["generated_veriloga_catalog"] is (suite.build == "catalog"),
+                "advertised catalog differs from selected build")
+    with suite.case("run_help") as c:
+        help_text = c.invoke("run --help")
+        for token in ("--summary", "--report-format", "--allow-failed-meas", "--allow-nonfinite",
+                      "--hdl-timing-checks", "--hdl-path-delays", "--timeout"):
+            require(token in help_text, f"missing help for {token}")
+        require(len(re.findall(r"rspice(?:\.exe)? run \S+\.cir", help_text)) >= 2
+                and re.search(r"(?im)^solver.*:", help_text), "missing grouped help and examples")
+    with suite.case("stdin", "op.cir") as c:
+        c.invoke("run - --summary - -o bias.csv -f csv", stdin=c.read("op.cir"))
+        summary(c, "-", [True])
+        operating_point(c.read("bias.csv"), 1)
+    with suite.case("output_dash", "op.cir") as c:
+        c.invoke("run op.cir -o - -f csv -q")
+        require(not (c.path / "-").exists(), "created a literal dash file")
+        operating_point(c.out, 1)
+        c.invoke("run op.cir -o - -f csv --summary -", 2, reason="stdout|stream")
+        require(not c.out and not (c.path / "-").exists(), "competing payloads wrote output")
+    with suite.case("catalog", "b4soi.sp") as c:
+        command = "run b4soi.sp --spice-dialect ngspice"
+        if suite.build == "lean":
+            c.invoke(command, 80, reason="veriloga-model-bsimsoi-va")
+        else:
+            text = c.invoke(command)
+            require("bsimsoi_va" in text and re.search(r"I\(VD\) = -[\d.]+e-7", text),
+                    "B4SOI operating point missing or wrong")
+    for name, command, pattern in [("models", "models", "unrecognized subcommand 'models'"),
+                                   ("meas_flag", "run op.cir --meas", "unexpected argument '--meas'")]:
+        with suite.case(name, "op.cir b4soi.sp meas_pass.cir") as c:
+            c.invoke(command, 2, reason=pattern)
+            if name == "models":
+                info = c.json("info b4soi.sp --models --json", "rspice.info")
+                require(info["models"] == ["NS"], "missing model inspection")
+            else:
+                output = c.invoke("run meas_pass.cir --meas-file measures.json")
+                require("VMAX" in output, "default measurement missing")
+                data = c.document(c.read("measures.json"), "rspice.measurements")
+                near(data["measurements"][0]["value"], 1)
+            for path in ("README.md", "crates/rspice-cli/README.md"):
+                manual = (ROOT / path).read_text(encoding="utf8")
+                forbidden = r"rspice models\b" if name == "models" else r"(?<![\w-])--meas(?![\w-])"
+                require(not re.search(forbidden, manual), f"{path} still advertises {command}")
+
+
+def protection(suite):
+    with suite.case("timeout", "rc.sp") as c:
+        c.invoke("run rc.sp --timeout 1n --summary -", 124, reason="timed out|timeout")
+        if c.out:
+            doc = c.document(c.out)
+            require(doc["passed"] is False and doc["aborted"] == "timeout", "wrong timeout summary")
+
+    for name, command, files, outputs in (
+        ("check_timings_alias", "check op.cir --timings op.cir", "op.cir", ""),
+        ("run_timings_alias", "run op.cir --timings op.cir", "op.cir", ""),
+        ("timings_result_alias", "run op.cir -o bias.csv -f csv --timings bias.csv", "op.cir", "bias.csv"),
+        ("normal_result_alias", "run op.cir -o op.cir", "op.cir", ""),
+        ("transcript_alias", "run mixed.cir -o wave.csv -f csv --report-format junit "
+         "--report-file wave.hdl.log", "talker.va mixed.cir", "wave.csv wave.hdl.log"),
+    ):
+        with suite.case(name, files) as c:
+            before = {p.name: digest(p) for p in c.path.iterdir()}
+            try:
+                c.invoke(command, 2, reason="overwrite|same|conflict|collision|destination|distinct")
+            finally:
+                after = {p.name: digest(p) for p in c.path.iterdir() if p.is_file()}
+                c.record["files_preserved"] = before == after
+            require(before == after, "an alias changed files")
+            require(not any((c.path / f).exists() for f in outputs.split()), "alias was published")
+    with suite.case("missing_timings_directory", "op.cir") as c:
+        c.invoke("run op.cir --summary - --timings missing/t.json",
+                 (0, 73, 74), reason="missing[/\\\\]t.json")
+        if c.code == 0:
+            summary(c, "op.cir", [True])
+            require(decode(c.read("missing/t.json"))["schema"] == "rspice-timings/1", "missing timings")
+        elif c.out:
+            require(c.document(c.out)["passed"] is False, "success receipt before failed publication")
+
+    output = "--summary reused.json --report-format junit --report-file reused.xml"
+    previous = {}
+    with suite.case("reuse_good", "op.cir", "reuse") as c:
+        c.invoke("run op.cir " + output)
+        summary(c, "op.cir", [True], text=c.read("reused.json"))
+        previous = {f: digest(c.path / f) for f in ("reused.json", "reused.xml")}
+        junit(c.read("reused.xml"), checks=[], invocation=c.invocation)
+    with suite.case("reuse_bad", group="reuse") as c:
+        c.invoke("run absent.cir " + output, 66, reason=r"absent\.cir")
+        require(previous and all(digest(c.path / f) == v for f, v in previous.items()),
+                "failed run replaced the previous evidence")
+
+
+def validation(suite):
+    for name in ("unsupported_only", "unsupported_beside_op", "unsupported_step"):
+        with suite.case(name, name + ".cir") as c:
+            c.invoke(f"run {name}.cir --summary - --report-format junit --report-file {name}.xml "
+                     "-o invalid.csv -f csv", 69, reason=r"\.HBAC")
+            require(c.error["line"] and c.error["capability"] and not list(c.path.glob("*.csv")),
+                    "missing unsupported card or published an analysis")
+            if c.out:
+                require(c.document(c.out)["passed"] is False, "unsupported deck passed")
+    with suite.case("strict", "unsupported_beside_op.cir") as c:
+        doc = c.json("check unsupported_beside_op.cir --strict --json", "rspice.check",
+                     2, reason=r"\.HBAC")
+        require(doc["strict_valid"] is False and any(
+            w["code"] and w["line"] == 5 and ".HBAC" in w["message"]
+            for w in doc["warnings"] + doc["errors"]
+        ), "strict validation missed HBAC")
+    for file, reason in (("control.cir", "unclosed|unterminated|endif"), ("tb.v", "HDL|Verilog")):
+        with suite.case("check_" + file, file) as c:
+            doc = c.json(f"check {file} --strict --json", "rspice.check", 65, reason=reason)
+            require(doc["strict_valid"] is False and doc["errors"], "invalid input accepted")
+            if file == "control.cir":
+                require(c.error["line"] and "if" in c.error["message"].lower(), "missing if location")
+            else:
+                require("hdl" in (c.error["message"] + (c.error["suggestion"] or "")).lower(),
+                        "no supported HDL route suggested")
+        with suite.case("run_" + file, file) as c:
+            c.invoke(f"run {file} --summary - -o invalid.csv -f csv", 65, reason=reason)
+            require(not (c.path / "invalid.csv").exists(), "fabricated result")
+            if c.out:
+                require(c.document(c.out)["passed"] is False, "success on invalid source")
+    with suite.case("converter_warnings", "clock.cir clock.v") as c:
+        doc = c.json("check clock.cir --strict --json --converters", "rspice.check",
+                     2, reason="supply|converter")
+        warnings = " ".join(w["message"] for w in doc["warnings"] if w["code"])
+        require(doc["strict_valid"] is False and "3.3" in warnings and "d2a" in warnings.lower()
+                and any(item["kind"] == "d2a" for item in doc["converters"]), "missing D/A warning")
+
+
+def studies(suite):
+    for v in (1, 2):
+        with suite.case(f"study_v{v}", "study.json study.cir") as c:
+            if v == 1:
+                c.replace("study.json", '"schema_version": 2', '"schema_version": 1')
+            doc = c.json("study plan study.json --json", "rspice.study.plan", 65 if v == 1 else 0,
+                         reason="version 1.*version is 2")
+            require(doc["valid"] is (v == 2), "wrong study verdict")
+            if v == 2:
+                require(doc["study_schema_version"] == 2 and doc["task_count"] == 1
+                        and doc["study_id"] == decode(c.read("study.json"))["id"]
+                        and [t["id"] for t in doc["tasks"]] == ["bias"], "wrong task graph")
+    with suite.case("study_assert", "study.cir wave.json") as c:
+        c.replace("study.cir", ".end", ".assert rail expr='V(out)' max=0.5 level=error\n.end")
+        doc = c.json("study run wave.json -o study-result.json --json", "rspice.study.run",
+                     3, reason="rail|assert")
+        require(doc["success"] is False, "study with a failed check succeeded")
+        result = c.document(c.read("study-result.json"), "rspice.study.results")
+        [run] = result["results"]["runs"]
+        [task] = run["analyses"]
+        [check] = task["checks"]["assertions"]
+        require(task["label"] == "wave" and check["name"] == "rail" and check["level"] == "error",
+                "wrong task or assertion")
+        [violation] = check["violations"]
+        near(violation["start"], 0)
+        near(violation["extreme"], 1)
