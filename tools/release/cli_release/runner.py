@@ -134,7 +134,8 @@ class Suite:
 
 
 def validate_inventory(report):
-    require(len(NAMES) == len(IDS) == 93, "release case list must contain 93 unique names")
+    require(len(NAMES) == len(set(NAMES)) == 93, "historical cases must contain 93 unique names")
+    require(len(set(IDS.values())) == len(IDS), "duplicate release ID")
     records = report["cases"]
     require(sorted((r["name"], r["id"]) for r in records) == sorted(IDS.items()),
             "missing, duplicated or substituted release case")

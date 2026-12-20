@@ -29,7 +29,8 @@ def main():
         suite = Suite(args.binary, Path(folder), args.build, expected)
         for group in (decks.interface, artifacts.quickstart, decks.protection, decks.validation,
                       verification.reports, decks.studies, verification.inputs, verification.hdl,
-                      artifacts.digital, artifacts.sections, artifacts.stores, artifacts.sweep):
+                      artifacts.digital, artifacts.sections, artifacts.stores, artifacts.sweep,
+                      verification.waivers):
             group(suite)
         suite.results.sort(key=lambda r: r["id"])
         report = suite.report()

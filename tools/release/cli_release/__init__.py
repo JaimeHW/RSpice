@@ -20,3 +20,6 @@ cap_store cap_compare partial_bless step_convert extract_rc_step extract_steps
 step_compare sweep_perf
 """.split()
 IDS = {name: f"CLI{i:03}" for i, name in enumerate(NAMES, 1)}
+
+# Explicit additions keep every historical ID stable.
+IDS["waivers"] = "CLI106"

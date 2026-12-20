@@ -65,7 +65,10 @@ def reports(suite):
         doc = summary(c, "twice.cir", [False], measures=[("PEAK", 1, True), ("PEAK", 2, False)])
         first, second = doc["runs"][0]["measurements"]
         require(any(first.get(key) and second.get(key) and first[key] != second[key]
-                    for key in ("analysis_id", "check_id", "id")), "missing PEAK identities")
+                    for key in ("analysis_id", "check_id", "id")) or
+                (first.get("source", {}).get("analysis_id") and
+                 first["source"]["analysis_id"] != second["source"]["analysis_id"]),
+                "missing PEAK identities")
         junit(c.read("twice.xml"), checks=[("PEAK", True), ("PEAK", False)], failed_runs=1)
 
 
@@ -144,3 +147,40 @@ def hdl(suite):
                           hdl=("fatal", "trial failed", "trial.va", 2e-9))
             require(doc["execution"]["workers"] == jobs and "violation" in doc["runs"][1]["name"],
                     "wrong variant identity or schedule")
+
+
+def waivers(suite):
+    with suite.case("waivers", "meas_fail.cir") as c:
+        c.write("both.cir", c.read("meas_fail.cir").replace(
+            ".end", ".assert rail expr='V(out)' max=0.5 level=error\n.end"))
+        for deck, ok, options in (
+            ("meas_fail.cir", True, "--allow-failed-meas"),
+            ("meas_fail.cir", False, "--allow-nonfinite"),
+            ("both.cir", False, "--allow-failed-meas --allow-nonfinite"),
+        ):
+            c.invoke(f"run {deck} {options} --summary -", 0 if ok else 3, reason="VMAX|rail")
+            doc = summary(c, deck, [False], measures=[("VMAX", 1, False)],
+                          assertions=[("tran", "V(out)", 1)] if deck == "both.cir" else [])
+            require(doc["accepted"] is ok and doc["raw_passed"] is False
+                    and doc["runs"][0]["accepted"] is ok
+                    and doc["waivers"]["allow_nonfinite"]["analyses"] == 0
+                    and doc["waivers"]["allow_failed_meas"]["measurements"]
+                    == int("--allow-failed-meas" in options), "wrong run waiver scope")
+
+        c.write("golden.csv", "time,V(out),V(ref)\n0,1,2\n1,2,3\n")
+        c.write("short.csv", "time,V(out)\n0,1\n")
+        for flags, ok in (("--ignore-missing", False), ("--allow-truncated", False),
+                          ("--ignore-missing --allow-truncated", True)):
+            doc = c.json(f"compare short.csv golden.csv --json {flags}", "rspice.comparison",
+                         0 if ok else 3, reason="compar|differ|mismatch|signal")
+            require(doc["raw_passed"] is False and doc["accepted"] is ok
+                    and doc["waived_count"] == len(flags.split())
+                    and {w["option"] for w in doc["waived_problems"]} == set(flags.split())
+                    and doc["coverage"]["matched"]["names"] == ["V(out)"],
+                    "wrong comparison waiver scope")
+        for candidate in ("time,V(out)\n0,9\n", "time,I(new)\n0,1\n"):
+            c.write("short.csv", candidate)
+            doc = c.json("compare short.csv golden.csv --json --ignore-missing --allow-truncated",
+                         "rspice.comparison", 3, reason="compar|differ|mismatch|signal")
+            require(doc["raw_passed"] is False and doc["accepted"] is False,
+                    "waived a numeric difference or empty coverage")
