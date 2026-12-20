@@ -613,6 +613,14 @@ impl Vm {
             };
         for instruction in &program.instructions {
             let exact = |value: Value| (value, 0.0);
+            if let Some(op) = table_op(instruction, dialect, domain) {
+                if op.arity() == 1 {
+                    unary(&mut stack, op)?;
+                } else {
+                    binary(&mut stack, op)?;
+                }
+                continue;
+            }
             match instruction {
                 Instruction::PushConst(value) => stack.push(exact(*value)),
                 Instruction::PushTime => stack.push(exact(ctx.time)),
@@ -631,57 +639,6 @@ impl Vm {
                 Instruction::LoadCurrent(index) => {
                     stack.push(exact(ctx.currents.get(*index).copied().unwrap_or(0.0)))
                 }
-                Instruction::Add => binary(&mut stack, SpiceOp::Add)?,
-                Instruction::Sub => binary(&mut stack, SpiceOp::Subtract)?,
-                Instruction::Mul => binary(&mut stack, SpiceOp::Multiply)?,
-                Instruction::Div => binary(&mut stack, SpiceOp::Divide)?,
-                Instruction::Pow | Instruction::FunctionPow => binary(&mut stack, SpiceOp::Pow)?,
-                Instruction::Lt => binary(&mut stack, SpiceOp::Less)?,
-                Instruction::Le => binary(&mut stack, SpiceOp::LessEqual)?,
-                Instruction::Gt => binary(&mut stack, SpiceOp::Greater)?,
-                Instruction::Ge => binary(&mut stack, SpiceOp::GreaterEqual)?,
-                Instruction::Eq => binary(&mut stack, SpiceOp::Equal)?,
-                Instruction::Ne => binary(&mut stack, SpiceOp::NotEqual)?,
-                Instruction::And => binary(&mut stack, SpiceOp::And)?,
-                Instruction::Or => binary(&mut stack, SpiceOp::Or)?,
-                Instruction::Neg => unary(&mut stack, SpiceOp::Negate)?,
-                Instruction::Not => unary(&mut stack, SpiceOp::Not)?,
-                Instruction::Abs => unary(&mut stack, SpiceOp::Abs)?,
-                Instruction::Sqrt => unary(&mut stack, SpiceOp::Sqrt)?,
-                Instruction::Exp => unary(&mut stack, SpiceOp::Exp)?,
-                Instruction::Log => unary(&mut stack, SpiceOp::log(dialect, domain))?,
-                Instruction::Ln => unary(&mut stack, SpiceOp::ln(domain))?,
-                Instruction::Log10 => unary(&mut stack, SpiceOp::log10(domain))?,
-                Instruction::Sin => unary(&mut stack, SpiceOp::Sin)?,
-                Instruction::Cos => unary(&mut stack, SpiceOp::Cos)?,
-                Instruction::Tan => unary(&mut stack, SpiceOp::Tan)?,
-                Instruction::Asin => unary(&mut stack, SpiceOp::Asin)?,
-                Instruction::Acos => unary(&mut stack, SpiceOp::Acos)?,
-                Instruction::Atan => unary(&mut stack, SpiceOp::Atan)?,
-                Instruction::Atan2 => binary(&mut stack, SpiceOp::Atan2)?,
-                Instruction::Sinh => unary(&mut stack, SpiceOp::Sinh)?,
-                Instruction::Cosh => unary(&mut stack, SpiceOp::Cosh)?,
-                Instruction::Tanh => unary(&mut stack, SpiceOp::tanh(dialect))?,
-                Instruction::Asinh => unary(&mut stack, SpiceOp::Asinh)?,
-                Instruction::Acosh => unary(&mut stack, SpiceOp::Acosh)?,
-                Instruction::Atanh => unary(&mut stack, SpiceOp::atanh(dialect))?,
-                Instruction::Trunc => unary(&mut stack, SpiceOp::Trunc)?,
-                Instruction::Floor => unary(&mut stack, SpiceOp::Floor)?,
-                Instruction::Ceil => unary(&mut stack, SpiceOp::Ceil)?,
-                Instruction::Round => unary(&mut stack, SpiceOp::Round)?,
-                Instruction::Sqr => unary(&mut stack, SpiceOp::Sqr)?,
-                Instruction::Sign => unary(&mut stack, SpiceOp::Sign)?,
-                Instruction::HspiceSign => binary(&mut stack, SpiceOp::HspiceSign)?,
-                Instruction::Uramp => unary(&mut stack, SpiceOp::Uramp)?,
-                Instruction::Stp => unary(&mut stack, SpiceOp::Stp)?,
-                Instruction::Ustep => unary(&mut stack, SpiceOp::Ustep)?,
-                Instruction::U2 => unary(&mut stack, SpiceOp::U2)?,
-                Instruction::Eq0 => unary(&mut stack, SpiceOp::Eq0)?,
-                Instruction::Ne0 => unary(&mut stack, SpiceOp::Ne0)?,
-                Instruction::Gt0 => unary(&mut stack, SpiceOp::Gt0)?,
-                Instruction::Lt0 => unary(&mut stack, SpiceOp::Lt0)?,
-                Instruction::Ge0 => unary(&mut stack, SpiceOp::Ge0)?,
-                Instruction::Le0 => unary(&mut stack, SpiceOp::Le0)?,
                 Instruction::Min(count) | Instruction::Max(count) => {
                     let op = if matches!(instruction, Instruction::Min(_)) {
                         SpiceOp::Min
@@ -697,9 +654,6 @@ impl Vm {
                     });
                     stack.push(folded);
                 }
-                Instruction::Pwr => binary(&mut stack, SpiceOp::pwr(dialect))?,
-                Instruction::Pwrs => binary(&mut stack, SpiceOp::Pwrs)?,
-                Instruction::Mod => binary(&mut stack, SpiceOp::Modulo)?,
                 Instruction::Table(count) | Instruction::Pwl(count) => {
                     if *count < 3 {
                         return None;
@@ -781,6 +735,7 @@ impl Vm {
                     let (condition, _) = stack.pop()?;
                     stack.push(if condition != 0.0 { then } else { otherwise });
                 }
+                _ => return None,
             }
         }
         stack.pop()
@@ -1072,6 +1027,190 @@ impl Vm {
     }
 }
 
+/// The table operation `instruction` applies to its operands in `dialect`
+/// and `domain`, when it is one: the operation the bytecode, a compiled
+/// kernel and a constant fold all evaluate it by.
+fn table_op(
+    instruction: &Instruction,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+) -> Option<SpiceOp> {
+    Some(match instruction {
+        Instruction::Add => SpiceOp::Add,
+        Instruction::Sub => SpiceOp::Subtract,
+        Instruction::Mul => SpiceOp::Multiply,
+        Instruction::Div => SpiceOp::Divide,
+        Instruction::Pow | Instruction::FunctionPow => SpiceOp::Pow,
+        Instruction::Lt => SpiceOp::Less,
+        Instruction::Le => SpiceOp::LessEqual,
+        Instruction::Gt => SpiceOp::Greater,
+        Instruction::Ge => SpiceOp::GreaterEqual,
+        Instruction::Eq => SpiceOp::Equal,
+        Instruction::Ne => SpiceOp::NotEqual,
+        Instruction::And => SpiceOp::And,
+        Instruction::Or => SpiceOp::Or,
+        Instruction::Neg => SpiceOp::Negate,
+        Instruction::Not => SpiceOp::Not,
+        Instruction::Abs => SpiceOp::Abs,
+        Instruction::Sqrt => SpiceOp::Sqrt,
+        Instruction::Exp => SpiceOp::Exp,
+        Instruction::Log => SpiceOp::log(dialect, domain),
+        Instruction::Ln => SpiceOp::ln(domain),
+        Instruction::Log10 => SpiceOp::log10(domain),
+        Instruction::Sin => SpiceOp::Sin,
+        Instruction::Cos => SpiceOp::Cos,
+        Instruction::Tan => SpiceOp::Tan,
+        Instruction::Asin => SpiceOp::Asin,
+        Instruction::Acos => SpiceOp::Acos,
+        Instruction::Atan => SpiceOp::Atan,
+        Instruction::Atan2 => SpiceOp::Atan2,
+        Instruction::Sinh => SpiceOp::Sinh,
+        Instruction::Cosh => SpiceOp::Cosh,
+        Instruction::Tanh => SpiceOp::tanh(dialect),
+        Instruction::Asinh => SpiceOp::Asinh,
+        Instruction::Acosh => SpiceOp::Acosh,
+        Instruction::Atanh => SpiceOp::atanh(dialect),
+        Instruction::Trunc => SpiceOp::Trunc,
+        Instruction::Floor => SpiceOp::Floor,
+        Instruction::Ceil => SpiceOp::Ceil,
+        Instruction::Round => SpiceOp::Round,
+        Instruction::Sqr => SpiceOp::Sqr,
+        Instruction::Sign => SpiceOp::Sign,
+        Instruction::HspiceSign => SpiceOp::HspiceSign,
+        Instruction::Uramp => SpiceOp::Uramp,
+        Instruction::Stp => SpiceOp::Stp,
+        Instruction::Ustep => SpiceOp::Ustep,
+        Instruction::U2 => SpiceOp::U2,
+        Instruction::Eq0 => SpiceOp::Eq0,
+        Instruction::Ne0 => SpiceOp::Ne0,
+        Instruction::Gt0 => SpiceOp::Gt0,
+        Instruction::Lt0 => SpiceOp::Lt0,
+        Instruction::Ge0 => SpiceOp::Ge0,
+        Instruction::Le0 => SpiceOp::Le0,
+        Instruction::Pwr => SpiceOp::pwr(dialect),
+        Instruction::Pwrs => SpiceOp::Pwrs,
+        Instruction::Mod => SpiceOp::Modulo,
+        _ => return None,
+    })
+}
+
+/// The raw value of `program` at `ctx`, folded once while compiling: each
+/// instruction applies the operation the bytecode applies, to the same
+/// bits, and nothing runs the bytecode interpreter. For a program whose
+/// inputs are all fixed, such as a constant subexpression. `None` for an
+/// `sdt` integral, whose state a fold has none of, and for a malformed
+/// program.
+#[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
+pub fn fold_program(program: &CompiledExpr, ctx: &Context) -> Option<Value> {
+    rspice_veriloga_runtime::vm_census!("compile: constant fold");
+    let dialect = ctx.expression_dialect;
+    let domain = ctx.logarithm_domain;
+    let mut stack: Vec<Value> = Vec::with_capacity(16);
+    for instruction in &program.instructions {
+        if let Some(op) = table_op(instruction, dialect, domain) {
+            let start = stack.len().checked_sub(op.arity())?;
+            let value = op.eval(&stack[start..]);
+            stack.truncate(start);
+            stack.push(value);
+            continue;
+        }
+        let operands = |stack: &mut Vec<Value>, count: usize| {
+            let start = stack.len().checked_sub(count)?;
+            Some(stack.split_off(start))
+        };
+        let value = match instruction {
+            Instruction::PushConst(value) => *value,
+            Instruction::PushTime => ctx.time,
+            Instruction::Dup => stack.last().copied().unwrap_or(0.0),
+            Instruction::PushFreq => ctx.frequency,
+            Instruction::PushTemperature => ctx.temperature,
+            Instruction::PushThermalVoltage => crate::constants::thermal_voltage(
+                crate::constants::celsius_to_kelvin(ctx.temperature),
+            ),
+            Instruction::PushGmin => ctx.gmin,
+            Instruction::LoadVoltage(index) => ctx.voltages.get(*index).copied().unwrap_or(0.0),
+            Instruction::LoadCurrent(index) => ctx.currents.get(*index).copied().unwrap_or(0.0),
+            Instruction::Min(count) | Instruction::Max(count) => {
+                let step = if matches!(instruction, Instruction::Min(_)) {
+                    spice_expr::min
+                } else {
+                    spice_expr::max
+                };
+                let values = operands(&mut stack, *count)?;
+                let (&first, rest) = values.split_first()?;
+                rest.iter().fold(first, |a, &b| step(a, b))
+            }
+            Instruction::Table(count) | Instruction::Pwl(count) if *count >= 3 => {
+                let values = operands(&mut stack, *count)?;
+                if matches!(instruction, Instruction::Table(_)) {
+                    spice_expr::table_interpolate_from_args(values[0], &values[1..])
+                } else {
+                    spice_expr::pwl_interpolate_from_args(values[0], &values[1..])
+                }
+            }
+            Instruction::LookupTable(index) => {
+                let x = stack.pop()?;
+                program
+                    .lookup_tables
+                    .get(*index)
+                    .map(|table| lookup_table_interpolate_with_derivative(x, table, dialect).0)
+                    .unwrap_or(0.0)
+            }
+            Instruction::SpicePulse(count)
+            | Instruction::SpiceSin(count)
+            | Instruction::SpiceExp(count)
+            | Instruction::SpiceSffm(count) => {
+                let waveform = match instruction {
+                    Instruction::SpicePulse(_) => SpiceWaveform::Pulse,
+                    Instruction::SpiceSin(_) => SpiceWaveform::Sin,
+                    Instruction::SpiceExp(_) => SpiceWaveform::Exp,
+                    _ => SpiceWaveform::Sffm,
+                };
+                waveform.value(ctx.time, &operands(&mut stack, *count)?)
+            }
+            Instruction::SeededRandom(function, count) => {
+                let seed = if *count == 2 {
+                    stack.pop()?
+                } else {
+                    DEFAULT_RANDOM_SEED
+                };
+                seeded_random(*function, seed, stack.pop()?).0
+            }
+            Instruction::Limit(2) => {
+                let values = operands(&mut stack, 2)?;
+                values[0]
+            }
+            Instruction::Limit(3) => {
+                let values = operands(&mut stack, 3)?;
+                spice_expr::limit(dialect, values[0], values[1], values[2])
+            }
+            Instruction::IfElse => {
+                let values = operands(&mut stack, 3)?;
+                if values[0] != 0.0 {
+                    values[1]
+                } else {
+                    values[2]
+                }
+            }
+            _ => return None,
+        };
+        stack.push(value);
+    }
+    Some(stack.pop().unwrap_or(0.0))
+}
+
+/// [`fold_program`]'s value past the expression boundary, as
+/// [`Vm::execute`] gives one; NaN where the fold has none.
+#[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
+pub fn fold_value(program: &CompiledExpr, ctx: &Context) -> Value {
+    super::normalize_expression_boundary(
+        fold_program(program, ctx).unwrap_or(Value::NAN),
+        ctx.expression_dialect,
+    )
+}
+
 /// `rand(x)`, `random(x)` or `white(x)` under `seed`, with its slope in `x`;
 /// see [`spice_expr::seeded_random`].
 #[doc(hidden)]
@@ -1207,6 +1346,83 @@ pub fn spice_waveform_is_periodic(
 mod tests {
     use super::*;
     use crate::expr::{LOGARITHM_MIN_ARGUMENT, compile, parse_expression_strict};
+
+    /// A constant folded while compiling has the bytecode's bits, in every
+    /// dialect and logarithm domain, at every kind of instruction a constant
+    /// can hold.
+    #[test]
+    fn a_constant_fold_gives_the_bytecode_bits() {
+        let sources = [
+            "1+2*3-4/7",
+            "2**0.5",
+            "(-8)**(1/3)",
+            "pow(-8, 2)",
+            "pwr(-8, 1/3)",
+            "pwrs(-2, 3)",
+            "ln(0)",
+            "log(-1)",
+            "log10(1e-300*1e-300)",
+            "sqrt(-1)",
+            "atanh(1)",
+            "atanh(0.9999999999999)",
+            "tanh(25)",
+            "acosh(0.5)",
+            "asin(2)+acos(-2)",
+            "atan2(-0, -1)",
+            "min(3, -0, 0, 2)",
+            "max(-0, 0)",
+            "limit(5, 1, 3)",
+            "limit(5, 1)",
+            "table(0.5, 0, 1, 1, 3)",
+            "pwl(2, 0, 1, 1, 3)",
+            "rand(3)",
+            "random(2, 7)",
+            "white(1.5)",
+            "uramp(-1)+stp(0)+ustep(1)+u2(0.5)+sign(-0)",
+            "floor(-2.5)+ceil(2.5)+round(2.5)+trunc(-2.5)",
+            "5 % 3 + (2 < 3) + (2 >= 3) + (1 == 1) + (1 != 1) + (1 && 0) + (0 || 1)",
+            "!(0.0)",
+            "-(0.0)",
+            "temper*vt+freq+gmin",
+            "1/0",
+            "0/0",
+            "exp(800)",
+            "1 ? 2 : 3",
+        ];
+        let mut checked = 0;
+        for source in sources {
+            let Ok(tree) = parse_expression_strict(source) else {
+                continue;
+            };
+            let program = compile(&tree);
+            for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
+                for ieee in [false, true] {
+                    let mut context = Context::dc(&[], &[])
+                        .with_expression_dialect(dialect)
+                        .with_temperature(31.0)
+                        .with_frequency(1.0e3)
+                        .with_gmin(1.0e-12);
+                    if ieee {
+                        context = context.with_ieee_logarithm();
+                    }
+                    let folded = fold_program(&program, &context);
+                    let interpreted = Vm::new().execute_raw(&program, &context);
+                    assert_eq!(
+                        folded.map(f64::to_bits),
+                        Some(interpreted.to_bits()),
+                        "{source} in {dialect:?}, IEEE {ieee}"
+                    );
+                    assert_eq!(
+                        fold_value(&program, &context).to_bits(),
+                        Vm::new().execute(&program, &context).to_bits(),
+                        "{source} past the boundary in {dialect:?}, IEEE {ieee}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4 * 30, "{checked} folds checked");
+    }
 
     fn program(expression: &str) -> CompiledExpr {
         compile(

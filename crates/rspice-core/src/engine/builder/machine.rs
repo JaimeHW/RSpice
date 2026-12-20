@@ -524,7 +524,7 @@ fn build(
         if !code.node_map.is_empty() || !code.branch_map.is_empty() {
             return Err(fail(format!("{what} '{text}' must be a constant")));
         }
-        let value = Vm::new().execute(&code, &Context::dc(&[], &[]));
+        let value = crate::expr::fold_value(&code, &Context::dc(&[], &[]));
         if !value.is_finite() {
             return Err(fail(format!("{what} '{text}' is not a finite number")));
         }

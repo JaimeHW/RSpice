@@ -1,7 +1,7 @@
 //! Build-time resolution for behavioral lookup functions.
 
 use super::ast::{Expr, Function, LookupInterpolation, LookupTable};
-use super::{Context, Vm, compile};
+use super::{Context, compile};
 use crate::Value;
 use crate::config::ExpressionDialect;
 use std::path::{Path, PathBuf};
@@ -268,7 +268,7 @@ fn constant_lookup_point_value(expr: &Expr) -> Option<Value> {
 
     let program = compile(expr);
     let evaluate = |dialect| {
-        Vm::new().execute(
+        super::fold_value(
             &program,
             &Context::dc(&[], &[]).with_expression_dialect(dialect),
         )

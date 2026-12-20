@@ -59,7 +59,7 @@ pub use time_enclosure::{TimeEnclosure, TimeInterval};
 pub(crate) use vm::spice_waveform_value_and_time_derivative;
 #[doc(hidden)]
 pub use vm::{
-    AcceptedSdtState, SdtState, seeded_random, spice_waveform_is_periodic,
-    spice_waveform_max_tone_cycles, spice_waveform_minimum_interval,
+    AcceptedSdtState, SdtState, fold_program, fold_value, seeded_random,
+    spice_waveform_is_periodic, spice_waveform_max_tone_cycles, spice_waveform_minimum_interval,
 };
 pub use vm::{CompiledExpr, Context, Instruction, Vm};

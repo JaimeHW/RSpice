@@ -3,7 +3,9 @@
 //! Converts expression AST into efficient bytecode for the VM.
 
 use super::ast::{BinaryOp, Expr, Function, UnaryOp};
-use super::vm::{CompiledExpr, Context, Instruction, Vm};
+use super::vm::{CompiledExpr, Context, Instruction, fold_program};
+#[cfg(test)]
+use super::vm::Vm;
 use crate::Value;
 use std::sync::Arc;
 
@@ -25,8 +27,9 @@ pub fn compile_shared(expr: &Arc<Expr>) -> CompiledExpr {
 }
 
 /// Specialize time-independent subexpressions to one explicitly fixed
-/// environment. Use the ordinary VM for constants, preserving dialect and
-/// evaluation order; no floating-point algebraic reassociation is performed.
+/// environment. Constants fold by the bytecode's own operations, preserving
+/// dialect and evaluation order; no floating-point algebraic reassociation
+/// is performed.
 #[doc(hidden)]
 pub fn compile_time_expression(expr: &Expr, context: &Context<'_>) -> CompiledExpr {
     let mut program = CompiledExpr::new();
@@ -70,8 +73,7 @@ pub fn constant_value(expr: &Expr, context: &Context<'_>) -> Option<Value> {
     // This result may be an operand inside a larger expression. Xyce's
     // nonfinite replacement belongs only at the completed source boundary;
     // applying it here would turn, for example, time/exp(1000) into time/1e50.
-    let value = Vm::new().execute_raw(&compile(expr), context);
-    value.is_finite().then_some(value)
+    fold_program(&compile(expr), context).filter(|value| value.is_finite())
 }
 
 /// Reuse an already evaluated sibling without changing arithmetic order or

@@ -420,7 +420,7 @@ pub(crate) fn needs_time_features(expr: &Expr, period: Value, context: &Context<
 /// Shared affine clock geometry for source events and time-shift proofs.
 pub(super) fn affine_time_coordinate(expr: &Expr, context: &Context<'_>) -> Option<(Value, Value)> {
     let rate = affine_time_increment(expr, 1.0, context)?;
-    let offset = Vm::new().execute(&compile(expr), context);
+    let offset = crate::expr::fold_value(&compile(expr), context);
     (rate.is_finite() && offset.is_finite()).then_some((rate, offset))
 }
 
