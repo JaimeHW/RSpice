@@ -45,8 +45,11 @@ pub(super) enum DirectiveScope<'p> {
 
 impl NetlistGenerator<'_> {
     /// Write every SPICE directive note the schematic draws, or refuse the
-    /// lines of each that cannot join the deck here.
+    /// lines of each that cannot join the deck here. In the deck itself the
+    /// notes end with one blank line, as every section of the deck does.
     pub(super) fn generate_directive_notes(&mut self, scope: DirectiveScope<'_>) {
+        let in_deck = matches!(scope, DirectiveScope::Deck);
+        let mut written = false;
         let notes = self
             .schematic
             .design_notes
@@ -83,6 +86,10 @@ impl NetlistGenerator<'_> {
                 .push_for(format!("{OPENING}{} ({place})", note.id), origin.clone());
             self.lines.push_for(note.text.clone(), origin.clone());
             self.lines.push_for(format!("{CLOSING}{}", note.id), origin);
+            written = true;
+        }
+        if in_deck && written {
+            self.lines.push(String::new());
         }
     }
 }

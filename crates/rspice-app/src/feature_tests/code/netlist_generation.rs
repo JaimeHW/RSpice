@@ -759,7 +759,8 @@ fn set_note(app: &mut RSpiceApp, id: u64, text: &str) {
 }
 
 /// The generated netlist on the Netlist workspace holds the design's SPICE
-/// directive notes, and the next frame after a note is edited shows the
+/// directive notes, set off from the section after them by a blank line as
+/// every section is, and the next frame after a note is edited shows the
 /// edit: notes are generator input like the rest of the schematic.
 #[test]
 fn the_generated_netlist_shows_the_designs_notes_and_follows_their_edit() {
@@ -772,7 +773,7 @@ fn the_generated_netlist_shows_the_designs_notes_and_follows_their_edit() {
     app.state = reference.state;
     let block = |line: &str| {
         format!(
-            "* SPICE directive note {NOTE} ({})\n{line}\n* End of SPICE directive note {NOTE}\n",
+            "* SPICE directive note {NOTE} ({})\n{line}\n* End of SPICE directive note {NOTE}\n\n",
             reference.top.display_path()
         )
     };
