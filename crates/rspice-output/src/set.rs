@@ -141,6 +141,22 @@ pub struct StagedArtifact {
 }
 
 impl StagedArtifact {
+    /// Join a file already flushed and synced by a long-running writer.
+    #[must_use]
+    pub fn from_prepared(prepared: PreparedAtomicArtifact) -> Self {
+        Self {
+            destination: prepared.destination.clone(),
+            prepared,
+        }
+    }
+
+    /// Copy a staged member into a combined output without publishing the
+    /// individual member or exposing the staging name.
+    pub fn copy_to(&self, writer: &mut dyn Write) -> io::Result<u64> {
+        let mut file = std::fs::File::open(self.prepared.cleanup.path()?)?;
+        io::copy(&mut file, writer)
+    }
+
     /// Serialize one member into a staging file beside `destination` and
     /// complete all of its durability work.
     pub fn stage<E, F>(destination: &Path, write: F) -> Result<Self, AtomicArtifactSetError<E>>
@@ -192,10 +208,7 @@ impl StagedArtifact {
         let prepared = artifact
             .prepare_for_commit_impl::<E, _>(hooks)
             .map_err(stage_error)?;
-        Ok(Self {
-            destination: destination.to_path_buf(),
-            prepared,
-        })
+        Ok(Self::from_prepared(prepared))
     }
 }
 
@@ -721,6 +734,23 @@ mod tests {
             set.adopt(staged)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_long_running_part_can_be_read_or_adopted_before_publication() {
+        let directory = TestDirectory::new("long-running");
+        let path = directory.path().join("bench.log");
+        let mut file = AtomicArtifactFile::prepare(&path).unwrap();
+        file.write_all(b"first\nsecond\n").unwrap();
+        let part = StagedArtifact::from_prepared(file.prepare_for_commit().unwrap());
+        let mut joined = Vec::new();
+        part.copy_to(&mut joined).unwrap();
+        assert_eq!(joined, b"first\nsecond\n");
+        assert!(!path.exists());
+        let mut set = AtomicArtifactSet::new();
+        set.adopt(part).unwrap();
+        set.commit().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), joined);
     }
 
     #[test]
