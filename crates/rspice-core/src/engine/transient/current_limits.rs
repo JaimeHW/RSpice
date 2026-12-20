@@ -1,6 +1,6 @@
 //! The transient row holds the incoming solution at a physical event.
 //! Keep the finite outgoing value as a companion store column only for
-//! branch currents integrated by a TRAN measurement. Impulses are separate.
+//! voltages and currents integrated by a TRAN measurement. Impulses are separate.
 use super::{
     AbortSignal, DerivedTransientBranchCurrentKind,
     charge_event::{EventOptions, circuit::PreparedEventCircuit},
@@ -13,17 +13,25 @@ use crate::analysis::measure::{MeasureType, canonical_measure_signal_name};
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::engine::TransientStoreTrace;
 
+#[derive(Clone, Copy)]
+enum Probe {
+    Voltage(usize),
+    Branch(usize),
+}
+
 pub(super) struct CurrentLimit {
-    branch: usize,
+    probe: Probe,
     slot: usize,
     trace: usize,
     outgoing: Option<Value>,
+    warned_unavailable: bool,
 }
 
 pub(super) fn plan(
     netlist: &Netlist,
+    nodes: &[String],
     branches: &[String],
-    saved: &[bool],
+    saved: &super::TransientCapturePlan,
     traces: &mut Vec<TransientStoreTrace>,
 ) -> Vec<CurrentLimit> {
     let reads = netlist
@@ -38,7 +46,7 @@ pub(super) fn plan(
                 | MeasureType::Avg { signal, .. }
                 | MeasureType::Rms { signal, .. } => {
                     let signal = canonical_measure_signal_name(signal);
-                    signal.contains("I(").then_some(signal)
+                    (signal.contains("I(") || signal.contains("V(")).then_some(signal)
                 }
                 _ => None,
             }
@@ -48,24 +56,43 @@ pub(super) fn plan(
         return Vec::new();
     }
     let mut limits = Vec::new();
-    for (slot, (branch, name)) in branches
+    let mut differential_nodes = rustc_hash::FxHashSet::default();
+    for read in &reads {
+        for call in read.split("V(").skip(1) {
+            if let Some((arguments, _)) = call.split_once(')')
+                && let Some((p, n)) = arguments.split_once(',')
+            {
+                differential_nodes.insert(p);
+                differential_nodes.insert(n);
+            }
+        }
+    }
+    // Use the same node-then-branch order as the row capture plan.
+    let voltages = nodes
         .iter()
         .enumerate()
-        .filter(|(i, _)| saved[*i])
+        .filter(|(i, _)| saved.voltages[*i])
+        .map(|(i, name)| (Probe::Voltage(i), 'V', name));
+    let currents = branches
+        .iter()
         .enumerate()
-    {
-        let probe = canonical_measure_signal_name(&format!("I({name})"));
-        if reads
-            .iter()
-            .any(|read| read == &probe || (read.starts_with('{') && read.contains(&probe)))
+        .filter(|(i, _)| saved.branch_currents[*i])
+        .map(|(i, name)| (Probe::Branch(i), 'I', name));
+    for (slot, (probe, kind, name)) in voltages.chain(currents).enumerate() {
+        let key = canonical_measure_signal_name(&format!("{kind}({name})"));
+        if (kind == 'V' && differential_nodes.contains(&key[2..key.len() - 1]))
+            || reads
+                .iter()
+                .any(|read| read == &key || (read.starts_with('{') && read.contains(&key)))
         {
             limits.push(CurrentLimit {
-                branch,
+                probe,
                 slot,
                 trace: traces.len(),
                 outgoing: None,
+                warned_unavailable: false,
             });
-            traces.push(TransientStoreTrace::current_limit(&probe));
+            traces.push(TransientStoreTrace::outgoing_limit(&key));
         }
     }
     limits
@@ -75,6 +102,7 @@ pub(super) fn plan(
 /// solve. The algebraic solution and the finite rates can nevertheless jump.
 /// Physical events already carry their own outgoing solution.
 pub(super) struct LimitPoint<'a> {
+    pub matrix: &'a mut crate::solver::StaticMatrix,
     pub physical: bool,
     pub side: SourceTimeSide,
     pub time: Value,
@@ -91,6 +119,40 @@ pub(super) fn jumps(circuit: &CircuitData, time: Value) -> bool {
     }) || (0..v.len()).any(|k| {
         v.transient_value_at_on_side(k, time, LeftLimit)
             != v.transient_value_at_on_side(k, time, RightLimit)
+    })
+}
+
+/// No charge or flux constraints are needed in an algebraic linear
+/// network. Assemble its ordinary sparse MNA in scratch, reusing the live
+/// pattern rather than constructing a separate event topology.
+fn algebraic_outgoing(
+    circuit: &CircuitData,
+    point: &mut LimitPoint<'_>,
+    abort: &dyn AbortSignal,
+) -> Result<(Vec<Value>, Vec<Value>), SimulationError> {
+    if abort.is_aborted() {
+        return Err(SimulationError::Aborted);
+    }
+    point.matrix.with_probe_values(|matrix, rhs| {
+        let gmin = point.options.nodal_gmin;
+        Engine::stamp_nodal_gmin_stage(circuit, matrix, gmin, gmin);
+        circuit.stamp_transient_linear_direct(matrix, rhs);
+        circuit.voltage_sources.update_transient_rhs_on_side(
+            rhs,
+            point.time,
+            |i| circuit.num_nodes() + i,
+            SourceTimeSide::RightLimit,
+        );
+        circuit.current_sources.stamp_transient_rhs_on_side(
+            rhs,
+            point.time,
+            SourceTimeSide::RightLimit,
+        );
+        circuit.stamp_transient_injections(rhs, point.time);
+        Ok((
+            matrix.solve(rhs).map_err(SimulationError::Solver)?,
+            Vec::new(),
+        ))
     })
 }
 
@@ -140,7 +202,7 @@ fn finite_outgoing(
 
 pub(super) fn accept(
     limits: &mut [CurrentLimit],
-    point: LimitPoint<'_>,
+    mut point: LimitPoint<'_>,
     circuit: &mut CircuitData,
     solution: &[Value],
     derived: &[DerivedTransientBranchCurrent],
@@ -151,26 +213,51 @@ pub(super) fn accept(
     let jump = !point.physical && point.side == SourceTimeSide::LeftLimit && jumps(circuit, time);
     let branches = circuit.num_branches();
     let independent = |limit: &CurrentLimit| {
-        limit.branch.checked_sub(branches).is_some_and(|index| {
+        let Probe::Branch(branch) = limit.probe else {
+            return false;
+        };
+        branch.checked_sub(branches).is_some_and(|index| {
             matches!(
                 derived[index].kind,
                 DerivedTransientBranchCurrentKind::IndependentCurrentSource
             )
         })
     };
-    let outgoing = if jump
-        && !limits.iter().all(independent)
+    let outgoing = if !jump || limits.iter().all(independent) {
+        None
+    } else if circuit.capacitors.is_empty()
+        && circuit.inductors.is_empty()
         && PreparedEventCircuit::has_linear_equations(circuit)
     {
+        Some(algebraic_outgoing(circuit, &mut point, abort)?)
+    } else if PreparedEventCircuit::supports_finite_observations(circuit) {
         Some(finite_outgoing(circuit, solution, &point, abort)?)
     } else {
+        if let Some(first) = limits.first_mut()
+            && !first.warned_unavailable
+        {
+            log::warn!(
+                "A source jumps at {time:e} s but the circuit has no finite event equations for all models. \
+                 Integrated TRAN measurements of circuit responses may include interpolation across this edge."
+            );
+            first.warned_unavailable = true;
+        }
         None
     };
     let state = outgoing.as_ref().map_or(solution, |(x, _)| x.as_slice());
     for limit in limits {
-        limit.outgoing = if !point.physical && outgoing.is_none() && !(jump && independent(limit)) {
-            None
-        } else if let Some(index) = limit.branch.checked_sub(branches) {
+        if !point.physical && outgoing.is_none() && !(jump && independent(limit)) {
+            limit.outgoing = None;
+            continue;
+        }
+        let index = match limit.probe {
+            Probe::Branch(index) => index,
+            Probe::Voltage(node) => {
+                limit.outgoing = Some(state[node]);
+                continue;
+            }
+        };
+        limit.outgoing = if let Some(index) = index.checked_sub(branches) {
             let branch = derived[index];
             if matches!(
                 branch.kind,
@@ -195,10 +282,10 @@ pub(super) fn accept(
                 )?)
             }
         } else {
-            let value = state[circuit.num_nodes() + limit.branch];
+            let value = state[circuit.num_nodes() + index];
             Some(
                 circuit.transient_lead_current_with_capacitors(
-                    limit.branch,
+                    index,
                     state,
                     value,
                     outgoing
@@ -218,9 +305,7 @@ pub(super) fn initial(
 ) -> Result<(), SimulationError> {
     for limit in limits {
         let row = rows.last_row();
-        let current = limit
-            .outgoing
-            .unwrap_or(row.values[row.voltage_nodes.len() + limit.slot]);
+        let current = limit.outgoing.unwrap_or(row.values[limit.slot]);
         match rows.layout().store_slots() {
             Some(first) => rows.amend_first(first + limit.trace, current)?,
             None => traces[limit.trace].values[0] = current,
@@ -232,12 +317,11 @@ pub(super) fn initial(
 pub(super) fn write(
     limits: &[CurrentLimit],
     row: &mut [Value],
-    voltages: usize,
     store_slots: Option<usize>,
     traces: &mut [TransientStoreTrace],
 ) -> usize {
     for limit in limits {
-        let current = limit.outgoing.unwrap_or(row[voltages + limit.slot]);
+        let current = limit.outgoing.unwrap_or(row[limit.slot]);
         match store_slots {
             Some(first) => row[first + limit.trace] = current,
             None => traces[limit.trace].values.push(current),

@@ -3364,7 +3364,6 @@ impl Engine {
             added_values = added_values.saturating_add(current_limits::write(
                 current_limits,
                 row,
-                saved_voltages,
                 store_slots,
                 &mut result.store_traces,
             ));
@@ -6816,8 +6815,9 @@ impl Engine {
         {
             current_limits::plan(
                 netlist,
+                &node_names,
                 &branch_names,
-                &capture_plan.branch_currents,
+                &capture_plan,
                 &mut store_traces,
             )
         } else {
@@ -7938,6 +7938,7 @@ impl Engine {
             current_limits::accept(
                 &mut current_limits,
                 current_limits::LimitPoint {
+                    matrix: &mut matrix,
                     physical: published_row_is_not_restart_state,
                     time: resume_time,
                     side: restart_source_side,
@@ -13513,6 +13514,7 @@ impl Engine {
                         current_limits::accept(
                             &mut current_limits,
                             current_limits::LimitPoint {
+                                matrix: &mut matrix,
                                 physical: left_limit.is_some(),
                                 time: t,
                                 side: trial_source_side,
@@ -14383,6 +14385,7 @@ impl Engine {
                 current_limits::accept(
                     &mut current_limits,
                     current_limits::LimitPoint {
+                        matrix: &mut matrix,
                         physical: left_limit.is_some(),
                         time: t,
                         side: trial_source_side,

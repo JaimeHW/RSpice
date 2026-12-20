@@ -7597,7 +7597,7 @@ pub fn evaluate_tran_measurements_with_abort(
 }
 
 /// As [`evaluate_tran_measurements_with_abort`], with the run's budget for
-/// auxiliary outgoing current expression waveforms.
+/// auxiliary outgoing expression waveforms.
 pub fn evaluate_tran_measurements_with_limits_and_abort(
     netlist: &Netlist,
     result: &TransientResult,
@@ -7852,7 +7852,7 @@ pub(crate) fn evaluate_tran_measurements_with_signals_and_abort(
     )
 }
 
-/// Evaluate a compound current operand on the outgoing side of an
+/// Evaluate a compound measurement operand on the outgoing side of an
 /// accepted event as well. The ordinary signal table remains incoming for
 /// point, extrema and crossing measurements.
 fn outgoing_expressions(
@@ -7863,6 +7863,9 @@ fn outgoing_expressions(
     limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<(String, Vec<Value>)>, SimulationError> {
+    if !signals.keys().any(|name| name.starts_with(OUTGOING_PREFIX)) {
+        return Ok(Vec::new());
+    }
     let expressions = statements
         .iter()
         .copied()
@@ -7870,28 +7873,50 @@ fn outgoing_expressions(
             MeasureType::Integ { signal, .. }
             | MeasureType::Avg { signal, .. }
             | MeasureType::Rms { signal, .. } => {
-                signal.starts_with('{') && canonical_measure_signal_name(signal).contains("I(")
+                let canonical = canonical_measure_signal_name(signal);
+                differential_voltage_nodes(signal).is_some()
+                    || (signal.starts_with('{')
+                        && (canonical.contains("I(") || canonical.contains("V(")))
             }
             _ => false,
         })
         .collect::<Vec<_>>();
-    if expressions.is_empty() || !signals.keys().any(|name| name.starts_with(OUTGOING_PREFIX)) {
+    if expressions.is_empty() {
         return Ok(Vec::new());
     }
     let mut right = signals.clone();
     for (name, column) in &mut right {
-        if let Some(outgoing) = signals.get(&outgoing_name(name)) {
+        // Differential operands use bare node names. Keep those aliases
+        // on the same side as the corresponding V(node) columns.
+        let key = if name.contains('(') {
+            outgoing_name(name)
+        } else {
+            outgoing_name(&format!("V({name})"))
+        };
+        if let Some(outgoing) = signals.get(&key) {
             *column = *outgoing;
         }
     }
-    materialize_measure_expression_signals_with_limits_and_abort(
+    let mut materialized = materialize_measure_expression_signals_with_limits_and_abort(
         &expressions,
         time,
         &right,
         (&netlist.params).into(),
         limits,
         abort,
-    )
+    )?;
+    if expressions.iter().any(|m| match &m.measure_type {
+        MeasureType::Integ { signal, .. }
+        | MeasureType::Avg { signal, .. }
+        | MeasureType::Rms { signal, .. } => differential_voltage_nodes(signal).is_some(),
+        _ => false,
+    }) {
+        materialized.extend(
+            materialize_differential_voltage_signals(&expressions, time.len(), &right)
+                .map_err(SimulationError::Circuit)?,
+        );
+    }
+    Ok(materialized)
 }
 
 fn evaluate_tran_measurements_with_signals_directed(

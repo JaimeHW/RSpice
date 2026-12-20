@@ -430,10 +430,28 @@ impl<'a> PreparedEventCircuit<'a> {
     pub(in crate::engine::transient) fn supports_scalar_line_events(
         circuit: &crate::CircuitData,
     ) -> bool {
-        !circuit.tlines.is_empty()
-            && PeriodicDeviceFamily::ALL
-                .into_iter()
-                .all(|family| family.instance_count(circuit) == 0 || Self::admitted_family(family))
+        !circuit.tlines.is_empty() && Self::has_event_equations(circuit)
+    }
+
+    /// Ordinary jump observations have no BJT phase-history owner. Retain
+    /// the physical sampler's checks for all other equations, including
+    /// diode charge and static current.
+    pub(in crate::engine::transient) fn supports_finite_observations(
+        circuit: &crate::CircuitData,
+    ) -> bool {
+        circuit.bjts.is_empty()
+            && circuit
+                .capacitors
+                .value_expressions
+                .iter()
+                .all(Option::is_none)
+            && Self::has_event_equations(circuit)
+    }
+
+    fn has_event_equations(circuit: &crate::CircuitData) -> bool {
+        PeriodicDeviceFamily::ALL
+            .into_iter()
+            .all(|family| family.instance_count(circuit) == 0 || Self::admitted_family(family))
             && circuit.tlines.iter().all(|line| {
                 line.supports_sided_history_events() && line.ltra_branch_matrix_indices().is_none()
             })

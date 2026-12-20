@@ -178,3 +178,44 @@ fn a_measurement_needs_no_source_time_basis_in_a_passive_circuit() {
         .unwrap();
     assert!((q / 1e-12 - (1. - (-1.0_f64).exp())).abs() < 1e-3);
 }
+
+#[test]
+fn mixed_energy_and_voltage_integrals_use_the_same_side_as_the_load() {
+    use rspice_core::analysis::evaluate_tran_measurements;
+    let mut ladder = String::new();
+    for k in 1..=1024 {
+        ladder.push_str(&format!("Rsh{k} n{k} 0 1k\nRl{k} n{k} n{} 1k\n", k - 1));
+    }
+    for extra in [
+        "",
+        "C2 b 0 1p\nR2 b 0 1k",
+        "D1 b 0 D\nR2 b 0 1k\n.model D D",
+        "Rk a b 1e15\nD1 b 0 D\n.model D D",
+        &ladder,
+    ] {
+        for (drive, name, sign) in [
+            ("I1 0 a PWL(0 0 1n 0 1n 1m 1001p 1m 1001p 0)", "I1", 1.),
+            ("V1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)", "V1", -1.),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "* rectangular pulse\n{drive}\n{extra}\nR1 a 0 1k\n.tran 100p 10n 0 100p\n\
+               .meas tran q INTEG I(R1)\n.meas tran e INTEG {{V(a)*I(R1)}}\n\
+               .meas tran vs INTEG V(a)\n.meas tran drv INTEG I({name})\n.meas tran dv INTEG V(0,a)\n.end"
+            ))
+            .unwrap();
+            let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+            let measures = evaluate_tran_measurements(&deck, &result);
+            assert_eq!(measures.len(), 5);
+            for (item, want) in measures
+                .iter()
+                .zip([1e-15, 1e-15, 1e-12, sign * 1e-15, -1e-12])
+            {
+                assert!(
+                    (item.value.unwrap() / want - 1.).abs() < 1e-6,
+                    "{drive} {:?}: {item:?} vs {want:e}",
+                    extra.lines().next()
+                );
+            }
+        }
+    }
+}

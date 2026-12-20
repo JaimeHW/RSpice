@@ -1388,7 +1388,7 @@ impl TransientStoreTrace {
     // private key to keep these columns out of the SPICE signal namespace.
     const LIMIT_PREFIX: &'static str = "__RSPICE_OUTGOING__";
 
-    pub(crate) fn current_limit(probe: &str) -> Self {
+    pub(crate) fn outgoing_limit(probe: &str) -> Self {
         Self {
             name: format!("{}{probe}", Self::LIMIT_PREFIX),
             values: vec![0.0],
@@ -1396,9 +1396,9 @@ impl TransientStoreTrace {
     }
 
     pub(crate) fn limit_probe(&self) -> Option<&str> {
-        self.name
-            .strip_prefix(Self::LIMIT_PREFIX)
-            .filter(|name| name.starts_with("I(") && name.ends_with(')'))
+        self.name.strip_prefix(Self::LIMIT_PREFIX).filter(|name| {
+            (name.starts_with("I(") || name.starts_with("V(")) && name.ends_with(')')
+        })
     }
 }
 
