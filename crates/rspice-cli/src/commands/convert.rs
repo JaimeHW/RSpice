@@ -139,7 +139,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
 
 /// A table the application's importer would refuse, or read back as another result, is not
 /// written: two columns of one name cannot be told apart, and a time that falls is not one run.
-/// Names are compared as the importer compares them, ignoring case, and an unnamed scale is told
+/// SPICE names ignore case, event operands retain case, and an unnamed scale is told
 /// apart by its place. A frequency list or a DC sweep may run in any order its analysis asked
 /// for, so only a time is held to rising. A rawfile holds the runs of a stepped plot as they
 /// are, its time restarting for each, so only a table is held to one run. The reason names the
@@ -153,7 +153,7 @@ fn refuse_what_readers_refuse(
     let columns = table.columns.iter().map(|column| column.name.as_str());
     let scale = (!table.scale_name.is_empty()).then_some(table.scale_name.as_str());
     for name in scale.into_iter().chain(columns) {
-        if !names.insert(name.to_lowercase()) {
+        if !names.insert(crate::commands::export_table::quantity_identity(name)) {
             return Err(CliError::ConversionError {
                 message: format!(
                     "{}: two columns are named '{name}', and a reader cannot tell them apart",

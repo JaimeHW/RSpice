@@ -466,15 +466,7 @@ pub(in crate::commands) fn result_document_table(
     // Literal names can collide with qualified responses or scalars. Refuse
     // an ambiguous projection before replacing a destination artifact.
     let mut names = std::collections::HashSet::new();
-    let identity = |name: &str| {
-        let mut key = name.trim().to_owned();
-        if crate::commands::export_table::event_operand(&key).is_some() {
-            key[..1].make_ascii_lowercase();
-        } else {
-            key.make_ascii_lowercase();
-        }
-        key
-    };
+    let identity = crate::commands::export_table::quantity_identity;
     names.insert(identity(&scale_name));
     for column in &columns {
         if !names.insert(identity(&column.name)) {

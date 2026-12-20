@@ -73,8 +73,11 @@ impl Default for CompareArgs {
 }
 
 /// Comparison result
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CompareResult {
+    coverage: Coverage,
+    waived_count: usize,
+    waived_problems: Vec<Waiver>,
     /// Whether comparison passed
     pub passed: bool,
     /// Number of variables compared
@@ -99,6 +102,39 @@ pub struct CompareResult {
     pub problems: Vec<String>,
 }
 
+/// Keep report size independent of the number of probes or waived issues.
+#[derive(Debug, Default, serde::Serialize)]
+struct SignalList {
+    count: usize,
+    names: Vec<String>,
+}
+
+impl SignalList {
+    fn add(&mut self, name: &str) {
+        self.count += 1;
+        if self.names.len() < 100 {
+            self.names.push(name.into());
+        }
+    }
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+struct Coverage {
+    matched: SignalList,
+    excluded: SignalList,
+    untested: SignalList,
+    missing_from_result: SignalList,
+    missing_from_golden: SignalList,
+    result_range: Option<[f64; 2]>,
+    golden_range: Option<[f64; 2]>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct Waiver {
+    option: &'static str,
+    problem: String,
+}
+
 /// A single difference between result and golden
 #[derive(Debug)]
 pub struct Difference {
@@ -117,6 +153,32 @@ pub struct Difference {
 }
 
 impl CompareResult {
+    fn problem(&mut self, waived: bool, option: &'static str, problem: String) {
+        if !waived {
+            self.problems.push(problem);
+        } else {
+            self.waived_count += 1;
+            if self.waived_problems.len() < 10 {
+                self.waived_problems.push(Waiver { option, problem });
+            }
+        }
+    }
+
+    fn missing(&mut self, name: &str, from_result: bool, args: &CompareArgs) {
+        let source = if from_result {
+            self.coverage.missing_from_result.add(name);
+            "result"
+        } else {
+            self.coverage.missing_from_golden.add(name);
+            "golden file"
+        };
+        self.problem(
+            args.ignore_missing,
+            "--ignore-missing",
+            format!("variable '{name}' is missing from the {source}"),
+        );
+    }
+
     /// Record exact totals and extrema while retaining only reportable examples.
     /// Waveforms and FFT coefficients use the same tolerance calculation.
     fn compare_number(
@@ -699,16 +761,18 @@ fn compare_waveforms(
         .transpose()?;
     let mut cmp_result = CompareResult {
         passed: true,
-        num_variables: 0,
-        num_signals: 0,
-        num_points: 0,
-        max_abs_diff: 0.0,
-        max_rel_diff: 0.0,
-        max_diff_variable: String::new(),
-        num_differences: 0,
-        differences: Vec::new(),
-        problems: Vec::new(),
+        ..Default::default()
     };
+    let range = |grid: &[f64]| Some([*grid.first()?, *grid.last()?]);
+    cmp_result.coverage.result_range = range(&result.values[0]);
+    cmp_result.coverage.golden_range = range(&golden.values[0]);
+    let rows = result.values[0].len();
+    let expected = golden.values[0].len();
+    if interpolation.is_none() && rows != expected {
+        cmp_result.problem(args.allow_truncated, "--allow-truncated", format!(
+            "result has {rows} points, golden has {expected} (--allow-truncated compares the overlap)"
+        ));
+    }
 
     let pairs = selection::pairs(result, golden, args, &mut cmp_result);
     let result_determinations = determinations::Determinations::new(result);
@@ -746,13 +810,17 @@ fn compare_waveforms(
         }
     }
 
-    for (var_idx, golden_idx) in pairs {
+    let mut pairs = pairs.into_iter();
+    'variables: for (var_idx, golden_idx) in pairs.by_ref() {
         let var_name = &result.variables[var_idx];
 
         if !units_compatible(result, var_idx, golden, golden_idx) {
             cmp_result
                 .problems
                 .push(format!("'{var_name}': units differ"));
+            if var_idx != 0 {
+                cmp_result.coverage.untested.add(var_name);
+            }
             continue;
         }
 
@@ -764,26 +832,20 @@ fn compare_waveforms(
                 "'{var_name}': quantity types differ: '{}' versus '{}'",
                 result.variable_types[var_idx], golden.variable_types[golden_idx]
             ));
+            if var_idx != 0 {
+                cmp_result.coverage.untested.add(var_name);
+            }
             continue;
         }
 
         cmp_result.num_variables += 1;
-        cmp_result.num_signals += usize::from(var_idx != 0 && golden_idx != 0);
+        if var_idx != 0 && golden_idx != 0 {
+            cmp_result.num_signals += 1;
+            cmp_result.coverage.matched.add(var_name);
+        }
 
         let result_vals = &result.values[var_idx];
         let golden_vals = &golden.values[golden_idx];
-
-        if interpolation.is_none()
-            && result_vals.len() != golden_vals.len()
-            && !args.allow_truncated
-        {
-            cmp_result.problems.push(format!(
-                "'{var_name}': result has {} points, golden has {} \
-                 (--allow-truncated compares the overlap)",
-                result_vals.len(),
-                golden_vals.len()
-            ));
-        }
 
         let num_points = if interpolation.is_some() {
             golden_vals.len()
@@ -849,7 +911,7 @@ fn compare_waveforms(
                         },
                     ) && args.fail_fast
                     {
-                        return Ok(cmp_result);
+                        break 'variables;
                     }
                 }
                 (None, None) => {
@@ -898,8 +960,12 @@ fn compare_waveforms(
                 .push(format!("'{var_name}': no defined samples were compared"));
         }
         if args.fail_fast && !cmp_result.problems.is_empty() {
-            cmp_result.passed = false;
-            return Ok(cmp_result);
+            break;
+        }
+    }
+    for (index, _) in pairs {
+        if index != 0 {
+            cmp_result.coverage.untested.add(&result.variables[index]);
         }
     }
 
@@ -919,6 +985,10 @@ fn output_json(
     let accepted = result.passed || blessed;
     let json = serde_json::json!({
         "passed": accepted,
+        "raw_passed": result.passed && result.waived_count == 0,
+        "waived_count": result.waived_count,
+        "waived_problems": result.waived_problems,
+        "coverage": result.coverage,
         "section": section,
         "comparison_passed": result.passed,
         "accepted": accepted,
@@ -948,6 +1018,15 @@ fn output_json(
 
 /// Output comparison result as text
 fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
+    if !quiet && result.waived_count > 0 {
+        crate::console::line(format_args!("  {} waived issue(s)", result.waived_count))?;
+        for waiver in &result.waived_problems {
+            crate::console::line(format_args!(
+                "  {} waived {}",
+                waiver.option, waiver.problem
+            ))?;
+        }
+    }
     if result.passed {
         if !quiet {
             crate::console::line(format_args!("✓ Comparison PASSED"))?;

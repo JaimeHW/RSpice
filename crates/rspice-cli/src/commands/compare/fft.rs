@@ -11,15 +11,7 @@ pub(super) fn compare(
     let golden = golden_bundle.comparison_metadata()?;
     let mut comparison = CompareResult {
         passed: true,
-        num_variables: 0,
-        num_signals: 0,
-        num_points: 0,
-        max_abs_diff: 0.0,
-        max_rel_diff: 0.0,
-        max_diff_variable: String::new(),
-        num_differences: 0,
-        differences: Vec::new(),
-        problems: Vec::new(),
+        ..Default::default()
     };
     for key in ["parent_analysis_id", "coordinate"] {
         if result[key] != golden[key] {
@@ -47,22 +39,24 @@ pub(super) fn compare(
         if crate::abort::reason().is_some() {
             return Err(CliError::Interrupted);
         }
-        if !args.variables.is_empty() && !args.variables.iter().any(|name| selects(golden, name)) {
-            continue;
-        }
         let id = golden["analysis_id"]
             .as_str()
             .expect("validated FFT identity");
+        if !args.variables.is_empty() && !args.variables.iter().any(|name| selects(golden, name)) {
+            comparison.coverage.excluded.add(id);
+            continue;
+        }
         let Some((result_index, result)) = result_entries
             .iter()
             .enumerate()
             .find(|(_, entry)| entry["analysis_id"] == golden["analysis_id"])
         else {
-            if !args.ignore_missing {
-                comparison
-                    .problems
-                    .push(format!("FFT request {id} is missing"));
-            }
+            comparison.coverage.missing_from_result.add(id);
+            comparison.problem(
+                args.ignore_missing,
+                "--ignore-missing",
+                format!("FFT request {id} is missing"),
+            );
             continue;
         };
         for key in ["source", "signal", "sampling", "transform", "status"] {
@@ -76,6 +70,7 @@ pub(super) fn compare(
         let golden_spectrum = &golden_bundle.spectra()[golden_index];
         // Matching unavailable requests provide no evidence of numerical agreement.
         if result_spectrum.bins.is_empty() || golden_spectrum.bins.is_empty() {
+            comparison.coverage.untested.add(id);
             comparison
                 .problems
                 .push(format!("{id}: spectrum is unavailable"));
@@ -83,6 +78,7 @@ pub(super) fn compare(
         }
         comparison.num_variables += 1;
         comparison.num_signals += 1;
+        comparison.coverage.matched.add(id);
         comparison.num_points += golden_spectrum.bins.len();
         if result_spectrum.bins.len() != golden_spectrum.bins.len() {
             comparison.problems.push(format!("{id}: bin counts differ"));

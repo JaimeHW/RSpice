@@ -715,11 +715,20 @@ contract:
 | Option | Effect |
 | :--- | :--- |
 | `--variables VAR` | Compare only these signals (repeatable; see `convert`) |
+| `--ignore-missing` | Waive missing probes while still requiring shared dependent signals |
+| `--allow-truncated` | Waive a row-count mismatch and compare the overlap |
 | `--interpolate` | Resample the result onto the golden's scale: analog signals linearly, digital and real event signals by holding their last value. The result must cover the golden range, within four ULPs at the endpoints; nothing is extrapolated |
 | `--fail-fast` | Stop at the first difference |
 | `--json` | Print one `rspice.comparison` document |
 | `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone container (see `convert`) |
 | `--bless` | Accept the result as the new golden |
+
+JSON `coverage` gives the first and last coordinates on each side and lists
+matched, excluded, missing and untested signals. Each list counts every item
+and names the first 100. The `raw_passed` flag records the outcome before
+waivers. `waived_count` counts waived missing probes and row-count mismatches,
+with up to ten examples and the responsible switches in `waived_problems`.
+`comparison_passed` reflects those waivers. `accepted` includes explicit approval.
 
 Reports keep exact mismatch counts and maximum errors, and show the first ten
 differences in JSON and five in text. Mismatches exit 3. `--bless` first checks
@@ -761,7 +770,7 @@ empty coordinate is refused when the file is read.
 
 | Option | Effect |
 | :--- | :--- |
-| `--variables VAR` | Keep only these signals (repeatable). Names match without regard to case; a qualified name such as `V(out)` or `D(clk)` selects exactly that signal, and a bare name must be unambiguous |
+| `--variables VAR` | Keep only these signals (repeatable). A bare name such as `clk` must resolve to a unique quantity. Use `V(clk)` or `D(clk)` to disambiguate. SPICE ignores case. HDL operands retain case and exact spelling resolves otherwise ambiguous selectors |
 | `--start VALUE`, `--stop VALUE` | Clip the scale; `--start` must not exceed `--stop` |
 | `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone input that holds several: an exact plot or group name, or a one-based index from the list the diagnostic prints. Required when there are several; refused for a single-document input |
 | `--expand-buses` | With `--to vcd`, write each bus member as its own one-bit `$var` |

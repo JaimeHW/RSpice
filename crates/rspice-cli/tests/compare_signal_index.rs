@@ -98,3 +98,86 @@ fn qualified_names_do_not_select_a_different_signals_alias() {
         Some(3)
     );
 }
+
+#[test]
+fn selectors_keep_hdl_case_and_share_conversion_aliases() {
+    let dir = test_dir("hdl_comparison_selection");
+    let result = dir.join("result.csv");
+    let golden = dir.join("golden.csv");
+    std::fs::write(&result, "time,D(clk),D(CLK),E(vref)\n0,1,0,2\n").unwrap();
+    std::fs::write(&golden, "time,d(clk),D(CLK),E(vref)\n0,1,1,2\n").unwrap();
+    for selector in ["clk", "D(clk)", "vref"] {
+        let output = compare(&result, &golden, &["--variables", selector]);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["num_signals"], 1);
+        assert_eq!(report["coverage"]["matched"]["count"], 1);
+        assert_eq!(report["coverage"]["excluded"]["count"], 2);
+    }
+    for selector in ["Clk", "D(Clk)", "CLK"] {
+        let output = compare(
+            &result,
+            &golden,
+            &["--variables", selector, "--ignore-missing"],
+        );
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        if selector != "CLK" {
+            assert!(String::from_utf8_lossy(&output.stdout).contains("ambiguous"));
+        }
+    }
+    std::fs::write(&result, "time,D(clk)\n0,1\n").unwrap();
+    std::fs::write(&golden, "time,D(CLK)\n0,1\n").unwrap();
+    assert_eq!(compare(&result, &golden, &[]).status.code(), Some(3));
+    assert!(
+        compare(&result, &result, &["--variables", "clk"])
+            .status
+            .success()
+    );
+    for header in ["V(x),D(x)", "E(x),D(x)", "MAG(x),VDB(x)"] {
+        std::fs::write(&result, format!("time,{header}\n0,1,1\n")).unwrap();
+        let output = compare(&result, &result, &["--variables", "x"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ambiguous"));
+    }
+}
+
+#[test]
+fn comparison_waivers_report_raw_issues_and_never_waive_numeric_failures() {
+    let dir = test_dir("comparison_waivers");
+    let result = dir.join("result.csv");
+    let golden = dir.join("golden.csv");
+    std::fs::write(&golden, "time,V(out),V(ref)\n0,1,2\n1,2,3\n").unwrap();
+    std::fs::write(&result, "time,V(out),I(new)\n0,1,0\n").unwrap();
+    let both = &["--ignore-missing", "--allow-truncated"][..];
+    for (args, count, accepted) in [
+        (&[][..], 0, false),
+        (&["--ignore-missing"][..], 1, false),
+        (&["--allow-truncated"][..], 1, false),
+        (both, 2, true),
+    ] {
+        let output = compare(&result, &golden, args);
+        assert_eq!(
+            output.status.code(),
+            Some(if accepted { 0 } else { 3 }),
+            "{output:?}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["raw_passed"], false);
+        assert_eq!(report["accepted"], accepted);
+        assert_eq!(report["waived_count"], count);
+        let coverage = &report["coverage"];
+        assert_eq!(coverage["matched"]["names"][0], "V(out)");
+        assert_eq!(coverage["missing_from_result"]["names"][0], "V(ref)");
+        assert_eq!(coverage["excluded"]["names"][0], "I(new)");
+        assert_eq!(coverage["result_range"], serde_json::json!([0.0, 0.0]));
+        assert_eq!(coverage["golden_range"], serde_json::json!([0.0, 1.0]));
+    }
+    for candidate in ["time,V(out)\n0,9\n", "time,I(new)\n0,1\n"] {
+        std::fs::write(&result, candidate).unwrap();
+        let output = compare(&result, &golden, both);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["accepted"], false);
+        assert_eq!(report["raw_passed"], false);
+    }
+}

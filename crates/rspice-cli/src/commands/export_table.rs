@@ -265,6 +265,72 @@ pub(super) fn event_operand(name: &str) -> Option<&str> {
     }
 }
 
+/// SPICE folds case, but HDL operands retain their declared spelling.
+pub(super) fn quantity_identity(name: &str) -> String {
+    let mut key = name.trim().to_owned();
+    if event_operand(&key).is_some() {
+        key[..1].make_ascii_lowercase();
+    } else {
+        key.make_ascii_lowercase();
+    }
+    key
+}
+
+/// Index both full quantity names and their bare operands. Conversion
+/// resolves one column, comparison can also resolve a Re/Im pair.
+pub(super) struct QuantityIndex<'a> {
+    names: Vec<&'a str>,
+    aliases: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl<'a> QuantityIndex<'a> {
+    pub(super) fn new(names: impl Iterator<Item = &'a str>) -> Self {
+        let names: Vec<_> = names.map(str::trim).collect();
+        let mut aliases = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (index, name) in names.iter().enumerate() {
+            let name = name.to_ascii_lowercase();
+            if let Some(inner) = name
+                .split_once('(')
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+            {
+                aliases
+                    .entry(inner.trim().to_owned())
+                    .or_default()
+                    .push(index);
+            }
+            aliases.entry(name).or_default().push(index);
+        }
+        Self { names, aliases }
+    }
+
+    pub(super) fn matching(&self, want: &str) -> Vec<usize> {
+        let name = want.trim().to_ascii_lowercase();
+        let qualified = name.contains('(') && name.ends_with(')');
+        let mut matches: Vec<_> = self
+            .aliases
+            .get(&name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| !qualified || self.names[i].eq_ignore_ascii_case(&name))
+            .collect();
+        // An exact HDL spelling disambiguates a folded match. Ordinary
+        // collisions, such as voltage and current, stay ambiguous.
+        if matches.len() > 1
+            && matches
+                .iter()
+                .all(|&i| event_operand(self.names[i]).is_some())
+        {
+            let operand = event_operand(want).unwrap_or_else(|| want.trim());
+            let exact = |&i: &usize| event_operand(self.names[i]) == Some(operand);
+            if matches.iter().any(exact) {
+                matches.retain(exact);
+            }
+        }
+        matches
+    }
+}
+
 impl ExportTable {
     /// This table, its scale declared as swept by decade or octave when
     /// `logarithmic` is true. Only a caller that knows how the analysis
@@ -428,46 +494,10 @@ impl ExportTable {
             return Ok(None);
         }
 
-        let mut aliases = std::collections::HashMap::<String, Vec<usize>>::new();
-        for (index, column) in self.columns.iter().enumerate() {
-            let name = column.name.trim().to_ascii_lowercase();
-            if let Some(inner) = name
-                .split_once('(')
-                .and_then(|(_, rest)| rest.strip_suffix(')'))
-            {
-                aliases
-                    .entry(inner.trim().to_owned())
-                    .or_default()
-                    .push(index);
-            }
-            aliases.entry(name).or_default().push(index);
-        }
+        let index = QuantityIndex::new(self.columns.iter().map(|column| column.name.as_str()));
         let mut keep = vec![false; self.columns.len()];
         for want in requested {
-            let name = want.trim().to_ascii_lowercase();
-            let qualified = name.contains('(') && name.ends_with(')');
-            let mut matches: Vec<_> = aliases
-                .get(&name)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|&index| {
-                    !qualified || self.columns[index].name.trim().eq_ignore_ascii_case(&name)
-                })
-                .collect();
-            // Only event operands may disambiguate a folded match. Keep
-            // ordinary SPICE quantity and alias collisions ambiguous.
-            if matches.len() > 1
-                && matches
-                    .iter()
-                    .all(|&i| event_operand(&self.columns[i].name).is_some())
-            {
-                let operand = event_operand(want).unwrap_or_else(|| want.trim());
-                let exact = |&i: &usize| event_operand(&self.columns[i].name) == Some(operand);
-                if matches.iter().any(exact) {
-                    matches.retain(exact);
-                }
-            }
+            let matches = index.matching(want);
             match matches.as_slice() {
                 [] => {
                     return Err(CliError::InvalidArgument {
