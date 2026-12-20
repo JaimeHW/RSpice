@@ -127,11 +127,11 @@ impl HbSolver {
                         "source '{name}' has inconsistent mechanism count"
                     )));
                 }
-                for (wave, value) in intensities.iter_mut().zip(values) {
+                for (wave, &value) in intensities.iter_mut().zip(values.iter()) {
                     wave[phase] = value;
                 }
             }
-            for (branch, ((p, q), wave)) in branches.into_iter().zip(intensities).enumerate() {
+            for (branch, (&(p, q), wave)) in branches.iter().zip(intensities).enumerate() {
                 if p == q || (p >= self.num_nodes && q >= self.num_nodes) {
                     continue;
                 }
@@ -139,7 +139,9 @@ impl HbSolver {
                 else {
                     continue;
                 };
-                let mut injections = Vec::new();
+                let mut injections = Vec::with_capacity(
+                    usize::from(p < self.num_nodes) + usize::from(q < self.num_nodes),
+                );
                 if p < self.num_nodes {
                     injections.push((p, Complex64::ONE));
                 }

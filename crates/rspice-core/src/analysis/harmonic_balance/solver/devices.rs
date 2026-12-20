@@ -6,6 +6,26 @@ use super::*;
 /// continued linearly so the current keeps responding to the voltage.
 const MAX_EXP_ARG: Value = 40.0;
 
+/// A compact device contributes one mechanism (diode or switch) or
+/// three (FET). Keep both the terminal pairs and each phase's intensities
+/// inline, in the order used for the published branch labels.
+#[derive(Debug, PartialEq)]
+pub(super) enum NoiseBranches<T> {
+    One([T; 1]),
+    Three([T; 3]),
+}
+
+impl<T> std::ops::Deref for NoiseBranches<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::One(values) => values,
+            Self::Three(values) => values,
+        }
+    }
+}
+
 /// A non-negative value represented as `mantissa * 2^exponent` without
 /// forcing the physical value through binary64's direct exponent range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -334,26 +354,21 @@ impl NonlinearDeviceInstance {
     /// Noise branch terminal pairs, ordered to match `noise_intensities`:
     /// the device injects a white current-noise source between each pair
     /// whose intensity is periodically modulated by the operating point.
-    pub(crate) fn noise_branches(&self) -> Vec<(usize, usize)> {
+    pub(super) fn noise_branches(&self) -> NoiseBranches<(usize, usize)> {
         match self.device_type {
-            NonlinearDeviceType::Diode => vec![(self.terminals[0], self.terminals[1])],
-            NonlinearDeviceType::Nmos | NonlinearDeviceType::Pmos => {
-                vec![
-                    (self.terminals[0], self.terminals[2]), // channel thermal
-                    (self.terminals[2], self.terminals[3]), // source-bulk shot
-                    (self.terminals[0], self.terminals[3]), // drain-bulk shot
-                ]
+            NonlinearDeviceType::Diode | NonlinearDeviceType::VoltageSwitch => {
+                NoiseBranches::One([(self.terminals[0], self.terminals[1])])
             }
-            NonlinearDeviceType::Njfet | NonlinearDeviceType::Pjfet => {
-                vec![
-                    (self.terminals[0], self.terminals[2]), // channel thermal
-                    (self.terminals[1], self.terminals[2]), // gate-source shot
-                    (self.terminals[1], self.terminals[0]), // gate-drain shot
-                ]
-            }
-            NonlinearDeviceType::VoltageSwitch => {
-                vec![(self.terminals[0], self.terminals[1])] // ON-resistance thermal
-            }
+            NonlinearDeviceType::Nmos | NonlinearDeviceType::Pmos => NoiseBranches::Three([
+                (self.terminals[0], self.terminals[2]), // channel thermal
+                (self.terminals[2], self.terminals[3]), // source-bulk shot
+                (self.terminals[0], self.terminals[3]), // drain-bulk shot
+            ]),
+            NonlinearDeviceType::Njfet | NonlinearDeviceType::Pjfet => NoiseBranches::Three([
+                (self.terminals[0], self.terminals[2]), // channel thermal
+                (self.terminals[1], self.terminals[2]), // gate-source shot
+                (self.terminals[1], self.terminals[0]), // gate-drain shot
+            ]),
         }
     }
 
@@ -390,7 +405,7 @@ impl NonlinearDeviceInstance {
         temperature: Value,
         q_e: Value,
         k_b: Value,
-    ) -> Result<Vec<ScaledNonnegative>, &'static str> {
+    ) -> Result<NoiseBranches<ScaledNonnegative>, &'static str> {
         self.noise_intensities_resolved(node_voltages, temperature, q_e, k_b, None, None)
     }
 
@@ -402,17 +417,15 @@ impl NonlinearDeviceInstance {
         k_b: Value,
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Result<Vec<ScaledNonnegative>, &'static str> {
+    ) -> Result<NoiseBranches<ScaledNonnegative>, &'static str> {
         match self.device_type {
             NonlinearDeviceType::Diode => {
                 let v_a = self.get_terminal_voltage(node_voltages, 0);
                 let v_c = self.get_terminal_voltage(node_voltages, 1);
                 let id = self.diode_conduction_current(v_a - v_c, diode_junction);
-                Ok(vec![ScaledNonnegative::checked_product(&[
-                    2.0,
-                    q_e,
-                    id.abs(),
-                ])?])
+                Ok(NoiseBranches::One([ScaledNonnegative::checked_product(
+                    &[2.0, q_e, id.abs()],
+                )?]))
             }
             NonlinearDeviceType::Nmos | NonlinearDeviceType::Pmos => {
                 let p = if self.device_type == NonlinearDeviceType::Nmos {
@@ -423,16 +436,16 @@ impl NonlinearDeviceInstance {
                 let (vj_sb, vj_db) = self.mos_bulk_junctions(p, node_voltages);
                 let (i_sb, _) = junction_current(self.params.is, vj_sb, self.params.vt);
                 let (i_db, _) = junction_current(self.params.is2, vj_db, self.params.vt);
-                Ok(vec![
+                Ok(NoiseBranches::Three([
                     self.mos_channel_noise_intensity(p, node_voltages, temperature, k_b)?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, i_sb.abs()])?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, i_db.abs()])?,
-                ])
+                ]))
             }
             NonlinearDeviceType::Njfet => {
                 let (_, gm, _) = self.jfet_ids_gm_gds(node_voltages, 1.0);
                 let (igs, _, igd, _) = self.jfet_gate_junctions(node_voltages, 1.0);
-                Ok(vec![
+                Ok(NoiseBranches::Three([
                     ScaledNonnegative::checked_product(&[
                         4.0,
                         k_b,
@@ -442,12 +455,12 @@ impl NonlinearDeviceInstance {
                     ])?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, igs.abs()])?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, igd.abs()])?,
-                ])
+                ]))
             }
             NonlinearDeviceType::Pjfet => {
                 let (_, gm, _) = self.jfet_ids_gm_gds(node_voltages, -1.0);
                 let (igs, _, igd, _) = self.jfet_gate_junctions(node_voltages, -1.0);
-                Ok(vec![
+                Ok(NoiseBranches::Three([
                     ScaledNonnegative::checked_product(&[
                         4.0,
                         k_b,
@@ -457,16 +470,13 @@ impl NonlinearDeviceInstance {
                     ])?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, igs.abs()])?,
                     ScaledNonnegative::checked_product(&[2.0, q_e, igd.abs()])?,
-                ])
+                ]))
             }
             NonlinearDeviceType::VoltageSwitch => {
                 let (_, g, _) = self.switch_terms(node_voltages, branch);
-                Ok(vec![ScaledNonnegative::checked_product(&[
-                    4.0,
-                    k_b,
-                    temperature,
-                    g,
-                ])?])
+                Ok(NoiseBranches::One([ScaledNonnegative::checked_product(
+                    &[4.0, k_b, temperature, g],
+                )?]))
             }
         }
     }
@@ -1711,7 +1721,7 @@ impl HbNonlinearDevice {
         temperature: Value,
         q_e: Value,
         k_b: Value,
-    ) -> Result<Vec<ScaledNonnegative>, &'static str> {
+    ) -> Result<NoiseBranches<ScaledNonnegative>, &'static str> {
         self.device.noise_intensities_resolved(
             node_voltages,
             temperature,
@@ -1975,6 +1985,31 @@ mod tests {
     }
 
     #[test]
+    fn compact_noise_mechanisms_keep_their_terminal_pairs_and_order() {
+        let check = |device: NonlinearDeviceInstance, expected: &[(usize, usize)]| {
+            let branches = device.noise_branches();
+            let values = device
+                .noise_intensities(&[0.2, 0.1, 0.0, 0.0], 300.15, 1.6e-19, 1.38e-23)
+                .unwrap();
+            assert_eq!(&*branches, expected);
+            assert_eq!(values.len(), expected.len());
+        };
+        check(NonlinearDeviceInstance::diode(1, 0, 1e-14, 1.0), &[(1, 0)]);
+        for mos in [
+            NonlinearDeviceInstance::nmos(0, 1, 2, 3, 0.7, 1e-3, 0.0),
+            NonlinearDeviceInstance::pmos(0, 1, 2, 3, 0.7, 1e-3, 0.0),
+        ] {
+            check(mos, &[(0, 2), (2, 3), (0, 3)]);
+        }
+        for jfet in [
+            NonlinearDeviceInstance::njfet(0, 1, 2, -2.0, 1e-3, 0.0, 1e-14),
+            NonlinearDeviceInstance::pjfet(0, 1, 2, -2.0, 1e-3, 0.0, 1e-14),
+        ] {
+            check(jfet, &[(0, 2), (1, 2), (1, 0)]);
+        }
+    }
+
+    #[test]
     fn nonlinear_noise_scaling_preserves_extremes_and_rejects_invalid_factors() {
         let below_range = ScaledNonnegative::checked_product(&[Value::from_bits(1), 0.5]).unwrap();
         assert_eq!(below_range.mantissa.to_bits(), 1.0_f64.to_bits());
@@ -2132,7 +2167,16 @@ mod tests {
                 smooth: 0.1,
             },
         );
+        assert_eq!(&*switch.noise_branches(), &[(0, 1)]);
+        let thermal = switch
+            .noise_intensities(&[0.0, 0.0, -100.0, 0.0], 300.15, 1.0, 1.0)
+            .unwrap();
+        assert_eq!(thermal.len(), 1);
         let (conductance, derivative) = switch.switch_conductance_and_derivative(-100.0);
+        assert_eq!(
+            thermal[0],
+            ScaledNonnegative::checked_product(&[4.0, 1.0, 300.15, conductance]).unwrap()
+        );
         let expected = 1.0e-15;
         assert!((conductance - expected).abs() <= 16.0 * Value::EPSILON * expected);
         assert_eq!(derivative, 0.0);
