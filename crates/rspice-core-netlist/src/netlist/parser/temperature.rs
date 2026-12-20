@@ -507,6 +507,7 @@ mod tests {
                         ..Default::default()
                     },
                     None,
+                    None,
                     &[],
                 ))
             });
@@ -605,6 +606,7 @@ mod tests {
                         ParseError::InvalidValue("failed operand".into()).into(),
                         used,
                         resolved,
+                        None,
                         None,
                         &[],
                     ))
