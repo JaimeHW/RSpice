@@ -63,6 +63,16 @@ frame-oracle = [
     "rspice-core-netlist/frame-oracle",
     "rspice-core-devices/frame-oracle",
 ]
+# Count every interpreter evaluation (a bytecode VM, a tree walk, the digital
+# interpreter) by kind and caller: the census that a JIT build reaches no
+# interpreter. Never shipped.
+vm-census = [
+    "rspice-core-base/vm-census",
+    "rspice-core-netlist/vm-census",
+    "rspice-core-devices/vm-census",
+    "rspice-veriloga?/vm-census",
+    "rspice-veriloga-runtime/vm-census",
+]
 # Browser JIT compiler. Runtime module compilation/instantiation is performed
 # by the owning Web Worker; the core retains the authenticated artifacts and
 # synchronous solver integration.

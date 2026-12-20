@@ -653,7 +653,9 @@ impl<'a> TimeDerivatives<'a> {
     }
 
     #[doc(hidden)]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn evaluate(&self, context: &Context<'_>, abort: &dyn AbortSignal) -> Result<Vec<Value>> {
+        rspice_veriloga_runtime::vm_census!("expr time derivatives: Taylor walk");
         let ops = Operations {
             count: self.order + 1,
             abort,

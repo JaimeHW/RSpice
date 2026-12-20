@@ -267,6 +267,7 @@ mod family_features_tests {
         assert_eq!(stated.veriloga_native, cfg!(feature = "veriloga-native"));
         assert_eq!(stated.digital_oracle, cfg!(feature = "digital-oracle"));
         assert_eq!(stated.frame_oracle, cfg!(feature = "frame-oracle"));
+        assert_eq!(stated.vm_census, cfg!(feature = "vm-census"));
         assert!(!stated.digital_oracle || stated.veriloga_native);
         assert!(!stated.frame_oracle || stated.veriloga_native);
         assert_eq!(

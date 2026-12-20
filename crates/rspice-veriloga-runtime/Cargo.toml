@@ -13,6 +13,9 @@ serde = ["dep:serde"]
 faer-parallel = ["rspice-matrix/faer-parallel"]
 # Hidden helpers that only the dependents' unit tests call.
 test-support = []
+# Count every interpreter evaluation by kind and caller: the census that a JIT
+# build reaches no interpreter. Never shipped.
+vm-census = []
 
 [dependencies]
 # Part of the Verilog numeric ABI, including generated models.

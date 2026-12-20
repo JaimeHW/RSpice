@@ -88,6 +88,9 @@ wasm-jit = ["dep:wasm-encoder", "dep:wasmparser"]
 # Internal contract-test surface for the bytecode-native backend. Production
 # native users must supply canonical IR and must not enable this feature.
 native-bytecode-contract-tests = ["native"]
+# Count every interpreter evaluation by kind and caller: the census that a
+# JIT build reaches no interpreter. Never shipped.
+vm-census = ["rspice-veriloga-runtime/vm-census"]
 
 [lints]
 workspace = true

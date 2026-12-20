@@ -22,6 +22,8 @@ veriloga-native = []
 digital-oracle = ["veriloga", "veriloga-native"]
 frame-oracle = ["veriloga", "veriloga-native"]
 veriloga-wasm-jit = []
+# Count every interpreter evaluation by kind and caller. Never shipped.
+vm-census = ["rspice-veriloga-runtime/vm-census"]
 veriloga-builtins-base = []
 veriloga-builtins-noise = []
 veriloga-model-diode-cmc = []

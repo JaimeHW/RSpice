@@ -1478,15 +1478,19 @@ impl<'a> TimeEnclosure<'a> {
         })
     }
 
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn evaluate(&mut self, time: TimeInterval, context: &Context<'_>) -> Option<TimeBounds> {
+        rspice_veriloga_runtime::vm_census!("expr time enclosure: interval walk");
         self.evaluate_internal(time, context, false, None)
     }
 
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn evaluate_centered(
         &mut self,
         time: TimeInterval,
         context: &Context<'_>,
     ) -> Option<TimeBounds> {
+        rspice_veriloga_runtime::vm_census!("expr time enclosure: centred interval walk");
         self.evaluate_internal(time, context, true, None)
     }
 
@@ -1494,6 +1498,7 @@ impl<'a> TimeEnclosure<'a> {
     /// Higher derivatives require a single analytic branch on the interval.
     /// Unresolved domains are not evidence of regularity.
     #[doc(hidden)]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn regular_on(
         &mut self,
         time: TimeInterval,
@@ -1501,6 +1506,7 @@ impl<'a> TimeEnclosure<'a> {
         order: usize,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> bool {
+        rspice_veriloga_runtime::vm_census!("expr time enclosure: regularity walk");
         self.evaluate_internal(time, context, false, Some((abort, order > 1)))
             .is_some_and(|bounds| {
                 bounds.continuous && bounds.value.is_finite() && bounds.slope.is_finite()

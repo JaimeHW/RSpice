@@ -215,10 +215,12 @@ pub(crate) fn execute_zi_state_derivative(
 }
 
 impl<'a> Vm<'a> {
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub(crate) fn execute_analog_task<S>(
         &mut self,
         task: &crate::analog_tasks::AnalogTaskCall<BytecodeProgram, S>,
     ) -> Result<(), VmError> {
+        rspice_veriloga_runtime::vm_census!("Verilog-A bytecode VM: analog task");
         let result = self.execute_analog_task_checked(task);
         if result.is_err() {
             self.context.invalidate_task_candidate();
@@ -290,7 +292,9 @@ impl<'a> Vm<'a> {
     }
 
     /// Execute a bytecode program and return the result.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn execute(&mut self, program: &BytecodeProgram) -> Result<f64, VmError> {
+        rspice_veriloga_runtime::vm_census!("Verilog-A bytecode VM");
         self.stack.clear();
         self.stack.reserve(32);
 

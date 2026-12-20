@@ -49,6 +49,25 @@ pub mod spice_expr;
 pub mod timing_contract;
 pub mod timing_filters;
 pub mod transport_delay;
+#[cfg(feature = "vm-census")]
+#[doc(hidden)]
+pub mod vm_census;
+
+/// Count an interpreter evaluation of `$kind` at the caller of the enclosing
+/// `#[track_caller]` function, when the crate expanding this has its own
+/// `vm-census` feature on (which turns on this crate's); otherwise nothing.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! vm_census {
+    ($kind:expr) => {
+        #[cfg(feature = "vm-census")]
+        $crate::vm_census::record($kind, ::core::panic::Location::caller());
+    };
+    ($a:expr, $b:expr, $c:expr) => {
+        #[cfg(feature = "vm-census")]
+        $crate::vm_census::record_parts([$a, $b, $c], ::core::panic::Location::caller());
+    };
+}
 pub mod zfilter;
 
 pub use ground_reference::{

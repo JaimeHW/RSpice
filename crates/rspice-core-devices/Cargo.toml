@@ -41,6 +41,12 @@ veriloga-wasm-jit = [
     "rspice-core-base/veriloga-wasm-jit",
     "rspice-core-netlist/veriloga-wasm-jit",
 ]
+# Count every interpreter evaluation by kind and caller. Never shipped.
+vm-census = [
+    "rspice-core-base/vm-census",
+    "rspice-core-netlist/vm-census",
+    "rspice-veriloga-runtime/vm-census",
+]
 veriloga-builtins-base = [
     "dep:rspice-veriloga-models",
     "rspice-core-base/veriloga-builtins-base",

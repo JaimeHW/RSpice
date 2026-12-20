@@ -489,6 +489,7 @@ impl std::error::Error for CfgEvalError {}
 /// rather than hangs.
 pub const DEFAULT_STEP_LIMIT: usize = 1_000_000;
 
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn evaluate<S: CfgScalar>(
     function: &CfgFunction,
     inputs: &CfgEvalInputs<S>,
@@ -496,11 +497,13 @@ pub fn evaluate<S: CfgScalar>(
     evaluate_with_limit(function, inputs, DEFAULT_STEP_LIMIT)
 }
 
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn evaluate_with_limit<S: CfgScalar>(
     function: &CfgFunction,
     inputs: &CfgEvalInputs<S>,
     step_limit: usize,
 ) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
+    rspice_veriloga_runtime::vm_census!("Verilog-A canonical IR interpreter");
     let mut evaluator = Evaluator {
         function,
         inputs,

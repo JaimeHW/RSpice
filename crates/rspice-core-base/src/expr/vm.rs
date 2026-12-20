@@ -459,6 +459,7 @@ impl Vm {
 
     /// Execute a compiled expression
     #[inline]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn execute(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         let value = self.execute_raw(program, ctx);
         super::normalize_expression_boundary(value, ctx.expression_dialect)
@@ -520,6 +521,7 @@ impl Vm {
     /// nonfinite replacement to individual operators.
     #[inline]
     #[doc(hidden)]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn execute_raw(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         if let Some(kernel) = &program.kernel {
             if self.sdt_states.len() < program.sdt_count {
@@ -532,6 +534,9 @@ impl Vm {
                 }
                 return value;
             }
+            rspice_veriloga_runtime::vm_census!("expr bytecode: kernel declined");
+        } else {
+            rspice_veriloga_runtime::vm_census!("expr bytecode: no kernel");
         }
         self.interpret(program, ctx)
     }
@@ -565,12 +570,14 @@ impl Vm {
     /// companion; the bytecode runs only where it is the evaluator. Changes
     /// no state.
     #[doc(hidden)]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn rounding_bound(&self, program: &CompiledExpr, ctx: &Context) -> Option<Value> {
         if let Some(kernel) = &program.kernel {
             return kernel
                 .rounding_bound(program, ctx, &self.sdt_states)
                 .filter(|mu| mu.is_finite());
         }
+        rspice_veriloga_runtime::vm_census!("expr rounding bound: bytecode, no kernel");
         let (value, mu) = self.bounded_value(program, ctx)?;
         (value.is_finite() && mu.is_finite()).then_some(mu)
     }

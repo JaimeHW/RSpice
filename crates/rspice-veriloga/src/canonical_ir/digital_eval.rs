@@ -1978,6 +1978,7 @@ impl DigitalEvalScratch {
 }
 
 /// Run a process from its entry block.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn start<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -1993,6 +1994,7 @@ pub fn start<E: DigitalEnvironment + ?Sized>(
 }
 
 /// Run a process from its entry block, bounding how far it may go.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn start_with_limit<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2014,6 +2016,7 @@ pub fn start_with_limit<E: DigitalEnvironment + ?Sized>(
 /// Validate decoded or edited plans with [`CanonicalDigitalPlan::validate`]
 /// before execution and keep them immutable. `process` must be borrowed from
 /// `plan`; compiler-produced plans already satisfy the validation contract.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn start_in<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2037,6 +2040,7 @@ pub fn start_in<E: DigitalEnvironment + ?Sized>(
 }
 
 /// [`start_in`] by the interpreter alone.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn start_interpreted<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2056,6 +2060,7 @@ pub(crate) fn start_interpreted<E: DigitalEnvironment + ?Sized>(
 }
 
 /// Resume a suspended process from a state a previous run produced.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn resume<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2077,6 +2082,7 @@ pub fn resume<E: DigitalEnvironment + ?Sized>(
 /// The state is validated against the function rather than trusted: a kernel
 /// that stored a state, recompiled, and resumed into the new function would
 /// otherwise re-enter an unrelated block with plausible-looking arguments.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn resume_with_limit<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2102,6 +2108,7 @@ pub fn resume_with_limit<E: DigitalEnvironment + ?Sized>(
 /// allocation carry the next suspension's arguments back out. A kernel that
 /// holds the state in a slot already has it by value — it takes it out of the
 /// slot to run the process and puts a new one back.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn resume_in<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2126,6 +2133,7 @@ pub fn resume_in<E: DigitalEnvironment + ?Sized>(
 }
 
 /// [`resume_in`] by the interpreter alone.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn resume_interpreted<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
@@ -2202,6 +2210,7 @@ pub(crate) fn validate_resume(
 /// The function reads only signals and never suspends, so it runs outside
 /// any activation of the process it belongs to; that process supplies its
 /// module's time unit to `$time` and `%t`.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn run_observer<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     observer: usize,
@@ -2248,6 +2257,7 @@ pub fn run_observer<E: DigitalEnvironment + ?Sized>(
 /// The value is the targets' total width, or a real for a real target. The
 /// function only reads (the plan validator holds it to that), so evaluating it
 /// has no effect but the value.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     site: DigitalOverrideId,
@@ -2275,6 +2285,7 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
 
 /// Read a distributed delay only on an input transition. Its result is a
 /// snapshot. Subsequent edits of the operands cannot retime a pending edge.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn evaluate_transition_delay<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     index: u32,
@@ -2326,6 +2337,7 @@ pub fn evaluate_transition_delay<E: DigitalEnvironment + ?Sized>(
 }
 
 /// Evaluate a plan's pure analog event operand without running any process.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn evaluate_analog_event<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     index: usize,
@@ -2344,6 +2356,7 @@ pub fn evaluate_analog_event<E: DigitalEnvironment + ?Sized>(
     })
 }
 
+#[cfg_attr(feature = "vm-census", track_caller)]
 fn evaluate_observation<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     value: &super::digital::DigitalOverrideValue,
@@ -2386,6 +2399,7 @@ pub(crate) fn validate_process_membership(
 
 /// Evaluate a closed compiler expression through the process arithmetic rules.
 /// No clock, net, analog input, state write or deferred effect is available.
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn evaluate_constant_expression(
     function: CfgFunction,
     result: ValueId,
@@ -2513,6 +2527,7 @@ impl RealResolverRuntime {
     /// No step limit is imposed: a resolution function that cannot finish is
     /// an author's endless loop, and capping it would answer a net with a
     /// number the function never returned.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn resolve(
         &self,
         drivers: &[f64],
@@ -3043,6 +3058,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         }
     }
 
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn new(
         plan: &'a CanonicalDigitalPlan,
         process: &'a CfgDigitalProcess,
@@ -3058,6 +3074,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         )
     }
 
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn with_function(
         plan: &'a CanonicalDigitalPlan,
         process: &'a CfgDigitalProcess,
@@ -3065,6 +3082,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         environment: &'a mut E,
         scratch: &'s mut DigitalEvalScratch,
     ) -> Self {
+        rspice_veriloga_runtime::vm_census!("digital interpreter");
         // A generation bump rather than a clear: the observable state is the
         // same table an allocation would have produced — every slot empty —
         // and it costs one increment instead of one pass over the function's

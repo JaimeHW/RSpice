@@ -73,6 +73,7 @@ pub struct BehavioralDerivativeContext<'a> {
 /// Propagate a caller-supplied direction through expression-local scalar
 /// leaves. Keep the derivative exponent until the owning consumer converts it.
 #[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn compiled_expression_node_direction(
     expr: &Expr,
     program: &CompiledExpr,
@@ -126,6 +127,7 @@ fn behavioral_logarithm_argument(domain: LogarithmDomain, value: Value) -> Value
 }
 
 #[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn eval_behavioral_expr_with_derivative_at_boundary(
     expr: &Expr,
     context: &BehavioralDerivativeContext<'_>,
@@ -141,6 +143,7 @@ pub fn eval_behavioral_expr_with_derivative_at_boundary(
 /// that derivative is abandoned. A program's own source tree goes to its
 /// compiled kernel when one is installed and compiles the target's family.
 #[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn eval_behavioral_expr_with_derivative(
     expr: &Expr,
     context: &BehavioralDerivativeContext<'_>,
@@ -163,7 +166,35 @@ pub fn eval_behavioral_expr_with_derivative(
         }
         return result;
     }
+    #[cfg(feature = "vm-census")]
+    census_derivative_walk("expr derivative walk", expr, context);
     walk(expr, context)
+}
+
+/// Count a derivative walk, named by its target and why no kernel answered.
+#[cfg(feature = "vm-census")]
+#[track_caller]
+fn census_derivative_walk(
+    family: &'static str,
+    expr: &Expr,
+    context: &BehavioralDerivativeContext<'_>,
+) {
+    let target = match context.target {
+        DerivativeTarget::Time => "time target",
+        DerivativeTarget::Node(_) => "node target",
+        DerivativeTarget::Branch(_) => "branch target",
+        DerivativeTarget::PhysicalNode(_) => "physical node target",
+        DerivativeTarget::PhysicalBranch(_) => "physical branch target",
+        DerivativeTarget::NodeDirection(_) => "node direction target",
+    };
+    let reason = if context.program.kernel().is_none() {
+        "no kernel"
+    } else if !context.program.is_source(expr) {
+        "not the program's own tree"
+    } else {
+        "kernel declined"
+    };
+    rspice_veriloga_runtime::vm_census!(family, target, reason);
 }
 
 /// `expr`'s derivative toward each target of a physical event solve, as
@@ -173,6 +204,7 @@ pub fn eval_behavioral_expr_with_derivative(
 /// `context.target` is not read. A program's own source tree goes to its
 /// compiled kernel, which computes them all in one call.
 #[doc(hidden)]
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub fn physical_event_derivatives(
     expr: &Expr,
     context: &BehavioralDerivativeContext<'_>,
@@ -184,6 +216,8 @@ pub fn physical_event_derivatives(
     if compiled && context.expression_dialect != ExpressionDialect::Xyce {
         return;
     }
+    #[cfg(feature = "vm-census")]
+    census_derivative_walk("expr physical derivative walk", expr, context);
     let nodes = context.program.node_map.len();
     let branches = context.program.branch_map.len();
     for (index, derivative) in derivatives.iter_mut().enumerate() {

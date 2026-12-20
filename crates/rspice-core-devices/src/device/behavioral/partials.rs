@@ -155,6 +155,7 @@ impl AnalyticPartials {
     /// Compute every lane's partial at the inputs given. Afterwards
     /// [`Self::node`] and [`Self::branch`] answer for each input, or `None`
     /// when they have no answer and the caller must ask the per-input walk.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     pub(super) fn evaluate(
         &mut self,
         source: &Arc<Expr>,
@@ -163,6 +164,11 @@ impl AnalyticPartials {
         branch_values: &[Value],
         environment: BehavioralEnvironment,
     ) {
+        if compiled.kernel().is_some() {
+            rspice_veriloga_runtime::vm_census!("expr partials postfix walk: kernel declined");
+        } else {
+            rspice_veriloga_runtime::vm_census!("expr partials postfix walk: no kernel");
+        }
         self.filled = false;
         let node_lanes = node_values.len();
         let lanes = node_lanes + branch_values.len();
