@@ -557,6 +557,7 @@ fn build_model_plan_inner(
     };
     let plan = NativeModelPlan {
         one_step_dae_split_safe: false,
+        periodic_frame_defect: None,
         // The postfix route has always had an assignment pass of its own; this
         // field is the CFG route's, and this route never builds one.
         prelude: None,
@@ -4556,7 +4557,7 @@ fn mark_native_program_variable_reads(program: &NativeProgram, live: &mut [bool]
     }
 }
 
-fn native_assignment_root_is_externally_observable(name: &str) -> bool {
+pub(crate) fn native_assignment_root_is_externally_observable(name: &str) -> bool {
     !name.contains('@') && !name.starts_with("__guard")
 }
 

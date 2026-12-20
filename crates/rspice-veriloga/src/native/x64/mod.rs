@@ -465,6 +465,7 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
             prelude_slots: plan.prelude_slot_count(),
             assignment_coverage: plan.assignment_coverage,
             one_step_dae_split_safe: plan.one_step_dae_split_safe,
+            periodic_frame_defect: plan.periodic_frame_defect,
             noise,
         },
     )
@@ -581,6 +582,7 @@ pub(crate) fn emit_observation_image(
             prelude_slots: 0,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
             one_step_dae_split_safe: false,
+            periodic_frame_defect: None,
             noise: NativeNoiseEntries::default(),
         },
     )

@@ -32,8 +32,10 @@ use std::sync::OnceLock;
 /// 9 adds a call target for the multiaxis lookup table helper.
 /// 10 adds a call target for the framed periodic derivative helper, and a 9
 /// lowers a carried operator derivative without the column a periodic frame
-/// records it under.
-const STORED_IMAGE_FORMAT: u32 = 10;
+/// records it under. 11 records the operator derivative, if any, the image
+/// evaluates without its periodic column, and its CFG entries pass their
+/// columns too.
+const STORED_IMAGE_FORMAT: u32 = 11;
 
 /// A compiled native image another process can install.
 ///
@@ -81,6 +83,7 @@ pub(crate) struct StoredImageLayout {
     pub(crate) prelude_slots: usize,
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
     pub(crate) one_step_dae_split_safe: bool,
+    pub(crate) periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     pub(crate) noise: NativeNoiseEntries,
 }
 

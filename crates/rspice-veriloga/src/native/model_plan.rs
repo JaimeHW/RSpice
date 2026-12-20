@@ -8,9 +8,18 @@
 
 use super::assignment::NativeAssignment;
 use super::current_dependencies::JitCurrentDependencies;
+use super::expr::{FramedOperator, NativeOp, NativeProgram};
 use super::plan_program::PlanProgram;
 use super::{JitError, JitResult};
 use crate::codegen::CompiledModel;
+
+/// An operator derivative a plan evaluates without the column a periodic
+/// frame needs ([`NativeModelPlan::untagged_carried_derivative`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PeriodicFrameDefect {
+    pub(crate) operator: FramedOperator,
+    pub(crate) slot: u32,
+}
 
 /// The complete set of typed programs and dependency metadata one model
 /// compiles to.
@@ -30,6 +39,10 @@ use crate::codegen::CompiledModel;
 pub(crate) struct NativeModelPlan {
     /// Full-source equation proof, computed once per compiled model.
     pub(crate) one_step_dae_split_safe: bool,
+    /// The operator derivative, if any, this plan evaluates without the
+    /// column a periodic frame needs ([`Self::untagged_carried_derivative`]).
+    /// Only an analysis that installs a frame refuses the module over it.
+    pub(crate) periodic_frame_defect: Option<PeriodicFrameDefect>,
     /// The CFG route's assignment pass, when this plan has one.
     ///
     /// `None` for every postfix plan, which is what production compiles, so
@@ -166,6 +179,114 @@ pub(crate) struct NativePrelude {
 }
 
 impl NativeModelPlan {
+    /// The first operator derivative, in a program an evaluation under a
+    /// periodic frame runs, that does not pass the frame its column as
+    /// [`NativeOp::FramedDerivative`] does, at a site the frame may list.
+    ///
+    /// Both routes tag every such derivative as they lower it, so this finds
+    /// nothing unless a lowering path lost a column: a compiler defect. Such
+    /// a derivative would leave its term out of the frame's record, and so
+    /// out of the periodic solver's Jacobian.
+    ///
+    /// The noise programs are not walked: they run under the small-signal
+    /// tape, which every operator derivative answers before a frame.
+    pub(crate) fn untagged_carried_derivative(
+        &self,
+        model: &CompiledModel,
+    ) -> Option<PeriodicFrameDefect> {
+        let carried = model.periodic_derivative_slots().unwrap_or_default();
+        let defect = |op: NativeOp| {
+            let (operator, slot) = match op {
+                NativeOp::DdtDerivativeState(slot)
+                    if u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)) =>
+                {
+                    (FramedOperator::Ddt, slot)
+                }
+                NativeOp::IdtDerivativeState(slot) => (FramedOperator::Idt, slot),
+                NativeOp::LaplaceStateDerivative(slot) => (FramedOperator::Laplace, slot),
+                NativeOp::AbsDelayStateDerivative(slot) => (FramedOperator::AbsDelay, slot),
+                NativeOp::AbsDelayStateDerivativeMax(slot) => (FramedOperator::AbsDelayMax, slot),
+                NativeOp::AbsDelayStateMixedDerivative(slot) => {
+                    (FramedOperator::AbsDelayMixed, slot)
+                }
+                NativeOp::AbsDelayStateMixedDerivativeMax(slot) => {
+                    (FramedOperator::AbsDelayMixedMax, slot)
+                }
+                _ => return None,
+            };
+            Some(PeriodicFrameDefect {
+                operator,
+                slot: u32::try_from(slot).unwrap_or(u32::MAX),
+            })
+        };
+        let postfix = |program: &NativeProgram| program.ops().iter().find_map(|op| defect(*op));
+        let program = |program: &PlanProgram| match program {
+            PlanProgram::Postfix(program) => postfix(program),
+            PlanProgram::Blocks(program) => program
+                .ssa()
+                .instructions()
+                .iter()
+                .find_map(|instruction| defect(instruction.op())),
+        };
+        fn assignment_defect(
+            assignment: &NativeAssignment,
+            postfix: &dyn Fn(&NativeProgram) -> Option<PeriodicFrameDefect>,
+        ) -> Option<PeriodicFrameDefect> {
+            match assignment {
+                NativeAssignment::Direct { program, .. } => postfix(program),
+                NativeAssignment::Indexed { index, value, .. } => {
+                    postfix(index).or_else(|| postfix(value))
+                }
+                NativeAssignment::Loop { condition, body } => postfix(condition).or_else(|| {
+                    body.iter()
+                        .find_map(|inner| assignment_defect(inner, postfix))
+                }),
+                NativeAssignment::Task(task) => task.expressions().find_map(postfix),
+            }
+        }
+        // Named field by field, so a program added to the plan is a compile
+        // error here until it is walked or set aside.
+        let Self {
+            one_step_dae_split_safe: _,
+            periodic_frame_defect: _,
+            prelude,
+            assignments,
+            post_assignments,
+            parameter_defaults,
+            static_conditions,
+            stamp_values,
+            limiter_corrections,
+            jacobians,
+            reactive_jacobians,
+            noise_psd: _,
+            noise_exponents: _,
+            published_current_pairs: _,
+            current_dependencies: _,
+            assignment_coverage: _,
+            noise: _,
+        } = self;
+        prelude
+            .as_ref()
+            .and_then(|prelude| program(&prelude.program))
+            .or_else(|| {
+                assignments
+                    .iter()
+                    .chain(post_assignments)
+                    .find_map(|inner| assignment_defect(inner, &postfix))
+            })
+            .or_else(|| {
+                parameter_defaults
+                    .iter()
+                    .chain(static_conditions)
+                    .chain(limiter_corrections)
+                    .flatten()
+                    .chain(stamp_values)
+                    .chain(jacobians.iter().flatten())
+                    .chain(reactive_jacobians.iter().flatten())
+                    .find_map(program)
+            })
+    }
+
     /// How many `f64` prelude slots an evaluation of this plan writes.
     pub(crate) fn prelude_slot_count(&self) -> usize {
         self.prelude

@@ -100,6 +100,13 @@ mod math_sharing;
 ))]
 mod mir_postfix;
 mod model;
+#[cfg(all(
+    test,
+    feature = "native",
+    feature = "rust-codegen",
+    target_arch = "x86_64"
+))]
+mod periodic_tag_census;
 pub(crate) mod runtime;
 #[cfg(all(
     test,

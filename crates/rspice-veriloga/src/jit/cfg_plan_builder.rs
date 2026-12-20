@@ -4,7 +4,7 @@
 //! flat postfix stream. This is the second constructor: the same
 //! [`NativeModelPlan`], with `stamp_values`, `jacobians`, `reactive_jacobians`,
 //! `noise_psd` and `noise_exponents` lowered instead from the canonical CFG
-//! through [`lower_cfg_function`] and [`scalarize_lanes`], adopted as
+//! through [`lower_cfg_function_with_columns`] and [`scalarize_lanes`], adopted as
 //! [`PlanProgram::Blocks`].
 //!
 //! # The plan has an assignment pass of its own
@@ -202,7 +202,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::cfg_lanes::scalarize_lanes;
 use super::cfg_prelude::{CfgPrelude, LiveCurrentTaint, VariablePublications, slot_read_program};
-use super::cfg_program::{CfgRuntimeBindings, lower_cfg_function};
+use super::cfg_program::{
+    CfgRuntimeBindings, PeriodicColumns, UNTAGGED_PERIODIC_DERIVATIVE,
+    lower_cfg_function_with_columns,
+};
 use super::expr::NativeOp;
 use super::model_plan::{NativeModelPlan, NativePrelude};
 use super::plan_builder::{
@@ -220,7 +223,7 @@ use crate::canonical_ir::state::{CanonicalStateOperator, CanonicalStateSite};
 use crate::canonical_ir::{
     AdSeed, CanonicalIrArtifact, CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction,
     CfgStateAllocation, CfgTerminator, CfgValue, CfgValueKind, CfgValueType, MirModel, ValueId,
-    differentiate, prune_cfg_to_outputs,
+    differentiate,
 };
 use crate::codegen::state_renumbering::StateSlotMapping;
 use crate::codegen::{ColumnAxis, CompiledModel};
@@ -248,7 +251,7 @@ pub(crate) enum CfgPlanRefusal {
     Scalarize,
     /// A value the plan needs has no scalar after lane scalarization.
     NoScalar,
-    /// [`lower_cfg_function`] refused an entry: the W-C refusal classes.
+    /// [`lower_cfg_function_with_columns`] refused an entry: the W-C refusal classes.
     Lowering,
     /// The shipped model and the CFG disagree about how many equations the
     /// module has, so no entry can be paired with the residual it belongs to.
@@ -286,7 +289,7 @@ pub(crate) enum CfgPlanRefusal {
     /// The one refusal that does *not* take the module down: the plan is built
     /// without a prelude and every entry keeps the cone it has always had, so
     /// this is a size refusal rather than a correctness one. It reaches the
-    /// caller only through [`CfgPrelude::build`]; the plan builder catches it
+    /// caller only through [`CfgPrelude::build_with_variables`]; the plan builder catches it
     /// by class and records it in [`CfgPlanReport::prelude_live_current`].
     ///
     /// A value read through a `ContributedCurrent` leaf is normally kept off the
@@ -832,7 +835,7 @@ fn process_is_unconditional(function: &CfgFunction, active: ValueId) -> bool {
 /// A straight-line copy of `function` carrying every value `roots` reads.
 ///
 /// A site value is defined in the block the source was written in, which a
-/// guard may keep off the path to the exit. [`lower_cfg_function`] returns the
+/// guard may keep off the path to the exit. [`lower_cfg_function_with_columns`] returns the
 /// value its exit block holds, so it cannot be asked for one defined under a
 /// branch. This builds the function that *can* be asked: one block, the cones
 /// of `roots` in an order that defines each value before it is read, and a
@@ -989,18 +992,6 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         return Err(refuse(
             CfgPlanRefusal::Lowering,
             "limiter correction requires the postfix executable plan".into(),
-        ));
-    }
-    // A periodic solver's frame reads the column each operator derivative
-    // differentiates along, which this route's lanes do not carry yet; the
-    // postfix plan does. A model only this route compiles keeps the
-    // interpreter under a frame instead.
-    if model.row_charges.is_none()
-        && !crate::device::VerilogADevice::periodic_operator_sites_of(model).is_empty()
-    {
-        return Err(refuse(
-            CfgPlanRefusal::Lowering,
-            "operator sites a periodic solver carries require the postfix executable plan".into(),
         ));
     }
 
@@ -1178,13 +1169,15 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     // three steps: prune to the output, lower, adopt through the module's slot
     // mapping.
     let lower = |function: &CfgFunction,
+                 columns: &PeriodicColumns,
                  output: ValueId,
                  entry: CfgPlanEntry,
                  report: &mut CfgPlanReport|
      -> Result<PlanProgram, CfgPlanRefused> {
-        let (pruned, outputs) = prune_cfg_to_outputs(function, &[output]);
-        let program = lower_cfg_function(&pruned, outputs[0], &state, &bindings)
-            .map_err(|error| refuse(CfgPlanRefusal::Lowering, format!("{entry}: {error}")))?;
+        let (pruned, outputs, columns) = columns.prune(function, &[output]);
+        let program =
+            lower_cfg_function_with_columns(&pruned, outputs[0], &state, &bindings, &columns)
+                .map_err(|error| refuse(CfgPlanRefusal::Lowering, format!("{entry}: {error}")))?;
         let instructions = program.instructions().len();
         if report
             .largest_entry
@@ -1224,6 +1217,15 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         }
         Ok(lane)
     };
+    let columns = periodic_columns(
+        model,
+        &artifact.mir,
+        &scalarized,
+        &state,
+        &column_lanes,
+        correction_lane,
+    );
+    let no_columns = PeriodicColumns::default();
 
     // ---- stamp values and Jacobians ------------------------------------
     //
@@ -1440,13 +1442,15 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         None
     } else {
         let built = if candidate_publications.is_empty() && task_effects.is_empty() {
-            CfgPrelude::build(
+            CfgPrelude::build_with_variables(
                 module.as_str(),
                 prelude_function,
                 &prelude_entries,
                 &state,
                 &bindings,
                 &slots,
+                VariablePublications::default(),
+                &columns,
             )
         } else {
             CfgPrelude::build_with_variables(
@@ -1461,6 +1465,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
                     count: model.num_variables,
                     effects: &task_effects,
                 },
+                &columns,
             )
         };
         match built {
@@ -1499,8 +1504,8 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         entries.clone()
     };
     let deferred_outputs: Vec<ValueId> = deferred.iter().map(|(_, value)| *value).collect();
-    let (deferred_function, deferred_mapped) =
-        prune_cfg_to_outputs(&scalarized.function, &deferred_outputs);
+    let (deferred_function, deferred_mapped, deferred_columns) =
+        columns.prune(&scalarized.function, &deferred_outputs);
     let deferred_values: HashMap<CfgPlanEntry, ValueId> = deferred
         .iter()
         .map(|(entry, _)| *entry)
@@ -1527,7 +1532,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
                 format!("{entry} has neither a prelude slot nor a cone"),
             )
         })?;
-        lower(&deferred_function, output, entry, report)
+        lower(&deferred_function, &deferred_columns, output, entry, report)
     };
 
     let mut stamp_values = Vec::with_capacity(model.stamp_programs.len());
@@ -1673,7 +1678,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
                 };
                 if let Some((function, value)) = hoisted {
                     report.noise_hoisted += 1;
-                    match lower(function, value, entry, report) {
+                    match lower(function, &no_columns, value, entry, report) {
                         Ok(program) => return Ok(program),
                         Err(primal) if primal.class != CfgPlanRefusal::Lowering => {
                             return Err(primal);
@@ -1688,7 +1693,13 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
                                     .as_ref()
                                     .filter(|function| function.pins(resolved))
                             {
-                                let program = lower(&function.function, resolved, entry, report)?;
+                                let program = lower(
+                                    &function.function,
+                                    &no_columns,
+                                    resolved,
+                                    entry,
+                                    report,
+                                )?;
                                 report.noise_from_differentiated += 1;
                                 return Ok(program);
                             }
@@ -1699,13 +1710,14 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
                 if magnitude.guarded {
                     report.noise_guarded_reads.push(entry);
                 }
-                match lower(&cfg.function, magnitude.exit, entry, report) {
+                match lower(&cfg.function, &no_columns, magnitude.exit, entry, report) {
                     Ok(program) => Ok(program),
                     Err(primal) if primal.class == CfgPlanRefusal::Lowering => {
                         let Some(resolved) = scalarized.scalar(magnitude.exit) else {
                             return Err(primal);
                         };
-                        let program = lower(&scalarized.function, resolved, entry, report)?;
+                        let program =
+                            lower(&scalarized.function, &no_columns, resolved, entry, report)?;
                         report.noise_from_differentiated += 1;
                         Ok(program)
                     }
@@ -2105,22 +2117,91 @@ pub(crate) fn build_default_model_plan_reported(
     Ok((plan, refused))
 }
 
-/// The plan's evaluation, on the CFG route or the postfix fallback.
+/// The column each carried operator derivative of `scalarized` differentiates
+/// along: the unknown of the derivative lane it was split from, numbered as
+/// the interpreter numbers a Jacobian column, or none for the limiter
+/// correction. A value whose lane no solver column leads gets no column, and
+/// the lowering refuses it ([`UNTAGGED_PERIODIC_DERIVATIVE`]).
+fn periodic_columns(
+    model: &CompiledModel,
+    mir: &MirModel,
+    scalarized: &super::cfg_lanes::ScalarLanes,
+    state: &CfgStateAllocation,
+    column_lanes: &ShippedColumnLanes,
+    correction_lane: Option<usize>,
+) -> PeriodicColumns {
+    use crate::vm::{PeriodicOperatorAxis as Axis, encode_column};
+
+    let carried = model.periodic_derivative_slots().unwrap_or_default();
+    let carried_site = |kind: &CfgValueKind| match kind {
+        CfgValueKind::DdtDerivative { operator, .. } => state
+            .slot(*operator)
+            .is_some_and(|slot| carried.contains(&slot)),
+        CfgValueKind::IntegralDerivative { wrap: None, .. } => true,
+        _ => false,
+    };
+    let mut lane_columns: HashMap<usize, f64> = (0..mir.nodes.len())
+        .map(|node| (node, encode_column(Some(Axis::Node(node)))))
+        .collect();
+    for branch in 0..model.branch_sources.len() {
+        if let Some(lane) = column_lanes.lane(&ColumnAxis::Branch(branch)) {
+            lane_columns.insert(lane, encode_column(Some(Axis::Branch(branch))));
+        }
+    }
+    if let Some(lane) = correction_lane {
+        lane_columns.insert(lane, encode_column(None));
+    }
+    PeriodicColumns::framed(
+        carried,
+        scalarized
+            .operator_lanes()
+            .iter()
+            .filter(|(value, _)| carried_site(&scalarized.function.value(*value).kind))
+            .filter_map(|&(value, lane)| {
+                Some((value, *lane_columns.get(&usize::try_from(lane).ok()?)?))
+            })
+            .collect(),
+    )
+}
+
+/// The plan's evaluation, on the CFG route or the postfix fallback, with the
+/// operator derivative, if any, it would evaluate under a periodic frame
+/// without its column.
 fn build_evaluation_plan(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
 ) -> JitResult<(NativeModelPlan, Option<CfgPlanRefused>)> {
-    match build_model_plan_from_canonical_cfg(model, artifact) {
-        Ok(built) => Ok((built.plan, None)),
+    let (mut plan, refused) = match build_model_plan_from_canonical_cfg(model, artifact) {
+        // The postfix plan tags every carried derivative it lowers, so a CFG
+        // plan that left one untagged hands the model over to it.
+        Ok(built) if model.row_charges.is_none() => {
+            match built.plan.untagged_carried_derivative(model) {
+                None => (built.plan, None),
+                Some(defect) => (
+                    build_model_plan_with_canonical_ir(model, artifact)?,
+                    Some(CfgPlanRefused {
+                        module: model.name.to_string(),
+                        class: CfgPlanRefusal::Lowering,
+                        detail: format!(
+                            "{:?} derivative at state slot {}: {UNTAGGED_PERIODIC_DERIVATIVE}",
+                            defect.operator, defect.slot
+                        ),
+                    }),
+                ),
+            }
+        }
+        Ok(built) => (built.plan, None),
         // A routed model's contributions integrate their own charges through
         // the canonical rewrite, which the postfix plan, lowered from the
         // bytecode, has no spelling for.
-        Err(refused) if model.row_charges.is_some() => Err(refused.into()),
-        Err(refused) => {
-            let plan = build_model_plan_with_canonical_ir(model, artifact)?;
-            Ok((plan, Some(refused)))
-        }
-    }
+        Err(refused) if model.row_charges.is_some() => return Err(refused.into()),
+        Err(refused) => (
+            build_model_plan_with_canonical_ir(model, artifact)?,
+            Some(refused),
+        ),
+    };
+    plan.periodic_frame_defect = plan.untagged_carried_derivative(model);
+    Ok((plan, refused))
 }
 
 fn read_set(entries: &[PlanProgram], read: fn(&PlanProgram) -> &[usize]) -> Vec<Vec<usize>> {

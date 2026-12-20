@@ -28,6 +28,11 @@ pub(crate) enum WasmJitExecutableEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WasmJitExecutable {
     one_step_dae_split_safe: bool,
+    #[cfg_attr(
+        not(all(not(feature = "native"), target_arch = "wasm32")),
+        allow(dead_code)
+    )]
+    periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     cache_key: String,
     assignment_coverage: NativeAssignmentCoverage,
     /// The module assignment pass, when it has steps to run.
@@ -74,12 +79,23 @@ impl WasmJitExecutable {
         self.one_step_dae_split_safe
     }
 
+    /// The operator derivative, if any, this code evaluates without the
+    /// column a periodic frame needs (see
+    /// `NativeModelPlan::untagged_carried_derivative`).
+    #[cfg(all(not(feature = "native"), target_arch = "wasm32"))]
+    pub(crate) fn periodic_frame_defect(
+        &self,
+    ) -> Option<crate::jit::model_plan::PeriodicFrameDefect> {
+        self.periodic_frame_defect
+    }
+
     pub(crate) fn from_artifact(
         model: &CompiledModel,
         artifact: &WasmJitModelArtifact,
     ) -> WasmJitResult<Self> {
         let mut executable = Self {
             one_step_dae_split_safe: artifact.one_step_dae_split_safe,
+            periodic_frame_defect: artifact.periodic_frame_defect,
             cache_key: artifact.cache_key().to_owned(),
             assignment_coverage: artifact.assignment_coverage,
             assignment_export: artifact.assignment_export().map(str::to_owned),

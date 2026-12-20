@@ -99,8 +99,8 @@ use crate::canonical_ir::{
     MirModel, NodeId, ValueId as CfgValueId,
 };
 use crate::jit::expr::{
-    BinaryMathOp, BranchUnknownRuntimeMapping, CompareOp, ExtremumOp, LogicalOp, NativeOp,
-    UnaryMathOp, VoltageNode,
+    BinaryMathOp, BranchUnknownRuntimeMapping, CompareOp, ExtremumOp, FramedOperator, LogicalOp,
+    NativeOp, UnaryMathOp, VoltageNode,
 };
 use crate::jit::ssa::{
     BlockId, BuilderTerminator, BuilderValue, Program, ProgramBuilder, ValueType,
@@ -207,6 +207,84 @@ impl CfgRuntimeBindings {
     }
 }
 
+/// The column each operator derivative of one CFG function differentiates
+/// along at a site a periodic solver carries, encoded as compiled code passes
+/// it ([`crate::vm::encode_column`]).
+///
+/// The interpreter knows the column from the program it runs; the CFG route
+/// knows it from the derivative lane a value was scalarized from. A function
+/// lowered under a frame passes every carried derivative its column or is
+/// refused ([`UNTAGGED_PERIODIC_DERIVATIVE`]); the default is a function no
+/// frame ever runs, the noise programs', whose derivatives lower to the
+/// operators' own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PeriodicColumns {
+    /// The `ddt` state slots a periodic solver carries; `None` when no frame
+    /// runs the function.
+    carried: Option<std::collections::HashSet<u32>>,
+    columns: std::collections::HashMap<CfgValueId, f64>,
+}
+
+/// Why the CFG route refuses a function that would differentiate a carried
+/// operator site without the column a periodic frame records it under.
+pub(crate) const UNTAGGED_PERIODIC_DERIVATIVE: &str =
+    "carried operator derivative has no periodic column";
+
+impl PeriodicColumns {
+    /// Columns for a function a periodic frame may run.
+    pub(crate) fn framed(
+        carried: &[u32],
+        columns: std::collections::HashMap<CfgValueId, f64>,
+    ) -> Self {
+        Self {
+            carried: Some(carried.iter().copied().collect()),
+            columns,
+        }
+    }
+
+    /// The column a derivative of `operator` at `slot` passes: `Ok(None)`
+    /// when no frame carries the site, and `Err(())` when one does and the
+    /// value has no column.
+    fn framed_column(
+        &self,
+        value: CfgValueId,
+        operator: FramedOperator,
+        slot: usize,
+    ) -> Result<Option<f64>, ()> {
+        let Some(carried) = &self.carried else {
+            return Ok(None);
+        };
+        let framed = match operator {
+            FramedOperator::Ddt => u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)),
+            _ => true,
+        };
+        if !framed {
+            return Ok(None);
+        }
+        self.columns.get(&value).copied().map(Some).ok_or(())
+    }
+
+    /// [`crate::canonical_ir::prune_cfg_to_outputs`], with the columns of the
+    /// values that survive it renumbered alongside them.
+    pub(crate) fn prune(
+        &self,
+        function: &CfgFunction,
+        outputs: &[CfgValueId],
+    ) -> (CfgFunction, Vec<CfgValueId>, Self) {
+        let tracked: Vec<CfgValueId> = self.columns.keys().copied().collect();
+        let (pruned, outputs, moved) = crate::canonical_ir::cfg_opt::prune_to_outputs_with_tracking(
+            function, outputs, &tracked,
+        );
+        let columns = tracked
+            .iter()
+            .zip(moved)
+            .filter_map(|(old, new)| Some((new?, self.columns[old])))
+            .collect();
+        let carried = self.carried.clone();
+        (pruned, outputs, Self { carried, columns })
+    }
+}
+
 /// What a lowered CFG function does with the values it was pruned to.
 ///
 /// One lowering, two publications. A plan entry is pruned to a single value
@@ -236,20 +314,46 @@ pub(crate) enum CfgOutputs<'a> {
 /// The caller prunes: [`crate::canonical_ir::prune_cfg_to_outputs`] already
 /// exists, knows the CFG's own dead-code rules, and returns the renumbered
 /// output, so doing it here would be a second implementation of it.
+///
+/// Each operator derivative `columns` names is passed its column.
+pub(crate) fn lower_cfg_function_with_columns(
+    function: &CfgFunction,
+    output: CfgValueId,
+    state: &CfgStateAllocation,
+    bindings: &CfgRuntimeBindings,
+    columns: &PeriodicColumns,
+) -> JitResult<Program> {
+    lower_cfg_outputs(
+        function,
+        CfgOutputs::Returned(output),
+        state,
+        bindings,
+        columns,
+    )
+}
+
+/// [`lower_cfg_function_with_columns`] with no columns.
+#[cfg(test)]
 pub(crate) fn lower_cfg_function(
     function: &CfgFunction,
     output: CfgValueId,
     state: &CfgStateAllocation,
     bindings: &CfgRuntimeBindings,
 ) -> JitResult<Program> {
-    lower_cfg_outputs(function, CfgOutputs::Returned(output), state, bindings)
+    lower_cfg_function_with_columns(
+        function,
+        output,
+        state,
+        bindings,
+        &PeriodicColumns::default(),
+    )
 }
 
 /// Lower `function`, pruned to every published value, as one program that
 /// writes each of them into its prelude slot.
 ///
 /// The same lowering, the same hoisting and the same refusals: only the
-/// publication differs, which is why this extends [`lower_cfg_function`]
+/// publication differs, which is why this extends [`lower_cfg_function_with_columns`]
 /// rather than forking it. A slot whose value is computed on a block that runs
 /// conditionally, or once per iteration of a loop, is refused by [`Program`]'s
 /// own effect discipline — the rule that already governs every analog
@@ -259,6 +363,7 @@ pub(crate) fn lower_cfg_function_to_prelude_slots(
     publications: &[(CfgValueId, usize)],
     state: &CfgStateAllocation,
     bindings: &CfgRuntimeBindings,
+    columns: &PeriodicColumns,
 ) -> JitResult<Program> {
     lower_cfg_outputs(
         function,
@@ -269,6 +374,7 @@ pub(crate) fn lower_cfg_function_to_prelude_slots(
         },
         state,
         bindings,
+        columns,
     )
 }
 
@@ -289,6 +395,7 @@ pub(crate) fn lower_cfg_function_to_variables(
         },
         state,
         bindings,
+        &PeriodicColumns::default(),
     )
 }
 
@@ -299,6 +406,7 @@ pub(crate) fn lower_cfg_function_to_publications(
     variable_count: usize,
     state: &CfgStateAllocation,
     bindings: &CfgRuntimeBindings,
+    columns: &PeriodicColumns,
 ) -> JitResult<Program> {
     lower_cfg_outputs(
         function,
@@ -309,6 +417,7 @@ pub(crate) fn lower_cfg_function_to_publications(
         },
         state,
         bindings,
+        columns,
     )
 }
 
@@ -317,6 +426,7 @@ fn lower_cfg_outputs(
     outputs: CfgOutputs<'_>,
     state: &CfgStateAllocation,
     bindings: &CfgRuntimeBindings,
+    columns: &PeriodicColumns,
 ) -> JitResult<Program> {
     // A prefix count validates each indexed range in constant time. Scalar-only
     // models do not need this auxiliary table.
@@ -339,6 +449,7 @@ fn lower_cfg_outputs(
         state,
         bindings,
         missing_event_bindings,
+        columns,
     }
     .run(outputs)
 }
@@ -348,6 +459,7 @@ struct Lowerer<'a> {
     state: &'a CfgStateAllocation,
     bindings: &'a CfgRuntimeBindings,
     missing_event_bindings: Vec<usize>,
+    columns: &'a PeriodicColumns,
 }
 
 impl Lowerer<'_> {
@@ -1310,7 +1422,19 @@ impl Lowerer<'_> {
                 let slot = self.state_slot(*operator, CanonicalStateOperator::Ddt)?;
                 let primal = operand(*primal)?;
                 let input = operand(*input_derivative)?;
-                push(NativeOp::DdtDerivativeState(slot), &[primal, input])
+                match self.periodic_column(value, FramedOperator::Ddt, slot)? {
+                    Some(column) => {
+                        let column = push(NativeOp::Const(column), &[])?;
+                        push(
+                            NativeOp::FramedDerivative {
+                                operator: FramedOperator::Ddt,
+                                slot,
+                            },
+                            &[primal, input, column],
+                        )
+                    }
+                    None => push(NativeOp::DdtDerivativeState(slot), &[primal, input]),
+                }
             }
             CfgValueKind::IdtMod {
                 operator,
@@ -1349,6 +1473,17 @@ impl Lowerer<'_> {
                     push(
                         NativeOp::IdtModDerivativeState(slot),
                         &[primal, modulus, offset, input, ic, derivative],
+                    )
+                } else if let Some(column) =
+                    self.periodic_column(value, FramedOperator::Idt, slot)?
+                {
+                    let column = push(NativeOp::Const(column), &[])?;
+                    push(
+                        NativeOp::FramedDerivative {
+                            operator: FramedOperator::Idt,
+                            slot,
+                        },
+                        &[primal, input, ic, column],
                     )
                 } else {
                     push(NativeOp::IdtDerivativeState(slot), &[primal, input, ic])
@@ -1626,6 +1761,24 @@ impl Lowerer<'_> {
 
     /// The runtime record a CFG operator owns, or the refusal
     /// [`CfgStateAllocation`] would give for it.
+    /// [`PeriodicColumns::framed_column`], refusing a carried derivative
+    /// with no column.
+    fn periodic_column(
+        &self,
+        value: CfgValueId,
+        operator: FramedOperator,
+        slot: usize,
+    ) -> JitResult<Option<f64>> {
+        self.columns
+            .framed_column(value, operator, slot)
+            .map_err(|()| {
+                self.refuse(format!(
+                    "{operator:?} derivative {value} at state slot {slot}: \
+                     {UNTAGGED_PERIODIC_DERIVATIVE}"
+                ))
+            })
+    }
+
     fn state_slot(
         &self,
         operator: crate::canonical_ir::ExprId,
@@ -2527,8 +2680,14 @@ pub(crate) mod tests {
             crate::canonical_ir::prune_cfg_to_outputs(&cfg.function, &cfg.residuals);
         let bindings = bindings(1);
         let state = empty_state();
-        super::lower_cfg_function_to_prelude_slots(&function, &[(values[0], 0)], &state, &bindings)
-            .expect("guarded loop in prelude");
+        super::lower_cfg_function_to_prelude_slots(
+            &function,
+            &[(values[0], 0)],
+            &state,
+            &bindings,
+            &Default::default(),
+        )
+        .expect("guarded loop in prelude");
         lower_cfg_function(&function, values[0], &state, &bindings)
             .expect("guarded loop in value program")
     }

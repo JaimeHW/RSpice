@@ -118,6 +118,7 @@ fn lower(
         model.num_variables + outputs.len(),
         &state,
         &bindings,
+        &Default::default(),
     )
     .map_err(|error| error.to_string())?;
     let slots = StateSlotMapping::build(model, &artifact.hir, &artifact.mir);

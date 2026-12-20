@@ -15,7 +15,7 @@
 //! [`CfgFunction`] carrying no packed value at all — one the CFG's own
 //! [`validate`](CfgFunction::validate) accepts, the reference interpreter
 //! evaluates, [`prune_to_outputs`](crate::canonical_ir::prune_cfg_to_outputs)
-//! slices, and [`lower_cfg_function`](super::cfg_program::lower_cfg_function)
+//! slices, and [`lower_cfg_function_with_columns`](super::cfg_program::lower_cfg_function_with_columns)
 //! lowers with no knowledge that a lane ever existed.
 //!
 //! # Why this is the shape the CFG already has
@@ -83,9 +83,17 @@ pub(crate) struct ScalarLanes {
     /// [`CfgValueKind::LaneExtract`] read-out included: an extract emits no
     /// value of its own, so what is recorded for it is the lane it names.
     plain: Vec<Option<ValueId>>,
+    /// Each scalarized `ddt` or integral derivative, with the lane it took.
+    operator_lanes: Vec<(ValueId, u32)>,
 }
 
 impl ScalarLanes {
+    /// Each scalarized `ddt` or integral derivative, with the derivative lane
+    /// it took: the unknown a periodic frame records it along.
+    pub(crate) fn operator_lanes(&self) -> &[(ValueId, u32)] {
+        &self.operator_lanes
+    }
+
     /// Where a source value ended up.
     ///
     /// Total over the scalars, which is what a caller holding a residual or a
@@ -120,6 +128,7 @@ struct Scalarizer<'a> {
     /// unequal to.
     constants: HashMap<u64, ValueId>,
     zero: ValueId,
+    operator_lanes: Vec<(ValueId, u32)>,
 }
 
 impl<'a> Scalarizer<'a> {
@@ -138,6 +147,7 @@ impl<'a> Scalarizer<'a> {
             lanes: HashMap::new(),
             constants,
             zero,
+            operator_lanes: Vec::new(),
         }
     }
 
@@ -170,6 +180,7 @@ impl<'a> Scalarizer<'a> {
         Ok(ScalarLanes {
             function,
             plain: self.plain,
+            operator_lanes: self.operator_lanes,
         })
     }
 
@@ -317,10 +328,18 @@ impl<'a> Scalarizer<'a> {
                     ) {
                         continue;
                     }
+                    let operator = matches!(
+                        source.kind,
+                        CfgValueKind::DdtDerivative { .. }
+                            | CfgValueKind::IntegralDerivative { .. }
+                    );
                     for lane in shape.iter().copied() {
                         let kind = self.lane_kind(source, lane)?;
                         let id = self.lane_of(source.id, lane, 0)?;
                         self.values[usize::from(id)].kind = kind;
+                        if operator {
+                            self.operator_lanes.push((id, lane));
+                        }
                     }
                 }
             }

@@ -53,14 +53,13 @@
 
 use std::collections::HashMap;
 
-use crate::canonical_ir::{
-    CfgFunction, CfgStateAllocation, CfgTerminator, CfgValueKind, ValueId, prune_cfg_to_outputs,
-};
+use crate::canonical_ir::{CfgFunction, CfgStateAllocation, CfgTerminator, CfgValueKind, ValueId};
 use crate::codegen::state_renumbering::StateSlotMapping;
 use crate::jit::JitResult;
 use crate::jit::cfg_plan_builder::{CfgPlanEntry, CfgPlanRefusal, CfgPlanRefused};
 use crate::jit::cfg_program::{
-    CfgRuntimeBindings, lower_cfg_function_to_prelude_slots, lower_cfg_function_to_publications,
+    CfgRuntimeBindings, PeriodicColumns, lower_cfg_function_to_prelude_slots,
+    lower_cfg_function_to_publications,
 };
 use crate::jit::expr::NativeOp;
 use crate::jit::plan_program::{BlockProgram, PlanProgramRef};
@@ -95,7 +94,7 @@ use crate::jit::ssa::{BlockId, BuilderTerminator, Program, ProgramBuilder, Value
 /// deciding it here would refuse a prelude over a branch the union never
 /// reaches. [`Self::taints_control_flow`] therefore only *reports* that the
 /// function has such a branch; what decides it is the guard in
-/// [`CfgPrelude::build`], read off the operations the prelude actually emitted,
+/// [`CfgPrelude::build_with_variables`], read off the operations the prelude actually emitted,
 /// and a prelude that trips it is dropped rather than taking the module down.
 #[derive(Debug, Clone)]
 pub(crate) struct LiveCurrentTaint {
@@ -215,15 +214,14 @@ pub(crate) struct VariablePublications<'a> {
 }
 
 impl CfgPrelude {
-    /// Build the prelude for `entries`, which are `(entry, output value)` pairs
-    /// taken from the *same* `function` every entry would otherwise be sliced
-    /// out of.
-    ///
-    /// One prune, one lowering, one hoist decision per analog-operator site.
-    /// The union prune is a single linear walk over the body — measured at
-    /// 0.0–0.1 s on every shipped module, including asmhemt's 91,461-instruction
-    /// body — so building the prelude costs strictly less than building the
-    /// first entry cone did.
+    /// [`Self::build_with_variables`] with no variable publications, for a
+    /// function no periodic frame runs.
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "rust-codegen",
+        target_arch = "x86_64"
+    ))]
     pub(crate) fn build(
         module: &str,
         function: &CfgFunction,
@@ -240,9 +238,20 @@ impl CfgPrelude {
             bindings,
             state_slots,
             VariablePublications::default(),
+            &PeriodicColumns::default(),
         )
     }
 
+    /// Build the prelude for `entries`, which are `(entry, output value)` pairs
+    /// taken from the *same* `function` every entry would otherwise be sliced
+    /// out of, publishing `variables` and passing each carried operator
+    /// derivative the column `columns` names.
+    ///
+    /// One prune, one lowering, one hoist decision per analog-operator site.
+    /// The union prune is a single linear walk over the body — measured at
+    /// 0.0–0.1 s on every shipped module, including asmhemt's 91,461-instruction
+    /// body — so building the prelude costs strictly less than building the
+    /// first entry cone did.
     pub(crate) fn build_with_variables(
         module: &str,
         function: &CfgFunction,
@@ -251,6 +260,7 @@ impl CfgPrelude {
         bindings: &CfgRuntimeBindings,
         state_slots: &StateSlotMapping,
         variables: VariablePublications<'_>,
+        columns: &PeriodicColumns,
     ) -> Result<Self, CfgPlanRefused> {
         let refuse = |class: CfgPlanRefusal, detail: String| CfgPlanRefused {
             module: module.to_owned(),
@@ -289,7 +299,7 @@ impl CfgPrelude {
         // Prune to every output at once. This is the union the census names as
         // the numerator of the fix, and taking it here is what makes the whole
         // prelude one slice rather than one slice per entry.
-        let (mut pruned, pruned_outputs) = prune_cfg_to_outputs(function, &outputs);
+        let (mut pruned, pruned_outputs, columns) = columns.prune(function, &outputs);
         if !variables.effects.is_empty() {
             super::cfg_task_dispatch::guard_task_only_computations(
                 &mut pruned,
@@ -314,7 +324,7 @@ impl CfgPrelude {
             .zip(variables.values.iter().map(|(_, slot)| *slot))
             .collect();
         let program = if variable_publications.is_empty() {
-            lower_cfg_function_to_prelude_slots(&pruned, &publications, state, bindings)
+            lower_cfg_function_to_prelude_slots(&pruned, &publications, state, bindings, &columns)
         } else {
             lower_cfg_function_to_publications(
                 &pruned,
@@ -323,6 +333,7 @@ impl CfgPrelude {
                 variables.count,
                 state,
                 bindings,
+                &columns,
             )
         }
         .map_err(|error| refuse(CfgPlanRefusal::Lowering, format!("prelude: {error}")))?;

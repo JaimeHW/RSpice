@@ -1056,6 +1056,10 @@ pub struct VerilogADevice {
     /// fails if a complete native image cannot be produced.
     #[cfg(feature = "native")]
     native_model: std::sync::Arc<NativeModel>,
+    /// The canonical artifact, kept only so the frame oracle can observe a
+    /// CFG image's variables as a reader would.
+    #[cfg(feature = "frame-oracle")]
+    frame_oracle_artifact: Option<std::sync::Arc<CanonicalIrArtifact>>,
     /// Dense semantic export table for the worker-installed secondary module.
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     wasm_jit_model: std::sync::Arc<WasmJitExecutable>,
@@ -1130,6 +1134,8 @@ impl Clone for VerilogADevice {
             dynamic_charge_third_back,
             dynamic_charge_rotation_scratch,
             ddt_intervals,
+            #[cfg(feature = "frame-oracle")]
+            frame_oracle_artifact,
         } = self;
         Self {
             one_step_dae_split_safe: one_step_dae_split_safe.clone(),
@@ -1171,6 +1177,8 @@ impl Clone for VerilogADevice {
             dynamic_charge_third_back: dynamic_charge_third_back.clone(),
             dynamic_charge_rotation_scratch: dynamic_charge_rotation_scratch.clone(),
             ddt_intervals: *ddt_intervals,
+            #[cfg(feature = "frame-oracle")]
+            frame_oracle_artifact: frame_oracle_artifact.clone(),
         }
     }
 
@@ -1215,6 +1223,8 @@ impl Clone for VerilogADevice {
             dynamic_charge_third_back,
             dynamic_charge_rotation_scratch,
             ddt_intervals,
+            #[cfg(feature = "frame-oracle")]
+            frame_oracle_artifact,
         } = source;
         self.one_step_dae_split_safe
             .clone_from(one_step_dae_split_safe);
@@ -1260,6 +1270,8 @@ impl Clone for VerilogADevice {
         self.dynamic_charge_rotation_scratch
             .clone_from(dynamic_charge_rotation_scratch);
         self.ddt_intervals = *ddt_intervals;
+        #[cfg(feature = "frame-oracle")]
+        self.frame_oracle_artifact.clone_from(frame_oracle_artifact);
     }
 }
 
@@ -3430,6 +3442,10 @@ impl VerilogADevice {
             named_limiter_slots: std::sync::OnceLock::new(),
             #[cfg(feature = "native")]
             native_model,
+            #[cfg(feature = "frame-oracle")]
+            frame_oracle_artifact: shared_artifact.cloned().or_else(|| {
+                canonical_artifact.map(|artifact| std::sync::Arc::new(artifact.clone()))
+            }),
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm_jit_model,
             prev_discontinuity: false,
@@ -5580,31 +5596,54 @@ impl VerilogADevice {
                 self.model.name
             )));
         }
+        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+        self.refuse_periodic_frame_defect()?;
         let columns: std::sync::Arc<[Option<crate::vm::PeriodicOperatorAxis>]> = self
             .model
             .variable_names
             .iter()
             .map(|name| crate::vm::assignment_column(name))
             .collect();
-        let mut frame = crate::vm::PeriodicOperatorFrame::new(sites.into(), columns);
-        frame.set_interpreted(!self.compiled_code_frames_operator_sites());
+        let frame = crate::vm::PeriodicOperatorFrame::new(sites.into(), columns);
         self.context.periodic_frame = Some(Box::new(frame));
         Ok(())
     }
 
-    /// Whether the instance's compiled code carries every operator site a
-    /// periodic frame lists, each derivative tagged with its column. The
-    /// canonical CFG route does not tag yet, so a model that route alone can
-    /// compile (one whose contributions integrate their own charges) keeps
-    /// the interpreter under a frame; every other model with a framed site
-    /// takes the postfix route, which does.
-    fn compiled_code_frames_operator_sites(&self) -> bool {
-        self.model.row_charges.is_none()
+    /// The operator derivative, if any, the instance's compiled code
+    /// evaluates without the column a periodic frame needs.
+    #[cfg(feature = "native")]
+    fn periodic_frame_defect(&self) -> Option<crate::jit::model_plan::PeriodicFrameDefect> {
+        self.native_model.periodic_frame_defect()
     }
 
-    /// Whether a program runs on the interpreter: only under a frame the
-    /// compiled code cannot carry.
+    /// See the native build's.
+    #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+    fn periodic_frame_defect(&self) -> Option<crate::jit::model_plan::PeriodicFrameDefect> {
+        self.wasm_jit_model.periodic_frame_defect()
+    }
+
+    /// Refuse a periodic frame over compiled code that would leave one of
+    /// the frame's derivatives out of its record, and so out of the periodic
+    /// solver's Jacobian. Every other analysis installs no frame and runs
+    /// the module as compiled.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn refuse_periodic_frame_defect(&self) -> Result<(), VmError> {
+        let Some(defect) = self.periodic_frame_defect() else {
+            return Ok(());
+        };
+        Err(VmError::InvalidRuntimeConfiguration(format!(
+            "Verilog-A module '{}' cannot run in a periodic analysis, because its compiled code \
+             differentiates its {} operator (state slot {}) without the column the periodic \
+             solver needs. This is a defect in the RSpice compiler; please report it.",
+            self.model.name,
+            defect.operator.verilog_name(),
+            defect.slot
+        )))
+    }
+
+    /// Whether a program runs on the interpreter under a frame: only on the
+    /// frame oracle's interpreted twin.
+    #[cfg(feature = "frame-oracle")]
     fn interprets_periodic_frame(context: &VmContext) -> bool {
         context
             .periodic_frame
@@ -8505,14 +8544,16 @@ impl VerilogADevice {
     }
 
     /// Run one value-returning native entry point, or the program itself on
-    /// the interpreter while a periodic operator frame is installed.
+    /// the frame oracle's interpreted twin.
     #[cfg(feature = "native")]
     fn run_value_program(
         vm: &mut Vm<'_>,
+        #[cfg_attr(not(feature = "frame-oracle"), allow(unused_variables))]
         program: &crate::codegen::BytecodeProgram,
         native: &NativeModel,
         entry: NativeValueEntry,
     ) -> Result<f64, VmError> {
+        #[cfg(feature = "frame-oracle")]
         if Self::interprets_periodic_frame(vm.context) {
             return vm.execute(program);
         }
@@ -8890,13 +8931,10 @@ impl VerilogADevice {
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn run_value_program(
         vm: &mut Vm<'_>,
-        program: &crate::codegen::BytecodeProgram,
+        _program: &crate::codegen::BytecodeProgram,
         wasm: &WasmJitExecutable,
         entry: WasmJitExecutableEntry,
     ) -> Result<f64, VmError> {
-        if Self::interprets_periodic_frame(vm.context) {
-            return vm.execute(program);
-        }
         wasm.run_entry(entry, vm.context).map_err(VmError::WasmJit)
     }
 
@@ -8919,6 +8957,7 @@ impl VerilogADevice {
         model: &CompiledModel,
         native: &NativeModel,
     ) -> Result<(), VmError> {
+        #[cfg(feature = "frame-oracle")]
         if Self::interprets_periodic_frame(vm.context) {
             return Self::run_interpreted_assignment_pass(vm, model);
         }
@@ -9037,7 +9076,11 @@ impl VerilogADevice {
         native: &NativeModel,
     ) -> Result<(), VmError> {
         // The interpreter's assignment pass has no separate post-current half.
-        if Self::interprets_periodic_frame(vm.context) || !native.has_post_assignment_pass() {
+        #[cfg(feature = "frame-oracle")]
+        if Self::interprets_periodic_frame(vm.context) {
+            return Ok(());
+        }
+        if !native.has_post_assignment_pass() {
             return Ok(());
         }
         if vm.context.variables.len() < model.num_variables {
@@ -9076,9 +9119,6 @@ impl VerilogADevice {
         model: &CompiledModel,
         wasm: &WasmJitExecutable,
     ) -> Result<(), VmError> {
-        if Self::interprets_periodic_frame(vm.context) {
-            return Self::run_interpreted_assignment_pass(vm, model);
-        }
         Self::run_variable_assignment_pass(vm, model, wasm)?;
         wasm.run_prelude(vm.context).map_err(VmError::WasmJit)
     }
@@ -9101,9 +9141,6 @@ impl VerilogADevice {
         model: &CompiledModel,
         wasm: &WasmJitExecutable,
     ) -> Result<(), VmError> {
-        if Self::interprets_periodic_frame(vm.context) {
-            return Ok(());
-        }
         if vm.context.variables.len() < model.num_variables {
             vm.context.variables.resize(model.num_variables, 0.0);
         }
@@ -9121,8 +9158,11 @@ impl VerilogADevice {
     }
 
     /// The assignment pass on the bytecode interpreter: the interpreter
-    /// route's evaluation, and every route's while a periodic operator frame
-    /// is installed.
+    /// route's evaluation, and the frame oracle's interpreted twin's.
+    #[cfg(any(
+        feature = "frame-oracle",
+        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
+    ))]
     fn run_interpreted_assignment_pass(
         vm: &mut Vm<'_>,
         model: &CompiledModel,
@@ -9640,16 +9680,26 @@ impl VerilogADevice {
         R: FnMut(usize, f64),
     {
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        if !Self::interprets_periodic_frame(&self.context) && self.fused_stamp_driver_is_active() {
+        if self.fused_stamp_driver_is_active() {
+            // The frame oracle's interpreted twin stamps program by program.
+            #[cfg(feature = "frame-oracle")]
+            if Self::interprets_periodic_frame(&self.context) {
+                return self.try_stamp_scalar_with_mode(
+                    circuit_voltages,
+                    matrix_add,
+                    rhs_add,
+                    mode,
+                );
+            }
             return self.try_stamp_fused_kernel(circuit_voltages, matrix_add, rhs_add, mode);
         }
         self.try_stamp_scalar_with_mode(circuit_voltages, matrix_add, rhs_add, mode)
     }
 
     /// Stamp under a periodic frame both on the compiled code and on an
-    /// interpreted twin, and refuse any difference in the stamps, the
-    /// variables or the frame's record: the differential test of the
-    /// compiled frame. Never shipped.
+    /// interpreted twin, and refuse any difference in the stamps, the frame's
+    /// record or a variable a reader can observe: the differential test of
+    /// the compiled frame. Never shipped.
     #[cfg(feature = "frame-oracle")]
     fn try_stamp_against_frame_oracle<M, R>(
         &mut self,
@@ -9721,11 +9771,67 @@ impl VerilogADevice {
                         .map(|value| value.to_bits())
                         .collect::<Vec<_>>()
                 };
-                if bits(self) != bits(&interpreted) {
-                    differences.push(format!(
-                        "variables: compiled {:?}, interpreted {:?}",
-                        self.context.variables, interpreted.context.variables
-                    ));
+                if self.native_model.publishes_observable_variables() {
+                    if bits(self) != bits(&interpreted) {
+                        differences.push(format!(
+                            "variables: compiled {:?}, interpreted {:?}",
+                            self.context.variables, interpreted.context.variables
+                        ));
+                    }
+                } else {
+                    // A CFG image publishes only the variables its equations
+                    // read, so the rest are compared as a reader sees them,
+                    // through the observation pass: every name a reader can
+                    // observe, which leaves out the derivative shadows and
+                    // branch guards internal to the interpreter.
+                    let observable = |device: &VerilogADevice| {
+                        device
+                            .context
+                            .variables
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| {
+                                self.model.variable_names.get(*index).is_some_and(|name| {
+                                    crate::jit::plan_builder::native_assignment_root_is_externally_observable(
+                                        name,
+                                    )
+                                })
+                            })
+                            .map(|(index, value)| (index, value.to_bits()))
+                            .collect::<Vec<_>>()
+                    };
+                    let mut observed = self.clone();
+                    let observation = match self.frame_oracle_artifact.as_deref() {
+                        Some(artifact) => observed.observe_variables(artifact),
+                        None => Err(VmError::InvalidRuntimeConfiguration(
+                            "the frame oracle observes a CFG image's variables through the \
+                             canonical artifact, which this instance was built without"
+                                .into(),
+                        )),
+                    };
+                    match observation {
+                        Ok(()) if observable(&observed) != observable(&interpreted) => {
+                            let named: Vec<String> = observable(&observed)
+                                .into_iter()
+                                .zip(observable(&interpreted))
+                                .filter(|(compiled, by_interpreter)| compiled != by_interpreter)
+                                .map(|((index, compiled), (_, by_interpreter))| {
+                                    format!(
+                                        "{}: compiled {}, interpreted {}",
+                                        self.model
+                                            .variable_names
+                                            .get(index)
+                                            .map_or("?", |name| name.as_str()),
+                                        f64::from_bits(compiled),
+                                        f64::from_bits(by_interpreter)
+                                    )
+                                })
+                                .collect();
+                            differences.push(format!("observed variables: {}", named.join("; ")));
+                        }
+                        Ok(()) => {}
+                        Err(error) => differences.push(format!("observation: {error}")),
+                    }
                 }
                 let record = |device: &VerilogADevice| {
                     format!(
@@ -13765,6 +13871,8 @@ endmodule
             matrix_indices: std::sync::Arc::default(),
             stamp_matrix_buffer: Vec::new(),
             stamp_rhs_buffer: Vec::new(),
+            #[cfg(feature = "frame-oracle")]
+            frame_oracle_artifact: None,
             native_model: Arc::new(NativeModel::new_for_test_with_shape(
                 num_terminals,
                 num_internal_nodes,

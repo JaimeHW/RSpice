@@ -131,8 +131,9 @@ pub(crate) struct PeriodicOperatorFrame {
     seed: Option<usize>,
     column: Option<PeriodicOperatorAxis>,
     /// Whether the instance evaluates under this frame on the interpreter
-    /// rather than its compiled code: only where the compiled code does not
-    /// carry every framed site, and on the frame oracle's interpreted twin.
+    /// rather than its compiled code: only the frame oracle's interpreted
+    /// twin does.
+    #[cfg(feature = "frame-oracle")]
     interpreted: bool,
     pub(crate) record: PeriodicOperatorRecord,
 }
@@ -149,17 +150,19 @@ impl PeriodicOperatorFrame {
             outputs: vec![0.0; count],
             seed: None,
             column: None,
+            #[cfg(feature = "frame-oracle")]
             interpreted: false,
             record: PeriodicOperatorRecord::empty(count),
         }
     }
 
     /// See [`Self::interpreted`](PeriodicOperatorFrame#structfield.interpreted).
-    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    #[cfg(feature = "frame-oracle")]
     pub(crate) fn interpreted(&self) -> bool {
         self.interpreted
     }
 
+    #[cfg(feature = "frame-oracle")]
     pub(crate) fn set_interpreted(&mut self, interpreted: bool) {
         self.interpreted = interpreted;
     }

@@ -198,7 +198,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 24;
 /// kernels. The calling convention and frame layout are unchanged.
 /// Version 73 lowers each carried operator derivative through slice helper
 /// 485 with the column a periodic frame records it under.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 73;
+/// Version 74 does the same on the CFG route, and records any carried
+/// derivative left without its column.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 74;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -346,6 +348,7 @@ impl WasmJitValueEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmJitModelArtifact {
     one_step_dae_split_safe: bool,
+    periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     module: WasmJitArtifact,
     cache_key: String,
     entries: Vec<WasmJitValueEntry>,
@@ -956,6 +959,7 @@ fn emit_model_value_module(
     let cache_key = model_cache_key(canonical_ir);
     Ok(WasmJitModelArtifact {
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
+        periodic_frame_defect: plan.periodic_frame_defect,
         module: WasmJitArtifact {
             digest: blake3::hash(&bytes).to_hex().to_string(),
             bytes,

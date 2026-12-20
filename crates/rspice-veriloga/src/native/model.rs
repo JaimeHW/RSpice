@@ -380,6 +380,7 @@ impl PlanStats {
 
 pub struct NativeModel {
     one_step_dae_split_safe: bool,
+    periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     pub num_terminals: usize,
     pub num_internal_nodes: usize,
     pub num_variables: usize,
@@ -424,6 +425,23 @@ impl NativeModel {
 
     pub(crate) fn one_step_dae_split_safe(&self) -> bool {
         self.one_step_dae_split_safe
+    }
+
+    pub(crate) fn with_periodic_frame_defect(
+        mut self,
+        defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
+    ) -> Self {
+        self.periodic_frame_defect = defect;
+        self
+    }
+
+    /// The operator derivative, if any, this code evaluates without the
+    /// column a periodic frame needs (see
+    /// `NativeModelPlan::untagged_carried_derivative`).
+    pub(crate) fn periodic_frame_defect(
+        &self,
+    ) -> Option<crate::jit::model_plan::PeriodicFrameDefect> {
+        self.periodic_frame_defect
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -545,6 +563,7 @@ impl NativeModel {
             stamp_kernel_branch_unknowns,
             stamp_kernel_current_order_safe,
             one_step_dae_split_safe: false,
+            periodic_frame_defect: None,
             required_storage,
             assignment_coverage,
             noise,

@@ -121,7 +121,7 @@ pub(crate) enum VoltageNode {
 }
 
 /// The operator of a [`NativeOp::FramedDerivative`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub(crate) enum FramedOperator {
     Ddt = 0,
@@ -163,6 +163,19 @@ impl FramedOperator {
             Self::AbsDelayMax => NativeOp::AbsDelayStateDerivativeMax(slot),
             Self::AbsDelayMixed => NativeOp::AbsDelayStateMixedDerivative(slot),
             Self::AbsDelayMixedMax => NativeOp::AbsDelayStateMixedDerivativeMax(slot),
+        }
+    }
+
+    /// The operator as a Verilog-A module spells it.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    pub(crate) const fn verilog_name(self) -> &'static str {
+        match self {
+            Self::Ddt => "ddt",
+            Self::Idt => "idt",
+            Self::Laplace => "laplace",
+            Self::AbsDelay | Self::AbsDelayMax | Self::AbsDelayMixed | Self::AbsDelayMixedMax => {
+                "absdelay"
+            }
         }
     }
 

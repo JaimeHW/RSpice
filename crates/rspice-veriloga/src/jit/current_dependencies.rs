@@ -8,7 +8,7 @@ pub(crate) struct JitCurrentDependencies {
     /// themselves, so their read-sets moved here with them and the runtime must
     /// validate this one before the prelude runs rather than before each entry.
     /// It has no current-pair or prior-current counterpart on purpose: a
-    /// prelude runs ahead of every publication, so `CfgPrelude::build` refuses
+    /// prelude runs ahead of every publication, so `CfgPrelude::build_with_variables` refuses
     /// one that reads either.
     pub prelude_branch_unknowns: Vec<usize>,
     pub assignment_current_pairs: Vec<usize>,

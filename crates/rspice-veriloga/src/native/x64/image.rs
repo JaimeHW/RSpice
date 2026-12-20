@@ -111,7 +111,11 @@ impl X64Image {
             layout.assignment_coverage,
             layout.noise,
         )
-        .map(|native| native.with_one_step_dae_split_safe(layout.one_step_dae_split_safe))
+        .map(|native| {
+            native
+                .with_one_step_dae_split_safe(layout.one_step_dae_split_safe)
+                .with_periodic_frame_defect(layout.periodic_frame_defect)
+        })
     }
 
     /// The image with every helper address replaced by the helper's position,
