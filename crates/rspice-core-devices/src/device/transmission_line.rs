@@ -27,8 +27,11 @@ use crate::{NodeId, Value};
 use std::cell::Cell;
 use std::collections::VecDeque;
 
-/// DC fallback resistance for ideal/lossless lines when no explicit series
-/// resistance is available from model parameters.
+/// The link a line without series resistance takes at DC where it has no
+/// private port-current pair: the starting operating point of a periodic
+/// steady-state shooting run, whose answer is the orbit it converges to.
+/// Every other operating point solves such a line on its pair
+/// (`TransmissionLine::stamps_dc_branch_rows`).
 const TLINE_DC_SHORT_RESISTANCE: Value = 1e-3;
 /// Relative tolerance used to truncate negligible distributed-RLC kernel terms.
 ///

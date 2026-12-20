@@ -893,6 +893,9 @@ impl Engine {
     ) -> Result<CircuitData, SimulationError> {
         let mut circuit = self.build_circuit_with_abort(netlist, abort)?;
         self.apply_dc_mode_sources(netlist, &mut circuit);
+        // A DC analysis solves a line without series resistance on
+        // its port currents.
+        circuit.allocate_dc_line_branches();
         Ok(circuit)
     }
 
@@ -2608,6 +2611,7 @@ impl Engine {
             )?
             .circuit;
         engine.apply_dc_mode_sources(netlist, &mut circuit);
+        circuit.allocate_dc_line_branches();
         // Every point of this sweep publishes the same namespace, so a card
         // naming an event-only net is refused once, before the first point,
         // rather than once per point after the fact.

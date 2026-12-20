@@ -357,6 +357,10 @@ pub struct TransmissionLine {
     ltra_rg: Option<LtraRgTwoPort>,
     /// Branch-current ordinals reserved for the RG two-port.
     rg_branch_ordinals: Option<(NodeId, NodeId)>,
+    /// Port currents an operating point solved on the private pair before
+    /// the pair was given back (see
+    /// [`Self::set_operating_point_port_currents`]).
+    operating_point_port_currents: Option<(Value, Value)>,
 
     /// Current simulation time
     current_time: Value,
@@ -892,6 +896,7 @@ impl TransmissionLine {
             zero_length_branch_ordinals: None,
             ltra_rg: None,
             rg_branch_ordinals: None,
+            operating_point_port_currents: None,
             current_time: 0.0,
         }
     }
@@ -900,6 +905,13 @@ impl TransmissionLine {
     pub fn set_branches(&mut self, branch1: NodeId, branch2: NodeId) {
         self.branch1 = Some(branch1);
         self.branch2 = Some(branch2);
+    }
+
+    /// Give back the private port-current pair, leaving the line branchless.
+    #[doc(hidden)]
+    pub fn clear_branches(&mut self) {
+        self.branch1 = None;
+        self.branch2 = None;
     }
 
     /// Scalar delay lines have no port-current unknowns in transient.
@@ -911,6 +923,57 @@ impl TransmissionLine {
             && self.ltra_branch_ordinals().is_none()
             && self.zero_length_branch_ordinals().is_none()
             && self.rg_branch_ordinals().is_none()
+    }
+
+    /// Whether the line is a branchless scalar line without series
+    /// resistance, so that its DC two-port has no admittance form: its port
+    /// voltages are equal but for [`Self::dc_branch_resistance`], and only
+    /// its port currents can carry what flows through it. An operating point
+    /// solves such a line on a private pair of port currents
+    /// ([`Self::stamps_dc_branch_rows`]).
+    #[doc(hidden)]
+    pub fn needs_dc_branches(&self) -> bool {
+        self.needs_ac_wave_branches() && self.dc_two_port.scaled_transfer_impedance == 0.0
+    }
+
+    /// The series resistance a line's DC rows on its port currents take: a
+    /// millionth of a millionth of its impedance. Without it a loop of such
+    /// lines, or of one and an inductor or voltage sources, fixes no
+    /// circulating current and its rows are dependent. ngspice's TRA carries
+    /// GMIN·Z0 for this; here the ratio is fixed, so a run with GMIN at zero
+    /// still solves its loops.
+    #[doc(hidden)]
+    pub fn dc_branch_resistance(&self) -> Value {
+        1e-12 * self.z0
+    }
+
+    /// Whether the line's DC stamp is its two-port's rows on its port
+    /// currents rather than a pi of conductances: true once a line without
+    /// series resistance has its private pair.
+    #[inline]
+    #[doc(hidden)]
+    pub fn stamps_dc_branch_rows(&self) -> bool {
+        self.branch1.is_some()
+            && self.txl_branch_ordinals().is_none()
+            && self.ltra_branch_ordinals().is_none()
+            && self.zero_length_branch_ordinals().is_none()
+            && self.rg_branch_ordinals().is_none()
+            && self.dc_two_port.scaled_transfer_impedance == 0.0
+    }
+
+    /// Record the port currents an operating point solved on the private
+    /// pair, for the transient's first wave history once the pair is given
+    /// back.
+    #[doc(hidden)]
+    pub fn set_operating_point_port_currents(&mut self, i1: Value, i2: Value) {
+        self.operating_point_port_currents = Some((i1, i2));
+    }
+
+    /// The port currents [`Self::set_operating_point_port_currents`]
+    /// recorded, consumed by the history they seed.
+    #[doc(hidden)]
+    pub fn take_operating_point_port_currents(&mut self) -> Option<(Value, Value)> {
+        self.operating_point_port_currents.take()
     }
 
     /// One-based port-current rows, once the analysis has assigned them.
@@ -1682,7 +1745,8 @@ impl TransmissionLine {
     /// Get DC equivalent conductance used by OP/DC fallback stamping: the
     /// series arm `1/B` of the DC two-port's pi equivalent, evaluated as
     /// `(1/A)/(B/A)`, which goes to zero rather than overflowing on a long
-    /// line.
+    /// line. A line without series resistance has no series arm; this is
+    /// then the link `TLINE_DC_SHORT_RESISTANCE` describes.
     #[inline]
     pub fn dc_series_conductance(&self) -> Value {
         let b = self.dc_two_port.scaled_transfer_impedance;

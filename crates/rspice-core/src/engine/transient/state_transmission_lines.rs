@@ -225,6 +225,14 @@ impl Engine {
     ) -> Vec<(Value, Value)> {
         let mut refs = Vec::with_capacity(circuit.tlines.len());
         for tl in &mut circuit.tlines {
+            let solved_port_currents = tl.take_operating_point_port_currents().or_else(|| {
+                let (br1, br2) = tl.branch_matrix_indices()?;
+                tl.stamps_dc_branch_rows().then(|| {
+                    let current =
+                        |row: usize| initial_solution.get(row - 1).copied().unwrap_or(0.0);
+                    (current(br1), current(br2))
+                })
+            });
             tl.reset();
             let v1 = Self::differential_voltage(initial_solution, tl.node1_pos, tl.node1_neg);
             let v2 = Self::differential_voltage(initial_solution, tl.node2_pos, tl.node2_neg);
@@ -246,15 +254,15 @@ impl Engine {
             }
 
             // Use the same port currents as the OP stamp: the differential
-            // series current plus each port's shunt. Z0 converts those
-            // physical currents into traveling waves; it is not the line's
-            // DC resistance.
+            // series current plus each port's shunt, or, for a line the OP
+            // solved on its port currents, those currents. Z0 converts them
+            // into traveling waves; it is not the line's DC resistance.
             let (i1, i2) = match seed {
-                ReactiveHistorySeed::SolvedBias => {
+                ReactiveHistorySeed::SolvedBias => solved_port_currents.unwrap_or_else(|| {
                     let series = tl.dc_series_conductance() * (v1 - v2);
                     let shunt = tl.dc_port_shunt_conductance();
                     (series + shunt * v1, -series + shunt * v2)
-                }
+                }),
                 // UIC has no OP current to recover. Preserve its existing
                 // initial-wave construction from the selected nodal values.
                 ReactiveHistorySeed::UicStartup => {

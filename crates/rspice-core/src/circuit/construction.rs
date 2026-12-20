@@ -17,6 +17,14 @@ use std::collections::HashSet;
 static BUILTIN_MODELS: std::sync::LazyLock<Arc<CodeModelRegistry>> =
     std::sync::LazyLock::new(|| Arc::new(CodeModelRegistry::with_builtins()));
 
+/// The private port-current pairs
+/// [`CircuitData::allocate_dc_line_branches`] appended for an
+/// operating point, from the first hidden-state slot they took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DcLineBranches {
+    first_slot: usize,
+}
+
 impl CircuitData {
     pub fn new() -> Self {
         let mut node_map = rustc_hash::FxHashMap::default();
@@ -797,6 +805,46 @@ impl CircuitData {
                 self.tlines[index].set_branches(one, two);
             }
         }
+    }
+
+    /// Give every line without series resistance the private port-current
+    /// pair its DC rows need, after all other unknowns. A small-signal
+    /// bias has these pairs already: they are its wave rows.
+    pub(crate) fn allocate_dc_line_branches(&mut self) -> Option<DcLineBranches> {
+        let first_slot = self.hidden_state_count;
+        for index in 0..self.tlines.len() {
+            if self.tlines[index].needs_dc_branches() {
+                let first = self.allocate_hidden_state();
+                let second = self.allocate_hidden_state();
+                let one = self.get_hidden_state_matrix_index(first);
+                let two = self.get_hidden_state_matrix_index(second);
+                self.tlines[index].set_branches(one, two);
+            }
+        }
+        (self.hidden_state_count != first_slot).then_some(DcLineBranches { first_slot })
+    }
+
+    /// Give back the pairs [`Self::allocate_dc_line_branches`]
+    /// appended, once the operating point that needed them is solved. Each
+    /// line keeps the port currents `solution` holds on its pair to seed its
+    /// first wave history, and `solution` loses the pairs' rows.
+    pub(crate) fn release_dc_line_branches(
+        &mut self,
+        pairs: DcLineBranches,
+        solution: &mut Vec<Value>,
+    ) {
+        let first_index = self.get_hidden_state_matrix_index(pairs.first_slot);
+        for line in &mut self.tlines {
+            if let Some((one, two)) = line.branch_matrix_indices()
+                && one >= first_index
+            {
+                let current = |index: usize| solution.get(index - 1).copied().unwrap_or(0.0);
+                line.set_operating_point_port_currents(current(one), current(two));
+                line.clear_branches();
+            }
+        }
+        self.hidden_state_count = pairs.first_slot;
+        solution.truncate(self.matrix_size());
     }
 
     /// Number of private scalar state variables appended to the matrix.

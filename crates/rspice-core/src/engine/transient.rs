@@ -5691,6 +5691,15 @@ impl Engine {
         }
         Self::ensure_supported_transient_dynamic_charges(&circuit)?;
         let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
+        // The startup's operating point solves a line without series
+        // resistance on a private pair of port currents. The pairs
+        // seed the lines' first waves and are given back before the steps,
+        // which carry no line currents.
+        let dc_line_pairs = if resumed || startup_mode.is_uic() {
+            None
+        } else {
+            circuit.allocate_dc_line_branches()
+        };
         let mut matrix = if circuit.matrix_size() == 0 {
             Self::model_observation_matrix()?
         } else {
@@ -5788,9 +5797,23 @@ impl Engine {
             } else if let Some(seed) = dc_seed {
                 // Keep every supplied node and branch coordinate, including
                 // the reactive state. TAHB must not silently select another OP.
-                self.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, seed.solution())?;
+                // A seed holds no line's port currents: they are solved from
+                // it, on the lines' pairs, and only they are taken.
+                let mut solution = seed.solution().to_vec();
+                if dc_line_pairs.is_some() {
+                    let mut guess = solution.clone();
+                    guess.resize(circuit.matrix_size(), 0.0);
+                    let solved = self.solve_nonlinear_with_guess_and_abort(
+                        &mut circuit,
+                        &mut matrix,
+                        Some(&guess),
+                        abort,
+                    )?;
+                    solution.extend_from_slice(&solved[solution.len()..]);
+                }
+                self.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
                 (
-                    seed.solution().to_vec(),
+                    solution,
                     startup::InitialSolutionMode::DcOperatingPoint,
                     None,
                 )
@@ -6056,6 +6079,14 @@ impl Engine {
         // point settles them, whether this run solved that operating point
         // or started without one.
         self.settle_compact_model_nodes_from_state(&mut circuit, &mut matrix, &solution)?;
+        if let Some(pairs) = dc_line_pairs {
+            circuit.release_dc_line_branches(pairs, &mut solution);
+            matrix = self.build_matrix(&circuit)?;
+            circuit.link_indices(&matrix);
+            if self.phase_timings().is_some() {
+                matrix.enable_phase_timing();
+            }
+        }
         let transient_baseline_diag_gmin = 0.0;
         if circuit.has_nonlinear_devices() {
             self.update_transient_nonlinear_devices(&mut circuit, &solution)?;

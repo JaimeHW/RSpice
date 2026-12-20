@@ -298,10 +298,22 @@ impl CircuitData {
     /// voltages, and each port carries its shunt arm, zero for a line without
     /// G. Separate conductor shorts would incorrectly couple the two ports'
     /// common-mode voltages.
+    ///
+    /// A line without series resistance has no series arm: its ports are a
+    /// connection, `V1 = V2` with `I1 + I2` the shunt's current. It
+    /// stamps those rows on its private port-current pair
+    /// (`TransmissionLine::stamps_dc_branch_rows`), as ngspice's TRA and
+    /// Xyce's TRA solve a line's DC on their branch currents.
     fn stamp_tline_dc_fallback(
         tl: &crate::device::TransmissionLine,
         mut add: impl FnMut(usize, usize, Value),
     ) {
+        if tl.stamps_dc_branch_rows()
+            && let Some((br1, br2)) = tl.branch_matrix_indices()
+        {
+            Self::stamp_tline_dc_branch_rows(tl, br1, br2, add);
+            return;
+        }
         if let Some((br1, br2)) = tl.branch_matrix_indices() {
             // The small-signal workspace reserves two port-current rows.
             // They stay dormant during the ordinary DC bias solve.
@@ -348,6 +360,44 @@ impl CircuitData {
                 }
             }
         }
+    }
+
+    /// A line without series resistance at DC, on its port currents `br1`
+    /// and `br2` (one-based), each entering the line at its port's positive
+    /// terminal. Its DC two-port is `(1, r, G*len)`: row `br1` is
+    /// `I1 + I2 - G*len*V2 = 0`, and row `br2` is `V1 - V2 - r*I1 = 0`, whose
+    /// `r` (`TransmissionLine::dc_branch_resistance`) keeps a loop of lines
+    /// solvable.
+    fn stamp_tline_dc_branch_rows(
+        tl: &crate::device::TransmissionLine,
+        br1: usize,
+        br2: usize,
+        mut add: impl FnMut(usize, usize, Value),
+    ) {
+        let shunt = tl.dc_two_port().scaled_transfer_admittance();
+        let mut entry = |row: usize, col: usize, value: Value| {
+            if row > 0 && col > 0 {
+                add(row - 1, col - 1, value);
+            }
+        };
+        for (pos, neg, branch) in [
+            (tl.node1_pos, tl.node1_neg, br1),
+            (tl.node2_pos, tl.node2_neg, br2),
+        ] {
+            entry(pos, branch, 1.0);
+            entry(neg, branch, -1.0);
+        }
+        entry(br1, br1, 1.0);
+        entry(br1, br2, 1.0);
+        if shunt != 0.0 {
+            entry(br1, tl.node2_pos, -shunt);
+            entry(br1, tl.node2_neg, shunt);
+        }
+        entry(br2, tl.node1_pos, 1.0);
+        entry(br2, tl.node1_neg, -1.0);
+        entry(br2, tl.node2_pos, -1.0);
+        entry(br2, tl.node2_neg, 1.0);
+        entry(br2, br1, -tl.dc_branch_resistance());
     }
 
     #[inline]
