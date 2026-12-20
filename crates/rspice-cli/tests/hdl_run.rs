@@ -524,6 +524,92 @@ fn dependency_budget_covers_the_whole_digital_input() {
 }
 
 #[test]
+fn zero_retention_keeps_late_failures_and_source_provenance() {
+    let dir = common::test_dir("digital late failures");
+    fs::write(
+        dir.join("tb.v"),
+        r#"module tb; integer i;
+    initial begin
+      for(i=0;i<100;i=i+1) begin #1 $warning("loop=%d",i); end
+      #1 $error("wrong");
+      #1 $fatal(1,"late");
+    end endmodule"#,
+    )
+    .unwrap();
+    let result = summary(
+        &dir,
+        &[
+            "--top",
+            "tb",
+            "tb.v",
+            "--hdl-output-bytes",
+            "0",
+            "--report-format",
+            "junit",
+            "--report-file",
+            "checks.xml",
+        ],
+        3,
+    );
+    assert_eq!(result["end"], "fatal");
+    assert_eq!(result["hdl_failures"], 2);
+    assert_eq!(result["omitted_hdl"]["first_failure"]["line"], 4);
+    assert_eq!(result["omitted_hdl"]["first_failure"]["file"], "tb.v");
+    let diagnostics = &result["hdl_output"]["diagnostics"];
+    assert_eq!(diagnostics["retained_bytes"], 0);
+    assert_eq!(diagnostics["dropped_records"], 102);
+    assert_eq!(diagnostics["warnings"], 100);
+    assert_eq!(diagnostics["errors"], 1);
+    assert_eq!(diagnostics["fatals"], 1);
+    let xml = fs::read_to_string(dir.join("checks.xml")).unwrap();
+    assert!(
+        xml.contains("<failure") && xml.contains("$fatal: 1") && xml.contains("tb.v:4"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn closed_live_pipe_stops_a_free_running_testbench() {
+    let dir = common::test_dir("digital lost consumer");
+    fs::write(
+        dir.join("tb.v"),
+        format!(
+            "module tb; always #1 $display(\"{}\"); endmodule",
+            "x".repeat(1024)
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("old.json"), "previous").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "--error-format",
+            "json",
+            "hdl",
+            "run",
+            "--top",
+            "tb",
+            "tb.v",
+            "--timeout",
+            "5",
+            "--summary",
+            "old.json",
+        ])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(74), "{output:?}");
+    let doc: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(doc["error"]["path"], "stdout");
+    assert_eq!(
+        fs::read_to_string(dir.join("old.json")).unwrap(),
+        "previous"
+    );
+}
+
+#[test]
 fn reports_and_traces_roll_back_as_a_set_on_delivery_failure() {
     let dir = common::test_dir("digital delivery");
     fixtures(&dir, &["clock.v"]);

@@ -31,23 +31,31 @@ use std::{
 };
 
 #[derive(Debug)]
-struct Bench {
+struct Bench<'a> {
     console: HdlConsole,
-    vcd: Option<Mutex<io::Result<BufWriter<AtomicArtifactFile>>>>,
+    vcd: Option<Trace<'a>>,
 }
 
-impl HdlOutputSink for Bench {
+#[derive(Debug)]
+struct Trace<'a> {
+    output: &'a HdlOutput,
+    path: &'a Path,
+    writer: Mutex<BufWriter<AtomicArtifactFile>>,
+}
+
+impl HdlOutputSink for Bench<'_> {
     fn emit(&self, record: &HdlOutputRecord) {
         if let HdlStream::File { handle: 0, .. } = record.stream
             && let Some(trace) = &self.vcd
         {
-            let mut state = trace
+            let mut writer = trace
+                .writer
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Ok(writer) = state.as_mut()
-                && let Err(error) = writer.write_all(record.text.as_bytes())
-            {
-                *state = Err(error);
+            if let Err(error) = writer.write_all(record.text.as_bytes()) {
+                trace
+                    .output
+                    .failed(CliError::output_error(trace.path, error));
             }
         } else {
             self.console.emit(record);
@@ -55,33 +63,37 @@ impl HdlOutputSink for Bench {
     }
 }
 
-impl Bench {
-    fn new(args: &HdlRunArgs, output: Arc<HdlOutput>) -> Result<Self, CliError> {
+impl<'a> Bench<'a> {
+    fn new(args: &'a HdlRunArgs, output: &'a Arc<HdlOutput>) -> Result<Self, CliError> {
         let vcd = args
             .vcd
             .as_ref()
             .map(|path| {
                 AtomicArtifactFile::prepare(path)
-                    .map(|file| Mutex::new(Ok(BufWriter::new(file))))
+                    .map(|file| Trace {
+                        path,
+                        output,
+                        writer: Mutex::new(BufWriter::new(file)),
+                    })
                     .map_err(|e| CliError::output_error(path, e.into_io_error()))
             })
             .transpose()?;
         let stdout = args.summary.as_deref().is_some_and(super::is_stdin);
         Ok(Self {
-            console: HdlConsole::new(output, stdout),
+            console: HdlConsole::new(output.clone(), stdout),
             vcd,
         })
     }
 
-    fn stage_trace(self, path: &Path) -> Result<(), CliError> {
-        let Some(state) = self.vcd else {
+    fn stage_trace(self) -> Result<(), CliError> {
+        let Some(Trace { path, writer, .. }) = self.vcd else {
             return Ok(());
         };
-        let writer = state
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prepared = writer
-            .and_then(|w| w.into_inner().map_err(|e| e.into_error()))
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .into_inner()
+            .map_err(|e| e.into_error())
             .and_then(|file| file.prepare_for_commit().map_err(|e| e.into_io_error()))
             .map_err(|e| CliError::output_error(path, e))?;
         publish::adopt_report(StagedArtifact::from_prepared(prepared))
@@ -143,7 +155,7 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
     // -I. Preserve CLI and configuration search priority.
     include_dirs.push(".".into());
     let output = Arc::new(HdlOutput::new(None, args.hdl_output_bytes));
-    let bench = Bench::new(&args, output.clone())?;
+    let bench = Bench::new(&args, &output)?;
     let options = HdlTestbenchOptions {
         verilog_mode: true,
         write_files: true,
@@ -178,7 +190,7 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         provider: Some(&provider),
         output: Some(&bench),
         capture_vcd: args.vcd.is_some(),
-        cancelled: Some(&|| abort::reason().is_some()),
+        cancelled: Some(&|| abort::reason().is_some() || output.delivery_failed()),
         defines: &args.defines,
         end_tick: Some(&end_tick),
         inputs_ready: Some(&|| inputs_ready.set(true)),
@@ -190,8 +202,16 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
     };
     let (sources, result) = match sources {
         Ok(sources) => {
-            let result = run_digital_testbench_observed(&sources, &options, control)
-                .map_err(|e| digital_error(e, &args, &sources[0].0));
+            let result = match run_digital_testbench_observed(&sources, &options, control) {
+                // A lost consumer stops even a free-running bench. Leave the
+                // I/O error to publication so a real HDL failure on the
+                // same event can still be reported alongside it.
+                Err(DigitalRunError::Scheduler(
+                    rspice_core::xspice::event_scheduler::SchedulerError::Aborted,
+                )) if output.delivery_failed() => Ok(None),
+                Err(error) => Err(digital_error(error, &args, &sources[0].0)),
+                Ok(report) => Ok(Some(report)),
+            };
             (sources, result)
         }
         Err(error) => (Vec::new(), Err(error)),
@@ -211,7 +231,7 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         ),
         (None, Err(error @ CliError::InvalidArgument { .. })) => return Err(error),
         (None, Err(error)) => (None, Some(error)),
-        (None, Ok(report)) => (Some(report), None),
+        (None, Ok(report)) => (report, None),
     };
     let error = failure.as_ref().map(ToString::to_string);
     let checks = RunChecks::digital(&bench.console, error.clone());
@@ -252,10 +272,8 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
             );
         }
         let transaction = publish::begin()?;
-        if let Some(path) = &args.vcd
-            && completed.is_some()
-        {
-            bench.stage_trace(path)?;
+        if completed.is_some() {
+            bench.stage_trace()?;
         }
         if let Some(path) = &args.report_file
             && inputs_ready.get()

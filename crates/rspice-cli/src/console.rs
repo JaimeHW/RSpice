@@ -144,6 +144,8 @@ pub(crate) const HDL_OUTPUT_BYTES: usize = 16 << 20;
 #[derive(Debug)]
 pub(crate) struct HdlOutput {
     error: Mutex<Option<CliError>>,
+    // The event loop polls this without taking a lock on each scheduler step.
+    delivery_failed: std::sync::atomic::AtomicBool,
     pub transcript: Option<PathBuf>,
     log_failed: std::sync::atomic::AtomicBool,
     limit: usize,
@@ -166,6 +168,7 @@ impl HdlOutput {
             log_failed: Default::default(),
             diagnostics: Mutex::default(),
             error: Mutex::default(),
+            delivery_failed: Default::default(),
         }
     }
 
@@ -192,11 +195,16 @@ impl HdlOutput {
         ))
     }
 
-    fn failed(&self, error: CliError) {
+    pub(crate) fn delivery_failed(&self) -> bool {
+        self.delivery_failed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn failed(&self, error: CliError) {
         self.error
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_or_insert(error);
+        self.delivery_failed.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn check_delivery(&self) -> Result<(), CliError> {
