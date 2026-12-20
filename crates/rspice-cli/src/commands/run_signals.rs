@@ -315,18 +315,7 @@ pub(crate) fn project_scalar(
         ordered,
         modules,
     } = request;
-    let source_signals = signals
-        .iter()
-        .map(|signal| {
-            ProjectionSourceSignal::new(
-                &signal.display_name,
-                &signal.raw_name,
-                signal.kind,
-                ProjectionValues::Real(std::borrow::Cow::Borrowed(signal.values.as_slice())),
-            )
-            .map_err(|error| schema_error(instance, error))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let source_signals = scalar_sources(signals, instance)?;
     project_scalar_sources(
         netlist,
         projection,
@@ -341,6 +330,24 @@ pub(crate) fn project_scalar(
         },
         abort,
     )
+}
+
+fn scalar_sources<'a>(
+    signals: &'a [ScalarSignal],
+    instance: &str,
+) -> Result<Vec<ProjectionSourceSignal<'a>>, rspice_core::SimulationError> {
+    signals
+        .iter()
+        .map(|signal| {
+            ProjectionSourceSignal::new(
+                &signal.display_name,
+                &signal.raw_name,
+                signal.kind,
+                ProjectionValues::Real(std::borrow::Cow::Borrowed(signal.values.as_slice())),
+            )
+            .map_err(|error| schema_error(instance, error))
+        })
+        .collect()
 }
 
 /// One real-valued inventory, already in the form the projection reads.
@@ -974,16 +981,48 @@ pub(crate) fn dc_export_signals(
     let ordered = projection.ordered_dc_columns(netlist, results, limits, abort)?;
     let signals = dc_sweep_signals(results)?;
     let observables = rspice_core::execution::dc_sweep_observable_series(results);
+    let mut source_signals = scalar_sources(&signals, "DC")?;
+    // A wildcard expands over the signal inventory. A nodal resistor's
+    // current lives in the DC observables, so make the available currents
+    // visible to that same matcher, in circuit order. A branch resistor
+    // publishes both spellings and must still supply just one column.
+    if !netlist.saves.keeps_everything()
+        && netlist.saves.signals.iter().any(|signal| {
+            matches!(signal, rspice_core::netlist::SaveSignal::Current(name) if name.contains('*'))
+        })
+    {
+        let branches = signals
+            .iter()
+            .filter(|signal| signal.kind == SignalKind::Current)
+            .map(|signal| signal.display_name.to_ascii_lowercase())
+            .collect::<HashSet<_>>();
+        for (index, (name, values)) in observables.iter().enumerate() {
+            if index.is_multiple_of(256) && abort.is_aborted() {
+                return Err(rspice_core::SimulationError::Aborted);
+            }
+            if name.starts_with("I(") && !branches.contains(&name.to_ascii_lowercase()) {
+                source_signals.push(
+                    ProjectionSourceSignal::new(
+                        name,
+                        probe_registry_name(name),
+                        SignalKind::Current,
+                        ProjectionValues::Real(std::borrow::Cow::Borrowed(values)),
+                    )
+                    .map_err(|error| schema_error("DC", error))?,
+                );
+            }
+        }
+    }
     let lookup = rspice_core::execution::observable_lookup(&observables);
     let axis = results.iter().map(|(scale, _)| *scale).collect::<Vec<_>>();
-    project_scalar(
+    project_scalar_sources(
         netlist,
         &projection,
-        ScalarProjectionRequest {
+        ScalarProjectionSources {
             kind: AnalysisResultKind::DcSweep,
             instance: "DC",
             axis: &axis,
-            signals: &signals,
+            source_signals,
             lookup,
             ordered,
             modules,

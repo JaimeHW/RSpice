@@ -19,7 +19,7 @@
 //! a silently narrower export.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::abort_signal::AbortSignal;
 use crate::analysis::measure_signals::{
@@ -819,7 +819,7 @@ impl SignalProjection {
         // The complex columns a rendering accessor printed (`VM(out)` reads
         // `V(out)`), so the `.SAVE` the parser records beside an ordered
         // operand does not export that probe a second time.
-        let mut rendered_sources = Vec::new();
+        let mut represented = HashSet::new();
         if self.keeps_everything {
             columns.extend(
                 source
@@ -841,7 +841,7 @@ impl SignalProjection {
                     && complex_rendering(authored).is_some()
                     && let Ok(column) = complex_operand_column(source, authored, kind)
                 {
-                    rendered_sources.push(column.identity());
+                    represented.insert(column.identity());
                 }
                 if self.complex_expressions
                     && matches!(
@@ -868,6 +868,11 @@ impl SignalProjection {
         // `.SAVE`/`.PROBE` symbols are analysis-agnostic and additive: an
         // authored device observable must still be exported next to a
         // `.PRINT TRAN V(out)` column rather than being replaced by it.
+        // A single current wildcard can retain thousands of columns. Keep
+        // output order in the vector and test membership once per candidate.
+        if !self.save_only.is_empty() {
+            represented.extend(columns.iter().map(ProjectedSignal::identity));
+        }
         for signal in &self.save_only {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -883,13 +888,8 @@ impl SignalProjection {
                     let Some(inventory) = source.signals.get(index) else {
                         continue;
                     };
-                    let candidate = inventory.clone().into_projected();
-                    if !rendered_sources.contains(&candidate.identity())
-                        && !columns
-                            .iter()
-                            .any(|column| column.identity() == candidate.identity())
-                    {
-                        columns.push(candidate);
+                    if represented.insert(inventory.descriptor.canonical_name().to_owned()) {
+                        columns.push(inventory.clone().into_projected());
                     }
                 }
                 continue;
@@ -923,10 +923,16 @@ impl SignalProjection {
                     // device answers to (frontend/outitf.c, addSpecialDesc);
                     // the name is passed over for any other kind of signal.
                     if matches!(signal, SaveSignal::DeviceParam { .. }) {
-                        columns.push(unanswered_device_quantity(&authored, source)?);
+                        let column = unanswered_device_quantity(&authored, source)?;
+                        represented.insert(column.identity());
+                        columns.push(column);
                     }
                 }
-                resolved => columns.push(resolved?),
+                resolved => {
+                    let column = resolved?;
+                    represented.insert(column.identity());
+                    columns.push(column);
+                }
             }
         }
 

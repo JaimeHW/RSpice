@@ -451,3 +451,65 @@ fn a_dc_measurement_can_read_an_unsaved_resistor_current() {
     assert_eq!(header_columns(&csv).len(), 2);
     assert_eq!(csv_column(&csv, "I(R2)"), [0., 0.0005, 0.001]);
 }
+
+#[test]
+fn dc_current_patterns_match_exact_saves_and_the_full_device_report() {
+    // R0 has a solved branch. The other currents are nodal observables.
+    // The repeated R2 selection must leave the wildcard's order untouched.
+    let run = |save: &str, format: &str, store: bool| {
+        let dir = test_dir("dc_current_pattern");
+        let path = dir.join("input.cir");
+        let output = dir.join(format!("result.{format}"));
+        std::fs::write(
+            &path,
+            format!(
+                "current patterns\nV1 in 0 0\nR0 in a 0\nR1 a 0 1k\nR2 a 0 2k\n\
+             X1 a cell\n.subckt cell a\nR3 a 0 3k\n.ends\n.dc V1 0 2 1\n{save}\n.end\n"
+            ),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
+        command
+            .args(["--quiet", "run"])
+            .arg(path)
+            .args(["-f", format, "-o"])
+            .arg(&output);
+        if !store {
+            command.arg("--no-store");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        std::fs::read_to_string(output).unwrap()
+    };
+    let exact = ".save I(R0) I(R1) I(R2) I(X1.R3)";
+    let pattern = ".save I(R*) I(X1:R*) I(R2)";
+    let csv = run(exact, "csv", false);
+    let columns = header_columns(&csv);
+    assert_eq!(columns, ["V1", "I(R0)", "I(R1)", "I(R2)", "I(X1.R3)"]);
+    let json =
+        |save, store| serde_json::from_str::<serde_json::Value>(&run(save, "json", store)).unwrap();
+    let full = json("", false);
+    let selected = json(exact, false);
+    for store in [false, true] {
+        let wildcard = run(pattern, "csv", store);
+        assert_eq!(header_columns(&wildcard), columns);
+        for name in &columns[1..] {
+            let values = csv_column(&wildcard, name);
+            assert_eq!(values, csv_column(&csv, name));
+            let series = full["payload"]["observables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["name"].as_str() == Some(name.as_str()))
+                .unwrap();
+            let reference = series["values"].as_array().unwrap();
+            assert_eq!(reference.len(), values.len());
+            for (actual, expected) in values.iter().zip(reference) {
+                assert!((actual - expected.as_f64().unwrap()).abs() < 1e-15);
+            }
+        }
+        let document = json(pattern, store);
+        assert_eq!(document["signals"], selected["signals"]);
+        assert_eq!(document["payload"], full["payload"]);
+    }
+}
