@@ -35,7 +35,7 @@ class WasmTests(unittest.TestCase):
                     selections.extend((target, mode, "--smoke" in args) for target in args if target != "--smoke")
             return selections
 
-        routine = ("small_signal", "wasm_engine_numerics")
+        routine = ("small_signal", "wasm_engine_numerics", "wasm_expression_kernels")
         self.assertCountEqual(calls("ci.yml", "wasm-tests"), [
             *((target, "worker", False) for target in routine),
             ("netlist", "worker", True), ("analyses", "worker", True),
