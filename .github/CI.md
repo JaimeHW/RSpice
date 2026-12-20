@@ -130,8 +130,21 @@ runs correctness, Nightly and package checks together. Use `only_packages`
 when CI and Nightly already cover the candidate SHA. Affected pull requests
 exercise the corresponding packages. Production builds enable the generated
 catalog on the CLI and application independently. Each archive is extracted
-on its host for a numerical smoke test and application launch. Linux x64
-also checks the optimized CLI against the follow-up inventory.
+on its host for the MEXTRAM505 and 1.5 V divider checks, the same
+[85 CLI cases](../tools/release/cli_release/__init__.py) and application
+launch. Linux x64 also checks the optimized CLI against the follow-up
+inventory. Nightly runs the locked CLI package tests and full source
+runner separately for lean and generated-catalog debug builds.
+
+For the final read-only rehearsal leave `only_packages` unchecked.
+The `cli-rehearsal-<SHA>` artifact includes both source reports, the six
+archive reports, the CLI manual with migration notes and `rehearsal.json`.
+The [verifier](../tools/release/check_cli_evidence.py) checks the workflow
+and commit identities, command exit sequences, linked catalog, report
+schemas and hashes of each executable read directly from the candidate
+archive. When changing a case, update its independent expected exits and
+review any change to the frozen archive list. Package-only runs retain
+the per-host reports and `cli-archive-index` separately.
 
 The native release workflow requires the same candidate to pass CI, Nightly,
 package qualification and provenance checks. Its verified manifest contains

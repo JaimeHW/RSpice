@@ -22,6 +22,7 @@ from package_native import (  # noqa: E402
 
 import verify_native  # noqa: E402
 import check_native  # noqa: E402
+import check_cli_evidence as evidence  # noqa: E402
 
 COMMIT = "0123456789abcdef" * 2 + "01234567"
 EPOCH = 1_700_000_000
@@ -196,6 +197,29 @@ class NativeReleasePackageTests(unittest.TestCase):
 
 class NativePublisherTests(unittest.TestCase):
     @staticmethod
+    def cli_report(target, *, build="catalog", archived=True):
+        tool = dict(name="rspice", version=workspace_version(), target=target, commit=COMMIT,
+                    profile="release" if archived else "debug")
+        cases = []
+        for name, code in sorted(evidence.IDS.items(), key=lambda item: item[1]):
+            if archived and code not in evidence.ARCHIVE_IDS:
+                continue
+            commands = [dict(args=[name, "--json"], expected=exits, exit=exits[0],
+                             run_id=f"{code}-{index}")
+                        for index, exits in enumerate(evidence.expected_exits(code, build))]
+            item = dict(id=code, name=name, commands=commands, passed=True)
+            if code == "CLI003":
+                item.update(scope="CLI tests", workflows={"study_files": "partial"})
+            cases.append(item)
+        return dict(schema="rspice.cli.release", schema_version=1, workflow_run="123",
+                    scope="archive" if archived else "source", tool=tool, build=build,
+                    models=evidence.catalog_names() if build == "catalog" else [],
+                    features=["generated-veriloga-catalog"] if build == "catalog" else [],
+                    cases=cases, schemas=evidence.SCHEMAS.copy(), passed=True,
+                    smoke=dict(ready=True, divider_volts=1.5, mextram505_volts=1.0),
+                    binary_sha256=hashlib.sha256(b"deterministic-rspice-binary\x00fixture").hexdigest())
+
+    @staticmethod
     def checksum(asset):
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()
         return f"{digest}  {asset.name}\n".encode()
@@ -323,6 +347,73 @@ class NativePublisherTests(unittest.TestCase):
             cli.unlink()
             with self.assertRaisesRegex(PackageError, "missing native package executable"):
                 check_native.qualify_archive(root, target, COMMIT, directory, evidence)
+
+    def test_cli_probe_inventory_and_exit_expectations_cannot_be_rewritten(self):
+        target = next(iter(TARGETS))
+
+        def validate(report):
+            evidence.validate_report(report, COMMIT, "123", target, "catalog", archived=True)
+
+        report = self.cli_report(target)
+        validate(report)
+        cases = report["cases"]
+        for change in [
+            dict(cases=[]), dict(cases=cases[1:]), dict(cases=cases + cases[:1]),
+            dict(cases=[cases[0] | {"name": "different"}, *cases[1:]]),
+            dict(cases=[cases[0] | {"commands": []}, *cases[1:]]),
+            dict(tool=report["tool"] | {"target": "different"}),
+            dict(tool=report["tool"] | {"profile": "debug"}),
+            dict(tool=report["tool"] | {"commit": "0" * 40}),
+            dict(workflow_run="old"), dict(features=[]), dict(models=[]), dict(schemas={}),
+            dict(smoke=report["smoke"] | {"divider_volts": 2}),
+        ]:
+            with self.assertRaises(ValueError):
+                validate(report | change)
+        command = next(case for case in cases if case["id"] == "CLI022")["commands"][0]
+        self.assertEqual(command["exit"], 3)
+        for code in (0, 70):
+            command.update(exit=code, expected=[code])
+            with self.assertRaisesRegex(ValueError, "changed its expected exits"):
+                validate(report)
+
+    def test_all_six_archive_reports_bind_to_their_payload_and_the_full_rehearsal(self):
+        folder = self.assets.parent / "qualification"
+        for target, archive in zip(TARGETS, self.archives, strict=True):
+            report = self.cli_report(target)
+            report["archive_sha256"] = evidence.digest(archive)
+            path = folder / f"native-evidence-{target}" / "cli.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(report), encoding="utf8")
+            path.with_suffix(".json.sha256").write_bytes(self.checksum(path))
+        index = evidence.archive_index(folder, self.assets, COMMIT, "123")
+        self.assertEqual(len(index["packages"]), 6)
+        index_path = folder / "cli-archive-index/index.json"
+        index_path.parent.mkdir()
+        index_path.write_text(json.dumps(index), encoding="utf8")
+        for build in ("lean", "catalog"):
+            source = self.cli_report("x86_64-unknown-linux-gnu", build=build, archived=False)
+            destination = folder / f"cli-source-{build}" / "cli-source.json"
+            destination.parent.mkdir()
+            destination.write_text(json.dumps(source), encoding="utf8")
+        jobs = {name: {"result": "success"} for name in
+                ("native", "engine", "renderer", "correctness", "conformance")}
+        self.assertTrue(evidence.rehearsal(folder, COMMIT, "123", jobs)["passed"])
+        with self.assertRaisesRegex(ValueError, "unsuccessful rehearsal"):
+            evidence.rehearsal(folder, COMMIT, "123", jobs | {"correctness": {"result": "skipped"}})
+        # A valid-looking rewrite, followed by an updated detached checksum,
+        # must fail both the record integrity and executable identity checks.
+        report["binary_sha256"] = "0" * 64
+        path.write_text(json.dumps(report), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "corrupted CLI report"):
+            evidence.archive_index(folder, self.assets, COMMIT, "123")
+        path.with_suffix(".json.sha256").write_bytes(self.checksum(path))
+        with self.assertRaisesRegex(ValueError, "shipped bytes"):
+            evidence.archive_index(folder, self.assets, COMMIT, "123")
+        with self.assertRaisesRegex(ValueError, "differs from native"):
+            evidence.rehearsal(folder, COMMIT, "123", jobs)
+        path.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "missing or invalid"):
+            evidence.archive_index(folder, self.assets, COMMIT, "123")
 
     def test_target_graph_requires_models_and_rejects_test_only_features(self):
         tree = (

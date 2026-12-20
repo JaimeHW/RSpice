@@ -33,6 +33,8 @@ def interface(suite):
         near(doc["checks"]["solver"]["output_voltage"], 1)
     with suite.case("capabilities") as c:
         caps = c.json("capabilities --json", "rspice.capabilities")
+        c.record["scope"] = caps["scope"]
+        c.record["workflows"] = {w["id"]: w["support"]["status"] for w in caps["workflows"]}
         analyses = {a["id"]: a["execution"]["status"] for a in caps["analyses"]}
         require(len(analyses) == len(caps["analyses"]) and all(
             analyses[k] == "supported" for k in ("implicit-op", "op", "ac", "dc", "tran", "noise")
@@ -216,7 +218,7 @@ def validation(suite):
 def studies(suite):
     from . import planning
     planning.cases(suite)
-    if not getattr(suite, "packaged", False):
+    if not suite.packaged:
         planning.verification(suite)
 
     for v in (1, 2):

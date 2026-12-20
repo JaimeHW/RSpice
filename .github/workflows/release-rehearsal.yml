@@ -112,3 +112,42 @@ jobs:
   conformance:
     if: github.event_name == 'workflow_dispatch' && !inputs.only_packages
     uses: ./.github/workflows/nightly-qualification.yml
+
+  cli-evidence:
+    name: Verify the full CLI rehearsal
+    needs: [native, engine, renderer, correctness, conformance]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.only_packages }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: qualification
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-evidence-*
+          path: qualification
+      - name: Require the same revision, complete inventory and passing prerequisite jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: >-
+          python tools/release/check_cli_evidence.py qualification
+          --commit "${{ github.sha }}" --output qualification/rehearsal.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-rehearsal-${{ github.sha }}
+          path: |
+            qualification/rehearsal.json
+            qualification/CLI-manual.md
+            qualification/cli-archive-index/index.json
+            qualification/cli-source-*/cli-source.json
+            qualification/native-evidence-*/cli.json*
+          if-no-files-found: error

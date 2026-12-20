@@ -176,6 +176,7 @@ class Suite:
 
     def report(self):
         report = dict(schema="rspice.cli.release", schema_version=1, build=self.build,
+                      workflow_run=os.environ.get("GITHUB_RUN_ID"),
                       scope="archive" if self.packaged else "source",
                       features=["generated-veriloga-catalog"] if self.build == "catalog" else [],
                       models=self.models, schemas=self.schemas,
