@@ -735,3 +735,44 @@ fn xyce_print_dc_projects_accepted_parameters_and_live_measurements() {
     assert_rows("unmeasured", &csv_column(&dc, "{unmeasured}"), [3., 6., 9.]);
     assert_rows("crossing", &csv_column(&dc, "crossing"), [0., 4., 4.]);
 }
+
+#[test]
+fn dc_print_waits_for_the_accepted_crossing_even_after_a_nested_reset() {
+    for (axis, first, second) in [("3 1 -1", 6., 2.), ("1 3 1", 2., 6.)] {
+        let edge = if first == 6. { "FALL" } else { "RISE" };
+        let deck = format!(
+            "print\n.param p=1 q={{2*p}} outer=0\nV1 out 0 {{q}}\nV2 other 0 {{outer}}\nR1 out 0 1k\nR2 other 0 1k\n.dc p {axis} outer 0 1 1\n.meas dc_cont crossing FIND {{q+outer}} WHEN V(out)=4 CROSS=1\n.meas dc_cont late FIND {{q}} WHEN {{V(out)+outer}}=5 CROSS=1\n.meas dc_cont secondOnly FIND {{q}} WHEN {{V(out)+3*outer}}=7 CROSS=1\n.meas dc_cont interval TRIG V(out) VAL=3 {edge}=1 TARG V(out) VAL=5 {edge}=1\n.print dc V(out) crossing late secondOnly interval\n.end\n"
+        );
+        let dc = print_run("print_nested_dc", "xyce", &deck).unwrap();
+        assert_rows(
+            "V(out)",
+            &csv_column(&dc, "V(out)"),
+            [first, 4., second, first, 4., second],
+        );
+        assert_rows(
+            "crossing",
+            &csv_column(&dc, "crossing"),
+            [0., 4., 4., 0., 5., 5.],
+        );
+        assert_rows(
+            "secondOnly",
+            &csv_column(&dc, "secondOnly"),
+            [0., 0., 0., 0., 4., 4.],
+        );
+        assert_rows(
+            "interval",
+            &csv_column(&dc, "interval"),
+            [0., 0., 1., 0., 0., 1.],
+        );
+        let first_rows = if first == 6. {
+            [0., 5., 5.]
+        } else {
+            [0., 0., 5.]
+        };
+        assert_rows(
+            "late",
+            &csv_column(&dc, "late"),
+            first_rows.into_iter().chain([0., 4., 4.]),
+        );
+    }
+}

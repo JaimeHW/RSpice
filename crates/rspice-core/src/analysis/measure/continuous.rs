@@ -115,6 +115,20 @@ impl MeasureEngine {
         limits: &ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
+        self.evaluate_continuous_recording_rows(axis, signals, segment_starts, limits, None, abort)
+    }
+
+    /// The live print adapter also needs the row that accepted each event.
+    /// Repeated sweeps can reach the same axis value on unrelated rows.
+    pub(crate) fn evaluate_continuous_recording_rows(
+        &self,
+        axis: &[Value],
+        signals: &HashMap<String, &[Value]>,
+        segment_starts: &[usize],
+        limits: &ResourceLimits,
+        mut rows: Option<&mut Vec<Vec<usize>>>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
         poll(abort, 0)?;
         if self.measurements.is_empty() {
             return Ok(Vec::new());
@@ -170,6 +184,7 @@ impl MeasureEngine {
         for statement in &self.measurements {
             poll(abort, 0)?;
             let before = budget.retained;
+            let mut accepted = Vec::new();
             let evaluated = if let Some(error) = &invalid {
                 Err(EvaluationError::Measurement(error.clone()))
             } else if statement.name.trim().is_empty() {
@@ -180,9 +195,24 @@ impl MeasureEngine {
             ) {
                 Err(format!("continuous evaluation requires TRAN_CONT, DC_CONT, AC_CONT, or NOISE_CONT, got {}", statement.analysis).into())
             } else {
-                evaluate_one(statement, data, &mut budget, abort)
+                evaluate_one(
+                    statement,
+                    data,
+                    &mut budget,
+                    rows.is_some().then_some(&mut accepted),
+                    abort,
+                )
             };
             retain(statement, evaluated, before, &mut budget, &mut results)?;
+            if let Some(rows) = rows.as_deref_mut() {
+                if results
+                    .last()
+                    .is_some_and(|result| result.records.is_empty())
+                {
+                    accepted = Vec::new();
+                }
+                rows.push(accepted);
+            }
         }
         poll(abort, 0)?;
         Ok(results)
@@ -338,10 +368,17 @@ fn evaluate_one(
     statement: &MeasureStatement,
     data: MeasureData<'_, '_>,
     budget: &mut RecordBudget,
+    mut accepted: Option<&mut Vec<usize>>,
     abort: &dyn AbortSignal,
 ) -> Result<ContinuousMeasureResult, EvaluationError> {
     let mut records = Vec::new();
-    let mut emit = |record| budget.push(&mut records, record, statement.fail_value);
+    let mut emit = |record, row| -> Result<(), SimulationError> {
+        budget.push(&mut records, record, statement.fail_value)?;
+        if let Some(rows) = accepted.as_deref_mut() {
+            rows.push(row);
+        }
+        Ok(())
+    };
     match &statement.measure_type {
         MeasureType::When {
             condition,
@@ -357,9 +394,16 @@ fn evaluate_one(
                 minval: *minval,
             };
             let bounds = window_bounds(data.axis, &statement.analysis, window, abort)?;
-            visit_condition_events(condition, window, bounds, data, abort, |(_, _, axis, _)| {
-                emit(ContinuousMeasureRecord::point(axis, axis))
-            })?;
+            visit_condition_events(
+                condition,
+                window,
+                bounds,
+                data,
+                abort,
+                |(segment, _, axis, _)| {
+                    emit(ContinuousMeasureRecord::point(axis, axis), segment + 1)
+                },
+            )?;
         }
         MeasureType::Find {
             signal,
@@ -414,12 +458,12 @@ fn evaluate_one(
                         find_at_accepted_row(previous, current, *target, *minval)?
                     };
                     if let Some(value) = value {
-                        found = Some(value);
+                        found = Some((value, row));
                         break;
                     }
                 }
-                let value = found.ok_or("Time point not in simulation range")?;
-                emit(ContinuousMeasureRecord::point(value, *target))?;
+                let (value, row) = found.ok_or("Time point not in simulation range")?;
+                emit(ContinuousMeasureRecord::point(value, *target), row)?;
             } else {
                 let condition = when.as_ref().ok_or(if derivative {
                     "DERIV requires AT=time or WHEN signal=value"
@@ -449,7 +493,7 @@ fn evaluate_one(
                                 fraction,
                             )
                         };
-                        emit(ContinuousMeasureRecord::point(value, axis))
+                        emit(ContinuousMeasureRecord::point(value, axis), segment + 1)
                     },
                 )?;
             }
@@ -464,20 +508,28 @@ fn evaluate_one(
             let mut targets = DelayEvents::new(targ, targ.td.or(trig.td), *minval, data, abort)?;
             let trigger = triggers.next(abort)?;
             let target = targets.next(abort)?;
-            let (Some(trigger_axis), Some(target_axis)) = (trigger, target) else {
+            let (Some((trigger_axis, trigger_row)), Some((target_axis, target_row))) =
+                (trigger, target)
+            else {
                 return Ok(ContinuousMeasureResult::failed_delay(
                     &statement.name,
-                    trigger,
-                    target,
+                    trigger.map(|(axis, _)| axis),
+                    target.map(|(axis, _)| axis),
                     "trigger/target event pair not found",
                 ));
             };
-            emit(ContinuousMeasureRecord::delay(trigger_axis, target_axis))?;
-            while let Some(trigger) = triggers.next(abort)? {
-                let Some(target) = targets.next(abort)? else {
+            emit(
+                ContinuousMeasureRecord::delay(trigger_axis, target_axis),
+                trigger_row.max(target_row),
+            )?;
+            while let Some((trigger, trigger_row)) = triggers.next(abort)? {
+                let Some((target, target_row)) = targets.next(abort)? else {
                     break;
                 };
-                emit(ContinuousMeasureRecord::delay(trigger, target))?;
+                emit(
+                    ContinuousMeasureRecord::delay(trigger, target),
+                    trigger_row.max(target_row),
+                )?;
             }
         }
         _ => {
@@ -505,7 +557,7 @@ fn evaluate_one(
 }
 
 enum DelayEvents<'a> {
-    At(Option<Value>),
+    At(Option<(Value, usize)>),
     When {
         axis: &'a [Value],
         left: &'a [Value],
@@ -542,7 +594,7 @@ impl<'a> DelayEvents<'a> {
                         direction = Some(value > data.axis[row - 1]);
                     }
                 }
-                let mut reached = false;
+                let mut reached = None;
                 if target.is_finite() && *target >= minimum && *target <= maximum {
                     for (row, value) in data.axis.iter().enumerate() {
                         poll(abort, row)?;
@@ -551,12 +603,12 @@ impl<'a> DelayEvents<'a> {
                         } else {
                             value - minval <= *target
                         } {
-                            reached = true;
+                            reached = Some((*target, row));
                             break;
                         }
                     }
                 }
-                Ok(Self::At(reached.then_some(*target)))
+                Ok(Self::At(reached))
             }
             TriggerEvent::When(condition) => {
                 if condition.occurrence.number < 0 {
@@ -586,7 +638,7 @@ impl<'a> DelayEvents<'a> {
         }
     }
 
-    fn next(&mut self, abort: &dyn AbortSignal) -> Result<Option<Value>, SimulationError> {
+    fn next(&mut self, abort: &dyn AbortSignal) -> Result<Option<(Value, usize)>, SimulationError> {
         match self {
             Self::At(value) => {
                 poll(abort, 0)?;
@@ -612,7 +664,7 @@ impl<'a> DelayEvents<'a> {
                         && let Some(event) =
                             tracker.update_with_td(axis[index], left[index], right, *td)
                     {
-                        return Ok(Some(event));
+                        return Ok(Some((event, index)));
                     }
                 }
                 Ok(None)
@@ -655,7 +707,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    evaluate_one(&netlist.measurements[0], data, &mut budget, &abort),
+                    evaluate_one(&netlist.measurements[0], data, &mut budget, None, &abort),
                     Err(EvaluationError::Simulation(SimulationError::Aborted))
                 ),
                 "{card}"

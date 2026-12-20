@@ -2159,7 +2159,7 @@ fn evaluate_tran_output_columns_with_abort(
             &result.time,
             &measure_signals,
             Some(result),
-            |measured| {
+            |measured, _| {
                 evaluate_tran_continuous_measurements_with_limits_and_abort(
                     measured, result, &limits, abort,
                 )
@@ -2556,7 +2556,17 @@ fn evaluate_dc_output_columns_with_abort(
                 measure_series.axis(),
                 &measure_signals,
                 None,
-                |measured| continuous::dc_continuous(measured, sweep, &[], grid, &limits, abort),
+                |measured, rows| {
+                    continuous::dc_continuous(
+                        measured,
+                        sweep,
+                        &[],
+                        grid,
+                        &limits,
+                        Some(rows),
+                        abort,
+                    )
+                },
                 abort,
             )?
         }

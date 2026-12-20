@@ -73,6 +73,7 @@ fn evaluate(
     data: MeasureData<'_, '_>,
     params: MeasureParameters<'_>,
     limits: &ResourceLimits,
+    rows: Option<&mut Vec<Vec<usize>>>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
     let derived = materialize_measure_expression_signals_with_limits_and_abort(
@@ -97,15 +98,17 @@ fn evaluate(
         poll(abort, index)?;
         engine.add((*statement).clone());
     }
-    engine.evaluate_continuous_with_limits_and_abort(
+    engine.evaluate_continuous_recording_rows(
         data.axis,
         &signals,
         data.segment_starts,
         limits,
+        rows,
         abort,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn with_aliases(
     netlist: &Netlist,
     analysis: OutputAnalysisKind,
@@ -113,6 +116,7 @@ fn with_aliases(
     data: MeasureData<'_, '_>,
     parameters: Option<&MeasureParameterSeries>,
     limits: &ResourceLimits,
+    rows: Option<&mut Vec<Vec<usize>>>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
     if statements.is_empty() {
@@ -154,6 +158,7 @@ fn with_aliases(
             phase_unit: PhaseUnit::of(netlist),
         },
         limits,
+        rows,
         abort,
     )
 }
@@ -241,6 +246,7 @@ pub fn evaluate_tran_continuous_measurements_with_limits_and_abort(
         },
         None,
         &output_limits,
+        None,
         abort,
     )?
     .into_iter();
@@ -363,7 +369,7 @@ pub fn evaluate_dc_continuous_measurements_with_parameter_contexts_limits_and_ab
     limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
-    dc_continuous(netlist, sweep, point_params, None, limits, abort)
+    dc_continuous(netlist, sweep, point_params, None, limits, None, abort)
 }
 
 impl crate::engine::DcSweepResult {
@@ -374,7 +380,7 @@ impl crate::engine::DcSweepResult {
         limits: &ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
-        dc_continuous(netlist, &self.points, &[], Some(self), limits, abort)
+        dc_continuous(netlist, &self.points, &[], Some(self), limits, None, abort)
     }
 }
 
@@ -384,6 +390,7 @@ pub(super) fn dc_continuous(
     point_params: &[crate::netlist::ParamContext],
     grid: Option<&crate::engine::DcSweepResult>,
     limits: &ResourceLimits,
+    mut observed: Option<&mut printed::PrintedDcRows>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<ContinuousMeasureResult>, SimulationError> {
     let selected = statements(netlist, "DC_CONT", limits, abort)?;
@@ -445,7 +452,7 @@ pub(super) fn dc_continuous(
         insert_case_variants(&mut signals, name, values);
     }
     let segments = dc_segments(grid, netlist, series.axis().len());
-    with_aliases(
+    let result = with_aliases(
         netlist,
         OutputAnalysisKind::Dc,
         &statements,
@@ -456,8 +463,13 @@ pub(super) fn dc_continuous(
         },
         None,
         limits,
+        observed.as_deref_mut().map(|rows| &mut rows.events),
         abort,
-    )
+    );
+    if let Some(rows) = observed {
+        rows.segments = segments;
+    }
+    result
 }
 
 fn parameter_series(
@@ -577,6 +589,7 @@ fn evaluate_ac_continuous_with_parameters(
         },
         parameters,
         limits,
+        None,
         abort,
     )
 }
@@ -680,6 +693,7 @@ fn evaluate_noise_continuous_with_parameters(
         },
         parameters,
         limits,
+        None,
         abort,
     )
 }

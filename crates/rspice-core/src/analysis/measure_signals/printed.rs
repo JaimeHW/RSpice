@@ -143,6 +143,14 @@ fn counted_event(measure: &mut MeasureType) -> Option<&mut EventOccurrence> {
     }
 }
 
+/// DC may revisit an axis coordinate in a later inner sweep. Only the
+/// event scanner knows which row actually made the result available.
+#[derive(Default)]
+pub(super) struct PrintedDcRows {
+    pub(super) events: Vec<Vec<usize>>,
+    pub(super) segments: Vec<usize>,
+}
+
 /// The printed measures' traces: the plain ones from the same live
 /// evaluation an `EQN` measure reads its operands through, so a row holds the
 /// value the measure has after taking in that row's point and its default
@@ -157,6 +165,7 @@ fn printed_traces(
     dc_sweep_ascending: Option<bool>,
     current_result: Option<&TransientResult>,
     continuous: &[ContinuousMeasureResult],
+    observed: Option<&PrintedDcRows>,
     printed: &HashSet<String>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<EquationMeasureTrace>, EquationMeasurementEvaluationError> {
@@ -178,19 +187,87 @@ fn printed_traces(
         .filter(|trace| printed.contains(&trace.name.to_ascii_uppercase()))
         .collect::<Vec<_>>();
     let label = format!("{analysis}_CONT");
-    for result in continuous {
+    for (index, result) in continuous.iter().enumerate() {
         let statement = netlist.measurements.iter().find(|statement| {
             statement.analysis.eq_ignore_ascii_case(&label)
                 && statement.name.eq_ignore_ascii_case(&result.name)
         });
         if let Some(statement) = statement
             && printed.contains(&statement.name.to_ascii_uppercase())
-            && let Some(trace) = continuous_trace(netlist, statement, result, axis)
         {
-            traces.push(trace);
+            if let Some(observed) = observed {
+                let events = observed
+                    .events
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if events.len() != result.records.len() {
+                    return Err(EquationMeasurementEvaluationError::Detail(format!(
+                        "DC continuous measure '{}' has inconsistent event rows",
+                        result.name
+                    )));
+                }
+                traces.push(dc_trace(
+                    netlist,
+                    statement,
+                    result,
+                    axis.len(),
+                    events,
+                    &observed.segments,
+                    abort,
+                )?);
+            } else if let Some(trace) = continuous_trace(netlist, statement, result, axis) {
+                traces.push(trace);
+            }
         }
     }
     Ok(traces)
+}
+
+fn dc_trace(
+    netlist: &Netlist,
+    statement: &MeasureStatement,
+    result: &ContinuousMeasureResult,
+    count: usize,
+    events: &[usize],
+    segments: &[usize],
+    abort: &dyn AbortSignal,
+) -> Result<EquationMeasureTrace, EquationMeasurementEvaluationError> {
+    let default = netlist
+        .options
+        .measure_default_value
+        .or(statement.default_value)
+        .unwrap_or(0.0);
+    let from_end = from_end_count(statement).unwrap_or(1);
+    let mut reached = 0;
+    let mut start = 0;
+    let mut restarts = segments.iter().copied().peekable();
+    let mut values = Vec::with_capacity(count);
+    let mut valid = Vec::with_capacity(count);
+    for row in 0..count {
+        if row.is_multiple_of(64) && abort.is_aborted() {
+            return Err(EquationMeasurementEvaluationError::Aborted);
+        }
+        if restarts.next_if_eq(&row).is_some() {
+            start = reached;
+        }
+        while events.get(reached).is_some_and(|index| *index <= row) {
+            reached += 1;
+        }
+        let value = if reached - start >= from_end {
+            result.records[reached - from_end].value
+        } else {
+            default
+        };
+        values.push(value);
+        valid.push(!value.is_nan());
+    }
+    Ok(EquationMeasureTrace {
+        name: statement.name.clone(),
+        values,
+        valid,
+        initialized: !events.is_empty(),
+    })
 }
 
 /// The value a continuous measure prints at each row: its latest record found
@@ -271,7 +348,10 @@ pub(super) fn printed_real_measure_traces(
     axis: &[Value],
     signals: &HashMap<String, &[Value]>,
     current_result: Option<&TransientResult>,
-    continuous: impl FnOnce(&Netlist) -> Result<Vec<ContinuousMeasureResult>, SimulationError>,
+    continuous: impl FnOnce(
+        &Netlist,
+        &mut PrintedDcRows,
+    ) -> Result<Vec<ContinuousMeasureResult>, SimulationError>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<EquationMeasureTrace>, OutputProjectionError> {
     let (label, implicit_default, dc_sweep_ascending) = match analysis {
@@ -291,8 +371,9 @@ pub(super) fn printed_real_measure_traces(
         .iter()
         .map(|(name, _, _)| name.clone())
         .collect::<HashSet<_>>();
+    let mut observed = PrintedDcRows::default();
     let continuous = match printed_continuous_netlist(netlist, label, &names) {
-        Some(measured) => match continuous(&measured) {
+        Some(measured) => match continuous(&measured, &mut observed) {
             Ok(results) => results,
             Err(SimulationError::Aborted) => return Err(OutputProjectionError::Aborted),
             Err(error) => return Err(failed(error.to_string())),
@@ -308,6 +389,7 @@ pub(super) fn printed_real_measure_traces(
         dc_sweep_ascending,
         current_result,
         &continuous,
+        (analysis == OutputAnalysisKind::Dc).then_some(&observed),
         &names,
         abort,
     )
@@ -362,6 +444,7 @@ pub(super) fn printed_ac_measure_traces(
         None,
         None,
         &continuous,
+        None,
         &printed,
         abort,
     )
@@ -414,6 +497,7 @@ pub(crate) fn printed_noise_measure_traces(
         None,
         None,
         &continuous,
+        None,
         &printed,
         abort,
     )
