@@ -27,6 +27,7 @@ pub(crate) struct AnalysisOutcome {
     pub assertions: usize,
     pub inapplicable_assertions: usize,
     pub nonfinite: bool,
+    pub hdl_failures: u32,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -50,6 +51,9 @@ pub(crate) struct RunChecks {
     pub efficiency: Vec<EfficiencyCheck>,
     pub missing: Vec<String>,
     pub nonfinite: usize,
+    pub hdl: Vec<(CheckSource, rspice_core::config::HdlOutputRecord)>,
+    pub hdl_failures: u32,
+    pub transcript: String,
     next: usize,
     first_assertion: usize,
     first_measurement: usize,
@@ -66,6 +70,7 @@ impl RunChecks {
             assertions: 0,
             inapplicable_assertions: 0,
             nonfinite: false,
+            hdl_failures: 0,
         });
     }
 
@@ -170,6 +175,49 @@ impl RunChecks {
         self.missing.extend(missing);
     }
 
+    /// Take only this analysis's messages, including errors emitted before
+    /// the solver produced its first point. The cap on diagnostic retention
+    /// must never cap the failure count.
+    pub fn capture_hdl(&mut self, console: &crate::console::HdlConsole) {
+        let records = console.take_diagnostics();
+        let new_failures = console.failures().saturating_sub(self.hdl_failures);
+        self.hdl_failures += new_failures;
+        let mut analysis = self
+            .next
+            .checked_sub(1)
+            .and_then(|i| self.analyses.get_mut(i));
+        if new_failures > 0
+            && let Some(item) = analysis.as_deref_mut()
+        {
+            item.hdl_failures += new_failures;
+            item.status = Status::Failed;
+            item.reason
+                .get_or_insert_with(|| "HDL verification failed".into());
+        }
+        for record in records {
+            self.hdl.push((
+                CheckSource {
+                    kind: "hdl",
+                    analysis_id: analysis
+                        .as_ref()
+                        .map_or_else(|| "op-001".into(), |a| a.id.clone()),
+                    occurrence: self.hdl.len() + 1,
+                },
+                record,
+            ));
+        }
+    }
+
+    pub fn finish_hdl(&mut self, console: &crate::console::HdlConsole) {
+        console.report_repeats();
+        let transcript = console.take_transcript();
+        if self.transcript.is_empty() {
+            self.transcript = transcript;
+        } else {
+            self.transcript.push_str(&transcript);
+        }
+    }
+
     pub fn close(&mut self, stopped: Option<&str>) {
         for item in &mut self.analyses[self.next..] {
             item.status = Status::Skipped;
@@ -197,11 +245,15 @@ impl RunChecks {
         self.efficiency.append(&mut dataset.efficiency);
         self.missing.append(&mut dataset.missing);
         self.nonfinite += dataset.nonfinite;
+        self.hdl.append(&mut dataset.hdl);
+        self.hdl_failures += dataset.hdl_failures;
+        self.transcript.push_str(&dataset.transcript);
         self.next = self.analyses.len();
     }
 
     pub fn required_passed(&self) -> bool {
         self.missing.is_empty()
+            && self.hdl_failures == 0
             && self.assertions.iter().all(|row| !fails(&row.report))
             && self.efficiency.iter().all(|row| row.error.is_none())
     }

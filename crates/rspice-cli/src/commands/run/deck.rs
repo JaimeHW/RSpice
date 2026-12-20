@@ -629,14 +629,21 @@ pub(super) fn build_observed_engine(
     config: &Config,
     netlist: &Netlist,
     quiet: bool,
-) -> Result<Engine, CliError> {
-    Ok(
-        build_engine(args, config, netlist)?.with_compiler_diagnostic_handler(move |diagnostic| {
+) -> Result<(Engine, std::sync::Arc<crate::console::HdlConsole>), CliError> {
+    // Only the engine executing this coordinate owns this sink. Compiler
+    // and solver workers inherit the same Arc through the core config.
+    let console = std::sync::Arc::<crate::console::HdlConsole>::default();
+    console.set_stdout_is_payload(args.summary.as_deref() == Some(std::path::Path::new("-")));
+    let mut resolved = build_sim_config(args, config, netlist);
+    resolved.hdl.output = Some(console.clone());
+    let engine = Engine::try_new_with_resolved_config(resolved)?.with_compiler_diagnostic_handler(
+        move |diagnostic| {
             if !quiet {
                 crate::observability::compiler_diagnostic(diagnostic);
             }
-        }),
-    )
+        },
+    );
+    Ok((engine, console))
 }
 
 fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> SimulationConfig {
@@ -644,7 +651,6 @@ fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> Simul
     // CLI plusargs precede the deck's. Explicit timing settings are applied
     // after the deck, even when the caller requests the built-in value.
     base.hdl = rspice_core::config::HdlRunConfig {
-        output: Some(crate::console::hdl_console()),
         plusargs: args.plusargs.clone(),
         deck_directory: (!crate::commands::is_stdin(&args.input))
             .then(|| args.input.parent().map(std::path::Path::to_path_buf))

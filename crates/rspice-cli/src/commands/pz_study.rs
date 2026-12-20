@@ -39,7 +39,7 @@ pub fn execute(args: PzStudyArgs, config: &Config, quiet: bool) -> Result<(), Cl
         return Err(invalid("pz-study does not execute .control scripts"));
     }
 
-    let console = crate::console::hdl_console();
+    let console = std::sync::Arc::<crate::console::HdlConsole>::default();
     console.set_stdout_is_payload(true);
     let mut base = config.core_simulation_config();
     base.hdl.output = Some(console.clone());

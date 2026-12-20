@@ -79,3 +79,81 @@ fn repeated_analyses_identify_each_evaluation_and_invocation() {
     }
     assert_ne!(result["analyses"][0]["id"], result["analyses"][1]["id"]);
 }
+
+#[test]
+fn fatal_stops_only_its_variant_and_releases_the_unused_output() {
+    for reverse in [false, true] {
+        for jobs in ["1", "2", "2"] {
+            let dir = test_dir("fatal_variant");
+            let mut deck = include_str!("fixtures/cli_release/parallel.cir").to_string();
+            if reverse {
+                deck = deck
+                    .replace("violated=0", "violated=x")
+                    .replace("violated=1", "violated=0")
+                    .replace("violated=x", "violated=1");
+            }
+            std::fs::write(dir.join("parallel.cir"), deck).unwrap();
+            std::fs::write(
+                dir.join("trial.va"),
+                include_str!("fixtures/cli_release/trial.va"),
+            )
+            .unwrap();
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(&*dir)
+                .args([
+                    "--error-format",
+                    "json",
+                    "run",
+                    "parallel.cir",
+                    "--summary",
+                    "-",
+                    "-o",
+                    "wave.csv",
+                    "-f",
+                    "csv",
+                    "-j",
+                    jobs,
+                ])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(3), "{stderr}");
+            for line in stderr.lines() {
+                serde_json::from_str::<Value>(line).unwrap_or_else(|_| panic!("not JSON: {line}"));
+            }
+            let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let good = &doc["runs"][usize::from(reverse)];
+            let bad = &doc["runs"][usize::from(!reverse)];
+            assert_eq!(good["accepted"], true);
+            assert_eq!(good["hdl_failures"], 0);
+            assert_eq!(bad["accepted"], false);
+            assert_eq!(bad["hdl_failures"], 1);
+            assert_eq!(doc["hdl_diagnostics"][0]["run"], bad["name"]);
+            assert_eq!(
+                doc["hdl_diagnostics"][0]["source"]["analysis_id"],
+                bad["analyses"][0]["id"]
+            );
+            for i in 0..2 {
+                assert_eq!(good["analyses"][i]["status"], "completed");
+            }
+            assert_eq!(bad["analyses"][0]["status"], "failed");
+            assert_eq!(bad["analyses"][1]["status"], "skipped");
+            assert!(
+                bad["analyses"][1]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("$fatal")
+            );
+            assert_eq!(doc["outputs"].as_array().unwrap().len(), 3);
+            let text = std::fs::read_to_string(dir.join("wave.hdl.log")).unwrap();
+            let groups = text.split("=== ").skip(1).collect::<Vec<_>>();
+            assert_eq!(groups.len(), 2, "{text}");
+            let pass = groups[usize::from(reverse)];
+            let fail = groups[usize::from(!reverse)];
+            assert_eq!(pass.matches("passed").count(), 2);
+            assert!(!pass.contains("trial failed"));
+            assert_eq!(fail.matches("trial failed").count(), 1);
+            assert!(!fail.contains("passed"));
+        }
+    }
+}

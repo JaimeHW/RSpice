@@ -277,7 +277,13 @@ error. Analog `$stop` ends the simulation with a reason and exit 0. An HDL
 gives exit 3. Results are kept, and the text report ends with one row per
 violated assertion. With `-o`, the
 designs' console transcript is also written as `<output stem>.hdl.log`; when
-`--summary -` reserves stdout, design text goes to stderr.
+`--summary -` reserves stdout, design text goes to stderr. With `--error-format json`,
+the CLI wraps that text in diagnostic records.
+
+A testbench's `$fatal` stops only its own run. The summary marks its later
+analyses as skipped and records the reason. Other variants keep running.
+A multi-run transcript groups output by run in plan order, even with
+`--jobs`. An interrupt or timeout cancels the entire invocation.
 
 Both `run` and `check` accept `--timings FILE` for a JSON phase report.
 `--timings -` sends the report to stderr. Choose separate paths for inputs,

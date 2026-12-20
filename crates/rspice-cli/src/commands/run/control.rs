@@ -50,7 +50,7 @@ pub(super) fn run(
              and every command after it do not run"
         ));
     }
-    let engine = build_observed_engine(args, config, netlist, quiet)?;
+    let (engine, hdl_console) = build_observed_engine(args, config, netlist, quiet)?;
     let mut circuit =
         ControlCircuit::new(netlist.clone()).map_err(|error| map_execution(error, script, args))?;
     // ngspice `inputdir` (frontend/inp.c:589): the deck path's directory
@@ -88,6 +88,9 @@ pub(super) fn run(
 
     let execution = (|| -> Result<(), CliError> {
         loop {
+            if hdl_console.fatals() > 0 {
+                break;
+            }
             let command = session
                 .next_command(&mut circuit.evaluator(&engine), &crate::abort::ProcessAbort)
                 .map_err(|error| map_command(error, script, args))?;
@@ -137,6 +140,7 @@ pub(super) fn run(
                         outputs.extend(completed.outputs);
                         published.extend(completed.published);
                         checks.append(completed.checks);
+                        checks.capture_hdl(&hdl_console);
                         measurements.extend(completed.measurements);
                         evaluated.extend(completed.evaluated);
                         Ok(completed.result)
@@ -316,6 +320,7 @@ pub(super) fn run(
                         report_budget.admit_measurements(&ctx.measurements.borrow())?;
                         ctx.finish_checks(None);
                         checks.append(ctx.checks.into_inner());
+                        checks.capture_hdl(&hdl_console);
                         measurements.extend(ctx.measurements.into_inner());
                         evaluated.extend(ctx.evaluated_meas.into_inner());
                         outputs.extend(ctx.outputs.into_inner());
@@ -430,6 +435,8 @@ pub(super) fn run(
         measurements.extend(ctx.measurements.into_inner());
         Ok(())
     })();
+    checks.capture_hdl(&hdl_console);
+    checks.finish_hdl(&hdl_console);
     let mut error = None;
     let mut error_details = None;
     match execution {

@@ -286,14 +286,6 @@ fn execute_with_destinations(
     // closes the completion latch, so a deadline that expires after the run
     // is already over cannot announce a cancellation that never happened.
     let _timeout = args.timeout.map(crate::abort::arm_timeout).transpose()?;
-    // HDL design text moves to stderr when stdout carries the JSON summary.
-    let hdl_console = crate::console::hdl_console();
-    hdl_console.set_stdout_is_payload(
-        args.summary
-            .as_deref()
-            .is_some_and(|path| path.as_os_str() == "-"),
-    );
-
     // A run that was killed (rather than cancelled) cannot clean up after
     // itself, so its staging files stay in the output directory. Reclaim the
     // ones whose writer is gone before this run starts staging its own.
@@ -514,18 +506,10 @@ fn execute_with_destinations(
         .filter(|meas| !meas.passed)
         .map(|meas| meas.name.as_str())
         .collect();
-    hdl_console.report_repeats();
-    // An HDL `$error` or `$fatal` fails a self-checking testbench run.
-    let hdl_failures = hdl_console.failures();
-    // A `$fatal` before an analysis has its first result ends that analysis
-    // with no result to show; the design's own report says why, and the run
-    // fails as the design asked.
-    let first_error = first_error.filter(|(_, details)| {
-        hdl_console.fatals() == 0
-            || details
-                .as_ref()
-                .is_none_or(|details| details.category != "model_control")
-    });
+    let hdl_failures = reports
+        .iter()
+        .map(|r| u64::from(r.checks.hdl_failures))
+        .sum::<u64>();
     // So does an ERROR-level `.ASSERT` violation, or an assertion that could
     // not be evaluated; the run's results are kept either way.
     let assertions = reports
@@ -554,16 +538,28 @@ fn execute_with_destinations(
         && checksum_failures.is_empty()
         && missing.is_empty()
         && (failed_measurements.is_empty() || args.allow_failed_meas);
-    // The designs' transcript is published beside the result.
-    if let (Some(output), Some(text)) = (
-        resolve_output_path(args.output.clone(), config)?,
-        hdl_console.transcript(),
-    ) {
+    // Merge the scoped transcripts in plan order, regardless of scheduling.
+    if let Some(output) = resolve_output_path(args.output.clone(), config)?
+        && reports
+            .iter()
+            .any(|report| !report.checks.transcript.is_empty())
+    {
         let log = output.with_extension("hdl.log");
         rspice_output::write_atomic(&log, |writer| {
-            writer
-                .write_all(text.as_bytes())
-                .map_err(|error| CliError::output_error(&log, error))
+            for report in &reports {
+                let text = &report.checks.transcript;
+                if text.is_empty() {
+                    continue;
+                }
+                if reports.len() > 1 {
+                    writeln!(writer, "=== {} ===", report.name)
+                        .map_err(|error| CliError::output_error(&log, error))?;
+                }
+                writer
+                    .write_all(text.as_bytes())
+                    .map_err(|error| CliError::output_error(&log, error))?;
+            }
+            Ok(())
         })
         .map_err(|error| map_atomic_output_error(&log, error))?;
     }
@@ -577,7 +573,7 @@ fn execute_with_destinations(
             &args,
             &reports,
             &outputs,
-            (&assertions, &hdl_console.diagnostics()),
+            &assertions,
             duration,
             passed,
             abort_reason,
@@ -772,10 +768,7 @@ fn write_run_summary(
     args: &RunArgs,
     reports: &[SimulationReport],
     outputs: &[PathBuf],
-    (assertions, hdl): (
-        &[&crate::checks::RunAssertion],
-        &[rspice_core::config::HdlOutputRecord],
-    ),
+    assertions: &[&crate::checks::RunAssertion],
     duration: f64,
     passed: bool,
     abort_reason: Option<crate::abort::AbortReason>,
@@ -871,6 +864,7 @@ fn write_run_summary(
                 "analyses": report.checks.analyses,
                 "missing": report.checks.missing,
                 "efficiency": report.checks.efficiency,
+                "hdl_failures": report.checks.hdl_failures,
                 "accepted": report.accepted,
                 "waived_measurements": report.waived_measurements(args.allow_failed_meas),
                 "waived_nonfinite_analyses": report.checks.nonfinite,
@@ -883,7 +877,9 @@ fn write_run_summary(
             })
         }).collect::<Vec<_>>(),
         "assertions": assertions.iter().copied().map(crate::checks::assertion_json).collect::<Vec<_>>(),
-        "hdl_diagnostics": hdl.iter().filter_map(crate::checks::hdl_json).collect::<Vec<_>>(),
+        "hdl_diagnostics": reports.iter().flat_map(|r| r.checks.hdl.iter()
+            .filter_map(|(source, record)| crate::checks::hdl_json(&r.name, source, record)))
+            .collect::<Vec<_>>(),
     });
 
     if path.as_os_str() == "-" {
@@ -1011,7 +1007,7 @@ fn run_recorded_deck(
         crate::console::line(format_args!("Analyses: {}", netlist.analyses.len()))?;
     }
 
-    let engine = build_observed_engine(args, config, netlist, quiet)?;
+    let (engine, hdl_console) = build_observed_engine(args, config, netlist, quiet)?;
     let unnamed = identity.topology.is_none();
     let name_topology = identity.name_topology;
     let ctx = RunContext::new(
@@ -1061,12 +1057,12 @@ fn run_recorded_deck(
 
     if requested_mode {
         ctx.finish_checks(simulation_error.clone());
+        ctx.checks.borrow_mut().capture_hdl(&hdl_console);
     } else {
         let mut ran_analysis = false;
-        let fatals = crate::console::hdl_console().fatals();
         for (idx, analysis) in analyses.iter().copied().enumerate() {
             // A `$fatal` ends the run: the analyses after it are not started.
-            if crate::console::hdl_console().fatals() > fatals {
+            if hdl_console.fatals() > 0 {
                 if !quiet {
                     crate::console::line(format_args!(
                         "The design reported $fatal, so the deck's remaining {} not run.",
@@ -1094,6 +1090,7 @@ fn run_recorded_deck(
                 || ctx.run_analysis(analysis),
             );
             ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
+            ctx.checks.borrow_mut().capture_hdl(&hdl_console);
             if let Err(e) = ran {
                 if is_run_setup_or_output_error(&e) {
                     return Err(e);
@@ -1115,6 +1112,7 @@ fn run_recorded_deck(
                 basic::run_dc_op(&ctx)
             });
             ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
+            ctx.checks.borrow_mut().capture_hdl(&hdl_console);
             if let Err(e) = ran {
                 if is_run_setup_or_output_error(&e) {
                     return Err(e);
@@ -1125,7 +1123,26 @@ fn run_recorded_deck(
         }
     }
 
-    ctx.checks.borrow_mut().close(simulation_error.as_deref());
+    ctx.checks.borrow_mut().finish_hdl(&hdl_console);
+    let fatal = hdl_console.fatals() > 0;
+    if fatal {
+        // Only this design's early stop is an HDL verification failure.
+        // Retain unrelated simulation errors, including a sibling's failures.
+        if simulation_error_details
+            .as_ref()
+            .is_some_and(|details| details.category == "model_control")
+        {
+            simulation_error = None;
+            simulation_error_details = None;
+        }
+        ctx.release_unrun_namespaces();
+    }
+    let stopped = if fatal {
+        Some("design reported $fatal")
+    } else {
+        simulation_error.as_deref()
+    };
+    ctx.checks.borrow_mut().close(stopped);
     ctx.record_unevaluated_measurements()?;
     if simulation_error.is_none() {
         if requested_mode {

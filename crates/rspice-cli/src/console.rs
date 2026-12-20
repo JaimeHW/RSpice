@@ -7,7 +7,7 @@ use std::fmt::Arguments;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 pub(crate) fn line(arguments: Arguments<'_>) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
@@ -123,13 +123,6 @@ fn byte_size(bytes: usize) -> String {
     }
 }
 
-/// The process's HDL console. One CLI process runs one command, so every run
-/// of a multi-run deck shares it, and the exit status sees all of them.
-pub(crate) fn hdl_console() -> Arc<HdlConsole> {
-    static CONSOLE: OnceLock<Arc<HdlConsole>> = OnceLock::new();
-    CONSOLE.get_or_init(Default::default).clone()
-}
-
 impl HdlConsole {
     pub(crate) fn set_stdout_is_payload(&self, payload: bool) {
         self.stdout_is_payload.store(payload, Ordering::Relaxed);
@@ -145,32 +138,39 @@ impl HdlConsole {
         self.fatals.load(Ordering::Relaxed)
     }
 
-    /// The severity-task records so far (`$info`, `$warning`, `$error`,
-    /// `$fatal`), in emission order.
-    pub(crate) fn diagnostics(&self) -> Vec<HdlOutputRecord> {
-        self.diagnostics
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .records
-            .clone()
-    }
-
-    /// The transcript so far, or `None` if the designs printed nothing.
-    pub(crate) fn transcript(&self) -> Option<String> {
-        let transcript = self
-            .transcript
+    /// Drain the completed analysis in emission order. Its bytes remain
+    /// charged to this run even after the records move into the report.
+    pub(crate) fn take_diagnostics(&self) -> Vec<HdlOutputRecord> {
+        let mut diagnostics = self
+            .diagnostics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (!transcript.text.is_empty()).then(|| {
-            let mut text = transcript.text.clone();
-            if transcript.truncated {
-                text.push_str(&format!(
-                    "The rest of the designs' output is not in this file: it holds the first {}, an eighth of this machine's memory.\n",
-                    byte_size(kept_bytes())
-                ));
-            }
-            text
-        })
+        std::mem::take(&mut diagnostics.records)
+    }
+
+    pub(crate) fn take_transcript(&self) -> String {
+        let mut transcript = std::mem::take(
+            &mut *self
+                .transcript
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if transcript.truncated {
+            transcript.text.push_str(&format!(
+                "The rest of the designs' output is not in this file: it holds the first {}, an eighth of this machine's memory.\n",
+                byte_size(kept_bytes())
+            ));
+        }
+        transcript.text
+    }
+
+    fn stderr(&self, text: &str) {
+        if crate::observability::machine_diagnostics() {
+            crate::observability::diagnostic("hdl", None, text);
+        } else {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+        }
     }
 
     /// Print, once the run has ended, how often each severity-task call
@@ -197,9 +197,7 @@ impl HdlConsole {
                 place(&last),
                 last.text.trim_end_matches(['\r', '\n'])
             );
-            let mut err = io::stderr().lock();
-            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
-            drop(err);
+            self.stderr(&text);
             self.record(&text);
         }
     }
@@ -322,8 +320,7 @@ impl HdlOutputSink for HdlConsole {
             }
         };
         if to_stderr {
-            let mut err = io::stderr().lock();
-            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+            self.stderr(&text);
         } else {
             // A closed stdout is reported by the command's own next write;
             // the sink has no error channel.
@@ -412,6 +409,48 @@ pub(crate) fn si_seconds(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{si_seconds, without_numbers};
+
+    #[test]
+    fn a_fatal_between_sibling_analyses_is_local_to_the_sink() {
+        use super::*;
+        use rspice_core::config::{HdlOrigin, HdlPoint};
+        use std::sync::Barrier;
+        let good = HdlConsole::default();
+        let bad = HdlConsole::default();
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                good.record("first\n");
+                barrier.wait();
+                barrier.wait();
+                assert_eq!(good.fatals(), 0);
+                assert_eq!(good.failures(), 0);
+                good.record("second\n");
+            });
+            barrier.wait();
+            bad.emit(&HdlOutputRecord {
+                point: HdlPoint::Initialization,
+                tick: 0,
+                seconds: 0.0,
+                stream: HdlStream::Diagnostic {
+                    severity: HdlSeverity::Fatal,
+                },
+                text: "stopped".into(),
+                origin: HdlOrigin {
+                    scope: "bad".into(),
+                    file: "trial.va".into(),
+                    line: 1,
+                    card: None,
+                },
+            });
+            barrier.wait();
+        });
+        assert_eq!(good.take_transcript(), "first\nsecond\n");
+        assert!(good.take_diagnostics().is_empty());
+        assert!(bad.take_transcript().contains("stopped"));
+        assert_eq!(bad.take_diagnostics().len(), 1);
+        assert_eq!(bad.fatals(), 1);
+    }
 
     #[test]
     fn hdl_times_print_with_an_si_prefix() {

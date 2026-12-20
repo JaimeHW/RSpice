@@ -29,6 +29,10 @@ pub fn set_machine_diagnostics(enabled: bool) {
     let _ = MACHINE_DIAGNOSTICS.set(enabled);
 }
 
+pub(crate) fn machine_diagnostics() -> bool {
+    MACHINE_DIAGNOSTICS.get().copied().unwrap_or(false)
+}
+
 pub fn diagnostic(code: &str, line: Option<usize>, message: impl std::fmt::Display) {
     if MACHINE_DIAGNOSTICS.get().copied().unwrap_or(false) {
         crate::console::diagnostic_line(format_args!(

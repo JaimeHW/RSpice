@@ -882,6 +882,12 @@ impl<'a> RunContext<'a> {
         *self.transient_state.borrow()
     }
 
+    /// A testbench may end its own run. The remaining identities were never
+    /// published, so they must not count as a missing exporter at finalization.
+    pub(super) fn release_unrun_namespaces(&self) {
+        self.planned_output_ids.borrow_mut().clear();
+    }
+
     pub(super) fn ensure_planned_namespaces_consumed(&self) -> Result<(), CliError> {
         if let Some(message) = self.planned_namespace_error.borrow_mut().take() {
             return Err(CliError::InternalError { message });

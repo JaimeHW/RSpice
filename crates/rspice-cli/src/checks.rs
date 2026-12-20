@@ -172,7 +172,11 @@ pub(crate) fn assertion_json(entry: &RunAssertion) -> serde_json::Value {
 }
 
 /// One HDL severity-task record as the JSON summary lists it.
-pub(crate) fn hdl_json(record: &HdlOutputRecord) -> Option<serde_json::Value> {
+pub(crate) fn hdl_json(
+    run: &str,
+    source: &CheckSource,
+    record: &HdlOutputRecord,
+) -> Option<serde_json::Value> {
     let HdlStream::Diagnostic { severity } = &record.stream else {
         return None;
     };
@@ -183,6 +187,8 @@ pub(crate) fn hdl_json(record: &HdlOutputRecord) -> Option<serde_json::Value> {
         HdlPoint::Transient { time } => serde_json::json!({ "kind": "tran", "time": time }),
     };
     Some(serde_json::json!({
+        "run": run,
+        "source": source,
         "severity": severity.label().to_ascii_lowercase(),
         "text": record.text,
         "time": record.seconds,

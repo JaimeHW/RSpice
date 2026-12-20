@@ -404,7 +404,8 @@ fn run_implicit_step_op_table(
                 ),
             });
         }
-        let coordinate_engine = build_observed_engine(args, config, materialized.netlist(), quiet)?;
+        let (coordinate_engine, hdl_console) =
+            build_observed_engine(args, config, materialized.netlist(), quiet)?;
         // Aggregation compares every coordinate's topology, which each
         // coordinate names from the circuit its operating point built.
         let retained_topology = coordinate_engine.retain_built_topology(materialized.netlist());
@@ -435,6 +436,13 @@ fn run_implicit_step_op_table(
                 ));
             }
         };
+        {
+            let mut checks = ctx.checks.borrow_mut();
+            let mut point = crate::checks::RunChecks::default();
+            point.capture_hdl(&hdl_console);
+            point.finish_hdl(&hdl_console);
+            checks.append(point);
+        }
         let topology = match rspice_core::execution::topology_fingerprint_with_abort(
             &coordinate_engine,
             materialized.netlist(),
@@ -1052,7 +1060,7 @@ pub(super) fn run_deck(
     }
 
     let base_signature = step_analysis_signature(netlist);
-    let engine = build_observed_engine(args, config, netlist, quiet)?;
+    let (engine, _) = build_observed_engine(args, config, netlist, quiet)?;
     let materializer = engine
         .prepare_deck_plan_materializer_with_abort(
             netlist,
