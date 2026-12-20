@@ -52,3 +52,51 @@ fn descending_current_coordinates_keep_the_parameter_axis_and_multiplicity() {
     }
     assert!(builds <= 2, "{builds} circuit builds");
 }
+
+#[test]
+fn a_changing_current_multiplier_falls_back_to_point_builds() {
+    let deck=Netlist::parse(
+        "* changing copies\n.param copies=1\nI1 0 x 1m M={copies}\nR1 x 0 1k\n.dc copies 1 4 1\n.end"
+    ).unwrap();
+    let (engine, timings) = engine();
+    let points = engine.run_dc_sweep(&deck, "copies", 1., 4., 1.).unwrap();
+    assert_eq!(points.len(), 4);
+    assert!(timings.take().circuit_builds >= 4);
+    for (copies, op) in points {
+        assert!((op.try_voltage_named("x").unwrap() - copies).abs() < 1e-10);
+        assert!((op.try_dc_observable_named("I(I1)").unwrap() - copies * 1e-3).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn nested_transformed_parameter_preserves_saves_and_outer_coordinates() {
+    use rspice_core::netlist::{DcSecondSweep, DcSweepSpec};
+    let deck = Netlist::parse(
+        "* nested parameter\n.param drive=1\nV1 top mid {2*drive+1}\nV2 mid 0 0\nR1 top 0 1k\n\
+         .save I(R1)\n.dc drive 1 -1 -0.25 V2 -1 1 1\n.end",
+    )
+    .unwrap();
+    let (engine, timings) = engine();
+    let points = engine
+        .run_nested_dc_sweep_spec_keeping_saves_with_report_and_abort(
+            &deck,
+            "drive",
+            &DcSweepSpec::linear(1., -1., -0.25),
+            &[DcSecondSweep::linear("V2".into(), -1., 1., 1.)],
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(points.len(), 27);
+    let builds = timings.take().circuit_builds;
+    assert!(builds <= 6, "{builds} builds");
+    for (index, point) in points.iter().enumerate() {
+        let outer = (index / 9) as f64 - 1.;
+        let drive = 1. - (index % 9) as f64 * 0.25;
+        assert_eq!(point.sweep_value, drive);
+        let want = 2. * drive + 1. + outer;
+        assert!((point.result.try_voltage_named("top").unwrap() - want).abs() < 1e-12);
+        assert!(
+            (point.result.try_dc_observable_named("I(R1)").unwrap() - want * 1e-3).abs() < 1e-12
+        );
+    }
+}
