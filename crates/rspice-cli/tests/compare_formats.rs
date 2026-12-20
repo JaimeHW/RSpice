@@ -948,6 +948,72 @@ fn a_recovered_store_can_be_inspected_but_cannot_validate_or_replace_a_golden() 
 }
 
 #[test]
+fn full_input_budget_applies_to_stores_before_projection_or_promotion() {
+    let dir = test_dir("store_input_limits");
+    let deck = TRAN_DECK.replace(".tran 10u 100u", ".tran 10u 100u 0 10n");
+    let csv = simulate_deck(&dir, &deck, "csv", "full.csv");
+    let store = dir.join("full.rsr");
+    let (header, rows) = common::read_numeric_csv(&csv);
+    let count = header.len() * rows.len();
+    assert_eq!(count, 60_012);
+    let reference = dir.join("golden.csv");
+    let config = dir.join("budget.toml");
+    for limit in [10, count - 1, count] {
+        std::fs::write(
+            &config,
+            format!("[resources]\nmax_external_data_values={limit}\n"),
+        )
+        .unwrap();
+        for source in [&store, &csv] {
+            for operation in ["convert", "select", "compare", "bless"] {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
+                command
+                    .args(["-q", "--error-format", "json", "--config"])
+                    .arg(&config);
+                let prior = "time,V(OUT)\n0,17\n";
+                std::fs::write(&reference, prior).unwrap();
+                match operation {
+                    "compare" => {
+                        command.arg("compare").arg(source).arg(&csv).arg("--json");
+                    }
+                    "bless" => {
+                        command
+                            .arg("compare")
+                            .arg(source)
+                            .arg(&reference)
+                            .args(["--json", "--bless"]);
+                    }
+                    _ => {
+                        command
+                            .arg("convert")
+                            .arg(source)
+                            .arg(&reference)
+                            .args(["--to", "csv"]);
+                        if operation == "select" {
+                            command.args(["--variables", "out", "--stop", "1n"]);
+                        }
+                    }
+                }
+                let output = command.output().unwrap();
+                if limit == count {
+                    assert!(output.status.success(), "{command:?}: {output:?}");
+                } else {
+                    assert_eq!(output.status.code(), Some(75), "{command:?}: {output:?}");
+                    assert!(output.stdout.is_empty());
+                    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                    assert_eq!(error["error"]["resource"], "external_data_values");
+                    assert_eq!(error["error"]["limit"], limit);
+                    if source == &store {
+                        assert_eq!(error["error"]["requested"], count);
+                    }
+                    assert_eq!(std::fs::read_to_string(&reference).unwrap(), prior);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stopped_or_unverified_store_cannot_bootstrap_a_golden() {
     use rspice_results_store::{
         Axis, FileIo, Manifest, Member, RunMeta, RunStatus, Schema, SegmentWriter, Signal,

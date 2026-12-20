@@ -46,7 +46,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     // A results store converts a chunk at a time where it can.
     if from_format == InputFormat::Rsr {
         let streamed = if args.to == OutputFormat::Vcd {
-            store_input::convert_vcd_streamed(&args)?
+            store_input::convert_vcd_streamed(&args, config.resources.limits())?
         } else {
             store_input::convert_streamed(&args, config.resources.limits())?
         };

@@ -354,7 +354,7 @@ pub(crate) fn load_vcd_document(
         return load_json_document(path, resource_limits, expand_buses);
     }
     if format == InputFormat::Rsr
-        && let Some(traces) = crate::commands::store_input::event_traces(path)?
+        && let Some(traces) = crate::commands::store_input::event_traces(path, resource_limits)?
     {
         return traces_document(path, &traces, expand_buses);
     }

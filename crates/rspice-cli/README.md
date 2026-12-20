@@ -1106,6 +1106,15 @@ report records count against `max_result_values` across every step, variant,
 corner and control dataset, and exceeding it exits 75 even with
 `--allow-failed-meas`.
 
+`max_external_data_values` limits each entire result input before selecting
+sections, columns or a range. Count one value per real cell, including each
+coordinate, and two per complex cell. Container readers also account for
+encoded values in other sections and typed metadata. A transient store counts
+its complete projected table, excluding private reconstruction slots such as
+step size. Each event column counts at least as many values as its recorded
+changes. Streaming can reduce the values held in memory under
+`max_result_values` without reducing the input count.
+
 On a workstation the limits on a deck's size start sized to the machine's
 memory, as the desktop app sizes them: its bytes and lines, the files it
 includes and the data files it reads, its devices, nodes and unknowns, and the

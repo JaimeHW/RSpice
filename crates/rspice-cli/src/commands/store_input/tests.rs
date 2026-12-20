@@ -244,7 +244,8 @@ fn a_store_streams_the_json_document_the_whole_table_writes() {
     run(&dir, LONG_RC, "csv", &dir.join("run.csv"));
     let store = dir.join("run.rsr");
     let mut tight = Config::default().resources.limits();
-    tight.max_external_data_values = 30_000;
+    // Streaming limits resident values. It never reduces the total input charge.
+    tight.max_result_values = 30_000;
     assert!(
         crate::commands::waveform_io::load_result_selected(
             &store,

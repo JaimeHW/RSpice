@@ -28,7 +28,7 @@ use crate::cli::{CliError, ConvertArgs, InputFormat, NumericBound, OutputFormat}
 use crate::commands::export_table::{ExportTable, JsonArray, scalar_table_taking_samples};
 use crate::commands::run::{Column, ColumnStop, RowCursor, plan_columns};
 use crate::commands::run_signals::ScalarSignal;
-use crate::commands::waveform_io::{MIN_RESULT_SAMPLES, conversion_error};
+use crate::commands::waveform_io::{MIN_RESULT_SAMPLES, conversion_error, enforce_resource_limit};
 
 /// The segment a store path names: a store directory's segment, or a segment file itself.
 fn segment(path: &Path) -> PathBuf {
@@ -162,11 +162,52 @@ enum Purpose {
     Bless,
 }
 
+/// Charge the full, unfiltered transient table, including its coordinate.
+/// The internal step-size, instance and device slots serve reconstruction,
+/// not the table's public projection. An event trace must also pay for its
+/// recorded changes when they outnumber the samples on the analog grid.
+fn store_values(path: &Path, reader: &SegmentReader<FileIo>) -> Result<usize, CliError> {
+    let rows = usize::try_from(reader.rows()).unwrap_or(usize::MAX);
+    let mut total = rows;
+    for (index, signal) in reader.schema().signals.iter().enumerate() {
+        let count = if signal.kind.is_event() {
+            let changes = reader
+                .event_count(index)
+                .map_err(|error| read_error(path, error))?;
+            let changes = usize::try_from(changes).unwrap_or(usize::MAX);
+            if matches!(signal.quantity.as_str(), "digital" | "real_event") {
+                rows.max(changes)
+            } else {
+                changes
+            }
+        } else if matches!(
+            signal.quantity.as_str(),
+            "voltage" | "instance_current" | "current"
+        ) {
+            rows.saturating_mul(signal.kind.slots())
+        } else {
+            0
+        };
+        total = total.saturating_add(count);
+    }
+    Ok(total)
+}
+
 /// Recovery is useful for inspection. A CI comparison or promotion needs
 /// a completed run with a verified digest, read through the same handle.
-fn checked_reader(path: &Path, purpose: Purpose) -> Result<SegmentReader<FileIo>, CliError> {
+fn checked_reader(
+    path: &Path,
+    purpose: Purpose,
+    limits: rspice_core::ResourceLimits,
+) -> Result<SegmentReader<FileIo>, CliError> {
     static NOTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+    enforce_resource_limit(
+        path,
+        rspice_core::ResourceKind::ExternalDataValues,
+        store_values(path, &reader)?,
+        limits.max_external_data_values,
+    )?;
     let checked = inspect_store(path, &reader);
     if !matches!(purpose, Purpose::Convert) {
         let action = if matches!(purpose, Purpose::Bless) {
@@ -217,9 +258,14 @@ fn checked_reader(path: &Path, purpose: Purpose) -> Result<SegmentReader<FileIo>
 }
 
 /// The transient a store holds, with its event histories read back.
-fn open(path: &Path, purpose: Purpose) -> Result<StoredTransientRun<FileIo>, CliError> {
-    let mut run = StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose)?)
-        .map_err(|error| read_error(path, error))?;
+fn open(
+    path: &Path,
+    purpose: Purpose,
+    limits: rspice_core::ResourceLimits,
+) -> Result<StoredTransientRun<FileIo>, CliError> {
+    let mut run =
+        StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose, limits)?)
+            .map_err(|error| read_error(path, error))?;
     fill_event_traces(&run.reader, &mut run.shell).map_err(|error| read_error(path, error))?;
     Ok(run)
 }
@@ -260,14 +306,14 @@ pub(crate) fn load_table(
     path: &Path,
     limits: rspice_core::ResourceLimits,
 ) -> Result<ExportTable, CliError> {
-    read_table(path, open(path, Purpose::Convert)?, limits)
+    read_table(path, open(path, Purpose::Convert, limits)?, limits)
 }
 
 pub(crate) fn comparison_table(
     path: &Path,
     limits: rspice_core::ResourceLimits,
 ) -> Result<ExportTable, CliError> {
-    read_table(path, open(path, Purpose::Compare)?, limits)
+    read_table(path, open(path, Purpose::Compare, limits)?, limits)
 }
 
 fn read_table(
@@ -275,6 +321,12 @@ fn read_table(
     mut run: StoredTransientRun<FileIo>,
     limits: rspice_core::ResourceLimits,
 ) -> Result<ExportTable, CliError> {
+    enforce_resource_limit(
+        path,
+        rspice_core::ResourceKind::ResultValues,
+        store_values(path, &run.reader)?,
+        limits.max_result_values,
+    )?;
     run.read_all().map_err(|error| read_error(path, error))?;
     let mut signals = signals(path, &run.shell, limits)?;
     let time = std::mem::take(&mut run.shell.time);
@@ -309,7 +361,7 @@ pub(crate) fn convert_streamed(
         InputFormat::Rsr,
         args.section.as_deref(),
     )?;
-    write_streamed(args, limits, &mut open(path, Purpose::Convert)?)
+    write_streamed(args, limits, &mut open(path, Purpose::Convert, limits)?)
 }
 
 fn write_streamed(
@@ -345,6 +397,15 @@ fn write_streamed(
         signal.values = Vec::new();
     }
     let mut table = table(&mut signals, Vec::new());
+    // Validate the actual projected columns before any selection as well.
+    enforce_resource_limit(
+        path,
+        rspice_core::ResourceKind::ExternalDataValues,
+        usize::try_from(rows)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(table.columns.len().saturating_add(1)),
+        limits.max_external_data_values,
+    )?;
     let Ok(keep) = table.selected_columns(&args.variables) else {
         return Ok(false);
     };
@@ -524,7 +585,10 @@ fn kept_rows<I: SegmentIo>(
 /// Write a store's event dump reading its event histories from the store, as a dump of them read
 /// back writes it. `Ok(false)` when it cannot, and the dump is built whole instead: a selection,
 /// a range or expanded buses, or a run with no event history, whose dump comes from its table.
-pub(crate) fn convert_vcd_streamed(args: &ConvertArgs) -> Result<bool, CliError> {
+pub(crate) fn convert_vcd_streamed(
+    args: &ConvertArgs,
+    limits: rspice_core::ResourceLimits,
+) -> Result<bool, CliError> {
     if !args.variables.is_empty()
         || args.start.is_some()
         || args.stop.is_some()
@@ -538,13 +602,18 @@ pub(crate) fn convert_vcd_streamed(args: &ConvertArgs) -> Result<bool, CliError>
         InputFormat::Rsr,
         args.section.as_deref(),
     )?;
-    write_vcd(args, Purpose::Convert)
+    write_vcd(args, Purpose::Convert, limits)
 }
 
-fn write_vcd(args: &ConvertArgs, purpose: Purpose) -> Result<bool, CliError> {
+fn write_vcd(
+    args: &ConvertArgs,
+    purpose: Purpose,
+    limits: rspice_core::ResourceLimits,
+) -> Result<bool, CliError> {
     let path = args.input.as_path();
-    let run = StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose)?)
-        .map_err(|error| read_error(path, error))?;
+    let run =
+        StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose, limits)?)
+            .map_err(|error| read_error(path, error))?;
     let shell = &run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(false);
@@ -567,8 +636,9 @@ fn write_vcd(args: &ConvertArgs, purpose: Purpose) -> Result<bool, CliError> {
 /// A store's event histories as a dump's traces, or `None` when it has none.
 pub(crate) fn event_traces(
     path: &Path,
+    limits: rspice_core::ResourceLimits,
 ) -> Result<Option<rspice_core::execution::RawEventTraces>, CliError> {
-    let run = open(path, Purpose::Convert)?;
+    let run = open(path, Purpose::Convert, limits)?;
     let shell = run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(None);
@@ -588,13 +658,13 @@ pub(crate) fn stage_golden(
 ) -> Result<(), CliError> {
     let path = &args.input;
     if args.to == OutputFormat::Vcd {
-        if !write_vcd(args, Purpose::Bless)? {
+        if !write_vcd(args, Purpose::Bless, limits)? {
             return Err(CliError::VerificationFailed {
                 message: "cannot bless a VCD without digital or real event traces".into(),
             });
         }
     } else {
-        let mut run = open(path, Purpose::Bless)?;
+        let mut run = open(path, Purpose::Bless, limits)?;
         if !write_streamed(args, limits, &mut run)? {
             let table = read_table(path, run, limits)?;
             table.write(&args.output, args.to)?;
