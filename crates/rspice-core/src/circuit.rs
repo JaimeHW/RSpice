@@ -773,6 +773,9 @@ pub struct CircuitData {
     /// from the node to a source at the `.IC` value. Empty outside that solve
     /// (`Engine::solve_nonlinear_holding_initial_conditions_and_abort`).
     pub(crate) dc_initial_condition_ties: Vec<(usize, Value, Value)>,
+    /// Node IDs with a startup voltage constraint across an unseeded
+    /// winding short. Empty outside the initial transient bias solve.
+    pub(crate) winding_bias_ties: Vec<NodeId>,
     /// The node rows each floating `.IC` or `.NODESET` group holds together,
     /// its first node the one the group's voltages are measured from. No
     /// group touches ground. An operating point that holds a group keeps the

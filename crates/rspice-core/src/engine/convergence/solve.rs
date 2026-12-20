@@ -884,6 +884,33 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let first_current_column = circuit.num_nodes();
         let row = node - 1;
+        if circuit.winding_bias_ties.binary_search(&node).is_ok() {
+            // The bias short fixes the voltage. Leave the circuit KCL
+            // intact and drive only this conflicting IC through 1 mOhm.
+            // For a floating difference the keeper already holds both
+            // KCL rows, so the two ends of the tie cancel in that sum.
+            let g = crate::engine::core::QSPICE_INITIAL_CONDITION_TIE;
+            matrix
+                .try_add(row, row, g)
+                .map_err(SimulationError::Solver)?;
+            if reference != 0 {
+                matrix
+                    .try_add(row, reference - 1, -g)
+                    .map_err(SimulationError::Solver)?;
+            }
+            let delta = if correction {
+                let other = if reference == 0 {
+                    0.
+                } else {
+                    reference_solution[reference - 1]
+                };
+                voltage + other - reference_solution[row]
+            } else {
+                voltage
+            };
+            rhs[row] += g * delta;
+            return Ok(());
+        }
         let diagonal = matrix
             .force_voltage_clamp_row(
                 row,
@@ -925,6 +952,7 @@ impl Engine {
         let first_current_column = circuit.num_nodes();
         node_id > 0
             && node_id <= first_current_column
+            && circuit.winding_bias_ties.binary_search(&node_id).is_err()
             && !matrix.row_has_position_from(node_id - 1, first_current_column)
     }
 

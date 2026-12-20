@@ -27,6 +27,85 @@ struct Holds {
 }
 
 impl Engine {
+    /// A winding with no current IC is shorted during the bias solve.
+    /// Forcing a nonzero voltage across that short through a stiff clamp
+    /// would turn the clamp current into the transient's initial flux.
+    pub(super) fn winding_bias_ties(
+        circuit: &CircuitData,
+        ic: &[StartupVoltageConstraint],
+    ) -> Vec<usize> {
+        let mut tied = Vec::new();
+        let windings = &circuit.inductors;
+        if ic.is_empty() || windings.is_empty() {
+            return tied;
+        }
+        let mut edges = ic.to_vec();
+        let mut labels = vec![".IC"; ic.len()];
+        for (i, name) in windings.names.iter().enumerate() {
+            if windings.operating_point_ic(i).is_none() && windings.dc_loop_resistance(i).is_none()
+            {
+                edges.push(StartupVoltageConstraint {
+                    positive: windings.node_pos[i],
+                    negative: windings.node_neg[i],
+                    voltage: 0.,
+                });
+                labels.push(name);
+            }
+        }
+        let end_windings = edges.len();
+        if end_windings == ic.len() {
+            return tied;
+        }
+        let sources = &circuit.voltage_sources;
+        for (i, name) in sources.names.iter().enumerate() {
+            edges.push(StartupVoltageConstraint {
+                positive: sources.node_pos[i],
+                negative: sources.node_neg[i],
+                voltage: sources.transient_value_at(i, 0.),
+            });
+            labels.push(name);
+        }
+        let mut potential = vec![0.; circuit.num_nodes() + 1];
+        Self::visit_startup_components(&edges, |group| {
+            for &(node, v) in group {
+                potential[node] = v;
+            }
+        });
+        for (index, edge) in edges.iter().enumerate() {
+            let (p, n) = (potential[edge.positive], potential[edge.negative]);
+            let scale = p.abs().max(n.abs()).max(edge.voltage.abs());
+            if (p - n - edge.voltage).abs() <= 64. * Value::EPSILON * scale {
+                continue;
+            }
+            let path = Self::startup_constraint_cycle(&edges, index);
+            // A source alone may outvote .IC. That clamp current is not
+            // integrated as stored energy by an ideal voltage source.
+            if path.iter().any(|&i| i < ic.len())
+                && path.iter().any(|i| (ic.len()..end_windings).contains(i))
+            {
+                for &i in &path {
+                    if let Some(constraint) = ic.get(i) {
+                        tied.push(constraint.positive);
+                        if constraint.negative > 0 {
+                            tied.push(constraint.negative);
+                        }
+                    }
+                }
+                let names = path
+                    .into_iter()
+                    .map(|i| labels[i])
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                log::warn!(
+                    "Startup voltage conflict ({names}). The bias solve shorts inductors without a specified current. A 1 mOhm initial-condition tie can drive 1000 A per volt into the winding. Set its current with IC= or use .TRAN UIC with explicit initial voltages and currents."
+                );
+            }
+        }
+        tied.sort_unstable();
+        tied.dedup();
+        tied
+    }
+
     /// Solve the transient operating point again with every capacitor that
     /// nothing else sets held at its start, after the solve without them was
     /// refused. `None` when no such capacitor settles every node the build

@@ -10,6 +10,46 @@ use rspice_core::notice::{EngineNotice, NoticeCollector};
 const I0: f64 = 1e-3;
 
 #[test]
+fn a_voltage_ic_across_a_bias_short_uses_a_milliohm_tie() {
+    for (source, winding, hint, expected) in [
+        ("", "L1 a 0 1m", ".ic V(a)=1", 1000.),
+        ("", "L1 a 0 1m", ".ic V(a)=-1", -1000.),
+        ("", "L1 0 a 1m", ".ic V(a)=1", -1000.),
+        ("R2 b 0 1k", "L1 b a 1m", ".ic V(a,b)=1", -1000.),
+        ("V1 b 0 2", "L1 a b 1m", ".ic V(a)=1", -1000.),
+        ("", "L1 a b 1m\nL2 b 0 1m", ".ic V(a)=1", 1000.),
+        ("R2 b 0 2", "L1 a b 1m", ".ic V(a)=1", 0.5),
+        ("", "L1 a 0 1m Rser=2", ".ic V(a)=1", 0.5),
+        ("", "L1 a 0 1m", ".ic V(a)=0", 0.),
+    ] {
+        let deck = format!(
+            "* inductor bias\n{source}\n{winding}\nC1 a 0 1n\nR1 a 0 10Meg\n{hint}\n.tran 10n 100n 0 10n\n.end\n"
+        );
+        let result = run(&deck, SpiceDialect::BestAvailable, 100e-9, 10e-9);
+        let current = result.branch_currents[branch(&result, "l1")][0];
+        assert!(
+            (current - expected).abs() < 1e-6,
+            "{deck} current={current}"
+        );
+    }
+}
+
+#[test]
+fn voltage_and_winding_current_can_both_be_initialized() {
+    for (current, mode) in [("IC=0", ""), ("IC=0", "UIC"), ("", "UIC")] {
+        let deck = format!(
+            "* LC\nL1 a 0 1m {current}\nC1 a 0 1n\nR1 a 0 10Meg\n.ic V(a)=1\n.tran 10n 8u 0 10n {mode}\n.end\n"
+        );
+        let result = run(&deck, SpiceDialect::BestAvailable, 8e-6, 10e-9);
+        let v = &result.voltages[node(&result, "a")];
+        let i = &result.branch_currents[branch(&result, "l1")];
+        assert!((v[0] - 1.).abs() < 1e-12 && i[0].abs() < 1e-12);
+        assert!(v.iter().all(|x| x.abs() <= 1.001));
+        assert!(i.iter().all(|x| x.abs() <= 1.001e-3));
+    }
+}
+
+#[test]
 fn implicit_differential_hold_matches_explicit_ic_and_preserves_summed_kcl() {
     for ic in [0., 0.25] {
         let explicit = run(

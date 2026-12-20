@@ -605,14 +605,37 @@ impl Engine {
         ),
         SimulationError,
     > {
+        let constraints = self.collect_initial_condition_hints(netlist, circuit);
+        if self.config.spice_dialect == SpiceDialect::BestAvailable {
+            circuit.winding_bias_ties = Self::winding_bias_ties(circuit, &constraints);
+        }
+        let result = self.solve_transient_bias(netlist, circuit, matrix, constraints, abort);
+        circuit.winding_bias_ties.clear();
+        result
+    }
+
+    fn solve_transient_bias(
+        &self,
+        netlist: &Netlist,
+        circuit: &mut crate::circuit::CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        transient_ic_constraints: Vec<StartupVoltageConstraint>,
+        abort: &dyn AbortSignal,
+    ) -> Result<
+        (
+            Vec<Value>,
+            InitialSolutionMode,
+            Option<AcceptedTransientOperatingPointContract>,
+        ),
+        SimulationError,
+    > {
         let transient_node_hints = self.collect_node_voltage_hints(netlist, circuit);
-        // Authored `.IC` node voltages are hard constraints on the t=0
-        // transient operating point in every dialect: ngspice forces them
-        // "during the bias solution" and removes them once integration starts,
-        // and Xyce does the same. Keep `.NODESET` in the broader startup-hint
+        // Authored `.IC` node voltages constrain the t=0 transient operating
+        // point and are removed once integration starts. BestAvailable
+        // uses a finite tie when a winding short prevents the requested
+        // voltage. Keep `.NODESET` in the broader startup-hint
         // set instead: it may guide Newton, but it must not alter the final
         // equation contract.
-        let transient_ic_constraints = self.collect_initial_condition_hints(netlist, circuit);
         let transient_op = if circuit.has_nonlinear_devices() {
             self.solve_nonlinear_transient_op_with_node_hints_and_abort(
                 circuit,

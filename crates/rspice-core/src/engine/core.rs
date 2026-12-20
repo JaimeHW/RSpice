@@ -1958,7 +1958,11 @@ impl Engine {
                 || !equation.voltage.is_finite()
                 || (p - n - equation.voltage).abs() > 64.0 * Value::EPSILON * scale
             {
-                let cycle = Self::uic_cycle(&constraints, &labels, index);
+                let cycle = Self::startup_constraint_cycle(&constraints, index)
+                    .into_iter()
+                    .map(|i| labels[i])
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Err(SimulationError::Circuit(format!(
                     "inconsistent UIC voltage constraints ({cycle}): {} requires {} V, other constraints imply {} V",
                     labels[index],
@@ -1972,7 +1976,10 @@ impl Engine {
 
     /// Locate the conflicting path only for a failed startup. The remaining
     /// equations need not belong to the cycle and may be unrelated devices.
-    fn uic_cycle(edges: &[StartupVoltageConstraint], labels: &[&str], conflict: usize) -> String {
+    pub(in crate::engine) fn startup_constraint_cycle(
+        edges: &[StartupVoltageConstraint],
+        conflict: usize,
+    ) -> Vec<usize> {
         let bad = edges[conflict];
         let mut graph = HashMap::<usize, Vec<(usize, usize)>>::new();
         for (index, edge) in edges.iter().enumerate() {
@@ -1987,14 +1994,14 @@ impl Engine {
                     .push((edge.positive, index));
             }
         }
-        let mut path = vec![labels[conflict]];
+        let mut path = vec![conflict];
         let mut parent = HashMap::from([(bad.positive, (bad.positive, conflict))]);
         let mut pending = std::collections::VecDeque::from([bad.positive]);
         while let Some(mut node) = pending.pop_front() {
             if node == bad.negative {
                 while node != bad.positive {
                     let (previous, edge) = parent[&node];
-                    path.push(labels[edge]);
+                    path.push(edge);
                     node = previous;
                 }
                 break;
@@ -2006,7 +2013,7 @@ impl Engine {
                 }
             }
         }
-        path.join(", ")
+        path
     }
 
     /// Solve the DC operating point with optional node-voltage hints.
