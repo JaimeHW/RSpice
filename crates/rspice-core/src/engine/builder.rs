@@ -6500,6 +6500,13 @@ fn rebuilt<T>(mut device: Box<T>, step: impl FnOnce(T) -> T) -> Box<T> {
     device
 }
 
+/// An analysis that needs a particular branch layout before the matrix is built.
+#[derive(Clone, Copy)]
+pub(super) enum BranchRequest<'a> {
+    DcSweep(&'a str, &'a [Value]),
+    TerminalCurrent(&'a str),
+}
+
 /// A deck flattened as its build flattens it, for a caller that reads the
 /// flat elements before it builds the deck: `rspice check` runs its topology
 /// checks on them, and the build then takes them rather than flattening the
@@ -7100,7 +7107,7 @@ impl Engine {
         default_ports: &[crate::analysis::s_param::Port],
         transient_stop_time: Option<Value>,
         flattened: Option<FlattenedDeck<'_>>,
-        dc_sweep: Option<(&str, &[Value])>,
+        request: Option<BranchRequest<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<BuiltRfCircuit, SimulationError> {
         // Expressions elaborated here are read in the deck's dialect.
@@ -7123,7 +7130,7 @@ impl Engine {
             None,
             false,
             flattened,
-            dc_sweep,
+            request,
             abort,
         )?;
         let built = match reference {
@@ -7137,7 +7144,7 @@ impl Engine {
                     Some(&reference),
                     false,
                     None,
-                    dc_sweep,
+                    request,
                     abort,
                 )?
                 .0
@@ -7169,9 +7176,9 @@ impl Engine {
         #[cfg(behavioral_kernels)]
         self.install_behavioral_kernels(&mut built.circuit)?;
         if default_ports.is_empty()
-            // A sweep can add a branch an ordinary build would not have.
-            && (dc_sweep.is_none()
-                || built.circuit.resistor_branches.is_empty())
+            // These analyses can add branches an ordinary build would not have.
+            && (request.is_none() || matches!(request, Some(BranchRequest::DcSweep(..)))
+                && built.circuit.resistor_branches.is_empty())
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
         {
             self.record_built_topology(netlist, &built.circuit);
@@ -7202,7 +7209,7 @@ impl Engine {
         // The deck as a caller already flattened it, taken in place of
         // flattening it again where it is the flattening this build makes.
         flattened: Option<FlattenedDeck<'_>>,
-        dc_sweep: Option<(&str, &[Value])>,
+        request: Option<BranchRequest<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
         let mut instance_cards = HashMap::new();
@@ -7214,7 +7221,7 @@ impl Engine {
                 reference,
                 leaves_built,
                 flattened,
-                dc_sweep,
+                request,
                 &mut instance_cards,
                 abort,
             )
@@ -7237,7 +7244,7 @@ impl Engine {
         reference: Option<&str>,
         leaves_built: bool,
         flattened: Option<FlattenedDeck<'_>>,
-        dc_sweep: Option<(&str, &[Value])>,
+        request: Option<BranchRequest<'_>>,
         instance_cards: &mut HashMap<String, crate::netlist::NetlistSourceLocation>,
         abort: &dyn AbortSignal,
     ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
@@ -7626,6 +7633,10 @@ impl Engine {
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
             has_passive_helpers,
+            match request {
+                Some(BranchRequest::TerminalCurrent(name)) => Some(name),
+                _ => None,
+            },
         )? {
             // The meter's private node takes no GMIN floor, as a terminal
             // probe's takes none: a floor there would leak around the meter.
@@ -7887,7 +7898,7 @@ impl Engine {
                     reference,
                     true,
                     None,
-                    dc_sweep,
+                    request,
                     abort,
                 );
             }
@@ -12286,7 +12297,10 @@ impl Engine {
         // references or freezing any topology, matrix layout or stamp tokens.
         circuit.condition_resistors(
             &flat_elements,
-            dc_sweep,
+            match request {
+                Some(BranchRequest::DcSweep(name, points)) => Some((name, points)),
+                _ => None,
+            },
             self.current_abstol(),
             self.config.resource_limits.max_matrix_unknowns,
             abort,

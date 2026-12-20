@@ -1591,6 +1591,15 @@ impl CircuitData {
         names
     }
 
+    /// A generated lead meter reports its branch under the measured device's
+    /// name. Its internal voltage equation is not an independent drive.
+    pub(crate) fn voltage_source_is_meter(&self, index: usize) -> bool {
+        let branch = self.voltage_sources.branch_indices[index];
+        self.branch_name_by_ordinal[branch - 1]
+            .as_deref()
+            .is_some_and(|owner| !owner.eq_ignore_ascii_case(&self.voltage_sources.names[index]))
+    }
+
     /// Get branch names sorted by their branch ordinal (1, 2, 3, ...).
     /// Returns a Vec where index i contains the canonical name of branch (i+1).
     pub fn branch_names_sorted(&self) -> Vec<String> {

@@ -82,6 +82,52 @@ fn ac_response(source: &str, output: &str, frequency_index: usize) -> Complex64 
 }
 
 #[test]
+fn transfer_observes_the_same_external_lead_as_dc_and_ac() {
+    let engine = Engine::default();
+    let frequencies = [1., 1e6];
+    for observer in ["", "B1 view 0 V=I(L1)\nR2 view 0 1k"] {
+        for cp in [0., 1e-8] {
+            let deck = Netlist::parse(&format!(
+                "external current\n\
+                 V1 in 0 1 AC 1\n\
+                 R1 in out 10\n\
+                 L1 out 0 1m Rser=10 Rpar=10 Cpar={cp:e}\n\
+                 {observer}\n\
+                 .end\n"
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&deck).unwrap();
+            let dc = engine
+                .run_transfer_function_with_abort(&deck, "L1", None, true, "V1", &NoAbort)
+                .unwrap();
+            let ac = engine.run_ac(&deck, &frequencies).unwrap();
+            let swept = engine
+                .run_swept_transfer_function_with_abort(
+                    &deck,
+                    "L1",
+                    None,
+                    true,
+                    &frequencies,
+                    &NoAbort,
+                )
+                .unwrap();
+            assert!((op.branch_current_named("L1").unwrap() - 1. / 15.).abs() < 1e-12);
+            assert!((dc.gain - 1. / 15.).abs() < 1e-12);
+            assert_eq!(swept.sources.len(), 1);
+            assert_eq!(swept.sources[0].source, "V1");
+            for (i, f) in frequencies.into_iter().enumerate() {
+                let jw = Complex64::new(0., std::f64::consts::TAU * f);
+                let load: Complex64 = 1. / (10. + jw * 1e-3) + 0.1 + jw * cp;
+                let expected = load / (1. + 10. * load);
+                let index = ac[i].branch_names.iter().position(|n| n == "L1").unwrap();
+                assert_phasor_close(ac[i].currents[index], expected, "AC lead");
+                assert_phasor_close(swept.sources[0].transfer[i], expected, "swept lead");
+            }
+        }
+    }
+}
+
+#[test]
 fn swept_transfer_from_every_source_equals_ac_with_that_source_alone() {
     let netlist = Netlist::parse(&deck(None)).expect("deck parses");
     let engine = Engine::new(SimulationConfig::default());

@@ -83,10 +83,16 @@ pub(super) fn meter_loads_and_passives(
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
     has_passive_helpers: bool,
+    terminal_current: Option<&str>,
 ) -> Result<Vec<LoadMeter>, SimulationError> {
     let mut reads = HashSet::new();
     if has_passive_helpers {
         reads = resistor_currents::current_reads(elements);
+        // A transfer probe needs an equation both to read its response
+        // and to drive a unit excitation for the output impedance.
+        if let Some(name) = terminal_current {
+            reads.insert(name.to_ascii_uppercase());
+        }
         for element in elements.iter() {
             if let ElementKind::Cccs {
                 control_element, ..

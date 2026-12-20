@@ -27,6 +27,26 @@ use crate::{Netlist, Value};
 const NGSPICE_INFINITE_IMPEDANCE: Value = 1.0e20;
 
 impl Engine {
+    /// A composite terminal's response includes its shunt paths. A series
+    /// meter provides one physical row both for driving the DC probe and for
+    /// selecting the swept response, including its frequency dependence.
+    fn transfer_circuit(
+        &self,
+        netlist: &Netlist,
+        current_output: Option<&str>,
+        abort: &dyn AbortSignal,
+    ) -> Result<CircuitData, SimulationError> {
+        self.build_circuit_for_analysis(
+            netlist,
+            &[],
+            None,
+            None,
+            current_output.map(super::builder::BranchRequest::TerminalCurrent),
+            abort,
+        )
+        .map(|built| built.circuit)
+    }
+
     /// Run `.TF` transfer-function analysis, cancellable through `abort`.
     pub fn run_transfer_function_with_abort(
         &self,
@@ -51,12 +71,14 @@ impl Engine {
         };
         let reference_node =
             reference_node.map(|node| netlist.ground_policy().canonical_node(node));
-        let circuit = engine.build_circuit_with_abort(netlist, abort)?;
+        let circuit =
+            engine.transfer_circuit(netlist, output_is_current.then_some(output_node), abort)?;
         let voltage_input = circuit
             .voltage_sources
             .names
             .iter()
-            .position(|name| name.eq_ignore_ascii_case(input_source));
+            .position(|name| name.eq_ignore_ascii_case(input_source))
+            .filter(|&index| !circuit.voltage_source_is_meter(index));
         let current_input = circuit
             .current_sources
             .names
@@ -234,6 +256,9 @@ impl SourceRows {
     fn of(circuit: &CircuitData) -> Result<Vec<Self>, SimulationError> {
         let mut rows = Vec::new();
         for (index, name) in circuit.voltage_sources.names.iter().enumerate() {
+            if circuit.voltage_source_is_meter(index) {
+                continue;
+            }
             let branch = circuit.voltage_sources.branch_indices[index];
             let row = circuit
                 .get_branch_matrix_index(branch)
@@ -307,7 +332,8 @@ impl Engine {
         };
         let reference_node =
             reference_node.map(|node| netlist.ground_policy().canonical_node(node));
-        let circuit = engine.build_circuit_with_abort(netlist, abort)?;
+        let circuit =
+            engine.transfer_circuit(netlist, output_is_current.then_some(output_node), abort)?;
         let sources = SourceRows::of(&circuit)?;
         if sources.is_empty() {
             return Err(SimulationError::Netlist(

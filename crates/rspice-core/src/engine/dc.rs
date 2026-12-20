@@ -2502,7 +2502,10 @@ impl Engine {
                 &[],
                 None,
                 None,
-                Some((source_name, sweep_points)),
+                Some(super::builder::BranchRequest::DcSweep(
+                    source_name,
+                    sweep_points,
+                )),
                 abort,
             )?
             .circuit;
