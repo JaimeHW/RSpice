@@ -43,11 +43,14 @@ def interface(suite):
         workflows = {w["id"]: w["support"] for w in caps["workflows"]}
         require(workflows["study_files"]["status"] == "partial", "wrong study scope")
         text = c.invoke("capabilities")
-        require("version 2" in text and "version 2" in workflows["study_files"]["reason"],
-                "capabilities must describe study input v2")
+        require(all(f"version {v}" in source for v in (2, 3)
+                    for source in (text, workflows["study_files"]["reason"])),
+                "capabilities must describe both study input versions")
         require(caps["generated_veriloga_catalog"] is (suite.build == "catalog"),
                 "advertised catalog differs from selected build")
-        require(caps["study"] == dict(input_version=2, result_version=1, summary_version=1),
+        study = caps["study"]
+        require(study["input_version"] == 3 and study["input_versions"] == [2, 3]
+                and study["result_version"] == study["summary_version"] == 1,
                 "study input and retained results have separate contracts")
         pz = next(w for w in caps["workflows"] if w["id"] == "pz-study")
         require(pz["methods"]["delay-pade"]["status"] == "approximate", "incorrect delay scope")
@@ -129,7 +132,9 @@ def interface(suite):
         require(c.read("demo.csv").startswith("time,"), "local example did not write CSV")
         c.invoke(ci, config="documented.toml")
         require(c.document(c.out)["passed"] and "PEAK" in c.read("checks.xml"), "invalid CI example")
-        require("version 2" in c.invoke("study --help"), "study help does not name schema version")
+        help_text = c.invoke("study --help")
+        require("version 2" in help_text and "version 3" in help_text,
+                "study help does not name both schema versions")
         for shell in ("bash", "zsh", "fish", "elvish", "powershell"):
             script = c.invoke("completions " + shell)
             require(all(name in script for name in caps["commands"]), f"incomplete {shell} completions")
@@ -232,7 +237,7 @@ def studies(suite):
             if v == 1:
                 c.replace("study.json", '"schema_version": 2', '"schema_version": 1')
             doc = c.json("study plan study.json --json", "rspice.study.plan", 65 if v == 1 else 0,
-                         reason="version 1.*version is 2")
+                         reason="version 1.*versions are 2 and 3")
             require(doc["valid"] is (v == 2), "wrong study verdict")
             if v == 2:
                 require(doc["study_schema_version"] == 2 and doc["task_count"] == 1

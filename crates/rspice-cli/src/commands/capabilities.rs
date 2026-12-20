@@ -12,7 +12,7 @@ use rspice_core::execution::{
     ANALYSIS_CAPABILITY_MATRIX, ANALYSIS_RESULT_DOCUMENT_SCHEMA, ANALYSIS_RESULT_DOCUMENT_VERSION,
     AnalysisKind, MappingStatus, analysis_result_kind,
 };
-use rspice_simulation::study_document::STUDY_SCHEMA_VERSION;
+use rspice_simulation::study_document::{STUDY_MIN_SCHEMA_VERSION, STUDY_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -214,11 +214,10 @@ fn mapping(status: MappingStatus) -> Value {
 
 fn study_support() -> String {
     format!(
-        "Study check, plan and run accept version {STUDY_SCHEMA_VERSION} typed task graphs. \
+        "Study check, plan and run accept version {STUDY_MIN_SCHEMA_VERSION} and version {STUDY_SCHEMA_VERSION} typed task graphs. \
+         Version {STUDY_SCHEMA_VERSION} adds one sweep, corner or Monte Carlo axis and compiled Verilog-A source bindings. \
          Retained results use version {} and run summaries use version {}. \
-         Some advanced routes reject custom execution limits. \
-         Structured sweeps, external compiled model binding and saved study result conversion are unavailable. \
-         Use rspice run for .STEP, .MC, --monte-carlo or --corners.",
+         Some advanced routes reject custom execution limits. Export supports selected task types.",
         super::study::RESULT_VERSION,
         super::study::SUMMARY_VERSION
     )
@@ -337,6 +336,10 @@ fn report() -> Value {
         },
         "study": {
             "input_version": STUDY_SCHEMA_VERSION,
+            "input_versions": [STUDY_MIN_SCHEMA_VERSION, STUDY_SCHEMA_VERSION],
+            "axes": ["sweep", "corner", "monte_carlo"],
+            "model_bindings": ["veriloga_source"],
+            "export_analyses": ["op", "dc", "tran", "ac", "noise"],
             "result_version": super::study::RESULT_VERSION,
             "summary_version": super::study::SUMMARY_VERSION,
         },

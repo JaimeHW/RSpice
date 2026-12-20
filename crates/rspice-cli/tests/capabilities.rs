@@ -102,6 +102,19 @@ fn identity_reports_the_linked_models_and_independent_study_contracts() {
         doc["study"]["input_version"],
         rspice_simulation::study_document::STUDY_SCHEMA_VERSION
     );
+    assert_eq!(doc["study"]["input_versions"], serde_json::json!([2, 3]));
+    assert_eq!(
+        doc["study"]["axes"],
+        serde_json::json!(["sweep", "corner", "monte_carlo"])
+    );
+    assert_eq!(
+        doc["study"]["model_bindings"],
+        serde_json::json!(["veriloga_source"])
+    );
+    assert_eq!(
+        doc["study"]["export_analyses"],
+        serde_json::json!(["op", "dc", "tran", "ac", "noise"])
+    );
     assert_eq!(doc["study"]["result_version"], 1);
     assert_eq!(doc["study"]["summary_version"], 1);
     let pz = doc["workflows"]

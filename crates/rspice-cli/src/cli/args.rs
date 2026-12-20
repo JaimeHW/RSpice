@@ -258,7 +258,15 @@ pub enum Commands {
     Capabilities(CapabilitiesArgs),
 
     /// Prepare and execute a versioned study over named analysis tasks
-    #[command(after_help = format!("Study input JSON requires schema version {}.", rspice_simulation::study_document::STUDY_SCHEMA_VERSION))]
+    #[command(after_help = format!(
+        "Use study schema version {} for one sweep, corner or Monte Carlo axis and Verilog-A source bindings. \
+         Task graphs in version {} remain supported.\n\n\
+         rspice study plan study.json --json\n\
+         rspice study run study.json -o results.json --json\n\
+         rspice results inspect results.json --json",
+        rspice_simulation::study_document::STUDY_SCHEMA_VERSION,
+        rspice_simulation::study_document::STUDY_MIN_SCHEMA_VERSION,
+    ))]
     Study(StudyArgs),
 
     /// Display netlist information without simulating

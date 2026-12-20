@@ -73,9 +73,9 @@ if (receipt["schema"] != "rspice.run.summary" or receipt["schema_version"] != 7
     raise SystemExit("expected one verified voltage limit")
 ```
 
-[Study](#structured-studies-study) support is partial. Study input uses
-version 2. Retained study results and summaries use version 1. Use `run`
-for deck sweeps, corners, Monte Carlo and mixed circuits. Use
+[Study](#structured-studies-study) supports version 2 task graphs and
+version 3 inputs with a single axis and Verilog-A bindings. Retained study
+results and summaries still use version 1. Use
 [`hdl run`](#standalone-verilog-hdl-run) for a standalone digital testbench.
 See [capabilities](#health-and-capabilities) for analysis and saved-result
 restrictions.
@@ -867,12 +867,13 @@ of the prior result. To recompute all jobs, omit `--retry`.
 
 ## Structured studies (`study`)
 
-A study is a version-2 JSON document naming a circuit and a graph of typed
-analysis tasks:
+A JSON study names a circuit and a graph of typed analysis tasks. Existing
+version 2 graphs still run unchanged. Set `schema_version` to 3 to add an
+axis or explicit model bindings.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "54dac9d3-e7c4-46d3-b2ae-9db058426b19",
   "circuit": { "path": "circuits/divider.cir" },
   "tasks": [
@@ -897,7 +898,7 @@ analysis tasks:
 | :--- | :--- |
 | `rspice study check STUDY` | Validate the study, its captured circuit sources, typed settings and dependency graph without solving |
 | `rspice study plan STUDY` | Also report the prepared task order, stable instance IDs, configuration digests, and source and snapshot digests |
-| `rspice study run STUDY -o RESULTS` | Execute the graph and publish one `rspice.study.results` document |
+| `rspice study run STUDY -o RESULTS` | Execute the graph and publish a `rspice.study.results` document or a `rspice.study.index` with one results file per point |
 
 All three take `--timeout SECONDS` and `--json`, which prints one versioned
 document even under `--quiet`; a validation failure prints `valid: false` and
@@ -919,14 +920,82 @@ stderr stays machine-readable.
   control scripts in it are refused, because the study owns the task graph.
 - `analysis` uses the typed representation the RSpice application executes.
   `Pac`, `Pxf`, `Pnoise` and `Pstb` tasks also need a matching `periodic` object
-  with `kind` and complete `settings`. Monte Carlo, parametric and corner tasks
-  are refused with capability `study.structured_sweeps`. SOA, optimization and
-  HB-noise analyses are available in the CLI only as study tasks.
+  with `kind` and complete `settings`. Bind a sweep, corner or Monte Carlo
+  experiment through the top-level `axis`. Task-level sweeps remain unsupported.
+  SOA, optimization and HB-noise analyses are available as study tasks.
 - The study's `numeric` defaults apply to the tasks that consume them, and each
   task's `numeric` overrides them; the configuration's `[simulation]` settings
   belong to `run`. `[resources]` limits are captured in the prepared snapshot
   and enforced during execution, and a task whose analysis cannot enforce
   custom limits is refused with capability `study.execution_resource_overrides`.
+
+### One axis per graph
+
+Add one of these `axis` objects to the study. Each coordinate executes the
+same named graph. Supply the swept parameter in the circuit, or name
+sections of a library relative to the circuit for the corner axis.
+
+```json
+{"kind":"sweep","parameter":"RLOAD","values":[900,1000,1100]}
+```
+
+```json
+{"kind":"corner","library":"devices.lib","sections":["slow","fast"]}
+```
+
+```json
+{"kind":"monte_carlo","start":0,"trials":10,"seed":42,"parameters":["RLOAD"],"distribution":"uniform","spread":0.05}
+```
+
+Monte Carlo accepts finite, nonzero global parameters. `spread` gives the
+relative standard deviation for `gaussian` or the relative tolerance for
+`uniform` and `worst_case`. The seed and trial number determine each draw.
+Inspect `points[].coordinate` in the plan before launching a large run.
+The batch limit counts all tasks
+across all coordinates, and the dependency, expanded source and retained
+evidence budgets cover the complete study. With an axis, `-o` names a version 1
+index. Keep each point file beside that index and verify its `sha256` before
+use. A point stores its coordinate in `preparation.coordinate`. The index
+retains the full axis once.
+
+### Verilog-A bindings
+
+For a source defining module `Load` and a circuit containing `Xload out 0 sink`,
+replace the example's `circuit` object with the following.
+
+```json
+{
+  "path": "circuits/divider.cir",
+  "include_search_paths": ["headers"],
+  "models": [{"path":"load.va","module":"Load","alias":"sink"}]
+}
+```
+
+The CLI compiles the named source and its headers during preparation.
+Module selection is case-sensitive. Each alias must be unique under SPICE
+case folding. Use letters, digits and underscores with a letter or underscore
+first. The source path is relative to the circuit. Headers resolve beside
+the including file, then through the declared search paths and configured
+`paths.veriloga_includes`. A `compile-va` interface report cannot serve as
+the source. Check the selected module and artifact digest in `models.bindings`
+and source closure in `models.sources` in the plan.
+
+### Inspect and export a retained task
+
+For a single graph, use the results file directly. For an axis, select
+one point's file using the index. Use the exact task ID as the section.
+
+```sh
+rspice results inspect results.json --json
+rspice convert results.json response.csv --section response --to csv
+```
+
+Use `--section` for a document with several tasks. Operating point, one-axis
+DC sweeps, transient, AC and noise tasks can supply sampled tables for
+`raw`, `ascii`, `csv`, `tsv`, `json` and `hdf5` conversion. Inspect the
+section status, available signals and fidelity first. Conversion omits
+native metadata and event streams. Retained study results cannot supply
+`results measure` with a remeasurable waveform.
 
 The results document embeds the typed study, the preparation report, the exact
 netlist each executed task used, and the retained typed results with their native
@@ -1572,15 +1641,17 @@ reading a netlist; it adds the result-document schema and version, the format
 names and the build identity. `commands` lists the commands exposed by Clap.
 `generated_veriloga_catalog` identifies the build feature and
 `generated_veriloga_models.names` lists the registered model names.
-`study.input_version`, `study.result_version` and `study.summary_version`
-identify independent JSON contracts. `workflows` distinguishes sampled
+`study.input_versions` lists accepted input versions. `study.input_version`,
+`study.result_version` and `study.summary_version` identify the latest
+independent JSON contracts. See `study.axes`, `study.model_bindings` and
+`study.export_analyses` for the supported subsets. `workflows` distinguishes sampled
 `pz-study` support from the approximate `delay-pade` method. Circuit
 admission and numerical qualification still depend on the deck.
 
 <!-- capability gaps: written from `rspice capabilities` by crates/rspice-cli/src/commands/capabilities/readme_gaps.rs -->
 
 - `optimize`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
-- `study_files` (partial): Study check, plan and run accept version 2 typed task graphs. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Structured sweeps, external compiled model binding and saved study result conversion are unavailable. Use rspice run for .STEP, .MC, --monte-carlo or --corners.
+- `study_files` (partial): Study check, plan and run accept version 2 and version 3 typed task graphs. Version 3 adds one sweep, corner or Monte Carlo axis and compiled Verilog-A source bindings. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Export supports selected task types.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `netlist` (partial): One saved project test, single point, independent tasks and self-contained stimuli. Emits the deck, embedded HDL files and a JSON source map. No simulation or project edits.
@@ -1629,7 +1700,8 @@ parameters, and `ports` describes each header port):
 | `rspice.diagnostic` | Nonfatal stderr diagnostics under `--error-format json` |
 | `rspice.study.check`, `rspice.study.plan`, `rspice.study.run` | `study check`, `plan` and `run` with `--json` |
 | `rspice.study.progress` | `study run --progress-json`, on stderr |
-| `rspice.study.results` | `study run -o` |
+| `rspice.study.results` | `study run -o` or one axis point |
+| `rspice.study.index` | `study run -o` with an axis |
 
 `--error-format json` writes the fatal diagnostic (`schema_version: 2`) with a
 stable code and category, retry policy, exit code, the failing analysis and
