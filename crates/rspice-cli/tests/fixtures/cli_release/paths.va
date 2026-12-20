@@ -1,0 +1,14 @@
+`timescale 1ns/1ns
+module buffer(output y,input a);
+  assign y=a;
+  specify (a => y) = 3; endspecify
+endmodule
+module driver(p,n);
+  inout p,n; electrical p,n;
+  reg a;
+  wire y;
+  buffer u(y,a);
+  initial begin a=0; #1 a=1; end
+  always @(y) $display("y=%b t=%0t",y,$time);
+  analog I(p,n) <+ V(p,n)/1000.0;
+endmodule

@@ -1,0 +1,8 @@
+* fatal
+.param violated=1
+x1 p 0 trial bad={violated}
+rp p 0 1k
+.va "trial.va" module=trial
+.tran 1n 15n 0 1n
+.tran 1n 18n 0 1n
+.end

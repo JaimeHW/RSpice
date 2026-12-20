@@ -1,0 +1,5 @@
+* noise
+iin out 0 ac 1
+r1 out 0 1k
+.noise v(out) iin dec 1 10 1k
+.end

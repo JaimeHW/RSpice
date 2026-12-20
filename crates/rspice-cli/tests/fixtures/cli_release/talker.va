@@ -1,0 +1,9 @@
+`timescale 1ns/1ns
+module talker(p,n);
+  inout p,n;
+  electrical p,n;
+  initial begin
+    #(1:2:3) $display("t=%0t", $time);
+  end
+  analog I(p,n) <+ V(p,n)/1000.0;
+endmodule

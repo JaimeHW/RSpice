@@ -1,0 +1,11 @@
+$timescale 1 ns $end
+$scope module events $end
+$var wire 1 ! clk $end
+$upscope $end
+$enddefinitions $end
+#0
+0!
+#1
+x!
+#2
+1!

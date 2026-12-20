@@ -1,0 +1,7 @@
+* corners
+.lib tt
+.param rl=1k
+.endl tt
+.lib ss
+.param rl=3k
+.endl ss

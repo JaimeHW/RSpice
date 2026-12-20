@@ -1,0 +1,7 @@
+* perf
+V1 out 0 1
+R1 out 0 {p}
+.param p=1
+.step param p 1 128 1
+.op
+.end

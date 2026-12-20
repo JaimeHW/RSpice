@@ -1,0 +1,13 @@
+`timescale 1ns/1ns
+module chk(input d, input c);
+  reg ntf;
+  specify $setup(d, posedge c, 3, ntf); endspecify
+  always @(ntf) $error("setup violation");
+endmodule
+module stamp(p,n);
+  inout p,n; electrical p,n;
+  reg d,c;
+  chk u(d,c);
+  initial begin d=0; c=0; #1 d=1; #1 c=1; end
+  analog I(p,n) <+ V(p,n)/1000.0;
+endmodule

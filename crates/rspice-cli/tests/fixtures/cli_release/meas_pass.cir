@@ -1,0 +1,6 @@
+* audit
+V1 out 0 1
+R1 out 0 1k
+.tran 1n 5n
+.meas tran vmax max v(out) goal=1 tol=0.01
+.end

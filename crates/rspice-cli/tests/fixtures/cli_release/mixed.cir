@@ -1,0 +1,6 @@
+* mixed
+x1 p 0 talker
+rp p 0 1k
+.va "talker.va" talker
+.tran 1n 6n
+.end

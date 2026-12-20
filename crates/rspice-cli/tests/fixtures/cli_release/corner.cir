@@ -1,0 +1,7 @@
+* corners
+V1 in 0 10
+R1 in out 1k
+R2 out 0 {rl}
+.op
+.assert rail expr='V(out)' max=6 level=error
+.end

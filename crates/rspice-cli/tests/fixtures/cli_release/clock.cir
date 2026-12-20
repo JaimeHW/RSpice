@@ -1,0 +1,5 @@
+* tb
+.hdl "clock.v" module=tb
+X1 clk tb
+.tran 1n 10n
+.end

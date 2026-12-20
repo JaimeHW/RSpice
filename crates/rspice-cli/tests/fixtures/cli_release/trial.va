@@ -1,0 +1,11 @@
+`timescale 1ns/1ns
+module trial(p,n);
+  inout p,n; electrical p,n;
+  parameter integer bad=0;
+  initial begin
+    #2 $display("case=%0d",bad);
+    if(bad) $fatal(1,"trial failed");
+    else #10 $display("passed");
+  end
+  analog I(p,n) <+ V(p,n)/1000.0;
+endmodule

@@ -1,0 +1,6 @@
+* paths
+x1 p 0 driver
+rp p 0 1k
+.va "paths.va" module=driver
+.tran 1n 6n
+.end

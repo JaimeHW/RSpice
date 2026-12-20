@@ -1,0 +1,5 @@
+* tb
+.hdl "tb.v" module=tb
+X1 tb
+.tran 1n 10n
+.end

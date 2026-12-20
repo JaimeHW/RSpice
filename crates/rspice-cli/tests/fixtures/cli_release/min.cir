@@ -1,0 +1,7 @@
+* mixed
+x1 p 0 talker
+rp p 0 1k
+.va "talker.va" talker
+.options hdl_delay_select=min
+.tran 1n 6n
+.end

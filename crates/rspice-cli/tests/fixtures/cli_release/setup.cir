@@ -1,0 +1,6 @@
+* checks
+x1 p 0 stamp
+rp p 0 1k
+.va "check.va" module=stamp
+.tran 1n 6n
+.end

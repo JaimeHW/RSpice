@@ -1,0 +1,8 @@
+* audit
+V1 out 0 1
+R1 out 0 1k
+.control
+if 1
+op
+.endc
+.end

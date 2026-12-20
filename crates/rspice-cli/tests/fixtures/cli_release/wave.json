@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "54dac9d3-e7c4-46d3-b2ae-9db058426b19",
+  "circuit": {
+    "path": "study.cir"
+  },
+  "tasks": [
+    {
+      "id": "wave",
+      "analysis": {
+        "Transient": {
+          "step_time": 1e-09,
+          "start_time": 0,
+          "stop_time": 1e-08,
+          "max_timestep": 1e-09,
+          "uic": false
+        }
+      }
+    }
+  ]
+}

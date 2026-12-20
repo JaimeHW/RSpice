@@ -1,0 +1,7 @@
+* audit
+V1 out 0 1
+R1 out 0 1k
+.dc V1 0 1 1
+.dc V1 0 2 1
+.meas dc peak max v(out) goal=1
+.end

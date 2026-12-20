@@ -1,0 +1,7 @@
+* audit
+V1 out 0 1
+R1 out 0 1k
+.param p=1
+.step param p list 1 2
+.assert rail expr='V(out)' max=0.5 level=error
+.end

@@ -1,0 +1,10 @@
+* hot
+.if (TEMP > 50)
+V1 out 0 1.2
+.else
+V1 out 0 1
+.endif
+R1 out 0 1k
+.op
+.assert rail expr='V(out)' max=1.1 level=error
+.end
