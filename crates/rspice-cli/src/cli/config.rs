@@ -42,6 +42,9 @@ pub struct Config {
     /// Files actually consumed while merging configuration, including aliases.
     #[serde(skip)]
     source_paths: Vec<PathBuf>,
+    /// Avoid manufacturing a deck TEMP option for the built-in default.
+    #[serde(skip)]
+    pub(crate) temperature_supplied: bool,
 }
 
 /// Simulation-related configuration
@@ -457,6 +460,7 @@ impl Config {
         let sim = layer.simulation;
         if let Some(v) = sim.temperature {
             self.simulation.temperature = v;
+            self.temperature_supplied = true;
         }
         if let Some(v) = sim.max_iterations {
             self.simulation.max_iterations = v;
@@ -569,6 +573,7 @@ impl Config {
                 });
             }
             self.simulation.temperature = t;
+            self.temperature_supplied = true;
         }
 
         if let Some(format) = text_env("RSPICE_OUTPUT_FORMAT")? {

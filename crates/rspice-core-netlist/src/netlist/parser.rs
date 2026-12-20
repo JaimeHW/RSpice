@@ -359,9 +359,25 @@ type MeasureStatement = crate::netlist::measure::MeasureStatement;
 // Main Parser
 //=============================================================================
 
+/// A validated ambient temperature supplied by a host before parsing.
+/// Authored TEMP options and physical coordinates have higher priority.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DefaultTemperature(Value);
+
+// Construction rules out NaN, so comparisons are reflexive.
+impl Eq for DefaultTemperature {}
+
+impl DefaultTemperature {
+    pub fn from_celsius(value: Value) -> Result<Self, ParseError> {
+        parse_celsius_option("TEMP", value, 0).map(Self)
+    }
+}
+
 /// Options that affect netlist parsing and immediate parameter evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetlistParseOptions {
+    /// Ambient temperature when neither the deck nor its caller overrides it.
+    pub default_temperature: Option<DefaultTemperature>,
     /// Retain ordered control scripts for an execution host instead of
     /// promoting selected commands into declarative analysis cards.
     pub retain_control_script: bool,
@@ -401,6 +417,7 @@ pub struct NetlistParseOptions {
 impl Default for NetlistParseOptions {
     fn default() -> Self {
         Self {
+            default_temperature: None,
             retain_control_script: false,
             statistical_mode: StatisticalParamMode::Sample,
             statistical_seed: None,
@@ -1113,6 +1130,7 @@ fn parse_netlist_impl(
         Some(temperatures) => temperatures,
         None => prescan_temperature_options(scanned_options),
     };
+    temperatures.apply_default(options.default_temperature);
     temperatures.apply_override(overrides)?;
     temperatures.install(&mut state.params);
     apply_replayed_temperature(&mut state)?;
@@ -1235,6 +1253,7 @@ fn parse_netlist_impl(
                 temperatures,
                 state.temperature_options.selected(&state.options),
                 last_temperature_directive,
+                options.default_temperature,
                 overrides,
             )
         })?;
@@ -1288,6 +1307,10 @@ fn parse_netlist_impl(
     }
     if let Some(temperature) = replayed_temperature(overrides)? {
         netlist.options.temp = Some(temperature);
+    }
+    if let Some(default) = options.default_temperature {
+        netlist.options.temp.get_or_insert(default.0);
+        netlist.ast_overlay.default_temperature = Some(default);
     }
     emit_pending_xyce_diode_model_parameter_warnings_with_abort(
         &mut netlist,

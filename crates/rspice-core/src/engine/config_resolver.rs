@@ -47,6 +47,9 @@ impl ConvergencePreset {
 /// Optional explicit overrides to apply after netlist options.
 #[derive(Debug, Clone, Default)]
 pub struct SimulationConfigOverrides {
+    pub hdl_delay_select: Option<crate::config::HdlDelaySelect>,
+    pub hdl_path_delays: Option<bool>,
+    pub hdl_timing_checks: Option<bool>,
     pub temperature_kelvin: Option<Value>,
     pub max_iterations: Option<usize>,
     pub min_timestep: Option<Value>,
@@ -532,6 +535,16 @@ pub fn resolve_simulation_config(
     }
     if let Some(opts) = netlist_options {
         resolve_hdl_options(&mut resolved.hdl, opts);
+    }
+    // Presence is authoritative even for an explicit `typ` or `yes`.
+    if let Some(selection) = overrides.hdl_delay_select {
+        resolved.hdl.delay_select = selection;
+    }
+    if let Some(enabled) = overrides.hdl_path_delays {
+        resolved.hdl.path_delays = enabled;
+    }
+    if let Some(enabled) = overrides.hdl_timing_checks {
+        resolved.hdl.timing_checks = enabled;
     }
 
     resolved

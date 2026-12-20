@@ -71,7 +71,7 @@ pub(crate) fn parse_source(
     path: &Path,
     args: &NetlistOptions,
     config: &Config,
-    options: NetlistParseOptions,
+    mut options: NetlistParseOptions,
     timeout: Option<f64>,
     temperature_celsius: Option<f64>,
 ) -> Result<Netlist, CliError> {
@@ -92,6 +92,11 @@ pub(crate) fn parse_source(
     }
     // Fold conditionals, models and source values at the same temperature
     // that the run engine will use, including on later parameter replays.
+    if config.temperature_supplied {
+        options.default_temperature = Some(rspice_core::netlist::DefaultTemperature::from_celsius(
+            config.simulation.temperature,
+        )?);
+    }
     if let Some(temp) = temperature_celsius {
         overrides.retain(|(name, _)| !name.eq_ignore_ascii_case("TEMP"));
         overrides.push(("TEMP".to_owned(), temp));

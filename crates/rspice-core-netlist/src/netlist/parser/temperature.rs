@@ -60,6 +60,7 @@ impl TemperaturePassError {
         used: ParserTemperatures,
         mut resolved: ParserTemperatures,
         last_directive: Option<TemperatureDirective>,
+        default: Option<DefaultTemperature>,
         overrides: &[ParameterOverride],
     ) -> Self {
         if matches!(
@@ -71,6 +72,7 @@ impl TemperaturePassError {
         if let Some(TemperatureDirective::Single(single)) = last_directive {
             resolved.temp = Some(single);
         }
+        resolved.apply_default(default);
         // Overrides were validated before parsing; retain a validation error
         // if that contract ever changes instead of choosing another value.
         if let Err(error) = resolved.apply_override(overrides) {
@@ -84,6 +86,12 @@ impl TemperaturePassError {
 }
 
 impl ParserTemperatures {
+    pub(super) fn apply_default(&mut self, default: Option<DefaultTemperature>) {
+        if let Some(default) = default {
+            self.temp.get_or_insert(default.0);
+        }
+    }
+
     pub(super) fn apply_override(
         &mut self,
         overrides: &[ParameterOverride],

@@ -641,9 +641,8 @@ pub(super) fn build_observed_engine(
 
 fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> SimulationConfig {
     let mut base = config.core_simulation_config();
-    // The CLI's HDL settings are the base layer the deck's `.options hdl_*`
-    // resolve over: CLI plusargs precede the deck's, and an explicit run
-    // directory or delay selection is not replaced by the deck's.
+    // CLI plusargs precede the deck's. Explicit timing settings are applied
+    // after the deck, even when the caller requests the built-in value.
     base.hdl = rspice_core::config::HdlRunConfig {
         output: Some(crate::console::hdl_console()),
         plusargs: args.plusargs.clone(),
@@ -652,12 +651,6 @@ fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> Simul
             .flatten(),
         run_directory: args.hdl_run_dir.clone(),
         unrestricted_io: args.hdl_unrestricted_io,
-        delay_select: args
-            .hdl_delay_select
-            .map(crate::cli::HdlDelaySelectArg::core)
-            .unwrap_or_default(),
-        path_delays: args.hdl_path_delays.unwrap_or(true),
-        timing_checks: args.hdl_timing_checks.unwrap_or(true),
         run_files: args.hdl_run_files.clone(),
         ..base.hdl
     };
@@ -684,6 +677,11 @@ fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> Simul
     });
 
     let overrides = SimulationConfigOverrides {
+        hdl_delay_select: args
+            .hdl_delay_select
+            .map(crate::cli::HdlDelaySelectArg::core),
+        hdl_path_delays: args.hdl_path_delays,
+        hdl_timing_checks: args.hdl_timing_checks,
         temperature_kelvin: args.temp.map(|temp_c| temp_c + 273.15),
         max_iterations: args.maxiter,
         min_timestep: args.min_step,

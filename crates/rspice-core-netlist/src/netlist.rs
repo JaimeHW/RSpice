@@ -1185,6 +1185,8 @@ pub enum ElementParameterDirection {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct NetlistAstOverlay {
+    /// The host's ambient temperature stays a fallback on every replay.
+    pub default_temperature: Option<DefaultTemperature>,
     /// Extra HDL header roots supplied by the execution host. Retain them on
     /// reparse, independently of the SPICE .include search path.
     pub veriloga_include_paths: Vec<PathBuf>,
@@ -2605,6 +2607,10 @@ impl Netlist {
     ) -> Result<Self, ParseWithAbortError> {
         options.retain_control_script |= self.control_script.is_some();
         options.skip_unreferenced_models |= self.skip_unreferenced_models;
+        options.default_temperature = self
+            .ast_overlay
+            .default_temperature
+            .or(options.default_temperature);
         options.spice_dialect.get_or_insert(self.parse_dialect);
         match (&self.replay_context, self.source_path.as_deref()) {
             (Some(NetlistReplayContext::InMemory), _) | (None, None) => {
