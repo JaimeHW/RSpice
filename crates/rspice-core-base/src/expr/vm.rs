@@ -492,6 +492,24 @@ impl Vm {
             node_partials,
             branch_partials,
         )?;
+        if ctx.expression_dialect == ExpressionDialect::Xyce {
+            if linearized.value.is_nan() {
+                linearized.value = self.kernel_nan(program, ctx, linearized.value);
+            }
+            if linearized.partials == super::Partials::Computed
+                && node_partials
+                    .iter()
+                    .chain(branch_partials.iter())
+                    .any(|v| v.is_nan())
+            {
+                super::behavioral_derivative::restore_nan_partial_signs(
+                    program,
+                    ctx,
+                    node_partials,
+                    branch_partials,
+                );
+            }
+        }
         linearized.value =
             super::normalize_expression_boundary(linearized.value, ctx.expression_dialect);
         Some(linearized)
@@ -509,10 +527,27 @@ impl Vm {
                     .resize(program.sdt_count, SdtState::default());
             }
             if let Some(value) = kernel.execute_raw(program, ctx, &mut self.sdt_states) {
+                if ctx.expression_dialect == ExpressionDialect::Xyce && value.is_nan() {
+                    return self.kernel_nan(program, ctx, value);
+                }
                 return value;
             }
         }
         self.interpret(program, ctx)
+    }
+
+    /// A commutative operation on two NaNs may propagate either sign. Xyce
+    /// exposes the choice as ±1e50, so take only the sign from the bytecode.
+    /// Seeded noise is a pure function. Each `sdt` overwrites its trial from
+    /// accepted history, which only `accept_transient_step` advances.
+    #[cold]
+    fn kernel_nan(&mut self, program: &CompiledExpr, ctx: &Context<'_>, value: Value) -> Value {
+        let reference = self.interpret(program, ctx);
+        if reference.is_nan() {
+            value.copysign(reference)
+        } else {
+            value
+        }
     }
 
     /// The running rounding-error bound of `program`'s raw value at `ctx`:

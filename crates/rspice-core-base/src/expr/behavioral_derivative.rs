@@ -149,6 +149,18 @@ pub fn eval_behavioral_expr_with_derivative(
         && context.program.is_source(expr)
         && let Some(result) = kernel.derivative(context)
     {
+        if context.expression_dialect == ExpressionDialect::Xyce
+            && let Some((value, partial)) = result
+            && (value.is_nan() || partial.binary64().is_nan())
+            && let Some((reference, slope)) = walk(expr, context)
+        {
+            let value = if value.is_nan() && reference.is_nan() {
+                value.copysign(reference)
+            } else {
+                value
+            };
+            return Some((value, with_nan_sign(partial, slope)));
+        }
         return result;
     }
     walk(expr, context)
@@ -166,15 +178,18 @@ pub fn physical_event_derivatives(
     context: &BehavioralDerivativeContext<'_>,
     derivatives: &mut [Option<Derivative>],
 ) {
-    if let Some(kernel) = context.program.kernel()
-        && context.program.is_source(expr)
-        && kernel.physical(context, derivatives).is_some()
-    {
+    let compiled = context.program.kernel().is_some_and(|kernel| {
+        context.program.is_source(expr) && kernel.physical(context, derivatives).is_some()
+    });
+    if compiled && context.expression_dialect != ExpressionDialect::Xyce {
         return;
     }
     let nodes = context.program.node_map.len();
     let branches = context.program.branch_map.len();
     for (index, derivative) in derivatives.iter_mut().enumerate() {
+        if compiled && !derivative.is_some_and(|d| d.binary64().is_nan()) {
+            continue;
+        }
         let target = if index < nodes {
             DerivativeTarget::PhysicalNode(index)
         } else if index < nodes + branches {
@@ -183,7 +198,62 @@ pub fn physical_event_derivatives(
             DerivativeTarget::Time
         };
         let context = BehavioralDerivativeContext { target, ..*context };
-        *derivative = walk(expr, &context).map(|(_, derivative)| derivative);
+        let walked = walk(expr, &context).map(|(_, derivative)| derivative);
+        if !compiled {
+            *derivative = walked;
+        } else if let (Some(raw), Some(reference)) = (*derivative, walked) {
+            *derivative = Some(with_nan_sign(raw, reference));
+        }
+    }
+}
+
+// Preserve the original representation of every other derivative, including
+// an extended-range value that cannot be reconstructed from its binary64.
+fn with_nan_sign(raw: Derivative, reference: Derivative) -> Derivative {
+    if raw.binary64().is_nan() && reference.binary64().is_nan() {
+        Derivative::from(raw.binary64().copysign(reference.binary64()))
+    } else {
+        raw
+    }
+}
+
+/// Xyce publishes the sign of each NaN partial. Recover it only for the
+/// affected columns using the same walk as an unfused evaluation.
+#[cold]
+pub(super) fn restore_nan_partial_signs(
+    program: &CompiledExpr,
+    ctx: &super::Context<'_>,
+    nodes: &mut [Value],
+    branches: &mut [Value],
+) {
+    let Some(expr) = program.source() else { return };
+    let node_count = nodes.len();
+    for (index, partial) in nodes.iter_mut().chain(branches).enumerate() {
+        if !partial.is_nan() {
+            continue;
+        }
+        let target = if index < node_count {
+            DerivativeTarget::Node(index)
+        } else {
+            DerivativeTarget::Branch(index - node_count)
+        };
+        let context = BehavioralDerivativeContext {
+            program,
+            node_values: ctx.voltages,
+            branch_values: ctx.currents,
+            time: ctx.time,
+            frequency: ctx.frequency,
+            temperature: ctx.temperature,
+            gmin: ctx.gmin,
+            expression_dialect: ctx.expression_dialect,
+            logarithm_domain: ctx.logarithm_domain,
+            target,
+        };
+        if let Some((_, derivative)) = walk(expr, &context)
+            && derivative.binary64().is_nan()
+        {
+            *partial = partial.copysign(derivative.binary64());
+        }
     }
 }
 

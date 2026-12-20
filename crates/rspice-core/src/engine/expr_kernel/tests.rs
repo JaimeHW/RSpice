@@ -654,6 +654,80 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
     }
 }
 
+/// Arithmetic on opposite-sign NaNs can select either operand's sign.
+/// Xyce exposes it on both values and partials, including on an SDT trial.
+#[test]
+fn xyce_kernel_nan_signs_match_the_evaluators_without_advancing_history() {
+    let trees = [
+        "v(a)+v(b)",
+        "v(a)*v(b)",
+        "v(a)*v(c)-v(b)*v(c)",
+        "sdt(rand(time))+(v(a)+v(b))",
+    ]
+    .map(|text| crate::expr::parse_expression_strict(text).unwrap());
+    for case in cases(trees.into())
+        .iter()
+        .filter(|c| c.dialect == ExpressionDialect::Xyce)
+    {
+        let boundary = |v| normalize_expression_boundary(v, case.dialect).to_bits();
+        for nan in [f64::NAN, -f64::NAN] {
+            let nodes = [nan, -nan, 0.0];
+            let nodes = &nodes[..case.plain.node_map.len()];
+            let mut context =
+                Context::transient(nodes, &[], 0.5).with_expression_dialect(case.dialect);
+            if case.domain == LogarithmDomain::Ieee {
+                context = context.with_ieee_logarithm();
+            }
+            let mut reference = Vm::new();
+            let expected = reference.execute(&case.plain, &context);
+            reference.accept_transient_step(context.time);
+            let mut vm = Vm::new();
+            assert_eq!(vm.execute(&case.compiled, &context), expected);
+            let mut partials = vec![0.0; nodes.len()];
+            let fused = vm
+                .execute_linearized(&case.compiled, &context, &mut partials, &mut [])
+                .unwrap();
+            assert_eq!(fused.value, expected);
+            vm.accept_transient_step(context.time);
+            let count = case.plain.sdt_count;
+            assert_eq!(
+                vm.accepted_sdt_history(count),
+                reference.accepted_sdt_history(count)
+            );
+
+            if count != 0 {
+                continue;
+            }
+            assert_eq!(fused.partials, Partials::Computed);
+            for (index, partial) in partials.into_iter().enumerate() {
+                let evaluate = |program| {
+                    eval_behavioral_expr_with_derivative(
+                        &case.source,
+                        &BehavioralDerivativeContext {
+                            program,
+                            node_values: nodes,
+                            branch_values: &[],
+                            time: context.time,
+                            frequency: context.frequency,
+                            temperature: context.temperature,
+                            gmin: context.gmin,
+                            expression_dialect: case.dialect,
+                            logarithm_domain: case.domain,
+                            target: DerivativeTarget::Node(index),
+                        },
+                    )
+                    .unwrap()
+                    .1
+                    .binary64()
+                };
+                let wanted = boundary(evaluate(&case.plain));
+                assert_eq!(boundary(partial), wanted);
+                assert_eq!(boundary(evaluate(&case.compiled)), wanted);
+            }
+        }
+    }
+}
+
 #[test]
 fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
     let mut trees = Trees {
