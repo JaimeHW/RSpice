@@ -143,11 +143,12 @@ fn missing_derived_binding_never_reuses_the_nominal_value() {
 }
 
 #[test]
-fn nested_delay_never_pairs_endpoints_from_different_inner_sweeps() {
+fn nested_delay_counts_scalar_events_globally_and_pairs_continuous_events_per_sweep() {
     for (trigger, expected) in [("p-4*outer", None), ("p+0.5*outer", Some(1.0))] {
         // In segment 1 the trigger is at 1 but there is no target. Segment
         // 2 reaches the target at 1.5. Only the second deck also triggers
-        // there, at 0.5. Pairing across the reset would fabricate 0.5.
+        // there, at 0.5. DC_CONT pairs within an inner sweep, whereas the
+        // scalar selects the first occurrence of each clause in the full DC.
         let source = format!(
             "nested delay\n.param p=1 outer=0\nV1 trig 0 {{{trigger}}}\nV2 targ 0 {{p+4*(1-outer)}}\nR1 trig 0 1k\nR2 targ 0 1k\n.dc p 0 2 1 outer 0 1 1\n.meas dc_cont delay TRIG V(trig) VAL=1 RISE=1 TARG V(targ) VAL=1.5 RISE=1\n.meas dc scalar TRIG V(trig) VAL=1 RISE=1 TARG V(targ) VAL=1.5 RISE=1\n.print dc V(trig) V(targ) delay scalar\n.end\n"
         );
@@ -167,18 +168,42 @@ fn nested_delay_never_pairs_endpoints_from_different_inner_sweeps() {
         );
         let rows = doc["runs"][0]["measurements"].as_array().unwrap();
         assert_eq!(rows.len(), 2, "{doc}");
-        for result in rows {
-            assert_eq!(result["passed"], expected.is_some(), "{doc}");
-            assert_eq!(result["value"].as_f64(), expected, "{doc}");
-        }
         let table = std::fs::read_to_string(csv).unwrap();
-        for name in ["delay", "scalar"] {
+        for (name, value) in [("delay", expected), ("scalar", Some(0.5))] {
+            let result = rows
+                .iter()
+                .find(|r| r["name"].as_str().unwrap().eq_ignore_ascii_case(name))
+                .unwrap();
+            assert_eq!(result["passed"], value.is_some(), "{doc}");
+            assert_eq!(result["value"].as_f64(), value, "{doc}");
             let column = common::csv_column(&table, name);
             assert_eq!(
                 column,
-                [0., 0., 0., 0., 0., expected.unwrap_or_default()],
+                [0., 0., 0., 0., 0., value.unwrap_or_default()],
                 "{table}"
             );
         }
     }
+}
+
+#[test]
+fn nested_delay_counts_real_crossings_but_never_interpolates_the_restart() {
+    let source = include_str!("../../../tests/xyce/Netlists/MEASURE_DC/TrigTargTest2DC.cir");
+    // Xyce's first and second downward crossings of 3 V occur at the
+    // respective inner coordinates 3.8 and 2.3. The upward jump between
+    // sweeps must never satisfy RISE=1 for the second measurement.
+    let doc = summary(source, &["--spice-dialect", "xyce"], 3);
+    let rows = doc["runs"][0]["measurements"].as_array().unwrap();
+    let [first, second] = rows.as_slice() else {
+        panic!("expected two measurements: {doc}")
+    };
+    assert_eq!(first["name"], "TRIGTARG1");
+    assert_eq!(first["passed"], true, "{doc}");
+    assert!(
+        (first["value"].as_f64().unwrap() + 1.5).abs() < 1e-12,
+        "{doc}"
+    );
+    assert_eq!(second["name"], "TRIGTARG2");
+    assert_eq!(second["passed"], false, "{doc}");
+    assert_eq!(second["error"], "Trigger condition not found", "{doc}");
 }
