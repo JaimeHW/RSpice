@@ -160,7 +160,7 @@ enum Purpose {
     Convert,
     Compare,
     Bless,
-    Process,
+    Inspect,
 }
 
 /// Charge the full, unfiltered transient table, including its coordinate.
@@ -194,13 +194,19 @@ fn store_values(path: &Path, reader: &SegmentReader<FileIo>) -> Result<usize, Cl
     Ok(total)
 }
 
+pub(super) struct CheckedReader {
+    pub reader: SegmentReader<FileIo>,
+    pub values: usize,
+    pub notes: Vec<String>,
+}
+
 /// Recovery is useful for inspection. A CI comparison or promotion needs
 /// a completed run with a verified digest, read through the same handle.
 fn checked_reader(
     path: &Path,
     purpose: Purpose,
     limits: rspice_core::ResourceLimits,
-) -> Result<(SegmentReader<FileIo>, usize), CliError> {
+) -> Result<CheckedReader, CliError> {
     static NOTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
     let values = store_values(path, &reader)?;
@@ -214,7 +220,7 @@ fn checked_reader(
     if !matches!(purpose, Purpose::Convert) {
         let action = match purpose {
             Purpose::Bless => "bless",
-            Purpose::Process => "process",
+            Purpose::Inspect => "inspect",
             _ => "compare",
         };
         let refuse = |detail: String| CliError::VerificationFailed {
@@ -224,7 +230,7 @@ fn checked_reader(
             ),
         };
         let notes = checked.map_err(|error| refuse(error.to_string()))?;
-        if !notes.is_empty() {
+        if !notes.is_empty() && !matches!(purpose, Purpose::Inspect) {
             return Err(refuse(notes.join("; ")));
         }
         if reader.rows() == 0 {
@@ -234,13 +240,20 @@ fn checked_reader(
             .digest_with(&mut |_, _| crate::abort::reason().is_none())
             .map_err(|error| refuse(error.to_string()))?
             .ok_or(CliError::Interrupted)?;
-        if !matches!(reader.state(), SegmentState::Complete { status: RunStatus::Completed, digest } if *digest == calculated)
+        // Verify every block even in a recovered prefix. A complete END
+        // always supplies a digest, which must agree even for inspection.
+        if let SegmentState::Complete { digest, .. } = reader.state()
+            && *digest != calculated
         {
             return Err(refuse(
                 "run digest does not match the recorded samples".into(),
             ));
         }
-        return Ok((reader, values));
+        return Ok(CheckedReader {
+            reader,
+            values,
+            notes,
+        });
     }
     let notes = checked?;
     let first = NOTED
@@ -256,16 +269,20 @@ fn checked_reader(
             );
         }
     }
-    Ok((reader, values))
+    Ok(CheckedReader {
+        reader,
+        values,
+        notes: Vec::new(),
+    })
 }
 
 /// Include private device slots and accepted step sizes before decoding any
 /// columns. CLI stores can describe their recorded signals by schema alone.
-pub(super) fn saved_reader(
+pub(super) fn inspect_reader(
     path: &Path,
     limits: rspice_core::ResourceLimits,
-) -> Result<(SegmentReader<FileIo>, usize), CliError> {
-    let (reader, _) = checked_reader(path, Purpose::Process, limits)?;
+) -> Result<CheckedReader, CliError> {
+    let CheckedReader { reader, notes, .. } = checked_reader(path, Purpose::Inspect, limits)?;
     if !reader.schema().x.name.eq_ignore_ascii_case("time") || reader.schema().x.unit != "s" {
         return Err(CliError::VerificationFailed {
             message: "a transient results store must provide a time axis in seconds".into(),
@@ -288,7 +305,11 @@ pub(super) fn saved_reader(
         values,
         limits.max_external_data_values,
     )?;
-    Ok((reader, values))
+    Ok(CheckedReader {
+        reader,
+        values,
+        notes,
+    })
 }
 
 /// The transient with its event histories and the preflight value count
@@ -298,7 +319,7 @@ fn open(
     purpose: Purpose,
     limits: rspice_core::ResourceLimits,
 ) -> Result<(StoredTransientRun<FileIo>, usize), CliError> {
-    let (reader, values) = checked_reader(path, purpose, limits)?;
+    let CheckedReader { reader, values, .. } = checked_reader(path, purpose, limits)?;
     let mut run = StoredTransientRun::from_reader_leaving_events(reader)
         .map_err(|error| read_error(path, error))?;
     fill_event_traces(&run.reader, &mut run.shell).map_err(|error| read_error(path, error))?;
@@ -670,7 +691,7 @@ fn write_vcd(
     limits: rspice_core::ResourceLimits,
 ) -> Result<bool, CliError> {
     let path = args.input.as_path();
-    let (reader, _) = checked_reader(path, purpose, limits)?;
+    let reader = checked_reader(path, purpose, limits)?.reader;
     let run = StoredTransientRun::from_reader_leaving_events(reader)
         .map_err(|error| read_error(path, error))?;
     let shell = &run.shell;

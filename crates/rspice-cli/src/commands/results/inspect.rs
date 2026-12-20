@@ -14,8 +14,13 @@ pub(super) fn inspect(
 ) -> Result<(), CliError> {
     let format = waveform_io::detect_format(path);
     waveform_io::validate_section_selector(path, format, section)?;
+    let mut remeasurable = false;
     let (sections, excluded) = match format {
-        InputFormat::Rsr => (vec![transient(path, limits)?], Vec::new()),
+        InputFormat::Rsr => {
+            let inspected = store_input::inspect_reader(path, limits)?;
+            remeasurable = inspected.notes.is_empty();
+            (vec![transient(path, inspected)?], Vec::new())
+        }
         InputFormat::Vcd => (vec![events(path, limits)?], Vec::new()),
         _ => {
             let source = ResultSnapshot::read(path, limits)?;
@@ -48,7 +53,7 @@ pub(super) fn inspect(
             &crate::observability::envelope(
                 "rspice.results.inspect",
                 json!({
-                    "input":path, "remeasurable":format==InputFormat::Rsr, "sections":sections, "excluded_sections":excluded
+                    "input":path, "remeasurable":remeasurable, "sections":sections, "excluded_sections":excluded
                 }),
             ),
             true,
@@ -65,6 +70,12 @@ pub(super) fn inspect(
                 axis["range"],
                 axis["unit"].as_str().unwrap_or_default()
             ))?;
+            for note in s["notes"].as_array().into_iter().flatten() {
+                crate::console::line(format_args!(
+                    "  Store {}",
+                    note.as_str().unwrap_or_default()
+                ))?;
+            }
             for signal in s["signals"].as_array().into_iter().flatten() {
                 crate::console::line(format_args!(
                     "  {}   {} {}",
@@ -110,8 +121,18 @@ fn table(name: &str, t: ExportTable) -> Value {
             "range":range,"logarithmic":t.logarithmic},"signals":signals})
 }
 
-fn transient(path: &Path, limits: ResourceLimits) -> Result<Value, CliError> {
-    let (reader, _) = store_input::saved_reader(path, limits)?;
+fn transient(path: &Path, inspected: store_input::CheckedReader) -> Result<Value, CliError> {
+    use rspice_results_store::{RunStatus, SegmentState};
+    let store_input::CheckedReader { reader, notes, .. } = inspected;
+    let integrity = match reader.state() {
+        SegmentState::Recovered => "recovered",
+        SegmentState::Complete {
+            status: RunStatus::Stopped(_),
+            ..
+        } => "stopped",
+        _ if !notes.is_empty() => "unverified",
+        _ => "verified",
+    };
     let schema = reader.schema();
     let mut signals = Vec::with_capacity(schema.signals.len());
     for (index, s) in schema.signals.iter().enumerate() {
@@ -137,7 +158,8 @@ fn transient(path: &Path, limits: ResourceLimits) -> Result<Value, CliError> {
         );
     }
     Ok(
-        json!({"name":reader.run_meta().analysis,"analysis":"transient","fidelity":"accepted_rows",
+        json!({"name":reader.run_meta().analysis,"analysis":"transient","integrity":integrity,"notes":notes,
+        "fidelity":if notes.is_empty() {"accepted_rows"} else {"unverified_rows"},
         "rows":reader.rows(),"axis":{"name":schema.x.name,"unit":schema.x.unit,"range":reader.x_range()},
         "signals":signals}),
     )

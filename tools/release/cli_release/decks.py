@@ -101,7 +101,7 @@ def interface(suite):
                     # --meas belongs only to results measure. Check deck-run
                     # examples including shell continuations independently.
                     manual = manual.replace("\\\n", " ")
-                    manual = "\n".join(re.findall(r"\brspice\s+run\b[^\n]*", manual))
+                    manual = "\n".join(re.findall(r"\brspice\b[^\n]*?\brun\b[^\n]*", manual))
                 forbidden = r"rspice models\b" if name == "models" else r"(?<![\w-])--meas(?![\w-])"
                 require(not re.search(forbidden, manual), f"{path} still advertises {command}")
     with suite.case("docs") as c:

@@ -1139,6 +1139,9 @@ index. VCD inspection preserves integer ticks, widths and aliases. A sampled
 table, a spectrum or a VCD cannot establish the original accepted transient
 rows. Only a completed store with matching manifest, segment digest and
 transient metadata supports `measure` and `derive`.
+For a stopped, recovered or standalone segment, `inspect` can list the
+readable rows with integrity notes and `remeasurable: false`. An empty
+prefix or a digest mismatch is an error.
 
 Give one `.MEAS TRAN` body per `--meas`. Supported forms include MIN, MAX,
 PP, AVG, RMS, INTEG, FIND, WHEN, DERIV and TRIG/TARG. Use numeric bounds

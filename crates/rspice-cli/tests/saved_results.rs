@@ -41,6 +41,7 @@ fn remeasure_is_identical_to_live_values_and_reports_failed_contracts() {
     assert_eq!(index["remeasurable"], true);
     let section = &index["sections"][0];
     assert_eq!(section["fidelity"], "accepted_rows");
+    assert_eq!(section["integrity"], "verified");
     assert_eq!(section["axis"]["unit"], "s");
     assert!(
         section["signals"]
@@ -220,6 +221,17 @@ fn no_missing_probe_window_default_projection_or_recovery_can_pass() {
     assert_eq!(measure(&table, PEAK).status.code(), Some(3));
     let segment = store.join(rspice_results_store::StoreDir::segment_name(0));
     assert_eq!(measure(&segment, PEAK).status.code(), Some(3));
+    let inspect = |path: &Path| {
+        document(invoke(&[
+            "results",
+            "inspect",
+            path.to_str().unwrap(),
+            "--json",
+        ]))
+    };
+    let standalone = inspect(&segment);
+    assert_eq!(standalone["remeasurable"], false);
+    assert_eq!(standalone["sections"][0]["integrity"], "unverified");
     let file = std::fs::OpenOptions::new()
         .write(true)
         .open(segment)
@@ -227,6 +239,25 @@ fn no_missing_probe_window_default_projection_or_recovery_can_pass() {
     file.set_len(file.metadata().unwrap().len() - 1).unwrap();
     drop(file);
     assert_eq!(measure(&store, PEAK).status.code(), Some(3));
+    let recovered = inspect(&store);
+    assert_eq!(recovered["remeasurable"], false);
+    let section = &recovered["sections"][0];
+    assert_eq!(section["integrity"], "recovered");
+    assert_eq!(section["fidelity"], "unverified_rows");
+    assert!(section["notes"][0].as_str().unwrap().contains("END"));
+    assert!(section["rows"].as_u64().unwrap() > 0);
+    let prior = std::fs::read(&table).unwrap();
+    let refused = invoke(&[
+        "results",
+        "derive",
+        store.to_str().unwrap(),
+        "--expression",
+        "V(out)",
+        "-o",
+        table.to_str().unwrap(),
+    ]);
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert_eq!(prior, std::fs::read(table).unwrap());
 }
 
 #[test]

@@ -188,7 +188,18 @@ impl Saved {
                 "processing requires a complete .rsr store with the exact accepted transient rows and events; projected results cannot establish this evidence",
             ));
         }
-        let (reader, values) = store_input::saved_reader(path, limits)?;
+        let store_input::CheckedReader {
+            reader,
+            values,
+            notes,
+        } = store_input::inspect_reader(path, limits)?;
+        if !notes.is_empty() {
+            return Err(unavailable(format!(
+                "cannot process results store '{}': {}",
+                path.display(),
+                notes.join("; ")
+            )));
+        }
         let samples = usize::try_from(reader.rows())
             .unwrap_or(usize::MAX)
             .saturating_mul(reader.slots().saturating_add(1));
