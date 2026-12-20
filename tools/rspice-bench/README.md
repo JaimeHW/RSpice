@@ -59,6 +59,32 @@ A failed simulator run or baseline comparison produces a nonzero exit code.
 
 Use `rspice-bench <command> --help` for all flags and defaults.
 
+## CLI scaling
+
+Use Python 3.10+ with a release CLI. The script needs only the standard
+library and creates its decks and CSV files in a temporary directory.
+
+```sh
+python tools/rspice-bench/scaling.py target/release/rspice --small
+python tools/rspice-bench/scaling.py path/to/baseline --compare target/release/rspice
+```
+
+The first command exercises the smallest size of each workload. The second
+runs both executables in alternating order across all sizes. Each size gets
+one warmup and five timed runs per executable. Use `--samples` for more runs
+or repeat `--case` to select workloads. Each JSON line reports the CLI version,
+size, wall-clock samples and median in milliseconds. Timing includes startup,
+parsing, simulation and CSV export. The script checks every export outside
+the timer and exits on the first discrepancy.
+
+| Case | Size | Expected output |
+| --- | --- | --- |
+| `ac` | 8k to 32k parallel resistors | Half-voltage divider and source current |
+| `noise` | Same divider | Thermal noise of 500 Ω at 300.15 K and twice that amplitude at the input |
+| `dc_save` | 1 to 200 saved currents among 10k resistors | Ohm's law at all 21 voltages |
+| `labels` | 10 to 1500 AC frequencies | Complex gain of 100 RC filters and total source current |
+| `fanout` | 100 to 10k Verilog-AMS listeners | One volt per rising edge and matching load current through 33 ns |
+
 ## FFT and periodic noise
 
 The optional `analysis` command times the public kernels on prepared inputs.
