@@ -939,7 +939,10 @@ impl IncludeProcessor {
         &self.base_dir
     }
 
-    pub(crate) fn with_explicit_search(mut self, explicit_only: bool) -> Self {
+    /// Restrict relative source lookups to the declaring file's directory
+    /// and explicit library paths. Sealed sources always use their own edges.
+    #[must_use]
+    pub fn with_explicit_search(mut self, explicit_only: bool) -> Self {
         self.explicit_search_paths_only = explicit_only;
         self
     }

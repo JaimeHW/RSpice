@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use rspice_core::AbortSignal;
 use rspice_simulation::execution::{
-    HeadlessPreparationError, HeadlessSourceResolver, PreparedRunSnapshot, prepare_headless_run,
+    HeadlessPreparationError, HeadlessSourceResolver, PreparedRunSnapshot,
+    prepare_headless_run_with_search_policy,
 };
 use rspice_simulation::study_document::{StudyDocument, StudyDocumentError};
 use serde_json::{Value, json};
@@ -213,8 +214,12 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
         .enumerate()
         .map(|(index, task)| (task.instance_id.to_string(), index))
         .collect();
-    let snapshot = prepare_headless_run(input, &crate::abort::ProcessAbort)
-        .map_err(|error| map_preparation_error(error, &path))?;
+    let snapshot = prepare_headless_run_with_search_policy(
+        input,
+        config.isolated,
+        &crate::abort::ProcessAbort,
+    )
+    .map_err(|error| map_preparation_error(error, &path))?;
     Ok(PreparedStudy {
         document,
         path,

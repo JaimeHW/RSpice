@@ -232,3 +232,50 @@ fn isolated_hdl_cannot_resolve_a_shadow_model_in_the_working_directory() {
             .any(|file| file["path"].as_str().unwrap().ends_with("talker.va"))
     );
 }
+
+#[test]
+fn isolated_study_uses_only_declared_model_paths() {
+    let dir = common::test_dir("isolated-study");
+    std::fs::create_dir(dir.join("models")).unwrap();
+    std::fs::write(dir.join("ci.toml"), "").unwrap();
+    std::fs::write(
+        dir.join("study.cir"),
+        "bias\n.lib devices.lib tt\nV1 out 0 {k}\nR1 out 0 1k\n.end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("models/devices.lib"),
+        "* models\n.lib tt\n.param k=1\n.endl tt\n",
+    )
+    .unwrap();
+    let mut input: Value =
+        serde_json::from_str(include_str!("fixtures/cli_release/study.json")).unwrap();
+    std::fs::write(dir.join("study.json"), input.to_string()).unwrap();
+    let plan = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "--config",
+                "ci.toml",
+                "study",
+                "plan",
+                "study.json",
+                "--json",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let normal = plan(&[]);
+    assert!(normal.status.success(), "{normal:?}");
+    let missing = plan(&["--isolated"]);
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stdout).contains("devices.lib")
+            || String::from_utf8_lossy(&missing.stderr).contains("devices.lib")
+    );
+    input["circuit"]["include_search_paths"] = serde_json::json!(["models"]);
+    std::fs::write(dir.join("study.json"), input.to_string()).unwrap();
+    let declared = plan(&["--isolated"]);
+    assert!(declared.status.success(), "{declared:?}");
+}

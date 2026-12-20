@@ -163,6 +163,17 @@ pub fn prepare_headless_run(
     input: HeadlessRunInput<'_>,
     abort: &dyn AbortSignal,
 ) -> Result<PreparedRunSnapshot, HeadlessPreparationError> {
+    prepare_headless_run_with_search_policy(input, false, abort)
+}
+
+/// Prepare a native study using the declaring file's directory and the
+/// study's explicit include roots only. The existing entry point retains
+/// normal resolver behavior. Sealed sources never consult host paths.
+pub fn prepare_headless_run_with_search_policy(
+    input: HeadlessRunInput<'_>,
+    explicit_search_paths_only: bool,
+    abort: &dyn AbortSignal,
+) -> Result<PreparedRunSnapshot, HeadlessPreparationError> {
     check_abort(abort)?;
     let limits = input.preparation_limits;
     if input.source.len() > limits.max_netlist_bytes {
@@ -188,7 +199,9 @@ pub fn prepare_headless_run(
     #[cfg(target_arch = "wasm32")]
     let reads_files = false;
     let (origin, mut processor) = source_processor(input.origin, input.resolver)?;
-    processor = processor.with_resource_limits(limits);
+    processor = processor
+        .with_explicit_search(explicit_search_paths_only)
+        .with_resource_limits(limits);
     let included = &input.included_hdl_lines;
     let (expanded, source_lines) = processor.expand_content_rewriting_with_line_map_and_abort(
         input.source,
