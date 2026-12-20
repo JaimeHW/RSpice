@@ -549,8 +549,7 @@ impl Engine {
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
-        prev_dt: Value,
-        prev_prev_dt: Value,
+        (prev_dt, prev_prev_dt): (Value, Value),
         tolerances: NgspiceTruncationTolerances,
         mut accepted_states_out: Option<&mut Vec<CapacitorAcceptedState>>,
     ) -> Option<Value> {
@@ -695,8 +694,7 @@ impl Engine {
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
-        prev_dt: Value,
-        prev_prev_dt: Value,
+        (prev_dt, prev_prev_dt): (Value, Value),
         tolerances: NgspiceTruncationTolerances,
     ) -> Option<Value> {
         let TruncationStep {
@@ -840,8 +838,7 @@ impl Engine {
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
-        prev_dt: Value,
-        prev_prev_dt: Value,
+        (prev_dt, prev_prev_dt): (Value, Value),
         tolerances: NgspiceTruncationTolerances,
         worker_count: usize,
         accepted_states_out: &mut Vec<CapacitorAcceptedState>,
@@ -988,8 +985,7 @@ impl Engine {
                     trap_order,
                     dt,
                 },
-                prev_dt,
-                prev_prev_dt,
+                (prev_dt, prev_prev_dt),
                 NgspiceTruncationTolerances {
                     reltol,
                     current_abstol,
@@ -2979,8 +2975,10 @@ impl Engine {
                     trap_order,
                     dt,
                 },
-                mosfet_history.accepted_dt_prev,
-                mosfet_history.accepted_dt_prev_prev,
+                (
+                    mosfet_history.accepted_dt_prev,
+                    mosfet_history.accepted_dt_prev_prev,
+                ),
                 NgspiceTruncationTolerances {
                     reltol,
                     current_abstol,
@@ -3003,8 +3001,10 @@ impl Engine {
                     trap_order,
                     dt,
                 },
-                mosfet_history.accepted_dt_prev,
-                mosfet_history.accepted_dt_prev_prev,
+                (
+                    mosfet_history.accepted_dt_prev,
+                    mosfet_history.accepted_dt_prev_prev,
+                ),
                 NgspiceTruncationTolerances {
                     reltol,
                     current_abstol,
@@ -3921,8 +3921,7 @@ C1 n 0 2p\n\
                 trap_order,
                 dt,
             },
-            prev_dt,
-            prev_prev_dt,
+            (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
                 current_abstol: 1.0e-12,
@@ -3969,8 +3968,7 @@ C1 n 0 2p\n\
                 trap_order,
                 dt,
             },
-            prev_dt,
-            prev_prev_dt,
+            (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
                 current_abstol: 1.0e-12,
@@ -4019,8 +4017,7 @@ L1 n 0 2.5u\n\
                         trap_order,
                         dt,
                     },
-                    prev_dt,
-                    prev_prev_dt,
+                    (prev_dt, prev_prev_dt),
                     NgspiceTruncationTolerances {
                         reltol: 1.0e-3,
                         current_abstol: 1.0e-12,
@@ -4115,8 +4112,7 @@ K12 L1 L2 0.9\n\
                     trap_order: 1,
                     dt: 1.0e-9
                 },
-                1.0e-9,
-                1.0e-9,
+                (1.0e-9, 1.0e-9),
                 NgspiceTruncationTolerances {
                     reltol: 1.0e-3,
                     current_abstol: 1.0e-12,
@@ -4721,8 +4717,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
                 trap_order,
                 dt,
             },
-            prev_dt,
-            prev_prev_dt,
+            (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
                 current_abstol: 1.0e-12,
@@ -4742,8 +4737,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
                 trap_order,
                 dt,
             },
-            prev_dt,
-            prev_prev_dt,
+            (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
                 current_abstol: 1.0e-12,

@@ -11935,8 +11935,10 @@ impl Engine {
                             trap_order: step_trap_order,
                             dt,
                         },
-                        mosfet_history.accepted_dt_prev,
-                        mosfet_history.accepted_dt_prev_prev,
+                        (
+                            mosfet_history.accepted_dt_prev,
+                            mosfet_history.accepted_dt_prev_prev,
+                        ),
                         NgspiceTruncationTolerances {
                             reltol: transient_lte_reltol,
                             current_abstol: self.current_abstol(),
@@ -11956,8 +11958,10 @@ impl Engine {
                             trap_order: step_trap_order,
                             dt,
                         },
-                        mosfet_history.accepted_dt_prev,
-                        mosfet_history.accepted_dt_prev_prev,
+                        (
+                            mosfet_history.accepted_dt_prev,
+                            mosfet_history.accepted_dt_prev_prev,
+                        ),
                         NgspiceTruncationTolerances {
                             reltol: transient_lte_reltol,
                             current_abstol: self.current_abstol(),
@@ -11977,8 +11981,10 @@ impl Engine {
                         trap_order: step_trap_order,
                         dt,
                     },
-                    mosfet_history.accepted_dt_prev,
-                    mosfet_history.accepted_dt_prev_prev,
+                    (
+                        mosfet_history.accepted_dt_prev,
+                        mosfet_history.accepted_dt_prev_prev,
+                    ),
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
                         current_abstol: self.current_abstol(),
@@ -12006,8 +12012,10 @@ impl Engine {
                         trap_order: step_trap_order,
                         dt,
                     },
-                    mosfet_history.accepted_dt_prev,
-                    mosfet_history.accepted_dt_prev_prev,
+                    (
+                        mosfet_history.accepted_dt_prev,
+                        mosfet_history.accepted_dt_prev_prev,
+                    ),
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
                         current_abstol: self.current_abstol(),
@@ -12953,8 +12961,10 @@ impl Engine {
                                 trap_order: accepted_step_trap_order,
                                 dt,
                             },
-                            mosfet_history.accepted_dt_prev,
-                            mosfet_history.accepted_dt_prev_prev,
+                            (
+                                mosfet_history.accepted_dt_prev,
+                                mosfet_history.accepted_dt_prev_prev,
+                            ),
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
                                 current_abstol: self.current_abstol(),
@@ -12977,8 +12987,10 @@ impl Engine {
                                 trap_order: accepted_step_trap_order,
                                 dt,
                             },
-                            mosfet_history.accepted_dt_prev,
-                            mosfet_history.accepted_dt_prev_prev,
+                            (
+                                mosfet_history.accepted_dt_prev,
+                                mosfet_history.accepted_dt_prev_prev,
+                            ),
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
                                 current_abstol: self.current_abstol(),
