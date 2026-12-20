@@ -122,6 +122,59 @@ fn a_weak_ac_load_reaches_only_the_links_before_the_held_node() {
 }
 
 #[test]
+fn fast_source_sweeps_condition_once_for_the_whole_range() {
+    let engine = Engine::default();
+    for (drives, source, points) in [
+        ("V1 vin 0 0\nI1 a 0 1n", "v1", vec![0., 12., -1.]),
+        (
+            "V1 vin 0 12\nI1 a 0 DC 0 M=1e-6",
+            "i1",
+            vec![10., 1e-3, -10.],
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "swept drives\n{drives}\nR1 vin a 1m\n.save I(R1) I(V1)\n.end\n"
+        ))
+        .unwrap();
+        let results = engine
+            .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+                &deck,
+                source,
+                &DcSweepSpec::list(points),
+                None,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(results.len(), 3);
+        for point in results {
+            let load = if source == "i1" {
+                point.sweep_value * 1e-6
+            } else {
+                1e-9
+            };
+            close(point.result.try_dc_observable_named("I(R1)").unwrap(), load);
+            close(point.result.branch_current_named("V1").unwrap(), -load);
+        }
+    }
+}
+
+#[test]
+fn zero_sweep_points_use_the_absolute_current_budget() {
+    for (link, promoted) in [("1n", true), ("1k", false)] {
+        let deck = Netlist::parse(&format!(
+            "zero load\nV1 vin 0 12\nR1 vin a {link}\nI1 a 0 0\n.end\n"
+        ))
+        .unwrap();
+        let results = Engine::default()
+            .run_dc_sweep(&deck, "I1", 0., 1., 1.)
+            .unwrap();
+        let zero = &results[0].1;
+        assert_eq!(zero.branch_current_named("R1").is_some(), promoted);
+        assert!(zero.branch_current_named("V1").unwrap().abs() < 1e-12);
+    }
+}
+
+#[test]
 fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
     let deck = Netlist::parse(
         "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\

@@ -817,6 +817,11 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<CircuitData, SimulationError> {
         let mut circuit = self.build_circuit_with_abort(netlist, abort)?;
+        self.apply_dc_mode_sources(netlist, &mut circuit);
+        Ok(circuit)
+    }
+
+    fn apply_dc_mode_sources(&self, netlist: &Netlist, circuit: &mut CircuitData) {
         // A deck that names no analysis (an engine call such as run_dc_op on a
         // netlist without cards) states no DC-only intent, so its sources keep
         // their t = 0 values; Xyce itself refuses a deck with no analysis.
@@ -844,7 +849,6 @@ impl Engine {
                 &circuit.current_sources.source_specs,
             );
         }
-        Ok(circuit)
     }
 
     /// The override a `.DC` source that is no independent source, parameter
@@ -2408,8 +2412,19 @@ impl Engine {
             );
         }
 
-        // Build circuit once
-        let mut circuit = engine.build_dc_mode_circuit_with_abort(netlist, abort)?;
+        // Choose the resistor layout once for all source values, before
+        // resolving branch references and freezing the matrix structure.
+        let mut circuit = engine
+            .build_circuit_for_analysis(
+                netlist,
+                &[],
+                None,
+                None,
+                Some((source_name, sweep_points)),
+                abort,
+            )?
+            .circuit;
+        engine.apply_dc_mode_sources(netlist, &mut circuit);
         // Every point of this sweep publishes the same namespace, so a card
         // naming an event-only net is refused once, before the first point,
         // rather than once per point after the fact.

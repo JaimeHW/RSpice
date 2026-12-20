@@ -6576,7 +6576,7 @@ impl Engine {
         deck: FlattenedDeck<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<CircuitData, SimulationError> {
-        self.build_circuit_for_analysis(deck.netlist, &[], None, Some(deck), abort)
+        self.build_circuit_for_analysis(deck.netlist, &[], None, Some(deck), None, abort)
             .map(|built| built.circuit)
     }
 }
@@ -7047,7 +7047,7 @@ impl Engine {
         tstop: Value,
         abort: &dyn AbortSignal,
     ) -> Result<CircuitData, SimulationError> {
-        self.build_circuit_for_analysis(netlist, &[], Some(tstop), None, abort)
+        self.build_circuit_for_analysis(netlist, &[], Some(tstop), None, None, abort)
             .map(|built| built.circuit)
     }
 
@@ -7076,7 +7076,7 @@ impl Engine {
         default_ports: &[crate::analysis::s_param::Port],
         abort: &dyn AbortSignal,
     ) -> Result<BuiltRfCircuit, SimulationError> {
-        self.build_circuit_for_analysis(netlist, default_ports, None, None, abort)
+        self.build_circuit_for_analysis(netlist, default_ports, None, None, None, abort)
     }
 
     /// Build the circuit a deck describes.
@@ -7090,12 +7090,13 @@ impl Engine {
     /// stack under every elaboration, a deeply nested expression's included,
     /// and an unoptimized build gives each temporary of the circuit its own
     /// slot in it.
-    fn build_circuit_for_analysis(
+    pub(super) fn build_circuit_for_analysis(
         &self,
         netlist: &Netlist,
         default_ports: &[crate::analysis::s_param::Port],
         transient_stop_time: Option<Value>,
         flattened: Option<FlattenedDeck<'_>>,
+        dc_sweep: Option<(&str, &[Value])>,
         abort: &dyn AbortSignal,
     ) -> Result<BuiltRfCircuit, SimulationError> {
         // Expressions elaborated here are read in the deck's dialect.
@@ -7118,6 +7119,7 @@ impl Engine {
             None,
             false,
             flattened,
+            dc_sweep,
             abort,
         )?;
         let built = match reference {
@@ -7131,6 +7133,7 @@ impl Engine {
                     Some(&reference),
                     false,
                     None,
+                    dc_sweep,
                     abort,
                 )?
                 .0
@@ -7162,6 +7165,10 @@ impl Engine {
         #[cfg(behavioral_kernels)]
         self.install_behavioral_kernels(&mut built.circuit)?;
         if default_ports.is_empty()
+            // A sweep can add a branch an ordinary build would not have.
+            && (dc_sweep.is_none()
+                || built.circuit.current_sources.is_empty()
+                || built.circuit.resistor_branches.is_empty())
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
         {
             self.record_built_topology(netlist, &built.circuit);
@@ -7192,6 +7199,7 @@ impl Engine {
         // The deck as a caller already flattened it, taken in place of
         // flattening it again where it is the flattening this build makes.
         flattened: Option<FlattenedDeck<'_>>,
+        dc_sweep: Option<(&str, &[Value])>,
         abort: &dyn AbortSignal,
     ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
         let mut instance_cards = HashMap::new();
@@ -7203,6 +7211,7 @@ impl Engine {
                 reference,
                 leaves_built,
                 flattened,
+                dc_sweep,
                 &mut instance_cards,
                 abort,
             )
@@ -7225,6 +7234,7 @@ impl Engine {
         reference: Option<&str>,
         leaves_built: bool,
         flattened: Option<FlattenedDeck<'_>>,
+        dc_sweep: Option<(&str, &[Value])>,
         instance_cards: &mut HashMap<String, crate::netlist::NetlistSourceLocation>,
         abort: &dyn AbortSignal,
     ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
@@ -7874,6 +7884,7 @@ impl Engine {
                     reference,
                     true,
                     None,
+                    dc_sweep,
                     abort,
                 );
             }
@@ -12270,7 +12281,12 @@ impl Engine {
 
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
-        circuit.condition_resistors(self.config.resource_limits.max_matrix_unknowns, abort)?;
+        circuit.condition_resistors(
+            dc_sweep,
+            self.current_abstol(),
+            self.config.resource_limits.max_matrix_unknowns,
+            abort,
+        )?;
         machine::build_all(
             self,
             &mut circuit,

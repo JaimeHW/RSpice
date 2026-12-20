@@ -11,8 +11,10 @@ use crate::{NodeId, SimulationError, Value};
 // rounded diagonal. Bound its ulp relative to the *other* element, allowing
 // one part per million for this subtraction. This is invariant under a change
 // of resistance scale and does not rely on a rounded-matrix residual.
+const RELATIVE_CURRENT_ERROR: Value = 1e-6;
+
 fn at_risk(strong: Value, weak: Value) -> bool {
-    strong * (Value::EPSILON * 1e6) > weak
+    strong * (Value::EPSILON / RELATIVE_CURRENT_ERROR) > weak
 }
 
 // Scan dense source or resistor columns without building per-node state
@@ -33,6 +35,25 @@ fn scan_magnitudes(
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Excitation<'a> {
+    Dc {
+        sweep: Option<(&'a str, &'a [Value])>,
+        current_abstol: Value,
+    },
+    Ac,
+}
+
+// At a zero crossing the allowable current error is absolute. The risk
+// test compares against a one-ppm fraction of the supplied scale.
+fn load_scale(amps: Value, current_abstol: Value) -> Value {
+    if amps == 0.0 {
+        current_abstol / RELATIVE_CURRENT_ERROR
+    } else {
+        amps.abs()
+    }
 }
 
 impl CircuitData {
@@ -76,9 +97,92 @@ impl CircuitData {
             .collect()
     }
 
+    // Evaluating g * (Vp - Vn) loses about g * ulp(V) at common
+    // mode V, even without a weak diagonal stamp. Compare |I| / |V|
+    // with conductance using this analysis's independent drives.
+    // Only the load's own terminals seed a walk.
+    fn weak_current_loads(
+        &self,
+        excitation: Excitation<'_>,
+        max: Value,
+        min: &mut Value,
+        weakest: &mut Vec<Value>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let drives = &self.voltage_sources;
+        let loads = &self.current_sources;
+        if drives.is_empty() || loads.is_empty() {
+            return Ok(());
+        }
+        let (voltages, currents) = match excitation {
+            Excitation::Dc { .. } => (&drives.dc_values, &loads.dc_values),
+            Excitation::Ac => (&drives.ac_magnitudes, &loads.ac_magnitudes),
+        };
+        let mut voltage = 0.0_f64;
+        scan_magnitudes(voltages, abort, |v| voltage = voltage.max(v))?;
+        let mut swept_load = None;
+        if let Excitation::Dc {
+            sweep: Some((name, points)),
+            current_abstol,
+        } = excitation
+        {
+            if let Some(index) = loads.index_by_name(name) {
+                // Sweep points are per copy, but the stamped RHS uses M copies.
+                let m = loads.dc_multipliers.get(&index).copied().unwrap_or(1.);
+                let mut load = Value::INFINITY;
+                for chunk in points.chunks(4096) {
+                    if abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    for &i in chunk {
+                        load = load.min(load_scale(i * m, current_abstol));
+                    }
+                }
+                swept_load = Some((index, load));
+            } else {
+                scan_magnitudes(points, abort, |v| voltage = voltage.max(v))?;
+            }
+        }
+        if voltage == 0.0 {
+            return Ok(());
+        }
+        for (index, &current) in currents.iter().enumerate() {
+            if index.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let mut load = if current == 0.0 {
+                Value::INFINITY
+            } else {
+                current.abs()
+            };
+            if let Some((swept, scale)) = swept_load
+                && swept == index
+            {
+                load = load.min(scale);
+            }
+            if !load.is_finite() {
+                continue;
+            }
+            let weak = load / voltage;
+            if !at_risk(max, weak) {
+                continue;
+            }
+            let (p, n) = (loads.node_pos[index], loads.node_neg[index]);
+            if p != n {
+                if weakest.is_empty() {
+                    weakest.resize(self.num_nodes() + 1, Value::INFINITY);
+                }
+                *min = min.min(weak);
+                weakest[p] = weakest[p].min(weak);
+                weakest[n] = weakest[n].min(weak);
+            }
+        }
+        Ok(())
+    }
+
     fn vulnerable_links(
         &self,
-        small_signal: bool,
+        excitation: Excitation<'_>,
         held: &mut Option<Vec<bool>>,
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
@@ -86,22 +190,13 @@ impl CircuitData {
         // GSHUNT belongs only to the large-signal equations, while
         // RSHUNT also appears on the AC diagonal.
         let r = &self.resistors;
-        let v = &self.voltage_sources;
-        let sources = &self.current_sources;
-        let (conductances, shunt, voltages, currents) = if small_signal {
+        let (conductances, shunt) = if matches!(excitation, Excitation::Ac) {
             (
                 &r.small_signal_conductances,
                 self.global_shunt_conductance - self.large_signal_shunt_conductance,
-                &v.ac_magnitudes,
-                &sources.ac_magnitudes,
             )
         } else {
-            (
-                &r.conductances,
-                self.global_shunt_conductance,
-                &v.dc_values,
-                &sources.dc_values,
-            )
+            (&r.conductances, self.global_shunt_conductance)
         };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
         let mut max = 0.0_f64;
@@ -110,21 +205,8 @@ impl CircuitData {
             max = max.max(g);
         })?;
 
-        // Evaluating g * (Vp - Vn) loses about g * ulp(V) at common
-        // mode V, even without a weak diagonal stamp. Compare |I| / |V|
-        // with conductance using this analysis's independent drives.
-        // Only the load's own terminals seed a walk.
-        let mut voltage = 0.0_f64;
-        let mut min_load = Value::INFINITY;
-        if !currents.is_empty() && !voltages.is_empty() {
-            scan_magnitudes(currents, abort, |amps| min_load = min_load.min(amps))?;
-            if min_load.is_finite() {
-                scan_magnitudes(voltages, abort, |volts| voltage = voltage.max(volts))?;
-                if voltage > 0.0 {
-                    min = min.min(min_load / voltage);
-                }
-            }
-        }
+        let mut weakest = Vec::new();
+        self.weak_current_loads(excitation, max, &mut min, &mut weakest, abort)?;
         if !at_risk(max, min) {
             return Ok(());
         }
@@ -132,7 +214,7 @@ impl CircuitData {
 
         // Build adjacency only for potentially strong links. Ground has
         // no equation and a shunt has no mutual stamp to cancel.
-        let mut weakest = vec![Value::INFINITY; self.num_nodes() + 1];
+        weakest.resize(self.num_nodes() + 1, Value::INFINITY);
         let mut links = rustc_hash::FxHashMap::<usize, Vec<usize>>::default();
         for (i, stamp) in r.stamps.iter().enumerate() {
             if i.is_multiple_of(1024) && abort.is_aborted() {
@@ -161,19 +243,6 @@ impl CircuitData {
             }
         }
 
-        if voltage > 0.0 && at_risk(max, min_load / voltage) {
-            for (index, &current) in currents.iter().enumerate() {
-                if index.is_multiple_of(4096) && abort.is_aborted() {
-                    return Err(SimulationError::Aborted);
-                }
-                let (p, n) = (sources.node_pos[index], sources.node_neg[index]);
-                if current != 0.0 && p != n {
-                    let weak = current.abs() / voltage;
-                    weakest[p] = weakest[p].min(weak);
-                    weakest[n] = weakest[n].min(weak);
-                }
-            }
-        }
         if shunt > 0.0 && at_risk(max, shunt) {
             for &node in links.keys() {
                 if self.has_global_shunt_at(node - 1) {
@@ -229,6 +298,8 @@ impl CircuitData {
 
     pub(crate) fn condition_resistors(
         &mut self,
+        sweep: Option<(&str, &[Value])>,
+        current_abstol: Value,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
@@ -241,8 +312,16 @@ impl CircuitData {
         // Keep DC and AC scales separate. They never share a diagonal.
         let mut promote = Vec::new();
         let mut held = None;
-        self.vulnerable_links(false, &mut held, &mut promote, abort)?;
-        self.vulnerable_links(true, &mut held, &mut promote, abort)?;
+        self.vulnerable_links(
+            Excitation::Dc {
+                sweep,
+                current_abstol,
+            },
+            &mut held,
+            &mut promote,
+            abort,
+        )?;
+        self.vulnerable_links(Excitation::Ac, &mut held, &mut promote, abort)?;
         promote.sort_unstable();
         promote.dedup();
         if promote.is_empty() {
