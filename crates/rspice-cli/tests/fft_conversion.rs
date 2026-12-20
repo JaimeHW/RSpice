@@ -453,6 +453,35 @@ fn all_six_formats_preserve_ragged_spectra_metrics_windows_and_run_identity() {
 }
 
 #[test]
+fn clean_tone_fft_metrics_use_relative_floors_at_both_scales() {
+    let directory = test_dir("fft_relative_floors");
+    let deck = directory.join("scaled.cir");
+    let output = directory.join("waveform.json");
+    std::fs::write(
+        &deck,
+        "Scaled FFT carriers\n\
+         V1 out 0 SIN(0 1 1k)\nR1 out 0 1k\n.options fft fftout=1\n.tran 1u 1m\n\
+         .fft {1e-12*v(out)} np=8 format=unorm window=rect freq=1k\n\
+         .fft {2*v(out)} np=8 format=unorm window=rect freq=1k\n.end\n",
+    )
+    .unwrap();
+    let run = common::run_to_json(&deck, &output);
+    assert!(run.status.success(), "{run:?}");
+    let source = directory.join("waveform.fft.json");
+    let expected = read_json(&source);
+    for (index, amplitude) in [1e-12, 2.0].into_iter().enumerate() {
+        let metrics = &expected["results"][index]["metrics"];
+        let fundamental = metrics["fundamental_magnitude"].as_f64().unwrap();
+        assert!((fundamental / amplitude - 1.0).abs() < 1e-10);
+        assert_eq!(metrics["thd_db"], -200.0);
+        for name in ["snr_db", "sndr_db", "sfdr_db"] {
+            assert_eq!(metrics[name], 200.0, "{name} at amplitude {amplitude}");
+        }
+    }
+    roundtrip_all_formats(&directory, &source, &expected, "scaled");
+}
+
+#[test]
 fn incomplete_requests_survive_mixed_and_empty_spectrum_bundles() {
     let directory = test_dir("incomplete");
     let source = source(&directory);
