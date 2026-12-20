@@ -2,20 +2,27 @@
 //! cannot inject command options or replace the caller's macro definitions.
 
 use crate::cli::{CliError, hdl::Input};
-use crate::commands::publish::destinations;
-use std::{
-    io::{self, Read},
-    path::{Path, PathBuf},
-};
+use rspice_veriloga::{ProviderCompileError, preprocessor::SourceProvider};
+use std::path::{Path, PathBuf};
 
 pub(super) type Sources = Vec<(PathBuf, String)>;
 
 pub(super) fn load(
     files: &[Input],
+    provider: &dyn SourceProvider,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Sources, CliError> {
     let mut used = Budget::default();
-    let mut read = |path: &Path| read(path, &mut used, &limits);
+    let mut read = |path: &Path| {
+        let root = provider.load_root(path).map_err(|error| {
+            crate::commands::compile_va::compile_error(
+                ProviderCompileError::Source(error),
+                path,
+                None,
+            )
+        })?;
+        used.admit(path, root.source, &limits)
+    };
     let mut sources = Vec::new();
     for input in files {
         match input {
@@ -63,60 +70,44 @@ struct Budget {
     lines: usize,
 }
 
-fn read(
-    path: &Path,
-    used: &mut Budget,
-    limits: &rspice_core::ResourceLimits,
-) -> Result<String, CliError> {
-    let limit = limits.max_netlist_bytes;
-    destinations::protect(path)?;
-    let error = |source: io::Error| {
-        if source.kind() == io::ErrorKind::NotFound {
-            CliError::InputNotFound {
-                path: path.into(),
-                source,
-            }
-        } else {
-            CliError::InputReadError {
-                path: path.into(),
-                source,
+impl Budget {
+    // The provider checks every individual root during reads and charges
+    // all roots and included headers to one source budget. Also cap the
+    // assembled input, counting every list and repeated source occurrence.
+    fn admit(
+        &mut self,
+        path: &Path,
+        mut text: String,
+        limits: &rspice_core::ResourceLimits,
+    ) -> Result<String, CliError> {
+        self.bytes = self.bytes.saturating_add(text.len());
+        self.lines = self.lines.saturating_add(text.lines().count());
+        for (resource, requested, limit) in [
+            (
+                rspice_core::ResourceKind::NetlistBytes,
+                self.bytes,
+                limits.max_netlist_bytes,
+            ),
+            (
+                rspice_core::ResourceKind::NetlistLines,
+                self.lines,
+                limits.max_netlist_lines,
+            ),
+        ] {
+            if requested > limit {
+                return Err(CliError::ResourceLimit {
+                    path: path.into(),
+                    source: rspice_core::ResourceLimitError {
+                        resource,
+                        requested,
+                        limit,
+                    },
+                });
             }
         }
-    };
-    let file = std::fs::File::open(path).map_err(error)?;
-    destinations::protect(&path.canonicalize().map_err(error)?)?;
-    let mut raw = Vec::new();
-    let length = file
-        .take((limit - used.bytes).saturating_add(1) as u64)
-        .read_to_end(&mut raw)
-        .map_err(error)?;
-    used.bytes = used.bytes.saturating_add(length);
-    used.lines = used
-        .lines
-        .saturating_add(raw.split_inclusive(|c| *c == b'\n').count());
-    for (resource, requested, limit) in [
-        (rspice_core::ResourceKind::NetlistBytes, used.bytes, limit),
-        (
-            rspice_core::ResourceKind::NetlistLines,
-            used.lines,
-            limits.max_netlist_lines,
-        ),
-    ] {
-        if requested > limit {
-            return Err(CliError::ResourceLimit {
-                path: path.into(),
-                source: rspice_core::ResourceLimitError {
-                    resource,
-                    requested,
-                    limit,
-                },
-            });
+        if text.starts_with('\u{FEFF}') {
+            text.drain(..3);
         }
+        Ok(text)
     }
-    let mut text = String::from_utf8(raw)
-        .map_err(|cause| error(io::Error::new(io::ErrorKind::InvalidData, cause)))?;
-    if text.starts_with('\u{FEFF}') {
-        text.drain(..3);
-    }
-    Ok(text)
 }

@@ -659,25 +659,21 @@ impl VerilogACompiler {
 
     #[doc(hidden)]
     pub fn prepare_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
-        self.prepare_testbench_with_dependencies(source, false, None)
-            .0
+        self.prepare_testbench_with_provider(source, false, None)
     }
 
     /// Standalone digital testbench using IEEE 1364-2005 reserved words.
     pub fn prepare_verilog_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
-        self.prepare_testbench_with_dependencies(source, true, None)
-            .0
+        self.prepare_testbench_with_provider(source, true, None)
     }
 
-    /// Return physical include paths even on failure. A runner must not
-    /// publish a failure report over an input that caused that failure.
-    #[doc(hidden)]
-    pub fn prepare_testbench_with_dependencies(
+    /// Preprocess an ordered digital unit with the host's source controls.
+    pub fn prepare_testbench_with_provider(
         &self,
         source: &str,
         verilog: bool,
         provider: Option<&dyn preprocessor::SourceProvider>,
-    ) -> (CompileResult<TestbenchUnit<'_>>, Vec<std::path::PathBuf>) {
+    ) -> CompileResult<TestbenchUnit<'_>> {
         let provider = provider.unwrap_or(&preprocessor::FileSystemSourceProvider);
         let mut preprocessor = self.configured_preprocessor();
         let expanded = if verilog {
@@ -685,13 +681,12 @@ impl VerilogACompiler {
         } else {
             preprocessor.preprocess_mapped_with_provider(source, provider)
         };
-        let unit = expanded
+        expanded
             .map(|expanded| TestbenchUnit {
                 compiler: self,
                 expanded,
             })
-            .map_err(CompileError::preprocess);
-        (unit, preprocessor.take_dependencies())
+            .map_err(CompileError::preprocess)
     }
 
     /// Build a preprocessor configured from the compiler options.

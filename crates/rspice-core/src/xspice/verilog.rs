@@ -942,8 +942,9 @@ pub struct TestbenchControl<'a> {
     pub capture_vcd: bool,
     /// Provider for bounded include reads and expansion.
     pub provider: Option<&'a dyn rspice_veriloga::preprocessor::SourceProvider>,
-    /// Called for every physical include before the unit executes.
-    pub read_include: Option<TestbenchPathCheck>,
+    /// Called when preprocessing has admitted the complete input graph.
+    /// An earlier failure may leave the names of some inputs unknown.
+    pub inputs_ready: Option<&'a dyn Fn()>,
     /// Called before design-authored file writes.
     pub check_write: Option<TestbenchPathCheck>,
 }
@@ -998,13 +999,8 @@ fn execute_testbench(
     });
     // An include may supply the entire design. Discover and compile the
     // roots in one expansion, retaining file and line for included calls.
-    let (prepared, dependencies) =
-        compiler.prepare_testbench_with_dependencies(&unit, options.verilog_mode, control.provider);
-    if let Some(check) = control.read_include {
-        for dependency in &dependencies {
-            check(dependency).map_err(|detail| DigitalRunError::ExternalExecution { detail })?;
-        }
-    }
+    let prepared =
+        compiler.prepare_testbench_with_provider(&unit, options.verilog_mode, control.provider);
     let prepared = prepared.map_err(|error| {
         if let rspice_veriloga::CompileError::Preprocess(source) = &error
             && let Some(limit) = source.resource_limit
@@ -1018,6 +1014,9 @@ fn execute_testbench(
             detail: error.to_string(),
         }
     })?;
+    if let Some(ready) = control.inputs_ready {
+        ready();
+    }
     let locate = |span: rspice_veriloga::canonical_ir::SourceSpanRef| {
         if span.source_file_id != 0 {
             return None;

@@ -342,6 +342,145 @@ fn source_limits_apply_to_lists_includes_and_expansions_without_publication() {
 }
 
 #[test]
+fn protect_unread_and_invalid_includes_even_when_compilation_is_cut_short() {
+    let dir = common::test_dir("digital incomplete input");
+    fs::write(
+        dir.join("tb.v"),
+        "\x60include \"bad.vh\"\n\x60include \"later.vh\"\n",
+    )
+    .unwrap();
+    let old = b"existing source\n";
+    let bad = b"not utf-8\xff";
+    fs::write(dir.join("bad.vh"), bad).unwrap();
+    fs::write(dir.join("later.vh"), old).unwrap();
+    let input = ["--top", "tb", "tb.v"];
+    // The first include's own failing read must not lose its protection.
+    for role in [
+        &["--summary", "./bad.vh"][..],
+        &["--vcd", "bad.vh"],
+        &["--report-format", "tap", "--report-file", "bad.vh"],
+    ] {
+        invoke(&dir, &[&input[..], role].concat(), 2);
+        assert_eq!(fs::read(dir.join("bad.vh")).unwrap(), bad);
+    }
+    for (args, code) in [(&[][..], 65), (&["--timeout", "1n"][..], 124)] {
+        let output = invoke(
+            &dir,
+            &[&input[..], args, &["--summary", "later.vh"]].concat(),
+            code,
+        );
+        let records: Vec<Value> = std::str::from_utf8(&output.stderr)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(
+            records[0]["diagnostic"]["code"], "hdl_reports_skipped",
+            "{records:?}"
+        );
+        assert_eq!(records[0]["run_id"], records.last().unwrap()["run_id"]);
+        let doc = summary(
+            &dir,
+            &[
+                &input[..],
+                args,
+                &["--report-format", "junit", "--report-file", "later.vh"],
+            ]
+            .concat(),
+            code,
+        );
+        let kind = if code == 124 {
+            "timed_out"
+        } else {
+            "hdl.invalid_input"
+        };
+        assert_eq!(doc["error_details"]["code"], kind);
+        assert_eq!(fs::read(dir.join("later.vh")).unwrap(), old);
+    }
+    fs::remove_file(dir.join("bad.vh")).unwrap();
+    invoke(&dir, &[&input[..], &["--summary", "bad.vh"]].concat(), 65);
+    assert!(!dir.join("bad.vh").exists());
+    invoke(
+        &dir,
+        &[&input[..], &["-I", "missing", "--summary", "later.vh"]].concat(),
+        2,
+    );
+    assert_eq!(fs::read(dir.join("later.vh")).unwrap(), old);
+}
+
+#[test]
+fn explicit_and_configured_includes_precede_the_working_directory() {
+    let dir = common::test_dir("digital search order");
+    for (folder, tick) in [(".", 1), ("configured", 2), ("explicit", 3)] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+        fs::write(
+            dir.join(folder).join("clock.vh"),
+            format!("module tb; initial #{tick} $finish; endmodule\n"),
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("tb.v"), "\x60include \"clock.vh\"\n").unwrap();
+    fs::write(
+        dir.join("cfg.toml"),
+        "[paths]\nveriloga_includes=['configured']\n",
+    )
+    .unwrap();
+    let input = ["--top", "tb", "tb.v"];
+    for (options, tick) in [
+        (&[][..], 1),
+        (&["--config", "cfg.toml"], 2),
+        (&["--config", "cfg.toml", "-Iexplicit"], 3),
+    ] {
+        assert_eq!(
+            summary(&dir, &[&input[..], options].concat(), 0)["end_tick"],
+            tick
+        );
+    }
+    // An early initial block must never truncate a source read later in
+    // the same compilation unit, including a nested include.
+    fs::write(dir.join("tb.v"), "module tb; integer fd; initial fd=$fopen(\"later.vh\",\"w\"); endmodule\n\x60include \"clock.vh\"\n").unwrap();
+    fs::write(dir.join("clock.vh"), "\x60include \"later.vh\"\n").unwrap();
+    fs::write(dir.join("later.vh"), "// preserve\n").unwrap();
+    invoke(&dir, &input, 2);
+    assert_eq!(
+        fs::read_to_string(dir.join("later.vh")).unwrap(),
+        "// preserve\n"
+    );
+}
+
+#[test]
+fn dependency_budget_covers_the_whole_digital_input() {
+    let dir = common::test_dir("digital total budget");
+    let module = "module tb; initial #1 $finish; endmodule\n";
+    let header = "\x60include \"header.vh\"\n";
+    let list = "tb.v\n";
+    let check = |size: usize, input: &[&str], code| {
+        fs::write(
+            dir.join("budget.toml"),
+            format!("[resources]\nmax_dependency_source_bytes={size}\n"),
+        )
+        .unwrap();
+        let doc = summary(
+            &dir,
+            &[&["--config", "budget.toml", "--top", "tb"][..], input].concat(),
+            code,
+        );
+        if code != 0 {
+            assert_eq!(doc["error_details"]["limit"], size);
+        }
+    };
+    fs::write(dir.join("tb.v"), module).unwrap();
+    check(module.len() - 1, &["tb.v"], 75);
+    check(module.len(), &["tb.v"], 0);
+    fs::write(dir.join("tb.v"), header).unwrap();
+    fs::write(dir.join("header.vh"), module).unwrap();
+    fs::write(dir.join("list.f"), list).unwrap();
+    let total = header.len() + module.len() + list.len();
+    check(total - 1, &["-f", "list.f"], 75);
+    check(total, &["-f", "list.f"], 0);
+}
+
+#[test]
 fn reports_and_traces_roll_back_as_a_set_on_delivery_failure() {
     let dir = common::test_dir("digital delivery");
     fixtures(&dir, &["clock.v"]);

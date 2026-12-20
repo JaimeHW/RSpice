@@ -23,6 +23,7 @@ use rspice_core::{
 };
 use rspice_output::{AtomicArtifactFile, StagedArtifact};
 use std::{
+    cell::Cell,
     io::{self, BufWriter, Write},
     path::Path,
     sync::{Arc, Mutex},
@@ -133,14 +134,24 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
     for input in config.source_paths() {
         destinations.protect(input)?;
     }
-    let sources = sources::load(&args.inputs.files, config.resources.limits())?;
+    let limits = config.resources.limits();
+    let provider = super::compile_va::source_provider(limits)
+        .with_path_guard(|path| destinations::protect(path).map_err(io::Error::other));
+    let sources = sources::load(&args.inputs.files, &provider, limits);
+    destinations.finish()?;
+    let inputs_ready = Cell::new(false);
+    let mut include_dirs = super::input::hdl_include_paths(&args.include_dirs, config)?;
+    // Ordered sources share one logical compilation unit. As in iverilog,
+    // top-level includes can use the working directory without an explicit
+    // -I. Preserve CLI and configuration search priority.
+    include_dirs.push(".".into());
     let output = Arc::new(HdlOutput::new(None, args.hdl_output_bytes));
     let bench = Bench::new(&args, output.clone())?;
     let options = HdlTestbenchOptions {
         verilog_mode: true,
         write_files: true,
         top_module: Some(args.top.clone()),
-        include_dirs: super::input::hdl_include_paths(&args.include_dirs, config)?,
+        include_dirs,
         plusargs: args.inputs.plusargs.clone(),
         seed: args.seed,
         delay_select: args.hdl_delay_select.core(),
@@ -150,7 +161,6 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         unrestricted_io: args.hdl_unrestricted_io,
         ..Default::default()
     };
-    let provider = super::compile_va::source_provider(config.resources.limits());
     let control = TestbenchControl {
         provider: Some(&provider),
         output: Some(&bench),
@@ -158,14 +168,21 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         cancelled: Some(&|| abort::reason().is_some()),
         defines: &args.defines,
         end_seconds: args.end_time,
-        read_include: Some(|path| destinations::protect(path).map_err(|e| e.to_string())),
+        inputs_ready: Some(&|| inputs_ready.set(true)),
         check_write: Some(|path| {
             destinations::current()
                 .map_or(Ok(()), |registry| registry.reserve(path, Role::HDL_FILE))
                 .map_err(|e| e.to_string())
         }),
     };
-    let result = run_digital_testbench_observed(&sources, &options, control);
+    let (sources, result) = match sources {
+        Ok(sources) => {
+            let result = run_digital_testbench_observed(&sources, &options, control)
+                .map_err(|e| digital_error(e, &args, &sources[0].0));
+            (sources, result)
+        }
+        Err(error) => (Vec::new(), Err(error)),
+    };
     let aborted = abort::finish();
     // A report must never overwrite an HDL source, including an include
     // whose contents triggered an error during preprocessing.
@@ -179,36 +196,8 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
                 seconds: args.timeout.unwrap_or_default(),
             }),
         ),
-        (
-            None,
-            Err(DigitalRunError::Scheduler(
-                rspice_core::xspice::event_scheduler::SchedulerError::SecondsNotRepresentable {
-                    ..
-                },
-            )),
-        ) if args.end_time.is_some() => {
-            return Err(CliError::InvalidArgument {
-                message: "--end-time is outside the selected design's tick range".into(),
-                suggestion: None,
-            });
-        }
-        (None, Err(DigitalRunError::SourceLimit { limit, path })) => {
-            return Err(super::compile_va::source_limit(
-                path.unwrap_or_else(|| sources[0].0.clone()),
-                limit,
-            ));
-        }
-        (None, Err(error)) => (
-            None,
-            Some(match error {
-                DigitalRunError::Compile { .. }
-                | DigitalRunError::NoDigitalContent { .. }
-                | DigitalRunError::MixedSignalModule { .. } => CliError::HdlInput {
-                    message: error.to_string(),
-                },
-                _ => CliError::simulation_error_in(error.to_string(), "hdl"),
-            }),
-        ),
+        (None, Err(error @ CliError::InvalidArgument { .. })) => return Err(error),
+        (None, Err(error)) => (None, Some(error)),
         (None, Ok(report)) => (Some(report), None),
     };
     let error = failure.as_ref().map(ToString::to_string);
@@ -218,7 +207,10 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         accepted: false,
         passed: false,
         name: args.top.clone(),
-        netlist: sources[0].0.display().to_string(),
+        netlist: sources
+            .first()
+            .map(|(path, _)| path.display().to_string())
+            .unwrap_or_default(),
         error,
         error_details: failure.as_ref().map(CliError::details),
         duration_secs: start.elapsed().as_secs_f64(),
@@ -236,13 +228,25 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         if let Some(text) = output.truncation() {
             crate::observability::diagnostic("hdl_output_truncated", None, text);
         }
+        // On incomplete preprocessing, even a seemingly unrelated path
+        // may be an unread include. Preserve every file, including any
+        // previous receipt. The current invocation can still use stdout.
+        if !inputs_ready.get() && !reports.is_empty() {
+            crate::observability::diagnostic(
+                "hdl_reports_skipped",
+                None,
+                "No HDL files published because input loading or preprocessing did not finish. Use --summary - for the current failure.",
+            );
+        }
         let transaction = publish::begin()?;
         if let Some(path) = &args.vcd
             && completed.is_some()
         {
             bench.stage_trace(path)?;
         }
-        if let Some(path) = &args.report_file {
+        if let Some(path) = &args.report_file
+            && inputs_ready.get()
+        {
             let reports = std::slice::from_ref(&report);
             match args.report_format {
                 Some(ReportFormat::Tap) => TapReporter::write(reports, path)?,
@@ -250,7 +254,9 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
             }
         }
         let mut stdout = None;
-        if let Some(path) = &args.summary {
+        if let Some(path) = &args.summary
+            && (inputs_ready.get() || super::is_stdin(path))
+        {
             let json = summary(
                 &args,
                 &sources,
@@ -286,6 +292,28 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         return Err(CliError::publication_failure(failure, error, &[]));
     }
     failure.map_or(Ok(()), Err)
+}
+
+fn digital_error(error: DigitalRunError, args: &HdlRunArgs, source: &Path) -> CliError {
+    match error {
+        DigitalRunError::Scheduler(
+            rspice_core::xspice::event_scheduler::SchedulerError::SecondsNotRepresentable {
+                ..
+            },
+        ) if args.end_time.is_some() => CliError::InvalidArgument {
+            message: "--end-time is outside the selected design's tick range".into(),
+            suggestion: None,
+        },
+        DigitalRunError::SourceLimit { limit, path } => {
+            super::compile_va::source_limit(path.unwrap_or_else(|| source.to_owned()), limit)
+        }
+        DigitalRunError::Compile { .. }
+        | DigitalRunError::NoDigitalContent { .. }
+        | DigitalRunError::MixedSignalModule { .. } => CliError::HdlInput {
+            message: error.to_string(),
+        },
+        _ => CliError::simulation_error_in(error.to_string(), "hdl"),
+    }
 }
 
 fn summary(

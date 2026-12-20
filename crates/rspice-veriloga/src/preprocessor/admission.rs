@@ -1,7 +1,7 @@
 //! Bounded filesystem reads for interactive compiler hosts.
 use super::*;
 use crate::PipelineControl;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub struct BoundedFileSystemSourceProvider<'a> {
     root_lines: usize,
     control: &'a dyn PipelineControl,
     admitted: RefCell<BTreeMap<PathBuf, usize>>,
+    admitted_bytes: Cell<usize>,
+    protect: Option<fn(&Path) -> std::io::Result<()>>,
     missing_headers: RefCell<BTreeSet<PathBuf>>,
 }
 
@@ -59,8 +61,25 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
             root_lines,
             control,
             admitted: RefCell::new(BTreeMap::new()),
+            admitted_bytes: Cell::new(0),
+            protect: None,
             missing_headers: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// Reserve input names for hosts that also publish outputs. The hook sees
+    /// both the selected spelling and its canonical target before decoding,
+    /// including inputs that turn out to be unreadable or over budget.
+    pub fn with_path_guard(mut self, protect: fn(&Path) -> std::io::Result<()>) -> Self {
+        self.protect = Some(protect);
+        self
+    }
+
+    fn guard(&self, path: &Path) -> Result<(), PreprocessorError> {
+        if let Some(protect) = self.protect {
+            protect(path).map_err(|e| PreprocessorError::from_io(e, path))?;
+        }
+        Ok(())
     }
 
     /// Missing candidates that would take priority over the headers read
@@ -73,13 +92,13 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
         self.checkpoint()?;
         let io_error = |error| PreprocessorError::from_io(error, path);
         let path = path.canonicalize().map_err(io_error)?;
+        self.guard(&path)?;
         let (mut file, metadata) = open_regular_source(&path).map_err(io_error)?;
         let admitted = self.admitted.borrow();
         let previous = admitted.get(&path).copied().unwrap_or(0);
-        let used = admitted
-            .values()
-            .fold(0usize, |sum, bytes| sum.saturating_add(*bytes))
-            .saturating_sub(previous);
+        // A file list can have thousands of distinct roots. Debit a reread
+        // once without rescanning every previous source for every new one.
+        let used = self.admitted_bytes.get().saturating_sub(previous);
         let dependencies = admitted
             .len()
             .saturating_add(usize::from(!admitted.contains_key(&path)));
@@ -147,6 +166,7 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
             io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         let source = super::release_patch::patch_shipped_file(&path, source)?;
+        self.admitted_bytes.set(used.saturating_add(source.len()));
         self.admitted
             .borrow_mut()
             .insert(path.clone(), source.len());
@@ -156,6 +176,7 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
 
 impl SourceProvider for BoundedFileSystemSourceProvider<'_> {
     fn load_root(&self, requested: &Path) -> Result<SourceDocument, PreprocessorError> {
+        self.guard(requested)?;
         self.load(requested, true)
     }
 
@@ -173,6 +194,7 @@ impl SourceProvider for BoundedFileSystemSourceProvider<'_> {
             self.checkpoint()?;
             let path = directory.join(requested);
             if include_candidate_exists(&path)? {
+                self.guard(&path)?;
                 return self.load(&path, false).map(Some);
             }
             self.missing_headers.borrow_mut().insert(path);

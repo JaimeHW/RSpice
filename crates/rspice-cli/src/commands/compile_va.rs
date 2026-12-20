@@ -547,7 +547,7 @@ impl rspice_veriloga::PipelineControl for ProcessControl {
     }
 }
 
-fn compile_error(
+pub(super) fn compile_error(
     error: rspice_veriloga::ProviderCompileError,
     input: &std::path::Path,
     module: Option<&str>,

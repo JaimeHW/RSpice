@@ -1195,7 +1195,11 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
   Preprocessor definitions and timescales carry between sources.
   `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
   `-I DIR` for include directories. Command-line roots precede the
-  configured `paths.veriloga_includes`. The first matching `+ARG` wins.
+  configured `paths.veriloga_includes`, then the working directory. Nested
+  includes search the including header's directory first. The first
+  matching `+ARG` wins. Netlist byte and line limits cover the ordered
+  sources and file lists together. The dependency byte limit covers
+  those files and all included headers.
 * `--seed` sets the initial HDL random seed. The default is 0.
   `--hdl-delay-select min|typ|max`, `--hdl-path-delays yes|no` and
   `--hdl-timing-checks yes|no` default to `typ`, `yes` and `yes`.
@@ -1215,6 +1219,12 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
   A design's `$error` or `$fatal` fails verification even after the
   diagnostic limit. A `$stop` ends the batch. Compile errors and
   cancellation leave any prior VCD intact.
+* File reports cover compilation and execution once preprocessing has
+  identified the complete input graph. If loading or preprocessing fails
+  or times out, `hdl_reports_skipped` explains why no requested files were
+  replaced. Use `--summary -` for the current failure. Invalid arguments,
+  configuration errors and conflicting paths can fail before any summary.
+  Always check the exit status and match the current run ID.
 
 For a Verilog-A model use `compile-va`. For a circuit with both analog
 and digital components, use `run` with a SPICE deck.
