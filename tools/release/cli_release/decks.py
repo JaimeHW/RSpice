@@ -242,3 +242,72 @@ def publication(suite):
                     "published a premature success")
             require(prior == {path: digest(c.path / path) for path in destinations},
                     f"prior group changed on failure staging {name}")
+
+
+def streams(suite):
+    from .signals import RC, store, table
+
+    with suite.case("streams", "op.cir mixed.cir talker.va sweep.cir") as c:
+        name = "résultat Ω 1.cir"
+        c.write(name, c.read("op.cir"))
+        c.invoke(["run", name, "-o", "-", "-f", "csv"])
+        operating_point(c.out, 1)
+        c.invoke("run op.cir -o ./- -f csv -q")
+        operating_point(c.read("-"), 1)
+        before = digest(c.path / "-")
+        for command in ("run op.cir -f raw", "run sweep.cir -f csv",
+                        "run op.cir -f tsv --meas-file -"):
+            c.invoke(command + " -o -", 2, reason="stdout|stream")
+            require(not c.out and digest(c.path / "-") == before, "conflict wrote a payload")
+        c.replace("talker.va", '$display("t=%0t", $time);',
+                  '$display("hello"); $error("failed test");')
+        c.invoke("run mixed.cir -o - -f csv --timings -", 3, reason=r"\$error")
+        records = [c.document(line) for line in c.err.splitlines()]
+        for expected in ("hello", "failed test"):
+            require(any(doc.get("diagnostic", {}).get("code") == "hdl" and
+                        expected in doc["diagnostic"]["message"] for doc in records),
+                    "missing typed HDL text")
+        [timing] = [doc for doc in records if doc.get("schema") == "rspice.timings"]
+        require(timing["timings"]["run_id"] == c.invocation and "error" in records[-1],
+                "missing or uncorrelated timing and fatal records")
+        require(c.out.startswith("time,") and "hello" not in c.out
+                and not (c.path / "-.hdl.log").exists() and digest(c.path / "-") == before,
+                "HDL contaminated the payload or wrote dash artifacts")
+    with suite.case("storage", "rc.sp chunks.cir") as c:
+        # Redirect all supported temporary-directory variables into this case.
+        tmp = c.path / "scratch space"
+        tmp.mkdir()
+        env = {key: str(tmp) for key in ("TMP", "TEMP", "TMPDIR")}
+        doc = c.json("run rc.sp -o transient.csv -f csv --summary -", "rspice.run.summary")
+        [receipt] = doc["stores"]
+        count = store(c.path / "transient.rsr")
+        require(receipt["rows"] == count and receipt["bytes"] > 0 and receipt["digest"]
+                and receipt["stopped"] is None, "missing complete store receipt")
+        expected = table(c.read("transient.csv"), RC, count)
+        c.record["store"] = receipt
+        c.invoke("run rc.sp -o - -f csv --summary stream.json", env=env)
+        require(table(c.out, RC, count) == expected and not any(tmp.glob(".rspice-store-*")),
+                "temporary stream run changed results or leaked a store")
+        require(c.document(c.read("stream.json"), "rspice.run.summary")["stores"] == []
+                and not (c.path / "-.rsr").exists(), "unexpected persistent stdout store")
+        c.invoke("run rc.sp -o clean.csv -f csv --no-store")
+        require(not (c.path / "clean.rsr").exists() and table(c.read("clean.csv"), RC) == expected,
+                "--no-store retained a store or changed samples")
+        c.invoke("run chunks.cir -o split.csv -f csv --checkpoint state --tran-stop 25u")
+        near(table(c.read("split.csv"), RC)[-1][0], 25e-6)
+        require((c.path / "state").stat().st_size > 0, "missing checkpoint")
+        c.invoke("run chunks.cir -o split.csv -f csv --resume state")
+        rows = table(c.read("split.csv"), RC, store(c.path / "split.rsr"))
+        near(rows[0][0], 0)
+        near(rows[-1][0], 100e-6)
+        segment = c.path / "split.rsr/runs/000000.rsr"
+        with segment.open("r+b") as file:
+            file.truncate(segment.stat().st_size * 3 // 4)
+        c.invoke("--error-format json convert split.rsr recovered.csv --to csv")
+        notes = [c.document(line) for line in c.err.splitlines()]
+        require(any(doc.get("diagnostic", {}).get("code") == "results_store_unverified"
+                    for doc in notes), "a truncated store lacked a recovery warning")
+        partial = table(c.read("recovered.csv"), RC)
+        require(len(partial) < len(rows) and rows[:len(partial)] == partial,
+                "recovery returned more than the intact prefix")
+        c.record["recovered_rows"] = len(partial)

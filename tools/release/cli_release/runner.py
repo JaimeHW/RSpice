@@ -207,7 +207,7 @@ class Case:
         flags = ["--config", config] if config else []
         if reason:
             flags += ["--error-format", "json"]
-        argv = flags + args.split()
+        argv = flags + (args.split() if isinstance(args, str) else list(args))
         entry = {"args": argv, "expected": exits}
         self.record["commands"].append(entry)
         if env:
