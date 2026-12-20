@@ -111,10 +111,9 @@ const POST_PROCESS_DECK: &str = "* compressed post-process equivalence fixture\n
 /// Run `POST_PROCESS_DECK` in its own subdirectory and return every published
 /// artifact keyed by the suffix that follows the base name.
 ///
-/// Both runs use identical deck and output file names, so the only thing that
-/// can legitimately differ between them is the absolute directory an artifact
-/// records as its own provenance. That prefix is normalized out; every other
-/// byte is compared as published.
+/// Both runs use identical deck and output file names. Normalize only their
+/// absolute directory and the invocation ID in each measured row. Compare
+/// every other byte as published.
 fn run_post_process_deck(
     directory: &TestDirectory,
     tag: &str,
@@ -135,6 +134,8 @@ fn run_post_process_deck(
         output.to_str().expect("UTF-8 output path"),
         "--format",
         "json",
+        "--summary",
+        "-",
         "--meas-file",
         run_directory
             .join("out.meas.csv")
@@ -152,6 +153,9 @@ fn run_post_process_deck(
         String::from_utf8_lossy(&result.stderr)
     );
 
+    let summary: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let run_id = summary["run_id"].as_str().unwrap();
+    assert!(!run_id.is_empty());
     let own_directory = run_directory
         .to_str()
         .expect("UTF-8 run directory")
@@ -194,6 +198,16 @@ fn run_post_process_deck(
         let text = std::fs::read_to_string(&path)
             .expect("post-process artifacts are text")
             .replace(&own_directory, "<run>");
+        let text = if suffix == "meas.csv" {
+            let mut lines = text.lines();
+            assert!(lines.next().unwrap().ends_with(",run_id"));
+            assert_eq!(lines.clone().count(), 3);
+            let id_field = format!(",{run_id}");
+            assert!(lines.all(|line| line.ends_with(&id_field)), "{text}");
+            text.replace(&format!("{id_field}\n"), ",<run_id>\n")
+        } else {
+            text
+        };
         artifacts.insert(suffix, text.into_bytes());
     }
     artifacts
