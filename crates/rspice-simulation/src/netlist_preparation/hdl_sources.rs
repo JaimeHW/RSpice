@@ -104,6 +104,8 @@ pub struct DeckHdlRefusal {
     pub module: Option<String>,
     /// What the reader, resolver or compiler said.
     pub detail: String,
+    /// The original resource refusal, including limits on transitive headers.
+    pub resource_limit: Option<rspice_core::ResourceLimitError>,
 }
 
 impl DeckHdlRefusal {
@@ -121,6 +123,7 @@ impl DeckHdlRefusal {
             path: path.to_path_buf(),
             module: module.map(str::to_owned),
             detail: detail.into(),
+            resource_limit: None,
         }
     }
 
@@ -596,16 +599,21 @@ fn read_source(
     processor
         .read_verilog_source_with_abort(&owner, site.line, &spelling, &NoAbort)
         .map_err(|error| {
-            let detail = match error {
-                ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => message,
-                other => other.to_string(),
+            let (detail, limit) = match error {
+                ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => (message, None),
+                ParseWithAbortError::Parse(ParseError::ResourceLimit(limit)) => {
+                    (limit.to_string(), Some(limit))
+                }
+                other => (other.to_string(), None),
             };
-            Box::new(site.refusal(
+            let mut refusal = site.refusal(
                 ElaborationErrorKind::MissingSource,
                 &directive.file_path,
                 None,
                 detail,
-            ))
+            );
+            refusal.resource_limit = limit;
+            Box::new(refusal)
         })
 }
 
@@ -846,7 +854,11 @@ impl Sealer<'_> {
             .collect();
         let (sources, string_overrides) =
             closure::read_closure(processor, &roots, first_key, &self.deck.string_overrides)
-                .map_err(&refusal)?;
+                .map_err(|error| {
+                    let mut failure = refusal(error.detail);
+                    failure.resource_limit = error.limit;
+                    failure
+                })?;
         let (bundle, names) =
             closure::bundle(&sources, &first_key.include_paths).map_err(&refusal)?;
         let unit = members.len() > 1;

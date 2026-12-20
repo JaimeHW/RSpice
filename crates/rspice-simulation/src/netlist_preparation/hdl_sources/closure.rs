@@ -9,7 +9,7 @@
 //! resolved to on the host; a closure the bundle resolves differently is
 //! refused rather than compiled from other bytes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
 
 use rspice_core::abort_signal::NoAbort;
@@ -27,6 +27,11 @@ pub(super) struct HostSource {
     pub(super) text: String,
 }
 
+pub(super) struct ClosureError {
+    pub(super) detail: String,
+    pub(super) limit: Option<rspice_core::ResourceLimitError>,
+}
+
 /// The files a compile of `roots`, in order and under `defines`, reads from
 /// the host: each root, then each header it includes, in the order the
 /// preprocessor first loads them. Macros carry from one root into the next,
@@ -38,11 +43,12 @@ pub(super) fn read_closure(
     roots: &[HostSource],
     profile: &super::SourceUnderMacros,
     string_overrides: &rspice_veriloga::SpectrumParameters,
-) -> Result<(Vec<HostSource>, rspice_veriloga::SpectrumParameters), String> {
+) -> Result<(Vec<HostSource>, rspice_veriloga::SpectrumParameters), ClosureError> {
     let provider = HostHeaders {
         processor: RefCell::new(processor),
         roots,
         read: RefCell::new(Vec::new()),
+        limit: Cell::new(None),
     };
     let mut preprocessor = Preprocessor::new();
     preprocessor.set_string_overrides(string_overrides);
@@ -58,7 +64,10 @@ pub(super) fn read_closure(
     let paths: Vec<_> = roots.iter().map(|root| root.path.as_path()).collect();
     preprocessor
         .collect_unit_dependencies(&provider, &paths)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ClosureError {
+            detail: error.to_string(),
+            limit: provider.limit.get(),
+        })?;
     Ok((
         provider.read.into_inner(),
         preprocessor.selected_spectrum_parameters(),
@@ -72,6 +81,7 @@ struct HostHeaders<'a, 'p> {
     processor: RefCell<&'p mut IncludeProcessor>,
     roots: &'a [HostSource],
     read: RefCell<Vec<HostSource>>,
+    limit: Cell<Option<rspice_core::ResourceLimitError>>,
 }
 
 impl HostHeaders<'_, '_> {
@@ -144,6 +154,10 @@ impl SourceProvider for HostHeaders<'_, '_> {
                 )
                 .map_err(|error| {
                     let detail = match error {
+                        ParseWithAbortError::Parse(ParseError::ResourceLimit(limit)) => {
+                            self.limit.set(Some(limit));
+                            limit.to_string()
+                        }
                         ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => message,
                         other => other.to_string(),
                     };

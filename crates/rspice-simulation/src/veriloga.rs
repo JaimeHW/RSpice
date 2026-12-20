@@ -1351,7 +1351,8 @@ fn valid_sealed_source_key(key: &str) -> bool {
             .any(|component| component.is_empty() || matches!(component, "." | ".."))
 }
 
-fn valid_veriloga_netlist_identifier(value: &str) -> bool {
+/// An identifier that can select a device model and survive SPICE tokenization.
+pub fn valid_veriloga_netlist_identifier(value: &str) -> bool {
     let mut chars = value.chars();
     chars
         .next()
