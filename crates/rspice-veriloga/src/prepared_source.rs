@@ -274,15 +274,25 @@ pub(crate) fn unit_layout(
         if inherited.is_err() || inherited == Ok(crate::time_scale::ModuleTimeScale::default()) {
             continue;
         }
-        let from = file_at(at as u32).map_or_else(String::new, |from| {
-            format!(" from '{}'", files[from].path.display())
-        });
+        // Cached units move with a project. Diagnostic.path is rebound to
+        // the active checkout at load time, while the text is persisted as
+        // written. An ordinal also distinguishes same-name roots.
+        let label = |i: usize| {
+            let name = files[i]
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            format!("unit file {} ('{name}')", i + 1)
+        };
+        let from =
+            file_at(at as u32).map_or_else(String::new, |from| format!(" from {}", label(from)));
         warnings.push(crate::semantic::SemanticWarning {
             code: "VA-UNIT-TIMESCALE-INHERITED",
             message: format!(
-                "'{}' declares module '{module}' without a `timescale; it inherits `timescale \
+                "{} declares module '{module}' without a `timescale; it inherits `timescale \
                  {}/{}{from}, the one in force where the file begins (IEEE 1364-2005 section 19.8)",
-                files[index].path.display(),
+                label(index),
                 crate::time_scale::ModuleTimeScale::exponent_spelling(unit),
                 crate::time_scale::ModuleTimeScale::exponent_spelling(precision),
             ),

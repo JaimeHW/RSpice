@@ -16,6 +16,61 @@ fn fixture(name: &str) -> (common::TestDirectory, std::path::PathBuf) {
 }
 
 #[test]
+fn cached_timescale_warnings_belong_to_the_directory_being_checked() {
+    let root = common::test_dir("timescale_cache");
+    for folder in ["original-checkout", "moved-checkout"] {
+        let project = root.join(folder);
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("unit.v"), "`timescale 10ns/1ns\n").unwrap();
+        std::fs::write(
+            project.join("edge.v"),
+            "module edge_test(output reg clk); initial begin clk=0; #1 clk=1; end endmodule\n",
+        )
+        .unwrap();
+        let deck = project.join("wrapper.cir");
+        std::fs::write(
+            &deck,
+            "test\n.hdl \"unit.v\"\n.hdl \"edge.v\"\nX1 clk edge_test\n.tran 1n 2n\n.end\n",
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args(["--error-format", "json", "--log-level", "debug", "check"])
+            .arg(&deck)
+            .arg("--json")
+            .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let checked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let warning = checked["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "VA-UNIT-TIMESCALE-INHERITED")
+            .unwrap();
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.contains("unit.v")
+                && message.contains("edge.v")
+                && message.contains("10ns/1ns"),
+            "{message}"
+        );
+        assert!(!message.contains("original-checkout"), "{message}");
+        assert!(
+            warning["diagnostic"]["path"]
+                .as_str()
+                .unwrap()
+                .contains(folder),
+            "{warning}"
+        );
+        if folder == "moved-checkout" {
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("Verilog-A cache hit (disk)"), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn runtime_warnings_survive_disk_cache_hits_and_are_not_repeated_per_analysis() {
     let (root, deck) = fixture("runtime_compiler_warnings");
     for cache_hit in [false, true] {
@@ -76,7 +131,20 @@ fn runtime_warnings_survive_disk_cache_hits_and_are_not_repeated_per_analysis() 
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    let record: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(record["schema"], "rspice.diagnostic");
+    assert_eq!(record["diagnostic"]["code"], "VA-SEM-NEVER-ASSIGNED");
+    let plain = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["--quiet", "run"])
+        .arg(&deck)
+        .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(
+        plain.stdout.is_empty() && plain.stderr.is_empty(),
+        "{plain:?}"
+    );
 }
 
 #[test]
