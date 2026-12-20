@@ -582,16 +582,7 @@ impl<'a> RunContext<'a> {
         if !self.multi_analysis {
             return path;
         }
-        let mut file_name = path
-            .file_stem()
-            .map(|stem| stem.to_os_string())
-            .unwrap_or_default();
-        file_name.push(format!(".{qualified_tag}"));
-        if let Some(ext) = path.extension() {
-            file_name.push(".");
-            file_name.push(ext);
-        }
-        path.with_file_name(file_name)
+        tag_output_path(&path, qualified_tag)
     }
 
     /// The canonical identity of the periodic large-signal card entering the

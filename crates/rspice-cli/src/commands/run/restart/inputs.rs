@@ -90,7 +90,11 @@ pub(crate) fn protect_planned_inputs(
         .restart
         .as_ref()
         .and_then(|restart| restart.file.as_deref());
-    if args.resume.is_none() && restart_file.is_none() {
+    if args.resume.is_none()
+        && args.checkpoint.is_none()
+        && restart_file.is_none()
+        && netlist.small_signal_states.is_empty()
+    {
         return Ok(());
     }
     let repeated = netlist
@@ -109,6 +113,16 @@ pub(crate) fn protect_planned_inputs(
     let restart_parent = restart_file
         .map(|_| restart_namespace_parent(&args.input))
         .transpose()?;
+    let mut transients = transients.peekable();
+    for request in &netlist.small_signal_states {
+        if let rspice_core::netlist::SmallSignalStateSource::CheckpointFile(name) = &request.source
+        {
+            let tag = transients.peek().map(|id| id.tag()).unwrap_or_default();
+            let name = namespace.restart_name(name, &tag);
+            validate_logical_name(&name, "CHECKPOINT=")?;
+            protect_input(&restart_namespace_parent(&args.input)?.join(name), None)?;
+        }
+    }
     if namespace.control {
         // Control flow can choose the number of transients at run time. Reserve
         // existing snapshots in its canonical namespace without reading state.
@@ -133,6 +147,11 @@ pub(crate) fn protect_planned_inputs(
             return Err(crate::commands::run::cancellation_cli_error(args.timeout));
         }
         let tag = id.tag();
+        if let Some(checkpoint) = &args.checkpoint
+            && let Some(registry) = crate::commands::publish::destinations::current()
+        {
+            registry.reserve(&namespace.cli_path(checkpoint, &tag), "checkpoint")?;
+        }
         if let Some(resume) = &args.resume {
             let path = namespace.cli_path(resume, &tag);
             let renewal = args

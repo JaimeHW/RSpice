@@ -383,6 +383,41 @@ impl DeckPreflight {
     }
 }
 
+/// Reserve the same qualified result names that the run context will use,
+/// before a parallel worker or an earlier analysis can publish a sibling.
+pub(super) fn reserve_outputs(
+    netlist: &Netlist,
+    args: &RunArgs,
+    output: Option<&std::path::Path>,
+    label: Option<&str>,
+    coordinate: bool,
+    analyses: impl Iterator<Item = AnalysisInstanceId>,
+) -> Result<(), CliError> {
+    let Some(base) = output else { return Ok(()) };
+    let Some(registry) = publish::destinations::current() else {
+        return Ok(());
+    };
+    let qualified = label.map(|label| tag_output_path(base, &sanitize_run_tag(label)));
+    let base = qualified.as_deref().unwrap_or(base);
+    let multi = coordinate || netlist.analyses.len() > 1 || !netlist.fft_analyses.is_empty();
+    if !multi && (label.is_some() || args.selected_corner.is_some()) {
+        registry.reserve(base, "result")?;
+    }
+    for id in analyses {
+        let tagged = multi.then(|| tag_output_path(base, &id.tag()));
+        if let Some(path) = tagged.as_deref() {
+            registry.reserve(path, "result")?;
+        }
+        if id.kind() == rspice_core::execution::AnalysisKind::Tran {
+            super::stored_transient::reserve_store(
+                tagged.as_deref().unwrap_or(base),
+                !args.no_store,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Preflight one already-expanded `.ALTER`/textual-`.DATA` variant without
 /// solving it or publishing output.
 pub(super) fn preflight_deck(
@@ -397,7 +432,19 @@ pub(super) fn preflight_deck(
     let canonical_plan =
         DeckPlan::from_netlist_with_abort(netlist, &resource_limits, &crate::abort::ProcessAbort)
             .map_err(|error| map_deck_plan_error(error, args))?;
+    let output = resolve_output_path(args.output.clone(), config)?;
     if canonical_plan.axes().is_empty() {
+        reserve_outputs(
+            netlist,
+            args,
+            output.as_deref(),
+            run_label,
+            false,
+            canonical_plan
+                .analyses()
+                .iter()
+                .map(|analysis| analysis.id()),
+        )?;
         super::restart::protect_planned_inputs(
             netlist,
             args,
@@ -424,6 +471,18 @@ pub(super) fn preflight_deck(
         });
     }
 
+    if let Some(base) = output.as_deref()
+        && let Some(registry) = publish::destinations::current()
+    {
+        if let Some(manifest) = axis_set_manifest_path(args, config, run_label)? {
+            registry.reserve(&manifest, "result")?;
+        }
+        let tagged = run_label.map(|name| tag_output_path(base, &sanitize_run_tag(name)));
+        registry.reserve(
+            &conditional_step_schema_path(tagged.as_deref().unwrap_or(base)),
+            "result",
+        )?;
+    }
     let base_signature = step_analysis_signature(netlist);
     let engine = build_engine(args, config, netlist)?;
     let materializer = engine
@@ -442,6 +501,7 @@ pub(super) fn preflight_deck(
         aggregate_report_values,
         args,
         run_label,
+        output.as_deref(),
     )?;
     Ok(DeckPreflight {
         runs: materializer.len(),

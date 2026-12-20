@@ -166,6 +166,129 @@ fn derived_corner_paths_cannot_overwrite_reports_even_on_workers() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("collides"));
     assert_eq!(std::fs::read_to_string(report).unwrap(), "original bytes");
+    assert!(!dir.join("result.tt.csv").exists());
+}
+
+#[test]
+fn a_store_cannot_replace_an_input_or_share_a_report_tree() {
+    for path in [
+        "wave.rsr",
+        "wave.rsr/manifest.json",
+        "wave.rsr/runs/000000.rsr",
+        "wave.rsr.lock",
+    ] {
+        let dir = common::test_dir("store_report");
+        std::fs::write(
+            dir.join("deck.cir"),
+            "* store\nV1 a 0 1\nR1 a 0 1k\n.tran 1n 2n\n.end\n",
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "run",
+                "deck.cir",
+                "-o",
+                "wave.csv",
+                "-f",
+                "csv",
+                "--timings",
+                path,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{path}: {output:?}");
+        assert!(!dir.join("wave.csv").exists());
+        assert!(!dir.join("wave.rsr").exists());
+        assert!(!dir.join("wave.rsr.lock").exists());
+    }
+    let dir = common::test_dir("store_source");
+    std::fs::create_dir_all(dir.join("wave.rsr")).unwrap();
+    let include = dir.join("wave.rsr/values.inc");
+    std::fs::write(&include, ".param load=1k\n").unwrap();
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* store\n.include wave.rsr/values.inc\nV1 a 0 1\nR1 a 0 {load}\n.tran 1n 2n\n.end\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args(["run", "deck.cir", "-o", "wave.csv", "-f", "csv"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(include).unwrap(),
+        ".param load=1k\n"
+    );
+    assert!(!dir.join("wave.csv").exists());
+}
+
+#[test]
+fn timing_paths_are_reserved_against_derived_results_and_deck_files() {
+    for (cards, path) in [
+        (".tran 1n 2n\n.wave saved.wav 16 1000 V(a)", "saved.wav"),
+        (".op\n.savebias operating.txt", "operating.txt"),
+        (".op\n.tran 1n 2n", "wave.tran-001.csv"),
+        (".op\n.tran 1n 2n", "wave.tran-001.rsr/manifest.json"),
+        (".tran 1n 2n\n.options restart FILE=state", "state"),
+    ] {
+        let dir = common::test_dir("derived_alias");
+        std::fs::write(
+            dir.join("deck.cir"),
+            format!("* test\nV1 a 0 1\nR1 a 0 1k\n{cards}\n.end\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "run",
+                "deck.cir",
+                "-o",
+                "wave.csv",
+                "-f",
+                "csv",
+                "--timings",
+                path,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{path}: {output:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{path}");
+    }
+}
+
+#[test]
+fn only_explicit_bias_renewal_can_replace_a_loaded_point() {
+    let dir = common::test_dir("bias_renewal");
+    let prior = ".nodeset V(a)=0\n";
+    let point = dir.join("point.txt");
+    std::fs::write(&point, prior).unwrap();
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* bias\nV1 a 0 1\nR1 a 0 1k\n.loadbias point.txt\n.savebias point.txt\n.op\n.end\n",
+    )
+    .unwrap();
+    for name in ["run", "check"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([name, "deck.cir", "--timings", "point.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&point).unwrap(), prior);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args(["run", "deck.cir"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        std::fs::read_to_string(&point)
+            .unwrap()
+            .contains("SAVEBIAS")
+    );
 }
 
 #[test]

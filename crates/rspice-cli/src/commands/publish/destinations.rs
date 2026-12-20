@@ -19,8 +19,68 @@ struct State {
     paths: HashMap<PathBuf, String>,
     declared: HashMap<PathBuf, String>,
     sources: HashSet<PathBuf>,
+    bias_inputs: HashSet<PathBuf>,
+    stores: HashSet<PathBuf>,
+    directories: HashSet<PathBuf>,
     checkpoint_inputs: HashMap<PathBuf, bool>,
     collision: Option<String>,
+}
+
+impl State {
+    // Replacing a results store replaces the entire directory, including
+    // entries whose own names differ from every published file. Index each
+    // shared ancestor once instead of scanning all paths per coordinate.
+    fn index(&mut self, path: &Path, store: bool) -> Result<(), CliError> {
+        if store && self.directories.contains(path) {
+            return self.reject(format!(
+                "results store '{}' contains another input or output",
+                path.display()
+            ));
+        }
+        for parent in path.ancestors().skip(1) {
+            if self.stores.contains(parent) {
+                return self.reject(format!(
+                    "'{}' is inside the results store '{}'",
+                    path.display(),
+                    parent.display()
+                ));
+            }
+            if self.directories.contains(parent) {
+                break;
+            }
+            self.directories.insert(parent.to_owned());
+        }
+        Ok(())
+    }
+
+    fn reject<T>(&mut self, message: String) -> Result<T, CliError> {
+        self.collision = Some(message.clone());
+        Err(conflict(message))
+    }
+
+    fn validate(&mut self, key: &Path, role: &str) -> Result<(), CliError> {
+        self.index(key, role == "results store")?;
+        if self.sources.contains(key)
+            || (role != "bias" && self.bias_inputs.contains(key))
+            || self
+                .checkpoint_inputs
+                .get(key)
+                .is_some_and(|renewable| role != "checkpoint" || !renewable)
+        {
+            return self.reject(format!("{role} would overwrite source '{}'", key.display()));
+        }
+        if let Some(previous) = self
+            .paths
+            .get(key)
+            .or_else(|| self.declared.get(key).filter(|owner| *owner != role))
+        {
+            return self.reject(format!(
+                "{role} collides with {previous} at '{}'",
+                key.display()
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct DestinationScope {
@@ -129,12 +189,15 @@ pub(crate) fn begin(
         }
     }
     for &(role, path) in reports {
-        registry.claim(path, role, false)?;
+        registry.claim(path, role)?;
     }
-    registry.lock()?.declared = known
-        .into_iter()
-        .map(|(path, role)| (path, role.into()))
-        .collect();
+    {
+        let mut state = registry.lock()?;
+        for (path, role) in known {
+            state.index(&path, false)?;
+            state.declared.insert(path, role.into());
+        }
+    }
     let scope = enter(registry.clone());
     Ok((registry, scope))
 }
@@ -192,6 +255,7 @@ impl Destinations {
             .map_err(|error| CliError::output_error(renewal.unwrap_or(source), error))?
             .is_some_and(|path| path == source_key);
         let mut state = self.lock()?;
+        state.index(&source_key, false)?;
         let conflict_role = state.paths.get(&source_key).or_else(|| {
             state
                 .declared
@@ -216,21 +280,31 @@ impl Destinations {
 
     /// Reading a source more than once is valid; replacing it with output is not.
     pub(crate) fn protect(&self, source: &Path) -> Result<(), CliError> {
+        self.protect_file(source, false)
+    }
+
+    fn protect_file(&self, source: &Path, bias: bool) -> Result<(), CliError> {
         let source_key = key(source).map_err(|error| CliError::InputReadError {
             path: source.to_path_buf(),
             source: error,
         })?;
         let mut state = self.lock()?;
-        if let Some(role) = state
-            .paths
-            .get(&source_key)
-            .or_else(|| state.declared.get(&source_key))
-        {
+        state.index(&source_key, false)?;
+        if let Some(role) = state.paths.get(&source_key).or_else(|| {
+            state
+                .declared
+                .get(&source_key)
+                .filter(|role| !bias || *role != "bias")
+        }) {
             let message = format!("{role} would overwrite source '{}'", source.display());
             state.collision = Some(message.clone());
             return Err(conflict(message));
         }
-        state.sources.insert(source_key);
+        if bias {
+            state.bias_inputs.insert(source_key);
+        } else {
+            state.sources.insert(source_key);
+        }
         Ok(())
     }
 
@@ -240,24 +314,23 @@ impl Destinations {
         })
     }
 
-    fn claim(&self, path: &Path, role: &str, checkpoint: bool) -> Result<(), CliError> {
+    /// Preflight every known derivative of the paths named on the command
+    /// line. Publication still claims each file exactly once.
+    pub(crate) fn reserve(&self, path: &Path, role: &str) -> Result<(), CliError> {
         let key = key(path).map_err(|error| CliError::output_error(path, error))?;
         let mut state = self.lock()?;
-        if state.sources.contains(&key)
-            || state
-                .checkpoint_inputs
-                .get(&key)
-                .is_some_and(|renewable| !checkpoint || !renewable)
-        {
-            let message = format!("{role} would overwrite source '{}'", path.display());
-            state.collision = Some(message.clone());
-            return Err(conflict(message));
+        state.validate(&key, role)?;
+        if role == "results store" {
+            state.stores.insert(key.clone());
         }
-        if let Some(previous) = state.paths.get(&key) {
-            let message = format!("{role} collides with {previous} at '{}'", path.display());
-            state.collision = Some(message.clone());
-            return Err(conflict(message));
-        }
+        state.declared.entry(key).or_insert_with(|| role.to_owned());
+        Ok(())
+    }
+
+    fn claim(&self, path: &Path, role: &str) -> Result<(), CliError> {
+        let key = key(path).map_err(|error| CliError::output_error(path, error))?;
+        let mut state = self.lock()?;
+        state.validate(&key, role)?;
         state.paths.insert(key, role.to_string());
         Ok(())
     }
@@ -295,9 +368,17 @@ pub(crate) fn refuse_declared(path: &Path) -> Result<(), CliError> {
 }
 
 pub(crate) fn claim(path: &Path) -> Result<(), CliError> {
-    current().map_or(Ok(()), |registry| registry.claim(path, "result", false))
+    current().map_or(Ok(()), |registry| registry.claim(path, "result"))
+}
+
+pub(crate) fn protect_bias(path: &Path) -> Result<(), CliError> {
+    current().map_or(Ok(()), |registry| registry.protect_file(path, true))
+}
+
+pub(crate) fn claim_deck_output(path: &Path, role: &str) -> Result<(), CliError> {
+    current().map_or(Ok(()), |registry| registry.claim(path, role))
 }
 
 pub(crate) fn claim_checkpoint(path: &Path) -> Result<(), CliError> {
-    current().map_or(Ok(()), |registry| registry.claim(path, "checkpoint", true))
+    current().map_or(Ok(()), |registry| registry.claim(path, "checkpoint"))
 }

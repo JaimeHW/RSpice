@@ -343,6 +343,11 @@ pub(super) fn run_with<T: StoreRunEnd>(
         &mut dyn rspice_core::result_sink::ResultSink,
     ) -> Result<(SinkTransient, T), rspice_core::SimulationError>,
 ) -> Result<(StoredTransient, T), CliError> {
+    // A control script can choose its transient namespace at runtime. Check
+    // it before even opening an earlier segment for an in-place resume.
+    if let Some(output) = ctx.next_output_path("tran") {
+        reserve_store(&output, !ctx.args.no_store)?;
+    }
     let appended = match resume {
         Some(checkpoint) if !ctx.args.no_store => reopen_beside_output(ctx, checkpoint)?,
         _ => None,
@@ -3169,6 +3174,23 @@ pub(crate) fn store_left_beside(output: &Path) -> Option<PathBuf> {
         .iter()
         .any(|record| record.path == target)
         .then_some(target)
+}
+
+pub(super) fn reserve_store(output: &Path, keep: bool) -> Result<(), CliError> {
+    let Some(registry) = crate::commands::publish::destinations::current() else {
+        return Ok(());
+    };
+    let store = store_path_beside(output);
+    if keep {
+        if store.is_symlink() {
+            return Err(CliError::InvalidArgument {
+                message: format!("results store '{}' is a symlink", store.display()),
+                suggestion: Some("choose a separate results directory".into()),
+            });
+        }
+        registry.reserve(&store, "results store")?;
+    }
+    registry.reserve(&StoreLock::file_for(&store), "store lock")
 }
 
 /// `out.raw` keeps its store in `out.rsr/`.

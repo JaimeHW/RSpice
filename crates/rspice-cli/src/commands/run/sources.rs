@@ -29,6 +29,15 @@ pub(in crate::commands) fn protect(
         check_abort(timeout)?;
         protect_file(path)?;
     }
+    for load in &netlist.bias_files.loads {
+        if let Some(path) = &load.resolved_path {
+            check_abort(timeout)?;
+            publish::destinations::protect_bias(path)?;
+            if let Ok(canonical) = path.canonicalize() {
+                publish::destinations::protect_bias(&canonical)?;
+            }
+        }
+    }
     if let Some(directive) = &netlist.device_initial_conditions
         && let rspice_core::netlist::DeviceInitialConditionSource::File {
             resolved_path: Some(path),
@@ -55,6 +64,22 @@ pub(in crate::commands) fn protect(
         .as_deref()
         .and_then(Path::parent)
         .unwrap_or_else(|| Path::new("."));
+    // Check also reads decks naming restart state. Protect their base names
+    // here, then run's preflight adds the qualified coordinate namespaces.
+    if let Some(file) = netlist
+        .options
+        .restart
+        .as_ref()
+        .and_then(|restart| restart.file.as_deref())
+    {
+        protect_file(&source_base.join(file))?;
+    }
+    for request in &netlist.small_signal_states {
+        if let rspice_core::netlist::SmallSignalStateSource::CheckpointFile(name) = &request.source
+        {
+            protect_file(&source_base.join(name))?;
+        }
+    }
     for spelling in &netlist.spef_includes {
         check_abort(timeout)?;
         let path = Path::new(spelling);

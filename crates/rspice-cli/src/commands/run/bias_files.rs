@@ -58,7 +58,9 @@ pub(super) fn check_destinations(
 ) -> Result<(), CliError> {
     for card in &netlist.bias_files.saves {
         let destination = destination(card, args)?;
-        crate::commands::publish::destinations::refuse_declared(&destination)?;
+        if let Some(registry) = crate::commands::publish::destinations::current() {
+            registry.reserve(&destination, "bias")?;
+        }
     }
     Ok(())
 }
@@ -326,11 +328,7 @@ pub(super) fn publish(args: &RunArgs, quiet: bool) -> Result<Vec<PathBuf>, CliEr
             // Refused before the run; a file that cannot land is never written.
             Err(_) => continue,
         };
-        super::control::publish_with(&destination, |writer| {
-            writer
-                .write_all(point.text.as_bytes())
-                .map_err(|error| CliError::output_error(&destination, error))
-        })?;
+        super::publish::deck_output(&destination, "bias", point.text.as_bytes())?;
         if !quiet {
             crate::console::line(format_args!("wrote {}", destination.display()))?;
         }

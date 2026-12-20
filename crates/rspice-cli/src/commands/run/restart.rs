@@ -8,6 +8,7 @@
 
 use super::RunContext;
 use crate::cli::CliError;
+use rspice_core::AbortSignal;
 use std::path::{Component, Path, PathBuf};
 
 mod inputs;
@@ -61,6 +62,19 @@ pub(super) fn run_authored_restart(
                 checkpoint_limit,
             )
             .map_err(|error| restart_cli_error(error.to_string()))?;
+            // Steps may cross more than one scheduled time. Reserve the
+            // whole nominal namespace, including any files later skipped.
+            if let Some(registry) = crate::commands::publish::destinations::current() {
+                for &time in plan.nominal_times() {
+                    if abort.is_aborted() {
+                        return Err(super::cancellation_cli_error(ctx.args.timeout));
+                    }
+                    if let Some(name) = plan.logical_name(time) {
+                        let name = ctx.restart_logical_name(&name)?;
+                        registry.reserve(&parent.join(name), "checkpoint")?;
+                    }
+                }
+            }
             let span = super::stored_transient::StoreSpan {
                 start: 0.0,
                 tstop,

@@ -299,6 +299,17 @@ where
     claimed_artifact(path, write)
 }
 
+/// Only an explicit .SAVEBIAS is allowed to renew a .LOADBIAS file.
+pub(crate) fn deck_output(path: &Path, role: &str, bytes: &[u8]) -> Result<(), CliError> {
+    destinations::claim_deck_output(path, role)?;
+    claimed_artifact(path, |writer| {
+        writer
+            .write_all(bytes)
+            .map_err(|error| CliError::output_error(path, error))
+    })
+    .map_err(|error| crate::cli::map_atomic_output_error(path, error))
+}
+
 fn claimed_artifact<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>
 where
     E: std::error::Error + 'static,

@@ -157,6 +157,7 @@ pub(super) fn preflight_step_coordinates(
     aggregate_report_values: Option<usize>,
     args: &RunArgs,
     run_label: Option<&str>,
+    output: Option<&std::path::Path>,
 ) -> Result<Vec<StepCoordinateContract>, CliError> {
     let mut contracts = Vec::with_capacity(materializer.len());
     let mut retained_report_values = aggregate_report_values.unwrap_or(0);
@@ -193,6 +194,16 @@ pub(super) fn preflight_step_coordinates(
         super::deck::validate_seed_usage(materialized.netlist(), args)?;
         super::sources::protect(materialized.netlist(), engine, args.timeout)?;
         let label = compose_run_label(run_label, Some(&canonical_coordinate.stable_tag()));
+        super::deck::reserve_outputs(
+            materialized.netlist(),
+            args,
+            output,
+            label.as_deref(),
+            true,
+            materialized.analyses().iter().map(|analysis| analysis.id()),
+        )?;
+        super::bias_files::check_destinations(materialized.netlist(), args)?;
+        super::wave_files::check_destinations(materialized.netlist(), args)?;
         super::restart::protect_planned_inputs(
             materialized.netlist(),
             args,
