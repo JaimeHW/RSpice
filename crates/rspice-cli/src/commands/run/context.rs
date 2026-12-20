@@ -1542,23 +1542,7 @@ impl RequestedModeOutcome {
 
 pub(super) fn run_requested_mode(ctx: &RunContext<'_>) -> Result<RequestedModeOutcome, CliError> {
     if let Some(num_runs) = ctx.args.monte_carlo {
-        let spread = ctx.args.mc_spread.unwrap_or(0.01);
-        if !spread.is_finite() || spread < 0.0 {
-            return Err(CliError::InvalidArgument {
-                message: format!("--mc-spread must be a finite non-negative value, got {spread}"),
-                suggestion: Some(
-                    "Use 0 for deterministic samples, or e.g. --mc-spread 0.05 for 5% variation"
-                        .to_string(),
-                ),
-            });
-        }
-        let distribution = match ctx.args.mc_distribution.as_deref() {
-            Some("uniform") => rspice_core::analysis::Distribution::Uniform { tolerance: spread },
-            Some("worst-case") => {
-                rspice_core::analysis::Distribution::WorstCase { tolerance: spread }
-            }
-            _ => rspice_core::analysis::Distribution::Gaussian { sigma: spread },
-        };
+        let distribution = super::mc_batch::distribution(ctx.args)?;
         let parameter_filter = if ctx.args.mc_params.is_empty() {
             None
         } else {
@@ -1567,7 +1551,7 @@ pub(super) fn run_requested_mode(ctx: &RunContext<'_>) -> Result<RequestedModeOu
         advanced::run_monte_carlo(
             ctx,
             num_runs,
-            0,
+            ctx.args.mc_start.unwrap_or(0),
             ctx.args.seed.unwrap_or(1),
             distribution,
             parameter_filter,

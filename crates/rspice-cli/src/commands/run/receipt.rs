@@ -87,6 +87,25 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn evaluation_identity(&self) -> ContentDigest {
+        let mut writer = CanonicalWriter::new("rspice.cli.mc.voltage/v1");
+        writer.string(env!("RSPICE_BUILD_COMMIT"));
+        writer.string(env!("RSPICE_BUILD_TARGET"));
+        writer.string(env!("RSPICE_BUILD_PROFILE"));
+        writer.string(&matrix_solver());
+        encode(&mut writer, &self.metadata["features"]);
+        encode(&mut writer, &self.metadata["dependencies"]);
+        writer.finish()
+    }
+
+    pub(super) fn bind_batch(&mut self, batch: &mc_batch::Batch) {
+        self.metadata["monte_carlo_checkpoint"] = batch.provenance();
+        let mut writer = CanonicalWriter::new("rspice.cli.mc.plan/v1");
+        writer.digest(self.digest);
+        encode(&mut writer, &self.metadata["monte_carlo_checkpoint"]);
+        self.digest = writer.finish();
+    }
+
     pub(super) fn attach(self, json: &mut Value) {
         json["plan_digest"] = json!(self.digest);
         json["artifact_digests"] = Value::Array(self.artifacts);
@@ -137,7 +156,7 @@ fn settings(
     let conv = &effective.convergence_config;
     let mut seeds = Vec::new();
     if let Some(runs) = args.monte_carlo {
-        seeds.push(json!({"trials":runs,"seed":args.seed.unwrap_or(1)}));
+        seeds.push(json!({"trials":runs,"seed":args.seed.unwrap_or(1),"first_trial":args.mc_start.unwrap_or(0)}));
     } else if requested_mode_name(args).is_none() && deck.control_script.is_none() {
         for analysis in &deck.analyses {
             if let AnalysisCommand::MonteCarlo(mc) = analysis {
@@ -145,7 +164,7 @@ fn settings(
                 let seed = coordinate.map_or(root, |point| {
                     rspice_core::execution::monte_carlo_seed_at_coordinate(root, point.stable_id())
                 });
-                seeds.push(json!({"trials":mc.runs,"root_seed":root,"seed":seed}));
+                seeds.push(json!({"trials":mc.runs,"root_seed":root,"seed":seed,"first_trial":mc.first_trial}));
             }
         }
     }
@@ -405,7 +424,7 @@ impl Collector {
         if stdout_table(args) {
             inventory.outputs.insert("-".into(), Role::RESULT);
         }
-        if let Some(path) = &args.checkpoint {
+        if let Some(path) = args.checkpoint.as_ref().or(args.mc_checkpoint.as_ref()) {
             inventory.outputs.insert(path.to_owned(), Role::CHECKPOINT);
         }
         let mut normalized = Vec::new();

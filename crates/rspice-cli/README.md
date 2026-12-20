@@ -252,7 +252,7 @@ when a dependent card needs one.
 
 | Flag | Runs | Related flags |
 | :--- | :--- | :--- |
-| `--monte-carlo N` | N Monte Carlo trials | `--mc-distribution`, `--mc-spread`, `--mc-param`, `--seed` |
+| `--monte-carlo N` | N Monte Carlo trials | `--mc-distribution`, `--mc-spread`, `--mc-param`, `--seed`, `--mc-start`, `--mc-checkpoint`, `--mc-resume`, `--mc-merge-only` |
 | `--pss-freq F` | Periodic steady state at fundamental F; refused beside an authored `.PSS` | `--pss-harmonics N` (default 9), `--pss-tstab TIME` |
 | `--hb-freq F` | Harmonic balance at fundamental F | `--hb-harmonics N` (default 9) |
 | `--pz-input NODE --pz-output NODE` | Pole-zero between two nodes | `--pz-transfer voltage` (default) or `current` |
@@ -272,6 +272,49 @@ from the statistics and counted; all trials failing is an error.
 of every authored Monte Carlo card while keeping each card's run count, starting
 trial, distribution, parameter selection and confidence settings. It is refused
 before execution unless every run executes a Monte Carlo analysis.
+
+### Splitting and continuing Monte Carlo
+
+`--mc-start I` uses the same zero-based indices as an authored `.MC START`.
+The last index must be below `resources.max_batch_runs` because earlier
+draws still need to be generated. Keep the seed and the circuit fixed.
+For example, the following runs cover trials 0 through 99 exactly once.
+
+```sh
+rspice --isolated run amp.cir --monte-carlo 40 --seed 7 --save "V(out)" --mc-checkpoint a.bin
+rspice --isolated run amp.cir --monte-carlo 60 --mc-start 40 --seed 7 --save "V(out)" --mc-checkpoint b.bin
+rspice --isolated run amp.cir --monte-carlo 100 --seed 7 --save "V(out)" --mc-checkpoint all.bin --mc-resume a.bin --mc-resume b.bin --mc-merge-only -o population.json -f json --summary progress.json
+```
+
+For a partial or interrupted run, repeat the intended full range, pass the
+existing progress file to `--mc-resume` and omit `--mc-merge-only`. To
+update it in place, use the same path for `--mc-checkpoint` and `--mc-resume`.
+Resume solves only unfinished trials. Merge-only requires complete coverage
+and runs no missing trials. Both modes reject duplicate and out-of-range
+indices, corrupt checkpoint bytes, changed populations and incompatible
+observation lists. Use `--dry-run` to check these inputs without writing.
+
+Select one or more single-node voltages with repeated `--save "V(node)"`.
+As in ordinary runs, this explicit list replaces the deck's output selection,
+including probes from `.SAVE` and `.PRINT`. Checkpointing uses the engine's
+versioned binary trial journal for one DC
+deck with parameter variation. A plain deck or a single `.OP` is accepted.
+Use ordinary `run` for authored `.MC` and other analysis cards, assertions,
+measurements, run axes, Spectre statistics, control scripts, external HDL or
+deck-directed file writes. Keep the same build, input files, configuration,
+parameter bindings, sampling law, seed and ordered voltage list. Use immutable
+inputs throughout a job.
+
+The engine recomputes statistics over successful samples in trial order.
+Completed statistical failures retain their index and count on resume.
+Progress is replaced atomically at increasing intervals and flushed on
+completion or cooperative cancellation. A forced kill can lose work since
+the last replacement. A checkpoint is independent of result publication
+and does not certify a passing run. In `--summary`,
+`reproducibility.monte_carlo_checkpoint` identifies the population and
+input digests. `monte_carlo_progress` records the saved digest and restored,
+new, completed and pending counts. A finished population also reports
+`statistical_failures`, including previously completed failures.
 
 ### Process corners
 
@@ -1498,9 +1541,9 @@ admission and numerical qualification still depend on the deck.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.
+- `monte_carlo_continuation` (partial): run --monte-carlo supports indexed batches, checkpoint resume and complete merges for named DC voltages on one independent deck. Authored .MC cards support indexed START batches only.
 - `saved_result_processing` (partial): Results inspect lists saved evidence. Transient waveform measurements and derived tables for external plots require a complete verified .rsr store.
 - `partial_spectrum_conversion` (partial): Convert --fft-subset exports selected requests and frequency bins to JSON for inspection. Conversion, comparison and approval require the original complete transform.
-- `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
 
 <!-- end of capability gaps -->
 

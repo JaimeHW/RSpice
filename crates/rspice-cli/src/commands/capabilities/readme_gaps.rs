@@ -5,7 +5,7 @@
 //! `RSPICE_WRITE_SUPPORT_TABLE=1` regenerates both tables and the gaps.
 
 use super::{
-    AnalysisKind, CAMPAIGN, COMPARE_POLICY, FFT_SUBSET, HDL_RUN, PZ_STUDY, SAVED_RESULTS,
+    AnalysisKind, CAMPAIGN, COMPARE_POLICY, FFT_SUBSET, HDL_RUN, MC_BATCH, PZ_STUDY, SAVED_RESULTS,
     WORKFLOW_GAPS, execution_support, study_support,
 };
 
@@ -78,6 +78,9 @@ fn gaps() -> String {
     lines.push(format!("- `hdl run` (partial): {HDL_RUN}"));
     lines.push(format!("- `compare --policy` (partial): {COMPARE_POLICY}"));
     lines.push(format!("- `persistent_campaigns` (partial): {CAMPAIGN}"));
+    lines.push(format!(
+        "- `monte_carlo_continuation` (partial): {MC_BATCH}"
+    ));
     lines.push(format!(
         "- `saved_result_processing` (partial): {SAVED_RESULTS}"
     ));

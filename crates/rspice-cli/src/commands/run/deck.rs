@@ -436,6 +436,9 @@ pub(super) fn preflight_deck(
     let canonical_plan =
         DeckPlan::from_netlist_with_abort(netlist, &resource_limits, &crate::abort::ProcessAbort)
             .map_err(|error| map_deck_plan_error(error, args))?;
+    if args.mc_checkpoint.is_some() && !canonical_plan.axes().is_empty() {
+        return Err(super::mc_batch::unsupported());
+    }
     if stdout_table(args)
         && (!canonical_plan.axes().is_empty()
             || netlist.analyses.len() > 1
@@ -562,6 +565,9 @@ pub(super) fn load_netlist_from_source(
         args.temp,
     )?;
     netlist.require_supported_analyses()?;
+    if args.mc_checkpoint.is_some() {
+        super::mc_batch::check_deck(&netlist)?;
+    }
     if args.campaign.is_some() {
         super::campaign::check_deck(&netlist)?;
     }

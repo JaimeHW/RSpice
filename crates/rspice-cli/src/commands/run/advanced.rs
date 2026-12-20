@@ -178,85 +178,83 @@ pub(super) fn run_monte_carlo(
         pb
     };
 
-    match ctx.engine.run_monte_carlo_voltages_with_abort(
-        ctx.netlist,
-        &rspice_core::engine::MonteCarloRunConfig {
-            first_trial,
-            num_runs,
-            seed,
-            distribution,
-            variation_source: rspice_core::engine::MonteCarloVariationSource::ParameterTolerance,
-            parameter_filter,
-            environment: None,
-        },
-        &crate::abort::ProcessAbort,
-    ) {
-        Ok(mut result) => {
-            if let Some((level, method)) = mean_confidence {
-                result
-                    .compute_mean_confidence(
-                        level,
-                        method,
-                        ctx.engine.config().resource_limits,
-                        &crate::abort::ProcessAbort,
-                    )
-                    .map_err(|error| {
-                        map_advanced_simulation_error(ctx, "Monte Carlo confidence", error)
-                    })?;
-            }
-            pb.finish_and_clear();
-            ensure_not_cancelled(ctx)?;
+    let mut result = if let Some(batch) = &ctx.args.mc_batch {
+        batch.run(ctx)?
+    } else {
+        ctx.engine
+            .run_monte_carlo_voltages_with_abort(
+                ctx.netlist,
+                &rspice_core::engine::MonteCarloRunConfig {
+                    first_trial,
+                    num_runs,
+                    seed,
+                    distribution,
+                    variation_source:
+                        rspice_core::engine::MonteCarloVariationSource::ParameterTolerance,
+                    parameter_filter,
+                    environment: None,
+                },
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|error| map_advanced_simulation_error(ctx, "Monte Carlo", error))?
+    };
+    if let Some((level, method)) = mean_confidence {
+        result
+            .compute_mean_confidence(
+                level,
+                method,
+                ctx.engine.config().resource_limits,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|error| map_advanced_simulation_error(ctx, "Monte Carlo confidence", error))?;
+    }
+    pb.finish_and_clear();
+    ensure_not_cancelled(ctx)?;
 
-            if result.num_failures >= num_runs {
-                return Err(CliError::simulation_error_in(
-                    format!("all {} Monte Carlo runs failed to converge", num_runs),
-                    "Monte Carlo",
-                ));
-            }
-            if result.num_failures > 0 {
-                crate::observability::diagnostic(
-                    "monte_carlo_partial",
-                    None,
-                    format_args!(
-                        "Warning: {}/{} Monte Carlo runs failed to converge; statistics \
+    if result.num_failures >= num_runs {
+        return Err(CliError::simulation_error_in(
+            format!("all {} Monte Carlo runs failed to converge", num_runs),
+            "Monte Carlo",
+        ));
+    }
+    if result.num_failures > 0 {
+        crate::observability::diagnostic(
+            "monte_carlo_partial",
+            None,
+            format_args!(
+                "Warning: {}/{} Monte Carlo runs failed to converge; statistics \
                      cover the surviving runs only",
-                        result.num_failures, num_runs
-                    ),
-                );
-            }
+                result.num_failures, num_runs
+            ),
+        );
+    }
 
-            // Deterministic ordering for display and export.
-            let mut variables: Vec<&rspice_core::analysis::VariableStatistics> =
-                result.variables.values().collect();
-            variables.sort_by(|a, b| a.name.cmp(&b.name));
+    // Deterministic ordering for display and export.
+    let mut variables: Vec<&rspice_core::analysis::VariableStatistics> =
+        result.variables.values().collect();
+    variables.sort_by(|a, b| a.name.cmp(&b.name));
 
-            if !ctx.quiet {
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "✓ Monte Carlo complete: {} runs (seed={})",
+            result.num_runs, seed
+        ))?;
+        if !variables.is_empty() {
+            crate::console::line(format_args!(
+                "  {:<24} {:>13} {:>13} {:>13} {:>13}",
+                "VARIABLE", "MEAN", "STD", "MIN", "MAX"
+            ))?;
+            for stats in &variables {
                 crate::console::line(format_args!(
-                    "✓ Monte Carlo complete: {} runs (seed={})",
-                    result.num_runs, seed
+                    "  {:<24} {:>13.6e} {:>13.6e} {:>13.6e} {:>13.6e}",
+                    stats.name, stats.mean, stats.std_dev, stats.min, stats.max
                 ))?;
-                if !variables.is_empty() {
-                    crate::console::line(format_args!(
-                        "  {:<24} {:>13} {:>13} {:>13} {:>13}",
-                        "VARIABLE", "MEAN", "STD", "MIN", "MAX"
-                    ))?;
-                    for stats in &variables {
-                        crate::console::line(format_args!(
-                            "  {:<24} {:>13.6e} {:>13.6e} {:>13.6e} {:>13.6e}",
-                            stats.name, stats.mean, stats.std_dev, stats.min, stats.max
-                        ))?;
-                    }
-                }
             }
-
-            export_monte_carlo(ctx, &result)?;
-            Ok(())
-        }
-        Err(e) => {
-            pb.finish_and_clear();
-            Err(map_advanced_simulation_error(ctx, "Monte Carlo", e))
         }
     }
+
+    export_monte_carlo(ctx, &result)?;
+    Ok(())
 }
 
 /// Publish the complete Monte Carlo report through the conversion projection.

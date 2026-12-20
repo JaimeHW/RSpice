@@ -695,6 +695,35 @@ pub struct RunArgs {
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_params: Vec<String>,
 
+    /// First zero-based trial index in the seeded Monte Carlo stream (default 0)
+    #[arg(
+        long,
+        value_name = "INDEX",
+        requires = "monte_carlo",
+        help_heading = "Sweeps and Monte Carlo"
+    )]
+    pub mc_start: Option<usize>,
+
+    /// Atomically record completed DC trials. Required --save V(node) replaces deck probe selection.
+    #[arg(long, value_name = "FILE", requires_all = ["monte_carlo","saves"], conflicts_with_all=["checkpoint","resume"], help_heading = "Sweeps and Monte Carlo")]
+    pub mc_checkpoint: Option<PathBuf>,
+
+    /// Restore a disjoint set of completed trials from FILE (repeatable)
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "mc_checkpoint",
+        help_heading = "Sweeps and Monte Carlo"
+    )]
+    pub mc_resume: Vec<PathBuf>,
+
+    /// Require complete coverage from --mc-resume inputs and run no missing trials
+    #[arg(long, requires = "mc_resume", help_heading = "Sweeps and Monte Carlo")]
+    pub mc_merge_only: bool,
+
+    #[arg(skip)]
+    pub(crate) mc_batch: Option<std::sync::Arc<crate::commands::run::mc_batch::Batch>>,
+
     /// CI/CD report format (junit, tap)
     #[arg(long, value_name = "FORMAT", requires = "report_file")]
     #[arg(help_heading = "Reporting")]

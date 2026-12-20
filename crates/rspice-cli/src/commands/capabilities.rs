@@ -55,6 +55,9 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     crate::console::line(format_args!("Additional workflows:"))?;
     crate::console::line(format_args!("  study_files: partial — {}", study_support()))?;
     crate::console::line(format_args!("  persistent_campaigns: partial — {CAMPAIGN}"))?;
+    crate::console::line(format_args!(
+        "  monte_carlo_continuation: partial — {MC_BATCH}"
+    ))?;
     crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
     crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
     crate::console::line(format_args!("  run --dry-run: supported — {RUN_PLAN}"))?;
@@ -227,10 +230,8 @@ const SAVED_RESULTS: &str = "Results inspect lists saved evidence. Transient wav
 
 const FFT_SUBSET: &str = "Convert --fft-subset exports selected requests and frequency bins to JSON for inspection. Conversion, comparison and approval require the original complete transform.";
 
-const WORKFLOW_GAPS: [(&str, &str); 1] = [(
-    "monte_carlo_continuation",
-    "Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.",
-)];
+const MC_BATCH: &str = "run --monte-carlo supports indexed batches, checkpoint resume and complete merges for named DC voltages on one independent deck. Authored .MC cards support indexed START batches only.";
+const WORKFLOW_GAPS: [(&str, &str); 0] = [];
 
 fn format_names<T: ValueEnum>() -> Vec<String> {
     T::value_variants()
@@ -284,6 +285,10 @@ fn report() -> Value {
         "id":"persistent_campaigns",
         "support":{"status":"partial","reason":CAMPAIGN},
         "summary":{"schema":"rspice.campaign","schema_version":1}
+    }));
+    workflows.push(json!({
+        "id":"monte_carlo_continuation",
+        "support":Support::partial(MC_BATCH)
     }));
     workflows.push(json!({
         "id": "pz-study",

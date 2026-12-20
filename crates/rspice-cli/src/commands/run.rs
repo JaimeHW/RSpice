@@ -32,6 +32,7 @@ mod efficiency;
 mod fft_document;
 mod fourier_document;
 mod frequency;
+pub(crate) mod mc_batch;
 mod naming;
 mod payload_report;
 mod periodic;
@@ -262,6 +263,10 @@ pub fn execute(
             publish::destinations::Role::CHECKPOINT,
             args.checkpoint.as_deref(),
         ),
+        (
+            publish::destinations::Role::CHECKPOINT,
+            args.mc_checkpoint.as_deref(),
+        ),
     ]
     .into_iter()
     .filter_map(|(role, path)| path.map(|path| (role, path)))
@@ -305,7 +310,12 @@ pub fn execute(
     .filter_map(|(role, path)| path.map(|path| (role, path)))
     .collect();
     let (destinations, destination_scope) = publish::destinations::begin(&declared, &report_paths)?;
-    if args.summary.is_some() {
+    // A checkpoint is an input to this attempt, not to the population. Its
+    // exact bytes are hashed when decoded, separately from the source graph.
+    for input in &args.mc_resume {
+        destinations.protect_checkpoint(input, args.mc_checkpoint.as_deref())?;
+    }
+    if args.summary.is_some() || args.mc_checkpoint.is_some() {
         destinations.begin_inventory(&report_paths)?;
     }
     if stdout_table(&args) {
@@ -336,7 +346,7 @@ pub fn execute(
 }
 
 fn execute_with_destinations(
-    args: RunArgs,
+    mut args: RunArgs,
     config: &Config,
     verbose: bool,
     quiet: bool,
@@ -364,6 +374,7 @@ fn execute_with_destinations(
     }
 
     let resource_limits = config.resources.limits();
+    mc_batch::check_range(&args, resource_limits)?;
     let parse_options = parse_options_for_run(&args, resource_limits);
     log::info!("Loading netlist: {}", args.input.display());
     let timings = args.phase_timings.as_deref();
@@ -401,7 +412,11 @@ fn execute_with_destinations(
             "-o - cannot stream multiple deck variants to stdout",
         ));
     }
-    let mut inventory = args.summary.as_ref().map(|_| receipt::Collector::default());
+    let mut inventory =
+        (args.summary.is_some() || args.mc_checkpoint.is_some()).then(receipt::Collector::default);
+    if multi_run && args.mc_checkpoint.is_some() {
+        return Err(mc_batch::unsupported());
+    }
     let mut prepared = Vec::with_capacity(plan.len());
     let mut concrete_runs = 0usize;
     for deck in &plan {
@@ -444,6 +459,17 @@ fn execute_with_destinations(
             )
         })
         .transpose()?;
+    if let Some(path) = &args.mc_checkpoint {
+        let ([planning::PreflightedDeck::Single(netlist, _)], Some(plan)) =
+            (prepared.as_slice(), receipt.as_mut())
+        else {
+            return Err(mc_batch::unsupported());
+        };
+        let batch =
+            mc_batch::Batch::prepare(&args, path, netlist, config, plan.evaluation_identity())?;
+        plan.bind_batch(&batch);
+        args.mc_batch = Some(std::sync::Arc::new(batch));
+    }
     if args.dry_run {
         destinations.finish()?;
         drop(destination_scope);
@@ -1013,6 +1039,9 @@ fn stage_run_summary(
 
     if let Some(member) = &args.campaign {
         json["job_id"] = serde_json::json!(member.id);
+    }
+    if let Some(batch) = &args.mc_batch {
+        json["monte_carlo_progress"] = batch.progress();
     }
     if let Some(receipt) = receipt {
         receipt.attach(&mut json);
