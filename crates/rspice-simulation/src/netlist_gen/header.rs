@@ -245,29 +245,30 @@ fn take_token(input: &str) -> Option<(&str, &str)> {
 }
 
 fn remove_empty_library_include_sections(lines: &mut Vec<(String, WrittenLine)>) {
+    // Masters strip blank lines before their cards are appended. The next
+    // blank can be after the entire .subckt, so never drain through it. An
+    // emptied heading owns at most the blank immediately following it.
+    let mut kept = 0;
     let mut index = 0;
     while index < lines.len() {
-        if lines[index].0.trim() != "* Library includes" {
-            index += 1;
-            continue;
+        if lines[index].0.trim() == "* Library includes" {
+            let next = lines.get(index + 1).map(|(text, _)| text.as_str());
+            let command = next
+                .and_then(|line| line.split_whitespace().next())
+                .unwrap_or("");
+            if ![".include", ".inc", ".lib"]
+                .iter()
+                .any(|name| command.eq_ignore_ascii_case(name))
+            {
+                index += 1 + usize::from(next == Some(""));
+                continue;
+            }
         }
-        let end = (index + 1..lines.len())
-            .find(|candidate| lines[*candidate].0.is_empty())
-            .unwrap_or(lines.len());
-        let has_include = lines[index + 1..end].iter().any(|(line, _)| {
-            let command = line.split_whitespace().next().unwrap_or_default();
-            matches!(
-                command.to_ascii_lowercase().as_str(),
-                ".include" | ".inc" | ".lib"
-            )
-        });
-        if has_include {
-            index = end.saturating_add(1);
-        } else {
-            let drain_end = usize::min(end.saturating_add(1), lines.len());
-            lines.drain(index..drain_end);
-        }
+        lines.swap(index, kept);
+        kept += 1;
+        index += 1;
     }
+    lines.truncate(kept);
 }
 
 #[cfg(test)]
@@ -420,6 +421,28 @@ mod tests {
                 generator.lines
             );
         }
+    }
+
+    #[test]
+    fn a_master_without_blank_lines_keeps_the_cards_after_its_hoisted_source() {
+        let schematic = rspice_design::schematic::owned::Schematic::default();
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        generator.lines = WrittenLines::from(vec![
+            "* RSpice Netlist".into(),
+            String::new(),
+            ".subckt child p n".into(),
+            "* Library includes".into(),
+            ".VERILOGA \"models/ota.va\" ota_1".into(),
+            "X1 p n ota_1".into(),
+            ".ends child".into(),
+        ]);
+        generator.hoist_veriloga_directives();
+        let text = generator.lines.join("\n");
+        assert!(
+            text.contains(".subckt child p n\nX1 p n ota_1\n.ends child"),
+            "{text}"
+        );
     }
 
     #[test]
