@@ -574,6 +574,9 @@ const CONTROLLED: &[ComponentPaletteEntry] = &[
             "controlled source",
             "dependent source",
             "gain block",
+            "laplace",
+            "transfer function",
+            "s-domain",
         ],
     ),
     entry(
