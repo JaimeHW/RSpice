@@ -1091,7 +1091,8 @@ pub struct ConvertArgs {
 /// Arguments for the `compare` subcommand
 #[derive(Args, Debug)]
 pub struct CompareArgs {
-    /// Require exact signals and apply per-signal tolerances and windows from TOML
+    /// Require numeric signals and apply per-signal tolerances and windows from TOML.
+    /// Native VCD and typed FFT comparisons accept JUnit reports but reject policies.
     #[arg(long, value_name = "FILE", conflicts_with = "bless")]
     pub policy: Option<PathBuf>,
 

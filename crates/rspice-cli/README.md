@@ -1365,6 +1365,7 @@ admission and numerical qualification still depend on the deck.
 - `study_files` (partial): Study check, plan and run accept version 2 typed task graphs. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Structured sweeps, external compiled model binding and saved study result conversion are unavailable. Use rspice run for .STEP, .MC, --monte-carlo or --corners.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
+- `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
 - `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.

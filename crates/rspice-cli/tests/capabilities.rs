@@ -31,6 +31,35 @@ fn row<'a>(document: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn automation_options_are_discoverable_without_loading_a_deck() {
+    let dir = common::test_dir("automation options");
+    let config = dir.join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let doc = capabilities(&config);
+    let workflows = doc["workflows"].as_array().unwrap();
+    let find = |id: &str| workflows.iter().find(|w| w["id"] == id).unwrap();
+    let plan = find("run --dry-run");
+    assert_eq!(plan["support"]["status"], "supported");
+    assert_eq!(plan["isolation"], "--isolated");
+    assert_eq!(plan["summary"]["schema"], "rspice.run.plan");
+    let policy = find("compare --policy");
+    assert_eq!(policy["support"]["status"], "partial");
+    assert_eq!(policy["policy"]["schema_version"], 1);
+    assert_eq!(policy["reports"][0], "junit");
+    let text = String::from_utf8(invoke(&config, &["capabilities"]).stdout).unwrap();
+    for (command, option) in [("run", "--dry-run"), ("compare", "--policy")] {
+        assert!(text.contains(&format!("{command} {option}")));
+        let help = invoke(&config, &[command, "--help"]);
+        assert!(help.status.success());
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(
+            help.contains(option) && help.contains("--isolated"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
 fn identity_reports_the_linked_models_and_independent_study_contracts() {
     let dir = common::test_dir("build_identity");
     let config = dir.join("config.toml");

@@ -56,6 +56,10 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     crate::console::line(format_args!("  study_files: partial — {}", study_support()))?;
     crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
     crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
+    crate::console::line(format_args!("  run --dry-run: supported — {RUN_PLAN}"))?;
+    crate::console::line(format_args!(
+        "  compare --policy: partial — {COMPARE_POLICY}"
+    ))?;
     for (name, reason) in WORKFLOW_GAPS {
         crate::console::line(format_args!("  {name}: unsupported — {reason}"))?;
     }
@@ -97,6 +101,8 @@ fn commands() -> Vec<String> {
         .collect()
 }
 
+const RUN_PLAN: &str = "Prepares a versioned JSON plan without solving. Use --isolated to skip ambient configuration. Dynamic work is resolved during simulation.";
+const COMPARE_POLICY: &str = "Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.";
 const HDL_RUN: &str = "One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.";
 
 const PZ_STUDY: &str = "Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.";
@@ -290,6 +296,19 @@ fn report() -> Value {
         "summary":{"schema":"rspice.hdl.summary","schema_version":1},
         "reports":["junit","tap"],
         "trace":"vcd",
+    }));
+    workflows.push(json!({
+        "id": "run --dry-run",
+        "support": Support::supported(),
+        "scope": RUN_PLAN,
+        "summary": {"schema": "rspice.run.plan", "schema_version": 1},
+        "isolation": "--isolated",
+    }));
+    workflows.push(json!({
+        "id": "compare --policy",
+        "support": Support::partial(COMPARE_POLICY),
+        "policy": {"format": "toml", "schema_version": 1},
+        "reports": ["junit"],
     }));
     let models = models();
     json!({
