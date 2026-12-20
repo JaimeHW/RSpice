@@ -262,6 +262,28 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 ///   and literals. `mvsg_cmc` alone moved at the same length, with one more
 ///   helper call. Final totals are 174,666,574 bytes and 315,908 calls.
 ///
+/// `a33f59a0…` is the Linux System V census of `4d92b16a6c`, nightly
+/// 50620679416, job 156197395236. Job 156357871956 at `9b4dca873a` reproduced
+/// all sixty image digests, lengths and helper counts by module and source
+/// path. The previous pin still held at `298f8da4b3`, nightly 50482443020.
+///
+/// `ef4ec12cf7` passes the derivative column as an extra operand to the
+/// framed helper in place of the operator's own helper. `d315a9cfb8` does
+/// this on the CFG route. The shipped periodic tag census at `d9af942a02`
+/// found carried sites in exactly the 26 modules that grew, all on the CFG
+/// route. The other 30 CFG and four postfix images kept their digests.
+/// Each module kept its helper count. The corpus gained 16,192 bytes
+/// (174,682,766 total) across the following images.
+///
+/// - 32 each for `asmesd`, `bjt504va`, `bjtd504va` and `bjtd504tva`.
+/// - 48 each for `asmesd_dio`, `bjt504tva`, all four Mextram 505 modules
+///   and HiSIM-SOI n4. HiSIM-SOI base and n5 gained 64 each.
+/// - 80 for `hicumL2va`. BSIM-CMG 111 and 112, BSIM-SOI 4.6.1 and
+///   `mvsg_cmc` gained 112 each. BSIM-SOI 4.7.0 gained 128.
+/// - 224 for `angelov_gan` and 2,688 for `asmhemt`.
+/// - 2,384 each for `PSPNQS102VA` and `PSPNQS102BVA`, 2,400 for
+///   `PSPNQS102EVA` and 2,432 each for `PSPNQS103VA` and `PSPNQS104VA`.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -558,7 +580,7 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "8858c7f74cc15a5b60f79d077c0492d1d8117c572d256b71d26d926e4369a2e0";
+    "a33f59a047dd0a4a5b030ad66796e25c4de573e2a7c48fc158fd7388f066584e";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
