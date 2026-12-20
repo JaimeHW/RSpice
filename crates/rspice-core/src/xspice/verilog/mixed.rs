@@ -5408,7 +5408,29 @@ impl MixedSignalHost {
                     .into(),
             });
         }
-        if let Err(error) = self.analog.validate_advance_state() {
+        let mut validate = || {
+            if self.analog.has_delays()
+                && let Some(left) = left_limit_image(Some(trial))
+            {
+                let inputs = self
+                    .discrete_inputs
+                    .iter()
+                    .filter(|input| input.reads_left_limit());
+                if inputs.clone().any(|input| {
+                    read_discrete_value(left, input).map(f64::to_bits)
+                        != read_discrete_input(&self.state, input).map(f64::to_bits)
+                }) {
+                    let samples = inputs.flat_map(|input| {
+                        let lanes =
+                            DiscreteAnalogInput::lanes(read_discrete_input(&self.state, input));
+                        [input.variable, input.validity].into_iter().zip(lanes)
+                    });
+                    self.analog.make_mut().stage_discrete_delay_steps(samples)?;
+                }
+            }
+            self.analog.validate_advance_state()
+        };
+        if let Err(error) = validate() {
             let trial = self.trial.take().expect("checked above");
             self.unwind(trial);
             return Err(analog_error(error));

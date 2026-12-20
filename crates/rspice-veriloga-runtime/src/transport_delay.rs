@@ -1242,14 +1242,13 @@ impl DelayBuffer {
     /// one fixed delay later, where the scheduler lands it
     /// ([`Self::next_discontinuity_after`]), instead of as a ramp to the next
     /// knot. A bounded delay keeps the ordinary knot: its arrival needs the
-    /// owning solver's delay trajectory. Nothing changes without a candidate,
-    /// for a candidate that already is an event, or for an equal value.
+    /// owning solver's delay trajectory. A coincident discrete update may
+    /// refine the right limit. Keep the original left limit in that case.
     pub fn declare_candidate_step(&mut self, right: f64) -> Result<(), String> {
         let Some(candidate) = self.candidate.as_mut() else {
             return Ok(());
         };
         if !matches!(candidate.configuration, DelayConfiguration::Fixed { .. })
-            || candidate.left_limit.is_some()
             || right.to_bits() == candidate.value.to_bits()
         {
             return Ok(());
@@ -1259,7 +1258,7 @@ impl DelayBuffer {
                 "delay event right limit must be finite, got {right}"
             ));
         }
-        candidate.left_limit = Some(candidate.value);
+        candidate.left_limit.get_or_insert(candidate.value);
         candidate.value = right;
         Ok(())
     }

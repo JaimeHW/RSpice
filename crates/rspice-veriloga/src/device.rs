@@ -5209,6 +5209,25 @@ impl VerilogADevice {
         !self.context.delay_buffers.is_empty()
     }
 
+    /// During the acceptance barrier the analog equations still hold the
+    /// incoming discrete samples. Evaluate once with the final settled samples
+    /// on an isolated copy. This captures expressions combining an ordinary
+    /// discrete read and a coincident event assignment without advancing either
+    /// history or replaying effects into the accepted journals.
+    pub fn stage_discrete_delay_steps(
+        &mut self,
+        samples: impl Iterator<Item = (usize, f64)>,
+    ) -> Result<(), VmError> {
+        let mut pass = self.clone();
+        for (slot, value) in samples {
+            pass.sample_discrete_state(slot, value)?;
+        }
+        pass.context.event_pass = true;
+        let mode = pass.context.evaluation_mode;
+        pass.try_evaluate_with_task_recording(mode, false)?;
+        self.context.take_delay_steps(&pass.context)
+    }
+
     /// A sampled hold can have unity gain at every frequency. Noise through
     /// such a path still needs a clock in transient analysis.
     pub fn has_sampled_filters(&self) -> bool {

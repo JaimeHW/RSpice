@@ -446,6 +446,68 @@ fn digital_pulse_charge_depends_on_duration_only() {
     }
 }
 
+#[test]
+fn delayed_discrete_read_and_coincident_assignment_keep_both_edges_on_resume() {
+    let source = Source::new(
+        r#"`timescale 1ps/1ps
+module held(y,z,c);
+ inout y,z,c; electrical y,z,c;
+ reg k=0; real s=0; integer count=0;
+ initial begin #2000 k<=1; #10 k<=0; end
+ analog begin
+   @(k) begin s=k; count=count+1; end
+   V(c)<+count;
+   I(y)<+-1m*absdelay(k,1n);
+   V(z)<+absdelay((s+k)/2.0,1n);
+ end
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* simultaneous delay inputs\n.va \"{}\" module=held\nX1 y z c held\nRy y 0 1G\nCy y 0 1p\nRz z 0 1k\nRc c 0 1k\n.end\n",
+        source.path()
+    )).unwrap();
+    let engine = Engine::default();
+    let (result, saved) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            6e-9,
+            500e-12,
+            TransientStartupMode::OperatingPoint,
+            &[2e-9, 2.01e-9],
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    let check = |result: &TransientResult| {
+        assert!(endpoint(result, "y", 3e-9).abs() < 1e-8);
+        assert!((endpoint(result, "y", 3.01e-9) - 0.01).abs() < 1e-7);
+        assert!((endpoint(result, "y", 6e-9) - 0.00999997005).abs() < 1e-7);
+        assert!((endpoint(result, "c", 6e-9) - 2.0).abs() < 1e-8);
+        assert!(endpoint(result, "z", 3e-9).abs() < 1e-8);
+        assert!((endpoint(result, "z", 3.01e-9) - 1.0).abs() < 1e-8);
+        let mut previous = false;
+        let mut changes = 0;
+        for &value in &result.voltages[1] {
+            let high = value > 0.5;
+            changes += usize::from(high != previous);
+            previous = high;
+        }
+        assert_eq!(changes, 2);
+    };
+    check(&result);
+    assert_eq!(saved.len(), 2);
+    for item in saved {
+        let bytes = item
+            .checkpoint
+            .to_bytes(rspice_core::engine::TransientCheckpointEncoding::Packed)
+            .unwrap();
+        let checkpoint = TransientCheckpoint::from_bytes(&bytes).unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &checkpoint, 6e-9, 500e-12, &rspice_core::NoAbort)
+            .unwrap();
+        check(&resumed);
+    }
+}
+
 /// Save immediately at each edge with a pending right limit. The restart
 /// must keep the integral up to the edge and the event assignment after it.
 #[test]

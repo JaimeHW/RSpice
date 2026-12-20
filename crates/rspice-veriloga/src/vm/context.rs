@@ -2637,13 +2637,9 @@ impl VmContext {
         self.event_deferral & EVENT_DEFERRED != 0
     }
 
-    /// Keep what the deferred events left on `pass`, the copy that ran them
-    /// at this evaluation's point: its event-state lane, committed in place of
-    /// this evaluation's own, and its task and assignment journals, which hold
-    /// the event bodies' effects and this point's other tasks once.
-    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext) -> Result<(), VmError> {
-        // An `absdelay` input the events stepped arrives as a step, one delay
-        // later, rather than as a ramp to the next knot.
+    /// Only retain the settled input to each transport delay. All other
+    /// histories and effects still belong to the incoming solution.
+    pub(crate) fn take_delay_steps(&mut self, pass: &VmContext) -> Result<(), VmError> {
         for (index, (buffer, fired)) in self
             .delay_buffers
             .iter_mut()
@@ -2658,6 +2654,15 @@ impl VmContext {
                 })?;
             }
         }
+        Ok(())
+    }
+
+    /// Keep what the deferred events left on `pass`, the copy that ran them
+    /// at this evaluation's point: its event-state lane, committed in place of
+    /// this evaluation's own, and its task and assignment journals, which hold
+    /// the event bodies' effects and this point's other tasks once.
+    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext) -> Result<(), VmError> {
+        self.take_delay_steps(pass)?;
         self.event_lane_after.clear();
         let mut stepped = false;
         // Edge flags are trial inputs. A task-only wake must neither
