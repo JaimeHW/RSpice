@@ -100,14 +100,14 @@ use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalScalar, DigitalTaskOutcome, DigitalWaitRequest, any_real_term_is_satisfied,
     any_term_is_satisfied, apply_deferred as apply_deferred_update, run_observer,
 };
-#[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
+#[cfg(not(digital_kernels))]
 use rspice_veriloga::canonical_ir::digital_eval::{
     resume_in as resume_process, start_in as start_process,
 };
 use rspice_veriloga::canonical_ir::digital_progress::{DigitalProgress, blocks_without_progress};
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalProcessId, DigitalSignalId};
-#[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+#[cfg(digital_kernels)]
 use rspice_veriloga::digital_jit::{DigitalKernelScratch, DigitalProgram};
 
 /// `#0` resumptions of one time step after which the host asks whether a
@@ -651,10 +651,10 @@ pub struct DigitalHost {
     /// The plan's processes, tasks and functions compiled to machine code —
     /// what every activation runs — or why they could not be, which
     /// [`Self::prepare_start`] refuses with before anything runs.
-    #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+    #[cfg(digital_kernels)]
     program: Result<Arc<DigitalProgram>, String>,
     /// The compiled path's working set: storage, as [`Self::scratch`] is.
-    #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+    #[cfg(digital_kernels)]
     kernels: DigitalKernelScratch,
     /// System-task output, randomness, the monitor region and the finish
     /// request. Part of the host so a rejected trial's clone restore takes
@@ -890,11 +890,11 @@ impl DigitalHost {
             fired: Vec::new(),
             drained: Vec::new(),
             scratch: DigitalEvalScratch::new(),
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             program: rspice_veriloga::digital_jit::compile(&plan).map_err(|error| {
                 format!("its processes could not be compiled to machine code: {error}")
             }),
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             kernels: DigitalKernelScratch::new(),
             effects: HdlEffects::new(&plan),
             reverse_active: false,
@@ -1301,7 +1301,7 @@ impl DigitalHost {
 
     #[doc(hidden)]
     pub fn prepare_start(&mut self) -> Result<(), DigitalRunError> {
-        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        #[cfg(digital_kernels)]
         if let Err(detail) = &self.program {
             return Err(DigitalRunError::Compile {
                 detail: detail.clone(),
@@ -2150,7 +2150,7 @@ impl DigitalHost {
             plan: &self.plan,
             origin: CallOrigin::Process(process.id),
         };
-        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        #[cfg(digital_kernels)]
         let outcome = match &self.program {
             Ok(program) => match resume {
                 Some(state) => program.resume(
@@ -2175,7 +2175,7 @@ impl DigitalHost {
                 });
             }
         };
-        #[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
+        #[cfg(not(digital_kernels))]
         let outcome = match resume {
             Some(state) => resume_process(
                 &self.plan,
@@ -2711,9 +2711,9 @@ impl DigitalHost {
             };
             detach(net, list);
         }
-        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        #[cfg(digital_kernels)]
         self.kernels.recycle_terms(terms);
-        #[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
+        #[cfg(not(digital_kernels))]
         self.scratch.recycle_terms(terms);
     }
 

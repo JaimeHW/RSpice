@@ -52,9 +52,9 @@ impl Clone for DigitalHost {
             fired,
             drained,
             scratch,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             program,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             kernels,
             effects,
             reverse_active,
@@ -99,9 +99,9 @@ impl Clone for DigitalHost {
             fired: fired.clone(),
             drained: drained.clone(),
             scratch: scratch.clone(),
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             program: program.clone(),
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             kernels: kernels.clone(),
             effects: effects.clone(),
             reverse_active: *reverse_active,
@@ -158,9 +158,9 @@ impl Clone for DigitalHost {
             fired,
             drained,
             scratch: _,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
             program,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
                 kernels: _,
             effects,
             reverse_active,
@@ -205,9 +205,9 @@ impl Clone for DigitalHost {
             fired: source_fired,
             drained: source_drained,
             scratch: _,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
                 program: source_program,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
                 kernels: _,
             effects: source_effects,
             reverse_active: source_reverse_active,
@@ -217,7 +217,7 @@ impl Clone for DigitalHost {
         } = source;
         *checkpoint_failed = *source_checkpoint_failed;
         plan.clone_from(source_plan);
-        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        #[cfg(digital_kernels)]
         program.clone_from(source_program);
         store.clone_from(source_store);
         scheduler.clone_from(source_scheduler);

@@ -42,6 +42,17 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
         println!("cargo::rustc-link-arg-tests=--growable-table");
     }
+    // Digital processes compile to machine code on the two instruction sets
+    // with a backend, and in the browser to WebAssembly its worker installs.
+    println!("cargo::rustc-check-cfg=cfg(digital_kernels)");
+    let digital_native = native
+        && matches!(
+            env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+            Ok("x86_64" | "aarch64")
+        );
+    if digital_native || browser {
+        println!("cargo::rustc-cfg=digital_kernels");
+    }
     if env::var_os("CARGO_FEATURE_VERILOGA").is_some() {
         emit_veriloga_compiler_identity();
     }

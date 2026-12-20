@@ -212,9 +212,9 @@ impl DigitalHost {
             fired: _,
             drained: _,
             scratch: _,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
                 program: _,
-            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            #[cfg(digital_kernels)]
                 kernels: _,
             effects,
             reverse_active: _,
