@@ -30,6 +30,12 @@ pub(crate) struct AnalysisOutcome {
     pub hdl_failures: u32,
 }
 
+impl AnalysisOutcome {
+    pub(crate) fn skipped(&self) -> bool {
+        self.status == Status::Skipped
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct CheckSource {
     pub kind: &'static str,

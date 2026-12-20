@@ -1135,7 +1135,6 @@ fn run_recorded_deck(
             simulation_error = None;
             simulation_error_details = None;
         }
-        ctx.release_unrun_namespaces();
     }
     let stopped = if fatal {
         Some("design reported $fatal")
@@ -1143,6 +1142,9 @@ fn run_recorded_deck(
         simulation_error.as_deref()
     };
     ctx.checks.borrow_mut().close(stopped);
+    if fatal {
+        ctx.release_unrun_namespaces();
+    }
     ctx.record_unevaluated_measurements()?;
     if simulation_error.is_none() {
         if requested_mode {

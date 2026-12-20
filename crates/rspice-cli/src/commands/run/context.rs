@@ -885,7 +885,20 @@ impl<'a> RunContext<'a> {
     /// A testbench may end its own run. The remaining identities were never
     /// published, so they must not count as a missing exporter at finalization.
     pub(super) fn release_unrun_namespaces(&self) {
-        self.planned_output_ids.borrow_mut().clear();
+        let checks = self.checks.borrow();
+        let skipped = checks
+            .analyses
+            .iter()
+            .rev()
+            .take_while(|analysis| analysis.skipped());
+        let mut planned = self.planned_output_ids.borrow_mut();
+        for analysis in skipped {
+            if let Some(ids) = planned.get_mut(analysis.kind.as_str())
+                && ids.back().is_some_and(|id| id.tag() == analysis.id)
+            {
+                ids.pop_back();
+            }
+        }
     }
 
     pub(super) fn ensure_planned_namespaces_consumed(&self) -> Result<(), CliError> {

@@ -157,3 +157,37 @@ fn fatal_stops_only_its_variant_and_releases_the_unused_output() {
         }
     }
 }
+
+#[test]
+fn control_fatal_at_initialization_is_a_verification_failure() {
+    let dir = test_dir("control_fatal");
+    let deck = include_str!("fixtures/cli_release/fatal.cir")
+        .split(".tran")
+        .next()
+        .unwrap();
+    std::fs::write(
+        dir.join("fatal.cir"),
+        format!("{deck}.control\ntran 1n 15n\ntran 1n 18n\n.endc\n.end\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("trial.va"),
+        include_str!("fixtures/cli_release/trial.va").replace("#2 ", "#0 "),
+    )
+    .unwrap();
+    for extra in [&[][..], &["-o", "fatal.csv", "-f", "csv"]] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&*dir)
+            .args(["run", "fatal.cir", "--summary", "-"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["runs"][0]["accepted"], false);
+        assert_eq!(doc["runs"][0]["analyses"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["runs"][0]["hdl_failures"], 1);
+        assert_eq!(doc["hdl_diagnostics"][0]["severity"], "fatal");
+        assert_eq!(doc["hdl_diagnostics"][0]["time"], 0.0);
+    }
+}
