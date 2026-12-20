@@ -1,7 +1,7 @@
 //! A run receipt comes from preflight's concrete netlists and reservations.
 //! The solver never needs to materialize a coordinate again for reporting.
 use super::*;
-use publish::destinations::{Inventory, Role};
+use publish::destinations::{Inventory, Role, SourceStamp};
 use rspice_core::abort_signal::AbortSignal;
 use rspice_vocabulary::{canonical::CanonicalWriter, product::ContentDigest};
 use serde_json::{Value, json};
@@ -99,6 +99,7 @@ impl Plan {
 pub(super) struct Collector {
     runs: Vec<Value>,
     identities: Vec<ContentDigest>,
+    parsed: BTreeMap<PathBuf, ContentDigest>,
     settings: BTreeMap<ContentDigest, Value>,
     dynamic: BTreeSet<&'static str>,
     assertions: usize,
@@ -176,6 +177,8 @@ fn settings(
             "abstol":effective.tolerance,"reltol":conv.voltage_reltol,"residual_reltol":conv.residual_reltol,
             "voltage_abstol":conv.voltage_abstol,"current_abstol":conv.current_abstol,"charge_abstol":conv.charge_abstol,
             "gmin_initial":conv.gmin_initial,"pivot_tolerance":effective.matrix_pivot_tolerance,
+            "matrix_solver":effective.matrix_solver.map_or_else(matrix_solver, |backend|format!("{backend:?}").to_ascii_lowercase()),
+            "absolute_pivot_tolerance":effective.matrix_absolute_pivot_tolerance,
         },
         "seeds":{"deck":deck.options.seed,"monte_carlo":seeds,"hdl":effective.hdl.seed},
         "hdl":{"delay_select":format!("{:?}",effective.hdl.delay_select),
@@ -187,7 +190,41 @@ fn settings(
     })
 }
 
+fn text_digest(args: &RunArgs, text: &str) -> Result<ContentDigest, CliError> {
+    let mut sha = Sha256::new();
+    for part in text.as_bytes().chunks(64 * 1024) {
+        abort(args)?;
+        sha.update(part);
+    }
+    Ok(ContentDigest::from_bytes(sha.finalize().into()))
+}
+
 impl Collector {
+    /// Source replay shares these snapshots. Hash each file once per parsed
+    /// variant, never once per STEP coordinate or repeated library selection.
+    pub(super) fn sources(&mut self, deck: &Netlist, args: &RunArgs) -> Result<(), CliError> {
+        let mut observed = BTreeSet::new();
+        for dependency in deck.resolved_includes() {
+            abort(args)?;
+            let path = dependency.resolved_path();
+            if !observed.insert(path) {
+                continue;
+            }
+            let hash = text_digest(args, dependency.source())?;
+            if self
+                .parsed
+                .insert(path.to_owned(), hash)
+                .is_some_and(|previous| previous != hash)
+            {
+                return Err(CliError::InputReadError {
+                    path: path.to_owned(),
+                    source: std::io::Error::other("source changed between variants"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn capture(
         &mut self,
         deck: &Netlist,
@@ -333,7 +370,8 @@ impl Collector {
             "measurement_targets":self.targets,"efficiency":self.efficiency,
             "total":self.assertions.saturating_add(self.measurements).saturating_add(self.efficiency)});
         let root = Root::new(&args.input)?;
-        let dependencies = root.dependencies(args, inventory.sources, source)?;
+        let dependencies =
+            root.dependencies(args, config, inventory.sources, self.parsed, source)?;
         let files = config
             .source_paths()
             .map(|path| root.name(path))
@@ -428,6 +466,15 @@ fn overrides(args: &RunArgs, root: &Root) -> Value {
     })
 }
 
+fn matrix_solver() -> String {
+    match std::env::var("RSPICE_SOLVER") {
+        Ok(value) if value.eq_ignore_ascii_case("klu") => "klu",
+        Ok(value) if value.eq_ignore_ascii_case("faer") => "faer",
+        _ => "auto",
+    }
+    .into()
+}
+
 fn environment(config: &Config) -> Vec<String> {
     if config.isolated {
         return Vec::new();
@@ -493,38 +540,55 @@ impl Root {
     fn dependencies(
         &self,
         args: &RunArgs,
-        sources: BTreeSet<PathBuf>,
+        config: &Config,
+        sources: BTreeMap<PathBuf, SourceStamp>,
+        mut parsed: BTreeMap<PathBuf, ContentDigest>,
         source: &str,
     ) -> Result<Vec<Value>, CliError> {
         let mut files = BTreeSet::new();
         let mut seen = BTreeSet::new();
+        let root_hash = text_digest(args, source)?;
         if crate::commands::is_stdin(&args.input) {
-            files.insert((
-                "-".to_owned(),
-                Some(ContentDigest::from_bytes(
-                    Sha256::digest(source.as_bytes()).into(),
-                )),
-            ));
+            files.insert(("-".to_owned(), Some(root_hash), "text"));
+        } else {
+            let root = args
+                .input
+                .canonicalize()
+                .map_err(|source| CliError::InputReadError {
+                    path: args.input.clone(),
+                    source,
+                })?;
+            parsed.insert(root, root_hash);
         }
-        let mut buffer = vec![0u8; 64 * 1024];
-        for path in sources {
+        parsed.extend(config.source_digests.iter().cloned());
+        let mut buffer = Vec::new();
+        for (path, stamp) in sources {
             abort(args)?;
-            let resolved = match path.canonicalize() {
-                Ok(resolved) => resolved,
-                // Some source grammars reserve candidate spellings in addition
-                // to the selected dependency. Do not turn a missing candidate
-                // into a new admission failure.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    files.insert((self.name(&path), None));
-                    continue;
-                }
-                Err(source) => return Err(CliError::InputReadError { path, source }),
-            };
+            // Missing candidate spellings are not required inputs. A real
+            // input disappearing is always an error, never a null hash.
+            if !stamp.verify(&path)? && !parsed.contains_key(&path) {
+                files.insert((self.name(&path), None, "candidate"));
+                continue;
+            }
+            let resolved = path
+                .canonicalize()
+                .map_err(|source| CliError::InputReadError {
+                    path: path.clone(),
+                    source,
+                })?;
             if !seen.insert(resolved.clone()) {
                 continue;
             }
-            let (file, size) = crate::input_file::open(&resolved, usize::MAX)
-                .map_err(|e| e.into_cli_error(&path))?;
+            if let Some(hash) = parsed.get(&resolved).or_else(|| parsed.get(&path)) {
+                files.insert((self.name(&resolved), Some(*hash), "text"));
+                continue;
+            }
+            if buffer.is_empty() {
+                buffer.resize(64 * 1024, 0u8);
+            }
+            let (file, size) =
+                crate::input_file::open(&resolved, config.resources.max_external_data_bytes)
+                    .map_err(|e| e.into_cli_error(&path))?;
             let mut reader = file.take((size as u64).saturating_add(1));
             let mut hash = Sha256::new();
             let mut bytes = 0;
@@ -551,14 +615,16 @@ impl Root {
                     source: std::io::Error::other("dependency changed during preparation"),
                 });
             }
+            stamp.verify(&path)?;
             files.insert((
                 self.name(&resolved),
                 Some(ContentDigest::from_bytes(hash.finalize().into())),
+                "bytes",
             ));
         }
         Ok(files
             .into_iter()
-            .map(|(path, hash)| json!({"path":path,"sha256":hash}))
+            .map(|(path, hash, basis)| json!({"path":path,"sha256":hash,"basis":basis}))
             .collect())
     }
 }

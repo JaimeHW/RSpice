@@ -197,3 +197,36 @@ fn implicit_table_and_per_point_files_are_conditional_alternatives() {
     );
     assert_eq!(doc["runs"][0]["analyses"][0]["id"], "op-001");
 }
+
+#[test]
+fn digest_uses_decoded_snapshots_and_respects_separate_external_file_budget() {
+    let dir = common::test_dir("plan-sources");
+    let deck = "test\n.include part.inc\nR1 out 0 1k\n.op\n.end\n";
+    let part = "V1 out 0 1\n";
+    for (file, text) in [("amp.cir", deck), ("part.inc", part)] {
+        let bytes = "\u{feff}"
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    std::fs::write(
+        dir.join("ci.toml"),
+        "[resources]\nmax_external_data_bytes=1\n",
+    )
+    .unwrap();
+    let doc = json(&run(
+        &dir,
+        &["--config", "ci.toml", "run", "amp.cir", "--dry-run"],
+    ));
+    let files = doc["reproducibility"]["dependencies"].as_array().unwrap();
+    for (name, text) in [("amp.cir", deck), ("part.inc", part)] {
+        let file = files.iter().find(|file| file["path"] == name).unwrap();
+        assert_eq!(file["basis"], "text");
+        assert_eq!(
+            file["sha256"],
+            format!("{:x}", Sha256::digest(text.as_bytes()))
+        );
+    }
+}

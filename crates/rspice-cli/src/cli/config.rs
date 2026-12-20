@@ -42,6 +42,8 @@ pub struct Config {
     /// Files actually consumed while merging configuration, including aliases.
     #[serde(skip)]
     source_paths: Vec<PathBuf>,
+    #[serde(skip)]
+    pub(crate) source_digests: Vec<(PathBuf, rspice_vocabulary::product::ContentDigest)>,
     /// Avoid manufacturing a deck TEMP option for the built-in default.
     #[serde(skip)]
     pub(crate) temperature_supplied: bool,
@@ -253,6 +255,8 @@ struct ConfigLayer {
     resources: ResourceLayer,
     #[serde(skip)]
     source_paths: Vec<PathBuf>,
+    #[serde(skip)]
+    pub(crate) source_digests: Vec<(PathBuf, rspice_vocabulary::product::ContentDigest)>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -438,6 +442,16 @@ impl Config {
         {
             layer.source_paths.push(canonical);
         }
+        // The configuration layer was read before the run was dispatched.
+        // Preserve the identity of those exact bytes, never a later replacement.
+        use sha2::Digest as _;
+        let digest = rspice_vocabulary::product::ContentDigest::from_bytes(
+            sha2::Sha256::digest(content.as_bytes()).into(),
+        );
+        layer.source_digests.push((
+            layer.source_paths.first().unwrap_or(&absolute).clone(),
+            digest,
+        ));
         layer.source_paths.push(absolute);
         Ok(layer)
     }
@@ -480,6 +494,7 @@ impl Config {
     /// Apply one file layer; only the fields the file set are overridden.
     fn apply_layer(&mut self, layer: ConfigLayer) {
         self.source_paths.extend(layer.source_paths);
+        self.source_digests.extend(layer.source_digests);
         let sim = layer.simulation;
         if let Some(v) = sim.temperature {
             self.simulation.temperature = v;

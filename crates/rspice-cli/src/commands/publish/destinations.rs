@@ -59,8 +59,46 @@ struct State {
 /// receipt. A folded key need not be a readable name on every volume.
 #[derive(Default)]
 pub(crate) struct Inventory {
-    pub sources: std::collections::BTreeSet<PathBuf>,
+    pub sources: std::collections::BTreeMap<PathBuf, SourceStamp>,
     pub outputs: std::collections::BTreeMap<PathBuf, Role>,
+}
+
+/// Most inputs have retained, parsed text. For deferred files the registry
+/// can instead check that a candidate did not change or disappear while
+/// preflight was collecting the dependency graph.
+#[derive(PartialEq, Eq)]
+pub(crate) struct SourceStamp(Option<(u64, Option<std::time::SystemTime>)>);
+
+impl SourceStamp {
+    fn read(path: &Path) -> Result<Self, CliError> {
+        match path.metadata() {
+            Ok(metadata) => Ok(Self(Some((metadata.len(), metadata.modified().ok())))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self(None)),
+            Err(source) => Err(CliError::InputReadError {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+    pub fn verify(&self, path: &Path) -> Result<bool, CliError> {
+        if self != &Self::read(path)? {
+            return Err(CliError::InputReadError {
+                path: path.to_owned(),
+                source: std::io::Error::other("dependency changed during preparation"),
+            });
+        }
+        Ok(self.0.is_some())
+    }
+}
+
+impl Inventory {
+    fn observe(&mut self, source: &Path) -> Result<(), CliError> {
+        if !self.sources.contains_key(source) {
+            self.sources
+                .insert(source.to_owned(), SourceStamp::read(source)?);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -396,7 +434,7 @@ impl Destinations {
         let mut state = self.lock()?;
         state.index(&source_key, false)?;
         if let Some(inventory) = &mut state.inventory {
-            inventory.sources.insert(source.to_owned());
+            inventory.observe(source)?;
         }
         let conflict_role = state.paths.get(&source_key).or_else(|| {
             state
@@ -433,7 +471,7 @@ impl Destinations {
         let mut state = self.lock()?;
         state.index(&source_key, false)?;
         if let Some(inventory) = &mut state.inventory {
-            inventory.sources.insert(source.to_owned());
+            inventory.observe(source)?;
         }
         if let Some(role) = state.paths.get(&source_key).or_else(|| {
             state
@@ -549,4 +587,18 @@ pub(crate) fn claim_deck_output(path: &Path, role: Role) -> Result<(), CliError>
 
 pub(crate) fn claim_checkpoint(path: &Path) -> Result<(), CliError> {
     current().map_or(Ok(()), |registry| registry.claim(path, Role::CHECKPOINT))
+}
+
+#[cfg(test)]
+#[test]
+fn dependency_disappearance_or_size_change_invalidates_observation() {
+    let path =
+        std::env::temp_dir().join(format!("rspice-inventory-{}-stamp.inc", std::process::id()));
+    std::fs::write(&path, "first").unwrap();
+    let stamp = SourceStamp::read(&path).unwrap();
+    assert!(stamp.verify(&path).unwrap());
+    std::fs::write(&path, "changed").unwrap();
+    assert!(stamp.verify(&path).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(stamp.verify(&path).is_err());
 }

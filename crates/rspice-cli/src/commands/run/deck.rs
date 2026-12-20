@@ -425,9 +425,12 @@ pub(super) fn preflight_deck(
     args: &RunArgs,
     config: &Config,
     run_label: Option<&str>,
-    inventory: Option<&mut receipt::Collector>,
+    mut inventory: Option<&mut receipt::Collector>,
 ) -> Result<DeckPreflight, CliError> {
     validate_step_frontend_compatibility(netlist, args)?;
+    if let Some(collector) = inventory.as_deref_mut() {
+        collector.sources(netlist, args)?;
+    }
 
     let resource_limits = config.resources.limits();
     let canonical_plan =

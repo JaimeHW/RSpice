@@ -432,6 +432,16 @@ contribute a digest without disclosing their text. A completed summary's
 transient stores keep their own digests in `stores`. Request the plan or a
 summary to enable hashing.
 
+Use an immutable input directory for the lifetime of the job. For each
+dependency, `basis: "text"` hashes the decoded UTF-8 source as parsed,
+including the complete source of a selected library section. This can
+differ from a checksum of the original file for UTF-16 or BOM-prefixed
+sources. `basis: "bytes"` hashes a deferred external file at preflight
+under the external data budget. `basis: "candidate"` with a null digest
+identifies an absent search candidate. The CLI checks for disappearance
+and changes in size or modification time during preparation. It cannot
+detect every concurrent edit to a file opened later by the engine.
+
 ### `run` flag reference
 
 Output and reports:
