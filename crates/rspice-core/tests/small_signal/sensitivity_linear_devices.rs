@@ -241,6 +241,44 @@ fn analytic_device_solves_consume_the_shared_run_budget() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn multiple_passive_selectors_share_one_adjoint_run() {
+    for sweep in ["", " AC LIN 3 1 10"] {
+        let netlist = Netlist::parse(&format!(
+            "Shared adjoint\nI1 0 out DC 1 AC 1\nR1 out 0 3\nR2 out 0 3\nR3 out 0 3\n.sens V(out) R1 R2 R3{sweep}\n.end\n"
+        ))
+        .unwrap();
+        let run = |budget| {
+            let mut config = SimulationConfig::default();
+            config.resource_limits.max_batch_runs = budget;
+            config.convergence_config.gmin_target = 0.0;
+            config.convergence_config.junction_gmin_target = 0.0;
+            Engine::try_new(config)
+                .unwrap()
+                .run_sensitivity_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+        };
+        assert!(matches!(
+            run(1),
+            Err(SimulationError::ResourceLimit(limit))
+                if limit.resource == ResourceKind::BatchRuns && limit.requested == 2
+        ));
+        let result = run(2).unwrap();
+        for name in ["R1", "R2", "R3"] {
+            match &result {
+                SensitivityCardResult::Dc(dc) => {
+                    close(dc.get(name).unwrap().absolute.into(), (1.0 / 9.0).into());
+                }
+                SensitivityCardResult::Ac(ac) => {
+                    for &derivative in &ac.get(name).unwrap().absolute {
+                        close(derivative, (1.0 / 9.0).into());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn terminal_meter_sensitivity_follows_its_materialized_connections() {
     use rspice_core::netlist::TerminalCurrentProbe;
     for sweep in ["", " AC LIN 1 1 1"] {

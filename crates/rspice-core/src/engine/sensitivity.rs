@@ -3679,7 +3679,9 @@ impl Engine {
         progress.report(0.1)?;
         let nominal = progress.stage(0.1, 0.2);
         let abort: &dyn AbortSignal = &nominal;
-        let mut runs = 0;
+        // The nominal sweep already passed admission above. Sharing its
+        // solution with the grouped adjoint still charges both runs.
+        let mut runs = 1;
         let (output_name, nominal_output, mut linear_rows) = if let Some(batch) = self
             .linear_device_sensitivities(
                 &flat,
@@ -3691,7 +3693,6 @@ impl Engine {
             )? {
             (batch.output, batch.nominal, batch.derivatives)
         } else {
-            runs = 1;
             let results = self.run_ac_with_abort(&flat, frequencies, abort)?;
             let nominal = Self::ac_sensitivity_outputs(&results, &output, frequencies, abort)?;
             let name = Self::sensitivity_output_name(&output, |node| {
