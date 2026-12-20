@@ -3447,6 +3447,66 @@ fn a_nested_dc_sweep_publishes_every_authored_sweep_variable() {
 }
 
 #[test]
+fn dc_observables_preserve_module_case_distinctions_and_spice_aliases() {
+    use crate::circuit::{ModuleOpQuantity, ModuleOpReport};
+    use crate::engine::DcSweepPointResult;
+    let point = |row: usize, quantities: &[(&str, f64)]| {
+        let mut result = operating_point_result();
+        let resistor = if row == 0 { "I(R1)" } else { "i(r1)" };
+        result.dc_observables = vec![(resistor.into(), row as f64)];
+        let mut module = ModuleOpReport {
+            module: "pair".into(),
+            quantities: Vec::new(),
+        };
+        for &(name, value) in quantities {
+            result.push_dc_observable(format!("X1:{name}"), value);
+            module.quantities.push(ModuleOpQuantity {
+                name: name.into(),
+                value,
+                units: "S".into(),
+                description: String::new(),
+            });
+        }
+        DcSweepPointResult {
+            sweep_value: row as f64,
+            result,
+            device_op_report: DeviceOpReport {
+                entries: vec![DeviceOpEntry::module("X1".into(), module)],
+            },
+        }
+    };
+    let points = [
+        point(0, &[("gm", 1.), ("GM", 2.)]),
+        point(1, &[("GM", 3.), ("gm", 4.)]),
+        point(2, &[("gm", 5.)]),
+    ];
+    let document = AnalysisResultDocument::from_nested_dc_sweep(
+        instance(AnalysisKind::Dc),
+        &[DcSweepAxisDocument {
+            name: "v1".into(),
+            unit: SignalUnit::Volt,
+            value_count: points.len(),
+        }],
+        &points,
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    let ResultPayload::Dc(payload) = document.payload() else {
+        panic!("expected DC payload");
+    };
+    let columns = &payload.observables;
+    assert_eq!(
+        columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["I(R1)", "X1:gm", "X1:GM", "i(r1)"]
+    );
+    assert_eq!(columns[0].values, [Some(0.), Some(1.), Some(2.)]);
+    assert_eq!(columns[1].values, [Some(1.), Some(4.), Some(5.)]);
+    assert_eq!(columns[2].values, [Some(2.), Some(3.), None]);
+    assert_eq!(columns[3].values, columns[0].values);
+}
+
+#[test]
 fn a_declared_dc_grid_that_does_not_match_the_result_is_refused() {
     let engine = Engine::new(SimulationConfig::default());
     let netlist = Netlist::parse("DC sweep\nV1 in 0 DC 0\nR1 in 0 1k\n.dc V1 0 1 0.5\n.end\n")

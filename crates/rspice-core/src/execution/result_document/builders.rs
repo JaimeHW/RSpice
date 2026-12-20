@@ -15,7 +15,7 @@
 mod dc;
 mod frequency_table;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use num_complex::Complex64;
 
@@ -823,39 +823,46 @@ impl AnalysisResultDocument {
         }
         signals.append(&mut instance_currents);
 
-        let mut observable_names: Vec<String> = Vec::new();
-        for point in points {
-            for (name, _) in &point.result.dc_observables {
-                if !observable_names.iter().any(|known| known == name) {
-                    observable_names.push(name.clone());
-                }
-            }
-        }
         let reports = points
             .iter()
             .map(|point| &point.device_op_report)
             .collect::<Vec<_>>();
         let units = report_units(&reports);
-        let mut observables = Vec::with_capacity(observable_names.len());
-        for name in observable_names {
-            let mut values = Vec::with_capacity(point_count);
-            for point in points {
-                let value = point.result.try_dc_observable_named(&name);
-                if let Some(value) = value
-                    && !value.is_finite()
-                {
+        // Transpose each published row directly, preserving first-seen column
+        // order. The exact spelling matters for a module declaring both gm
+        // and GM. A case-insensitive lookup could copy one into both columns.
+        let mut slots = HashMap::new();
+        let mut observables = Vec::new();
+        for (row, point) in points.iter().enumerate() {
+            for (name, value) in &point.result.dc_observables {
+                if !value.is_finite() {
                     return Err(source_error(
                         LOCATION,
                         format!("observable '{name}' is {value}"),
                     ));
                 }
-                values.push(value);
+                let column = *slots.entry(name.as_str()).or_insert_with(|| {
+                    let index = observables.len();
+                    observables.push(NamedObservableSeries {
+                        unit: units.column_units(name).map(ModuleVariableUnits::unit),
+                        name: name.clone(),
+                        values: vec![None; point_count],
+                    });
+                    index
+                });
+                observables[column].values[row].get_or_insert(*value);
             }
-            observables.push(NamedObservableSeries {
-                unit: units.column_units(&name).map(ModuleVariableUnits::unit),
-                name,
-                values,
-            });
+        }
+        // SPICE spellings can change case when a coordinate rebuilds the
+        // deck. Only gaps in non-module columns need the folded lookup.
+        for series in &mut observables {
+            if series.unit.is_none() {
+                for (value, point) in series.values.iter_mut().zip(points) {
+                    if value.is_none() {
+                        *value = point.result.try_dc_observable_named(&series.name);
+                    }
+                }
+            }
         }
 
         let device_states = device_states_from_reports(
