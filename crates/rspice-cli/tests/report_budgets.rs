@@ -45,7 +45,7 @@ fn assert_limit_at(output: &Output, limit: usize, analysis: &str) {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let fatal: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let fatal = common::error_after_warnings(output, &[]);
     assert_eq!(fatal["error"]["resource"], "result_values");
     assert_eq!(fatal["error"]["limit"], limit);
     assert!(fatal["error"]["requested"].as_u64().unwrap() > limit as u64);
@@ -273,6 +273,8 @@ fn corner_runs_share_the_aggregate_report_budget() {
         let flags = ["--corners", names.as_str(), "--jobs", jobs];
         let exact = run(&source, 540, &flags);
         assert!(exact.status.success(), "{exact:?}");
-        assert_report_limit(&run(&source, 500, &flags), 500);
+        let failure = run(&source, 500, &flags);
+        common::error_after_warnings(&failure, &["NOMINAL_CORNERS"]);
+        assert_report_limit(&failure, 500);
     }
 }

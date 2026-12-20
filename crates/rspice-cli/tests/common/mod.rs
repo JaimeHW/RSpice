@@ -244,6 +244,37 @@ pub fn passed(output: &Output) {
     );
 }
 
+/// Require one final typed error preceded only by correlated diagnostics.
+#[allow(dead_code)]
+pub fn error_after_warnings(output: &Output, expected: &[&str]) -> serde_json::Value {
+    let records = std::str::from_utf8(&output.stderr)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let (error, warnings) = records.split_last().expect("a final diagnostic");
+    assert!(error["run_id"].as_str().is_some_and(|id| !id.is_empty()));
+    for warning in warnings {
+        assert_eq!(warning["schema"], "rspice.diagnostic", "{warning}");
+        assert!(warning["diagnostic"]["code"].is_string(), "{warning}");
+        assert!(warning.get("error").is_none(), "{warning}");
+        assert_eq!(warning["run_id"], error["run_id"]);
+        assert_eq!(warning["tool"], error["tool"]);
+    }
+    for code in expected {
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w["diagnostic"]["code"] == *code)
+                .count(),
+            1,
+            "{records:?}"
+        );
+    }
+    assert_eq!(error["error"]["exit_code"], output.status.code().unwrap());
+    error.clone()
+}
+
 /// The one JSON diagnostic document a failing `--error-format json` run
 /// wrote to stderr.
 #[allow(dead_code)]

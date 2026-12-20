@@ -391,8 +391,11 @@ fn assert_times_out(deck: &std::path::Path, source: &str, execution_can_start: b
         "{source}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    // A parser warning can precede the deadline even with --quiet. It
+    // remains a separate JSON line with the same invocation identity.
+    let error = common::error_after_warnings(&output, &[]);
     assert_eq!(error["error"]["category"], "timeout", "{source}: {error}");
+    assert_eq!(error["error"]["code"], "timed_out");
     assert_eq!(error["error"]["exit_code"], 124);
     // An empty stdout means no run existed to summarize: the deadline came
     // during parsing, and the process-level JSON error is the
@@ -407,6 +410,7 @@ fn assert_times_out(deck: &std::path::Path, source: &str, execution_can_start: b
         );
         let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(summary["status"], "timed_out", "{source}: {summary}");
+        assert_eq!(summary["run_id"], error["run_id"]);
     }
 }
 
