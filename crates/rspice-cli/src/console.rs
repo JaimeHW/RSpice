@@ -4,9 +4,9 @@ use crate::cli::CliError;
 use rspice_core::config::{HdlOutputRecord, HdlOutputSink, HdlSeverity, HdlStream};
 use std::collections::BTreeMap;
 use std::fmt::Arguments;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub(crate) fn line(arguments: Arguments<'_>) -> Result<(), CliError> {
@@ -50,6 +50,30 @@ pub(crate) fn write_json(
         .map_err(|error| CliError::output_error(Path::new("stdout"), error))
 }
 
+/// Sink callbacks cannot return errors. Preserve the first failed delivery
+/// until the run can combine it with any verification failure.
+#[derive(Debug, Default)]
+pub(crate) struct HdlOutput {
+    error: Mutex<Option<CliError>>,
+}
+
+impl HdlOutput {
+    fn failed(&self, error: CliError) {
+        self.error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(error);
+    }
+
+    pub(crate) fn check_delivery(&self) -> Result<(), CliError> {
+        self.error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map_or(Ok(()), Err)
+    }
+}
+
 /// The console of the run's HDL designs.
 ///
 /// Records arrive at each accepted point, in emission order, and are written
@@ -60,7 +84,9 @@ pub(crate) fn write_json(
 /// ends. The same rendering is kept as the transcript `<run>.hdl.log`.
 #[derive(Debug, Default)]
 pub(crate) struct HdlConsole {
-    stdout_is_payload: AtomicBool,
+    stdout_is_payload: bool,
+    output: std::sync::Arc<HdlOutput>,
+    stdout: Mutex<Option<BufWriter<io::Stdout>>>,
     /// `$error` and `$fatal` reports, which fail the process (exit 3).
     failures: AtomicU32,
     /// `$fatal` reports, each of which ends its deck's run.
@@ -124,8 +150,50 @@ fn byte_size(bytes: usize) -> String {
 }
 
 impl HdlConsole {
-    pub(crate) fn set_stdout_is_payload(&self, payload: bool) {
-        self.stdout_is_payload.store(payload, Ordering::Relaxed);
+    pub(crate) fn new(output: std::sync::Arc<HdlOutput>, stdout_is_payload: bool) -> Self {
+        Self {
+            output,
+            stdout_is_payload,
+            ..Self::default()
+        }
+    }
+
+    fn stdout(&self, text: &str) {
+        let mut pending = self
+            .stdout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stream = pending.get_or_insert_with(|| {
+            let stdout = io::stdout();
+            // An interactive bench must deliver prompts immediately, including
+            // writes without a terminating newline.
+            let capacity = if stdout.is_terminal() { 0 } else { 64 << 10 };
+            BufWriter::with_capacity(capacity, stdout)
+        });
+        let result = stream.write_all(text.as_bytes()).and_then(|_| {
+            if stream.capacity() == 0 {
+                stream.flush()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            self.output
+                .failed(CliError::output_error(Path::new("stdout"), error));
+        }
+    }
+
+    pub(crate) fn flush(&self) {
+        let mut pending = self
+            .stdout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(stream) = pending.as_mut()
+            && let Err(error) = stream.flush()
+        {
+            self.output
+                .failed(CliError::output_error(Path::new("stdout"), error));
+        }
     }
 
     /// How many `$error` and `$fatal` reports the designs made.
@@ -165,11 +233,23 @@ impl HdlConsole {
     }
 
     fn stderr(&self, text: &str) {
-        if crate::observability::machine_diagnostics() {
-            crate::observability::diagnostic("hdl", None, text);
+        self.flush();
+        let mut err = io::stderr().lock();
+        let result = if crate::observability::machine_diagnostics() {
+            writeln!(
+                err,
+                "{}",
+                crate::observability::envelope(
+                    "rspice.diagnostic",
+                    serde_json::json!({"diagnostic": {"code": "hdl", "line": null, "message": text}}),
+                )
+            )
         } else {
-            let mut err = io::stderr().lock();
-            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+            err.write_all(text.as_bytes())
+        };
+        if let Err(error) = result.and_then(|_| err.flush()) {
+            self.output
+                .failed(CliError::output_error(Path::new("stderr"), error));
         }
     }
 
@@ -254,13 +334,11 @@ impl HdlConsole {
 
 impl HdlOutputSink for HdlConsole {
     fn emit(&self, record: &HdlOutputRecord) {
+        use std::borrow::Cow;
         let (text, to_stderr) = match &record.stream {
-            HdlStream::Stdout => (
-                record.text.clone(),
-                self.stdout_is_payload.load(Ordering::Relaxed),
-            ),
+            HdlStream::Stdout => (Cow::Borrowed(record.text.as_str()), self.stdout_is_payload),
             // A design's writes to standard error stay there.
-            HdlStream::Stderr => (record.text.clone(), true),
+            HdlStream::Stderr => (Cow::Borrowed(record.text.as_str()), true),
             // File writes land in their files, not the console.
             HdlStream::File { .. } => return,
             HdlStream::Diagnostic { severity } => {
@@ -295,7 +373,7 @@ impl HdlOutputSink for HdlConsole {
                 }
                 let task = record.origin.report_name(*severity);
                 (
-                    format!("{task} {}: {}\n", located(record), record.text),
+                    Cow::Owned(format!("{task} {}: {}\n", located(record), record.text)),
                     true,
                 )
             }
@@ -316,16 +394,13 @@ impl HdlOutputSink for HdlConsole {
                         self.failures.load(Ordering::Relaxed)
                     ));
                 }
-                (text, true)
+                (Cow::Owned(text), true)
             }
         };
         if to_stderr {
             self.stderr(&text);
         } else {
-            // A closed stdout is reported by the command's own next write;
-            // the sink has no error channel.
-            let mut out = io::stdout().lock();
-            let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            self.stdout(&text);
         }
         self.record(&text);
     }

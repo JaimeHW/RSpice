@@ -704,6 +704,10 @@ pub struct RunArgs {
     #[arg(skip)]
     pub(crate) hdl_run_files: Option<rspice_core::config::HdlRunFiles>,
 
+    /// HDL output failures shared by every worker and checked before publication.
+    #[arg(skip)]
+    pub(crate) hdl_output: std::sync::Arc<crate::console::HdlOutput>,
+
     /// Shared by the engines of every variant, in the invocation summary.
     #[arg(skip)]
     pub(crate) warnings: crate::commands::warnings::RunWarnings,

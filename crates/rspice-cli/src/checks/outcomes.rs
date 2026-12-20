@@ -186,6 +186,7 @@ impl RunChecks {
     /// the solver produced its first point. The cap on diagnostic retention
     /// must never cap the failure count.
     pub fn capture_hdl(&mut self, console: &crate::console::HdlConsole) {
+        console.flush();
         let records = console.take_diagnostics();
         let new_failures = console.failures().saturating_sub(self.hdl_failures);
         self.hdl_failures += new_failures;

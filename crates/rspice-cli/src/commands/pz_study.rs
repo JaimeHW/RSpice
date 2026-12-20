@@ -39,8 +39,8 @@ pub fn execute(args: PzStudyArgs, config: &Config, quiet: bool) -> Result<(), Cl
         return Err(invalid("pz-study does not execute .control scripts"));
     }
 
-    let console = std::sync::Arc::<crate::console::HdlConsole>::default();
-    console.set_stdout_is_payload(true);
+    let delivery = std::sync::Arc::new(crate::console::HdlOutput::default());
+    let console = std::sync::Arc::new(crate::console::HdlConsole::new(delivery.clone(), true));
     let mut base = config.core_simulation_config();
     base.hdl.output = Some(console.clone());
     if !crate::commands::is_stdin(&args.input) {
@@ -71,6 +71,7 @@ pub fn execute(args: PzStudyArgs, config: &Config, quiet: bool) -> Result<(), Cl
             ),
         });
     }
+    delivery.check_delivery()?;
     let poles = !matches!(analysis_type, PoleZeroAnalysisType::ZerosOnly);
     let zeros = !matches!(analysis_type, PoleZeroAnalysisType::PolesOnly);
     report(&study, poles, zeros, args.json)

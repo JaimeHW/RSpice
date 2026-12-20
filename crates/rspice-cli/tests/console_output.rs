@@ -207,6 +207,28 @@ fn reject_competing_or_multi_table_streams_before_any_publication() {
 }
 
 #[test]
+fn quiet_bench_output_propagates_a_broken_pipe_even_without_a_later_console_write() {
+    let dir = common::test_dir("hdl_pipe");
+    std::fs::write(
+        dir.join("mixed.cir"),
+        include_str!("fixtures/cli_release/mixed.cir"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("talker.va"),
+        include_str!("fixtures/cli_release/talker.va"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("prior.json"), "previous").unwrap();
+    let out = closed_stdout(&dir, &["run", "mixed.cir", "-q", "--summary", "prior.json"]);
+    assert_io_error(&out);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prior.json")).unwrap(),
+        "previous"
+    );
+}
+
+#[test]
 fn machine_timing_and_hdl_records_leave_the_payload_parseable() {
     let directory = common::test_dir("machine_streams");
     std::fs::write(

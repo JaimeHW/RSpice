@@ -610,6 +610,7 @@ fn publish_run_reports(
 ) -> Result<(), CliError> {
     let transaction = publish::begin()?;
     write_timings(true)?;
+    args.hdl_output.check_delivery()?;
     let resource_limits = config.resources.limits();
     let assertions = reports
         .iter()

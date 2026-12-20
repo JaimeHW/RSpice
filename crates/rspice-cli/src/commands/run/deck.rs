@@ -639,8 +639,10 @@ pub(super) fn build_observed_engine(
 ) -> Result<(Engine, std::sync::Arc<crate::console::HdlConsole>), CliError> {
     // Only the engine executing this coordinate owns this sink. Compiler
     // and solver workers inherit the same Arc through the core config.
-    let console = std::sync::Arc::<crate::console::HdlConsole>::default();
-    console.set_stdout_is_payload(stdout_payload(args));
+    let console = std::sync::Arc::new(crate::console::HdlConsole::new(
+        args.hdl_output.clone(),
+        stdout_payload(args),
+    ));
     let mut resolved = build_sim_config(args, config, netlist);
     resolved.hdl.output = Some(console.clone());
     let compiler = args.warnings.clone();
