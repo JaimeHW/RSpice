@@ -918,6 +918,10 @@ stderr stays machine-readable.
   directory; configured include and library paths also apply. The circuit
   supplies devices, models, options, measurements and saves. Analysis cards and
   control scripts in it are refused, because the study owns the task graph.
+- Study tasks cannot retain `.MEAS OP` or continuous measurement collections
+  such as `.MEAS TRAN_CONT`. Preparation rejects these cards. To collect
+  them, include the corresponding analysis card in the deck and use
+  `rspice run divider.cir --meas-file measurements.json`.
 - `analysis` uses the typed representation the RSpice application executes.
   `Pac`, `Pxf`, `Pnoise` and `Pstb` tasks also need a matching `periodic` object
   with `kind` and complete `settings`. Bind a sweep, corner or Monte Carlo
@@ -980,22 +984,10 @@ the including file, then through the declared search paths and configured
 the source. Check the selected module and artifact digest in `models.bindings`
 and source closure in `models.sources` in the plan.
 
-### Inspect and export a retained task
+### Results and task outcomes
 
-For a single graph, use the results file directly. For an axis, select
-one point's file using the index. Use the exact task ID as the section.
-
-```sh
-rspice results inspect results.json --json
-rspice convert results.json response.csv --section response --to csv
-```
-
-Use `--section` for a document with several tasks. Operating point, one-axis
-DC sweeps, transient, AC and noise tasks can supply sampled tables for
-`raw`, `ascii`, `csv`, `tsv`, `json` and `hdf5` conversion. Inspect the
-section status, available signals and fidelity first. Conversion omits
-native metadata and event streams. Retained study results cannot supply
-`results measure` with a remeasurable waveform.
+See [Exporting a saved study task](#exporting-a-saved-study-task) to inspect
+and convert a retained result or one point from a study index.
 
 The results document embeds the typed study, the preparation report, the exact
 netlist each executed task used, and the retained typed results with their native
