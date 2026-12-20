@@ -1277,21 +1277,6 @@ fn translate_reactive(
 /// The speed the code models' lines propagate at, in m/s.
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
-/// `tline`: the native line of impedance `z` and delay l/c0 between the two
-/// hybrid ports, lossless without attenuation.
-///
-/// With attenuation `a` (dB per unit length), the line is the one ngspice's
-/// AC implies: propagation α + jω/c0 with α = a·ln10/40 nepers per unit
-/// length, and the real impedance `z`. That is a distortionless line,
-/// R = αz, G = α/z, L = z/c0 and C = 1/(z·c0) per unit length, and it runs
-/// as one in every analysis. ngspice's own operating point and transient
-/// ignore `a`: they are the lossless line's. A negative `a` is a gain no
-/// passive line has, and stays on the code model.
-///
-/// ngspice's own transient couples the two ends instantly before one time of
-/// flight and reads its history at or after t − τ without interpolating; the
-/// native line does neither. A line whose voltage-sense ports are not its
-/// own terminals is no line, and is refused.
 /// The impedance of the line a translated `delay` launches its input into,
 /// through a resistor of the same value: low, so a node shunt the deck sets
 /// draws next to nothing through it.
@@ -1381,6 +1366,21 @@ fn translate_delay(
     Ok(true)
 }
 
+/// `tline`: the native line of impedance `z` and delay l/c0 between the two
+/// hybrid ports, lossless without attenuation.
+///
+/// With attenuation `a` (dB per unit length), the line is the one ngspice's
+/// AC implies: propagation α + jω/c0 with α = a·ln10/40 nepers per unit
+/// length, and the real impedance `z`. That is a distortionless line,
+/// R = αz, G = α/z, L = z/c0 and C = 1/(z·c0) per unit length, and it runs
+/// as one in every analysis. ngspice's own operating point and transient
+/// ignore `a`: they are the lossless line's. A negative `a` is a gain no
+/// passive line has, and stays on the code model.
+///
+/// ngspice's own transient couples the two ends instantly before one time of
+/// flight and reads its history at or after t − τ without interpolating; the
+/// native line does neither. A line whose voltage-sense ports are not its
+/// own terminals is no line, and is refused.
 fn translate_tline(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
