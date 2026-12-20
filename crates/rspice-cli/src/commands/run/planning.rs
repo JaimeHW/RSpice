@@ -31,8 +31,9 @@ impl PreparedDeck {
         config: &Config,
         multi_run: bool,
         run_label: Option<&str>,
+        mut inventory: Option<&mut receipt::Collector>,
     ) -> Result<PreflightedDeck, CliError> {
-        let check = |netlist: &Netlist, args: &RunArgs, label: Option<&str>| {
+        let mut check = |netlist: &Netlist, args: &RunArgs, label: Option<&str>| {
             if multi_run
                 && netlist
                     .options
@@ -47,7 +48,7 @@ impl PreparedDeck {
             }
             super::bias_files::check_destinations(netlist, args)?;
             super::wave_files::check_destinations(netlist, args)?;
-            preflight_deck(netlist, args, config, label)
+            preflight_deck(netlist, args, config, label, inventory.as_deref_mut())
         };
         match self {
             Self::Single(netlist) => {

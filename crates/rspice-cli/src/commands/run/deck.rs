@@ -400,7 +400,7 @@ pub(super) fn reserve_outputs(
     let qualified = label.map(|label| tag_output_path(base, &sanitize_run_tag(label)));
     let base = qualified.as_deref().unwrap_or(base);
     let multi = coordinate || netlist.analyses.len() > 1 || !netlist.fft_analyses.is_empty();
-    if !multi && (label.is_some() || args.selected_corner.is_some()) {
+    if !multi && (label.is_some() || args.selected_corner.is_some() || args.summary.is_some()) {
         registry.reserve(base, publish::destinations::Role::RESULT)?;
     }
     for id in analyses {
@@ -425,6 +425,7 @@ pub(super) fn preflight_deck(
     args: &RunArgs,
     config: &Config,
     run_label: Option<&str>,
+    inventory: Option<&mut receipt::Collector>,
 ) -> Result<DeckPreflight, CliError> {
     validate_step_frontend_compatibility(netlist, args)?;
 
@@ -476,6 +477,19 @@ pub(super) fn preflight_deck(
                 args.tran_stop,
             )?;
         }
+        if let Some(collector) = inventory {
+            collector.capture(
+                netlist,
+                args,
+                config,
+                run_label,
+                None,
+                canonical_plan
+                    .analyses()
+                    .iter()
+                    .map(|analysis| analysis.id()),
+            )?;
+        }
         return Ok(DeckPreflight {
             runs: 1,
             coordinates: Vec::new(),
@@ -489,6 +503,16 @@ pub(super) fn preflight_deck(
             registry.reserve(&manifest, publish::destinations::Role::RESULT)?;
         }
         let tagged = run_label.map(|name| tag_output_path(base, &sanitize_run_tag(name)));
+        if canonical_plan.axes().len() == 1
+            && step_analysis_signature(netlist).is_empty()
+            && netlist.control_script.is_none()
+        {
+            // Implicit OP can publish one table after all solved schemas agree.
+            registry.reserve(
+                tagged.as_deref().unwrap_or(base),
+                publish::destinations::Role::RESULT,
+            )?;
+        }
         registry.reserve(
             &conditional_step_schema_path(tagged.as_deref().unwrap_or(base)),
             publish::destinations::Role::RESULT,
@@ -511,6 +535,7 @@ pub(super) fn preflight_deck(
         args,
         run_label,
         output.as_deref(),
+        inventory,
     )?;
     Ok(DeckPreflight {
         runs: materializer.len(),
@@ -655,7 +680,11 @@ pub(super) fn build_observed_engine(
     Ok((engine, console))
 }
 
-fn build_sim_config(args: &RunArgs, config: &Config, netlist: &Netlist) -> SimulationConfig {
+pub(super) fn build_sim_config(
+    args: &RunArgs,
+    config: &Config,
+    netlist: &Netlist,
+) -> SimulationConfig {
     let mut base = config.core_simulation_config();
     // CLI plusargs precede the deck's. Explicit timing settings are applied
     // after the deck, even when the caller requests the built-in value.

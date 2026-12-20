@@ -149,15 +149,7 @@ impl RunChecks {
             item.reason = Some(reason);
             return;
         }
-        let analysis = match item.kind.as_str() {
-            "op" => Some(AssertAnalysis::Op),
-            "tran" => Some(AssertAnalysis::Tran),
-            "dc" => Some(AssertAnalysis::Dc),
-            _ => None,
-        };
-        let required = analysis.map_or_else(Vec::new, |kind| {
-            rspice_core::analysis::applicable_assertions(deck, kind)
-        });
+        let required = required_assertions(deck, &item.kind);
         item.inapplicable_assertions = deck.assertions.len() - required.len();
         let mut missing = unaccounted(
             required.iter().map(|card| card.name.as_str()),
@@ -165,14 +157,7 @@ impl RunChecks {
         )
         .map(|name| format!("{} missing assertion {name}", item.id))
         .collect::<Vec<_>>();
-        let required = deck.measurements.iter().filter(|card| {
-            let tag = card
-                .analysis
-                .strip_suffix("_CONT")
-                .unwrap_or(&card.analysis);
-            tag.eq_ignore_ascii_case(&item.kind)
-                || (item.kind == "tran" && tag.eq_ignore_ascii_case("fft"))
-        });
+        let required = required_measurements(deck, &item.kind);
         missing.extend(
             unaccounted(
                 required.map(|card| card.name.as_str()),
@@ -309,6 +294,33 @@ impl RunChecks {
             && self.assertions.iter().all(|row| !fails(&row.report))
             && self.efficiency.iter().all(|row| row.error.is_none())
     }
+}
+
+/// The same requirements are used for admission receipts and verdicts.
+pub(crate) fn required_assertions<'a>(
+    deck: &'a Netlist,
+    kind: &str,
+) -> Vec<&'a rspice_core::netlist::AssertStatement> {
+    let analysis = match kind {
+        "op" => AssertAnalysis::Op,
+        "tran" => AssertAnalysis::Tran,
+        "dc" => AssertAnalysis::Dc,
+        _ => return Vec::new(),
+    };
+    rspice_core::analysis::applicable_assertions(deck, analysis)
+}
+
+pub(crate) fn required_measurements<'a>(
+    deck: &'a Netlist,
+    kind: &'a str,
+) -> impl Iterator<Item = &'a rspice_core::netlist::measure::MeasureStatement> {
+    deck.measurements.iter().filter(move |card| {
+        let tag = card
+            .analysis
+            .strip_suffix("_CONT")
+            .unwrap_or(&card.analysis);
+        tag.eq_ignore_ascii_case(kind) || (kind == "tran" && tag.eq_ignore_ascii_case("fft"))
+    })
 }
 
 fn unaccounted<'a>(

@@ -38,6 +38,7 @@ thread_local! {
 #[derive(Default)]
 pub(crate) struct Destinations {
     state: Mutex<State>,
+    pub(super) digests: std::sync::OnceLock<super::digests::Digests>,
 }
 
 #[derive(Default)]
@@ -51,6 +52,15 @@ struct State {
     directories: HashSet<PathBuf>,
     checkpoint_inputs: HashMap<PathBuf, bool>,
     collision: Option<String>,
+    inventory: Option<Inventory>,
+}
+
+/// Keep the authored spelling alongside the alias key for a requested
+/// receipt. A folded key need not be a readable name on every volume.
+#[derive(Default)]
+pub(crate) struct Inventory {
+    pub sources: std::collections::BTreeSet<PathBuf>,
+    pub outputs: std::collections::BTreeMap<PathBuf, Role>,
 }
 
 #[derive(Clone, Copy)]
@@ -302,6 +312,34 @@ pub(crate) fn enter(registry: Arc<Destinations>) -> DestinationScope {
 }
 
 impl Destinations {
+    pub(crate) fn begin_inventory(&self, paths: &[(Role, &Path)]) -> Result<(), CliError> {
+        let mut state = self.lock()?;
+        let mut inventory = Inventory::default();
+        for &(role, path) in paths {
+            if role != Role::SUMMARY {
+                inventory.outputs.insert(path.to_owned(), role);
+            }
+        }
+        state.inventory = Some(inventory);
+        self.digests.get_or_init(Default::default);
+        Ok(())
+    }
+
+    pub(crate) fn published_digests(&self, outputs: &[PathBuf]) -> Vec<serde_json::Value> {
+        self.digests
+            .get()
+            .map_or_else(Vec::new, |digests| digests.published(outputs))
+    }
+
+    pub(crate) fn take_inventory(&self) -> Result<Inventory, CliError> {
+        self.lock()?
+            .inventory
+            .take()
+            .ok_or_else(|| CliError::InternalError {
+                message: "missing preparation inventory".into(),
+            })
+    }
+
     pub(crate) fn reserve_stdout(&self) -> Result<(), CliError> {
         self.lock()?.stdout = Some(StreamClaim::Reserved);
         Ok(())
@@ -357,6 +395,9 @@ impl Destinations {
             .is_some_and(|path| path == source_key);
         let mut state = self.lock()?;
         state.index(&source_key, false)?;
+        if let Some(inventory) = &mut state.inventory {
+            inventory.sources.insert(source.to_owned());
+        }
         let conflict_role = state.paths.get(&source_key).or_else(|| {
             state
                 .declared
@@ -391,6 +432,9 @@ impl Destinations {
         })?;
         let mut state = self.lock()?;
         state.index(&source_key, false)?;
+        if let Some(inventory) = &mut state.inventory {
+            inventory.sources.insert(source.to_owned());
+        }
         if let Some(role) = state.paths.get(&source_key).or_else(|| {
             state
                 .declared
@@ -423,6 +467,9 @@ impl Destinations {
         state.validate(&key, role)?;
         if role == Role::STORE {
             state.stores.insert(key.clone());
+        }
+        if let Some(inventory) = &mut state.inventory {
+            inventory.outputs.insert(path.to_owned(), role);
         }
         state.declared.entry(key).or_insert(role);
         Ok(())

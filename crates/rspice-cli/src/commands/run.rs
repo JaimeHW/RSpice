@@ -36,6 +36,7 @@ mod payload_report;
 mod periodic;
 mod planning;
 mod quasi_periodic;
+mod receipt;
 mod restart;
 mod shared;
 pub(super) mod sources;
@@ -199,7 +200,10 @@ pub fn execute(
     verbose: bool,
     quiet: bool,
 ) -> Result<(), CliError> {
-    let mut timings = args.timings.clone().map(|path| {
+    if args.dry_run && args.summary.is_none() {
+        args.summary = Some("-".into());
+    }
+    let mut timings = args.timings.clone().filter(|_| !args.dry_run).map(|path| {
         let collector = crate::timings::RunTimings::new();
         args.phase_timings = Some(std::sync::Arc::clone(&collector));
         (collector, path, args.input.clone())
@@ -232,6 +236,16 @@ pub fn execute(
             None => parse_format_name(&config.output.format)?,
         };
         crate::commands::vcd_io::expand_buses_needs_vcd("--expand-buses", format)?;
+    }
+    if !args.dry_run
+        && !stdout_table(&args)
+        && args.output.as_ref().is_some_and(|path| path.is_relative())
+        && let Some(dir) = config.output.output_directory.as_ref()
+    {
+        std::fs::create_dir_all(dir).map_err(|e| CliError::OutputError {
+            path: dir.clone(),
+            source: e,
+        })?;
     }
     let resolved_output =
         resolve_output_path(args.output.clone(), config)?.filter(|_| !stdout_table(&args));
@@ -287,6 +301,9 @@ pub fn execute(
     .filter_map(|(role, path)| path.map(|path| (role, path)))
     .collect();
     let (destinations, destination_scope) = publish::destinations::begin(&declared, &report_paths)?;
+    if args.summary.is_some() {
+        destinations.begin_inventory(&report_paths)?;
+    }
     if stdout_table(&args) {
         destinations.reserve_stdout()?;
     }
@@ -331,7 +348,8 @@ fn execute_with_destinations(
     // A run that was killed (rather than cancelled) cannot clean up after
     // itself, so its staging files stay in the output directory. Reclaim the
     // ones whose writer is gone before this run starts staging its own.
-    if !stdout_table(&args)
+    if !args.dry_run
+        && !stdout_table(&args)
         && let Some(output) = resolve_output_path(args.output.clone(), config)?
     {
         let directory = output
@@ -379,6 +397,7 @@ fn execute_with_destinations(
             "-o - cannot stream multiple deck variants to stdout",
         ));
     }
+    let mut inventory = args.summary.as_ref().map(|_| receipt::Collector::default());
     let mut prepared = Vec::with_capacity(plan.len());
     let mut concrete_runs = 0usize;
     for deck in &plan {
@@ -392,6 +411,7 @@ fn execute_with_destinations(
                     config,
                     multi_run || args.corners.is_some(),
                     deck.label.as_deref(),
+                    inventory.as_mut(),
                 )
             })?;
         concrete_runs = concrete_runs.saturating_add(prepared_deck.runs());
@@ -407,6 +427,25 @@ fn execute_with_destinations(
             });
         }
     }
+    let workers = effective_jobs(args.jobs, plan.len(), config.resources.max_parallel_workers)?;
+    let mut receipt = inventory
+        .map(|collector| {
+            collector.finish(
+                &args,
+                config,
+                workers,
+                concrete_runs,
+                &source,
+                destinations.take_inventory()?,
+            )
+        })
+        .transpose()?;
+    if args.dry_run {
+        destinations.finish()?;
+        drop(destination_scope);
+        return receipt::publish(&args, receipt);
+    }
+
     if multi_run && !quiet {
         crate::console::line(format_args!(
             "Multi-run deck: {} runs (.alter/.data expansion)",
@@ -429,7 +468,6 @@ fn execute_with_destinations(
     // have produced.
     let mut first_error: Option<(String, Option<crate::cli::ErrorDetails>)> = None;
 
-    let workers = effective_jobs(args.jobs, plan.len(), config.resources.max_parallel_workers)?;
     if workers > 1 {
         // Parallel multi-run execution: every run is independent (own
         // parse, own engine, tagged output files). Per-run console
@@ -550,6 +588,9 @@ fn execute_with_destinations(
     drop(destination_scope);
 
     outputs.dedup();
+    if let Some(plan) = &mut receipt {
+        plan.artifacts = destinations.published_digests(&outputs);
+    }
     let rejection = reports.iter().find(|report| !report.accepted);
     // Cancellation wins over the per-analysis errors it caused. Preserve
     // the solver's first error and any subsequent publication error.
@@ -577,6 +618,7 @@ fn execute_with_destinations(
     }
     let publication = publish_run_reports(
         &args,
+        receipt,
         config,
         &mut reports,
         &outputs,
@@ -646,6 +688,7 @@ fn stage_transcript(
 /// before committing the summary, then deliver the console receipt last.
 fn publish_run_reports(
     args: &RunArgs,
+    receipt: Option<receipt::Plan>,
     config: &Config,
     reports: &mut [SimulationReport],
     outputs: &[PathBuf],
@@ -680,15 +723,8 @@ fn publish_run_reports(
             passed,
             abort_reason,
             resource_limits,
-            if workers > 1 || args.corners.is_none() {
-                workers
-            } else {
-                effective_jobs(
-                    args.jobs,
-                    corners::names(args, resource_limits)?.len(),
-                    resource_limits.max_parallel_workers,
-                )?
-            },
+            receipt::worker_count(args, workers, resource_limits)?,
+            receipt,
         )?;
     }
 
@@ -841,6 +877,7 @@ fn stage_run_summary(
     abort_reason: Option<crate::abort::AbortReason>,
     resource_limits: rspice_core::ResourceLimits,
     workers: usize,
+    receipt: Option<receipt::Plan>,
 ) -> Result<Option<serde_json::Value>, CliError> {
     let status = match abort_reason {
         Some(crate::abort::AbortReason::Interrupt) => "interrupted",
@@ -859,7 +896,7 @@ fn stage_run_summary(
         .flat_map(|report| &report.measurements)
         .filter(|measurement| measurement.passed)
         .count();
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "schema": "rspice.run.summary",
         "schema_version": RUN_SUMMARY_SCHEMA_VERSION,
         "tool": {
@@ -961,6 +998,16 @@ fn stage_run_summary(
             .collect::<Vec<_>>(),
     });
 
+    if let Some(receipt) = receipt {
+        receipt.attach(&mut json);
+    }
+    stage_json(path, json)
+}
+
+fn stage_json(
+    path: &std::path::Path,
+    json: serde_json::Value,
+) -> Result<Option<serde_json::Value>, CliError> {
     if path.as_os_str() == "-" {
         return Ok(Some(json));
     }

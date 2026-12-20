@@ -326,10 +326,6 @@ pub(super) fn resolve_output_path(
         return Ok(Some(path));
     }
 
-    std::fs::create_dir_all(dir).map_err(|e| CliError::OutputError {
-        path: dir.clone(),
-        source: e,
-    })?;
     let resolved = dir.join(path);
     std::path::absolute(&resolved)
         .map(Some)

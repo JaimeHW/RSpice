@@ -396,6 +396,42 @@ operating point. `accepted_steps`, `rejected_steps`, `newton_iterations`,
 | `convergence_check_s`, `residual_proof_s`, `truncation_s` | Convergence checks, residual restamping and timestep error control |
 | `output_s`, `other_s` | Recording accepted samples and remaining time in the integration loop |
 
+### Plan a run in CI
+
+```sh
+rspice --isolated --shipped-limits run amp.cir -o wave.csv -f csv --dry-run --summary plan.json
+rspice --isolated --shipped-limits run amp.cir -o wave.csv -f csv --summary run.json
+```
+
+`--dry-run` prepares the concrete variants and reserves their destinations.
+It stops before solving, running HDL tasks or publishing simulation outputs,
+reports and timings. The sole output is a `rspice.run.plan` v1 document on
+stdout by default, or in the file selected by `--summary`. A zero exit means
+preparation succeeded. It says nothing about numerical convergence or the
+outcome of a check.
+
+The plan lists the run and analysis identities, axis values, applicable
+assertions, named measurements and output reservations. Some reservations
+are conditional. For example a transcript exists only if HDL emits text, and
+implicit sweeps can choose between one table and coordinate files once the
+signal schemas are known. Consult `reproducibility.dynamic_work` for work
+that depends on simulation. `expected_checks` counts statically required
+cards, with a separate count for measurements that carry numerical targets.
+A continuous measurement can emit several rows.
+
+Both documents carry a unique `run_id` and a stable `plan_digest`. Compare
+the latter for the same invocation options and input contents. It uses the
+study format's canonical SHA-256 encoding and excludes elapsed time, process
+identity, plan versus execution mode and the summary destination. Files
+under the deck directory use relative names in the digest. The
+`reproducibility` record includes dependency hashes, effective settings
+keyed by each plan run's `settings_id`, seeds, overrides, configuration
+sources, feature flags, worker count, limits and waivers. HDL plusargs
+contribute a digest without disclosing their text. A completed summary's
+`artifact_digests` covers result files as they are written. Persistent
+transient stores keep their own digests in `stores`. Request the plan or a
+summary to enable hashing.
+
 ### `run` flag reference
 
 Output and reports:
@@ -411,6 +447,7 @@ Output and reports:
 | `--meas-file FILE`, `--meas-format FORMAT` | Write `.MEAS` results as `json` (default) or `csv` |
 | `--report-file FILE`, `--report-format FORMAT` | Write a `junit` or `tap` CI report; each flag requires the other |
 | `--summary FILE` | Write a JSON run summary, or print it to stdout with `-` |
+| `--dry-run` | Prepare without solving and write a JSON plan to stdout or the `--summary` destination |
 | `--allow-failed-meas` | Exit 0 when only measurements fail |
 | `--allow-nonfinite` | Export results containing NaN or Inf instead of failing |
 | `--progress` | Show a progress bar during transient analysis |

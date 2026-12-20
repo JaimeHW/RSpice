@@ -34,6 +34,7 @@ use rspice_output::{
 use crate::cli::CliError;
 
 pub(crate) mod destinations;
+mod digests;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Arc<RunTransactionState>>> = const { RefCell::new(None) };
@@ -350,7 +351,7 @@ where
 {
     if destinations::claim_stdout(path).map_err(joining_error)? {
         let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
-        write(&mut writer).map_err(AtomicArtifactError::Write)?;
+        digests::observe(path, write)(&mut writer).map_err(AtomicArtifactError::Write)?;
         return writer.flush().map_err(|source| AtomicArtifactError::Flush {
             operation: rspice_output::FlushOperation::FlushBuffer,
             source,
@@ -395,6 +396,7 @@ where
         Some(left) => write(&mut QuotaWriter { writer, left }),
         None => write(writer),
     };
+    let write = digests::observe(path, write);
     match current() {
         None => write_atomic(path, write),
         Some(state) => {
@@ -414,6 +416,7 @@ where
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
     destinations::claim(path).map_err(joining_error)?;
+    let write = digests::observe(path, write);
     match current() {
         None => write_atomic(path, write),
         Some(state) => {
@@ -443,8 +446,10 @@ where
 {
     destinations::claim(first).map_err(joining_error)?;
     destinations::claim(second).map_err(joining_error)?;
-    let staged_first = StagedArtifact::stage(first, write_first).map_err(set_stage_error)?;
-    let staged_second = StagedArtifact::stage(second, write_second).map_err(set_stage_error)?;
+    let staged_first = StagedArtifact::stage(first, digests::observe(first, write_first))
+        .map_err(set_stage_error)?;
+    let staged_second = StagedArtifact::stage(second, digests::observe(second, write_second))
+        .map_err(set_stage_error)?;
 
     match current() {
         Some(state) => {

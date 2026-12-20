@@ -691,6 +691,11 @@ pub struct RunArgs {
     #[arg(help_heading = "Reporting")]
     pub meas_file: Option<PathBuf>,
 
+    /// Prepare all variants and emit the execution plan as JSON without solving.
+    /// Use --summary FILE to write the plan atomically instead of to stdout.
+    #[arg(long, help_heading = "Reporting")]
+    pub dry_run: bool,
+
     /// Write a JSON run summary (tool version, per-run status, measurements,
     /// verdict) to FILE, or to stdout with `-`
     #[arg(long, value_name = "FILE")]

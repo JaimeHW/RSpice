@@ -11,7 +11,8 @@ use rspice_core::config::{HdlOutputRecord, HdlPoint, HdlStream};
 use rspice_core::netlist::{AssertAnalysis, AssertLevel};
 mod outcomes;
 pub(crate) use outcomes::{
-    AnalysisOutcome, CheckSource, EfficiencyCheck, RunChecks, verify_coordinate_count,
+    AnalysisOutcome, CheckSource, EfficiencyCheck, RunChecks, required_assertions,
+    required_measurements, verify_coordinate_count,
 };
 
 /// One assertion report and the run that published it.

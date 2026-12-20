@@ -1,0 +1,590 @@
+//! A run receipt comes from preflight's concrete netlists and reservations.
+//! The solver never needs to materialize a coordinate again for reporting.
+use super::*;
+use publish::destinations::{Inventory, Role};
+use rspice_core::abort_signal::AbortSignal;
+use rspice_vocabulary::{canonical::CanonicalWriter, product::ContentDigest};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+
+fn abort(args: &RunArgs) -> Result<(), CliError> {
+    if crate::abort::ProcessAbort.is_aborted() {
+        Err(cancellation_cli_error(args.timeout))
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn worker_count(
+    args: &RunArgs,
+    outer: usize,
+    limits: rspice_core::ResourceLimits,
+) -> Result<usize, CliError> {
+    if outer > 1 || args.corners.is_none() {
+        Ok(outer)
+    } else {
+        effective_jobs(
+            args.jobs,
+            corners::names(args, limits)?.len(),
+            limits.max_parallel_workers,
+        )
+    }
+}
+
+/// Preserve numeric type, sorted object keys and array order. This shares
+/// the study's length-prefixed, domain-separated encoding. Neither JSON
+/// whitespace nor the process ID, temporary path or clock enter it.
+fn encode(writer: &mut CanonicalWriter, value: &Value) {
+    match value {
+        Value::Null => writer.u8(0),
+        Value::Bool(flag) => {
+            writer.u8(1);
+            writer.bool(*flag);
+        }
+        Value::Number(number) => {
+            writer.u8(2);
+            writer.string(&number.to_string());
+        }
+        Value::String(text) => {
+            writer.u8(3);
+            writer.string(text);
+        }
+        Value::Array(values) => {
+            writer.u8(4);
+            writer.sequence(values.len());
+            for value in values {
+                encode(writer, value);
+            }
+        }
+        Value::Object(fields) => {
+            writer.u8(5);
+            writer.sequence(fields.len());
+            let mut keys = fields.keys().collect::<Vec<_>>();
+            keys.sort_unstable();
+            for key in keys {
+                writer.string(key);
+                encode(writer, &fields[key]);
+            }
+        }
+    }
+}
+fn digest(domain: &str, value: &Value) -> ContentDigest {
+    let mut writer = CanonicalWriter::new(domain);
+    encode(&mut writer, value);
+    writer.finish()
+}
+
+pub(super) struct Plan {
+    pub(super) artifacts: Vec<Value>,
+    digest: ContentDigest,
+    metadata: Value,
+    expected: Value,
+    outputs: Vec<Value>,
+    runs: Vec<Value>,
+}
+
+impl Plan {
+    pub(super) fn attach(self, json: &mut Value) {
+        json["plan_digest"] = json!(self.digest);
+        json["artifact_digests"] = Value::Array(self.artifacts);
+        json["reproducibility"] = self.metadata;
+        json["expected_checks"] = self.expected;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Collector {
+    runs: Vec<Value>,
+    identities: Vec<ContentDigest>,
+    settings: BTreeMap<ContentDigest, Value>,
+    dynamic: BTreeSet<&'static str>,
+    assertions: usize,
+    measurements: usize,
+    targets: usize,
+    efficiency: usize,
+    analyses: usize,
+    aggregate_alternative: bool,
+}
+
+fn report_name(args: &RunArgs, label: Option<&str>) -> String {
+    let mut name = args
+        .input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|stem| *stem != "-")
+        .unwrap_or("stdin")
+        .to_owned();
+    if let Some(label) = label {
+        name.push_str(&format!(" [{label}]"));
+    }
+    if let Some(corner) = &args.selected_corner {
+        name.push_str(&format!(" [corner {corner}]"));
+    }
+    name
+}
+
+fn settings(
+    args: &RunArgs,
+    config: &Config,
+    deck: &Netlist,
+    coordinate: Option<&RunCoordinate>,
+) -> Value {
+    let effective = deck::build_sim_config(args, config, deck);
+    let conv = &effective.convergence_config;
+    let mut seeds = Vec::new();
+    if let Some(runs) = args.monte_carlo {
+        seeds.push(json!({"trials":runs,"seed":args.seed.unwrap_or(1)}));
+    } else if requested_mode_name(args).is_none() && deck.control_script.is_none() {
+        for analysis in &deck.analyses {
+            if let AnalysisCommand::MonteCarlo(mc) = analysis {
+                let root = args.seed.or(mc.seed).unwrap_or(1);
+                let seed = coordinate.map_or(root, |point| {
+                    rspice_core::execution::monte_carlo_seed_at_coordinate(root, point.stable_id())
+                });
+                seeds.push(json!({"trials":mc.runs,"root_seed":root,"seed":seed}));
+            }
+        }
+    }
+    let temp_source = if args.temp.is_some() {
+        "command_line"
+    } else if coordinate.is_some_and(|point| {
+        point
+            .assignments()
+            .iter()
+            .any(|a| a.kind() == AxisKind::Temperature)
+    }) {
+        "axis"
+    } else if deck.options.temp.is_some() {
+        "deck"
+    } else if config.temperature_supplied {
+        "configuration"
+    } else {
+        "default"
+    };
+    json!({
+        "dialect":format!("{:?}",effective.spice_dialect),
+        "temperature_c":effective.temperature-273.15,"temperature_source":temp_source,
+        "numerics":{
+            "max_iterations":effective.max_iterations,"transient_max_iterations":effective.transient_max_iterations,
+            "dc_transfer_max_iterations":effective.dc_transfer_max_iterations,
+            "min_timestep":effective.min_timestep,"max_timestep":effective.max_timestep,
+            "integration_method":format!("{:?}",effective.integration_method),
+            "trtol":effective.transient_trtol,"event_flux_abstol":effective.transient_event_flux_abstol,
+            "abstol":effective.tolerance,"reltol":conv.voltage_reltol,"residual_reltol":conv.residual_reltol,
+            "voltage_abstol":conv.voltage_abstol,"current_abstol":conv.current_abstol,"charge_abstol":conv.charge_abstol,
+            "gmin_initial":conv.gmin_initial,"pivot_tolerance":effective.matrix_pivot_tolerance,
+        },
+        "seeds":{"deck":deck.options.seed,"monte_carlo":seeds,"hdl":effective.hdl.seed},
+        "hdl":{"delay_select":format!("{:?}",effective.hdl.delay_select),
+            "path_delays":effective.hdl.path_delays,"timing_checks":effective.hdl.timing_checks,
+            "unrestricted_io":effective.hdl.unrestricted_io,
+            "plusargs_count":effective.hdl.plusargs.len(),
+            "plusargs_digest":digest("rspice.cli.plusargs/v1",&json!(effective.hdl.plusargs))},
+        "models":deck.models.iter().map(|model|json!({"name":model.name,"type":model.model_type})).collect::<Vec<_>>()
+    })
+}
+
+impl Collector {
+    pub(super) fn capture(
+        &mut self,
+        deck: &Netlist,
+        args: &RunArgs,
+        config: &Config,
+        label: Option<&str>,
+        coordinate: Option<&RunCoordinate>,
+        identities: impl Iterator<Item = AnalysisInstanceId>,
+    ) -> Result<(), CliError> {
+        abort(args)?;
+        if args.dry_run {
+            args.warnings.netlist(deck, true);
+        }
+        let settings = settings(args, config, deck, coordinate);
+        let key = digest("rspice.cli.settings/v1", &settings);
+        self.settings.entry(key).or_insert(settings);
+        let mode = requested_mode_name(args).filter(|mode| *mode != "--corners");
+        if !deck.veriloga_includes.is_empty() {
+            self.dynamic
+                .insert("HDL system tasks, file I/O and runtime diagnostics");
+        }
+        if deck.control_script.is_some() {
+            self.dynamic
+                .insert("control flow, datasets, checks and files");
+        }
+        let mut analyses = Vec::new();
+        let mut ids = identities;
+        let mut four = 0;
+        if deck.control_script.is_none() || mode.is_some() {
+            for card in analyses_in_execution_order(deck) {
+                let tag = naming::analysis_output_tag(card).unwrap_or("four");
+                let id = if tag == "four" {
+                    four += 1;
+                    format!("four-{four:03}")
+                } else {
+                    ids.next()
+                        .ok_or_else(|| CliError::InternalError {
+                            message: "analysis has no preflight identity".into(),
+                        })?
+                        .tag()
+                };
+                analyses.push(self.analysis(deck, args, tag, &id, mode.is_none())?);
+            }
+            if analyses.is_empty() {
+                analyses.push(self.analysis(deck, args, "op", "op-001", mode.is_none())?);
+                if coordinate.is_some_and(|point| point.assignments().len() == 1) {
+                    self.aggregate_alternative = true;
+                    self.dynamic.insert(
+                        "implicit OP aggregate or per-coordinate files depend on solved schemas",
+                    );
+                }
+            }
+            if let Some(mode) = mode {
+                analyses.push(self.analysis(deck, args, mode, mode, true)?);
+            }
+        }
+        let axes = coordinate
+            .into_iter()
+            .flat_map(|p| p.assignments())
+            .map(|assignment| {
+                let value = match assignment.value() {
+                    RunAxisValue::Numeric(value) => json!(value),
+                    RunAxisValue::DataRow(bindings) => json!(
+                        bindings
+                            .iter()
+                            .map(|binding| json!({"name":binding.name(),"value":binding.value()}))
+                            .collect::<Vec<_>>()
+                    ),
+                    RunAxisValue::AlterVariant { label, .. } => json!(label),
+                };
+                json!({"name":assignment.name(),"index":assignment.value_index(),"value":value})
+            })
+            .collect::<Vec<_>>();
+        let run = json!({
+            "name":report_name(args,label),"corner":args.selected_corner,
+            "coordinate":coordinate.map(|point|point.stable_id().to_string()),"axes":axes,
+            "settings_id":key,"analyses":analyses,
+        });
+        self.identities.push(digest("rspice.cli.run/v1", &run));
+        if args.dry_run {
+            self.runs.push(run);
+        }
+        Ok(())
+    }
+
+    fn analysis(
+        &mut self,
+        deck: &Netlist,
+        args: &RunArgs,
+        kind: &str,
+        id: &str,
+        active: bool,
+    ) -> Result<Value, CliError> {
+        abort(args)?;
+        if !active {
+            return Ok(json!({"id":id,"kind":kind,"status":"inapplicable"}));
+        }
+        let mut measurements = Vec::new();
+        for statement in crate::checks::required_measurements(deck, kind) {
+            let continuous = statement.analysis.ends_with("_CONT");
+            if continuous {
+                self.dynamic.insert("continuous measurement record counts");
+            }
+            let name = args.selected_corner.as_ref().map_or_else(
+                || statement.name.clone(),
+                |corner| format!("{corner}:{}", statement.name),
+            );
+            self.targets += usize::from(statement.goal.is_some() || statement.fail_value.is_some());
+            measurements.push(json!({"name":name,"goal":statement.goal,"tolerance":statement.tolerance,"fail_value":statement.fail_value,"continuous":continuous}));
+        }
+        let assertions = crate::checks::required_assertions(deck, kind)
+            .into_iter()
+            .map(|card| card.name.as_str())
+            .collect::<Vec<_>>();
+        let efficiency = kind == "tran"
+            && (deck.options.efficiency.requested() || deck.options.steady_state.requested);
+        self.assertions = self.assertions.saturating_add(assertions.len());
+        self.measurements = self.measurements.saturating_add(measurements.len());
+        self.efficiency += usize::from(efficiency);
+        self.analyses += 1;
+        Ok(
+            json!({"id":id,"kind":kind,"status":"planned","measurements":measurements,"assertions":assertions,"efficiency":efficiency}),
+        )
+    }
+
+    pub(super) fn finish(
+        self,
+        args: &RunArgs,
+        config: &Config,
+        outer: usize,
+        runs: usize,
+        source: &str,
+        mut inventory: Inventory,
+    ) -> Result<Plan, CliError> {
+        abort(args)?;
+        if runs != self.identities.len() {
+            return Err(CliError::InternalError {
+                message: "coordinate inventory and execution plan disagree".into(),
+            });
+        }
+        let workers = worker_count(args, outer, config.resources.limits())?;
+        let expected = json!({"runs":runs,"analyses":self.analyses,"assertions":self.assertions,"measurements":self.measurements,
+            "measurement_targets":self.targets,"efficiency":self.efficiency,
+            "total":self.assertions.saturating_add(self.measurements).saturating_add(self.efficiency)});
+        let root = Root::new(&args.input)?;
+        let dependencies = root.dependencies(args, inventory.sources, source)?;
+        let files = config
+            .source_paths()
+            .map(|path| root.name(path))
+            .collect::<BTreeSet<_>>();
+        let format = args.format.map_or_else(
+            || config.output.format.clone(),
+            |format| format!("{format:?}").to_ascii_lowercase(),
+        );
+        let execution = json!({"requested_jobs":args.jobs,"workers":workers,"parallel":workers>1});
+        let output = json!({"format":format,"compress":args.compress||config.simulation.compress_waveforms,
+            "compression_tolerance":args.compress_tol.unwrap_or(config.simulation.compression_tolerance),
+            "expand_buses":args.expand_buses,"no_store":args.no_store,"hdl_output_bytes":args.hdl_output_bytes,
+            "report_format":args.report_format.map(|f|format!("{f:?}")),"meas_format":args.meas_format.map(|f|format!("{f:?}"))});
+        let mut metadata = json!({
+            "algorithm":"sha256","input":root.name(&args.input),"version":env!("CARGO_PKG_VERSION"),
+            "features":{"generated_veriloga_catalog":cfg!(feature="generated-veriloga-catalog")},
+            "dependencies":dependencies,"execution":execution,"output":output,"timeout_secs":args.timeout,
+            "waivers":{"allow_failed_meas":args.allow_failed_meas,"allow_nonfinite":args.allow_nonfinite},
+            "resource_limits":resource_limits_summary(config.resources.limits()),
+            "configuration":{"isolated":config.isolated,"shipped_limits":config.resources.shipped_limits,
+                "files":files,"environment":environment(config),"defaults":config.simulation,
+                "precedence":["built_in","configuration_files","environment","deck","command_line"]},
+            "overrides":overrides(args,&root),"dynamic_work":self.dynamic
+        });
+        metadata["settings"] = Value::Object(
+            self.settings
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect(),
+        );
+        if stdout_table(args) {
+            inventory.outputs.insert("-".into(), Role::RESULT);
+        }
+        if let Some(path) = &args.checkpoint {
+            inventory.outputs.insert(path.to_owned(), Role::CHECKPOINT);
+        }
+        let mut normalized = Vec::new();
+        let mut outputs = Vec::new();
+        for (path, role) in inventory.outputs {
+            normalized.push((root.name(&path), role.to_string()));
+            let conditional = matches!(role, Role::TRANSCRIPT | Role::STORE | Role::STORE_LOCK)
+                || (role == Role::RESULT && self.aggregate_alternative);
+            outputs.push(json!({"path":path.display().to_string(),"role":role.to_string(),"conditional":conditional}));
+        }
+        normalized.sort_unstable();
+        let mut canonical = CanonicalWriter::new("rspice.cli.plan/v1");
+        encode(&mut canonical, &metadata);
+        encode(&mut canonical, &expected);
+        encode(&mut canonical, &json!(normalized));
+        canonical.sequence(self.identities.len());
+        for key in self.identities {
+            canonical.digest(key);
+        }
+        Ok(Plan {
+            artifacts: Vec::new(),
+            digest: canonical.finish(),
+            metadata,
+            expected,
+            outputs,
+            runs: self.runs,
+        })
+    }
+}
+
+fn overrides(args: &RunArgs, root: &Root) -> Value {
+    let simulation = json!({
+        "temperature_c":args.temp,"tran_stop":args.tran_stop,"max_iterations":args.maxiter,
+        "abstol":args.abstol,"reltol":args.reltol,"residual_reltol":args.residual_reltol,
+        "min_step":args.min_step,"max_step":args.max_step,"convergence":args.convergence,
+        "integration_method":args.integration_method,"trtol":args.trtol,"gmin":args.gmin,
+        "voltage_abstol":args.voltage_abstol,"current_abstol":args.current_abstol,
+        "charge_abstol":args.charge_abstol,"event_flux_abstol":args.event_flux_abstol,
+        "hdl_delay_select":args.hdl_delay_select.map(|value|format!("{value:?}")),
+        "hdl_path_delays":args.hdl_path_delays,"hdl_timing_checks":args.hdl_timing_checks,
+        "hdl_run_dir":args.hdl_run_dir.as_deref().map(|p|root.name(p)),
+    });
+    let analysis = json!({
+        "pss_freq":args.pss_freq,"pss_harmonics":args.pss_harmonics,"pss_tstab":args.pss_tstab,
+        "hb_freq":args.hb_freq,"hb_harmonics":args.hb_harmonics,
+        "pz_input":args.pz_input,"pz_output":args.pz_output,"pz_transfer":args.pz_transfer.map(|v|format!("{v:?}")),
+        "sens_output":args.sens_output,"sens_param":args.sens_param,"sens_value":args.sens_value,
+        "sparam":args.sparam,"sparam_z0":args.sparam_z0,
+        "seed":args.seed,"monte_carlo":args.monte_carlo,"mc_distribution":args.mc_distribution,
+        "mc_spread":args.mc_spread,"mc_params":args.mc_params
+    });
+    json!({
+        "parameters":args.netlist_options.defines,
+        "spice_dialect":args.netlist_options.spice_dialect.map(|v|format!("{v:?}")),
+        "redefined_params":args.netlist_options.redefined_params.map(|v|format!("{v:?}")),
+        "includes":args.netlist_options.includes.iter().map(|p|root.name(p)).collect::<Vec<_>>(),
+        "saves":args.saves,"simulation":simulation,"analysis":analysis
+    })
+}
+
+fn environment(config: &Config) -> Vec<String> {
+    if config.isolated {
+        return Vec::new();
+    }
+    // Only settings read by the application. Never enumerate unrelated
+    // environment names or copy raw values into either JSON surface.
+    let mut names = [
+        "RSPICE_TEMPERATURE",
+        "RSPICE_INCLUDE_PATH",
+        "RSPICE_LIBRARY_PATH",
+        "RSPICE_OUTPUT_FORMAT",
+        "RSPICE_SHIPPED_LIMITS",
+        "RSPICE_SOLVER",
+        "NGSPICE_INPUT_DIR",
+        "RAYON_NUM_THREADS",
+    ]
+    .into_iter()
+    .filter(|name| std::env::var_os(name).is_some())
+    .map(String::from)
+    .collect::<Vec<_>>();
+    if let Value::Object(limits) = resource_limits_summary(config.resources.limits()) {
+        for key in limits.keys() {
+            let name = format!("RSPICE_{}", key.to_ascii_uppercase());
+            if std::env::var_os(&name).is_some() {
+                names.push(name);
+            }
+        }
+    }
+    names.sort_unstable();
+    names
+}
+
+struct Root {
+    directory: PathBuf,
+    canonical: PathBuf,
+}
+impl Root {
+    fn new(input: &Path) -> Result<Self, CliError> {
+        let directory = std::path::absolute(input)
+            .map_err(|source| CliError::InputReadError {
+                path: input.to_owned(),
+                source,
+            })?
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_owned();
+        let canonical = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.clone());
+        Ok(Self {
+            directory,
+            canonical,
+        })
+    }
+    fn name(&self, path: &Path) -> String {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let relative = absolute
+            .strip_prefix(&self.canonical)
+            .or_else(|_| absolute.strip_prefix(&self.directory))
+            .unwrap_or(path);
+        relative.to_string_lossy().replace('\\', "/")
+    }
+    fn dependencies(
+        &self,
+        args: &RunArgs,
+        sources: BTreeSet<PathBuf>,
+        source: &str,
+    ) -> Result<Vec<Value>, CliError> {
+        let mut files = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        if crate::commands::is_stdin(&args.input) {
+            files.insert((
+                "-".to_owned(),
+                Some(ContentDigest::from_bytes(
+                    Sha256::digest(source.as_bytes()).into(),
+                )),
+            ));
+        }
+        let mut buffer = vec![0u8; 64 * 1024];
+        for path in sources {
+            abort(args)?;
+            let resolved = match path.canonicalize() {
+                Ok(resolved) => resolved,
+                // Some source grammars reserve candidate spellings in addition
+                // to the selected dependency. Do not turn a missing candidate
+                // into a new admission failure.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    files.insert((self.name(&path), None));
+                    continue;
+                }
+                Err(source) => return Err(CliError::InputReadError { path, source }),
+            };
+            if !seen.insert(resolved.clone()) {
+                continue;
+            }
+            let (file, size) = crate::input_file::open(&resolved, usize::MAX)
+                .map_err(|e| e.into_cli_error(&path))?;
+            let mut reader = file.take((size as u64).saturating_add(1));
+            let mut hash = Sha256::new();
+            let mut bytes = 0;
+            loop {
+                abort(args)?;
+                let count =
+                    reader
+                        .read(&mut buffer)
+                        .map_err(|source| CliError::InputReadError {
+                            path: path.clone(),
+                            source,
+                        })?;
+                if count == 0 {
+                    break;
+                }
+                bytes += count;
+                hash.update(buffer.get(..count).ok_or_else(|| CliError::InternalError {
+                    message: "invalid input byte count".into(),
+                })?);
+            }
+            if bytes != size {
+                return Err(CliError::InputReadError {
+                    path,
+                    source: std::io::Error::other("dependency changed during preparation"),
+                });
+            }
+            files.insert((
+                self.name(&resolved),
+                Some(ContentDigest::from_bytes(hash.finalize().into())),
+            ));
+        }
+        Ok(files
+            .into_iter()
+            .map(|(path, hash)| json!({"path":path,"sha256":hash}))
+            .collect())
+    }
+}
+
+pub(super) fn publish(args: &RunArgs, plan: Option<Plan>) -> Result<(), CliError> {
+    let (Some(mut plan), Some(path)) = (plan, args.summary.as_deref()) else {
+        return Err(CliError::InternalError {
+            message: "missing dry-run plan".into(),
+        });
+    };
+    abort(args)?;
+    let mut result = crate::observability::envelope(
+        "rspice.run.plan",
+        json!({
+            "status":"planned","warnings":args.warnings.entries(),
+            "resource_limits":plan.metadata["resource_limits"],"execution":plan.metadata["execution"]
+        }),
+    );
+    result["runs"] = Value::Array(std::mem::take(&mut plan.runs));
+    result["outputs"] = Value::Array(std::mem::take(&mut plan.outputs));
+    plan.attach(&mut result);
+    let transaction = publish::begin()?;
+    let stdout = stage_json(path, result)?;
+    abort(args)?;
+    transaction.commit_reports(|| match stdout {
+        Some(json) => crate::console::json(&json, true),
+        None => Ok(()),
+    })
+}

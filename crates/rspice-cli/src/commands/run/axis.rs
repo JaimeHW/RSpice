@@ -212,6 +212,7 @@ pub(super) fn preflight_step_coordinates(
     args: &RunArgs,
     run_label: Option<&str>,
     output: Option<&std::path::Path>,
+    mut inventory: Option<&mut receipt::Collector>,
 ) -> Result<Vec<StepCoordinateContract>, CliError> {
     // Every explicit and implicit coordinate retains a report duration.
     // Charge data-dependent measurement rows only once their values are known.
@@ -297,6 +298,16 @@ pub(super) fn preflight_step_coordinates(
                         .to_string(),
                 ),
             });
+        }
+        if let Some(collector) = inventory.as_deref_mut() {
+            collector.capture(
+                materialized.netlist(),
+                args,
+                config,
+                label.as_deref(),
+                Some(canonical_coordinate),
+                materialized.analyses().iter().map(|analysis| analysis.id()),
+            )?;
         }
         let (materialized, prepared) = if keep {
             let coordinate_engine =
