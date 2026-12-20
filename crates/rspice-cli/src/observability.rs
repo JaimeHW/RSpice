@@ -117,6 +117,7 @@ pub fn versioned_envelope(
         object.insert("schema".into(), schema.into());
         object.insert("schema_version".into(), version.into());
         object.insert("run_id".into(), run_id().into());
+        crate::commands::run::campaign::attach_job(object);
         object.insert(
             "tool".into(),
             serde_json::json!({

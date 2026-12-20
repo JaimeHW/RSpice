@@ -54,6 +54,7 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     }
     crate::console::line(format_args!("Additional workflows:"))?;
     crate::console::line(format_args!("  study_files: partial — {}", study_support()))?;
+    crate::console::line(format_args!("  persistent_campaigns: partial — {CAMPAIGN}"))?;
     crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
     crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
     crate::console::line(format_args!("  run --dry-run: supported — {RUN_PLAN}"))?;
@@ -215,14 +216,11 @@ fn study_support() -> String {
     )
 }
 
-const WORKFLOW_GAPS: [(&str, &str); 4] = [
+const CAMPAIGN: &str = "campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.";
+const WORKFLOW_GAPS: [(&str, &str); 3] = [
     (
         "saved_result_processing",
         "Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.",
-    ),
-    (
-        "persistent_campaigns",
-        "Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.",
     ),
     (
         "monte_carlo_continuation",
@@ -282,6 +280,11 @@ fn report() -> Value {
         0,
         json!({ "id": "study_files", "support": { "status": "partial", "reason": study_support() } }),
     );
+    workflows.push(json!({
+        "id":"persistent_campaigns",
+        "support":{"status":"partial","reason":CAMPAIGN},
+        "summary":{"schema":"rspice.campaign","schema_version":1}
+    }));
     workflows.push(json!({
         "id": "pz-study",
         "support": Support::partial(PZ_STUDY),

@@ -87,6 +87,7 @@ restrictions.
 | Command | Purpose |
 | :--- | :--- |
 | `run` | Run a SPICE simulation |
+| `campaign` | Run independent decks from a versioned TOML manifest in isolated mode |
 | `hdl` | Run standalone digital Verilog testbenches |
 | `pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `health` | Probe backend liveness or numerical readiness |
@@ -722,6 +723,62 @@ real or imaginary part of a complex signal, and `# RSpiceTableLayoutV2` declares
 the analysis, title and each column's name, kind, quantity and unit. Other table
 readers should skip that record. RAW files carry the same metadata in numbered,
 hex-encoded `Option:` chunks.
+
+## Independent deck campaigns (`campaign`)
+
+Use a TOML manifest when jobs have independent inputs and verdicts. Paths
+start beside the manifest. For example, save this as `suite.toml`.
+
+```toml
+schema_version = 1
+
+[[jobs]]
+id = "amp"
+deck = "decks/amp.cir"
+defines = ["gain=10"]
+includes = ["models"]
+
+[[jobs]]
+id = "offset"
+deck = "decks/offset-mc.cir"
+seed = 17
+```
+
+```sh
+rspice campaign suite.toml -j 2 -o build/first
+rspice campaign suite.toml -j 2 -o build/second --retry build/first/campaign.json
+```
+
+Supply a **new** output directory on each invocation. Job IDs are unique
+ignoring case, with 1–64 ASCII letters, digits, underscores or hyphens.
+Windows device names are reserved. Only `id` and `deck` are required.
+`defines`, `includes` and `seed` follow `run -D`, `-I` and `--seed`
+respectively. Set `seed` only for a deck that runs Monte Carlo.
+
+Campaigns always use isolated configuration. Explicit `--config` still
+applies. Each worker runs one job at a time with a single engine worker.
+`-j 0` selects available parallelism within the configured limit. The
+batch limit bounds the manifest and each job's own expansion. Keep inputs
+immutable while a campaign runs. Jobs cannot depend on campaign outputs.
+SPICE includes, library sections, model cards, sweeps and assertions follow
+`run`. Use separate `rspice run` invocations for HDL, control scripts,
+restart or deck-directed writes. Those can access files at runtime outside
+the dependencies known during preparation.
+
+Each executed job writes JSON results and a run summary in its own
+directory when available. The aggregate `junit.xml` lists every job once
+in manifest order. The final `campaign.json` records invocation and job
+identities, counts, status and exit codes. Independent jobs continue on
+failure. The first failing job in manifest order determines the exit code
+unless the campaign is interrupted. A publication error is also reported.
+
+Retry requires the same manifest path and job IDs. Failed jobs and changed
+plans run again. Changes to a deck, model, include, parameter, seed,
+configuration or build identity invalidate reuse. Builds without a known
+commit always rerun. Matching jobs reuse the original producer directory
+after verifying its summary and every result digest. Retain those directories
+at their original paths. Missing, moved or altered evidence fails verification
+of the prior result. To recompute all jobs, omit `--retry`.
 
 ## Structured studies (`study`)
 
@@ -1376,8 +1433,8 @@ admission and numerical qualification still depend on the deck.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
+- `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.
 - `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
-- `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
 - `partial_spectrum_conversion` (unsupported): FFT conversion preserves a complete transform; selecting a spectral subset is rejected.
 
@@ -1414,6 +1471,7 @@ parameters, and `ports` describes each header port):
 | `rspice.compile_va` | `compile-va -o` |
 | `rspice.run.plan` | `run --dry-run` |
 | `rspice.hdl.summary` | `hdl run --summary` |
+| `rspice.campaign` | `campaign --out-dir DIR` writes `DIR/campaign.json` |
 | `rspice.capabilities` | `capabilities --json` |
 | `rspice.measurements` | `run --meas-file` in JSON |
 | `rspice.diagnostic` | Nonfatal stderr diagnostics under `--error-format json` |

@@ -229,6 +229,7 @@ Built for scripted runs and CI.
 | Command | Purpose |
 | :--- | :--- |
 | `rspice run` | Run a SPICE simulation |
+| `rspice campaign` | Run independent decks from a versioned TOML manifest in isolated mode |
 | `rspice hdl` | Run standalone digital Verilog testbenches |
 | `rspice pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `rspice health` | Probe backend liveness or numerical readiness |

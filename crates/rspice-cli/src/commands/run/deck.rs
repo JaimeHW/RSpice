@@ -562,6 +562,9 @@ pub(super) fn load_netlist_from_source(
         args.temp,
     )?;
     netlist.require_supported_analyses()?;
+    if args.campaign.is_some() {
+        super::campaign::check_deck(&netlist)?;
+    }
     super::sources::protect(
         &netlist,
         &build_engine(args, config, &netlist)?,

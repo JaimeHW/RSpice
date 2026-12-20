@@ -231,6 +231,9 @@ pub enum Commands {
     #[command(before_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
 
+    /// Run independent decks from a versioned TOML manifest in isolated mode
+    Campaign(CampaignArgs),
+
     /// Run standalone digital Verilog testbenches
     #[command(subcommand)]
     Hdl(super::hdl::HdlCommands),
@@ -408,6 +411,23 @@ pub struct StudyRunArgs {
     /// Emit versioned task/progress events as JSON lines on stderr
     #[arg(long)]
     pub progress_json: bool,
+}
+
+/// A local, isolated batch of independent netlists.
+#[derive(Args, Debug)]
+pub struct CampaignArgs {
+    /// Version 1 TOML manifest. Relative deck and include paths start beside this file.
+    #[arg(value_name = "MANIFEST")]
+    pub manifest: PathBuf,
+    /// New directory for per-job results, campaign.json and junit.xml
+    #[arg(short = 'o', long, value_name = "DIR")]
+    pub out_dir: PathBuf,
+    /// Maximum local jobs in flight. Use 0 for the configured machine limit.
+    #[arg(short = 'j', long, value_name = "N", default_value_t = 1)]
+    pub jobs: usize,
+    /// Reuse verified successes from an earlier campaign.json and retry other jobs
+    #[arg(long, value_name = "FILE")]
+    pub retry: Option<PathBuf>,
 }
 
 /// Parsing options shared by simulation, validation and inspection.
@@ -721,6 +741,10 @@ pub struct RunArgs {
     /// HDL output failures shared by every worker and checked before publication.
     #[arg(skip)]
     pub(crate) hdl_output: std::sync::Arc<crate::console::HdlOutput>,
+
+    /// The coordinator owns cancellation and each member's private directory.
+    #[arg(skip)]
+    pub(crate) campaign: Option<std::sync::Arc<crate::commands::run::campaign::Member>>,
 
     /// Shared by the engines of every variant, in the invocation summary.
     #[arg(skip)]

@@ -279,9 +279,8 @@ fn main() -> ExitCode {
     } else {
         cli.error_format
     };
-    if cli.isolated
-        && let Err(error) = isolate_environment(&arguments)
-    {
+    let isolated = cli.isolated || matches!(cli.command, Commands::Campaign(_));
+    if isolated && let Err(error) = isolate_environment(&arguments) {
         let err = cli::CliError::ConfigError {
             message: format!("cannot isolate process environment: {error}"),
         };
@@ -307,7 +306,7 @@ fn main() -> ExitCode {
     }
 
     // Load configuration
-    let loaded = if cli.isolated {
+    let loaded = if isolated {
         Config::load_isolated(cli.config.as_deref(), cli.shipped_limits)
     } else if let Some(ref config_path) = cli.config {
         Config::load_file(config_path, cli.shipped_limits)
@@ -331,6 +330,7 @@ fn main() -> ExitCode {
     let result: Result<(), cli::CliError> =
         rspice_core::engine::with_loop_abort(&abort::ProcessAbort, || match cli.command {
             Commands::Run(args) => commands::run(args, &config, cli.verbose, cli.quiet),
+            Commands::Campaign(args) => commands::run::campaign::execute(args, &config, cli.quiet),
             Commands::Hdl(cli::hdl::HdlCommands::Run(args)) => {
                 commands::hdl::execute(args, &config, cli.quiet)
             }

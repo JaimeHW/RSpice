@@ -22,6 +22,7 @@ mod advanced;
 mod axis;
 mod basic;
 mod bias_files;
+pub(crate) mod campaign;
 mod context;
 mod control;
 mod corners;
@@ -224,7 +225,9 @@ pub fn execute(
         });
     }
 
-    crate::abort::install_interrupt_handler();
+    if args.campaign.is_none() {
+        crate::abort::install_interrupt_handler();
+    }
     validate_run_numeric_args(&args)?;
     if args.expand_buses {
         // Refused before the deck is even read: a flag that names the VCD
@@ -445,6 +448,11 @@ fn execute_with_destinations(
         drop(destination_scope);
         return receipt::publish(&args, receipt);
     }
+    if let (Some(member), Some(plan)) = (&args.campaign, &receipt)
+        && member.restore(plan.digest, config)?
+    {
+        return destinations.finish();
+    }
 
     if multi_run && !quiet {
         crate::console::line(format_args!(
@@ -572,7 +580,11 @@ fn execute_with_destinations(
     }
 
     let duration = start_time.elapsed().as_secs_f64();
-    let abort_reason = crate::abort::finish();
+    let abort_reason = if args.campaign.is_some() {
+        crate::abort::reason()
+    } else {
+        crate::abort::finish()
+    };
     if let Some(reason) = abort_reason {
         ensure_cancellation_report(&mut reports, &args.input, args.timeout, reason);
     } else {
@@ -998,6 +1010,9 @@ fn stage_run_summary(
             .collect::<Vec<_>>(),
     });
 
+    if let Some(member) = &args.campaign {
+        json["job_id"] = serde_json::json!(member.id);
+    }
     if let Some(receipt) = receipt {
         receipt.attach(&mut json);
     }

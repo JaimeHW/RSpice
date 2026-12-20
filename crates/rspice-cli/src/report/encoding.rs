@@ -3,7 +3,7 @@
 /// XML 1.0 cannot represent every Unicode scalar, even through references.
 /// Preserve allowed whitespace with references so attribute normalization does
 /// not change names; render forbidden characters as visible Unicode escapes.
-pub(super) fn xml_escape(value: &str) -> String {
+pub(crate) fn xml_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {

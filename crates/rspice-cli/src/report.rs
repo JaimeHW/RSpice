@@ -14,7 +14,8 @@ use std::path::Path;
 mod cases;
 use cases::Check;
 mod encoding;
-use encoding::{tap_description, tap_yaml_scalar, xml_escape};
+pub(crate) use encoding::xml_escape;
+use encoding::{tap_description, tap_yaml_scalar};
 mod budget;
 pub(crate) use budget::ReportValueBudget;
 

@@ -79,7 +79,7 @@ fn digest(domain: &str, value: &Value) -> ContentDigest {
 
 pub(super) struct Plan {
     pub(super) artifacts: Vec<Value>,
-    digest: ContentDigest,
+    pub(super) digest: ContentDigest,
     metadata: Value,
     expected: Value,
     outputs: Vec<Value>,
@@ -410,8 +410,19 @@ impl Collector {
         }
         let mut normalized = Vec::new();
         let mut outputs = Vec::new();
+        if let Some(member) = &args.campaign {
+            metadata["campaign"] = json!({
+                "job_id":member.id, "deck":args.input,
+                "commit":env!("RSPICE_BUILD_COMMIT"), "target":env!("RSPICE_BUILD_TARGET"),
+                "profile":env!("RSPICE_BUILD_PROFILE")
+            });
+        }
         for (path, role) in inventory.outputs {
-            normalized.push((root.name(&path), role.to_string()));
+            let name = match &args.campaign {
+                Some(member) => member.output_name(&path)?,
+                None => root.name(&path),
+            };
+            normalized.push((name, role.to_string()));
             let conditional = matches!(role, Role::TRANSCRIPT | Role::STORE | Role::STORE_LOCK)
                 || (role == Role::RESULT && self.aggregate_alternative);
             outputs.push(json!({"path":path.display().to_string(),"role":role.to_string(),"conditional":conditional}));
@@ -580,6 +591,9 @@ impl Root {
         let mut buffer = Vec::new();
         for (path, stamp) in sources {
             abort(args)?;
+            if let Some(job) = &args.campaign {
+                job.check_source(&path)?;
+            }
             // Missing candidate spellings are not required inputs. A real
             // input disappearing is always an error, never a null hash.
             if !stamp.verify(&path)? && !parsed.contains_key(&path) {
@@ -592,6 +606,9 @@ impl Root {
                     path: path.clone(),
                     source,
                 })?;
+            if let Some(job) = &args.campaign {
+                job.check_source(&resolved)?;
+            }
             if !seen.insert(resolved.clone()) {
                 continue;
             }

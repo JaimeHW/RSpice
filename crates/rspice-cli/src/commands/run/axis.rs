@@ -247,6 +247,9 @@ pub(super) fn preflight_step_coordinates(
         let materialized = materializer
             .materialize_coordinate_with_abort(run_index, &crate::abort::ProcessAbort)
             .map_err(preflight_error)?;
+        if args.campaign.is_some() {
+            super::campaign::check_deck(materialized.netlist())?;
+        }
         let keep = admit_operating_point(materialized.netlist(), &mut remaining, args, run_label);
         if !keep {
             materializer

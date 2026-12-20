@@ -1612,7 +1612,7 @@ pub(crate) fn stores_left() -> Vec<StoreRecord> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
-        .filter(|record| record.path.is_dir())
+        .filter(|record| super::campaign::owns(&record.path) && record.path.is_dir())
         .cloned()
         .collect();
     stores.sort_by(|a, b| a.path.cmp(&b.path));
