@@ -6,7 +6,7 @@
 
 use super::{
     AnalysisKind, CAMPAIGN, COMPARE_POLICY, FFT_SUBSET, HDL_RUN, MC_BATCH, NETLIST, PZ_STUDY,
-    SAVED_RESULTS, WORKFLOW_GAPS, execution_support, study_support,
+    SAVED_RESULTS, execution_support, study_support,
 };
 
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
@@ -88,11 +88,6 @@ fn gaps() -> String {
     lines.push(format!(
         "- `partial_spectrum_conversion` (partial): {FFT_SUBSET}"
     ));
-    lines.extend(
-        WORKFLOW_GAPS
-            .iter()
-            .map(|(id, reason)| format!("- `{id}` (unsupported): {reason}")),
-    );
     lines.join("\n")
 }
 

@@ -71,9 +71,6 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     crate::console::line(format_args!(
         "  compare --policy: partial — {COMPARE_POLICY}"
     ))?;
-    for (name, reason) in WORKFLOW_GAPS {
-        crate::console::line(format_args!("  {name}: unsupported — {reason}"))?;
-    }
     crate::console::line(format_args!(
         "Use --json for result mappings, format names, schema versions, and build identity."
     ))
@@ -233,7 +230,6 @@ const SAVED_RESULTS: &str = "Results inspect lists saved evidence. Transient wav
 const FFT_SUBSET: &str = "Convert --fft-subset exports selected requests and frequency bins to JSON for inspection. Conversion, comparison and approval require the original complete transform.";
 
 const MC_BATCH: &str = "run --monte-carlo supports indexed batches, checkpoint resume and complete merges for named DC voltages on one independent deck. Authored .MC cards support indexed START batches only.";
-const WORKFLOW_GAPS: [(&str, &str); 0] = [];
 
 fn format_names<T: ValueEnum>() -> Vec<String> {
     T::value_variants()
@@ -270,73 +266,63 @@ fn report() -> Value {
             })
         })
         .collect();
-    let mut workflows: Vec<_> = WORKFLOW_GAPS
-        .iter()
-        .map(|(id, reason)| {
-            json!({
-                "id": id,
-                "support": Support::unsupported(reason),
-            })
-        })
-        .collect();
-    workflows.insert(
-        0,
+    let workflows = [
         json!({ "id": "study_files", "support": { "status": "partial", "reason": study_support() } }),
-    );
-    workflows.push(json!({
-        "id":"persistent_campaigns",
-        "support":{"status":"partial","reason":CAMPAIGN},
-        "summary":{"schema":"rspice.campaign","schema_version":1}
-    }));
-    workflows.push(json!({
-        "id":"monte_carlo_continuation",
-        "support":Support::partial(MC_BATCH)
-    }));
-    workflows.push(json!({
-        "id": "pz-study",
-        "support": Support::partial(PZ_STUDY),
-        "methods": {
-            "sampled": { "status": "supported", "domain": "z", "scope": "single-rate filters below Nyquist" },
-            "delay-pade": { "status": "approximate", "domain": "s", "scope": "first-order Padé, error bound on each delay operator" },
-        },
-    }));
-    workflows.push(json!({
-        "id":"hdl run",
-        "support":Support::partial(HDL_RUN),
-        "summary":{"schema":"rspice.hdl.summary","schema_version":1},
-        "reports":["junit","tap"],
-        "trace":"vcd",
-    }));
-    workflows.push(json!({
-        "id":"netlist",
-        "support":Support::partial(NETLIST),
-        "summary":{"schema":"rspice.project.netlist","schema_version":1},
-    }));
-    workflows.push(json!({
-        "id": "run --dry-run",
-        "support": Support::supported(),
-        "scope": RUN_PLAN,
-        "summary": {"schema": "rspice.run.plan", "schema_version": 1},
-        "isolation": "--isolated",
-    }));
-    workflows.push(json!({
-        "id": "compare --policy",
-        "support": Support::partial(COMPARE_POLICY),
-        "policy": {"format": "toml", "schema_version": 1},
-        "reports": ["junit"],
-    }));
-    workflows.push(json!({
-        "id": "saved_result_processing",
-        "support": Support::partial(SAVED_RESULTS),
-        "commands": ["results inspect", "results measure", "results derive"],
-        "schema_version": 1,
-        "derived_tables": ["csv", "tsv", "json"],
-    }));
-    workflows.push(json!({
-        "id": "partial_spectrum_conversion",
-        "support": Support::partial(FFT_SUBSET),
-        "output": {"format":"json","schema":"rspice.fft.subset","schema_version":1},
-    }));
+        json!({
+            "id":"persistent_campaigns",
+            "support":{"status":"partial","reason":CAMPAIGN},
+            "summary":{"schema":"rspice.campaign","schema_version":1}
+        }),
+        json!({
+            "id":"monte_carlo_continuation",
+            "support":Support::partial(MC_BATCH)
+        }),
+        json!({
+            "id": "pz-study",
+            "support": Support::partial(PZ_STUDY),
+            "methods": {
+                "sampled": { "status": "supported", "domain": "z", "scope": "single-rate filters below Nyquist" },
+                "delay-pade": { "status": "approximate", "domain": "s", "scope": "first-order Padé, error bound on each delay operator" },
+            },
+        }),
+        json!({
+            "id":"hdl run",
+            "support":Support::partial(HDL_RUN),
+            "summary":{"schema":"rspice.hdl.summary","schema_version":1},
+            "reports":["junit","tap"],
+            "trace":"vcd",
+        }),
+        json!({
+            "id":"netlist",
+            "support":Support::partial(NETLIST),
+            "summary":{"schema":"rspice.project.netlist","schema_version":1},
+        }),
+        json!({
+            "id": "run --dry-run",
+            "support": Support::supported(),
+            "scope": RUN_PLAN,
+            "summary": {"schema": "rspice.run.plan", "schema_version": 1},
+            "isolation": "--isolated",
+        }),
+        json!({
+            "id": "compare --policy",
+            "support": Support::partial(COMPARE_POLICY),
+            "policy": {"format": "toml", "schema_version": 1},
+            "reports": ["junit"],
+        }),
+        json!({
+            "id": "saved_result_processing",
+            "support": Support::partial(SAVED_RESULTS),
+            "commands": ["results inspect", "results measure", "results derive"],
+            "schema_version": 1,
+            "derived_tables": ["csv", "tsv", "json"],
+        }),
+        json!({
+            "id": "partial_spectrum_conversion",
+            "support": Support::partial(FFT_SUBSET),
+            "output": {"format":"json","schema":"rspice.fft.subset","schema_version":1},
+        }),
+    ];
     let models = models();
     json!({
         "schema": "rspice.capabilities",
