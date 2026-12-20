@@ -8,6 +8,7 @@ pub(crate) enum Kind {
     Fft,
     FftSubset,
     Typed,
+    Study,
 }
 
 pub(crate) fn kind(path: &std::path::Path, content: &str) -> Result<Kind, crate::cli::CliError> {
@@ -45,17 +46,17 @@ impl<'de> Deserialize<'de> for Header {
                     }
                     *target = Some(map.next_value::<Discriminator>()?.0);
                 }
-                Ok(Header(
-                    if schema == Some(Kind::FftSubset) || analysis == Some(Kind::FftSubset) {
-                        Kind::FftSubset
-                    } else if schema == Some(Kind::Typed) {
-                        Kind::Typed
-                    } else if analysis == Some(Kind::Fft) {
-                        Kind::Fft
-                    } else {
-                        Kind::Table
-                    },
-                ))
+                Ok(Header(if schema == Some(Kind::Study) {
+                    Kind::Study
+                } else if schema == Some(Kind::FftSubset) || analysis == Some(Kind::FftSubset) {
+                    Kind::FftSubset
+                } else if schema == Some(Kind::Typed) {
+                    Kind::Typed
+                } else if analysis == Some(Kind::Fft) {
+                    Kind::Fft
+                } else {
+                    Kind::Table
+                }))
             }
         }
         deserializer.deserialize_map(HeaderVisitor)
@@ -77,6 +78,7 @@ impl<'de> Deserialize<'de> for Discriminator {
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Kind, E> {
                 Ok(match value {
                     rspice_core::execution::ANALYSIS_RESULT_DOCUMENT_SCHEMA => Kind::Typed,
+                    "rspice.study.results" => Kind::Study,
                     "fft" => Kind::Fft,
                     "rspice.fft.subset" | "fft-subset" => Kind::FftSubset,
                     _ => Kind::Table,

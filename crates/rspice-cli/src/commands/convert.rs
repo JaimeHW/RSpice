@@ -203,7 +203,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
 /// for, so only a time is held to rising. A rawfile holds the runs of a stepped plot as they
 /// are, its time restarting for each, so only a table is held to one run. The reason names the
 /// column or the point.
-fn refuse_what_readers_refuse(
+pub(super) fn refuse_what_readers_refuse(
     path: &std::path::Path,
     table: &crate::commands::export_table::ExportTable,
     rawfile: bool,

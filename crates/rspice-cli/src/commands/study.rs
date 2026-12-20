@@ -18,6 +18,7 @@ mod checks;
 mod failure;
 mod models;
 mod run;
+pub(super) use run::verification_failure;
 
 pub(super) const RESULT_VERSION: u32 = 1;
 pub(super) const INDEX_VERSION: u32 = 1;

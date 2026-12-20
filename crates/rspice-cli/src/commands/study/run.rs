@@ -539,7 +539,7 @@ impl<'a> TaskOutcome<'a> {
     }
 }
 
-fn verification_failure(result: &AnalysisResult) -> Option<String> {
+pub(in crate::commands) fn verification_failure(result: &AnalysisResult) -> Option<String> {
     use rspice_core::config::HdlSeverity;
     if let Some(measurement) = failed_verification(result) {
         return Some(format!(

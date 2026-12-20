@@ -27,6 +27,14 @@ pub(crate) fn admit_numbers(
     read::<false>(path, content, Kind::Fft, limits).map(|(_, count)| count)
 }
 
+pub(super) fn admit_study(
+    path: &std::path::Path,
+    content: &str,
+    limits: ResourceLimits,
+) -> Result<(), crate::cli::CliError> {
+    read::<false>(path, content, Kind::Study, limits).map(|_| ())
+}
+
 fn read<const RETAIN: bool>(
     path: &std::path::Path,
     content: &str,
@@ -42,10 +50,10 @@ fn read<const RETAIN: bool>(
     let mut deserializer = serde_json::Deserializer::from_str(content);
     let decoded = Seed::<RETAIN> {
         admission: &mut admission,
-        scope: if kind == Kind::Fft {
-            Scope::AllNumbers
-        } else {
-            Scope::Table
+        scope: match kind {
+            Kind::Fft => Scope::AllNumbers,
+            Kind::Study => Scope::Study,
+            _ => Scope::Table,
         },
     }
     .deserialize(&mut deserializer)
@@ -86,7 +94,7 @@ struct Admission<'a> {
 
 impl Admission<'_> {
     fn number<E: de::Error>(&mut self, value: f64, scope: Scope) -> Result<(), E> {
-        if scope == Scope::AllNumbers {
+        if matches!(scope, Scope::AllNumbers | Scope::Study | Scope::Waveform) {
             self.admit()?;
         }
         // Advance for metadata too: all numeric visitors share source order.
@@ -96,7 +104,11 @@ impl Admission<'_> {
             .ok_or_else(|| E::custom("missing source spelling for JSON number"))?;
         if matches!(
             scope,
-            Scope::Sample | Scope::NullableSample | Scope::AllNumbers
+            Scope::Sample
+                | Scope::NullableSample
+                | Scope::AllNumbers
+                | Scope::Study
+                | Scope::Waveform
         ) && numbers::decimal_underflowed(spelling, value)
         {
             return Err(E::custom("JSON number underflows at binary64 precision"));
@@ -146,12 +158,18 @@ enum Scope {
     NullableSample,
     Other,
     AllNumbers,
+    Study,
+    Waveform,
 }
 
 impl Scope {
     fn field(self, key: &str) -> Self {
         match (self, key) {
             (Self::AllNumbers, _) => Self::AllNumbers,
+            (Self::Study, "waveforms") | (Self::Waveform, "complex") => Self::Waveform,
+            (Self::Waveform, "x") => Self::Samples,
+            (Self::Waveform, "y" | "real" | "imag") => Self::NullableSamples,
+            (Self::Study | Self::Waveform, _) => Self::Study,
             (Self::Table, "scale") => Self::Scale,
             (Self::Table, "signals") => Self::Signals,
             (Self::Scale, "values") => Self::Samples,
@@ -162,7 +180,7 @@ impl Scope {
 
     fn element(self) -> Self {
         match self {
-            Self::AllNumbers => Self::AllNumbers,
+            Self::AllNumbers | Self::Study | Self::Waveform => self,
             Self::Signals => Self::Signal,
             Self::Samples => Self::Sample,
             Self::NullableSamples => Self::NullableSample,
@@ -263,6 +281,9 @@ impl<'de, const RETAIN: bool> Visitor<'de> for Seed<'_, '_, RETAIN> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Value, A::Error> {
         self.scope.non_numeric()?;
+        if matches!(self.scope, Scope::Samples | Scope::NullableSamples) {
+            return Err(de::Error::custom("waveform samples must be inline arrays"));
+        }
         let mut values = serde_json::Map::new();
         while let Some(key) = object.next_key::<String>()? {
             // Check decoded keys before reading their values. Escaped key

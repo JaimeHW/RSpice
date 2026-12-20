@@ -1308,6 +1308,34 @@ The measurement report distinguishes `measured` (no limit) from `verified`
 separately. A failed goal retains the measured value. An unknown unit is
 null. Use `--error-format json` for separate diagnostics on stderr.
 
+### Exporting a saved study task
+
+Use the `rspice.study.results` version 1 JSON from `study run`. The circuit,
+study input and model files can be offline. For a sweep, open the result
+file for the point you want. Inspect it first to find the task and signal
+names, then export one sampled table.
+
+```sh
+rspice results inspect retained.json --json
+rspice convert retained.json gain.csv --section response --variables "V(out)" --to csv
+```
+
+`--section` takes the exact, case-sensitive task ID. A numeric ID is a
+name too. Conversion requires a selection for a multi-task study. Both
+commands check the entire input against the configured external byte,
+numeric value and result limits, and validate the retained run, its task
+identities and result digests before selecting a task.
+
+CSV, TSV, JSON, HDF5 and binary or ASCII RAW support an operating point,
+a single DC sweep, and transient, AC or noise traces on a common grid.
+AC export uses the original complex samples. Transient node voltages use
+`V(node)`. Keep the study JSON for native checks, event histories and other
+analysis-specific data. Tasks without a supported table are listed with
+`native_only` or `unavailable` fidelity. Skipped tasks have no samples.
+You can still export a solved waveform after a failed check. Conversion
+reports a diagnostic in this case. Use the inspected task `status` and
+`reason` or the original study exit code for verification.
+
 ## Converting results (`convert`)
 
 `rspice convert INPUT OUTPUT --to FORMAT` converts a result to `raw`, `ascii`,
@@ -1324,7 +1352,7 @@ empty coordinate is refused when the file is read.
 | :--- | :--- |
 | `--variables VAR` | Keep only these signals (repeatable). A bare name such as `clk` must resolve to a unique quantity. Use `V(clk)` or `D(clk)` to disambiguate. SPICE ignores case. HDL operands retain case and exact spelling resolves otherwise ambiguous selectors |
 | `--start VALUE`, `--stop VALUE` | Clip the scale; `--start` must not exceed `--stop` |
-| `--section NAME_OR_INDEX` | Select one result from a RAW, HDF5 or Touchstone input that holds several: an exact plot or group name, or a one-based index from the list the diagnostic prints. Required when there are several; refused for a single-document input |
+| `--section NAME_OR_INDEX` | Select an exact study task ID. For RAW, HDF5 or Touchstone, select an exact section name or a one-based index. Required for multiple sections and refused on ordinary single-table inputs |
 | `--expand-buses` | With `--to vcd`, write each bus member as its own one-bit `$var` |
 | `--fft-subset` | Export selected requests or frequency bins from a typed FFT to partial JSON |
 

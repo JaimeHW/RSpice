@@ -13,7 +13,9 @@ pub(super) fn inspect(
     quiet: bool,
 ) -> Result<(), CliError> {
     let format = waveform_io::detect_format(path);
-    waveform_io::validate_section_selector(path, format, section)?;
+    if format != InputFormat::Json {
+        waveform_io::validate_section_selector(path, format, section)?;
+    }
     let mut remeasurable = false;
     let (sections, excluded) = match format {
         InputFormat::Rsr => {
@@ -26,10 +28,18 @@ pub(super) fn inspect(
             let source = ResultSnapshot::read(path, limits)?;
             if format == InputFormat::Json
                 && let Ok(text) = std::str::from_utf8(source.bytes())
-                && waveform_io::json_kind(path, text)? == waveform_io::JsonKind::FftSubset
             {
-                let sections = crate::commands::run::FftBundle::inspect_subset(path, text, limits)?;
-                return display(path, sections, Vec::new(), false, json, quiet);
+                let kind = waveform_io::json_kind(path, text)?;
+                if kind == waveform_io::JsonKind::Study {
+                    let (sections, excluded) = study(path, text, section, limits)?;
+                    return display(path, sections, excluded, false, json, quiet);
+                }
+                waveform_io::validate_section_selector(path, format, section)?;
+                if kind == waveform_io::JsonKind::FftSubset {
+                    let sections =
+                        crate::commands::run::FftBundle::inspect_subset(path, text, limits)?;
+                    return display(path, sections, Vec::new(), false, json, quiet);
+                }
             }
             let imported = source.load(section)?;
             let mut sections = Vec::new();
@@ -58,6 +68,39 @@ pub(super) fn inspect(
     display(path, sections, excluded, remeasurable, json, quiet)
 }
 
+fn study(
+    path: &Path,
+    text: &str,
+    section: Option<&str>,
+    limits: ResourceLimits,
+) -> Result<(Vec<Value>, Vec<String>), CliError> {
+    let tasks = waveform_io::study::read(path, text, limits)?;
+    let selected = section
+        .map(|id| waveform_io::study::select(path, &tasks, Some(id)))
+        .transpose()?;
+    let mut sections = Vec::new();
+    let mut excluded = Vec::new();
+    for (index, task) in tasks.into_iter().enumerate() {
+        if selected.is_some_and(|only| index != only) {
+            excluded.push(task.id);
+            continue;
+        }
+        let mut details = match task.table(path, limits)? {
+            Some(sampled) => table(&task.id, sampled),
+            None => json!({
+                "name":task.id,"analysis":task.analysis.analysis_type.spice_command(),
+                "fidelity": if task.status=="skipped" {"unavailable"} else {"native_only"},
+                "signals":[],"rows":0
+            }),
+        };
+        details["status"] = json!(task.status);
+        details["reason"] = json!(task.reason);
+        details["instance_id"] = json!(task.instance_id);
+        sections.push(details);
+    }
+    Ok((sections, excluded))
+}
+
 fn display(
     path: &Path,
     sections: Vec<Value>,
@@ -79,6 +122,14 @@ fn display(
     } else if !quiet {
         for s in sections {
             let axis = &s["axis"];
+            if let Some(id) = s["instance_id"].as_str() {
+                crate::console::line(format_args!(
+                    "Task {} [{id}]  {}  {}",
+                    s["name"].as_str().unwrap_or_default(),
+                    s["status"].as_str().unwrap_or_default(),
+                    s["reason"].as_str().unwrap_or_default()
+                ))?;
+            }
             crate::console::line(format_args!(
                 "{} {} ({})   {} {} {}",
                 s["analysis"].as_str().unwrap_or_default(),

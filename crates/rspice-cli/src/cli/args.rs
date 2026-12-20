@@ -1141,7 +1141,7 @@ pub struct CheckArgs {
 /// Arguments for the `convert` subcommand
 #[derive(Args, Debug)]
 pub struct ConvertArgs {
-    /// RAW/HDF5/Touchstone section (exact name or one-based index); required for multiple results
+    /// Exact study task ID, or a RAW/HDF5/Touchstone section name or one-based index
     #[arg(long, value_name = "NAME_OR_INDEX")]
     pub section: Option<String>,
 
@@ -1194,7 +1194,7 @@ pub enum ResultsCommands {
     Inspect {
         /// Result file or results store directory
         input: PathBuf,
-        /// Select one RAW, HDF5 or Touchstone section by name or one-based index
+        /// Exact study task ID, or a RAW/HDF5/Touchstone section name or one-based index
         #[arg(long)]
         section: Option<String>,
         /// Print one rspice.results.inspect document

@@ -20,6 +20,7 @@ mod json;
 pub(crate) use json::{Kind as JsonKind, admit_numbers as admit_json_numbers, kind as json_kind};
 mod snapshot;
 mod stepped;
+pub(super) mod study;
 pub(crate) use delimited::{parse_record as parse_delimited_record, records as delimited_records};
 pub(super) use stepped::StepLog;
 mod touchstone;
@@ -147,6 +148,16 @@ fn load_result(
     section: Option<&str>,
     runs: bool,
 ) -> Result<ImportedResult, CliError> {
+    if runs && format == InputFormat::Json {
+        let text = read_utf8_input_limited(path, resource_limits.max_external_data_bytes)?;
+        let kind = json_kind(path, &text)?;
+        if kind == JsonKind::Study {
+            return study::export(path, &text, section, resource_limits).map(Into::into);
+        }
+        validate_section_selector(path, format, section)?;
+        let result = parse_json_kind(path, &text, kind, resource_limits)?;
+        return validate_result(path, result, resource_limits);
+    }
     validate_section_selector(path, format, section)?;
     let result = match format {
         InputFormat::Raw | InputFormat::RawAscii => {
@@ -1087,7 +1098,15 @@ fn parse_json(
 ) -> Result<ImportedResult, CliError> {
     // A declared typed schema owns the whole document. Legacy-shaped extra
     // fields must not bypass its version, payload or resource validation.
-    let kind = json_kind(path, content)?;
+    parse_json_kind(path, content, json_kind(path, content)?, resource_limits)
+}
+
+fn parse_json_kind(
+    path: &Path,
+    content: &str,
+    kind: JsonKind,
+    resource_limits: rspice_core::ResourceLimits,
+) -> Result<ImportedResult, CliError> {
     if kind == JsonKind::Typed {
         let document = parse_typed_document(path, content, resource_limits)?;
         return result_document_table(path, &document, resource_limits).map(Into::into);
@@ -1102,6 +1121,12 @@ pub(super) fn parse_untyped_json(
     kind: JsonKind,
     resource_limits: rspice_core::ResourceLimits,
 ) -> Result<ImportedResult, CliError> {
+    if kind == JsonKind::Study {
+        return Err(conversion_error(
+            path,
+            "use results inspect or convert --section TASK_ID to read retained study evidence",
+        ));
+    }
     if kind == JsonKind::FftSubset {
         return Err(conversion_error(
             path,
