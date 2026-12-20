@@ -149,7 +149,7 @@ impl Engine {
         let stop = 2.0 * period;
         let built = self.transient_circuit_from(netlist, circuit.clone(), stop, abort)?;
         let (_, boundaries) = self.run_tran_observed(
-            (netlist, Some(built)),
+            (netlist, Some(Box::new(built))),
             (stop, period / 64.0, None),
             dc_seed,
             &[period, stop],

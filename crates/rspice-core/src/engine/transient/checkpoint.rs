@@ -570,7 +570,9 @@ pub struct TransientCheckpoint {
     behavioral_states: Vec<BehavioralAcceptedState>,
     capacitor_sdt_states: Vec<capacitor_sdt::State>,
     accepted_nonlinear_states: AcceptedNativeNonlinearCheckpointStates,
-    accepted_junction_history: AcceptedJunctionTransientHistoryCheckpoint,
+    /// Boxed: seven device-history images side by side, and a checkpoint is
+    /// handed by value through the transient driver's every exit.
+    accepted_junction_history: Box<AcceptedJunctionTransientHistoryCheckpoint>,
     tline_resume_blockers: Vec<String>,
     tline_states: Vec<TransmissionLineCheckpoint>,
     lte_signal_global_reference: Value,
@@ -6296,7 +6298,7 @@ impl TransientCheckpoint {
             behavioral_states: circuit.behavioral_sources.accepted_history(),
             capacitor_sdt_states: capacitor_sdt::capture(circuit),
             accepted_nonlinear_states,
-            accepted_junction_history,
+            accepted_junction_history: Box::new(accepted_junction_history),
             tline_resume_blockers,
             tline_states,
             lte_signal_global_reference,
@@ -8663,7 +8665,7 @@ impl TransientCheckpoint {
             behavioral_states,
             capacitor_sdt_states,
             accepted_nonlinear_states,
-            accepted_junction_history,
+            accepted_junction_history: Box::new(accepted_junction_history),
             tline_resume_blockers,
             tline_states,
             lte_signal_global_reference,
@@ -9528,7 +9530,7 @@ mod tests {
     #[test]
     fn gp_phase_checkpoint_preserves_outgoing_slope() {
         let mut original = sample();
-        original.accepted_junction_history = sample_junction_history();
+        *original.accepted_junction_history = sample_junction_history();
         original.accepted_junction_history.bjt_runtime_tags[0] =
             super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
         let mut phase = rspice_veriloga_runtime::transport_delay::DelayBuffer::new(4);
@@ -9570,7 +9572,7 @@ mod tests {
     fn gp_weil_checkpoint_round_trip_and_wire_validation() {
         use super::super::bjt::weil::WeilHistory;
         let mut original = sample();
-        original.accepted_junction_history = sample_junction_history();
+        *original.accepted_junction_history = sample_junction_history();
         let time = original.time;
         original.accepted_junction_history.bjt_runtime_tags[0] =
             super::super::GP_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG.into();
@@ -9638,7 +9640,7 @@ mod tests {
         let mut original = sample();
         let time = original.time;
         assert!(time > 0.0);
-        original.accepted_junction_history = sample_junction_history();
+        *original.accepted_junction_history = sample_junction_history();
         original.accepted_junction_history.bjt_runtime_tags[0] =
             super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
         original.accepted_junction_history.bjt_history.phase[0] = Some(
@@ -9715,7 +9717,7 @@ mod tests {
         use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayEvent, DelayEventOrder};
         let mut original = sample();
         let time = original.time;
-        original.accepted_junction_history = sample_junction_history();
+        *original.accepted_junction_history = sample_junction_history();
         original.accepted_junction_history.bjt_runtime_tags[0] =
             super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
         let mut phase = DelayBuffer::new(0);
@@ -10880,7 +10882,7 @@ mod tests {
                         .collect(),
                 }],
             },
-            accepted_junction_history: sample_junction_history(),
+            accepted_junction_history: Box::new(sample_junction_history()),
             tline_resume_blockers: Vec::new(),
             tline_states: Vec::new(),
             lte_signal_global_reference: 3.25,
@@ -11869,7 +11871,7 @@ mod tests {
     fn retained_value_count_includes_junction_history_controls_and_payloads() {
         let populated = sample();
         let mut empty = populated.clone();
-        empty.accepted_junction_history = AcceptedJunctionTransientHistoryCheckpoint {
+        *empty.accepted_junction_history = AcceptedJunctionTransientHistoryCheckpoint {
             available: true,
             ..AcceptedJunctionTransientHistoryCheckpoint::default()
         };
@@ -12111,7 +12113,7 @@ mod tests {
             &solution,
             super::super::ReactiveHistorySeed::SolvedBias,
         );
-        checkpoint.accepted_junction_history =
+        *checkpoint.accepted_junction_history =
             Engine::capture_accepted_junction_transient_history_checkpoint(
                 &circuit,
                 crate::engine::transient::AcceptedJunctionHistories {
@@ -14256,7 +14258,7 @@ mod tests {
         checkpoint.ind_v_prev.clear();
         checkpoint.generic_switch_stores.clear();
         checkpoint.accepted_nonlinear_states = AcceptedNativeNonlinearCheckpointStates::default();
-        checkpoint.accepted_junction_history = AcceptedJunctionTransientHistoryCheckpoint {
+        *checkpoint.accepted_junction_history = AcceptedJunctionTransientHistoryCheckpoint {
             available: true,
             ..AcceptedJunctionTransientHistoryCheckpoint::default()
         };

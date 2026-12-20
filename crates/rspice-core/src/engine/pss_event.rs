@@ -1038,7 +1038,7 @@ impl Engine {
     pub(in crate::engine) fn run_event_pss(
         &self,
         netlist: &Netlist,
-        built: Option<CircuitData>,
+        built: Option<Box<CircuitData>>,
         config: &PssConfig,
         dc_seed: Option<&crate::engine::PssDcOperatingPointSeed>,
         abort: &dyn AbortSignal,
@@ -1104,7 +1104,7 @@ impl Engine {
     fn prepare_event_orbit(
         &self,
         netlist: &Netlist,
-        built: Option<CircuitData>,
+        built: Option<Box<CircuitData>>,
         config: &PssConfig,
         dc_seed: Option<&crate::engine::PssDcOperatingPointSeed>,
         abort: &dyn AbortSignal,
@@ -1155,7 +1155,11 @@ impl Engine {
         // from any of them is accepted instants of its own.
         let tstop = tstab + period;
         let built = built
-            .map(|circuit| resolved.transient_circuit_from(netlist, circuit, tstop, abort))
+            .map(|circuit| {
+                resolved
+                    .transient_circuit_from(netlist, *circuit, tstop, abort)
+                    .map(Box::new)
+            })
             .transpose()?;
         // The sources keep the timing a PSS gives them, as native shooting's
         // do: a default that reads the stop time reads one period.

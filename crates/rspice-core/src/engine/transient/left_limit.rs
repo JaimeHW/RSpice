@@ -13,7 +13,8 @@ use super::*;
 
 /// The accepted copies an event row is recorded from.
 pub(super) struct LeftLimitRow {
-    pub circuit: crate::circuit::CircuitData,
+    /// Boxed, so the row moves as a pointer through the transient driver.
+    pub circuit: Box<crate::circuit::CircuitData>,
     pub solution: Vec<Value>,
     pub bjt: BjtTransientHistory,
     pub jfet: JfetTransientHistory,
@@ -108,7 +109,7 @@ impl Engine {
             }),
         )?;
         Ok(LeftLimitRow {
-            circuit,
+            circuit: Box::new(circuit),
             solution,
             bjt,
             jfet,

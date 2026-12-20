@@ -2050,7 +2050,7 @@ impl Engine {
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
-                    .run_event_pss(netlist, Some(*circuit), &config, None, abort)
+                    .run_event_pss(netlist, Some(circuit), &config, None, abort)
                     .map(|event| event.analysis);
             }
             PssRoute::Native(circuit) => *circuit,
@@ -2085,7 +2085,7 @@ impl Engine {
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
-                    .run_event_pss(netlist, Some(*circuit), &config, Some(dc_seed), abort)
+                    .run_event_pss(netlist, Some(circuit), &config, Some(dc_seed), abort)
                     .map(|event| event.analysis);
             }
             PssRoute::Native(circuit) => *circuit,
@@ -2117,7 +2117,7 @@ impl Engine {
             PssOperatingPointIdentity::capture(netlist, &engine.config, &retained_config)?;
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
-                return engine.event_pss_operating_point(netlist, *circuit, config, None, abort);
+                return engine.event_pss_operating_point(netlist, circuit, config, None, abort);
             }
             PssRoute::Native(circuit) => *circuit,
         };
@@ -2167,7 +2167,7 @@ impl Engine {
             PssRoute::Event(circuit) => {
                 return engine.event_pss_operating_point(
                     netlist,
-                    *circuit,
+                    circuit,
                     config,
                     Some(dc_seed),
                     abort,
@@ -2476,7 +2476,7 @@ impl Engine {
     fn event_pss_operating_point(
         &self,
         netlist: &Netlist,
-        circuit: CircuitData,
+        circuit: Box<CircuitData>,
         config: PssConfig,
         dc_seed: Option<&PssDcOperatingPointSeed>,
         abort: &dyn AbortSignal,

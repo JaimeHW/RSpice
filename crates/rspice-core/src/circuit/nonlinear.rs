@@ -105,8 +105,15 @@ fn generated_veriloga_stamp_error(
     }
 }
 
+/// A circuit's mutable nonlinear evaluation state, boxed: the transient
+/// driver takes and hands one on at every attempted step and merit
+/// checkpoint, and held inline each of those places gave its stack frame a
+/// copy a kilobyte and a half long.
 #[derive(Debug, Clone)]
-pub(crate) struct NonlinearDeviceStateSnapshot {
+pub(crate) struct NonlinearDeviceStateSnapshot(Box<NonlinearDeviceStateImage>);
+
+#[derive(Debug, Clone)]
+struct NonlinearDeviceStateImage {
     // Fixed-value reactive devices are immutable during Newton/residual
     // probes.  Keeping them out of the rollback image avoids copying their
     // topology and accepted history once per attempted timestep.  The full
@@ -1144,7 +1151,7 @@ impl CircuitData {
         // `xspice::settle_cost`, and `engine::xspice_settle_ratchet` for the
         // ceiling that keeps it off paths which mutate only code models.
         crate::xspice::settle_cost::note_device_state_snapshot();
-        NonlinearDeviceStateSnapshot {
+        NonlinearDeviceStateSnapshot(Box::new(NonlinearDeviceStateImage {
             capacitors: (include_fixed_reactive_stores
                 || self.capacitors.has_solution_dependent_values())
             .then(|| self.capacitors.clone()),
@@ -1188,7 +1195,7 @@ impl CircuitData {
             veriloga_devices: self.veriloga_devices.clone(),
             #[cfg(feature = "veriloga-builtins-base")]
             generated_veriloga_devices: self.generated_veriloga_devices.capture_rollback_state(),
-        }
+        }))
     }
 
     /// Capture the mutable state touched while assembling a transient trial.
@@ -1214,6 +1221,7 @@ impl CircuitData {
         snapshot: &mut NonlinearDeviceStateSnapshot,
         include_fixed_reactive_stores: bool,
     ) {
+        let snapshot = &mut *snapshot.0;
         if include_fixed_reactive_stores || self.capacitors.has_solution_dependent_values() {
             if let Some(capacitors) = snapshot.capacitors.as_mut() {
                 capacitors.clone_from(&self.capacitors);
@@ -1306,6 +1314,7 @@ impl CircuitData {
         snapshot: NonlinearDeviceStateSnapshot,
         preserve_xyce_core_carry: bool,
     ) {
+        let snapshot = *snapshot.0;
         let vswitch_initial_loads = self
             .vswitches
             .iter()

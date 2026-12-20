@@ -345,7 +345,7 @@ impl Engine {
         adopted.refresh_jiles_atherton_inductances(&bias);
         Self::prepare_small_signal_state(&mut adopted, &bias)?;
         Ok(SmallSignalBias {
-            circuit: adopted,
+            circuit: *adopted,
             matrix,
             bias,
         })

@@ -787,7 +787,9 @@ pub(super) type ChargeCoordinateMaps = (Vec<Vec<Value>>, Vec<(usize, usize)>);
 /// lane; each period resets those histories from the supplied shooting state.
 #[derive(Debug, Clone)]
 pub(in crate::engine) struct PssCircuit {
-    pub(super) circuit: CircuitData,
+    /// Boxed, so a worker moves as a pointer through the shooting solver's
+    /// results.
+    pub(super) circuit: Box<CircuitData>,
     pub(super) diode_history: TwoTerminalChargeHistory,
     pub(super) bjt_history: super::super::transient::BjtTransientHistory,
     pub(super) jfet_history: super::super::transient::JfetTransientHistory,
@@ -974,7 +976,7 @@ impl PssCircuit {
         ];
         let generated_step_rows = generated_step_rows(&circuit);
         Ok(Self {
-            circuit,
+            circuit: Box::new(circuit),
             diode_history,
             bjt_history,
             jfet_history,

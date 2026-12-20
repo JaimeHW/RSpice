@@ -31,8 +31,10 @@ use crate::{CircuitData, Netlist, Value};
 pub(in crate::engine) struct CapturedTransientState {
     /// The accepted time the state belongs to.
     pub(in crate::engine) time: Value,
-    /// The whole circuit as accepted at `time`.
-    pub(in crate::engine) circuit: CircuitData,
+    /// The whole circuit as accepted at `time`, boxed: an image is carried
+    /// by value through the event-orbit solver's traversals and their
+    /// results, and an inline circuit made each of those values kilobytes.
+    pub(in crate::engine) circuit: Box<CircuitData>,
     /// The accepted solution at `time`.
     pub(in crate::engine) solution: Vec<Value>,
     /// The sparse solver's accepted state at `time` (its pivot order and
@@ -83,8 +85,9 @@ pub(in crate::engine) struct TransientStateCapture<'a> {
     /// or a checkpoint: the run continues the circuit the image holds.
     start: Option<&'a CapturedTransientState>,
     /// The circuit a caller already built for the run, which the run
-    /// integrates in place of building its own; taken once.
-    built: RefCell<Option<CircuitData>>,
+    /// integrates in place of building its own; taken once. Boxed, as it is
+    /// handed down from the route that built it.
+    built: RefCell<Option<Box<CircuitData>>>,
     /// Offered every accepted point before any capture.
     observer: Option<&'a AcceptedPointObserver<'a>>,
     /// The step and stop time the run's sources take their default timing
@@ -181,7 +184,7 @@ impl<'a> TransientStateCapture<'a> {
     }
 
     /// The circuit the caller built for the run, the first time it is asked.
-    pub(in crate::engine) fn take_built(&self) -> Option<CircuitData> {
+    pub(in crate::engine) fn take_built(&self) -> Option<Box<CircuitData>> {
         self.built.take()
     }
 
@@ -221,7 +224,7 @@ impl<'a> TransientStateCapture<'a> {
         if (time - requested).abs() <= tolerance {
             captured.push(CapturedTransientState {
                 time,
-                circuit: circuit.clone(),
+                circuit: Box::new(circuit.clone()),
                 solution: solution.to_vec(),
                 solver: matrix.capture_solver_checkpoint().ok(),
             });
@@ -413,7 +416,7 @@ impl Engine {
     /// and spends none of the caller's result budget.
     pub(in crate::engine) fn run_tran_observed(
         &self,
-        (netlist, built): (&Netlist, Option<CircuitData>),
+        (netlist, built): (&Netlist, Option<Box<CircuitData>>),
         (tstop, max_step, sources): (Value, Value, Option<crate::circuit::SourceTimeBasis>),
         dc_seed: Option<&crate::engine::PeriodicDcOperatingPointSeed>,
         times: &[Value],

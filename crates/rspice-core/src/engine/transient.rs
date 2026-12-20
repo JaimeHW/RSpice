@@ -1008,7 +1008,7 @@ fn capture_direct_xyce_histories(
 enum TransientMeritRollback {
     ClassicMosOnly(Vec<crate::device::mosfet::MosfetNonlinearState>),
     Full {
-        state: Box<crate::circuit::NonlinearDeviceStateSnapshot>,
+        state: crate::circuit::NonlinearDeviceStateSnapshot,
         cached_vbic: Vec<Option<BjtChargeSnapshot>>,
     },
 }
@@ -1031,11 +1031,9 @@ fn restore_transient_merit_rollback(
                 // search backs up. Preserve that carry across RSpice's merit rollback
                 // as well, so the globalization path has the same device lifecycle as
                 // the canonical Xyce solve.
-                circuit.restore_nonlinear_state_preserving_xyce_core_level2_carry(
-                    state.as_ref().clone(),
-                );
+                circuit.restore_nonlinear_state_preserving_xyce_core_level2_carry(state.clone());
             } else {
-                circuit.restore_nonlinear_state(state.as_ref().clone());
+                circuit.restore_nonlinear_state(state.clone());
             }
             vbic_snapshot_cache.clone_from_slice(cached_vbic);
         }
@@ -1064,7 +1062,7 @@ fn capture_transient_merit_rollback(
         cached_vbic.extend_from_slice(vbic_snapshot_cache);
     } else {
         *rollback = Some(TransientMeritRollback::Full {
-            state: Box::new(circuit.transient_trial_state_snapshot()),
+            state: circuit.transient_trial_state_snapshot(),
             cached_vbic: vbic_snapshot_cache.to_vec(),
         });
     }
@@ -5247,12 +5245,12 @@ impl Engine {
             .state_capture
             .and_then(state_capture::TransientStateCapture::start)
         {
-            Some(image) => image.circuit.clone(),
+            Some(image) => crate::circuit::CircuitData::clone(&image.circuit),
             None => match plan
                 .state_capture
                 .and_then(state_capture::TransientStateCapture::take_built)
             {
-                Some(built) => built,
+                Some(built) => *built,
                 None => self.build_transient_circuit_with_abort(netlist, window.tstop, abort)?,
             },
         };
@@ -13422,7 +13420,7 @@ impl Engine {
                     }
                     let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {
                         Some(row) => (
-                            &mut row.circuit,
+                            &mut *row.circuit,
                             row.solution.as_slice(),
                             TransientSampleSources {
                                 mosfet_history: &row.mosfet,
@@ -14281,7 +14279,7 @@ impl Engine {
             }
             let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {
                 Some(row) => (
-                    &mut row.circuit,
+                    &mut *row.circuit,
                     row.solution.as_slice(),
                     TransientSampleSources {
                         mosfet_history: &row.mosfet,
@@ -17897,7 +17895,7 @@ D1 D 0 DMOD
         let mut charge_snapshot = BjtChargeSnapshot::default();
         charge_snapshot.branches[0].charge = 3.25;
         let rollback = TransientMeritRollback::Full {
-            state: Box::new(circuit.nonlinear_state_snapshot()),
+            state: circuit.nonlinear_state_snapshot(),
             cached_vbic: vec![Some(charge_snapshot)],
         };
 
