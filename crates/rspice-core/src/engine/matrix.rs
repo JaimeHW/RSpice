@@ -1715,12 +1715,31 @@ impl Engine {
         size: usize,
         triplets: &mut Vec<(usize, usize, Value)>,
     ) {
-        if circuit.floating_startup_groups.is_empty() {
+        let explicit = &circuit.floating_startup_groups;
+        let mut holds = Self::floating_capacitor_holds(circuit);
+        let mut merged = Vec::new();
+        if !holds.is_empty() {
+            // A held capacitor can join two existing .IC groups.
+            for group in explicit {
+                holds.extend(group[1..].iter().map(|&node| {
+                    super::core::StartupVoltageConstraint {
+                        positive: node,
+                        negative: group[0],
+                        voltage: 0.,
+                    }
+                }));
+            }
+            Self::visit_startup_components(&holds, |component| {
+                merged.push(component.iter().map(|&(node, _)| node).collect());
+            });
+        }
+        let groups = if merged.is_empty() { explicit } else { &merged };
+        if groups.is_empty() {
             return;
         }
         let mut group_of_row = std::collections::HashMap::new();
-        let mut columns = Vec::with_capacity(circuit.floating_startup_groups.len());
-        for (group, nodes) in circuit.floating_startup_groups.iter().enumerate() {
+        let mut columns = Vec::with_capacity(groups.len());
+        for (group, nodes) in groups.iter().enumerate() {
             let rows: Vec<usize> = nodes
                 .iter()
                 .filter(|&&node| node > 0 && node <= size)
@@ -1736,10 +1755,18 @@ impl Engine {
                 columns[group].push(col);
             }
         }
-        for (nodes, columns) in circuit.floating_startup_groups.iter().zip(&mut columns) {
+        for (nodes, columns) in groups.iter().zip(&mut columns) {
             columns.sort_unstable();
             columns.dedup();
             for row in nodes.iter().filter(|&&node| node > 0 && node <= size) {
+                // Implicit-only groups are always applied in full. Reserving
+                // the sum in the first row makes it the keeper even if a
+                // branch current lands on another row. A long series stack
+                // then needs one tie per other node, not a dense block.
+                if explicit.is_empty() && *row != nodes[0] {
+                    triplets.push((row - 1, nodes[0] - 1, 0.0));
+                    continue;
+                }
                 triplets.extend(columns.iter().map(|&col| (row - 1, col, 0.0)));
             }
         }

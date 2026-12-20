@@ -43,7 +43,7 @@ impl Engine {
         let Some(components) = Self::unset_ic_components(circuit) else {
             return Ok(None);
         };
-        let holds = match Self::capacitor_holds(circuit, matrix, &components) {
+        let holds = match Self::capacitor_holds(circuit, &components) {
             Ok(holds) => holds,
             Err(unreached) => {
                 if !matches!(
@@ -52,12 +52,28 @@ impl Engine {
                 ) {
                     return Ok(None);
                 }
+                let floating: std::collections::HashSet<_> = unreached.iter().copied().collect();
+                let touches = |p, n| floating.contains(&p) || floating.contains(&n);
+                let windings = &circuit.inductors;
+                let mut names = windings
+                    .names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| {
+                        touches(windings.node_pos[i], windings.node_neg[i]).then_some(name.as_str())
+                    })
+                    .collect::<Vec<_>>();
+                names.extend(circuit.capacitors.stamps.iter().enumerate().filter_map(
+                    |(i, stamp)| {
+                        touches(stamp.pp.row, stamp.nn.row)
+                            .then_some(circuit.capacitors.names[i].as_str())
+                    },
+                ));
                 return Err(SimulationError::Circuit(format!(
-                    "Nothing sets the voltage of {} at the initial-condition solve: once the \
-                     inductors hold their initial currents, no element connects {} to ground, \
-                     and no capacitor does either.",
+                    "Nothing sets the voltage of {} at the initial-condition solve. \
+                     Holding the winding currents leaves no path to ground through {}.",
                     Self::named_nodes(circuit, &unreached),
-                    if unreached.len() == 1 { "it" } else { "them" },
+                    Self::listed(&names),
                 )));
             }
         };
@@ -89,8 +105,73 @@ impl Engine {
                 return Ok(None);
             }
         };
+        Self::validate_held_capacitors(circuit, &components, &holds, &solution.values)?;
         Self::note_held_capacitors(circuit, &holds);
         Ok(Some(solution.values))
+    }
+
+    /// The fallback uses the same differential equations as a floating
+    /// .IC group. Include their row folds before freezing the sparse pattern.
+    pub(in crate::engine) fn floating_capacitor_holds(
+        circuit: &CircuitData,
+    ) -> Vec<StartupVoltageConstraint> {
+        let Some(components) = Self::unset_ic_components(circuit) else {
+            return Vec::new();
+        };
+        Self::capacitor_holds(circuit, &components)
+            .map(|mut holds| {
+                holds.constraints.retain(|c| c.negative != 0);
+                holds.constraints
+            })
+            .unwrap_or_default()
+    }
+
+    /// The spanning forest chooses only one capacitor per unset component.
+    /// Every authored IC touching it still has to agree, including omitted
+    /// cycle edges and paths through ideal sources.
+    fn validate_held_capacitors(
+        circuit: &CircuitData,
+        components: &[Vec<usize>],
+        holds: &Holds,
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        let caps = &circuit.capacitors;
+        let mut unset = vec![false; circuit.num_nodes() + 1];
+        for &node in components.iter().flatten() {
+            unset[node] = true;
+        }
+        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
+        for (index, stamp) in caps.stamps.iter().enumerate() {
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            let Some(initial) = caps.ic[index] else {
+                continue;
+            };
+            if !unset[p] && !unset[n] {
+                continue;
+            }
+            let actual = voltage(p) - voltage(n);
+            let tolerance = 1e-9 + 256. * Value::EPSILON * voltage(p).abs().max(voltage(n).abs());
+            if (actual - initial).abs() > tolerance {
+                let mut names = holds
+                    .capacitors
+                    .iter()
+                    .map(|&i| caps.names[i].as_str())
+                    .collect::<Vec<_>>();
+                for (i, name) in circuit.voltage_sources.names.iter().enumerate() {
+                    if [p, n].contains(&circuit.voltage_sources.node_pos[i])
+                        || [p, n].contains(&circuit.voltage_sources.node_neg[i])
+                    {
+                        names.push(name);
+                    }
+                }
+                return Err(SimulationError::Circuit(format!(
+                    "Inconsistent initial voltages: {} requires {initial} V, holding {} gives {actual} V",
+                    caps.names[index],
+                    Self::listed(&names)
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The build's components of nodes that no element connects to ground
@@ -123,7 +204,6 @@ impl Engine {
     /// no capacitor reaches.
     fn capacitor_holds(
         circuit: &CircuitData,
-        matrix: &StaticMatrix,
         components: &[Vec<usize>],
     ) -> Result<Holds, Vec<usize>> {
         let mut component_of = vec![None; circuit.num_nodes() + 1];
@@ -156,7 +236,8 @@ impl Engine {
         let mut set = vec![false; components.len()];
         let mut queue = std::collections::VecDeque::new();
         // Hold capacitor `index` if exactly one of its terminals is on a
-        // component still unset and the clamp would pin that terminal.
+        // component still unset. A differential hold preserves their summed
+        // KCL regardless of which row becomes the voltage equation.
         let hold = |index: usize, holds: &mut Holds, set: &mut [bool]| {
             let stamp = &capacitors.stamps[index];
             let (p, n) = (stamp.pp.row, stamp.nn.row);
@@ -171,11 +252,6 @@ impl Engine {
                 negative: other,
                 voltage,
             };
-            // The clamp replaces the KCL row of the node it pins, which must
-            // be the unset one.
-            if Self::startup_constraint_clamp_orientation(circuit, matrix, &constraint).0 != unset {
-                return None;
-            }
             let component = component_of[unset]?;
             set[component] = true;
             holds.constraints.push(constraint);

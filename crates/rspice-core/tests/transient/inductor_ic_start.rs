@@ -9,6 +9,97 @@ use rspice_core::notice::{EngineNotice, NoticeCollector};
 
 const I0: f64 = 1e-3;
 
+#[test]
+fn implicit_differential_hold_matches_explicit_ic_and_preserves_summed_kcl() {
+    for ic in [0., 0.25] {
+        let explicit = run(
+            &format!("* explicit\nL1 a 0 1m IC=1m\nC1 a x 1u\nR1 x 0 1k\n.IC V(a,x)={ic}\n.end\n"),
+            SpiceDialect::BestAvailable,
+            20e-9,
+            1e-9,
+        );
+        for devices in [
+            format!("L1 a 0 1m IC=1m\nC1 a x 1u IC={ic}\nR1 x 0 1k"),
+            format!("R1 x 0 1k\nC1 x a 1u IC={}\nL1 a 0 1m IC=1m", -ic),
+        ] {
+            let result = run(
+                &format!("* implicit\n{devices}\n.end\n"),
+                SpiceDialect::BestAvailable,
+                20e-9,
+                1e-9,
+            );
+            let a = &result.voltages[node(&result, "a")];
+            let x = &result.voltages[node(&result, "x")];
+            let i = &result.branch_currents[branch(&result, "l1")];
+            assert!((a[0] + 1. - ic).abs() < 1e-10 && (x[0] + 1.).abs() < 1e-10);
+            assert!((i[0] - I0).abs() < 1e-14);
+            assert_eq!(result.time, explicit.time);
+            for k in 0..i.len() {
+                assert!((x[k] / 1000. + i[k]).abs() < 1e-10);
+                assert!((a[k] - explicit.voltages[node(&explicit, "a")][k]).abs() < 1e-7);
+                assert!((x[k] - explicit.voltages[node(&explicit, "x")][k]).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn multiple_implicit_holds_restore_charge_on_resume() {
+    use rspice_core::engine::TransientStartupMode;
+    let deck = Netlist::parse("* two holds\nL1 a 0 1m IC=1m\nL2 b 0 1m IC=2m\nC1 a b 1u IC=0.25\nC2 b x 1u IC=-0.5\nR1 x 0 1k\n.end\n").unwrap();
+    let engine = Engine::default();
+    let (full, saved) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            20e-9,
+            1e-9,
+            TransientStartupMode::OperatingPoint,
+            &[10e-9],
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(
+            &deck,
+            &saved[0].checkpoint,
+            20e-9,
+            1e-9,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    for (name, initial) in [("a", -3.25), ("b", -3.5), ("x", -3.)] {
+        let waveform = &full.voltages[node(&full, name)];
+        assert!(
+            (waveform[0] - initial).abs() < 1e-10,
+            "{name} = {}",
+            waveform[0]
+        );
+        assert_eq!(
+            &waveform[waveform.len() - resumed.time.len()..],
+            resumed.voltages[node(&resumed, name)]
+        );
+    }
+}
+
+#[test]
+fn conflicting_initial_voltage_on_a_redundant_hold_is_named() {
+    for (other, name) in [
+        ("C2 a x 1u IC=0.5", "C2"),
+        ("C2 a b 1u IC=0.5\nV1 b x 1", "V1"),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "* contradictory loop\nL1 a 0 1m IC=1m\nC1 a x 1u IC=0\nR1 x 0 1k\n{other}\n.end\n"
+        ))
+        .unwrap();
+        let error = Engine::default()
+            .run_tran(&deck, 20e-9, 1e-9)
+            .unwrap_err()
+            .to_string()
+            .to_uppercase();
+        assert!(error.contains("C1") && error.contains(name), "{error}");
+    }
+}
+
 fn run(deck: &str, dialect: SpiceDialect, tstop: f64, tstep: f64) -> TransientResult {
     let netlist = Netlist::parse(deck).expect("the deck parses");
     Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
@@ -230,6 +321,7 @@ l2 mid 0 1u ic=1m
         .run_tran(&netlist, 10e-9, 1e-9)
         .expect_err("nothing sets mid");
     let message = error.to_string();
+    assert!(message.to_uppercase().contains("L1") && message.to_uppercase().contains("L2"));
     assert!(
         message
             .to_ascii_lowercase()
