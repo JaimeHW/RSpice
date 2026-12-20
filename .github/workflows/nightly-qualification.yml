@@ -54,11 +54,19 @@ jobs:
           python tools/release/check_cli.py target/debug/rspice --build ${{ matrix.build }} \
             --target x86_64-unknown-linux-gnu --profile debug --commit "$RSPICE_BUILD_COMMIT" \
             >cli-source.json
+      # The source suite covers interrupts, resource limits, format round
+      # trips and repeated HDL sibling failures. Exercise a larger changing
+      # topology at multiple worker counts against a serial reference too.
+      - name: Verify repeated parallel CLI sweeps
+        if: ${{ !cancelled() }}
+        run: python tools/release/bench_cli_op.py --stress target/debug/rspice >cli-stress.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: cli-source-${{ matrix.build }}
-          path: cli-source.json
+          path: |
+            cli-source.json
+            cli-stress.json
           if-no-files-found: error
 
   conformance:
