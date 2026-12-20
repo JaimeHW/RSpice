@@ -64,10 +64,11 @@ def reports(suite):
                  3, reason="PEAK")
         doc = summary(c, "twice.cir", [False], measures=[("PEAK", 1, True), ("PEAK", 2, False)])
         first, second = doc["runs"][0]["measurements"]
-        require(any(first.get(key) and second.get(key) and first[key] != second[key]
-                    for key in ("analysis_id", "check_id", "id")) or
-                (first.get("source", {}).get("analysis_id") and
-                 first["source"]["analysis_id"] != second["source"]["analysis_id"]),
+        sources = [item.get("source") for item in (first, second)]
+        require(all(isinstance(source, dict) and source.get("kind") == "measurement"
+                    and source.get("analysis_id") for source in sources)
+                and sources[0]["analysis_id"] != sources[1]["analysis_id"]
+                and sources[0]["occurrence"] != sources[1]["occurrence"],
                 "missing PEAK identities")
         junit(c.read("twice.xml"), checks=[("PEAK", True), ("PEAK", False)], failed_runs=1)
 

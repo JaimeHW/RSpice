@@ -121,7 +121,8 @@ class Suite:
             yield Case(self, path, record)
             require(record["commands"], "case did not execute")
             record["passed"] = True
-        except (OSError, ValueError, csv.Error, KeyError, IndexError, TypeError, ArithmeticError,
+        except (OSError, ValueError, csv.Error, KeyError, IndexError, TypeError, AttributeError,
+                ArithmeticError, RecursionError,
                 subprocess.TimeoutExpired) as error:
             record["failure"] = f"{type(error).__name__}: {error}"[:650]
 
@@ -177,7 +178,8 @@ class Case:
             require(obj["schema"] == schema, f"wrong schema, expected {schema}")
         require(type(obj["schema_version"]) is int and obj["schema_version"] > 0,
                 "missing schema version")
-        require(self.suite.tool and self.suite.tool.items() <= obj["tool"].items(),
+        require(self.suite.tool and isinstance(obj.get("tool"), dict)
+                and self.suite.tool.items() <= obj["tool"].items(),
                 "tool identity differs from --version")
         identity = obj["run_id"]
         require(isinstance(identity, str) and identity.strip(), "empty run ID")

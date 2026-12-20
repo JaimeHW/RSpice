@@ -109,6 +109,18 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.invoke("run broken.cir", 3, reason="rail")
 
+    def test_malformed_objects_do_not_abort_remaining_scenarios(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Suite(Path(sys.executable), Path(folder), "lean", {})
+            suite.tool = {"name": "rspice"}
+            with suite.case("version") as c:
+                c.document('{"schema_version":1,"tool":42}')
+            with suite.case("health") as c:
+                value = decode('{"source":null}')
+                value["source"].get("analysis_id")
+            self.assertEqual([r["passed"] for r in suite.results], [False, False])
+            self.assertTrue(all("failure" in r for r in suite.results))
+
     def test_capture_is_bounded(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(ValueError, "capture limit"):
