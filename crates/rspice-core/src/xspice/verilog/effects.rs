@@ -271,12 +271,25 @@ impl Clone for HdlEffects {
         *evaluating = source.evaluating;
         dump.clone_from(&source.dump);
         traced.clone_from(&source.traced);
-        #[cfg(debug_assertions)]
-        debug_assert_eq!(
-            format!("{self:?}"),
-            format!("{source:?}"),
-            "refilled HDL effects differ from their source"
-        );
+        // The shared file registry can change while a sibling runs. Debug
+        // formatting a mutex observes its lock state, not the trial image.
+        debug_assert!(Arc::ptr_eq(config, &source.config));
+        debug_assert_eq!(*journal, source.journal);
+        debug_assert_eq!(*random_seed, source.random_seed);
+        debug_assert_eq!(*urandom, source.urandom);
+        debug_assert_eq!(*time_format, source.time_format);
+        debug_assert_eq!(*monitor, source.monitor);
+        debug_assert_eq!(*queue, source.queue);
+        debug_assert_eq!(*monitor_queued, source.monitor_queued);
+        debug_assert_eq!(*finish, source.finish);
+        debug_assert_eq!(*severities, source.severities);
+        debug_assert_eq!(*design_precision, source.design_precision);
+        debug_assert!(files.same_step_state(&source.files));
+        debug_assert_eq!(*file_monitors, source.file_monitors);
+        debug_assert_eq!(*next_monitor_serial, source.next_monitor_serial);
+        debug_assert_eq!(*evaluating, source.evaluating);
+        debug_assert_eq!(*dump, source.dump);
+        debug_assert!(traced.same_image(&source.traced));
     }
 }
 

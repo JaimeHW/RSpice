@@ -715,6 +715,23 @@ pub(crate) struct TracedVariables {
 }
 
 impl TracedVariables {
+    /// A real variable can carry an IEEE NaN. A clone must preserve even
+    /// that value's bits, whereas floating-point equality rejects it.
+    pub(super) fn same_image(&self, saved: &Self) -> bool {
+        Arc::ptr_eq(&self.vars, &saved.vars)
+            && Arc::ptr_eq(&self.by_signal, &saved.by_signal)
+            && self.dirty == saved.dirty
+            && self.journal.len() == saved.journal.len()
+            && self.journal.iter().zip(&saved.journal).all(|(a, b)| {
+                a.node == b.node
+                    && a.time.to_bits() == b.time.to_bits()
+                    && match (a.value, b.value) {
+                        (EventValue::Real(x), EventValue::Real(y)) => x.to_bits() == y.to_bits(),
+                        _ => a.value == b.value,
+                    }
+            })
+    }
+
     pub(crate) fn new(vars: Vec<TracedVariable>) -> Self {
         Self {
             by_signal: Arc::new(
