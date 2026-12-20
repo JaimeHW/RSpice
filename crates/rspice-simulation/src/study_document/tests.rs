@@ -297,3 +297,29 @@ fn a_json_study_executes_and_retains_the_bound_transient_fft() {
     };
     assert!(std::sync::Arc::ptr_eq(&spectra[0], spectrum));
 }
+
+#[test]
+fn typed_study_extensions_are_versioned_and_do_not_change_version_two_receipts() {
+    let mut source = example();
+    let legacy = serde_json::to_value(decode(&source).unwrap()).unwrap();
+    assert!(legacy.get("axis").is_none());
+    assert!(legacy["circuit"].get("models").is_none());
+    source["axis"] = json!({"kind":"sweep","parameter":"r","values":[1000.0]});
+    assert!(decode(&source).is_err());
+    source["schema_version"] = json!(3);
+    assert!(matches!(
+        decode(&source).unwrap().axis,
+        Some(StudyAxis::Sweep { .. })
+    ));
+    source["axis"]["unexpected"] = json!(true);
+    assert!(decode(&source).is_err());
+    source = example();
+    source["circuit"]["models"] = json!([{"path":"amp.va","module":"amp","alias":"U1"}]);
+    assert!(decode(&source).is_err());
+    source["schema_version"] = json!(3);
+    assert_eq!(decode(&source).unwrap().circuit.models[0].alias, "U1");
+    source["circuit"]["models"][0]["typo"] = json!(1);
+    assert!(decode(&source).is_err());
+    source["schema_version"] = json!(4);
+    assert!(decode(&source).is_err());
+}

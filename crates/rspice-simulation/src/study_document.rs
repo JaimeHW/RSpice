@@ -21,7 +21,9 @@ mod lowering;
 #[cfg(test)]
 mod tests;
 
-pub const STUDY_SCHEMA_VERSION: u32 = 2;
+/// Latest writable version. Version 2 task graphs remain valid without extensions.
+pub const STUDY_SCHEMA_VERSION: u32 = 3;
+pub const STUDY_MIN_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +33,9 @@ pub struct StudyDocument {
     /// the task; its authenticated configuration digest records that change.
     pub id: SimulationPlanId,
     pub circuit: StudyCircuit,
+    /// One host-expanded axis over the entire graph, before tasks are lowered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<StudyAxis>,
     pub tasks: Vec<StudyTask>,
     #[serde(default)]
     pub numeric: AnalysisNumericOverride,
@@ -54,6 +59,48 @@ pub struct StudyCircuit {
     /// Search paths relative to the circuit's directory, in priority order.
     #[serde(default)]
     pub include_search_paths: Vec<PathBuf>,
+    /// Verilog-A sources compiled and sealed by the host. Paths are relative
+    /// to the circuit, as for directives written in the circuit itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<StudyModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StudyModel {
+    pub path: PathBuf,
+    pub module: String,
+    pub alias: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StudyAxis {
+    Sweep {
+        parameter: String,
+        values: Vec<f64>,
+    },
+    Corner {
+        library: PathBuf,
+        sections: Vec<String>,
+    },
+    MonteCarlo {
+        #[serde(default)]
+        start: usize,
+        trials: usize,
+        seed: u64,
+        parameters: Vec<String>,
+        distribution: StudyDistribution,
+        spread: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudyDistribution {
+    Gaussian,
+    Uniform,
+    WorstCase,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,7 +144,7 @@ pub enum StudyDocumentError {
     Json(#[from] serde_json::Error),
     #[error("Unknown study field: {0}")]
     UnknownField(String),
-    #[error("Unsupported study schema version {0}; supported version is {supported}", supported = STUDY_SCHEMA_VERSION)]
+    #[error("Unsupported study schema version {0}; supported versions are {first} and {supported}", first=STUDY_MIN_SCHEMA_VERSION, supported=STUDY_SCHEMA_VERSION)]
     UnsupportedVersion(u32),
     #[error("Unsupported study capability [{capability}]: {detail}")]
     UnsupportedCapability {
@@ -142,8 +189,13 @@ impl StudyDocument {
     }
 
     fn validate_header(&self) -> Result<(), StudyDocumentError> {
-        if self.schema_version != STUDY_SCHEMA_VERSION {
+        if !(STUDY_MIN_SCHEMA_VERSION..=STUDY_SCHEMA_VERSION).contains(&self.schema_version) {
             return Err(StudyDocumentError::UnsupportedVersion(self.schema_version));
+        }
+        if self.schema_version < 3 && (self.axis.is_some() || !self.circuit.models.is_empty()) {
+            return Err(invalid(
+                "axis and circuit.models require study schema version 3",
+            ));
         }
         if self.circuit.path.as_os_str().is_empty() {
             return Err(invalid("circuit.path must not be empty"));
