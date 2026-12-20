@@ -75,6 +75,20 @@ pub struct ErrorDetails {
     /// Individual compiler errors resolved against original source documents.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<rspice_veriloga::SourceCompileDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Box<PublicationFailure>>,
+}
+
+/// A required report could not be delivered. Solver outputs and stores may
+/// already be complete, independent of the report transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicationFailure {
+    pub code: &'static str,
+    pub category: &'static str,
+    pub exit_code: u8,
+    pub path: Option<String>,
+    pub message: String,
+    pub independent_outputs: Vec<String>,
 }
 
 impl ErrorDetails {
@@ -102,6 +116,7 @@ impl ErrorDetails {
             reason: None,
             exit_status: None,
             diagnostics: Vec::new(),
+            publication: None,
         }
     }
 }
@@ -707,6 +722,38 @@ impl CliError {
             _ => {}
         }
         details
+    }
+
+    /// The earliest failure determines the exit. Keep a concurrent failure
+    /// to publish its evidence machine-readable in the same fatal record.
+    pub(crate) fn publication_failure(
+        primary: Option<Self>,
+        publication: Self,
+        outputs: &[PathBuf],
+    ) -> Self {
+        let failure = publication.details();
+        let mut details = primary
+            .as_ref()
+            .map_or_else(|| failure.clone(), Self::details);
+        let mut message = match primary {
+            Some(primary) => format!("{primary}. Failed to publish reports: {publication}"),
+            None => publication.to_string(),
+        };
+        if !outputs.is_empty() {
+            message.push_str(&format!(
+                ". {} independent output(s) may remain",
+                outputs.len()
+            ));
+        }
+        details.publication = Some(Box::new(PublicationFailure {
+            code: failure.code,
+            category: failure.category,
+            path: failure.path,
+            exit_code: publication.exit_code() as u8,
+            message: publication.to_string(),
+            independent_outputs: outputs.iter().map(|p| p.display().to_string()).collect(),
+        }));
+        Self::reported(message, Some(details))
     }
 
     /// Replay a failure a run report already recorded as the process status.

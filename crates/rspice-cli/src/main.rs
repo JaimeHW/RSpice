@@ -129,6 +129,7 @@ fn print_cli_error(error: &cli::CliError, format: cli::ErrorFormat) {
                     "missing_dependency": details.missing_dependency,
                     "reason": details.reason,
                     "diagnostics": details.diagnostics,
+                    "publication": details.publication,
                 },
             });
             match serde_json::to_string(&payload) {

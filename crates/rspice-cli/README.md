@@ -1121,6 +1121,30 @@ Match the summary's `run_id` with the measurement file, the JUnit root
 attribute or the TAP `# run_id` comment before consuming prior results.
 JUnit test case classes identify repeated checks separately.
 
+### Publication and interruption
+
+A run stages timing files, the HDL transcript, JUnit or TAP, and measurements
+before publishing a file summary last. With `--summary -`, stdout receives
+the final JSON only after all required files commit. A failed report write or
+disconnected receipt pipe causes rollback of this group. Check the exit code
+even when an older successful file exists. On failure, match the current
+`--error-format json` diagnostic's `run_id` before using any file.
+
+Each file is staged beside its destination. Readers can observe intermediate
+states across filesystems. A process kill or a failed rollback can leave
+partial publication. Check the diagnostic for recovery paths. Completed
+solver results, checkpoints and stores have separate publication boundaries.
+A stream can retain bytes written before a pipe failed.
+
+Timeout or Ctrl-C during execution takes precedence over errors it caused.
+Otherwise the first simulation or verification failure determines the exit.
+If a required report also fails, the fatal JSON keeps that first cause and
+includes `error.publication` with the report failure code, category, path,
+exit code, message and independent outputs that may remain. Publication
+failure alone exits 73 for a file commit or 74 for a write or pipe failure.
+The first Ctrl-C asks for a cooperative stop. A second forces exit. The
+deadline ends when the simulation verdict is fixed, before report publication.
+
 ## Configuration file
 
 Configuration merges, in increasing priority: built-in defaults, the user

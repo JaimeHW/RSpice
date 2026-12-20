@@ -62,6 +62,83 @@ fn run_and_check_reserve_every_input_before_publishing_timings() {
 }
 
 #[test]
+fn report_failure_preserves_the_prior_group_and_the_first_cause() {
+    let dir = test_dir("timing_group");
+    let deck = dir.join("deck.cir");
+    let source = include_str!("fixtures/cli_release/op.cir");
+    std::fs::write(&deck, source).unwrap();
+    let attempt = |destination: &str| {
+        invoke(
+            &dir,
+            &[
+                "--error-format",
+                "json",
+                "run",
+                "deck.cir",
+                "--timings",
+                "time.json",
+                "--report-file",
+                "report.xml",
+                "--report-format",
+                "junit",
+                "--meas-file",
+                destination,
+                "--summary",
+                "receipt.json",
+                "-o",
+                "deck.csv",
+                "-f",
+                "csv",
+            ],
+        )
+    };
+    passed(&attempt("meas.json"));
+    let prior = common::read_json(&dir.join("receipt.json"));
+    assert_eq!(prior["passed"], true);
+    assert_eq!(
+        common::read_json(&dir.join("time.json"))["run_id"],
+        prior["run_id"]
+    );
+    let old = ["time.json", "report.xml", "meas.json", "receipt.json"]
+        .map(|name| (dir.join(name), std::fs::read(dir.join(name)).unwrap()));
+    for failed in [false, true] {
+        if failed {
+            std::fs::write(
+                &deck,
+                source.replace(".end", ".meas op wrong param='1' goal=2 tol=0.1\n.end"),
+            )
+            .unwrap();
+        }
+        let output = attempt("missing/meas.json");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Simulation complete"));
+        assert_eq!(
+            output.status.code(),
+            Some(if failed { 3 } else { 73 }),
+            "{output:?}"
+        );
+        let doc: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_ne!(doc["run_id"], prior["run_id"]);
+        let error = &doc["error"];
+        if failed {
+            assert_eq!(error["category"], "verification");
+            assert!(error["message"].as_str().unwrap().contains("WRONG"));
+        }
+        let publication = &error["publication"];
+        assert_eq!(publication["code"], "output_commit_failed");
+        assert_eq!(publication["exit_code"], 73);
+        assert!(publication["path"].as_str().unwrap().contains("meas.json"));
+        assert_eq!(
+            publication["independent_outputs"],
+            serde_json::json!(["deck.csv"])
+        );
+        for (path, bytes) in &old {
+            assert_eq!(std::fs::read(path).unwrap(), *bytes, "{path:?}");
+            assert!(rspice_output::stale_artifacts(path).unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
 fn timing_destinations_do_not_compete_with_generated_files() {
     let dir = test_dir("timing_files");
     std::fs::write(dir.join("deck.cir"), TRAN_DECK).unwrap();

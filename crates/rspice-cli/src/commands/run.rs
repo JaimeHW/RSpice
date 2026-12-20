@@ -460,7 +460,7 @@ fn execute_with_destinations(
     }
 
     let duration = start_time.elapsed().as_secs_f64();
-    let abort_reason = crate::abort::reason();
+    let abort_reason = crate::abort::finish();
     if let Some(reason) = abort_reason {
         ensure_cancellation_report(&mut reports, &args.input, args.timeout, reason);
     } else {
@@ -475,12 +475,74 @@ fn execute_with_destinations(
     destinations.finish()?;
     drop(destination_scope);
 
+    outputs.dedup();
+    let rejection = reports.iter().find(|report| !report.accepted);
+    // Cancellation wins over the per-analysis errors it caused. Preserve
+    // the solver's first error and any subsequent publication error.
+    let failure = match abort_reason {
+        Some(crate::abort::AbortReason::Interrupt) => Some(CliError::Interrupted),
+        Some(crate::abort::AbortReason::Timeout) => Some(CliError::TimedOut {
+            seconds: args.timeout.unwrap_or(0.0),
+        }),
+        None => match first_error {
+            Some((message, details)) => Some(CliError::reported(message, details)),
+            None if reports.is_empty() || rejection.is_some() => {
+                Some(CliError::VerificationFailed {
+                    message: rejection.map_or_else(
+                        || "no completed run".to_owned(),
+                        SimulationReport::failure_summary,
+                    ),
+                })
+            }
+            None => None,
+        },
+    };
+
+    let publication = publish_run_reports(
+        &args,
+        config,
+        &reports,
+        &outputs,
+        workers,
+        duration,
+        verbose,
+        quiet,
+        failure.as_ref(),
+        abort_reason,
+        write_timings,
+    );
+    if let Err(error) = publication {
+        let stores = stored_transient::stores_left();
+        outputs.extend(stores.into_iter().map(|store| store.path));
+        return Err(CliError::publication_failure(failure, error, &outputs));
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+/// Files in this transaction are invocation-level evidence. Results, stores
+/// and checkpoints can already be independently complete. Stage all reports
+/// before committing the summary, then deliver the console receipt last.
+fn publish_run_reports(
+    args: &RunArgs,
+    config: &Config,
+    reports: &[SimulationReport],
+    outputs: &[PathBuf],
+    workers: usize,
+    duration: f64,
+    verbose: bool,
+    quiet: bool,
+    failure: Option<&CliError>,
+    abort_reason: Option<crate::abort::AbortReason>,
+    write_timings: &mut impl FnMut(bool) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let transaction = publish::begin()?;
+    write_timings(true)?;
+    let resource_limits = config.resources.limits();
     let assertions = reports
         .iter()
         .flat_map(|r| &r.checks.assertions)
         .collect::<Vec<_>>();
-    let rejected = reports.iter().find(|report| !report.accepted);
-    let passed = abort_reason.is_none() && !reports.is_empty() && rejected.is_none();
+    let passed = failure.is_none();
     // Merge the scoped transcripts in plan order, regardless of scheduling.
     if let Some(output) = resolve_output_path(args.output.clone(), config)?
         && reports
@@ -488,8 +550,8 @@ fn execute_with_destinations(
             .any(|report| !report.checks.transcript.is_empty())
     {
         let log = output.with_extension("hdl.log");
-        rspice_output::write_atomic(&log, |writer| {
-            for report in &reports {
+        publish::artifact(&log, |writer| {
+            for report in reports {
                 let text = &report.checks.transcript;
                 if text.is_empty() {
                     continue;
@@ -507,15 +569,14 @@ fn execute_with_destinations(
         .map_err(|error| map_atomic_output_error(&log, error))?;
     }
 
-    write_timings(true)?;
-    write_report_files(&reports, &args, verbose)?;
+    write_report_files(reports, args)?;
+    let mut stdout_summary = None;
     if let Some(ref summary_path) = args.summary {
-        outputs.dedup();
-        write_run_summary(
+        stdout_summary = stage_run_summary(
             summary_path,
-            &args,
-            &reports,
-            &outputs,
+            args,
+            reports,
+            outputs,
             &assertions,
             duration,
             passed,
@@ -526,51 +587,40 @@ fn execute_with_destinations(
             } else {
                 effective_jobs(
                     args.jobs,
-                    corners::names(&args, resource_limits)?.len(),
+                    corners::names(args, resource_limits)?.len(),
                     resource_limits.max_parallel_workers,
                 )?
             },
         )?;
     }
 
-    // An abort outranks the per-analysis errors it caused: report files are
-    // already on disk, but the exit status says interrupted/timed out.
-    match abort_reason {
-        Some(crate::abort::AbortReason::Interrupt) => return Err(CliError::Interrupted),
-        Some(crate::abort::AbortReason::Timeout) => {
-            return Err(CliError::TimedOut {
-                seconds: args.timeout.unwrap_or(0.0),
-            });
+    transaction.commit_reports(|| {
+        if let Some(json) = stdout_summary {
+            return crate::console::json(&json, true);
         }
-        None => {}
-    }
-
-    // A run that failed did not complete: the error follows instead.
-    if !quiet && first_error.is_none() {
-        crate::checks::print_rows(&assertions)?;
-        if passed {
-            crate::console::line(format_args!("\nSimulation complete in {:.3}s.", duration))?;
-        } else {
-            crate::console::line(format_args!(
-                "\nVerification failed after {:.3}s.",
-                duration
-            ))?;
+        if verbose {
+            for (kind, path) in [
+                ("Verification", args.report_file.as_ref()),
+                ("Measurement", args.meas_file.as_ref()),
+            ] {
+                if let Some(path) = path {
+                    crate::console::line(format_args!(
+                        "{kind} report written to: {}",
+                        path.display()
+                    ))?;
+                }
+            }
         }
-    }
-
-    if let Some((message, details)) = first_error {
-        return Err(CliError::reported(message, details));
-    }
-
-    if !passed {
-        return Err(CliError::VerificationFailed {
-            message: rejected.map_or_else(
-                || "no completed run".to_owned(),
-                SimulationReport::failure_summary,
-            ),
-        });
-    }
-    Ok(())
+        if !quiet && (passed || matches!(failure, Some(CliError::VerificationFailed { .. }))) {
+            crate::checks::print_rows(&assertions)?;
+            if passed {
+                crate::console::line(format_args!("\nSimulation complete in {duration:.3}s."))?;
+            } else {
+                crate::console::line(format_args!("\nVerification failed after {duration:.3}s."))?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Ensure every machine-readable report family carries the same cancellation
@@ -682,7 +732,7 @@ const RUN_SUMMARY_SCHEMA_VERSION: u32 = 7;
 /// per-run status with every measurement, the deck's checks (`.ASSERT`
 /// reports and HDL severity-task records), and the overall verdict that the
 /// exit code will reflect. `-` writes to stdout.
-fn write_run_summary(
+fn stage_run_summary(
     path: &std::path::Path,
     args: &RunArgs,
     reports: &[SimulationReport],
@@ -693,7 +743,7 @@ fn write_run_summary(
     abort_reason: Option<crate::abort::AbortReason>,
     resource_limits: rspice_core::ResourceLimits,
     workers: usize,
-) -> Result<(), CliError> {
+) -> Result<Option<serde_json::Value>, CliError> {
     let status = match abort_reason {
         Some(crate::abort::AbortReason::Interrupt) => "interrupted",
         Some(crate::abort::AbortReason::Timeout) => "timed_out",
@@ -812,19 +862,16 @@ fn write_run_summary(
     });
 
     if path.as_os_str() == "-" {
-        return crate::console::json(&json, true);
+        return Ok(Some(json));
     }
 
-    let text =
-        serde_json::to_string_pretty(&json).map_err(|e| CliError::output_json_error(path, e))?;
-    let document = text + "\n";
-    publish::artifact(path, |writer| {
-        writer
-            .write_all(document.as_bytes())
-            .map_err(|error| CliError::output_error(path, error))
+    publish::set_manifest(path, |writer| {
+        serde_json::to_writer_pretty(&mut *writer, &json)
+            .map_err(|error| CliError::output_json_error(path, error))?;
+        writeln!(writer).map_err(|error| CliError::output_error(path, error))
     })
     .map_err(|error| map_atomic_output_error(path, error))?;
-    Ok(())
+    Ok(None)
 }
 
 fn resource_limits_summary(limits: rspice_core::ResourceLimits) -> serde_json::Value {
@@ -1164,44 +1211,19 @@ fn is_run_setup_or_output_error(error: &CliError) -> bool {
 }
 
 /// Write the CI/CD report artifacts covering every run.
-fn write_report_files(
-    reports: &[SimulationReport],
-    args: &RunArgs,
-    verbose: bool,
-) -> Result<(), CliError> {
+fn write_report_files(reports: &[SimulationReport], args: &RunArgs) -> Result<(), CliError> {
     if let Some(ref report_file) = args.report_file {
         match args.report_format {
             Some(crate::cli::ReportFormat::Junit) | None => {
-                JUnitReporter::write(reports, report_file)?;
-                if verbose {
-                    crate::console::line(format_args!(
-                        "JUnit report written to: {}",
-                        report_file.display()
-                    ))?;
-                }
+                JUnitReporter::write(reports, report_file)?
             }
-            Some(crate::cli::ReportFormat::Tap) => {
-                TapReporter::write(reports, report_file)?;
-                if verbose {
-                    crate::console::line(format_args!(
-                        "TAP report written to: {}",
-                        report_file.display()
-                    ))?;
-                }
-            }
+            Some(crate::cli::ReportFormat::Tap) => TapReporter::write(reports, report_file)?,
         }
     }
-
     if let Some(ref meas_file) = args.meas_file {
         match args.meas_format {
             Some(MeasFormat::Csv) => CsvMeasReporter::write(reports, meas_file)?,
             Some(MeasFormat::Json) | None => JsonMeasReporter::write(reports, meas_file)?,
-        }
-        if verbose {
-            crate::console::line(format_args!(
-                "Measurement report written to: {}",
-                meas_file.display()
-            ))?;
         }
     }
     Ok(())

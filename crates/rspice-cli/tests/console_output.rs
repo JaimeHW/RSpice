@@ -86,6 +86,11 @@ fn simulation_output_failures_preserve_existing_artifacts() {
 
     // A summary is published after the completed simulation's artifacts. Its
     // write failure is an I/O failure and must not erase those valid results.
+    // The prior *reports* belong to a separate, rollback-capable transaction.
+    let reports = ["time.json", "measurements.json", "checks.xml"];
+    for name in reports {
+        std::fs::write(directory.join(name), name).unwrap();
+    }
     assert_io_error(&closed_stdout(
         &directory,
         &[
@@ -96,10 +101,21 @@ fn simulation_output_failures_preserve_existing_artifacts() {
             "csv",
             "-o",
             "result.csv",
+            "--timings",
+            "time.json",
+            "--meas-file",
+            "measurements.json",
+            "--report-format",
+            "junit",
+            "--report-file",
+            "checks.xml",
             "--summary",
             "-",
         ],
     ));
+    for name in reports {
+        assert_eq!(std::fs::read_to_string(directory.join(name)).unwrap(), name);
+    }
     assert!(
         std::fs::read_to_string(directory.join("result.csv"))
             .unwrap()

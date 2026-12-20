@@ -172,7 +172,7 @@ impl RunTimings {
                 .write_all(text.as_bytes())
                 .map_err(|error| CliError::output_error(destination, error))
         } else if sources_known {
-            rspice_output::write_atomic(destination, |writer| {
+            crate::commands::publish::claimed_artifact(destination, |writer| {
                 writer
                     .write_all(text.as_bytes())
                     .map_err(|error| CliError::output_error(destination, error))
@@ -316,6 +316,7 @@ fn report(state: &State, command: &str, netlist: &Path, total: Duration) -> Json
     let (flatten, build) = elaboration(&state.engine, state.flatten);
     let mut document = json!({
         "schema": "rspice-timings/1",
+        "run_id": crate::observability::run_id(),
         "command": command,
         "netlist": netlist.display().to_string(),
         "total_wall_s": seconds(total),

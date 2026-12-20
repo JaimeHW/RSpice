@@ -64,6 +64,15 @@ fn should_force_exit_on_interrupt(state: &AtomicU8, interrupt_seen: &AtomicBool)
     !claim(state, INTERRUPT) && state.load(Ordering::SeqCst) != COMPLETE
 }
 
+/// End the cancellable region before publishing its verdict. Polling first
+/// covers deadlines whose timer thread has not yet run. If the timer or
+/// Ctrl-C wins the race with completion, retain its reason in every receipt.
+pub fn finish() -> Option<AbortReason> {
+    polled_state();
+    claim(&STATE, COMPLETE);
+    reason()
+}
+
 /// The recorded abort reason, if any.
 pub fn reason() -> Option<AbortReason> {
     match polled_state() {

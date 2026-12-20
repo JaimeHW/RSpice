@@ -195,6 +195,60 @@ impl RunTransaction {
         Ok(())
     }
 
+    /// Commit the run's report files as a set, then deliver its final console
+    /// receipt while a failed delivery can still restore the file predecessors.
+    pub(super) fn commit_reports(
+        mut self,
+        deliver: impl FnOnce() -> Result<(), CliError>,
+    ) -> Result<(), CliError> {
+        let state = self.close().ok_or_else(|| CliError::InternalError {
+            message: "report publication transaction is closed".to_string(),
+        })?;
+        let directories = state.take_directories();
+        if !directories.is_empty() {
+            discard_directories(directories);
+            return Err(CliError::InternalError {
+                message: "a report transaction cannot contain result directories".to_string(),
+            });
+        }
+        let set = std::mem::take(&mut *state.lock()?);
+        let stdout = Path::new("stdout");
+        match set.commit_with_receipt(stdout, || deliver().map_err(std::io::Error::other)) {
+            Ok(()) => Ok(()),
+            // Each file and parent was synced before the receipt. Cleanup of
+            // predecessor snapshots is best effort after that point.
+            Err(AtomicArtifactSetError::Finalize { failures }) => {
+                crate::observability::diagnostic("publication_cleanup", None, failures);
+                Ok(())
+            }
+            Err(
+                error @ AtomicArtifactSetError::Commit {
+                    source: AtomicArtifactError::Write(_),
+                    ..
+                },
+            ) => Err(CliError::output_error(stdout, std::io::Error::other(error))),
+            Err(error) => {
+                let path = set_error_path(Path::new("reports"), &error);
+                let destination_intact = !matches!(
+                    error,
+                    AtomicArtifactSetError::Commit {
+                        outcome: rspice_output::RollbackOutcome::Incomplete { .. },
+                        ..
+                    }
+                );
+                let commit = rspice_core::OutputCommitError::new(
+                    path,
+                    rspice_core::OutputCommitPhase::Commit { destination_intact },
+                    error.to_string(),
+                );
+                Err(CliError::CoreSimulationError {
+                    source: commit.into(),
+                    analysis: None,
+                })
+            }
+        }
+    }
+
     /// Detach this transaction from the thread and hand back its state.
     fn close(&mut self) -> Option<Arc<RunTransactionState>> {
         let state = self.state.take()?;
@@ -314,7 +368,7 @@ pub(crate) fn deck_output(
     .map_err(|error| crate::cli::map_atomic_output_error(path, error))
 }
 
-fn claimed_artifact<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>
+pub(crate) fn claimed_artifact<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>
 where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
@@ -438,15 +492,20 @@ pub fn recover_stale_artifacts(directory: &Path, quiet: bool) {
 }
 
 fn map_set_error(destination: &Path, error: &AtomicArtifactSetError<std::io::Error>) -> CliError {
-    let path = match error {
+    let path = set_error_path(destination, error);
+    CliError::output_error(path, std::io::Error::other(error.to_string()))
+}
+
+fn set_error_path<'a>(
+    fallback: &'a Path,
+    error: &'a AtomicArtifactSetError<std::io::Error>,
+) -> &'a Path {
+    match error {
         AtomicArtifactSetError::Stage { destination, .. }
         | AtomicArtifactSetError::Predecessor { destination, .. }
-        | AtomicArtifactSetError::Commit { destination, .. } => destination.clone(),
-        AtomicArtifactSetError::Membership(_) | AtomicArtifactSetError::Finalize { .. } => {
-            destination.to_path_buf()
-        }
-    };
-    CliError::output_error(&path, std::io::Error::other(error.to_string()))
+        | AtomicArtifactSetError::Commit { destination, .. } => destination,
+        AtomicArtifactSetError::Membership(_) | AtomicArtifactSetError::Finalize { .. } => fallback,
+    }
 }
 
 /// A staged member of a set failed before any destination changed, so the
@@ -687,6 +746,51 @@ mod tests {
                 );
             }
             assert!(current().is_none(), "the transaction stayed open");
+        }
+    }
+
+    #[test]
+    fn report_replacements_and_storage_exhaustion_preserve_prior_receipts() {
+        use rspice_output::fault::{ArmedFaults, ArtifactFault, ArtifactFaultPoint};
+        let directory = TestDirectory::new("reports");
+        let files = ["timings", "transcript", "junit", "measurements", "summary"]
+            .map(|name| directory.join(name));
+        for path in &files {
+            std::fs::write(path, b"old").unwrap();
+        }
+        let (summary, reports) = files.split_last().unwrap();
+        for index in 0..files.len() {
+            let fault = if index < reports.len() {
+                ArtifactFault::io(ArtifactFaultPoint::Replace).on_member(index)
+            } else {
+                ArtifactFault::io(ArtifactFaultPoint::CommitManifest)
+            };
+            let armed = ArmedFaults::arm(fault);
+            let transaction = begin().unwrap();
+            for path in reports {
+                publish(path, b"new").unwrap();
+            }
+            set_manifest(summary, |writer| writer.write_all(b"passed")).unwrap();
+            let error = transaction
+                .commit_reports(|| panic!("unexpected completion announcement"))
+                .unwrap_err();
+            assert_eq!(armed.fired(), 1);
+            assert_eq!(error.exit_code() as u8, 73, "{error}");
+            for path in &files {
+                assert_eq!(std::fs::read(path).unwrap(), b"old");
+                assert!(rspice_output::stale_artifacts(path).unwrap().is_empty());
+            }
+        }
+        let transaction = begin().unwrap();
+        publish(&files[0], b"new").unwrap();
+        OUTPUT_QUOTA.set(Some(1));
+        let error = publish(&files[1], b"too much").unwrap_err();
+        OUTPUT_QUOTA.set(None);
+        assert_eq!(error.exit_code() as u8, 74, "{error}");
+        drop(transaction);
+        for path in &files {
+            assert_eq!(std::fs::read(path).unwrap(), b"old");
+            assert!(rspice_output::stale_artifacts(path).unwrap().is_empty());
         }
     }
 
