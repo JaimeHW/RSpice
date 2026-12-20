@@ -17,8 +17,10 @@
 //! translation cannot carry is refused with the reason. Only a `tline` whose
 //! attenuation is a gain, `capacitoric` and `inductoric` under `.option
 //! ramptime`, whose ramp no native element makes, a `core` in its
-//! hysteresis mode, which has state, and a `delay` whose control input sets
-//! its delay, which only a variable-delay code model carries, stay on the
+//! hysteresis mode, which has state, a `delay` whose control input sets
+//! its delay, which only a variable-delay code model carries, and a
+//! `filesource` whose table jumps or whose times do not increase, which the
+//! code model reads at a row's time as no native table does, stay on the
 //! code-model host.
 
 mod behavioral;
@@ -43,6 +45,8 @@ pub(super) struct TranslationSettings {
     pub(super) ramp_active: bool,
     /// The tolerance Newton holds every node voltage to.
     pub(super) newton: NewtonTolerance,
+    /// The limits the run reads data files under.
+    pub(super) resource_limits: crate::resource::ResourceLimits,
 }
 
 /// Newton's tolerance on a node voltage v: reltol·|v| + vntol.
@@ -143,7 +147,7 @@ pub(super) fn translate_code_models(
             element,
             model_type,
             &mut meter_readings,
-            settings.newton,
+            settings,
         )? {
             let nodes = authored_nodes.get_or_insert_with(|| node_names(elements));
             reject_hidden_node_collisions(&translated.elements, nodes)?;
@@ -222,6 +226,7 @@ const TRANSLATED_ALIASES: &[(&str, &str)] = &[
     ("capacitor", "capacitoric"),
     ("inductor", "inductoric"),
     ("icm_spice2poly", "spice2poly"),
+    ("file_source", "filesource"),
 ];
 
 /// The code models this module translates.
@@ -254,6 +259,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "ilimit",
     "hyst",
     "delay",
+    "filesource",
 ];
 
 fn translate_instance(
@@ -262,7 +268,7 @@ fn translate_instance(
     element: &Element,
     model_type: &'static str,
     meter_readings: &mut XspiceMeterReadings<'_, '_>,
-    newton: NewtonTolerance,
+    settings: TranslationSettings,
 ) -> Result<Option<TranslatedInstance>, SimulationError> {
     let ElementKind::Xspice {
         model,
@@ -336,7 +342,13 @@ fn translate_instance(
             measured,
         ));
     }
-    let instance = validated_instance(element, &resolved, &numeric_params, connections.clone())?;
+    let instance = validated_instance(
+        element,
+        &resolved,
+        &numeric_params,
+        connections.clone(),
+        settings.resource_limits,
+    )?;
     let ports = Ports {
         specs: resolved.code_model.ports(),
         connections: &connections,
@@ -363,6 +375,11 @@ fn translate_instance(
                 return Ok(None);
             }
         }
+        "filesource" => {
+            if !translate_filesource(&mut emitter, &ports, &instance, settings.resource_limits)? {
+                return Ok(None);
+            }
+        }
         "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener"
         | "pswitch" | "sidiode" | "spice2poly" | "int" | "d_dt" | "ilimit" => {
             let translate = match model_type {
@@ -383,7 +400,9 @@ fn translate_instance(
             };
             translate(&mut emitter, &ports, &instance)?;
         }
-        "memristor" => behavioral::translate_memristor(&mut emitter, &ports, &instance, newton)?,
+        "memristor" => {
+            behavioral::translate_memristor(&mut emitter, &ports, &instance, settings.newton)?;
+        }
         "hyst" => behavioral::translate_hyst(&mut emitter, &ports, &instance)?,
         "core" => {
             if !behavioral::translate_core(&mut emitter, &ports, &instance)? {
@@ -409,14 +428,15 @@ fn translate_instance(
 }
 
 /// The code model's own instance, built and initialized as the host builds
-/// it, so its declarations default and validate every parameter and its
-/// `init` refuses what it refuses, in the same words. Translations read their
-/// parameters from it.
+/// it, under the run's limits, so its declarations default and validate
+/// every parameter and its `init` refuses what it refuses, in the same words.
+/// Translations read their parameters from it.
 fn validated_instance(
     element: &Element,
     resolved: &ResolvedXspiceModel,
     numeric_params: &[(String, f64)],
     connections: Vec<PortConnection>,
+    resource_limits: crate::resource::ResourceLimits,
 ) -> Result<XspiceInstance, SimulationError> {
     let mut instance = XspiceInstance::new_with_string_vectors(
         element.name.clone(),
@@ -436,6 +456,7 @@ fn validated_instance(
             error,
         )
     })?;
+    instance.set_resource_limits(resource_limits);
     instance.init().map_err(|error| {
         SimulationError::Circuit(format!(
             "Failed to initialize XSPICE instance '{}': {}",
@@ -609,6 +630,43 @@ impl Ports<'_> {
                 pos: name(pos),
                 neg: name(neg),
             }),
+            _ => None,
+        }
+    }
+
+    /// How each element of a vector output port drives its nodes, in order.
+    fn vector_output(&self, port: &str) -> Option<Vec<Drive>> {
+        let (spec, connection) = self.connection(port)?;
+        let name = |node: &usize| self.names.name(*node);
+        let typed = |pos: &usize, neg: &usize| {
+            let (pos, neg) = (name(pos), name(neg));
+            if voltage_type(spec.default_type) {
+                Some(Drive::Voltage { pos, neg })
+            } else if current_type(spec.default_type) {
+                Some(Drive::Current { pos, neg })
+            } else {
+                None
+            }
+        };
+        match connection {
+            PortConnection::AnalogVector(nodes) => {
+                nodes.iter().map(|node| typed(node, &0)).collect()
+            }
+            PortConnection::TypedAnalogVector(entries) => entries
+                .iter()
+                .map(|entry| match entry {
+                    AnalogInputConnection::Node(node) => typed(node, &0),
+                    AnalogInputConnection::VoltageOutput { pos, neg } => Some(Drive::Voltage {
+                        pos: name(pos),
+                        neg: name(neg),
+                    }),
+                    AnalogInputConnection::CurrentOutput { pos, neg } => Some(Drive::Current {
+                        pos: name(pos),
+                        neg: name(neg),
+                    }),
+                    _ => None,
+                })
+                .collect(),
             _ => None,
         }
     }
@@ -1363,6 +1421,66 @@ fn translate_delay(
         },
         CodeModelTranslationRole::Helper,
     );
+    Ok(true)
+}
+
+/// `filesource`: each element of its output plays its column of the file as
+/// a native PWL source, a voltage or a current as the element is typed, over
+/// the rows the code model's own reader and transforms give, read under the
+/// run's limits. Between rows it interpolates as the code model does, before
+/// the first row and after the last it holds that row, the operating point
+/// reads the table at zero, and AC sees no input. The first element's source
+/// keeps the A-card's name.
+///
+/// A table that jumps stays on the code model (`false`): one held a row at a
+/// time (`amplstep`), and one whose first row comes after zero and differs
+/// from its second, which ngspice plays until the first row's time. At a
+/// jump the code model gives the value its rows give at that instant, and a
+/// native table the value its dialect gives a step: the one before it by
+/// default, the one after it under ngspice's. So does a table whose times do
+/// not increase row by row, which the code model walks as no native table
+/// does.
+fn translate_filesource(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<bool, SimulationError> {
+    let owner = emitter.owner;
+    let outputs = ports.require(owner, "filesource", "out", ports.vector_output("out"))?;
+    let table = crate::xspice::models::file_source_table(instance, outputs.len(), resource_limits)
+        .map_err(|error| {
+            SimulationError::Circuit(format!(
+                "Failed to initialize XSPICE instance '{owner}': {error}"
+            ))
+        })?;
+    let rows = table.times.len();
+    let starts_late = rows > 1
+        && table.times[0] > 0.0
+        && (0..outputs.len()).any(|column| table.value(0, column) != table.value(1, column));
+    if table.step || starts_late || !table.strictly_increasing {
+        return Ok(false);
+    }
+    for (column, output) in outputs.iter().enumerate() {
+        let points = (0..rows)
+            .map(|row| (table.times[row], table.value(row, column)))
+            .collect();
+        let spec = SourceSpec::Pwl {
+            points,
+            delay: 0.0,
+            repeat_from: None,
+        };
+        let (pos, neg, kind) = match output {
+            Drive::Voltage { pos, neg } => (pos, neg, ElementKind::VoltageSource(spec)),
+            Drive::Current { pos, neg } => (pos, neg, ElementKind::CurrentSource(spec)),
+        };
+        let (name, role) = if column == 0 {
+            (owner.to_string(), CodeModelTranslationRole::Principal)
+        } else {
+            (emitter.hidden_name("out"), CodeModelTranslationRole::Helper)
+        };
+        emitter.push(name, vec![pos.clone(), neg.clone()], kind, role);
+    }
     Ok(true)
 }
 

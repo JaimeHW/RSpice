@@ -1,0 +1,26 @@
+* filesource playing a file's columns onto voltage, differential and current outputs
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* filesource_columns.dat holds a time and four columns a row. a1 plays the
+* first three onto a voltage, a differential voltage and a current, with
+* its times scaled by 1e-4 and its columns scaled and offset; a2 reads each
+* time as the gap after the row before and plays the first column. Each
+* output is the line between rows at every instant. After its last row
+* ngspice reads past its table, so the run ends before either table does.
+* Tolerance (manifest): rel 2e-6, abs 2e-9: two simulators each within the
+* Newton bound reltol*|v| + vntol.
+.options reltol=1e-6 vntol=1e-9
+a1 [%v(oa) %vd(ob obn) %i(oc)] fs1
+.model fs1 filesource (file="filesource_columns.dat" timescale=1e-4
++ amplscale=[2 1 1e-3] amploffset=[0.25 0 0])
+a2 [od] fs2
+.model fs2 filesource (file="filesource_columns.dat" timescale=1e-4 timerelative=true
++ amplscale=[1] amploffset=[0])
+ra oa 0 1k
+rb ob 0 1k
+rbn obn 0 1k
+rc oc 0 1k
+rd od 0 1k
+.tran 2u 1.1m 0 2u
+.print tran v(oa) v(ob) v(obn) v(oc) v(od)
+.end

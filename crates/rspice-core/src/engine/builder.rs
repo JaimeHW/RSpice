@@ -7505,6 +7505,7 @@ impl Engine {
                     reltol: self.voltage_reltol(),
                     vntol: self.voltage_abstol(),
                 },
+                resource_limits: self.config.resource_limits,
             },
         )?;
         circuit.translated_transfers = translations.transfers;

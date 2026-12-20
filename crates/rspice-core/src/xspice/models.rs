@@ -218,6 +218,7 @@ pub use digital::{vcd_source_digest, vcd_source_file};
 
 pub use lookup::{PiecewiseLinear, PiecewiseLinearTimeSeries};
 
+pub(crate) use file_source::file_source_table;
 pub use file_source::{FileSource, FileSourceAlias};
 
 pub use table::{Table2D, Table3D};

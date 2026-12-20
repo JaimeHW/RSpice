@@ -12,6 +12,7 @@ use rspice_core::engine::Engine;
 use rspice_core::expr::{LookupInterpolation, LookupTable, SmoothedLaw};
 use rspice_core::netlist::Netlist;
 use rspice_core::notice::{EngineNotice, NoticeCollector};
+use rspice_core::xspice::{register_data_file, unregister_data_file};
 
 fn parse(deck: &str) -> Netlist {
     Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
@@ -2508,6 +2509,233 @@ fn a_translated_delay_delays_in_a_transient_and_a_periodic_steady_state() {
             (got - periodic(time)).abs() <= pss_bound,
             "PSS V(o1) {got} at {time:e} against {}",
             periodic(time)
+        );
+    }
+}
+
+/// A virtual data file a test registers, unregistered when the test ends.
+/// Every XSPICE test shares this executable's registry, so each test
+/// registers a path of its own.
+struct VirtualDataFile(&'static str);
+
+impl VirtualDataFile {
+    fn new(path: &'static str, contents: &str) -> Self {
+        register_data_file(path, contents).expect("data file registers");
+        Self(path)
+    }
+}
+
+impl Drop for VirtualDataFile {
+    fn drop(&mut self) {
+        let _ = unregister_data_file(self.0);
+    }
+}
+
+/// The file the translated filesource plays: a time and three columns a
+/// row, and a fourth column its three outputs do not read.
+const FILE_ROWS: &str = "\
+* time a b c (unread)
+1 0.5 2 1 9
+2 1.5 -1 3 9
+4 1.0 0.5 2 9
+5 -0.5 0 0 9
+";
+
+/// FILE_ROWS as the deck's transforms read them, computed as the code model
+/// computes them: times scaled by 1e-4 and offset by -1.5e-4, so the first
+/// row comes before zero, the first column doubled and raised by 0.25, the
+/// third scaled by 1e-3.
+fn file_rows() -> Vec<(f64, [f64; 3])> {
+    [
+        (1.0, [0.5, 2.0, 1.0]),
+        (2.0, [1.5, -1.0, 3.0]),
+        (4.0, [1.0, 0.5, 2.0]),
+        (5.0, [-0.5, 0.0, 0.0]),
+    ]
+    .into_iter()
+    .map(|(time, [a, b, c])| {
+        (
+            -1.5e-4 + time * 1e-4,
+            [a * 2.0 + 0.25, b * 1.0 + 0.0, c * 1e-3 + 0.0],
+        )
+    })
+    .collect()
+}
+
+/// What the code model plays at `time` from zero on, for rows whose first
+/// time is before zero: the line through the rows either side, and after
+/// the last row that row.
+fn file_law(rows: &[(f64, [f64; 3])], time: f64) -> [f64; 3] {
+    match rows.windows(2).find(|pair| time < pair[1].0) {
+        Some(pair) => {
+            let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+            let alpha = (time - t0) / (t1 - t0);
+            std::array::from_fn(|column| v0[column] + alpha * (v1[column] - v0[column]))
+        }
+        None => rows[rows.len() - 1].1,
+    }
+}
+
+/// The three outputs of the filesource deck at one solution: V(oa), the
+/// differential V(ob) - V(obn), and V(oc), which the current output drives
+/// through 1 kΩ; with the Newton bound on each, reltol·|v| + vntol per node
+/// read (reltol 1e-6 and vntol 1e-9 in the deck).
+fn file_outputs(names: &[String], voltages: impl Fn(usize) -> f64) -> [(f64, f64); 3] {
+    let read = |name: &str| voltages(node(names, name));
+    let (b_pos, b_neg) = (read("ob"), read("obn"));
+    [
+        (read("oa"), 1e-6 * read("oa").abs() + 1e-9),
+        (b_pos - b_neg, 1e-6 * (b_pos.abs() + b_neg.abs()) + 2e-9),
+        (read("oc"), 1e-6 * read("oc").abs() + 1e-9),
+    ]
+}
+
+/// The file's values as the deck's outputs read them: the current output's
+/// column drives -1 kΩ times itself onto oc.
+fn file_readings(values: [f64; 3]) -> [f64; 3] {
+    [values[0], values[1], -1e3 * values[2]]
+}
+
+/// A translated filesource plays each column of its file onto its output's
+/// element, a voltage, a differential voltage and a current, exactly as the
+/// code model does: at the operating point the line through the rows either
+/// side of zero, then the line between rows at every instant, each row's
+/// time landed on; AC sees no input.
+#[test]
+fn a_translated_filesource_plays_its_rows_exactly() {
+    let _file = VirtualDataFile::new("virtual://translations/filesource-rows", FILE_ROWS);
+    let netlist = parse(
+        "\
+* translated filesource
+.options reltol=1e-6 vntol=1e-9
+a1 [%v(oa) %vd(ob obn) %i(oc)] fs
+.model fs filesource (file=\"virtual://translations/filesource-rows\" timescale=1e-4
++ timeoffset=-1.5e-4 amplscale=[2 1 1e-3] amploffset=[0.25 0 0])
+ra oa 0 1k
+rb ob 0 1k
+rbn obn 0 1k
+rc oc 0 1k
+vac x 0 dc 0 ac 1
+rx x 0 1k
+.end
+",
+    );
+    let engine = Engine::default();
+    let rows = file_rows();
+    let check = |what: &str, time: f64, outputs: [(f64, f64); 3]| {
+        let want = file_readings(file_law(&rows, time));
+        for (column, ((got, bound), want)) in outputs.into_iter().zip(want).enumerate() {
+            assert!(
+                (got - want).abs() <= bound,
+                "{what} output {column} {got} at {time:e} against {want}"
+            );
+        }
+    };
+
+    let op = engine.run_dc_op(&netlist).expect("operating point solves");
+    check(
+        "operating point",
+        0.0,
+        file_outputs(&op.node_names, |index| op.node_voltages[index]),
+    );
+
+    let tran = engine
+        .run_tran(&netlist, 7e-4, 1e-5)
+        .expect("transient runs");
+    for (index, &time) in tran.time.iter().enumerate() {
+        check(
+            "transient",
+            time,
+            file_outputs(&tran.node_names, |node| tran.voltages[node][index]),
+        );
+    }
+    for (time, _) in rows.iter().filter(|(time, _)| *time > 0.0) {
+        assert!(
+            tran.time.contains(time),
+            "the transient lands on the row at {time:e}: {:?}",
+            tran.time
+        );
+    }
+
+    let point = engine
+        .run_ac(&netlist, &[1e3])
+        .expect("AC solves")
+        .remove(0);
+    for name in ["oa", "ob", "obn", "oc"] {
+        let got = point.voltages[node(&point.node_names, name)];
+        assert_eq!(got.norm(), 0.0, "AC V({name}) {got}");
+    }
+}
+
+/// A translated filesource whose table holds one value runs the periodic
+/// steady state its code model refuses. Its 1 V and a 1 kHz sine drive one
+/// node through 1 kΩ each with C to ground, a pole at ω: V(c) settles to
+/// 0.5 + 0.5·Im(e^{jωt}/(1 + j)), which the shooting PSS gives to its
+/// certificate, reltol (1e-3) of the largest |V| plus vntol, with the 1 V to
+/// reltol·|V| plus vntol. A table that changes is no drive periodic from the
+/// time origin, which PSS asks of every source, and harmonic balance takes
+/// no PWL source.
+#[test]
+fn a_translated_filesource_runs_a_periodic_steady_state() {
+    let _file = VirtualDataFile::new("virtual://translations/filesource-level", "0 1\n1 1\n");
+    let frequency = 1e3;
+    let omega = 2.0 * std::f64::consts::PI * frequency;
+    let capacitance = 2.0 / (omega * 1e3);
+    let netlist = parse(&format!(
+        "\
+* translated filesource beside a sine
+a1 o fs
+.model fs filesource (file=\"virtual://translations/filesource-level\" timescale=1e-4)
+vs s 0 sin(0 1 1k)
+r1 o c 1k
+r2 s c 1k
+c1 c 0 {capacitance:.17e}
+.end
+"
+    ));
+    let engine = Engine::default();
+    let response = Complex64::new(1.0, 0.0) / Complex64::new(1.0, 1.0);
+    let settled = |time: f64| 0.5 + 0.5 * (response * Complex64::new(0.0, omega * time).exp()).im;
+
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(frequency).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs: {error}"))
+        .result;
+    let held = pss.waveform(1 + node(&pss.node_names, "o")).expect("V(o)");
+    let wave = pss.waveform(1 + node(&pss.node_names, "c")).expect("V(c)");
+    let pss_bound = 1e-3 * (0.5 + 0.5 * response.norm()) + 1e-6;
+    for ((&time, &o), &c) in pss.time.iter().zip(&held.values).zip(&wave.values) {
+        assert!((o - 1.0).abs() <= 1e-3 + 1e-6, "PSS V(o) {o} at {time:e}");
+        assert!(
+            (c - settled(time)).abs() <= pss_bound,
+            "PSS V(c) {c} at {time:e} against {}",
+            settled(time)
+        );
+    }
+}
+
+/// A filesource whose table jumps stays on the code model, which refuses the
+/// periodic steady state: one held a row at a time, and one whose first row
+/// comes after zero and differs from its second.
+#[test]
+fn a_filesource_whose_table_jumps_stays_on_the_code_model() {
+    let _file = VirtualDataFile::new("virtual://translations/filesource-jumps", "0 0\n1 1\n");
+    for settings in ["amplstep=true", "timeoffset=1"] {
+        let netlist = parse(&format!(
+            "\
+* filesource that jumps
+a1 o fs
+.model fs filesource (file=\"virtual://translations/filesource-jumps\" {settings})
+vs s 0 sin(0 1 1k)
+r1 o s 1k
+.end
+"
+        ));
+        assert!(
+            Engine::default()
+                .run_pss(&netlist, PssConfig::new(1e3).with_harmonics(10))
+                .is_err(),
+            "PSS of a filesource with {settings} runs, so it was translated"
         );
     }
 }

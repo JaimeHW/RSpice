@@ -3,7 +3,7 @@
 use crate::Value;
 use crate::xspice::{
     AnalysisType, CmContext, CmError, CmResult, CodeModel, EvaluationPhase, ParamSpec,
-    PortDirection, PortSpec, PortType, data_file,
+    PortDirection, PortSpec, PortType, XspiceInstance, data_file,
 };
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -705,7 +705,83 @@ fn transformed_rows_from_context(
     transform_rows(ctx, &raw_fields, width).map(Arc::new)
 }
 
-fn finite_param(ctx: &CmContext, name: &str) -> CmResult<Value> {
+/// Where the row transforms read their parameters: the context of a running
+/// instance, or the initialized instance a native translation reads.
+trait RowParams {
+    fn param(&self, name: &str) -> Value;
+    fn string_param(&self, name: &str) -> Option<&str>;
+    fn real_vector_param(&self, name: &str) -> Option<&[Value]>;
+}
+
+impl RowParams for CmContext {
+    fn param(&self, name: &str) -> Value {
+        CmContext::param(self, name)
+    }
+
+    fn string_param(&self, name: &str) -> Option<&str> {
+        CmContext::string_param(self, name)
+    }
+
+    fn real_vector_param(&self, name: &str) -> Option<&[Value]> {
+        CmContext::real_vector_param(self, name)
+    }
+}
+
+impl RowParams for XspiceInstance {
+    fn param(&self, name: &str) -> Value {
+        XspiceInstance::param(self, name)
+    }
+
+    fn string_param(&self, name: &str) -> Option<&str> {
+        XspiceInstance::string_param(self, name)
+    }
+
+    fn real_vector_param(&self, name: &str) -> Option<&[Value]> {
+        XspiceInstance::real_vector_param(self, name)
+    }
+}
+
+/// The table a `filesource` instance plays: its rows as the code model's
+/// reader and transforms give them.
+pub(crate) struct FileSourceTable {
+    /// Each row's time.
+    pub(crate) times: Vec<Value>,
+    /// The output's values, `width` to a row.
+    values: Vec<Value>,
+    width: usize,
+    /// Whether each row's time is later than the one before it.
+    pub(crate) strictly_increasing: bool,
+    /// Whether the instance holds each row until the next (`amplstep`).
+    pub(crate) step: bool,
+}
+
+impl FileSourceTable {
+    /// The value of output element `column` at `row`.
+    pub(crate) fn value(&self, row: usize, column: usize) -> Value {
+        self.values[row * self.width + column]
+    }
+}
+
+/// The table `instance`, an initialized `filesource` whose output has `width`
+/// elements, plays, read under `resource_limits` as the host reads it.
+pub(crate) fn file_source_table(
+    instance: &XspiceInstance,
+    width: usize,
+    resource_limits: crate::resource::ResourceLimits,
+) -> CmResult<FileSourceTable> {
+    let file = instance.string_param("file").unwrap_or("filesource.txt");
+    let (fields, _) = load_filesource_limited(file, width, resource_limits)?;
+    let rows = transform_rows(instance, &fields, width)?;
+    Ok(FileSourceTable {
+        times: rows.rows.iter().map(|row| row.time).collect(),
+        values: rows.values,
+        width,
+        strictly_increasing: rows.strictly_increasing_time,
+        step: bool_param(instance, "amplstep")?,
+    })
+}
+
+fn finite_param<P: RowParams + ?Sized>(ctx: &P, name: &str) -> CmResult<Value> {
     let value = ctx.param(name);
     if !value.is_finite() {
         return Err(invalid_filesource_param(
@@ -716,7 +792,7 @@ fn finite_param(ctx: &CmContext, name: &str) -> CmResult<Value> {
     Ok(value)
 }
 
-fn bool_param(ctx: &CmContext, name: &str) -> CmResult<bool> {
+fn bool_param<P: RowParams + ?Sized>(ctx: &P, name: &str) -> CmResult<bool> {
     let value = ctx.param(name);
     if !value.is_finite() {
         return Err(invalid_filesource_param(
@@ -727,7 +803,10 @@ fn bool_param(ctx: &CmContext, name: &str) -> CmResult<bool> {
     Ok(value != 0.0)
 }
 
-fn vector_transform_param<'a>(ctx: &'a CmContext, name: &str) -> CmResult<&'a [Value]> {
+fn vector_transform_param<'a, P: RowParams + ?Sized>(
+    ctx: &'a P,
+    name: &str,
+) -> CmResult<&'a [Value]> {
     let values = ctx.real_vector_param(name).unwrap_or(&[]);
     for (index, value) in values.iter().copied().enumerate() {
         if !value.is_finite() {
@@ -740,8 +819,8 @@ fn vector_transform_param<'a>(ctx: &'a CmContext, name: &str) -> CmResult<&'a [V
     Ok(values)
 }
 
-fn transform_rows(
-    ctx: &CmContext,
+fn transform_rows<P: RowParams + ?Sized>(
+    ctx: &P,
     raw_fields: &[RawFileSourceField],
     width: usize,
 ) -> CmResult<FileSourceRowsData> {
