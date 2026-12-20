@@ -586,7 +586,8 @@ fn a_checkpointed_testbench_that_ends_its_run_saves_no_checkpoint() {
         );
         if code == Some(3) {
             assert!(
-                stderr.contains("reported 1 $error/$fatal message")
+                stderr.matches("$fatal at ").count() == 1
+                    && stderr.contains("Verification failed: HDL $fatal gave up")
                     && !stderr.contains("checkpoint"),
                 "{task}: {stderr}"
             );
