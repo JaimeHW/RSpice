@@ -177,6 +177,46 @@ fn raw_compares_matching_sections_and_validates_the_unselected_tail() {
 }
 
 #[test]
+fn equal_numbers_from_different_named_sections_cannot_satisfy_a_selector() {
+    let dir = test_dir("section_identity");
+    let result = dir.join("result.raw");
+    let golden = dir.join("golden.raw");
+    std::fs::write(&result, raw_plot("cold", 1.0)).unwrap();
+    std::fs::write(&golden, raw_plot("hot", 1.0)).unwrap();
+    for flags in [&[][..], &["--section", "1"][..], &["--bless"][..]] {
+        let output = common::compare(&result, &golden, flags);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&golden).unwrap(),
+        raw_plot("hot", 1.0)
+    );
+    std::fs::write(&result, raw_plot("cold", 1.0) + &raw_plot("hot", 1.0)).unwrap();
+    std::fs::write(&golden, raw_plot("hot", 1.0) + &raw_plot("cold", 1.0)).unwrap();
+    assert!(common::compare(&result, &golden, &[]).status.success());
+    let output = common::compare(&result, &golden, &["--section", "1"]);
+    assert_eq!(output.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["sections"]["missing"]["names"][0], "hot");
+    assert_eq!(report["sections"]["untested"]["names"][0], "cold");
+    std::fs::write(
+        &result,
+        raw_plot("repeated", 1.0) + &raw_plot("repeated", 2.0),
+    )
+    .unwrap();
+    assert!(
+        !common::compare(&result, &result, &["--section", "repeated"])
+            .status
+            .success()
+    );
+    assert!(
+        common::compare(&result, &result, &["--section", "2"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn default_noise_comparison_verifies_integrated_totals_on_their_own_axis() {
     let dir = test_dir("noise_totals");
     let deck = dir.join("noise.cir");

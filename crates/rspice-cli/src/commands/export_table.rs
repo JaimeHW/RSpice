@@ -596,8 +596,8 @@ impl ExportTable {
     ) -> Result<(), CliError> {
         self.validate_samples(path)?;
         match format {
-            OutputFormat::Raw => self.write_raw(writer, path, true),
-            OutputFormat::RawAscii => self.write_raw(writer, path, false),
+            OutputFormat::Raw => self.write_raw(writer, path, true, false),
+            OutputFormat::RawAscii => self.write_raw(writer, path, false, false),
             OutputFormat::Csv => self.write_delimited(writer, path, ','),
             OutputFormat::Tsv => self.write_delimited(writer, path, '\t'),
             OutputFormat::Json => self.write_json(writer, path),
@@ -670,9 +670,14 @@ impl ExportTable {
         let delimiter = match format {
             OutputFormat::Raw | OutputFormat::RawAscii => {
                 let binary = format == OutputFormat::Raw;
-                return self.write_raw_rows(writer, path, binary, points, |row, variable| {
-                    (value(row, variable), 0.0)
-                });
+                return self.write_raw_rows(
+                    writer,
+                    path,
+                    binary,
+                    false,
+                    points,
+                    |row, variable| (value(row, variable), 0.0),
+                );
             }
             OutputFormat::Csv => ',',
             OutputFormat::Tsv => '\t',
@@ -714,20 +719,32 @@ impl ExportTable {
         }
     }
 
+    pub(super) fn write_stepped_raw(
+        &self,
+        writer: &mut dyn Write,
+        path: &Path,
+        binary: bool,
+    ) -> Result<(), CliError> {
+        self.validate_samples(path)?;
+        self.write_raw(writer, path, binary, true)
+    }
+
     fn write_raw<W: Write + ?Sized>(
         &self,
         writer: &mut W,
         path: &Path,
         binary: bool,
+        stepped: bool,
     ) -> Result<(), CliError> {
         let encoded = self.dense_encoding();
         if let std::borrow::Cow::Owned(table) = encoded {
-            return table.write_raw(writer, path, binary);
+            return table.write_raw(writer, path, binary, stepped);
         }
         self.write_raw_rows(
             writer,
             path,
             binary,
+            stepped,
             self.scale.len(),
             |row, variable| match variable.checked_sub(1) {
                 None => (self.scale[row], 0.0),
@@ -743,6 +760,7 @@ impl ExportTable {
         writer: &mut W,
         path: &Path,
         binary: bool,
+        stepped: bool,
         points: usize,
         value: impl FnMut(usize, usize) -> (f64, f64),
     ) -> Result<(), CliError> {
@@ -818,10 +836,11 @@ impl ExportTable {
         } else {
             raw_export::RawFormat::Ascii
         };
-        raw_export::write_raw_plot(
+        raw_export::write_raw_plot_with_steps(
             writer,
             &layout,
             format,
+            stepped,
             raw_export::write_raw_exponent,
             value,
         )

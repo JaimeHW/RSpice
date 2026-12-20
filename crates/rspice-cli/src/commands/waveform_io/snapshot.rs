@@ -91,8 +91,11 @@ impl ResultSnapshot {
                         bytes, limits,
                     )
                     .map_err(|error| raw_read_error(path, error))?;
-                    let file = stepped_runs_as_sections(path, file);
-                    raw_sections(path, file, request, limits)?
+                    let steps = StepLog::read(path, &file, limits)?;
+                    let file = stepped_runs_as_sections(file, steps.as_ref());
+                    let mut sections = raw_sections(path, file, request, limits)?;
+                    sections.steps = steps;
+                    sections
                 }
                 InputFormat::Csv => {
                     ImportedSections::single(parse_delimited(path, text()?, ',', limits)?)

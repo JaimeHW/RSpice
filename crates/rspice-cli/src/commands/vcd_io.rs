@@ -559,6 +559,8 @@ fn load_raw_document(
         rspice_core::io::ltspice_raw::parse_raw_plots_bytes_with_limits(&bytes, resource_limits)
             .map_err(|error| waveform_io::raw_read_error(path, error))?;
     waveform_io::validate_raw_coordinates(path, &file)?;
+    let steps = waveform_io::StepLog::read(path, &file, resource_limits)?;
+    file = waveform_io::stepped_runs_as_sections(file, steps.as_ref());
     waveform_io::decode_raw_fft_plots(path, &file, resource_limits)?;
     let mut traces = rspice_core::execution::decode_event_plots(&file)
         .map_err(|error| conversion_error(path, error))?;

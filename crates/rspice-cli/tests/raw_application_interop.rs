@@ -637,3 +637,96 @@ fn a_stepped_ltspice_rawfile_converts_each_run_as_its_own_section() {
     }
     assert_eq!(points, 105, "the runs hold every point of the plot");
 }
+
+#[test]
+fn stepped_raw_reencoding_retains_boundaries_and_step_assignments() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../rspice-core-base/tests/fixtures/ltspice");
+    let dir = common::test_dir("step_reencode");
+    let source = dir.join("rc_step.raw");
+    std::fs::copy(fixtures.join("rc_step.raw"), &source).unwrap();
+    let source_log = source.with_extension("log");
+    let original_log = std::fs::read(fixtures.join("rc_step.log")).unwrap();
+    std::fs::write(&source_log, &original_log).unwrap();
+    let first = dir.join("first.csv");
+    let take_first = ["--section", "1"];
+    assert!(
+        common::convert_with_flags(&source, &first, "csv", &take_first)
+            .status
+            .success()
+    );
+    let (_, rows) = common::read_numeric_csv(&first);
+    assert_eq!(rows.len(), 55);
+
+    for (name, format) in [
+        ("steps.raw", "ascii"),
+        ("binary.raw", "raw"),
+        ("rc_step.asc", "ascii"),
+    ] {
+        let path = dir.join(name);
+        common::convert(&source, &path, format);
+        let data = rspice_core::io::ltspice_raw::parse_raw_file(&path).unwrap();
+        assert!(data.is_stepped());
+        assert_eq!(data.header.no_points, 105);
+        assert_eq!(data.into_stepped_runs().len(), 3);
+        for input in [&path, &source] {
+            let output = common::compare(input, &first, &take_first);
+            assert!(output.status.success(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["num_points"], 55);
+            assert!(
+                report["sections"]["matched"]["names"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("r=1000")
+            );
+            assert_eq!(report["sections"]["excluded_result"]["count"], 2);
+        }
+        let full = common::compare(&path, &source, &["--abstol", "0", "--reltol", "0"]);
+        assert!(full.status.success(), "{full:?}");
+        let reimported = dir.join("reimported.csv");
+        assert!(
+            common::convert_with_flags(&path, &reimported, "csv", &take_first)
+                .status
+                .success()
+        );
+        assert_eq!(common::read_numeric_csv(&reimported).1, rows);
+        let extracted = dir.join("one.raw");
+        assert!(
+            common::convert_with_flags(&path, &extracted, "ascii", &take_first)
+                .status
+                .success()
+        );
+        let data = rspice_core::io::ltspice_raw::parse_raw_file(&extracted).unwrap();
+        assert!(!data.is_stepped());
+        assert_eq!(data.header.no_points, 55);
+    }
+    let golden = dir.join("approved.raw");
+    for flags in [&["--bless"][..], &[][..], &["--bless"][..]] {
+        let compared = common::compare(&source, &golden, flags);
+        assert!(compared.status.success(), "{compared:?}");
+    }
+    assert_eq!(std::fs::read(&source_log).unwrap(), original_log);
+    let conflicting = dir.join("busy.raw");
+    let log = conflicting.with_extension("log");
+    std::fs::write(&conflicting, "keep raw").unwrap();
+    std::fs::write(&log, "keep unrelated log").unwrap();
+    let refused = common::convert_with_flags(&source, &conflicting, "ascii", &[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("fresh destination"));
+    assert_eq!(std::fs::read_to_string(&conflicting).unwrap(), "keep raw");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "keep unrelated log");
+    assert!(
+        !common::convert_with_flags(&source, &source_log, "ascii", &[])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&source_log).unwrap(), original_log);
+    let clipped = dir.join("clipped.raw");
+    assert!(
+        !common::convert_with_flags(&source, &clipped, "ascii", &["--start", "1n"])
+            .status
+            .success()
+    );
+    assert!(!clipped.exists());
+}

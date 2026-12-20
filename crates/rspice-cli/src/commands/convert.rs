@@ -13,7 +13,7 @@
 
 use crate::cli::{CliError, Config, ConvertArgs, InputFormat, NumericBound, OutputFormat};
 use crate::commands::waveform_io::{
-    ImportedResult, detect_format, load_result_selected, load_runs_selected,
+    ImportedResult, detect_format, load_runs_selected, raw_for_export,
 };
 use crate::commands::{store_input, vcd_io};
 
@@ -38,6 +38,13 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     }
 
     let from_format = args.from.unwrap_or_else(|| detect_format(&args.input));
+    let raw_source = matches!(from_format, InputFormat::Raw | InputFormat::RawAscii);
+    if raw_source && args.input.with_extension("log").exists() {
+        crate::commands::publish::destinations::protect_sources(
+            &args.output,
+            [args.input.with_extension("log").as_path()],
+        )?;
+    }
 
     if args.expand_buses {
         vcd_io::expand_buses_needs_vcd("--expand-buses", args.to)?;
@@ -90,11 +97,20 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     // A rawfile holds a stepped plot as it is; a table cannot, and reads one run.
     let (limits, section) = (config.resources.limits(), args.section.as_deref());
     let rawfile = matches!(args.to, OutputFormat::Raw | OutputFormat::RawAscii);
-    let imported = if rawfile {
-        load_result_selected(&args.input, from_format, limits, section)?
+    let (imported, steps) = if raw_source && rawfile && section.is_none() {
+        raw_for_export(&args.input, limits)?
     } else {
-        load_runs_selected(&args.input, from_format, limits, section)?
+        (
+            load_runs_selected(&args.input, from_format, limits, section)?,
+            None,
+        )
     };
+    if steps.is_some() && (args.start.is_some() || args.stop.is_some()) {
+        return Err(CliError::InvalidArgument {
+            message: "clipping a stepped RAW plot can remove run boundaries".into(),
+            suggestion: Some("use --section to clip one run, or omit --start and --stop".into()),
+        });
+    }
 
     let mut table = match imported {
         ImportedResult::Table(table) => table,
@@ -125,7 +141,13 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
         });
     }
     refuse_what_readers_refuse(&args.input, &table, rawfile)?;
-    table.write(&args.output, args.to)?;
+    if let Some(steps) = steps {
+        steps.publish(&args.input, &args.output, |writer| {
+            table.write_stepped_raw(writer, &args.output, args.to == OutputFormat::Raw)
+        })?;
+    } else {
+        table.write(&args.output, args.to)?;
+    }
 
     if !quiet {
         crate::console::line(format_args!(
@@ -153,7 +175,14 @@ fn refuse_what_readers_refuse(
     let columns = table.columns.iter().map(|column| column.name.as_str());
     let scale = (!table.scale_name.is_empty()).then_some(table.scale_name.as_str());
     for name in scale.into_iter().chain(columns) {
-        if !names.insert(crate::commands::export_table::quantity_identity(name)) {
+        // Preserve literal whitespace in escaped labels. Only HDL
+        // quantities need the selector's operator/operand distinction.
+        let identity = if crate::commands::export_table::event_operand(name).is_some() {
+            crate::commands::export_table::quantity_identity(name)
+        } else {
+            name.to_lowercase()
+        };
+        if !names.insert(identity) {
             return Err(CliError::ConversionError {
                 message: format!(
                     "{}: two columns are named '{name}', and a reader cannot tell them apart",

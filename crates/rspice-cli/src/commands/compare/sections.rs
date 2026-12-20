@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 pub(super) struct ComparisonInput {
     included: Vec<(String, ComparisonData)>,
     excluded: Vec<String>,
+    pub(super) steps: Option<crate::commands::waveform_io::StepLog>,
 }
 
 impl ComparisonInput {
@@ -29,6 +30,7 @@ pub(super) fn comparison_data(
     Ok(ComparisonInput {
         included,
         excluded: sections.excluded,
+        steps: sections.steps,
     })
 }
 
@@ -166,9 +168,30 @@ pub(super) fn compare_data(
         report.sections.excluded_golden.add(name);
     }
     // A single extracted table need not know its original container label.
+    // Cross-format readers can also use different label vocabularies for a
+    // lone result (e.g. the HDF5 group and RAW plot for a transient). A
+    // section selected by index must still name the same analysis or step.
     if let ([(name, left)], [(reference, right)]) =
         (result.included.as_slice(), golden.included.as_slice())
     {
+        let require_identity = args.section.is_some()
+            || result.steps.is_some()
+            || golden.steps.is_some()
+            || detect_format(&args.result) == detect_format(&args.golden);
+        if require_identity && !name.is_empty() && !reference.is_empty() && name != reference {
+            let message =
+                format!("result section '{name}' differs from golden section '{reference}'");
+            if args.bless {
+                return Err(CliError::VerificationFailed {
+                    message: format!("cannot bless: {message}"),
+                });
+            }
+            report.passed = false;
+            report.problems.push(message);
+            report.sections.missing.add(reference);
+            report.sections.untested.add(name);
+            return Ok(report);
+        }
         let part = compare_section(left, right, args)?;
         report.append_section(name, reference, part, false);
         return Ok(report);

@@ -399,7 +399,9 @@ impl RawExporter {
     /// and typed variable schema.
     pub fn write_xyce_ascii<W: Write + ?Sized>(&self, writer: &mut W) -> io::Result<()> {
         self.validate_data_shape()?;
-        self.with_layout(|layout| write_raw_header(writer, layout, RawFormat::Ascii, false))?;
+        self.with_layout(|layout| {
+            write_raw_header(writer, layout, RawFormat::Ascii, false, false)
+        })?;
         writeln!(writer, "Values:")?;
         for (index, point) in self.data.iter().enumerate() {
             let Some((axis, signals)) = point.split_first() else {
@@ -506,13 +508,27 @@ pub fn write_raw_plot<W: Write + ?Sized>(
     layout: &RawPlotLayout<'_>,
     format: RawFormat,
     number: fn(&mut dyn Write, Value) -> io::Result<()>,
+    value: impl FnMut(usize, usize) -> (Value, Value),
+) -> io::Result<()> {
+    write_raw_plot_with_steps(writer, layout, format, false, number, value)
+}
+
+/// Write one plot, retaining LTspice's `stepped` flag when the input
+/// declares a series of runs that restart at the first scale value.
+/// A falling scale alone is insufficient evidence of a stepped plot.
+pub fn write_raw_plot_with_steps<W: Write + ?Sized>(
+    writer: &mut W,
+    layout: &RawPlotLayout<'_>,
+    format: RawFormat,
+    stepped: bool,
+    number: fn(&mut dyn Write, Value) -> io::Result<()>,
     mut value: impl FnMut(usize, usize) -> (Value, Value),
 ) -> io::Result<()> {
     let mut writer = writer;
     let forward = format == RawFormat::Binary
         && (layout.variables.is_empty()
             || never_decreases((0..layout.points).map(|point| value(point, 0).0)));
-    write_raw_header(&mut writer, layout, format, forward)?;
+    write_raw_header(&mut writer, layout, format, forward, stepped)?;
     let variables = layout.variables.len();
     match format {
         RawFormat::Binary => {
@@ -598,12 +614,18 @@ fn write_raw_header<W: Write + ?Sized>(
     layout: &RawPlotLayout<'_>,
     format: RawFormat,
     forward: bool,
+    stepped: bool,
 ) -> io::Result<()> {
     writeln!(writer, "Title: {}", layout.title)?;
     writeln!(writer, "Date: {}", layout.date)?;
     writeln!(writer, "Plotname: {}", layout.plot_name)?;
     writer.write_all(layout.options)?;
-    writeln!(writer, "Flags: {}", raw_flags(layout, format, forward))?;
+    let steps = if stepped { " stepped" } else { "" };
+    writeln!(
+        writer,
+        "Flags: {}{steps}",
+        raw_flags(layout, format, forward)
+    )?;
     writeln!(writer, "No. Variables: {}", layout.variables.len())?;
     writeln!(writer, "No. Points: {}", layout.points)?;
     writeln!(writer, "Variables:")?;

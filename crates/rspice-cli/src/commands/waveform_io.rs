@@ -19,7 +19,9 @@ mod delimited;
 mod json;
 pub(crate) use json::{Kind as JsonKind, admit_numbers as admit_json_numbers, kind as json_kind};
 mod snapshot;
+mod stepped;
 pub(crate) use delimited::{parse_record as parse_delimited_record, records as delimited_records};
+pub(super) use stepped::StepLog;
 mod touchstone;
 mod typed;
 pub(crate) use snapshot::ResultSnapshot;
@@ -378,6 +380,7 @@ enum SectionRequest<'a> {
 pub(crate) struct ImportedSections {
     pub(super) included: Vec<(String, ImportedResult)>,
     pub(super) excluded: Vec<String>,
+    pub(super) steps: Option<StepLog>,
 }
 
 impl ImportedSections {
@@ -385,6 +388,7 @@ impl ImportedSections {
         Self {
             included: vec![(String::new(), result)],
             excluded: Vec::new(),
+            steps: None,
         }
     }
 
@@ -420,7 +424,11 @@ impl ImportedSections {
                 excluded.push(name);
             }
         }
-        Ok(Self { included, excluded })
+        Ok(Self {
+            included,
+            excluded,
+            steps: None,
+        })
     }
 }
 
@@ -492,16 +500,35 @@ fn load_rawfile(
     section: Option<&str>,
     runs: bool,
 ) -> Result<ImportedResult, CliError> {
-    let bytes = read_input_bytes_limited(path, resource_limits.max_external_data_bytes)?;
-    let file =
-        rspice_core::io::ltspice_raw::parse_raw_plots_bytes_with_limits(&bytes, resource_limits)
-            .map_err(|error| raw_read_error(path, error))?;
+    let file = read_rawfile(path, resource_limits)?;
     let file = if runs {
-        stepped_runs_as_sections(path, file)
+        let steps = StepLog::read(path, &file, resource_limits)?;
+        stepped_runs_as_sections(file, steps.as_ref())
     } else {
         file
     };
     raw_result(path, file, section, resource_limits)
+}
+
+fn read_rawfile(
+    path: &Path,
+    resource_limits: rspice_core::ResourceLimits,
+) -> Result<rspice_core::io::ltspice_raw::RawFile, CliError> {
+    let bytes = read_input_bytes_limited(path, resource_limits.max_external_data_bytes)?;
+    rspice_core::io::ltspice_raw::parse_raw_plots_bytes_with_limits(&bytes, resource_limits)
+        .map_err(|error| raw_read_error(path, error))
+}
+
+/// Keep the original run boundaries when a complete plot is being
+/// re-encoded for another RAW reader, including a different wire format.
+pub(super) fn raw_for_export(
+    path: &Path,
+    limits: rspice_core::ResourceLimits,
+) -> Result<(ImportedResult, Option<StepLog>), CliError> {
+    let file = read_rawfile(path, limits)?;
+    let steps = StepLog::read(path, &file, limits)?;
+    let result = raw_result(path, file, None, limits)?;
+    Ok((validate_result(path, result, limits)?, steps))
 }
 
 /// Every run of an LTspice `stepped` plot as a section of its own, as the app
@@ -509,16 +536,13 @@ fn load_rawfile(
 /// restarting for each, and read as one table its time ran backwards at every
 /// run. Each run is named for its plot and number, and for the values the
 /// log beside the rawfile gives it when that log names every run.
-fn stepped_runs_as_sections(
-    path: &Path,
+pub(super) fn stepped_runs_as_sections(
     mut file: rspice_core::io::ltspice_raw::RawFile,
+    steps: Option<&StepLog>,
 ) -> rspice_core::io::ltspice_raw::RawFile {
-    if !file.plots.iter().any(|plot| plot.is_stepped()) {
+    let Some(steps) = steps else {
         return file;
-    }
-    let logged = std::fs::read(path.with_extension("log"))
-        .map(|log| rspice_core::io::ltspice_raw::ltspice_log_step_values(&log))
-        .unwrap_or_default();
+    };
     let mut plots = Vec::with_capacity(file.plots.len());
     for plot in std::mem::take(&mut file.plots) {
         if !plot.is_stepped() || plot.has_ordinal_axis().unwrap_or(true) {
@@ -527,18 +551,11 @@ fn stepped_runs_as_sections(
         }
         let runs = plot.into_stepped_runs();
         let count = runs.len();
-        let named = logged.len() == count;
         for (index, mut run) in runs.into_iter().enumerate() {
-            let values = if named {
-                let values = logged[index]
-                    .iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!(", {values}")
-            } else {
-                String::new()
-            };
+            let values = steps
+                .labels
+                .get(index)
+                .map_or_else(String::new, |values| format!(", {values}"));
             run.header.plotname = format!(
                 "{} (run {} of {count}{values})",
                 run.header.plotname.trim(),

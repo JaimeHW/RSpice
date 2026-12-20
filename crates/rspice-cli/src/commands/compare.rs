@@ -434,12 +434,16 @@ fn bless_golden(
             ));
         }
     }
-    publish::artifact(golden, |writer| {
+    let write = |writer: &mut dyn std::io::Write| {
         writer
             .write_all(result.bytes())
             .map_err(|source| CliError::output_error(golden, source))
-    })
-    .map_err(|error| map_atomic_output_error(golden, error))?;
+    };
+    if let Some(steps) = &candidate.steps {
+        steps.publish(result.path(), golden, write)?;
+    } else {
+        publish::artifact(golden, write).map_err(|error| map_atomic_output_error(golden, error))?;
+    }
     if !quiet {
         crate::console::line(format_args!(
             "✓ Golden updated ({}): {}",

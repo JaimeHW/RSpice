@@ -736,6 +736,9 @@ and the integrated totals separately. Use `--section` for one section,
 including comparison against an extracted CSV. The JSON `sections` report
 lists matched, excluded, missing and untested sections with details for
 the first 100 matched sections. Point counts sum across those compared.
+When both selected sections have names, those names must agree even for
+an index selector. A single result can compare across file formats whose
+default section names differ when no selector is given.
 
 JSON `coverage` gives the first and last coordinates on each side and lists
 matched, excluded, missing and untested signals. Each list counts every item
@@ -802,6 +805,15 @@ For example,
 `convert mixed.raw grid.csv --to csv --section "Transient Analysis"` takes the
 sampled grid of a mixed-signal result, and
 `convert mixed.raw events.vcd --to vcd` keeps its complete event timelines.
+
+LTspice stepped RAW plots expose each run as a section. For example,
+`convert sweep.raw first.csv --to csv --section 1` extracts the first run.
+Re-encoding the whole plot with `--to ascii` or `--to raw` preserves the
+`stepped` flag and all run boundaries. When the source log supplies step
+assignments, conversion and approval preserve those assignments in a
+companion `.log` beside the destination. Matching logs stay untouched.
+Use a fresh destination if an existing log conflicts. For clipping with
+`--start` or `--stop`, select a single run.
 
 Touchstone input (`--from touchstone` for another extension) reads version 1
 and 2.0 files with RI, magnitude/angle or dB/angle data, full or triangular
