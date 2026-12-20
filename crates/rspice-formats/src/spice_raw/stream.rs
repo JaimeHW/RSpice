@@ -82,6 +82,25 @@ impl RawStreamReader {
         length: u64,
         limits: ResourceLimits,
     ) -> Result<RawStreamStart, RawReadError> {
+        Self::start_inner(head, length, limits, false)
+    }
+
+    /// Also accept real coordinate-first tables when the caller consumes
+    /// the declared quantity metadata alongside the streamed rows.
+    pub fn start_table(
+        head: &[u8],
+        length: u64,
+        limits: ResourceLimits,
+    ) -> Result<RawStreamStart, RawReadError> {
+        Self::start_inner(head, length, limits, true)
+    }
+
+    fn start_inner(
+        head: &[u8],
+        length: u64,
+        limits: ResourceLimits,
+        tables: bool,
+    ) -> Result<RawStreamStart, RawReadError> {
         use RawStreamStart::WholeFile;
         // A header that does not read here is the whole-file reader's to refuse, in its words.
         let Ok((header, variables, data_offset)) = parse_raw_plot_header(head, limits) else {
@@ -104,7 +123,11 @@ impl RawStreamReader {
         if flagged("stepped") {
             return Ok(WholeFile("it holds every run of a .step sweep"));
         }
-        if header.command.starts_with("RSpiceTable") {
+        if header.command.starts_with("RSpiceTable")
+            && !(tables
+                && rspice_core::io::ltspice_raw::raw_table_streamable(&header)
+                    .map_err(RawReadError::Parse)?)
+        {
             return Ok(WholeFile("it carries RSpice table metadata"));
         }
         if header.no_points == 0 || variables.len() < 2 || header.no_variables != variables.len() {
@@ -208,6 +231,12 @@ impl RawStreamReader {
     #[must_use]
     pub fn data_offset(&self) -> usize {
         self.data_offset
+    }
+
+    /// Bytes to supply per complete row when aligning two input streams.
+    #[must_use]
+    pub fn row_bytes(&self) -> usize {
+        self.row_bytes
     }
 
     /// The coordinate's first two values, read from `head`, the file's first bytes, when they
@@ -334,7 +363,9 @@ impl RawStreamReader {
         Ok(())
     }
 
-    fn flush(
+    /// Emit complete rows accumulated so far. A partial row remains in the
+    /// reader for the next feed. Always call `finish` at EOF to validate it.
+    pub fn flush(
         &mut self,
         sink: &mut dyn FnMut(RawRowBlock<'_>) -> Result<(), String>,
     ) -> Result<(), String> {

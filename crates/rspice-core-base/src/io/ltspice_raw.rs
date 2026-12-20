@@ -29,7 +29,10 @@ mod table_metadata;
 pub use {
     metadata_options::write_raw_metadata_options,
     stepped::ltspice_log_step_values,
-    table_metadata::{raw_table_has_coordinate, raw_table_units, write_raw_table_layout_metadata},
+    table_metadata::{
+        raw_table_has_coordinate, raw_table_streamable, raw_table_units,
+        write_raw_table_layout_metadata,
+    },
 };
 
 use crate::resource::{

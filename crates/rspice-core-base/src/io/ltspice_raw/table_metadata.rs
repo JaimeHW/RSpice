@@ -87,6 +87,17 @@ pub fn raw_table_has_coordinate(header: &RawFileHeader) -> Result<bool, RawParse
     Ok(read_metadata(header)?.is_some_and(|metadata| metadata.layout.is_some()))
 }
 
+/// Real coordinate-first tables with no text overrides need no waveform
+/// restoration. Other kinds must use the complete table decoder.
+pub fn raw_table_streamable(header: &RawFileHeader) -> Result<bool, RawParseError> {
+    Ok(!header.is_complex
+        && read_metadata(header)?.is_some_and(|metadata| {
+            metadata.layout.is_some()
+                && metadata.text.is_none()
+                && metadata.real_variables.is_empty()
+        }))
+}
+
 fn read_metadata(header: &RawFileHeader) -> Result<Option<Metadata>, RawParseError> {
     let (encoded, version) = if let Some(encoded) = header.command.strip_prefix(PREFIX) {
         (encoded, 1)
