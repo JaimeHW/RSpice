@@ -88,7 +88,7 @@ fn digital(state: DigitalState) -> DigitalValue {
 #[test]
 fn finite_ramp_limits_are_private_in_both_documents_and_probe_lookup() {
     let mut result = kept_result();
-    let mut limits = crate::engine::TransientStoreTrace::current_limit("I(V1)");
+    let mut limits = crate::engine::TransientStoreTrace::outgoing_limit("I(V1)");
     limits.values = vec![0.0, 2.0, 0.0];
     let private = limits.name.clone();
     result.store_traces[0] = limits;
