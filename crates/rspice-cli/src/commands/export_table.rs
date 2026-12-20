@@ -289,8 +289,11 @@ impl<'a> QuantityIndex<'a> {
         let mut aliases = std::collections::HashMap::<String, Vec<usize>>::new();
         for (index, name) in names.iter().enumerate() {
             let name = name.to_ascii_lowercase();
+            // A reason indicator such as "gain:unavailable(gain)" is
+            // metadata for the scalar. Its argument is not a probe alias.
             if let Some(inner) = name
                 .split_once('(')
+                .filter(|(operator, _)| !operator.contains(':'))
                 .and_then(|(_, rest)| rest.strip_suffix(')'))
             {
                 aliases
