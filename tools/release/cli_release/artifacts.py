@@ -93,6 +93,14 @@ def digital(suite):
         c.write("case.vcd", c.read("x.vcd").replace("clk", "CLK"))
         doc = comparison(c, "case.vcd x.vcd", signals=0, passed=False)
         require(any("clk" in msg for msg in doc["problems"]), "missing scoped clock identity")
+    with suite.case("axis_bless", "axis.csv") as c:
+        c.invoke("compare axis.csv axis-golden.csv --bless --json", 3, reason="no dependent signals")
+        require(not (c.path / "axis-golden.csv").exists(), "published a scale-only golden")
+    with suite.case("axis_compare", "actual.csv axis.csv") as c:
+        doc = comparison(c, "actual.csv axis.csv", signals=0, passed=False)
+        require("no dependent signals" in " ".join(doc["problems"]).lower(), "wrong coverage error")
+    if suite.packaged:
+        return
     with suite.case("vcd_semantics") as c:
         header = ("$timescale 1 ns $end\n$scope module top $end\n"
                   "$var wire 2 ! bus [1:0] $end\n$var wire 2 ! alias [1:0] $end\n"
@@ -127,12 +135,6 @@ def digital(suite):
         original = c.read("projected.csv")
         c.invoke("compare x.vcd projected.csv --lossy-table --bless", 2)
         require(c.read("projected.csv") == original, "lossy approval replaced a reference")
-    with suite.case("axis_bless", "axis.csv") as c:
-        c.invoke("compare axis.csv axis-golden.csv --bless --json", 3, reason="no dependent signals")
-        require(not (c.path / "axis-golden.csv").exists(), "published a scale-only golden")
-    with suite.case("axis_compare", "actual.csv axis.csv") as c:
-        doc = comparison(c, "actual.csv axis.csv", signals=0, passed=False)
-        require("no dependent signals" in " ".join(doc["problems"]).lower(), "wrong coverage error")
     with suite.case("select_convert", "clk.csv") as c:
         c.invoke("convert clk.csv picked.csv --to csv --variables clk")
         require(table(c.read("picked.csv"), ("time", "D(clk)")) == [(0, 0), (1, 1)], "wrong clk")
@@ -289,6 +291,12 @@ def stores(suite):
         require(store(c.path / "full.rsr") == len(rows), "incomplete source")
         near(rows[-1][0], 1e-4)
         c.record["rows"] = len(rows)
+    if not suite.packaged:
+        promotion_and_limits(suite)
+    store_failures(suite)
+
+
+def promotion_and_limits(suite):
     with suite.case("promotion_roundtrip", "rc.sp x.vcd") as c:
         c.invoke("run rc.sp -o source.csv -f csv")
         rows = len(table(c.read("source.csv"), RC))
@@ -336,6 +344,9 @@ def stores(suite):
                         c.invoke(command, 75, config="limit.toml", reason="external_data_values")
                         require(c.error["limit"] == limit and c.error["requested"] > limit
                                 and c.read("limited.csv") == previous, "incorrect total budget")
+
+
+def store_failures(suite):
     for name, command, output in (("csv", "convert full.csv c.tsv --to tsv", "c.tsv"),
                                   ("store", "convert full.rsr s.tsv --to tsv", "s.tsv"),
                                   ("compare", "compare full.rsr full.csv", None)):

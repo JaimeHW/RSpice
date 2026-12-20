@@ -9,11 +9,12 @@ import re
 import shutil
 import signal
 import subprocess
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import IDS, NAMES
+from . import ARCHIVE_IDS, IDS, NAMES
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "crates/rspice-cli/tests/fixtures/cli_release"
@@ -101,23 +102,61 @@ def execute(command, folder, env, stdin, timeout=60, *, interrupt=False):
             return proc.returncode, stdout.result(), stderr.result()
 
 
+def archive_environment(directory):
+    """Keep compiler trees, user config and dynamic library overrides out of smoke runs."""
+    env = {key: str(directory) for key in
+           ("TMPDIR", "TMP", "TEMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME")}
+    if os.name == "nt":
+        system = os.environ["SYSTEMROOT"]
+        env.update(SYSTEMROOT=system, WINDIR=system, PATH=str(Path(system) / "System32"))
+    else:
+        env.update(PATH="/usr/bin:/bin", LC_ALL="C")
+    return env
+
+
+def catalog_names():
+    manifest = ROOT / "crates/rspice-veriloga-models/manifest.txt"
+    inventory = decode(manifest.read_text(encoding="utf8").split("\n", 1)[1])
+    # The generated registry disambiguates models sharing a public name
+    # with the source suffix used in the generated package directory.
+    counts = Counter(device["public_model_name"] for device in inventory["devices"])
+    names = []
+    for device in inventory["devices"]:
+        name = device["public_model_name"]
+        if counts[name] > 1:
+            name += "__" + device["folder_name"].rsplit("__", 1)[1]
+        names.append(name)
+    require(names and len(names) == len(set(names)) == inventory["device_count"],
+            "incomplete model manifest")
+    return sorted(names)
+
+
 class Suite:
-    def __init__(self, binary, directory, build, expected):
+    def __init__(self, binary, directory, build, expected, *, packaged=False):
         self.binary = binary.resolve(strict=True)
         self.directory = directory
         self.build = build
         self.expected = expected
+        self.packaged = packaged
+        self.models = []
+        self.schemas = {}
         self.tool = {}
         self.results = []
         self.run_ids = set()
-        self.env = {k: v for k, v in os.environ.items()
-                    if not k.upper().startswith(("RSPICE_", "RUST_LOG"))}
+        self.env = archive_environment(directory) if packaged else {
+            k: v for k, v in os.environ.items() if not k.upper().startswith(("RSPICE_", "RUST_LOG"))
+        }
         self.env["RSPICE_VERILOGA_CACHE_DIR"] = str(directory / "model cache")
+
+    def enabled(self, name):
+        return not self.packaged or IDS[name] in ARCHIVE_IDS
 
     @contextmanager
     def case(self, name, files="", group=None):
         # A producer and its consumers may explicitly name the same scratch
         # directory. No other case can read their results.
+        require(self.enabled(name), f"undeclared archive case {name}")
         record = dict(id=IDS[name], name=name, commands=[], passed=False)
         self.results.append(record)
         path = self.directory / (group or IDS[name])
@@ -137,23 +176,33 @@ class Suite:
 
     def report(self):
         report = dict(schema="rspice.cli.release", schema_version=1, build=self.build,
+                      scope="archive" if self.packaged else "source",
+                      features=["generated-veriloga-catalog"] if self.build == "catalog" else [],
+                      models=self.models, schemas=self.schemas,
                       tool=self.tool, binary_sha256=digest(self.binary), cases=self.results,
                       passed=all(r["passed"] for r in self.results))
-        validate_inventory(report)
+        validate_inventory(report, packaged=self.packaged)
         return report
 
 
-def validate_inventory(report):
+def validate_inventory(report, *, packaged=False):
     require(len(NAMES) == len(set(NAMES)) == 93, "historical cases must contain 93 unique names")
     require(len(set(IDS.values())) == len(IDS), "duplicate release ID")
+    required = IDS
+    if packaged:
+        require(len(ARCHIVE_IDS) == len(set(ARCHIVE_IDS)) == 85, "expected 85 archive IDs")
+        required = {name: code for name, code in IDS.items() if code in ARCHIVE_IDS}
+        require(sorted(required.values()) == list(ARCHIVE_IDS), "incomplete archive inventory")
     records = report["cases"]
-    require(sorted((r["name"], r["id"]) for r in records) == sorted(IDS.items()),
+    require(sorted((r["name"], r["id"]) for r in records) == sorted(required.items()),
             "missing, duplicated or substituted release case")
     for record in records:
         if record["passed"] is True:
             require(record["commands"] and "failure" not in record, "empty or failed case")
             for command in record["commands"]:
-                require(type(command["exit"]) is int and command["exit"] in command["expected"],
+                require(type(command["exit"]) is int and isinstance(command["expected"], list)
+                        and all(type(code) is int for code in command["expected"])
+                        and command["exit"] in command["expected"],
                         f"{record['id']} unexpected exit")
         else:
             require(record["passed"] is False and record["failure"], "missing failure evidence")
@@ -187,6 +236,10 @@ class Case:
             require(obj["schema"] == schema, f"wrong schema, expected {schema}")
         require(type(obj["schema_version"]) is int and obj["schema_version"] > 0,
                 "missing schema version")
+        if name := obj.get("schema"):
+            require(isinstance(name, str)
+                    and self.suite.schemas.setdefault(name, obj["schema_version"]) == obj["schema_version"],
+                    f"inconsistent schema version for {name}")
         require(self.suite.tool and isinstance(obj.get("tool"), dict)
                 and self.suite.tool.items() <= obj["tool"].items(),
                 "tool identity differs from --version")

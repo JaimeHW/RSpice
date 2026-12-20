@@ -16,6 +16,20 @@ from cli_release import artifacts, decks, verification
 from cli_release.runner import Suite
 
 
+def qualify(binary, build, expected, *, packaged=False):
+    groups = (decks.interface, artifacts.quickstart, decks.protection, decks.validation,
+              verification.reports, decks.studies, verification.inputs, verification.hdl,
+              artifacts.digital, artifacts.sections, artifacts.stores, decks.streams)
+    if not packaged:
+        groups += (artifacts.sweep, verification.waivers, verification.contracts, decks.publication)
+    with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
+        suite = Suite(binary, Path(folder), build, expected, packaged=packaged)
+        for group in groups:
+            group(suite)
+        suite.results.sort(key=lambda r: r["id"])
+        return suite.report()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -25,15 +39,7 @@ def main():
     parser.add_argument("--profile", help="Expected build profile")
     args = parser.parse_args()
     expected = {k: v for k, v in vars(args).items() if k in ("commit", "target", "profile") and v}
-    with tempfile.TemporaryDirectory(prefix="rspice release ") as folder:
-        suite = Suite(args.binary, Path(folder), args.build, expected)
-        for group in (decks.interface, artifacts.quickstart, decks.protection, decks.validation,
-                      verification.reports, decks.studies, verification.inputs, verification.hdl,
-                      artifacts.digital, artifacts.sections, artifacts.stores, artifacts.sweep,
-                      verification.waivers, verification.contracts, decks.publication, decks.streams):
-            group(suite)
-        suite.results.sort(key=lambda r: r["id"])
-        report = suite.report()
+    report = qualify(args.binary, args.build, expected)
     print(json.dumps(report, indent=2, allow_nan=False))
     return int(not report["passed"])
 

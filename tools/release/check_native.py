@@ -12,6 +12,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from check_cli import qualify
+from cli_release import ARCHIVE_IDS
+from cli_release.runner import archive_environment, digest
 from package_native import ROOT, TARGETS, PackageError, archive_name, workspace_version
 from verify_native import verify_identity
 
@@ -117,15 +120,18 @@ def extract(directory: Path, destination: Path, target: str, commit: str) -> Pat
     return root
 
 
-def smoke(root: Path, target: str, commit: str) -> None:
+def smoke(root: Path, target: str, commit: str) -> dict:
     cli = root / ("rspice.exe" if "windows" in target else "rspice")
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
     version = workspace_version()
-    identity = subprocess.check_output([cli, "--version"], text=True, timeout=30).strip()
+    env = archive_environment(root)
+    identity = subprocess.check_output([cli, "--version"], text=True, timeout=30,
+                                       cwd=root, env=env).strip()
     if host != target or identity != f"rspice {version} ({target}, release build, commit {commit})":
         raise PackageError(f"{identity} does not match {target}, {commit} on {host}")
     print(identity)
-    health = json.loads(subprocess.check_output([cli, "health", "--json"], timeout=60))
+    health = json.loads(subprocess.check_output([cli, "health", "--json"], timeout=60,
+                                                cwd=root, env=env))
     expected = dict(name="rspice", version=version, profile="release", commit=commit, target=target)
     if health["ready"] is not True or not expected.items() <= health["tool"].items():
         raise PackageError(f"unexpected CLI health: {health}")
@@ -140,12 +146,39 @@ def smoke(root: Path, target: str, commit: str) -> None:
         encoding="ascii",
     )
     subprocess.run([cli, "run", deck.name, "--no-store", "-f", "csv", "-o", "smoke.csv"],
-                   check=True, cwd=root, timeout=60)
+                   check=True, cwd=root, env=env, timeout=60)
     with (root / "smoke.csv").open(encoding="utf-8-sig", newline="") as source:
         voltages = {row["signal"].upper(): float(row["value"]) for row in csv.DictReader(source)}
     if not math.isclose(voltages["V(OUT)"], 1.5, rel_tol=1e-9) or not math.isfinite(voltages["V(CX)"]):
         raise PackageError(f"wrong packaged operating point: {voltages}")
     print(f"MEXTRAM505 and divider: {voltages}")
+    return {"ready": True, "divider_volts": voltages["V(OUT)"], "mextram505_volts": voltages["V(CX)"]}
+
+
+def qualify_archive(root: Path, target: str, commit: str, directory: Path, evidence: Path) -> None:
+    """Bind the report to the extracted payload and the archive that contained it."""
+    binary = root / ("rspice.exe" if "windows" in target else "rspice")
+    if not binary.is_file() or binary.is_symlink() or binary.resolve().parent != root.resolve():
+        raise PackageError(f"missing native package executable: {binary}")
+    before = digest(binary)
+    observation = smoke(root, target, commit)
+    version = workspace_version()
+    expected = dict(name="rspice", version=version, profile="release", commit=commit, target=target)
+    report = qualify(binary, "catalog", expected, packaged=True)
+    if tuple(item["id"] for item in report["cases"]) != ARCHIVE_IDS:
+        raise PackageError(f"incomplete CLI qualification report for {target}")
+    if before != report["binary_sha256"]:
+        raise PackageError(f"extracted executable changed during qualification: {binary}")
+    report["smoke"] = observation
+    report["archive_sha256"] = digest(directory / archive_name(version, target))
+    evidence.mkdir(exist_ok=True, parents=True)
+    path = evidence / "cli.json"
+    path.write_bytes((json.dumps(report, indent=2, allow_nan=False) + "\n").encode())
+    path.with_suffix(".json.sha256").write_bytes(f"{digest(path)}  cli.json\n".encode())
+    failed = [(item["id"], item["failure"]) for item in report["cases"] if not item["passed"]]
+    if failed or report["passed"] is not True:
+        raise PackageError(f"archive CLI qualification failed for {target}: {failed}")
+    print(f"{target}: passed {len(report['cases'])} archive checks, executable SHA-256 {before}")
 
 
 def main() -> None:
@@ -160,8 +193,9 @@ def main() -> None:
         return
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if args.operation == "smoke":
-        root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed", args.target, commit)
-        smoke(root, args.target, commit)
+        root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed RSpice", args.target, commit)
+        qualify_archive(root, args.target, commit, args.dist,
+                        args.evidence or Path(os.environ["RUNNER_TEMP"]) / "cli-evidence")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"root={root}", file=output)
     elif args.operation == "features":

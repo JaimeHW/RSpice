@@ -110,10 +110,14 @@ def inputs(suite):
 
 def hdl(suite):
     for time, mode in enumerate(("min", "typ", "max"), 1):
+        if not suite.enabled("delay_" + mode):
+            continue
         with suite.case("delay_" + mode, "min.cir talker.va") as c:
             c.invoke(f"run min.cir -q --hdl-delay-select {mode}")
             require(c.out.strip() == f"t={time}", f"expected t={time}, got {c.out[:100]}")
     for variant in ("default", "override"):
+        if not suite.enabled("paths_" + variant):
+            continue
         with suite.case("paths_" + variant, "paths.cir paths.va") as c:
             if variant == "override":
                 c.replace("paths.cir", ".tran", ".options hdl_path_delays=0\n.tran")
@@ -139,6 +143,8 @@ def hdl(suite):
             require(len(analyses) == 2 and analyses[1]["status"] == "skipped"
                     and "fatal" in analyses[1]["reason"].lower(), "missing skip after fatal")
     for trial, jobs in enumerate((1, 2, 2, 2, 2, 2)):
+        if not suite.enabled(f"parallel_{trial}"):
+            continue
         with suite.case(f"parallel_{trial}", "parallel.cir trial.va") as c:
             c.invoke(f"run parallel.cir -j {jobs} -q --summary parallel.json", 3)
             c.record["sibling_completions"] = c.out.splitlines().count("passed")

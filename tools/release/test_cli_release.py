@@ -7,14 +7,35 @@ import sys
 import tempfile
 import unittest
 
-from cli_release import IDS
+from cli_release import ARCHIVE_IDS, IDS
 from cli_release.signals import table
 from cli_release.reports import junit, summary, tap, validate_shape
-from cli_release.runner import (CAPTURE_LIMIT, Case, Suite, decode, execute, validate_inventory,
-                                version)
+from cli_release.runner import (CAPTURE_LIMIT, Case, Suite, catalog_names, decode, execute,
+                                validate_inventory, version)
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_archive_environment_and_manifest(self):
+        from unittest.mock import patch
+
+        self.assertEqual(len(ARCHIVE_IDS), 85)
+        self.assertEqual(sorted(set(ARCHIVE_IDS)), list(ARCHIVE_IDS))
+        names = catalog_names()
+        self.assertIn("bsimsoi_va", names)
+        self.assertTrue(any(name.startswith("bsimsoi__") for name in names))
+        injected = {key: "developer tools" for key in (
+            "PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "RSPICE_CONFIG", "CARGO_HOME"
+        )}
+        with tempfile.TemporaryDirectory(prefix="archive test ") as scratch, patch.dict(os.environ, injected):
+            suite = Suite(Path(sys.executable), Path(scratch), "catalog", {}, packaged=True)
+            self.assertFalse(any(value in suite.env.values() for value in injected.values()))
+            self.assertEqual(suite.env["HOME"], scratch)
+            self.assertTrue(suite.enabled("catalog"))
+            self.assertFalse(suite.enabled("sweep_perf"))
+            with self.assertRaisesRegex(ValueError, "undeclared archive"):
+                with suite.case("sweep_perf"):
+                    self.fail("source-only case executed")
+
     def test_case_coverage(self):
         cases = [{"name": name, "id": code, "passed": True,
                   "commands": [{"expected": [3], "exit": 3}]} for name, code in IDS.items()]

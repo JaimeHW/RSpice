@@ -1,5 +1,16 @@
 """Black-box acceptance checks for an explicit RSpice executable."""
 
+# Frozen independently of the source suite. Every packaged target executes
+# this exact set, including the negative controls and their positive pairs.
+ARCHIVE_IDS = tuple("CLI" + number for number in """
+001 002 003 004 005 006 007 008 009 010 011 012 013 014 015
+017 020 021 022 023 024 025 026 027 028 029 030 031 032 033
+034 035 036 038 039 040 041 042 043 044 047 048 049 050 051
+052 053 054 055 056 057 058 059 060 061 062 065 066 067 068
+069 074 075 078 079 080 081 082 083 084 085 086 087 088 089
+090 091 092 121 123 124 125 126 127 128
+""".split())
+
 # Independent of the drivers. Removing a check or accidentally reusing a name
 # must fail qualification, even if all remaining commands report success.
 NAMES = """

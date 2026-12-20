@@ -5,7 +5,7 @@ import io
 import re
 
 from .reports import junit, summary, tap
-from .runner import ROOT, decode, digest, near, require, version
+from .runner import ROOT, catalog_names, decode, digest, near, require, version
 
 
 def operating_point(text, voltage):
@@ -49,6 +49,9 @@ def interface(suite):
         pz = next(w for w in caps["workflows"] if w["id"] == "pz-study")
         require(pz["methods"]["delay-pade"]["status"] == "approximate", "incorrect delay scope")
         models = caps["generated_veriloga_models"]
+        suite.models = models["names"]
+        require(suite.models == (catalog_names() if suite.build == "catalog" else []),
+                "linked model list differs from the selected catalog")
         require(("bsimsoi_va" in models["names"]) is (suite.build == "catalog"),
                 "model inventory disagrees with the B4SOI fixture")
     with suite.case("run_help") as c:
@@ -76,6 +79,8 @@ def interface(suite):
             text = c.invoke(command)
             require("bsimsoi_va" in text and re.search(r"I\(VD\) = -[\d.]+e-7", text),
                     "B4SOI operating point missing or wrong")
+    if suite.packaged:
+        return
     for name, command, pattern in [("models", "models", "unrecognized subcommand 'models'"),
                                    ("meas_flag", "run op.cir --meas", "unexpected argument '--meas'")]:
         with suite.case(name, "op.cir b4soi.sp meas_pass.cir") as c:
@@ -177,13 +182,6 @@ def validation(suite):
                     "missing unsupported card or published an analysis")
             if c.out:
                 require(c.document(c.out)["passed"] is False, "unsupported deck passed")
-    with suite.case("strict", "unsupported_beside_op.cir") as c:
-        doc = c.json("check unsupported_beside_op.cir --strict --json", "rspice.check",
-                     2, reason=r"\.HBAC")
-        require(doc["strict_valid"] is False and any(
-            w["code"] and w["line"] == 5 and ".HBAC" in w["message"]
-            for w in doc["warnings"] + doc["errors"]
-        ), "strict validation missed HBAC")
     for file, reason in (("control.cir", "unclosed|unterminated|endif"), ("tb.v", "HDL|Verilog")):
         with suite.case("check_" + file, file) as c:
             doc = c.json(f"check {file} --strict --json", "rspice.check", 65, reason=reason)
@@ -198,6 +196,15 @@ def validation(suite):
             require(not (c.path / "invalid.csv").exists(), "fabricated result")
             if c.out:
                 require(c.document(c.out)["passed"] is False, "success on invalid source")
+    if suite.packaged:
+        return
+    with suite.case("strict", "unsupported_beside_op.cir") as c:
+        doc = c.json("check unsupported_beside_op.cir --strict --json", "rspice.check",
+                     2, reason=r"\.HBAC")
+        require(doc["strict_valid"] is False and any(
+            w["code"] and w["line"] == 5 and ".HBAC" in w["message"]
+            for w in doc["warnings"] + doc["errors"]
+        ), "strict validation missed HBAC")
     with suite.case("converter_warnings", "clock.cir clock.v") as c:
         doc = c.json("check clock.cir --strict --json --converters", "rspice.check",
                      2, reason="supply|converter")
@@ -312,6 +319,8 @@ def streams(suite):
         require(c.out.startswith("time,") and "hello" not in c.out
                 and not (c.path / "-.hdl.log").exists() and digest(c.path / "-") == before,
                 "HDL contaminated the payload or wrote dash artifacts")
+    if suite.packaged:
+        return
     with suite.case("storage", "rc.sp chunks.cir") as c:
         # Redirect all supported temporary-directory variables into this case.
         tmp = c.path / "scratch space"

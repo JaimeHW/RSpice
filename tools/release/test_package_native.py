@@ -295,6 +295,34 @@ class NativePublisherTests(unittest.TestCase):
                     cli_result(number)
             cli_result("1.5")
             self.assertIn("MEXTRAM505", (root / "smoke.cir").read_text())
+            self.assertEqual(run.call_args.args[0][0], root / "rspice")
+            self.assertEqual(run.call_args.kwargs["cwd"], root)
+            self.assertNotIn("LD_LIBRARY_PATH", run.call_args.kwargs["env"])
+
+    def test_archive_runner_only_receives_the_extracted_cli(self):
+        target = next(iter(TARGETS))
+        directory = self.assets / f"release-native-{target}"
+        root = check_native.extract(directory, self.assets.parent / "installed CLI", target, COMMIT)
+        cli = root / "rspice"
+        evidence = self.assets.parent / "evidence"
+        report = dict(passed=True, cases=[dict(id=code, passed=True) for code in check_native.ARCHIVE_IDS],
+                      binary_sha256=check_native.digest(cli))
+        with mock.patch("check_native.smoke", return_value={}), mock.patch(
+            "check_native.qualify", return_value=report
+        ) as invoke:
+            check_native.qualify_archive(root, target, COMMIT, directory, evidence)
+            invoke.assert_called_once_with(cli, "catalog", dict(
+                name="rspice", version=workspace_version(), target=target, profile="release",
+                commit=COMMIT
+            ), packaged=True)
+            self.assertEqual((evidence / "cli.json.sha256").read_bytes(),
+                             self.checksum(evidence / "cli.json"))
+            report["binary_sha256"] = "f" * 64
+            with self.assertRaisesRegex(PackageError, "executable changed"):
+                check_native.qualify_archive(root, target, COMMIT, directory, evidence)
+            cli.unlink()
+            with self.assertRaisesRegex(PackageError, "missing native package executable"):
+                check_native.qualify_archive(root, target, COMMIT, directory, evidence)
 
     def test_target_graph_requires_models_and_rejects_test_only_features(self):
         tree = (
