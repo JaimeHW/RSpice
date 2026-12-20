@@ -268,14 +268,20 @@ impl Sequential {
         }
     }
 
-    /// Whether a JKFF's or TFF's latch follows Q and `_Q` at the inputs
-    /// `now`, its clock low; no other device has one.
+    /// Whether the device keeps a latch: a JKFF or TFF does, no other.
     #[doc(hidden)]
-    pub fn latch_follows(&self, now: [Option<bool>; 5]) -> bool {
+    pub fn has_latch(&self) -> bool {
         matches!(
             self.function,
             SequentialFunction::Clocked(ClockedFlipFlop::Jk | ClockedFlipFlop::T)
-        ) && !self.level(now, 3)
+        )
+    }
+
+    /// Whether a JKFF's or TFF's latch follows Q and `_Q` at the inputs
+    /// `now`, its clock low.
+    #[doc(hidden)]
+    pub fn latch_follows(&self, now: [Option<bool>; 5]) -> bool {
+        self.has_latch() && !self.level(now, 3)
     }
 
     /// Whether a DFF's, JKFF's or TFF's PRE and CLR are both active among

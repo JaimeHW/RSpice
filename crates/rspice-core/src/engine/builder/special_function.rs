@@ -1145,7 +1145,9 @@ impl CodeModel for LogicModel {
             let level = word(high, high_b);
             // A JKFF's or TFF's latch reads the outputs this step ends at.
             let mut follows = false;
-            if let Decision::Sequential { device, used } = &self.decision {
+            if let Decision::Sequential { device, used } = &self.decision
+                && device.has_latch()
+            {
                 let now_levels = Self::levels(device, *used, &inputs);
                 state = Value::from(device.latch(
                     state as u32,
@@ -1162,8 +1164,6 @@ impl CodeModel for LogicModel {
                 ctx.set_state(slot::INPUTS + index, input);
             }
             if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
-                // Each instant once: complementary outputs share their edges.
-                let mut requested: Vec<Value> = Vec::with_capacity(6);
                 let ramps = [(q, high), (qb, high_b)].map(|(x, high)| {
                     stage
                         .ramp_duration(x, high)
@@ -1173,16 +1173,14 @@ impl CodeModel for LogicModel {
                 // Where an output crosses the middle of its swing while a
                 // latch follows it, so the latch moves where it crosses.
                 let middles = [(q, high), (qb, high_b)].map(|(x, high)| {
-                    self.to_middle(x, high)
-                        .filter(|_| follows)
+                    follows
+                        .then(|| self.to_middle(x, high))
+                        .flatten()
                         .map(|left| now + left)
                 });
                 let times = pending.into_iter().chain(trips).chain(ramps).chain(middles);
                 for time in times.flatten() {
-                    if !requested.contains(&time) {
-                        requested.push(time);
-                        ctx.request_breakpoint(time);
-                    }
+                    ctx.request_breakpoint(time);
                 }
             }
             (level, q, qb)
