@@ -276,3 +276,18 @@ fn dynamic_datasets_and_named_waivers_are_distinct_ci_cases() {
         }
     }
 }
+
+#[test]
+fn adding_an_unrelated_scalar_does_not_renumber_an_existing_check() {
+    let source = include_str!("fixtures/cli_release/twice.cir");
+    let more = source.replace(".meas dc peak", ".meas dc other max v(out)\n.meas dc peak");
+    let original = run(source, &[], 3);
+    let extended = run(&more, &[], 3);
+    for i in 0..2 {
+        let first = &original["runs"][0]["measurements"][i];
+        let second = &extended["runs"][0]["measurements"][2 * i + 1];
+        assert_eq!(first["name"], "PEAK");
+        assert_eq!(first["source"]["occurrence"], i + 1);
+        assert_eq!(first, second);
+    }
+}

@@ -89,6 +89,9 @@ pub(super) struct RunContext<'a> {
     pub(super) checks: std::cell::RefCell<crate::checks::RunChecks>,
     pub(super) measurements: std::cell::RefCell<Vec<MeasurementReport>>,
     measurement_budget: crate::report::ReportValueBudget,
+    /// A check's occurrence is local to its name. Adding an unrelated
+    /// scalar must not renumber the FFT or continuous checks that follow.
+    measurement_occurrences: std::cell::RefCell<std::collections::HashMap<String, usize>>,
     /// Analysis tags (upper-case) whose .MEAS statements were evaluated,
     /// so leftover measurements can fail loudly instead of being skipped.
     pub(super) evaluated_meas: std::cell::RefCell<std::collections::HashSet<String>>,
@@ -349,6 +352,7 @@ impl<'a> RunContext<'a> {
             quiet,
             checks: std::cell::RefCell::new(crate::checks::RunChecks::default()),
             measurements: std::cell::RefCell::new(Vec::new()),
+            measurement_occurrences: Default::default(),
             measurement_budget: crate::report::ReportValueBudget::for_report(
                 engine.config().resource_limits.max_result_values,
             )?,
@@ -476,11 +480,15 @@ impl<'a> RunContext<'a> {
     }
 
     pub(super) fn record_measurement(&self, mut row: MeasurementReport) -> Result<(), CliError> {
-        row.source = Some(
-            self.checks
-                .borrow()
-                .source("measurement", self.measurements.borrow().len()),
-        );
+        let mut counts = self.measurement_occurrences.borrow_mut();
+        let occurrence = if let Some(count) = counts.get_mut(&row.name) {
+            *count += 1;
+            *count - 1
+        } else {
+            counts.insert(row.name.clone(), 1);
+            0
+        };
+        row.source = Some(self.checks.borrow().source("measurement", occurrence));
         self.measurement_budget
             .admit_measurements(std::slice::from_ref(&row))?;
         self.measurements.borrow_mut().push(row);
