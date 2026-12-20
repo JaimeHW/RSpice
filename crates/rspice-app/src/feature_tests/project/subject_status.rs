@@ -183,8 +183,8 @@ fn the_overview_names_a_configuration_only_where_the_inspector_does_not() {
 }
 
 /// A run that failed reads failed, marked; before any run the band's run
-/// half states the plan and what it will analyse, and the table's line
-/// offers the plan's Run.
+/// half states the plan, what it will analyse and how the checks a run
+/// starts from went, and the table's line offers the plan's Run.
 #[test]
 fn the_latest_run_reads_its_outcome() {
     use rspice_app_state::state::{SimulationRunLifecycle, SimulationRunProvenance};
@@ -196,7 +196,7 @@ fn the_latest_run_reads_its_outcome() {
         .iter()
         .map(|fact| fact.label)
         .collect::<Vec<_>>();
-    assert_eq!(half, ["Test", "Analyses"]);
+    assert_eq!(half, ["Test", "Analyses", "Checks"]);
     let Outputs::NoRun(_, run) = before.outputs else {
         panic!("no run yet: {:?}", before.outputs);
     };
