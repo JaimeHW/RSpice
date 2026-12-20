@@ -28,9 +28,58 @@ pub enum TimeDerivativeError {
 
 type Result<T> = std::result::Result<T, TimeDerivativeError>;
 
+/// How many coefficients a jet holds in place, through order 7. Charge
+/// events ask for order 1, physical events for 2 and periodic forcing for
+/// its constraint's index; a longer jet keeps its coefficients on the heap.
+const INLINE: usize = 8;
+
+/// A jet's coefficients, in place up to [`INLINE`] of them, so a jet of an
+/// analysis's order allocates nothing.
+#[derive(Clone)]
+enum Coefficients {
+    Inline { len: usize, values: [S; INLINE] },
+    Heap(Vec<S>),
+}
+
+impl Coefficients {
+    #[inline]
+    fn zeroed(count: usize) -> Self {
+        if count <= INLINE {
+            Self::Inline {
+                len: count,
+                values: [S::new(0.0); INLINE],
+            }
+        } else {
+            Self::Heap(vec![S::new(0.0); count])
+        }
+    }
+}
+
+impl std::ops::Deref for Coefficients {
+    type Target = [S];
+
+    #[inline]
+    fn deref(&self) -> &[S] {
+        match self {
+            Self::Inline { len, values } => &values[..*len],
+            Self::Heap(values) => values,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Coefficients {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [S] {
+        match self {
+            Self::Inline { len, values } => &mut values[..*len],
+            Self::Heap(values) => values,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Jet {
-    coefficients: Vec<S>,
+    coefficients: Coefficients,
     constant: bool,
 }
 
@@ -76,8 +125,9 @@ impl Operations<'_> {
         }
     }
 
+    #[inline]
     fn constant(&self, value: Value) -> Jet {
-        let mut coefficients = vec![S::new(0.0); self.count];
+        let mut coefficients = Coefficients::zeroed(self.count);
         coefficients[0] = S::new(value);
         Jet {
             coefficients,
@@ -85,17 +135,52 @@ impl Operations<'_> {
         }
     }
 
+    /// `(Σ terms) / divisor` as [`S::sum_products_div`] gives it.
+    ///
+    /// Its ordinary case is computed here directly: every factor regular,
+    /// every product an ordinary double (normal, or zero from a zero
+    /// factor), and every running sum normal or zero. There the sum is the
+    /// plain binary64 sum in term order, which is what `sum_products_div`
+    /// returns before dividing; a divisor of exactly one leaves it as it is.
+    /// Anything else goes to `sum_products_div` itself, so the bits are its
+    /// own either way.
+    #[inline]
     fn sum(&self, count: usize, terms: impl Fn(usize) -> [S; 2] + Clone, divisor: S) -> Result<S> {
-        let value = S::sum_products_div(
-            (0..count).map(|index| {
-                if index.is_multiple_of(64) && self.abort.is_aborted() {
-                    [S::new(Value::NAN), S::new(1.0)]
-                } else {
-                    terms(index)
+        let mut sum = 0.0;
+        let mut ordinary = count != 0;
+        for index in 0..count {
+            if index != 0 && index.is_multiple_of(64) {
+                self.check(0)?;
+            }
+            let [a, b] = terms(index);
+            if !(a.is_regular() && b.is_regular()) {
+                ordinary = false;
+                break;
+            }
+            let (a, b) = (a.binary64(), b.binary64());
+            let product = a * b;
+            if !(product.is_normal() || (product == 0.0 && (a == 0.0 || b == 0.0))) {
+                ordinary = false;
+                break;
+            }
+            if index == 0 {
+                sum = product;
+            } else {
+                sum += product;
+                if !sum.is_normal() && sum != 0.0 {
+                    ordinary = false;
+                    break;
                 }
-            }),
-            divisor,
-        );
+            }
+        }
+        if ordinary {
+            return Ok(if divisor == S::new(1.0) {
+                S::new(sum)
+            } else {
+                S::new(sum).divide(divisor)
+            });
+        }
+        let value = S::sum_products_div((0..count).map(terms), divisor);
         self.check(0)?;
         value.map_err(|error| match error {
             rspice_veriloga_runtime::arithmetic::ArithmeticError::PrecisionLimit { bits } => {
@@ -531,6 +616,48 @@ impl Operations<'_> {
     }
 }
 
+/// What the VM computes for `instruction` over the constant operands `a`
+/// and, for a binary one, `b`: the function its bytecode applies to them, so
+/// a fixed subexpression folds to the VM's bits without running bytecode.
+/// Only the operators [`TimeDerivatives::arity`] accepts reach it.
+fn fold(instruction: &Instruction, a: Value, b: Value, context: &Context<'_>) -> Value {
+    use rspice_veriloga_runtime::spice_expr as f;
+    let dialect = context.expression_dialect;
+    let domain = context.logarithm_domain;
+    match instruction {
+        Instruction::Add => f::add(a, b),
+        Instruction::Sub => f::subtract(a, b),
+        Instruction::Mul => f::multiply(a, b),
+        Instruction::Div => f::divide(a, b),
+        Instruction::Pow | Instruction::FunctionPow => f::real_pow(a, b),
+        Instruction::Pwr => f::real_function_pwr(a, b, dialect),
+        Instruction::Pwrs => f::real_function_pwrs(a, b),
+        Instruction::Atan2 => f::atan2(a, b),
+        Instruction::Neg => f::negate(a),
+        Instruction::Abs => f::abs(a),
+        Instruction::Sqrt => f::sqrt(a),
+        Instruction::Exp => f::exp(a),
+        Instruction::Log => f::log(dialect, domain, a),
+        Instruction::Ln => f::ln(domain, a),
+        Instruction::Log10 => f::log10(domain, a),
+        Instruction::Sin => f::sin(a),
+        Instruction::Cos => f::cos(a),
+        Instruction::Tan => f::tan(a),
+        Instruction::Asin => f::asin(a),
+        Instruction::Acos => f::acos(a),
+        Instruction::Atan => f::atan(a),
+        Instruction::Sinh => f::sinh(a),
+        Instruction::Cosh => f::cosh(a),
+        Instruction::Tanh => f::tanh(dialect, a),
+        Instruction::Asinh => f::asinh(a),
+        Instruction::Acosh => f::acosh(a),
+        Instruction::Atanh => f::atanh(dialect, a),
+        Instruction::Sqr => f::sqr(a),
+        // `arity` admits no other operator with operands.
+        _ => Value::NAN,
+    }
+}
+
 /// A borrowed compiled program and a checked bound for its Taylor workspace.
 #[doc(hidden)]
 pub struct TimeDerivatives<'a> {
@@ -672,8 +799,6 @@ impl<'a> TimeDerivatives<'a> {
         }
         let mut stack = Vec::<Jet>::with_capacity(self.stack_capacity);
         let mut vm = super::Vm::new();
-        let mut constant_program = CompiledExpr::new();
-        constant_program.instructions = Vec::with_capacity(3);
         for (index, instruction) in self.program.instructions.iter().enumerate() {
             ops.check(index)?;
             let arity = Self::arity(instruction).ok_or(TimeDerivativeError::Unsupported)?;
@@ -685,14 +810,11 @@ impl<'a> TimeDerivatives<'a> {
                 // A fixed subexpression obeys the VM's binary64 semantics.
                 // Rescuing its underflow would turn a zero-valued coefficient
                 // into a nonzero displacement current after differentiation.
-                constant_program.instructions.clear();
-                for value in stack.drain(stack.len() - arity..) {
-                    constant_program
-                        .instructions
-                        .push(Instruction::PushConst(value.point()));
-                }
-                constant_program.instructions.push(instruction.clone());
-                let point = vm.execute_raw(&constant_program, context);
+                let first = stack.len() - arity;
+                let a = stack[first].point();
+                let b = stack.get(first + 1).map_or(0.0, Jet::point);
+                stack.truncate(first);
+                let point = fold(instruction, a, b, context);
                 if !point.is_finite() {
                     return Err(TimeDerivativeError::NonFinite);
                 }
@@ -804,7 +926,7 @@ impl<'a> TimeDerivatives<'a> {
         let jet = stack.pop().ok_or(TimeDerivativeError::Unsupported)?;
         let mut factorial = S::new(1.0);
         let mut values = Vec::with_capacity(self.order + 1);
-        for (index, coefficient) in jet.coefficients.into_iter().enumerate() {
+        for (index, &coefficient) in jet.coefficients.iter().enumerate() {
             ops.check(index)?;
             if index != 0 {
                 factorial = factorial.multiply(S::new(index as Value));
