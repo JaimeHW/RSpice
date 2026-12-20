@@ -98,6 +98,7 @@ restrictions.
 | `check` | Validate netlist syntax and connectivity |
 | `convert` | Convert between output formats |
 | `compare` | Compare results against golden file (regression testing) |
+| `results` | Inspect saved evidence, measure a stored transient or export derived waveforms |
 | `completions` | Generate shell completions on stdout |
 
 <!-- end CLI commands -->
@@ -1117,6 +1118,45 @@ Write-Host "Comparison reports in $reports"
 exit $status
 ```
 
+## Working with saved results (`results`)
+
+Keep the `.rsr` directory that a transient run writes beside its output.
+You can then inspect signals, try a new measurement, or export an expression
+for a plotting program without the original netlist or another solve.
+
+```sh
+rspice run rc.sp -o wave.csv -f csv
+rspice results inspect wave.rsr --json
+rspice results measure wave.rsr --meas "peak MAX V(out) FROM=0 TO=1m" \
+    --meas "rise TRIG V(out) VAL=0.5 RISE=1 TARG V(out) VAL=4.5 RISE=1" --json
+rspice results derive wave.rsr --expression "V(in)-V(out)" --expression "V(out)" -o plot.csv
+```
+
+`inspect` also reads the formats accepted by `convert`. It lists dependent
+signals, units where known, axis ranges and the kind of evidence in each
+section. For RAW, HDF5 and Touchstone use `--section` with a name or one-based
+index. VCD inspection preserves integer ticks, widths and aliases. A sampled
+table, a spectrum or a VCD cannot establish the original accepted transient
+rows. Only a completed store with matching manifest, segment digest and
+transient metadata supports `measure` and `derive`.
+
+Give one `.MEAS TRAN` body per `--meas`. Supported forms include MIN, MAX,
+PP, AVG, RMS, INTEG, FIND, WHEN, DERIV and TRIG/TARG. Use numeric bounds
+within the stored time range. Defaults that would replace missing values
+are rejected. A missing probe or crossing, insufficient coverage or a failed
+GOAL/TOL check exits 3. To plot a derived waveform, repeat `--expression`
+for each real expression and choose a `.csv`, `.tsv` or `.json` destination
+outside the source store. The time column contains the accepted time points.
+Use recorded signals and numeric literals. These commands cannot reconstruct
+unsaved device state, original deck functions or discarded probes.
+
+Each subcommand accepts `--json` for a single version 1 document on stdout
+(`rspice.results.inspect`, `rspice.results.measure` or `rspice.results.derive`).
+The measurement report distinguishes `measured` (no limit) from `verified`
+(passed an explicit limit). It counts failed limits and missing values
+separately. A failed goal retains the measured value. An unknown unit is
+null. Use `--error-format json` for separate diagnostics on stderr.
+
 ## Converting results (`convert`)
 
 `rspice convert INPUT OUTPUT --to FORMAT` converts a result to `raw`, `ascii`,
@@ -1434,7 +1474,7 @@ admission and numerical qualification still depend on the deck.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.
-- `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
+- `saved_result_processing` (partial): Results inspect lists saved evidence. Transient waveform measurements and derived tables for external plots require a complete verified .rsr store.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
 - `partial_spectrum_conversion` (unsupported): FFT conversion preserves a complete transform; selecting a spectral subset is rejected.
 

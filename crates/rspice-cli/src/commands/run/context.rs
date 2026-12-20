@@ -459,24 +459,8 @@ impl<'a> RunContext<'a> {
             .map(|m| (m.name.as_str(), super::shared::measurement_unit(m)))
             .collect::<std::collections::HashMap<_, _>>();
         for mr in results {
-            self.record_measurement(MeasurementReport {
-                source: None,
-                unit: units.get(mr.name.as_str()).copied().flatten(),
-                name: mr.name,
-                value: mr.value,
-                raw_value: mr.raw_value,
-                expected: mr.expected,
-                tolerance: mr.tolerance,
-                failure_limit: mr.failure_limit,
-                failure_limit_exceeded: mr.failure_limit_exceeded,
-                passed: mr.passed,
-                error: mr.error,
-                record_index: None,
-                event_axis: mr.event_axis,
-                trigger_axis: None,
-                target_axis: None,
-                aggregate_policy: None,
-            })?;
+            let unit = units.get(mr.name.as_str()).copied().flatten();
+            self.record_measurement(MeasurementReport::scalar(mr, unit))?;
         }
         Ok(())
     }

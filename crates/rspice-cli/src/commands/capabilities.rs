@@ -59,6 +59,9 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
     crate::console::line(format_args!("  run --dry-run: supported — {RUN_PLAN}"))?;
     crate::console::line(format_args!(
+        "  saved_result_processing: partial — {SAVED_RESULTS}"
+    ))?;
+    crate::console::line(format_args!(
         "  compare --policy: partial — {COMPARE_POLICY}"
     ))?;
     for (name, reason) in WORKFLOW_GAPS {
@@ -217,11 +220,9 @@ fn study_support() -> String {
 }
 
 const CAMPAIGN: &str = "campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.";
-const WORKFLOW_GAPS: [(&str, &str); 3] = [
-    (
-        "saved_result_processing",
-        "Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.",
-    ),
+const SAVED_RESULTS: &str = "Results inspect lists saved evidence. Transient waveform measurements and derived tables for external plots require a complete verified .rsr store.";
+
+const WORKFLOW_GAPS: [(&str, &str); 2] = [
     (
         "monte_carlo_continuation",
         "Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.",
@@ -312,6 +313,13 @@ fn report() -> Value {
         "support": Support::partial(COMPARE_POLICY),
         "policy": {"format": "toml", "schema_version": 1},
         "reports": ["junit"],
+    }));
+    workflows.push(json!({
+        "id": "saved_result_processing",
+        "support": Support::partial(SAVED_RESULTS),
+        "commands": ["results inspect", "results measure", "results derive"],
+        "schema_version": 1,
+        "derived_tables": ["csv", "tsv", "json"],
     }));
     let models = models();
     json!({

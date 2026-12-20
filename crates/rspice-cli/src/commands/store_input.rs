@@ -39,7 +39,7 @@ fn segment(path: &Path) -> PathBuf {
     }
 }
 
-fn read_error(path: &Path, error: StoreError) -> CliError {
+pub(super) fn read_error(path: &Path, error: StoreError) -> CliError {
     conversion_error(
         path,
         format_args!("the results store cannot be read: {error}"),
@@ -160,6 +160,7 @@ enum Purpose {
     Convert,
     Compare,
     Bless,
+    Process,
 }
 
 /// Charge the full, unfiltered transient table, including its coordinate.
@@ -211,10 +212,10 @@ fn checked_reader(
     )?;
     let checked = inspect_store(path, &reader);
     if !matches!(purpose, Purpose::Convert) {
-        let action = if matches!(purpose, Purpose::Bless) {
-            "bless"
-        } else {
-            "compare"
+        let action = match purpose {
+            Purpose::Bless => "bless",
+            Purpose::Process => "process",
+            _ => "compare",
         };
         let refuse = |detail: String| CliError::VerificationFailed {
             message: format!(
@@ -255,6 +256,38 @@ fn checked_reader(
             );
         }
     }
+    Ok((reader, values))
+}
+
+/// Include private device slots and accepted step sizes before decoding any
+/// columns. CLI stores can describe their recorded signals by schema alone.
+pub(super) fn saved_reader(
+    path: &Path,
+    limits: rspice_core::ResourceLimits,
+) -> Result<(SegmentReader<FileIo>, usize), CliError> {
+    let (reader, _) = checked_reader(path, Purpose::Process, limits)?;
+    if !reader.schema().x.name.eq_ignore_ascii_case("time") || reader.schema().x.unit != "s" {
+        return Err(CliError::VerificationFailed {
+            message: "a transient results store must provide a time axis in seconds".into(),
+        });
+    }
+    let mut values = usize::try_from(reader.rows())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(reader.slots().saturating_add(1));
+    for (index, signal) in reader.schema().signals.iter().enumerate() {
+        if signal.kind.is_event() {
+            let count = reader
+                .event_count(index)
+                .map_err(|err| read_error(path, err))?;
+            values = values.saturating_add(usize::try_from(count).unwrap_or(usize::MAX));
+        }
+    }
+    enforce_resource_limit(
+        path,
+        rspice_core::ResourceKind::ExternalDataValues,
+        values,
+        limits.max_external_data_values,
+    )?;
     Ok((reader, values))
 }
 

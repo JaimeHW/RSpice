@@ -97,6 +97,11 @@ def interface(suite):
                 near(data["measurements"][0]["value"], 1)
             for path in ("README.md", "crates/rspice-cli/README.md"):
                 manual = (ROOT / path).read_text(encoding="utf8")
+                if name == "meas_flag":
+                    # --meas belongs only to results measure. Check deck-run
+                    # examples including shell continuations independently.
+                    manual = manual.replace("\\\n", " ")
+                    manual = "\n".join(re.findall(r"\brspice\s+run\b[^\n]*", manual))
                 forbidden = r"rspice models\b" if name == "models" else r"(?<![\w-])--meas(?![\w-])"
                 require(not re.search(forbidden, manual), f"{path} still advertises {command}")
     with suite.case("docs") as c:

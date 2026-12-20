@@ -229,7 +229,7 @@ pub(super) fn non_finite_error(
 
 /// Attach a unit only when the measured quantity or axis establishes one.
 /// Explicit expressions may change dimension and remain unlabelled.
-pub(super) fn measurement_unit(
+pub(crate) fn measurement_unit(
     card: &rspice_core::netlist::measure::MeasureStatement,
 ) -> Option<&'static str> {
     use rspice_core::netlist::measure::{ExtremaOutput, MeasureType as M};

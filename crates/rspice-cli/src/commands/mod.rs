@@ -31,6 +31,7 @@ pub(crate) mod publish;
 pub mod pz_study;
 mod report_identity;
 mod result_signal;
+pub mod results;
 pub mod run;
 mod run_signals;
 mod store_input;

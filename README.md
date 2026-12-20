@@ -240,6 +240,7 @@ Built for scripted runs and CI.
 | `rspice check` | Validate netlist syntax and connectivity |
 | `rspice convert` | Convert between output formats |
 | `rspice compare` | Compare results against golden file (regression testing) |
+| `rspice results` | Inspect saved evidence, measure a stored transient or export derived waveforms |
 | `rspice completions` | Generate shell completions on stdout |
 
 <!-- end CLI commands -->

@@ -958,83 +958,15 @@ impl StoredTransient {
     /// over their axis), planned with the first chunk's rows in the shell; `None` when a
     /// statement needs the run in memory.
     fn measure(&mut self, ctx: &RunContext<'_>) -> Result<Option<Vec<MeasureResult>>, CliError> {
-        let failed = |source| CliError::CoreSimulationError {
-            source,
-            analysis: Some("Transient measurement projection".to_string()),
-        };
-        let abort = &crate::abort::ProcessAbort;
-        let columns = self
-            .rows
-            .targets
-            .iter()
-            .map(|&target| match target {
-                SlotTarget::Store(index) => self
-                    .shell
-                    .store_traces
-                    .get(index)
-                    .map(|trace| trace.values.as_slice()),
-                _ => stream_column(&self.shell, target),
-            })
-            .collect::<Vec<_>>();
-        let Some(mut stream) = TranMeasureStream::plan_with_limits(
+        measure_stored(
+            &self.rows.reader,
+            &self.rows.targets,
+            &mut self.shell,
             ctx.netlist,
-            &self.shell,
-            &columns,
             ctx.engine.config().resource_limits,
-            abort,
+            &self.rows.store.dir,
+            |shell| self.rows.record_lead_power(shell),
         )
-        .map_err(failed)?
-        else {
-            return Ok(None);
-        };
-        let rows = &mut self.rows;
-        let spans = rows.reader.chunk_spans().collect::<Vec<_>>();
-        let chunks = spans.len();
-        let dir = rows.store.dir.clone();
-        let read = |error| store_error(&dir, error);
-        let mut x = Vec::new();
-        for chunk in 0..chunks {
-            if abort.is_aborted() {
-                return Err(failed(rspice_core::SimulationError::Aborted));
-            }
-            rows.reader.read_chunk_x(chunk, &mut x).map_err(read)?;
-            stream.axis(&x);
-        }
-        let slots = stream.columns().to_vec();
-        let mut values = vec![Vec::new(); slots.len()];
-        loop {
-            for (chunk, &(first, count)) in spans.iter().enumerate() {
-                if abort.is_aborted() {
-                    return Err(failed(rspice_core::SimulationError::Aborted));
-                }
-                rows.reader.read_chunk_x(chunk, &mut x).map_err(read)?;
-                for (&slot, values) in slots.iter().zip(&mut values) {
-                    rows.reader
-                        .read_chunk_slot(chunk, slot, values)
-                        .map_err(read)?;
-                }
-                // An expression, a differential voltage or an alias is derived from the
-                // chunk's rows of every column.
-                if stream.derives() {
-                    rows.fill(&mut self.shell, first, count as u64)?;
-                    if !stream
-                        .derive(ctx.netlist, &self.shell, abort)
-                        .map_err(failed)?
-                    {
-                        return Ok(None);
-                    }
-                }
-                let columns = values.iter().map(Vec::as_slice).collect::<Vec<_>>();
-                stream.rows(&x, &columns);
-            }
-            if !stream.next_pass() {
-                break;
-            }
-        }
-        self.rows.fill_span(&mut self.shell)?;
-        stream
-            .finish(ctx.netlist, &self.shell, abort)
-            .map_err(failed)
     }
 
     /// The deck's `.MEASURE TRAN_CONT` statements planned with the first chunk's rows in the
@@ -1466,6 +1398,81 @@ impl StoredTransient {
         }
         Ok(Some(spectra))
     }
+}
+
+/// Measure the accepted rows of a verified transient without materializing its waveform
+/// table. The caller supplies the first chunk and any live-only projections (lead power).
+pub(crate) fn measure_stored(
+    reader: &SegmentReader<FileIo>,
+    targets: &[SlotTarget],
+    shell: &mut TransientResult,
+    netlist: &rspice_core::Netlist,
+    limits: rspice_core::ResourceLimits,
+    dir: &Path,
+    after_fill: impl Fn(&mut TransientResult),
+) -> Result<Option<Vec<MeasureResult>>, CliError> {
+    let failed = |source| CliError::CoreSimulationError {
+        source,
+        analysis: Some("Transient measurement projection".to_string()),
+    };
+    let abort = &crate::abort::ProcessAbort;
+    let columns = targets
+        .iter()
+        .map(|&target| match target {
+            SlotTarget::Store(index) => shell
+                .store_traces
+                .get(index)
+                .map(|trace| trace.values.as_slice()),
+            _ => stream_column(shell, target),
+        })
+        .collect::<Vec<_>>();
+    let Some(mut stream) =
+        TranMeasureStream::plan_with_limits(netlist, shell, &columns, limits, abort)
+            .map_err(failed)?
+    else {
+        return Ok(None);
+    };
+    let spans = reader.chunk_spans().collect::<Vec<_>>();
+    let chunks = spans.len();
+    let read = |error| store_error(dir, error);
+    let mut x = Vec::new();
+    for chunk in 0..chunks {
+        if abort.is_aborted() {
+            return Err(failed(rspice_core::SimulationError::Aborted));
+        }
+        reader.read_chunk_x(chunk, &mut x).map_err(read)?;
+        stream.axis(&x);
+    }
+    let slots = stream.columns().to_vec();
+    let mut values = vec![Vec::new(); slots.len()];
+    loop {
+        for (chunk, &(first, count)) in spans.iter().enumerate() {
+            if abort.is_aborted() {
+                return Err(failed(rspice_core::SimulationError::Aborted));
+            }
+            reader.read_chunk_x(chunk, &mut x).map_err(read)?;
+            for (&slot, values) in slots.iter().zip(&mut values) {
+                reader.read_chunk_slot(chunk, slot, values).map_err(read)?;
+            }
+            // An expression, a differential voltage or an alias is derived from the
+            // chunk's rows of every column.
+            if stream.derives() {
+                fill_rows(reader, targets, shell, first, count).map_err(read)?;
+                after_fill(shell);
+                if !stream.derive(netlist, shell, abort).map_err(failed)? {
+                    return Ok(None);
+                }
+            }
+            let columns = values.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            stream.rows(&x, &columns);
+        }
+        if !stream.next_pass() {
+            break;
+        }
+    }
+    fill_span(reader, targets, shell).map_err(read)?;
+    after_fill(shell);
+    stream.finish(netlist, shell, abort).map_err(failed)
 }
 
 /// The result column a slot's values fill, as an output reads it; `None` for one an output
@@ -2083,15 +2090,6 @@ impl StoredRows {
             message: "a transient store holds more rows than this host can address".to_owned(),
         })?;
         fill_rows(&self.reader, &self.targets, result, first, count)
-            .map_err(|error| store_error(&self.store.dir, error))?;
-        self.record_lead_power(result);
-        Ok(())
-    }
-
-    /// Move the first and last rows into `result`'s time and saved columns: what a statement
-    /// that reads only event operands reads of the run, and the row a PARAM reads.
-    fn fill_span(&mut self, result: &mut TransientResult) -> Result<(), CliError> {
-        fill_span(&self.reader, &self.targets, result)
             .map_err(|error| store_error(&self.store.dir, error))?;
         self.record_lead_power(result);
         Ok(())

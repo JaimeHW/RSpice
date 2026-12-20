@@ -148,6 +148,27 @@ pub(crate) struct MeasurementValue<'a> {
 }
 
 impl MeasurementReport {
+    pub(crate) fn scalar(mr: rspice_core::MeasureResult, unit: Option<&'static str>) -> Self {
+        Self {
+            source: None,
+            unit,
+            name: mr.name,
+            value: mr.value,
+            raw_value: mr.raw_value,
+            expected: mr.expected,
+            tolerance: mr.tolerance,
+            failure_limit: mr.failure_limit,
+            failure_limit_exceeded: mr.failure_limit_exceeded,
+            passed: mr.passed,
+            error: mr.error,
+            record_index: None,
+            event_axis: mr.event_axis,
+            trigger_axis: None,
+            target_axis: None,
+            aggregate_policy: None,
+        }
+    }
+
     pub(crate) fn classification(&self) -> &'static str {
         if !self.passed {
             "failed"
@@ -177,7 +198,7 @@ impl MeasurementReport {
 
     /// Numerical payload retained by this row. Charge at least one value for
     /// a failed/empty row so diagnostics cannot create an unbounded collection.
-    fn retained_value_count(&self) -> usize {
+    pub(crate) fn retained_value_count(&self) -> usize {
         [
             self.value,
             self.raw_value,

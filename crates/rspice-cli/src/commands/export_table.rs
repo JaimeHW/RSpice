@@ -856,8 +856,38 @@ impl ExportTable {
         path: &Path,
         delimiter: char,
     ) -> Result<(), CliError> {
-        let io_err = |e: std::io::Error| CliError::output_error(path, e);
         let record = self.write_delimited_header(writer, path, delimiter)?;
+        self.write_delimited_rows(writer, path, delimiter)?;
+        Self::write_delimited_record(writer, path, delimiter, record)
+    }
+
+    /// A projected run can yield a table per chunk. Keep a single header and
+    /// layout record around the rows even when projection fails mid-stream.
+    pub(super) fn write_delimited_chunks(
+        writer: &mut dyn Write,
+        path: &Path,
+        delimiter: char,
+        mut chunks: impl Iterator<Item = Result<Self, CliError>>,
+    ) -> Result<(), CliError> {
+        let first = chunks.next().ok_or_else(|| CliError::ConversionError {
+            message: "no stored samples to export".into(),
+        })??;
+        let record = first.write_delimited_header(writer, path, delimiter)?;
+        first.write_delimited_rows(writer, path, delimiter)?;
+        drop(first);
+        for table in chunks {
+            table?.write_delimited_rows(writer, path, delimiter)?;
+        }
+        Self::write_delimited_record(writer, path, delimiter, record)
+    }
+
+    fn write_delimited_rows<W: Write + ?Sized>(
+        &self,
+        writer: &mut W,
+        path: &Path,
+        delimiter: char,
+    ) -> Result<(), CliError> {
+        let io_err = |e: std::io::Error| CliError::output_error(path, e);
         for (row, scale_value) in self.scale.iter().enumerate() {
             write!(writer, "{:.17e}", scale_value).map_err(io_err)?;
             for column in &self.columns {
@@ -883,7 +913,7 @@ impl ExportTable {
             }
             writeln!(writer).map_err(io_err)?;
         }
-        Self::write_delimited_record(writer, path, delimiter, record)
+        Ok(())
     }
 
     /// The header line of a delimited table, and the trailing layout record it needs, if any.

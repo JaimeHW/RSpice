@@ -344,6 +344,7 @@ fn main() -> ExitCode {
             }
             Commands::Check(args) => commands::check(args, &config, cli.quiet),
             Commands::Convert(args) => commands::convert(args, &config, cli.quiet),
+            Commands::Results(args) => commands::results::execute(args, &config, cli.quiet),
             Commands::Completions(args) => {
                 use clap::CommandFactory;
                 // clap_complete treats writer failures as internal panics. Its

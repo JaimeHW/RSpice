@@ -305,6 +305,10 @@ pub enum Commands {
     /// Compare results against golden file (regression testing)
     Compare(CompareArgs),
 
+    /// Inspect saved evidence, measure a stored transient or export derived waveforms
+    #[command(subcommand)]
+    Results(ResultsCommands),
+
     /// Generate shell completions on stdout
     Completions(CompletionsArgs),
 }
@@ -1110,6 +1114,46 @@ pub struct ConvertArgs {
     /// member is declared where the vector was, so a dump keeps its own scopes
     #[arg(long)]
     pub expand_buses: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ResultsCommands {
+    /// List sections, signal types, units, ranges and available evidence
+    Inspect {
+        /// Result file or results store directory
+        input: PathBuf,
+        /// Select one RAW, HDF5 or Touchstone section by name or one-based index
+        #[arg(long)]
+        section: Option<String>,
+        /// Print one rspice.results.inspect document
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate .MEAS TRAN statements on a verified store without solving
+    Measure {
+        /// Complete .rsr directory from a transient run
+        input: PathBuf,
+        /// Statement after .MEAS TRAN, e.g. "peak MAX V(out)" (repeatable)
+        #[arg(long, required = true, value_name = "STATEMENT")]
+        meas: Vec<String>,
+        /// Print one rspice.results.measure document, including failed checks
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate transient expressions on saved samples for external plotting
+    Derive {
+        /// Complete .rsr directory from a transient run
+        input: PathBuf,
+        /// One real expression, e.g. "V(in)-V(out)" (repeatable)
+        #[arg(long, required = true, value_name = "EXPR")]
+        expression: Vec<String>,
+        /// Output table with a .csv, .tsv or .json extension
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+        /// Print one rspice.results.derive receipt
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Arguments for the `compare` subcommand

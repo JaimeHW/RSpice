@@ -40,11 +40,12 @@ mod quasi_periodic;
 mod receipt;
 mod restart;
 mod shared;
+pub(crate) use shared::measurement_unit;
 pub(super) mod sources;
 mod stored_transient;
 mod transient_json;
 mod wave_files;
-pub(crate) use stored_transient::{Column, ColumnStop, RowCursor, plan_columns};
+pub(crate) use stored_transient::{Column, ColumnStop, RowCursor, measure_stored, plan_columns};
 mod xyce_files;
 
 pub(crate) use crate::commands::export_table as export;
