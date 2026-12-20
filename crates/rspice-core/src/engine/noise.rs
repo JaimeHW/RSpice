@@ -16,6 +16,13 @@ type ProbedNoiseSources = (Vec<NoiseSource>, Vec<Option<Value>>);
 use super::transient::device_noise::processes::veriloga_noise_mechanism;
 /// A noise sweep and the `device:param` values of its bias point.
 type NoiseSweepWithBias = (Vec<NoiseResult>, Vec<(String, Value)>);
+
+enum NoiseRetention<'a> {
+    Detailed,
+    WithBias(&'a mut Vec<(String, Value)>),
+    Totals(&'a mut SpiceNoiseBand),
+}
+
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use super::transient::device_noise::processes::{
     CollectedNoiseProcess, NoiseProcessSpectrum, collect_noise_processes,
@@ -23,7 +30,8 @@ use super::transient::device_noise::processes::{
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::noise::{
     Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, NoiseContribution, NoisePort,
-    NoiseResult, NoiseSource, NoiseSourceIdentity, PortNoiseCorrelationResult, ResistorAcNoise,
+    NoiseResult, NoiseSource, NoiseSourceIdentity, NoiseTotals, PortNoiseCorrelationResult,
+    ResistorAcNoise, SpiceNoiseBand,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
@@ -3297,7 +3305,7 @@ impl Engine {
             Some(input_source),
             frequencies,
             temperature,
-            None,
+            NoiseRetention::Detailed,
             abort,
         )
     }
@@ -3325,7 +3333,7 @@ impl Engine {
             None,
             frequencies,
             temperature,
-            None,
+            NoiseRetention::Detailed,
             abort,
         )
     }
@@ -3357,9 +3365,46 @@ impl Engine {
             Some(input_source),
             frequencies,
             temperature,
-            None,
+            NoiseRetention::Detailed,
             abort,
         )
+    }
+
+    /// Solve the same named sweep as [Self::run_noise_named_with_input_source_and_abort],
+    /// keeping only the two spectra, transfer gain and rawfile band totals.
+    /// This opt-in mode processes points in order and retains at most two
+    /// frequencies' contributions, even when the parallel solver is enabled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_noise_totals_named_with_input_source_and_abort(
+        &self,
+        netlist: &Netlist,
+        output_pos: &str,
+        output_neg: Option<&str>,
+        input_source: &str,
+        frequencies: &[Value],
+        temperature: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<NoiseTotals, SimulationError> {
+        let mut band = SpiceNoiseBand::default();
+        let mut points = self.run_noise_internal(
+            netlist,
+            NoiseOutputPort::NodeNames {
+                positive: output_pos,
+                negative: output_neg,
+            },
+            Some(input_source),
+            frequencies,
+            temperature,
+            NoiseRetention::Totals(&mut band),
+            abort,
+        )?;
+        if let Some(last) = points.last_mut() {
+            last.contributions = Vec::new();
+        }
+        Ok(NoiseTotals {
+            points,
+            spice_band_totals: band.totals(),
+        })
     }
 
     /// Run named-node input-referred noise as
@@ -3388,7 +3433,7 @@ impl Engine {
             Some(input_source),
             frequencies,
             temperature,
-            Some(&mut operating_point),
+            NoiseRetention::WithBias(&mut operating_point),
             abort,
         )?;
         Ok((results, operating_point))
@@ -3488,14 +3533,14 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::engine) fn run_noise_internal(
+    fn run_noise_internal(
         &self,
         netlist: &Netlist,
         output_port: NoiseOutputPort<'_>,
         input_source: Option<&str>,
         frequencies: &[Value],
         temperature: Value,
-        operating_point: Option<&mut Vec<(String, Value)>>,
+        retention: NoiseRetention<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<NoiseResult>, SimulationError> {
         if abort.is_aborted() {
@@ -3558,9 +3603,16 @@ impl Engine {
             super::small_signal_bias::BiasSource::OperatingPoint,
             abort,
         )?;
-        if let Some(report) = operating_point {
-            *report = Self::operating_point_device_parameters(netlist, &mut circuit, &dc_solution)?;
-        }
+        let mut band = match retention {
+            NoiseRetention::Detailed => None,
+            NoiseRetention::WithBias(report) => {
+                *report =
+                    Self::operating_point_device_parameters(netlist, &mut circuit, &dc_solution)?;
+                None
+            }
+            NoiseRetention::Totals(band) => Some(band),
+        };
+        let totals_only = band.is_some();
         let CollectedNoiseSources {
             elementary: mut noise_sources,
             elementary_absolute_temperatures,
@@ -3601,62 +3653,78 @@ impl Engine {
                 noise_sources.len().max(sources.0.len())
             })
             .saturating_add(process_catalog.len());
-        engine.ensure_result_shape(
-            frequencies.len(),
-            circuit
-                .ac_output_size()
-                .saturating_mul(2)
-                .saturating_add(4)
-                .saturating_add(
-                    maximum_elementary_sources
-                        .saturating_add(correlated_noise_sources.len())
-                        .saturating_mul(3),
-                ),
-        )?;
+        if totals_only {
+            // Frequency, two densities and gain per point, plus the RMS pair.
+            engine.ensure_result_values(frequencies.len().saturating_mul(4).saturating_add(2))?;
+        } else {
+            engine.ensure_result_shape(
+                frequencies.len(),
+                circuit
+                    .ac_output_size()
+                    .saturating_mul(2)
+                    .saturating_add(4)
+                    .saturating_add(
+                        maximum_elementary_sources
+                            .saturating_add(correlated_noise_sources.len())
+                            .saturating_mul(3),
+                    ),
+            )?;
+        }
 
-        // Compute noise at each frequency
-        let mut contribution_catalog = noise_sources
-            .iter()
-            .map(|source| source.identity.clone())
-            .collect::<Vec<_>>();
-        contribution_catalog.extend(
-            correlated_noise_sources
+        let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
+            Arc::default()
+        } else {
+            let mut contribution_catalog = noise_sources
                 .iter()
-                .map(|source| source.identity.clone()),
-        );
-        if let Some((final_sources, _)) = &final_veriloga_noise_sources {
-            contribution_catalog.extend(final_sources.iter().map(|source| source.identity.clone()));
-        }
-        contribution_catalog.extend(process_catalog);
-        for mos in &circuit.mosfets.devices {
-            contribution_catalog.extend(["RD", "RS", "ID", "FN"].map(|mechanism| {
-                crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, mechanism)
-            }));
-        }
-        for mos in &circuit.bsim3v3.devices {
-            contribution_catalog.extend(["RD", "RS", "ID", "FN"].map(|mechanism| {
-                crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, mechanism)
-            }));
-        }
-        for bjt in circuit
-            .bjts
-            .devices
-            .iter()
-            .filter(|bjt| bjt.uses_legacy_gummel_poon())
-        {
-            contribution_catalog.extend(["RC", "RB", "RE", "IC", "IB", "FN"].map(|mechanism| {
-                crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, mechanism)
-            }));
-        }
-        let unique_catalog: Arc<[NoiseSourceIdentity]> =
-            unique_noise_catalog(contribution_catalog).into();
+                .map(|source| source.identity.clone())
+                .collect::<Vec<_>>();
+            contribution_catalog.extend(
+                correlated_noise_sources
+                    .iter()
+                    .map(|source| source.identity.clone()),
+            );
+            if let Some((final_sources, _)) = &final_veriloga_noise_sources {
+                contribution_catalog
+                    .extend(final_sources.iter().map(|source| source.identity.clone()));
+            }
+            contribution_catalog.extend(process_catalog);
+            for mos in &circuit.mosfets.devices {
+                contribution_catalog.extend(["RD", "RS", "ID", "FN"].map(|mechanism| {
+                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, mechanism)
+                }));
+            }
+            for mos in &circuit.bsim3v3.devices {
+                contribution_catalog.extend(["RD", "RS", "ID", "FN"].map(|mechanism| {
+                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, mechanism)
+                }));
+            }
+            for bjt in circuit
+                .bjts
+                .devices
+                .iter()
+                .filter(|bjt| bjt.uses_legacy_gummel_poon())
+            {
+                contribution_catalog.extend(["RC", "RB", "RE", "IC", "IB", "FN"].map(
+                    |mechanism| {
+                        crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, mechanism)
+                    },
+                ));
+            }
+            unique_noise_catalog(contribution_catalog).into()
+        };
         let mechanisms_unavailable: Arc<[String]> =
             Self::generated_noise_schedules_missing(&circuit).into();
 
         let num_nodes = circuit.num_nodes();
         let size = circuit.matrix_size();
-        let node_names: Arc<[String]> = circuit.node_names_sorted().into();
-        let branch_names: Arc<[String]> = circuit.ac_branch_names().into();
+        let (node_names, branch_names): (Arc<[String]>, Arc<[String]>) = if totals_only {
+            Default::default()
+        } else {
+            (
+                circuit.node_names_sorted().into(),
+                circuit.ac_branch_names().into(),
+            )
+        };
 
         if output_pos > num_nodes {
             return Err(SimulationError::Circuit(format!(
@@ -3766,7 +3834,9 @@ impl Engine {
 
             let mut total_noise_v2_hz = 0.0;
             let mut total_noise_compensation = 0.0;
-            let mut contributions = Vec::new();
+            let mut contributions = Vec::with_capacity(
+                point_noise_sources.len() + point_correlated_noise_sources.len(),
+            );
             // Adjoint noise analysis reduces one linear solve per noise
             // source to one transpose solve per output/frequency:
             // c^T A^-1 b = (A^-T c)^T b. This is exact for complex AC
@@ -3983,15 +4053,22 @@ impl Engine {
                 total_noise_v2_hz
             };
 
-            let branch_currents = circuit.ac_branch_currents(ac_solution, omega);
+            let (voltages, currents) = if totals_only {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    ac_solution[..num_nodes].to_vec(),
+                    circuit.ac_branch_currents(ac_solution, omega),
+                )
+            };
 
             Ok(NoiseResult {
                 input_quantity,
                 frequency: freq,
                 node_names: node_names.clone(),
                 branch_names: branch_names.clone(),
-                voltages: ac_solution[..num_nodes].to_vec(),
-                currents: branch_currents,
+                voltages,
+                currents,
                 output_noise_density: total_noise_v2_hz,
                 input_referred_density,
                 input_gain_squared: input_gain_sq,
@@ -3999,6 +4076,18 @@ impl Engine {
                 mechanisms_unavailable: mechanisms_unavailable.clone(),
                 contributions,
             })
+        };
+
+        // Integrate accepted points only. Release the previous allocation
+        // after its last use; clearing it would retain its entire capacity.
+        let mut retain = |results: &mut Vec<NoiseResult>, point: NoiseResult| {
+            if let Some(band) = band.as_mut()
+                && let Some(previous) = results.last_mut()
+            {
+                band.add_step(previous, &point);
+                previous.contributions = Vec::new();
+            }
+            results.push(point);
         };
 
         if circuit.has_point_analog_tasks() {
@@ -4009,7 +4098,7 @@ impl Engine {
             let mut transfer_solution = Vec::with_capacity(size);
             for (index, &frequency) in frequencies.iter().enumerate() {
                 let mut point_circuit = circuit.clone();
-                results.push(Self::solve_accepted_frequency_point(
+                let point = Self::solve_accepted_frequency_point(
                     &mut point_circuit,
                     &mut matrix,
                     &dc_solution,
@@ -4030,7 +4119,8 @@ impl Engine {
                             final_step,
                         )
                     },
-                )?);
+                )?;
+                retain(&mut results, point);
                 if abort
                     .model_control()
                     .is_some_and(|control| control.is_finished())
@@ -4047,7 +4137,7 @@ impl Engine {
         // workspace, and all solve vectors. Contiguous chunks preserve sweep
         // order when flattened and avoid a clone/allocation per frequency.
         #[cfg(feature = "parallel")]
-        if frequencies.len() >= 10 {
+        if !totals_only && frequencies.len() >= 10 {
             use rayon::prelude::*;
 
             let workers = self.frequency_worker_count(circuit.device_count(), frequencies.len());
@@ -4104,21 +4194,20 @@ impl Engine {
         let mut ac_matrix = rspice_matrix::ComplexMatrix::from_real_structure(&matrix);
         let mut ac_solution = Vec::with_capacity(size);
         let mut transfer_solution = Vec::with_capacity(size);
-        frequencies
-            .iter()
-            .enumerate()
-            .map(|(index, &frequency)| {
-                solve_at_frequency(
-                    &mut circuit,
-                    &mut ac_matrix,
-                    &mut rhs,
-                    &mut ac_solution,
-                    &mut transfer_solution,
-                    frequency,
-                    index + 1 == frequencies.len(),
-                )
-            })
-            .collect()
+        let mut results = Vec::with_capacity(frequencies.len());
+        for (index, &frequency) in frequencies.iter().enumerate() {
+            let point = solve_at_frequency(
+                &mut circuit,
+                &mut ac_matrix,
+                &mut rhs,
+                &mut ac_solution,
+                &mut transfer_solution,
+                frequency,
+                index + 1 == frequencies.len(),
+            )?;
+            retain(&mut results, point);
+        }
+        Ok(results)
     }
 }
 

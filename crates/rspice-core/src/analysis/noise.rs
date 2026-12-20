@@ -1229,6 +1229,20 @@ impl NoiseInputQuantity {
     }
 }
 
+/// Output and input-referred spectra without per-frequency AC traces or
+/// contributor detail. The band totals are computed before dropping each
+/// point's sources and use the same convention as
+/// [IntegratedNoise::spice_band_totals].
+#[derive(Debug)]
+pub struct NoiseTotals {
+    /// Frequency, total densities, gain and input quantity. AC vectors and
+    /// contributor metadata are empty. Use a full sweep for source probes.
+    pub points: Vec<NoiseResult>,
+    /// Band-integrated RMS noise (output, input). Integrating just the
+    /// retained total densities would not reconstruct these quantities.
+    pub spice_band_totals: (Value, Value),
+}
+
 /// Noise analysis result at a single frequency.
 ///
 /// The sweep shares its immutable metadata across frequencies. When constructing

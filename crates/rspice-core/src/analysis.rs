@@ -78,7 +78,7 @@ pub use monte_carlo::{
 pub use noise::{
     IntegratedContribution, IntegratedNoise, NOISE_MECHANISM_MAX_BYTES, NoiseContribution,
     NoiseContributionKind, NoiseContributionProbe, NoiseContributionProbeError, NoiseResult,
-    NoiseSource, NoiseSourceIdentity, NoiseSourceType, PortNoiseCorrelationResult,
+    NoiseSource, NoiseSourceIdentity, NoiseSourceType, NoiseTotals, PortNoiseCorrelationResult,
     is_persistable_noise_mechanism,
 };
 pub use pac::{ConversionMatrix, PacConfig, PacError, PacResult, PacSweepType};

@@ -180,3 +180,70 @@ fn xyce_referral_keeps_full_differential_ac_response() {
         }
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() {
+    let deck = Netlist::parse(
+        "varying gain\nIIN 0 in DC 1m AC 2\nR1 in out 1k\nR2 out 0 2k\nC1 out 0 1u\nC2 in 0 10n\n.end\n"
+    ).unwrap();
+    let frequencies: Vec<_> = (1..=64).map(|x| f64::from(x * x)).collect();
+    let run = |engine: &Engine| {
+        engine.run_noise_named_with_input_source_and_abort(
+            &deck,
+            "out",
+            None,
+            "IIN",
+            &frequencies,
+            300.15,
+            &NoAbort,
+        )
+    };
+    let detailed = run(&engine(SpiceDialect::BestAvailable)).unwrap();
+    let band = rspice_core::analysis::IntegratedNoise::from_slice(&detailed);
+    let expected = band.spice_band_totals();
+    assert!(expected.0 > 0. && expected.1 > 0.);
+    let budget = frequencies.len() * 4 + 2;
+    let limited = |n| {
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_result_values = n;
+        Engine::new(config)
+    };
+    assert!(
+        run(&limited(budget))
+            .unwrap_err()
+            .to_string()
+            .contains("result_values")
+    );
+    let totals = |engine: &Engine| {
+        engine.run_noise_totals_named_with_input_source_and_abort(
+            &deck,
+            "out",
+            None,
+            "IIN",
+            &frequencies,
+            300.15,
+            &NoAbort,
+        )
+    };
+    let compact = totals(&limited(budget)).unwrap();
+    assert_eq!(compact.spice_band_totals, expected);
+    assert_eq!(compact.points.len(), detailed.len());
+    for (point, full) in compact.points.iter().zip(&detailed) {
+        assert_eq!(point.retained_value_count(), 4);
+        assert!(point.contribution_catalog.is_empty());
+        assert_eq!(point.contributions.capacity(), 0);
+        assert!(point.node_names.is_empty() && point.branch_names.is_empty());
+        assert_eq!(point.frequency, full.frequency);
+        assert_eq!(point.input_quantity, full.input_quantity);
+        assert_eq!(point.input_gain_squared, full.input_gain_squared);
+        assert_eq!(point.output_noise_density, full.output_noise_density);
+        assert_eq!(point.input_referred_density, full.input_referred_density);
+    }
+    assert!(
+        totals(&limited(budget - 1))
+            .unwrap_err()
+            .to_string()
+            .contains("result_values")
+    );
+}

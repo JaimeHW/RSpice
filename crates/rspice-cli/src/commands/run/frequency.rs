@@ -27,9 +27,6 @@ pub(super) use xyce_sensitivity::{
     is_xyce_sensitivity, run_xyce_sensitivity, xyce_sensitivity_cards_reading,
 };
 
-/// A noise sweep and the `device:param` values of its bias point.
-type NoiseWithBias = (Vec<rspice_core::analysis::NoiseResult>, Vec<(String, f64)>);
-
 fn map_frequency_error(
     ctx: &RunContext<'_>,
     analysis: &str,
@@ -1517,25 +1514,56 @@ pub(super) fn run_noise(
     }
 
     let frequencies = generate_frequency_sweep(variation, points, start_freq, stop_freq)?;
-    let execution = ctx
-        .engine
-        .run_noise_named_reporting_operating_point_with_abort(
-            ctx.netlist,
-            output_node,
-            reference_node,
-            input_source,
-            &frequencies,
-            ctx.engine.config().temperature,
-            &crate::abort::ProcessAbort,
-        );
-    finish_noise(
+    // Flat noise exports carry only spectra and, for RAW, band totals.
+    // A typed document, an authored projection or the console's ranked
+    // table can require full AC vectors and per-mechanism attribution.
+    let totals_only = ctx.quiet
+        && ctx.args.no_store
+        && ctx.format != OutputFormat::Json
+        && ctx.netlist.output_requests.is_empty()
+        && ctx.netlist.saves.is_empty()
+        && ctx.netlist.measurements.is_empty()
+        && ctx.netlist.control_script.is_none();
+    let (results, operating_point, band) = if totals_only {
+        let totals = ctx
+            .engine
+            .run_noise_totals_named_with_input_source_and_abort(
+                ctx.netlist,
+                output_node,
+                reference_node,
+                input_source,
+                &frequencies,
+                ctx.engine.config().temperature,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|source| map_frequency_error(ctx, "Noise", source))?;
+        (totals.points, Vec::new(), Some(totals.spice_band_totals))
+    } else {
+        let (results, operating_point) = ctx
+            .engine
+            .run_noise_named_reporting_operating_point_with_abort(
+                ctx.netlist,
+                output_node,
+                reference_node,
+                input_source,
+                &frequencies,
+                ctx.engine.config().temperature,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|source| map_frequency_error(ctx, "Noise", source))?;
+        (results, operating_point, None)
+    };
+    finish_noise_projected(
         ctx,
         output_node,
         reference_node,
         input_source,
-        execution,
+        &results,
         true,
+        None,
+        &operating_point,
         is_logarithmic(variation),
+        band,
     )
 }
 
@@ -1592,30 +1620,7 @@ pub(super) fn finish_noise_table(
         Some(table),
         &[],
         false,
-    )
-}
-
-fn finish_noise(
-    ctx: &RunContext<'_>,
-    output_node: &str,
-    reference_node: Option<&str>,
-    input_source: &str,
-    execution: Result<NoiseWithBias, rspice_core::SimulationError>,
-    integrate: bool,
-    logarithmic: bool,
-) -> Result<(), CliError> {
-    let (results, operating_point) =
-        execution.map_err(|source| map_frequency_error(ctx, "Noise", source))?;
-    finish_noise_projected(
-        ctx,
-        output_node,
-        reference_node,
-        input_source,
-        &results,
-        integrate,
         None,
-        &operating_point,
-        logarithmic,
     )
 }
 
@@ -1638,6 +1643,7 @@ pub(super) fn finish_noise_results(
         None,
         &[],
         logarithmic,
+        None,
     )
 }
 
@@ -1657,6 +1663,7 @@ fn finish_noise_projected(
     >,
     operating_point: &[(String, f64)],
     logarithmic: bool,
+    precomputed_totals: Option<(f64, f64)>,
 ) -> Result<(), CliError> {
     use rspice_core::analysis::noise::NoiseInputQuantity;
     for result in results {
@@ -1819,8 +1826,8 @@ fn finish_noise_projected(
         };
         let output_unit = NoiseInputQuantity::Voltage.amplitude_density_unit();
         let input_unit = input_quantity.amplitude_density_unit();
-        let totals =
-            (integrate && raw_format(ctx.format).is_some()).then(|| band.spice_band_totals());
+        let totals = (integrate && raw_format(ctx.format).is_some())
+            .then(|| precomputed_totals.unwrap_or_else(|| band.spice_band_totals()));
 
         let table = match &printed {
             Some(signals) => super::export::complex_table(
