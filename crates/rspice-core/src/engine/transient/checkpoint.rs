@@ -45,6 +45,7 @@ mod bsim3;
 mod bsim4;
 mod capacitor_sdt;
 mod edge;
+mod event_restart;
 mod fft_history;
 mod floor_march;
 mod mixed;
@@ -144,10 +145,11 @@ fn checkpoint_operation_result<T>(
     result.map_err(SimulationError::Circuit)
 }
 
-/// Format version written to and required from checkpoint files.
+/// Only a checkpoint inside a run of device-event landings needs the
+/// restart record in version 68. Keep ordinary images byte-compatible.
+const EVENT_RESTART_VERSION: u32 = 68;
 const FORMAT_VERSION: u32 = 67;
-/// The preceding format could not capture a NOISEFMAX run. Its other
-/// records are identical and have no noise section.
+/// Version 66 has no transient noise section.
 const BEFORE_TRANSIENT_NOISE: u32 = 66;
 
 /// Canonical text header. One owner, so the writer, the parser, and the
@@ -252,6 +254,7 @@ pub(super) struct CheckpointIntegrationState<'a> {
     pub requested_breakpoints: &'a [Value],
     pub requested_landings: &'a [Value],
     pub floor_grid: super::FloorLandingGrid,
+    pub event_restart: Option<super::EventRestart>,
 }
 
 /// The accepted-step runtime a resumed run reseeds from.
@@ -546,6 +549,8 @@ pub struct TransientCheckpoint {
     /// The run of floor landings in progress at `time` (see
     /// `floor_march.rs`).
     floor_grid: super::FloorLandingGrid,
+    /// The step interrupted by a device event and any unfinished root search.
+    event_restart: Option<super::EventRestart>,
     /// The row the run published at `time` where it did not come from
     /// `solution`, the restart state (see `published_row.rs`). `None` where
     /// the published row is the restart state.
@@ -5351,6 +5356,9 @@ impl TransientCheckpoint {
         )?;
         requested::validate(requested::LANDINGS, &self.requested_landings, self.time)?;
         floor_march::validate(&self.floor_grid, self.time)?;
+        if let Some(restart) = self.event_restart {
+            event_restart::validate(restart, self.time, self.integration_continuation)?;
+        }
         published_row::validate(self.published_row.as_ref())?;
         if let Some(history) = &self.fft_history {
             history.validate(self.time)?;
@@ -6090,6 +6098,7 @@ impl TransientCheckpoint {
                 requested_breakpoints: &[],
                 requested_landings: &[],
                 floor_grid: super::FloorLandingGrid::default(),
+                event_restart: None,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state: None,
@@ -6135,6 +6144,7 @@ impl TransientCheckpoint {
             requested_breakpoints,
             requested_landings,
             floor_grid,
+            event_restart,
         } = integration;
         let CheckpointState {
             time,
@@ -6276,6 +6286,7 @@ impl TransientCheckpoint {
             requested_landings: requested::capture(requested_landings, time),
             vcd_files: vcd::capture(circuit),
             floor_grid,
+            event_restart,
             published_row: None,
             fft_history: None,
             cap_v_prev: circuit.capacitors.v_prev.clone(),
@@ -6351,6 +6362,7 @@ impl TransientCheckpoint {
             requested_breakpoints,
             requested_landings,
             floor_grid,
+            event_restart,
         } = integration;
         let CheckpointState {
             time,
@@ -6385,6 +6397,7 @@ impl TransientCheckpoint {
                 requested_breakpoints,
                 requested_landings,
                 floor_grid,
+                event_restart,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state,
@@ -7126,6 +7139,10 @@ impl TransientCheckpoint {
         self.floor_grid
     }
 
+    pub(super) fn event_restart(&self) -> Option<super::EventRestart> {
+        self.event_restart
+    }
+
     /// The row the run published at the checkpoint time where it did not come
     /// from the restart state. A resumed run publishes it as its first row.
     pub(super) fn published_row(&self) -> Option<&PublishedRow> {
@@ -7430,6 +7447,9 @@ impl TransientCheckpoint {
         count = count.saturating_add(requested::retained_values(&self.requested_landings));
         count = count.saturating_add(vcd::retained_values(&self.vcd_files));
         count = count.saturating_add(floor_march::retained_values(&self.floor_grid));
+        if self.event_restart.is_some() {
+            count = count.saturating_add(4);
+        }
         count = count.saturating_add(published_row::retained_values(self.published_row.as_ref()));
         if let Some(history) = &self.fft_history {
             count = count.saturating_add(history.retained_values());
@@ -7498,7 +7518,12 @@ impl TransientCheckpoint {
     pub fn to_text_with_abort(&self, abort: &dyn AbortSignal) -> Result<String, SimulationError> {
         check_checkpoint_abort(abort)?;
         let mut out = String::new();
-        out.push_str(&format!("{TEXT_HEADER_PREFIX}{FORMAT_VERSION}\n"));
+        let version = if self.event_restart.is_some() {
+            EVENT_RESTART_VERSION
+        } else {
+            FORMAT_VERSION
+        };
+        out.push_str(&format!("{TEXT_HEADER_PREFIX}{version}\n"));
         out.push_str(&format!("fingerprint {:#018x}\n", self.netlist_fingerprint));
         out.push_str(&format!("netlist_identity {}\n", self.netlist_identity));
         out.push_str(&format!(
@@ -8193,6 +8218,9 @@ impl TransientCheckpoint {
         )?;
         vcd::write(&mut out, &self.vcd_files, abort)?;
         floor_march::write(&mut out, &self.floor_grid);
+        if let Some(restart) = self.event_restart {
+            event_restart::write(&mut out, restart);
+        }
         published_row::write(&mut out, self.published_row.as_ref(), abort)?;
         if let Some(history) = &self.fft_history {
             history.write(&mut out, abort)?;
@@ -8263,9 +8291,12 @@ impl TransientCheckpoint {
             .strip_prefix(TEXT_HEADER_PREFIX)
             .and_then(|v| v.trim().parse().ok())
             .ok_or_else(|| format!("not a checkpoint file (header: '{header}')"))?;
-        if !matches!(version, BEFORE_TRANSIENT_NOISE | FORMAT_VERSION) {
+        if !matches!(
+            version,
+            BEFORE_TRANSIENT_NOISE | FORMAT_VERSION | EVENT_RESTART_VERSION
+        ) {
             return Err(format!(
-                "unsupported checkpoint version {version} (this build reads {BEFORE_TRANSIENT_NOISE} and {FORMAT_VERSION})"
+                "unsupported checkpoint version {version} (this build reads {BEFORE_TRANSIENT_NOISE} through {EVENT_RESTART_VERSION})"
             ));
         }
 
@@ -8614,6 +8645,9 @@ impl TransientCheckpoint {
         let requested_landings = requested::read(lines, requested::LANDINGS, budget)?;
         let vcd_files = vcd::read(lines, budget)?;
         let floor_grid = floor_march::read(lines)?;
+        let event_restart = (version == EVENT_RESTART_VERSION)
+            .then(|| event_restart::read(lines))
+            .transpose()?;
         let published_row = published_row::read(lines, budget)?;
         let fft_history = fft_history::read(lines, budget, time)?;
         if let Some(extra) = lines.find(|line| !line.trim().is_empty()) {
@@ -8648,6 +8682,7 @@ impl TransientCheckpoint {
             requested_landings,
             vcd_files,
             floor_grid,
+            event_restart,
             published_row,
             fft_history,
             cap_v_prev: cap_iter.next().unwrap(),
@@ -8916,11 +8951,14 @@ fn checkpoint_format_version_gate(bytes: &[u8]) -> Result<(), PersistenceIncompa
     else {
         return Ok(());
     };
-    if !matches!(version, BEFORE_TRANSIENT_NOISE | FORMAT_VERSION) {
+    if !matches!(
+        version,
+        BEFORE_TRANSIENT_NOISE | FORMAT_VERSION | EVENT_RESTART_VERSION
+    ) {
         return Err(PersistenceIncompatibleError::new(
             "transient checkpoint",
             Some(version),
-            format!("{BEFORE_TRANSIENT_NOISE} or {FORMAT_VERSION}"),
+            format!("{BEFORE_TRANSIENT_NOISE} through {EVENT_RESTART_VERSION}"),
         ));
     }
     Ok(())
@@ -10568,6 +10606,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn device_event_restart_is_carried_only_by_live_event_checkpoints() {
+        use super::super::EventRestart;
+
+        let mut checkpoint = sample();
+        let ordinary = checkpoint.to_text();
+        assert!(ordinary.starts_with("RSPICE-CHECKPOINT 67\n"));
+        assert!(!ordinary.contains("\nevent_restart "));
+        assert_eq!(
+            TransientCheckpoint::from_text(&ordinary).unwrap(),
+            checkpoint
+        );
+        let values = checkpoint.retained_value_count();
+        for bound in [None, Some(checkpoint.time + 1e-12)] {
+            checkpoint.event_restart = EventRestart::capture(
+                checkpoint.time,
+                Some(2.5e-9),
+                bound,
+                usize::MAX,
+                Some(checkpoint.time),
+            );
+            assert_eq!(checkpoint.retained_value_count(), values + 4);
+            assert!(checkpoint.to_text().starts_with("RSPICE-CHECKPOINT 68\n"));
+            for encoding in [
+                TransientCheckpointEncoding::Unpacked,
+                TransientCheckpointEncoding::Packed,
+            ] {
+                let bytes = checkpoint.to_bytes(encoding).unwrap();
+                let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+                assert_eq!(restored, checkpoint);
+                assert_eq!(restored.event_restart().unwrap().root_bound, bound);
+            }
+        }
+    }
+
+    #[test]
+    fn device_event_restart_refuses_invalid_state() {
+        let ordinary = sample().to_text();
+        let missing = ordinary.replacen("RSPICE-CHECKPOINT 67", "RSPICE-CHECKPOINT 68", 1);
+        assert!(TransientCheckpoint::from_text(&missing).is_err());
+        let insert = |text: &str, fields: &str| {
+            text.replacen(
+                "\npublished_row ",
+                &format!("\nevent_restart {fields}\npublished_row "),
+                1,
+            )
+        };
+        let valid = "1e-9 none 0 0";
+        assert!(TransientCheckpoint::from_text(&insert(&ordinary, valid)).is_err());
+        assert!(TransientCheckpoint::from_text(&insert(&missing, valid)).is_ok());
+        for fields in [
+            "0 none 0 0",
+            "-1 none 0 0",
+            "NaN none 0 0",
+            "inf none 0 0",
+            "1e-9 NaN 0 0",
+            "1e-9 inf 0 0",
+            "1e-9 1e-9 0 0",
+            "1e-9 none 6 0",
+            "1e-9 none 1 2",
+            "1e-9 none 0",
+            "1e-9 none 0 0 extra",
+        ] {
+            assert!(
+                TransientCheckpoint::from_text(&insert(&missing, fields)).is_err(),
+                "accepted invalid event restart {fields}"
+            );
+        }
+    }
+
     /// The run of floor landings in progress round-trips bit for bit, idle
     /// or mid-march, and a march that describes no run of landings is refused.
     #[test]
@@ -10812,6 +10920,7 @@ mod tests {
             published_row: None,
             fft_history: None,
             floor_grid: super::super::FloorLandingGrid::default(),
+            event_restart: None,
             cap_v_prev: vec![0.1, -0.2],
             cap_v_prev_prev: vec![0.09, -0.19],
             cap_v_prev_prev_prev: vec![0.08, -0.18],
@@ -12939,6 +13048,7 @@ mod tests {
                 requested_breakpoints: &[],
                 requested_landings: &[],
                 floor_grid: super::super::FloorLandingGrid::default(),
+                event_restart: None,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state: None,

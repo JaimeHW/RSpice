@@ -421,6 +421,37 @@ struct FloorLandingGrid {
     march: Option<FloorMarch>,
 }
 
+const VERILOGA_ROOT_STAGNATION_LANDINGS: usize = 4;
+
+/// State that survives a successful landing while the next step may still
+/// be part of the same device event. A landing can clip the controller's
+/// proposal all the way to the step floor, losing the interrupted width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EventRestart {
+    approach_step: Value,
+    root_bound: Option<Value>,
+    stagnant_landings: usize,
+    probe_at_landing: bool,
+}
+
+impl EventRestart {
+    fn capture(
+        time: Value,
+        approach_step: Option<Value>,
+        root_bound: Option<Value>,
+        stagnant_landings: usize,
+        probe_landing: Option<Value>,
+    ) -> Option<Self> {
+        Some(Self {
+            approach_step: approach_step?,
+            root_bound: root_bound.filter(|bound| *bound > time),
+            // Only the comparison with the threshold affects future cuts.
+            stagnant_landings: stagnant_landings.min(VERILOGA_ROOT_STAGNATION_LANDINGS + 1),
+            probe_at_landing: probe_landing == Some(time),
+        })
+    }
+}
+
 /// The analog time a scheduled Verilog-A/AMS or shared code-model event lands
 /// on.
 ///
@@ -1439,6 +1470,7 @@ struct ScheduledCheckpointIntegration<'a> {
     breakpoints: &'a BreakpointManager,
     /// The run of floor landings in progress, which a resumed run continues.
     floor_grid: FloorLandingGrid,
+    event_restart: Option<EventRestart>,
 }
 
 /// The device histories it must carry.
@@ -4978,6 +5010,7 @@ impl Engine {
             pending_tline_arrivals,
             breakpoints,
             floor_grid,
+            event_restart,
         } = integration;
         let ScheduledCheckpointState {
             fft_history,
@@ -5111,6 +5144,7 @@ impl Engine {
                 requested_breakpoints: &breakpoints.model_request_schedule(accepted_time),
                 requested_landings: &breakpoints.model_landing_schedule(accepted_time),
                 floor_grid,
+                event_restart,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state: Some(
@@ -5567,6 +5601,7 @@ impl Engine {
                         requested_breakpoints: &[],
                         requested_landings: &[],
                         floor_grid: FloorLandingGrid::default(),
+                        event_restart: None,
                     },
                     AcceptedTransientRuntime {
                         accepted_solver_state: None,
@@ -8052,8 +8087,12 @@ impl Engine {
         // `VERILOGA_ROOT_CHORD_CUTS`.
         let mut model_root_slow_cuts = 0_usize;
         let mut model_root_last_cut: Option<Value> = None;
-        // Where the latest floor probe landed (`VERILOGA_ROOT_CHORD_CUTS`).
-        let mut model_root_probe_landing: Option<Value> = None;
+        let resumed_event = resume.and_then(TransientCheckpoint::event_restart);
+        // A floor probe suppresses a repeat only at the very same accepted
+        // point (`VERILOGA_ROOT_CHORD_CUTS`).
+        let mut model_root_probe_landing = resumed_event
+            .filter(|state| state.probe_at_landing)
+            .map(|_| resume_time);
         // The step the controller was proposing when a Verilog-A event root
         // first rejected a candidate, held until a step is accepted that is
         // not one of that chase's own landings.
@@ -8065,7 +8104,7 @@ impl Engine {
         // from the step the event interrupted, which is the femtosecond
         // ladder the audit measured after every digital edge. Restarting from
         // this instead is the policy a native source breakpoint already gets.
-        let mut veriloga_refinement_approach_step: Option<Value> = None;
+        let mut veriloga_refinement_approach_step = resumed_event.map(|state| state.approach_step);
         // The earliest candidate end a chase has seen hold its Verilog-A
         // root. A landing that fires nothing stopped short of that root, which
         // still lies before this, so the step after such a landing resumes the
@@ -8074,7 +8113,7 @@ impl Engine {
         // root with no zero -- `cross(ph - 0.5)` across an `idtmod` wrap --
         // never meets its expression tolerance, is chased to the resolution of
         // time, and made that re-chase quadratic in the landings it takes.
-        let mut veriloga_chase_root_bound: Option<Value> = None;
+        let mut veriloga_chase_root_bound = resumed_event.and_then(|state| state.root_bound);
         // The default dialect lands on a chargeless junction's turn-off and an
         // ideal switch's change; the compatibility dialects keep their
         // simulators' own step control, and a locked grid's steps are
@@ -8085,7 +8124,7 @@ impl Engine {
         .flatten();
         // Consecutive re-chases of a landed root that fell back onto its
         // landing; see `VERILOGA_ROOT_STAGNATION_FRACTION`.
-        let mut stagnant_root_landings = 0_usize;
+        let mut stagnant_root_landings = resumed_event.map_or(0, |state| state.stagnant_landings);
         // Xyce's OneStep/Gear12 `nef_` counts every rejected attempt, including
         // Newton failures and LTE failures, and is reset only after a point is
         // accepted.  Keep that integration-state counter separate from the
@@ -8108,7 +8147,6 @@ impl Engine {
         // `VERILOGA_ROOT_STAGNATION_LANDINGS` times in a row, is stagnating,
         // and the bracket is halved instead of landing again.
         const VERILOGA_ROOT_STAGNATION_FRACTION: Value = 1.0e-3;
-        const VERILOGA_ROOT_STAGNATION_LANDINGS: usize = 4;
         // A chase whose chords have stopped converging on a model's root asks
         // whether the crossing is the accepted point's own. After this many
         // consecutive cuts from one accepted point that each took no less
@@ -8380,6 +8418,7 @@ impl Engine {
                 pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                 breakpoints: &breakpoints,
                 floor_grid: veriloga_floor_grid,
+                event_restart: resumed_event,
             },
             ScheduledCheckpointHistories {
                 bsim3_history: &bsim3_history,
@@ -13809,6 +13848,13 @@ impl Engine {
                             pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                             breakpoints: &breakpoints,
                             floor_grid: veriloga_floor_grid,
+                            event_restart: EventRestart::capture(
+                                t,
+                                veriloga_refinement_approach_step,
+                                veriloga_chase_root_bound,
+                                stagnant_root_landings,
+                                model_root_probe_landing,
+                            ),
                         },
                         ScheduledCheckpointHistories {
                             bsim3_history: &bsim3_history,
@@ -14933,6 +14979,13 @@ impl Engine {
                     pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                     breakpoints: &breakpoints,
                     floor_grid: veriloga_floor_grid,
+                    event_restart: EventRestart::capture(
+                        t,
+                        veriloga_refinement_approach_step,
+                        veriloga_chase_root_bound,
+                        stagnant_root_landings,
+                        model_root_probe_landing,
+                    ),
                 },
                 ScheduledCheckpointHistories {
                     bsim3_history: &bsim3_history,
@@ -15263,6 +15316,7 @@ impl Engine {
                         requested_breakpoints: &breakpoints.model_request_schedule(t),
                         requested_landings: &breakpoints.model_landing_schedule(t),
                         floor_grid: veriloga_floor_grid,
+                        event_restart: None,
                     },
                     AcceptedTransientRuntime {
                         accepted_solver_state: Some(

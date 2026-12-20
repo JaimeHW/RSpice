@@ -28,6 +28,10 @@ and analysis before relying on a model.
 
 ## Changes that can affect existing models
 
+* Scheduled checkpoints taken while the solver is landing a device event
+  now preserve the interrupted timestep. These images use checkpoint
+  format 68 and require an updated reader. Recreate older checkpoints
+  taken at an event to reproduce the uninterrupted time grid.
 * For `absdelay` models, rerun from time zero before saving a new checkpoint.
   Runtime state version 16 could miss input events. Version 17 rejects those
   delay histories and upgrades version 16 instances without delay buffers.

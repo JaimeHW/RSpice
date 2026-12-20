@@ -101,13 +101,22 @@ indexed by analysis and by instance family. Every analysis consults it before
 solver work, and a refused cell names the analysis, the instance, its module and
 the reason.
 
+### Checkpoints during device events
+
+When a device event interrupts a step, the solver may take several short
+steps to finish the event. A scheduled checkpoint during that sequence
+uses format 68 to save the interrupted step and any pending root search.
+This preserves the uninterrupted time grid when you resume. Older readers
+cannot open format 68. Recreate older checkpoints taken during an event
+if you need the same grid. Other checkpoints still use format 67.
+
 ### Transient noise checkpoints
 
-Checkpoint format 67 saves the last accepted noise bias, source identities,
-filter memories, delay intervals, sample clocks and circular phases. Both
-the text and packed encodings use this format. The reader still accepts
-version 66 for noiseless runs. Loading and saving one of those checkpoints
-writes version 67. Earlier versions require recreating the checkpoint.
+Formats 67 and 68 save the last accepted noise bias, source identities,
+filter memories, delay intervals, sample clocks and circular phases in
+the text and packed encodings. The reader still accepts version 66 for
+noiseless runs. Loading and saving one of those checkpoints writes
+version 67. Earlier versions require recreating the checkpoint.
 
 For `.TRAN NOISEFMAX`, schedule the checkpoint within the original run
 and resume with the same stop time. This reproduces the same seeded draws.
