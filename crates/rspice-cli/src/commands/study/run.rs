@@ -106,6 +106,9 @@ fn execute_inner(
     for source in [&prepared.path, &prepared.circuit_path] {
         destinations.protect(source)?;
     }
+    for source in prepared.models.paths() {
+        destinations.protect(source)?;
+    }
     for source in config.source_paths() {
         destinations.protect(source)?;
     }

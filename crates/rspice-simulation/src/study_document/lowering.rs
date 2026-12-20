@@ -45,6 +45,12 @@ impl StudyDocument {
     ) -> Result<Vec<HeadlessTaskRequest>, StudyDocumentError> {
         check_abort(abort)?;
         self.validate_header()?;
+        if self.axis.is_some() {
+            return Err(StudyDocumentError::UnsupportedCapability {
+                capability: "study.axis",
+                detail: "Resolve every study coordinate before lowering a single task graph".into(),
+            });
+        }
         check_limit(
             ResourceKind::BatchRuns,
             self.tasks.len(),

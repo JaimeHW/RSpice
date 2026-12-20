@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::cli::{CliError, Config, NetlistOptions, StudyArgs, StudyCommands, StudyInspectArgs};
 
 mod failure;
+mod models;
 mod run;
 
 pub(super) const RESULT_VERSION: u32 = 1;
@@ -118,6 +119,7 @@ struct PreparedStudy {
     document: StudyDocument,
     path: PathBuf,
     circuit_path: PathBuf,
+    models: models::BoundModels,
     snapshot: PreparedRunSnapshot,
     // Indexed by UUID strings, never by array order after topological sorting.
     names: HashMap<String, usize>,
@@ -154,6 +156,7 @@ impl PreparedStudy {
             "study_id": self.document.id,
             "study_schema_version": self.document.schema_version,
             "circuit": self.circuit_path,
+            "models": self.models.report(),
             "task_count": tasks.len(),
             "tasks": tasks,
             "execution_limits": self.snapshot.execution_limits(),
@@ -197,9 +200,16 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
     let mut include_search_paths = document.circuit.include_search_paths.clone();
     include_search_paths.extend(config.paths.include_paths.iter().cloned());
     include_search_paths.extend(config.paths.library_paths.iter().cloned());
-    let input = document
+    let models = models::bind_models(
+        &document,
+        &circuit,
+        &circuit_path,
+        &include_search_paths,
+        config,
+    )?;
+    let mut input = document
         .run_input(
-            &circuit,
+            models.source(&circuit),
             &circuit_path,
             HeadlessSourceResolver::Native {
                 include_search_paths,
@@ -208,6 +218,7 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
             &crate::abort::ProcessAbort,
         )
         .map_err(|error| map_document_error(error, &path))?;
+    models.install(&mut input);
     let names = input
         .tasks
         .iter()
@@ -224,6 +235,7 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
         document,
         path,
         circuit_path,
+        models,
         snapshot,
         names,
     })
