@@ -164,7 +164,7 @@ pub fn init(level: Option<&str>, format: LogFormat) -> Result<(), CliError> {
     }
 
     if format == LogFormat::Json {
-        format_json(&mut builder, run_id().to_string());
+        format_json(&mut builder);
     }
 
     let inner = builder.build();
@@ -180,7 +180,7 @@ pub fn init(level: Option<&str>, format: LogFormat) -> Result<(), CliError> {
 }
 
 /// Write each record as one JSON object on a line of its own.
-fn format_json(builder: &mut env_logger::Builder, correlation_id: String) {
+fn format_json(builder: &mut env_logger::Builder) {
     builder.format(move |buffer, record| {
         use std::io::Write as _;
 
@@ -194,11 +194,11 @@ fn format_json(builder: &mut env_logger::Builder, correlation_id: String) {
             "file": record.file(),
             "line": record.line(),
             "message": record.args().to_string(),
-            "run_id": correlation_id.as_str(),
             "process_id": std::process::id(),
             "thread": thread.name(),
         });
-        serde_json::to_writer(&mut *buffer, &payload).map_err(std::io::Error::other)?;
+        serde_json::to_writer(&mut *buffer, &envelope("rspice.log", payload))
+            .map_err(std::io::Error::other)?;
         writeln!(buffer)
     });
 }
@@ -300,7 +300,7 @@ mod tests {
         let written = Written::default();
         let mut builder = env_logger::Builder::new();
         builder.parse_filters("warn,rspice_core::netlist=info");
-        format_json(&mut builder, "test-run".into());
+        format_json(&mut builder);
         builder.target(env_logger::Target::Pipe(Box::new(written.clone())));
         let logger = LimitedLogger {
             inner: builder.build(),
@@ -347,6 +347,10 @@ mod tests {
         // own device modules are.
         assert_eq!(records.len(), 2, "{text}");
         for record in &records {
+            assert_eq!(record["schema"], "rspice.log");
+            assert_eq!(record["schema_version"], 1);
+            assert_eq!(record["run_id"], run_id());
+            assert_eq!(record["tool"]["name"], "rspice");
             assert_eq!(record["target"], "rspice_core::netlist::parser");
             assert_eq!(record["module"], "rspice_core::netlist::parser");
             assert_eq!(record["message"], "Loading netlist");

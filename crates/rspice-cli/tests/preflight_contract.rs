@@ -124,13 +124,38 @@ fn explicit_connect_rule_resolves_implicit_boundary_warnings() {
             ),
             (&["run", "clock.cir", "--summary", "-"], 0),
         ] {
-            let output = invoke(&dir, args, status);
+            let mut command = vec!["--error-format", "json"];
+            command.extend_from_slice(args);
+            let output = invoke(&dir, &command, status);
             let document: Value = serde_json::from_slice(&output.stdout).unwrap();
             let warnings = document["warnings"].as_array().unwrap();
+            let records = std::str::from_utf8(&output.stderr)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            for record in &records {
+                assert_eq!(record["run_id"], document["run_id"]);
+                assert_eq!(record["tool"], document["tool"]);
+                assert!(record["schema_version"].is_u64());
+            }
             if explicit {
                 assert!(warnings.is_empty(), "{warnings:?}");
+                if args[0] == "run" {
+                    assert_eq!(document["counts"]["warnings"], 0);
+                    assert!(records.is_empty(), "{records:?}");
+                }
             } else {
                 for code in ["DEFAULT_BOUNDARY_SUPPLY", "DEFAULT_CONVERTER"] {
+                    if args[0] == "run" {
+                        assert_eq!(
+                            records
+                                .iter()
+                                .filter(|r| r["diagnostic"]["code"] == code)
+                                .count(),
+                            1
+                        );
+                    }
                     assert!(
                         warnings.iter().any(|w| w["code"] == code
                             && w["message"].as_str().unwrap().contains("3.3 V")),
