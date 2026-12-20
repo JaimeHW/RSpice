@@ -839,6 +839,20 @@ fn a_checkpoint_inside_the_decks_window_resumes_onto_the_uninterrupted_steps() {
         "-o",
         resumed.to_str().unwrap(),
     ]);
+    // The adaptive mesh can change. Check the prescribed window, step ceiling
+    // and both source corners independently of the exact comparison below.
+    assert_retained_gaps_at_most(&full, 100e-9);
+    let times = csv_times(&full);
+    assert_eq!(times.first(), Some(&0.0));
+    assert_eq!(times.last(), Some(&20e-6));
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(times.contains(&10.02e-6), "missed the second PWL corner");
+    let (stop, vout) = last_vout(&first);
+    assert_eq!(stop, 10e-6);
+    // A 0 to 1 V ramp over ten RC time constants ends at 1 - (1 - exp(-10))/10.
+    let expected = 1.0 - (1.0 - (-10.0_f64).exp()) / 10.0;
+    assert!((vout - expected).abs() < 1e-5, "checkpoint V(out) = {vout}");
+
     let (full, first, resumed) = (rows(&full), rows(&first), rows(&resumed));
     assert_eq!(
         resumed[1],
@@ -846,7 +860,6 @@ fn a_checkpoint_inside_the_decks_window_resumes_onto_the_uninterrupted_steps() {
         "the resumed run starts at the checkpoint's row"
     );
     let joined: Vec<&String> = first.iter().chain(&resumed[2..]).collect();
-    assert_eq!(full.len(), 222, "the header and 221 accepted points");
     assert_eq!(joined, full.iter().collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -942,7 +955,7 @@ fn a_resume_into_the_same_output_appends_to_its_store_and_publishes_the_whole_ru
         dir.join("state.ckpt"),
     );
     let (uninterrupted, _) = run(&["-o", whole.to_str().unwrap()]);
-    run(&[
+    let (first, _) = run(&[
         "--tran-stop",
         "10u",
         "--checkpoint",
@@ -970,7 +983,9 @@ fn a_resume_into_the_same_output_appends_to_its_store_and_publishes_the_whole_ru
         (store["rows"].clone(), store["digest"].clone())
     };
     assert_eq!(store(&resumed), store(&uninterrupted));
-    assert_eq!(store(&resumed).0, 221, "221 accepted points");
+    let total = store(&uninterrupted).0.as_u64().unwrap();
+    let prefix = store(&first).0.as_u64().unwrap();
+    assert!(prefix > 1 && prefix < total);
     assert_eq!(
         resumed["stores"][0]["path"].as_str(),
         dir.join("out.rsr").to_str()
@@ -1000,7 +1015,8 @@ fn a_resume_into_the_same_output_appends_to_its_store_and_publishes_the_whole_ru
         stderr.contains("is not the store of the run the checkpoint continues"),
         "{stderr}"
     );
-    assert!(store(&own).0.as_u64().unwrap() < 221);
+    // The checkpoint row belongs to both segments.
+    assert_eq!(store(&own).0, total - prefix + 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
