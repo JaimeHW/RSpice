@@ -617,6 +617,23 @@ class CiConfigurationTests(unittest.TestCase):
                 self.assertIn("!cancelled()", step["if"])
                 self.assertIn(f"steps.{prerequisite}.outcome == 'success'", step["if"])
 
+    def test_core_engine_regressions_are_required(self):
+        jobs = dict(workflows())["ci.yml"]["jobs"]
+        for job, marker, prerequisite in (
+            ("quality", "core-engine-20261220/test_replay.py", "checkout"),
+            ("test-linux", "--test core_engine --test core_engine_20261220", "toolchain"),
+            ("test-linux", "core-engine/replay.py target/debug/rspice", "engine-cli"),
+            ("test-linux", "core-engine-20261220/replay.py target/debug/rspice", "engine-cli"),
+        ):
+            [step] = [s for s in jobs[job]["steps"] if marker in s.get("run", "")]
+            self.assertIn("!cancelled()", step["if"])
+            self.assertIn(f"steps.{prerequisite}.outcome == 'success'", step["if"])
+            self.assertNotIn("continue-on-error", step)
+        [upload] = [s for s in jobs["test-linux"]["steps"]
+                    if s.get("with", {}).get("name") == "core-engine-replays"]
+        self.assertIn("!cancelled()", upload["if"])
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
     def test_native_census_checks_the_requested_test(self):
         import shlex
         doc = dict(workflows())["nightly-qualification.yml"]["jobs"]

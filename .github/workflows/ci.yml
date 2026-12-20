@@ -61,6 +61,9 @@ jobs:
       - name: Native test selection and census fixtures
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_checked_tests.py
+      - name: Core engine replay negative controls
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 tools/rspice-conformance/testdata/core-engine-20261220/test_replay.py
       - name: CI configuration tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
@@ -202,6 +205,34 @@ jobs:
           --test verilog_ams_semantics
           --test verilog_rnm_agreement --test verilog_mixed_benchmarks
           --no-fail-fast
+      - name: Core engine public API regressions
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require core_engine --require core_engine_20261220=53 --
+          cargo test --locked -p rspice-conformance --test core_engine --test core_engine_20261220 --no-fail-fast
+      - name: Build CLI for core engine regressions
+        id: engine-cli
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo build --locked -p rspice-cli
+      - name: Earlier core engine CLI checks
+        if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
+        run: >-
+          python3 tools/rspice-conformance/testdata/core-engine/replay.py target/debug/rspice
+          --report "$RUNNER_TEMP/core-engine-history.tsv"
+      - name: Core engine CLI regressions and delay sweeps
+        if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
+        run: >-
+          python3 tools/rspice-conformance/testdata/core-engine-20261220/replay.py target/debug/rspice
+          --out "$RUNNER_TEMP/core-engine-20261220"
+      - name: Save core engine results
+        if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-engine-replays
+          path: |
+            ${{ runner.temp }}/core-engine-history.*
+            ${{ runner.temp }}/core-engine-20261220
+          if-no-files-found: error
       - name: Vendored GF180 process kit
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
