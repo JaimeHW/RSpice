@@ -200,7 +200,7 @@ fn veriloga_compile_took(
 
 /// What a compile or the check found, counted as the Problems page counts
 /// it, with the mark its worst finding takes: "2 errors", "1 warning,
-/// 2 notes". `None` when it found nothing.
+/// 2 info". `None` when it found nothing.
 fn counted_findings(
     errors: usize,
     warnings: usize,

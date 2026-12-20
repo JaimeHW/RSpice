@@ -498,7 +498,7 @@ pub fn check_summary(counts: DiagnosticCounts) -> Option<String> {
     }
     let mut label = format!(
         "Problems · {}",
-        crate::ui::accessibility::finding_counts_and_notes(
+        crate::ui::accessibility::finding_counts_and_info(
             counts.errors,
             counts.warnings,
             counts.notes()

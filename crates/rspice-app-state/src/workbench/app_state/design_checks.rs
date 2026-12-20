@@ -288,7 +288,7 @@ impl Model {
         let summary = result.summary();
         let line = format!(
             "{check}: {}.",
-            rspice_ui_kit::accessibility::finding_counts_and_notes(
+            rspice_ui_kit::accessibility::finding_counts_and_info(
                 summary.critical + summary.errors,
                 summary.warnings,
                 summary.info,

@@ -76,7 +76,7 @@ impl GroupCounts {
         for (count, singular, plural) in [
             (self.errors, "error", "errors"),
             (self.warnings, "warning", "warnings"),
-            (self.notes, "note", "notes"),
+            (self.notes, "info", "info"),
             (self.stale, "stale", "stale"),
             (self.waived, "waived", "waived"),
         ] {

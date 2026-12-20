@@ -321,7 +321,7 @@ fn only_a_warning_raises_the_warning_mark() {
     };
     assert_eq!(
         check_summary(notes).as_deref(),
-        Some("Problems · 0 errors · 0 warnings · 2 notes")
+        Some("Problems · 0 errors · 0 warnings · 2 info")
     );
     assert_eq!(check_problem(notes), None);
 
@@ -331,7 +331,7 @@ fn only_a_warning_raises_the_warning_mark() {
     };
     assert_eq!(
         check_summary(warned).as_deref(),
-        Some("Problems · 0 errors · 1 warning · 1 note")
+        Some("Problems · 0 errors · 1 warning · 1 info")
     );
     assert_eq!(check_problem(warned), Some(Problem::Warning));
 }

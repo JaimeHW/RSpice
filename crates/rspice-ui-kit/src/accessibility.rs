@@ -24,7 +24,7 @@ pub fn grouped(count: usize) -> String {
 
 /// A count of findings as every place that states one says it: errors
 /// first, then warnings, both always named. An error stops the design
-/// working; a warning is a finding at the warning level, and a note is
+/// working; a warning is a finding at the warning level, and info is
 /// none of these, counted apart where it is counted at all.
 pub fn finding_counts(errors: usize, warnings: usize) -> String {
     format!(
@@ -34,14 +34,15 @@ pub fn finding_counts(errors: usize, warnings: usize) -> String {
     )
 }
 
-/// [`finding_counts`], then the notes when there are any: a note is not a
-/// warning, so it is counted apart ("0 errors · 5 warnings · 1 note").
-pub fn finding_counts_and_notes(errors: usize, warnings: usize, notes: usize) -> String {
+/// [`finding_counts`], then the findings at the info level when there are
+/// any, in the word the Problems page gives that level: info is not a
+/// warning, so it is counted apart ("0 errors · 5 warnings · 1 info").
+pub fn finding_counts_and_info(errors: usize, warnings: usize, info: usize) -> String {
     let counts = finding_counts(errors, warnings);
-    if notes == 0 {
+    if info == 0 {
         counts
     } else {
-        format!("{counts} \u{b7} {}", counted(notes, "note", "notes"))
+        format!("{counts} \u{b7} {}", counted(info, "info", "info"))
     }
 }
 
@@ -68,11 +69,15 @@ mod tests {
         assert_eq!(finding_counts(0, 2), "0 errors \u{b7} 2 warnings");
         assert_eq!(finding_counts(3, 0), "3 errors \u{b7} 0 warnings");
         assert_eq!(
-            finding_counts_and_notes(0, 5, 1),
-            "0 errors \u{b7} 5 warnings \u{b7} 1 note"
+            finding_counts_and_info(0, 5, 1),
+            "0 errors \u{b7} 5 warnings \u{b7} 1 info"
         );
         assert_eq!(
-            finding_counts_and_notes(1, 0, 0),
+            finding_counts_and_info(0, 0, 2),
+            "0 errors \u{b7} 0 warnings \u{b7} 2 info"
+        );
+        assert_eq!(
+            finding_counts_and_info(1, 0, 0),
             "1 error \u{b7} 0 warnings"
         );
     }

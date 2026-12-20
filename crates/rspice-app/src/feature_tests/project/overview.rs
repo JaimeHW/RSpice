@@ -358,7 +358,7 @@ fn the_checks_fact_counts_what_stops_a_run_apart_from_advice() {
         ],
     );
     let checks = fact(&snapshot_of(&mut app), "Checks");
-    assert_eq!(checks.value, "2 errors \u{b7} 1 warning \u{b7} 1 note");
+    assert_eq!(checks.value, "2 errors \u{b7} 1 warning \u{b7} 1 info");
     assert_eq!(checks.tone, Tone::Error);
     let link = checks.link.expect("findings are shown in Problems");
     assert_eq!(link.label, "Show in Problems");

@@ -93,7 +93,7 @@ impl ProblemCount {
     /// number; this is where the number is broken down, so the strip never
     /// implies that twelve warnings are twelve errors.
     pub fn announcement(self) -> String {
-        crate::ui::accessibility::finding_counts_and_notes(self.errors, self.warnings, self.notes)
+        crate::ui::accessibility::finding_counts_and_info(self.errors, self.warnings, self.notes)
     }
 }
 

@@ -1985,7 +1985,7 @@ fn counts_name_their_severities_separately() {
     assert_eq!(noted.total(), 15);
     assert_eq!(
         noted.announcement(),
-        "1 error \u{b7} 12 warnings \u{b7} 2 notes"
+        "1 error \u{b7} 12 warnings \u{b7} 2 info"
     );
 }
 

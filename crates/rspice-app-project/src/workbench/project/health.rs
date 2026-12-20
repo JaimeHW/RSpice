@@ -18,7 +18,7 @@
 
 use crate::diagnostics::display_source_path;
 use crate::state::SimulationRunLifecycle;
-use crate::ui::accessibility::{counted, finding_counts_and_notes};
+use crate::ui::accessibility::{counted, finding_counts_and_info};
 use crate::workbench::app_state::{DesignCheckStatus, Model, PlatformState, SlotFacts};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleView, ProjectDocumentId, dirty_documents,
@@ -64,7 +64,7 @@ pub fn schematic_checks(model: &Model, facts: SlotFacts) -> SubjectStatus {
             let state = if errors + summary.warnings + summary.info == 0 {
                 "Passed".to_owned()
             } else {
-                finding_counts_and_notes(errors, summary.warnings, summary.info)
+                finding_counts_and_info(errors, summary.warnings, summary.info)
             };
             let tone = if errors > 0 {
                 Tone::Error
