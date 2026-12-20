@@ -291,6 +291,7 @@ fn main() -> ExitCode {
                     fail_fast: args.fail_fast,
                     allow_truncated: args.allow_truncated,
                     ignore_missing: args.ignore_missing,
+                    lossy_table: args.lossy_table,
                     bless: args.bless,
                     interpolate: args.interpolate,
                 };

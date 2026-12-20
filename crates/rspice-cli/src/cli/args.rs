@@ -1013,6 +1013,10 @@ pub struct CompareArgs {
     #[arg(long)]
     pub fail_fast: bool,
 
+    /// Compare VCD via a sampled table, losing X/Z distinctions and same-tick transitions
+    #[arg(long, conflicts_with = "bless")]
+    pub lossy_table: bool,
+
     /// Output differences as JSON
     #[arg(long)]
     pub json: bool,

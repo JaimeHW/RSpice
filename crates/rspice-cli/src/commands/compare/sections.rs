@@ -9,6 +9,14 @@ pub(super) struct ComparisonInput {
 }
 
 impl ComparisonInput {
+    pub(super) fn events(document: rspice_core::io::VcdDocument) -> Self {
+        Self {
+            included: vec![(String::new(), ComparisonData::Events(Box::new(document)))],
+            excluded: Vec::new(),
+            steps: None,
+        }
+    }
+
     /// Touchstone can derive its port count from the destination filename.
     pub(super) fn same_tables(&self, other: &Self) -> bool {
         self.included.len() == other.included.len() && self.included.iter()
@@ -97,6 +105,7 @@ impl CompareResult {
             }
         }
         self.passed &= part.passed;
+        self.timeline = part.timeline;
         self.num_variables += part.num_variables;
         self.num_signals += part.num_signals;
         self.num_points += part.num_points;

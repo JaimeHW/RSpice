@@ -194,25 +194,29 @@ fn vcd_table_expansion_counts_held_values_before_allocation() {
     std::fs::write(&source, bytes).unwrap();
     let config = dir.join("limits.toml");
     // Four retained event values produce three rows of time plus two held signals.
-    for limit in [8, 9] {
+    for limit in [3, 4, 8, 9] {
         std::fs::write(&config, format!("[resources]\nmax_result_values={limit}\n")).unwrap();
-        for operation in ["json", "compare", "bless"] {
+        for operation in ["json", "compare", "bless", "projected"] {
             let destination = dir.join(if operation == "json" {
                 "out.json"
             } else {
                 "golden.vcd"
             });
             std::fs::write(&destination, bytes).unwrap();
-            let output = reader(&source, &destination, operation)
-                .arg("--config")
-                .arg(&config)
-                .output()
-                .unwrap();
-            if limit == 8 {
+            let mut command = if operation == "projected" {
+                let mut comparison = reader(&source, &destination, "compare");
+                comparison.arg("--lossy-table");
+                comparison
+            } else {
+                reader(&source, &destination, operation)
+            };
+            let output = command.arg("--config").arg(&config).output().unwrap();
+            let projected = matches!(operation, "json" | "projected");
+            if limit < 4 || (projected && limit < 9) {
                 assert_eq!(output.status.code(), Some(75), "{operation}: {output:?}");
                 let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
                 assert_eq!(error["error"]["resource"], "result_values");
-                assert_eq!(error["error"]["requested"], 9);
+                assert_eq!(error["error"]["requested"], if limit < 4 { 4 } else { 9 });
                 assert_eq!(std::fs::read(&destination).unwrap(), bytes);
             } else {
                 assert!(output.status.success(), "{operation}: {output:?}");

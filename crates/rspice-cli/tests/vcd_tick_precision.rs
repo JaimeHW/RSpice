@@ -3,7 +3,6 @@ mod common;
 
 use common::{convert_with_flags as convert, test_dir};
 use std::path::Path;
-use std::process::Command;
 
 fn dump(path: &Path, timescale: &str, ticks: &[u64]) {
     let mut text =
@@ -15,7 +14,7 @@ fn dump(path: &Path, timescale: &str, ticks: &[u64]) {
 }
 
 #[test]
-fn imprecise_vcd_ticks_cannot_be_flattened_compared_or_blessed() {
+fn large_ticks_are_compared_and_approved_exactly_but_cannot_be_flattened() {
     let dir = test_dir("vcd_tick_precision");
     let input = dir.join("source.vcd");
     let golden = dir.join("golden.vcd");
@@ -43,24 +42,19 @@ fn imprecise_vcd_ticks_cannot_be_flattened_compared_or_blessed() {
             );
             assert_eq!(std::fs::read_to_string(&output).unwrap(), "predecessor");
         }
-        for bless in [false, true] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
-            command
-                .args(["--quiet", "compare"])
-                .arg(&input)
-                .arg(&golden)
-                .args(["--abstol", "0", "--reltol", "0"]);
-            if bless {
-                command.arg("--bless");
-            }
-            let compared = command.output().unwrap();
-            assert_eq!(
-                compared.status.code(),
-                Some(1),
-                "{tick} bless={bless}: {compared:?}"
-            );
-            assert_eq!(std::fs::read(&golden).unwrap(), original);
-        }
+        let compared = common::compare(&input, &golden, &[]);
+        assert_eq!(compared.status.code(), Some(3), "{compared:?}");
+        let projected = common::compare(&input, &golden, &["--lossy-table"]);
+        assert_eq!(projected.status.code(), Some(1), "{projected:?}");
+        assert_eq!(std::fs::read(&golden).unwrap(), original);
+        let promoted = dir.join(format!("{tick}.vcd"));
+        let approved = common::compare(&input, &promoted, &["--bless"]);
+        assert!(approved.status.success(), "{approved:?}");
+        assert_eq!(
+            std::fs::read(&promoted).unwrap(),
+            std::fs::read(&input).unwrap()
+        );
+        assert!(common::compare(&input, &promoted, &[]).status.success());
         // Staying in VCD retains the exact integer event time.
         let output = dir.join("exact.vcd");
         assert!(convert(&input, &output, "vcd", &[]).status.success());

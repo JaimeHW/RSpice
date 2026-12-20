@@ -5,7 +5,7 @@
 //! JSON, HDF5, or a run's results store — auto-detected by extension), with
 //! configurable absolute and relative tolerances.
 
-use crate::cli::{CliError, Config, OutputFormat, map_atomic_output_error};
+use crate::cli::{CliError, Config, InputFormat, OutputFormat, map_atomic_output_error};
 use crate::commands::export_table::ColumnData;
 use crate::commands::publish;
 use crate::commands::waveform_io::{
@@ -16,6 +16,7 @@ use crate::commands::waveform_io::{
 mod availability;
 mod dc_match;
 mod determinations;
+mod events;
 mod evidence;
 mod fft;
 mod interpolation;
@@ -31,6 +32,7 @@ use std::path::PathBuf;
 /// Arguments for the compare command
 #[derive(Debug, Clone)]
 pub struct CompareArgs {
+    pub lossy_table: bool,
     pub section: Option<String>,
     /// Result file to compare
     pub result: PathBuf,
@@ -59,6 +61,7 @@ pub struct CompareArgs {
 impl Default for CompareArgs {
     fn default() -> Self {
         Self {
+            lossy_table: false,
             section: None,
             result: PathBuf::new(),
             golden: PathBuf::new(),
@@ -78,6 +81,8 @@ impl Default for CompareArgs {
 /// Comparison result
 #[derive(Debug, Default)]
 pub struct CompareResult {
+    timeline: Option<events::Timeline>,
+    lossy_table: bool,
     sections: sections::SectionReport,
     coverage: Coverage,
     waived_count: usize,
@@ -140,27 +145,41 @@ struct Waiver {
 }
 
 /// A single difference between result and golden
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Difference {
+    #[serde(flatten)]
+    event: Option<EventLocation>,
     section: Option<String>,
     /// Variable name
     pub variable: String,
     /// Point index
     pub index: usize,
     /// Result value
-    pub result_value: f64,
+    #[serde(rename = "result")]
+    pub result_value: serde_json::Value,
     /// Golden value
-    pub golden_value: f64,
+    #[serde(rename = "golden")]
+    pub golden_value: serde_json::Value,
     /// Absolute difference
-    pub abs_diff: f64,
+    pub abs_diff: Option<f64>,
     /// Relative difference
-    pub rel_diff: f64,
+    pub rel_diff: Option<f64>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct EventLocation {
+    tick: u64,
+    result_tick: Option<u64>,
+    golden_tick: Option<u64>,
+    femtoseconds: String,
 }
 
 impl CompareResult {
     fn problem(&mut self, waived: bool, option: &'static str, problem: String) {
         if !waived {
-            self.problems.push(problem);
+            if self.problems.len() < 100 {
+                self.problems.push(problem);
+            }
         } else {
             self.waived_count += 1;
             if self.waived_problems.len() < 10 {
@@ -217,13 +236,14 @@ impl CompareResult {
             self.num_differences += 1;
             if self.differences.len() < 10 {
                 self.differences.push(Difference {
+                    event: None,
                     section: None,
                     variable: variable.to_string(),
                     index,
-                    result_value: result,
-                    golden_value: golden,
-                    abs_diff,
-                    rel_diff,
+                    result_value: result.into(),
+                    golden_value: golden.into(),
+                    abs_diff: Some(abs_diff),
+                    rel_diff: Some(rel_diff),
                 });
             }
         }
@@ -235,6 +255,16 @@ impl CompareResult {
 pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
     validate_compare_tolerance("--abstol", args.abstol)?;
     validate_compare_tolerance("--reltol", args.reltol)?;
+    if args.lossy_table
+        && ![&args.result, &args.golden]
+            .iter()
+            .any(|path| detect_format(path) == InputFormat::Vcd)
+    {
+        return Err(CliError::InvalidArgument {
+            message: "--lossy-table requires a VCD input".into(),
+            suggestion: None,
+        });
+    }
     if args.bless {
         publish::destinations::protect_sources(&args.golden, config.source_paths())?;
         if detect_format(&args.golden) == crate::cli::InputFormat::Rsr {
@@ -286,15 +316,13 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
             }
         })
         .transpose()?;
-    // A store has no sections, so a selector names only the golden's.
-    let result_section = args.section.as_deref().filter(|_| !store);
     if !args.golden.exists() {
         if args.bless {
             // Missing-golden bootstrap is still a promotion of a result
             // artifact. Validate the result before copying so malformed CSV,
             // JSON, RAW, etc. cannot become the accepted baseline.
             let snapshot = snapshot.as_ref().expect("bless captured a snapshot");
-            let data = comparison_data(&args.result, snapshot.load(result_section)?)?;
+            let data = snapshot_data(&args.result, snapshot, config.resources.limits())?;
             let mut comparison = validate_bless_candidate(&data, &args)?;
             bless_golden(snapshot, &data, &args.golden, quiet, "no golden file yet")?;
             if args.format == OutputFormat::Json {
@@ -326,22 +354,15 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
 
     // Load and parse files
     let result_data = if let Some(snapshot) = &snapshot {
-        comparison_data(&args.result, snapshot.load(result_section)?)?
+        snapshot_data(&args.result, snapshot, config.resources.limits())?
     } else {
-        load_comparison_data(
-            &args.result,
-            config.resources.limits(),
-            args.section.as_deref(),
-        )?
+        load_comparison_data(&args.result, config.resources.limits(), &args)?
     };
-    let golden_data = load_comparison_data(
-        &args.golden,
-        config.resources.limits(),
-        args.section.as_deref(),
-    )?;
+    let golden_data = load_comparison_data(&args.golden, config.resources.limits(), &args)?;
 
     // Perform comparison
-    let cmp_result = compare_data(&result_data, &golden_data, &args)?;
+    let mut cmp_result = compare_data(&result_data, &golden_data, &args)?;
+    cmp_result.lossy_table = args.lossy_table;
 
     let blessed = !cmp_result.passed && args.bless;
     if blessed {
@@ -378,7 +399,12 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         Ok(())
     } else {
         let mut parts = Vec::new();
-        if cmp_result.num_differences > 0 {
+        if cmp_result.num_differences > 0 && cmp_result.timeline.is_some() {
+            parts.push(format!(
+                "{} event difference(s)",
+                cmp_result.num_differences
+            ));
+        } else if cmp_result.num_differences > 0 {
             parts.push(format!(
                 "{} value difference(s), max {:.2e} ({})",
                 cmp_result.num_differences, cmp_result.max_abs_diff, cmp_result.max_diff_variable
@@ -467,6 +493,7 @@ fn bless_golden(
 enum ComparisonData {
     Waveform(WaveformData),
     Fft(Box<crate::commands::run::FftBundle>),
+    Events(Box<rspice_core::io::VcdDocument>),
 }
 
 fn compare_section(
@@ -474,6 +501,18 @@ fn compare_section(
     golden: &ComparisonData,
     args: &CompareArgs,
 ) -> Result<CompareResult, CliError> {
+    match (result, golden) {
+        (ComparisonData::Events(left), ComparisonData::Events(right)) => {
+            return events::compare(left, right, args);
+        }
+        (ComparisonData::Events(_), _) | (_, ComparisonData::Events(_)) => {
+            return Err(CliError::InvalidArgument {
+                message: "a sampled table cannot establish four-state VCD event equivalence".into(),
+                suggestion: Some("compare two event dumps or explicitly accept a sampled comparison with --lossy-table".into()),
+            });
+        }
+        _ => {}
+    }
     if args.interpolate
         && !matches!(
             (result, golden),
@@ -631,6 +670,19 @@ fn units_compatible(left: &WaveformData, i: usize, right: &WaveformData, j: usiz
     }
 }
 
+fn snapshot_data(
+    path: &std::path::Path,
+    snapshot: &ResultSnapshot,
+    limits: rspice_core::ResourceLimits,
+) -> Result<ComparisonInput, CliError> {
+    if detect_format(snapshot.path()) == InputFormat::Vcd {
+        let document = rspice_core::io::vcd::parse_vcd_bytes_with_limits(snapshot.bytes(), limits)
+            .map_err(|error| crate::commands::vcd_io::read_error(path, error))?;
+        return Ok(ComparisonInput::events(document));
+    }
+    comparison_data(path, snapshot.load(None)?)
+}
+
 /// Load waveform data from a result file in any supported format.
 ///
 /// The scale becomes the first compared series; complex signals expand to
@@ -638,9 +690,13 @@ fn units_compatible(left: &WaveformData, i: usize, right: &WaveformData, j: usiz
 fn load_comparison_data(
     path: &std::path::Path,
     resource_limits: rspice_core::ResourceLimits,
-    section: Option<&str>,
+    args: &CompareArgs,
 ) -> Result<ComparisonInput, CliError> {
     let format = detect_format(path);
+    if format == InputFormat::Vcd && !args.lossy_table {
+        return crate::commands::vcd_io::parse_vcd(path, resource_limits)
+            .map(ComparisonInput::events);
+    }
     if format == crate::cli::InputFormat::Rsr {
         let table = crate::commands::store_input::comparison_table(path, resource_limits)?;
         let data =
@@ -649,7 +705,7 @@ fn load_comparison_data(
     }
     if supports_sections(format) {
         let snapshot = ResultSnapshot::read(path, resource_limits)?;
-        return comparison_data(path, snapshot.load(section)?);
+        return comparison_data(path, snapshot.load(args.section.as_deref())?);
     }
     // A selected container may be compared against an already extracted table.
     comparison_data(
@@ -1000,7 +1056,26 @@ fn output_json(
     section: Option<&str>,
 ) -> Result<(), CliError> {
     let accepted = result.passed || blessed;
+    let projection = if result.lossy_table {
+        "lossy_table"
+    } else if result.timeline.is_some() {
+        "native_events"
+    } else {
+        "numeric"
+    };
+    let losses: &[&str] = if result.lossy_table {
+        &[
+            "X and Z map to the same level",
+            "only the last assignment per tick survives",
+            "aliases and bus declarations are flattened",
+        ]
+    } else {
+        &[]
+    };
     let json = serde_json::json!({
+        "projection": projection,
+        "timeline": result.timeline,
+        "losses": losses,
         "passed": accepted,
         "raw_passed": result.passed && result.waived_count == 0,
         "waived_count": result.waived_count,
@@ -1019,17 +1094,7 @@ fn output_json(
         "max_diff_variable": result.max_diff_variable,
         "num_differences": result.num_differences,
         "problems": result.problems,
-        "differences": result.differences.iter().take(10).map(|d| {
-            serde_json::json!({
-                "section": d.section,
-                "variable": d.variable,
-                "index": d.index,
-                "result": d.result_value,
-                "golden": d.golden_value,
-                "abs_diff": d.abs_diff,
-                "rel_diff": d.rel_diff,
-            })
-        }).collect::<Vec<_>>(),
+        "differences": result.differences,
     });
     let json = crate::observability::envelope("rspice.comparison", json);
     crate::console::json(&json, true)
@@ -1037,6 +1102,15 @@ fn output_json(
 
 /// Output comparison result as text
 fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
+    if result.lossy_table {
+        crate::observability::diagnostic(
+            "lossy_comparison",
+            None,
+            format_args!(
+                "Warning: --lossy-table discards X/Z distinctions, alias identity and same-tick transitions"
+            ),
+        );
+    }
     if !quiet {
         result.sections.describe()?;
     }
@@ -1056,10 +1130,12 @@ fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
                 "  Compared {} variables, {} points",
                 result.num_variables, result.num_points
             ))?;
-            crate::console::line(format_args!(
-                "  Max difference: {:.2e} ({})",
-                result.max_abs_diff, result.max_diff_variable
-            ))?;
+            if result.timeline.is_none() || !result.max_diff_variable.is_empty() {
+                crate::console::line(format_args!(
+                    "  Max difference: {:.2e} ({})",
+                    result.max_abs_diff, result.max_diff_variable
+                ))?;
+            }
         }
     } else {
         crate::console::line(format_args!("✗ Comparison FAILED"))?;
@@ -1073,6 +1149,17 @@ fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
 
         // Show first few differences
         for (i, d) in result.differences.iter().take(5).enumerate() {
+            if let Some(event) = &d.event {
+                crate::console::line(format_args!(
+                    "  [{}] {} @ {} fs: result={}, golden={}",
+                    i + 1,
+                    d.variable,
+                    event.femtoseconds,
+                    d.result_value,
+                    d.golden_value
+                ))?;
+                continue;
+            }
             crate::console::line(format_args!(
                 "  [{}] {}{} @ {}: result={:.6e}, golden={:.6e}, diff={:.2e}",
                 i + 1,
@@ -1082,9 +1169,9 @@ fn output_text(result: &CompareResult, quiet: bool) -> Result<(), CliError> {
                     .unwrap_or_default(),
                 d.variable,
                 d.index,
-                d.result_value,
-                d.golden_value,
-                d.abs_diff
+                d.result_value.as_f64().expect("numeric comparison"),
+                d.golden_value.as_f64().expect("numeric comparison"),
+                d.abs_diff.expect("numeric comparison")
             ))?;
         }
         if result.num_differences > 5 {

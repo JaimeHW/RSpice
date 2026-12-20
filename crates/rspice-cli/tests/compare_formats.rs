@@ -716,11 +716,8 @@ fn simulate_deck(dir: &Path, deck: &str, format: &str, out_name: &str) -> PathBu
 /// A dump compares like any other result: against another dump, and against
 /// the same dump written as a table.
 ///
-/// A dump lives on its own event ticks rather than on the analysis grid, so
-/// the table it is compared against is the one made from it — which is exactly
-/// what `compare` reading `.vcd` through the table form is for. The two dumps
-/// are two runs of one deck, so this also says the published dump is a
-/// function of the solve and nothing else.
+/// Native comparison checks event ticks. Only explicit projection may
+/// compare the sampled table exported from that dump.
 #[test]
 fn a_dump_compares_against_another_dump_and_against_its_own_table() {
     let dir = test_dir("vcd_vs_vcd");
@@ -749,6 +746,7 @@ fn a_dump_compares_against_another_dump_and_against_its_own_table() {
         "compare",
         published.to_str().unwrap(),
         table.to_str().unwrap(),
+        "--lossy-table",
         "--abstol",
         "0",
         "--reltol",

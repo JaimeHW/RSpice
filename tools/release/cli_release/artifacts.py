@@ -71,9 +71,11 @@ def digital(suite):
             for value in {a, b} - {"x"}:
                 c.write(value + ".vcd", c.read("x.vcd").replace("x!", value + "!"))
             doc = comparison(c, f"{a}.vcd {b}.vcd --abstol 0 --reltol 0", signals=1, passed=a == b)
+            require(doc["projection"] == "native_events" and not doc["losses"],
+                    "digital comparison must retain four-state events")
             if a != b:
                 [difference] = doc["differences"]
-                require("clk" in difference["variable"] and difference.get("tick", difference.get("index")) == 1,
+                require("clk" in difference["variable"] and difference["tick"] == 1,
                         "wrong digital mismatch location")
                 for side, value in (("result", a), ("golden", b)):
                     actual = difference[side]
@@ -83,6 +85,40 @@ def digital(suite):
         c.write("case.vcd", c.read("x.vcd").replace("clk", "CLK"))
         doc = comparison(c, "case.vcd x.vcd", signals=0, passed=False)
         require(any("clk" in msg for msg in doc["problems"]), "missing scoped clock identity")
+    with suite.case("vcd_semantics") as c:
+        header = ("$timescale 1 ns $end\n$scope module top $end\n"
+                  "$var wire 2 ! bus [1:0] $end\n$var wire 2 ! alias [1:0] $end\n"
+                  "$var real 64 @ level $end\n$upscope $end\n$enddefinitions $end\n")
+        data = "#0\nbxx !\nr0 @\n#1\nbz0 !\nb11 !\nr1 @\n"
+        c.write("ref.vcd", header + data)
+        actual = header.replace("1 ns", "1 ps") + "#0\nr0 @\nbxx !\n#1000\nr1 @\nbz0 !\nbz0 !\nb11 !\n"
+        c.write("actual.vcd", actual)
+        pair = "actual.vcd ref.vcd"
+        comparison(c, pair, signals=2)
+        comparison(c, pair + " --variables top.alias", signals=1)
+        for old, new in (("top", "other"), ("alias", "Alias"), ("[1:0]", "[0:1]"),
+                         ("bxx", "bxz"), ("bz0 !\nbz0 !\n", ""), ("r1 @", "r1.5 @")):
+            c.write("actual.vcd", actual.replace(old, new))
+            doc = c.json(f"compare {pair} --json", "rspice.comparison", 3, reason="comparison")
+            require(doc["accepted"] is False and (doc["problems"] or doc["differences"]),
+                    f"no failure evidence for {old}")
+        comparison(c, pair + " --abstol 0.5", signals=2)
+        c.write("actual.vcd", actual.replace("wire 2", "wire 3").replace("[1:0]", "[2:0]"))
+        comparison(c, pair, signals=1, passed=False)
+        tail = "".join(f"#{n}\nb{n % 2} !\n" for n in range(2, 10002))
+        c.write("ref.vcd", header + data + tail)
+        c.write("actual.vcd", header + data + tail.rstrip().rsplit("\n", 1)[0] + "\nbzz !\n")
+        doc = comparison(c, pair, signals=2, passed=False)
+        require(doc["differences"][0]["tick"] == 10001, "lost last transition")
+    with suite.case("lossy", "x.vcd") as c:
+        c.invoke("convert x.vcd projected.csv --to csv")
+        c.invoke("compare x.vcd projected.csv", 2, reason="sampled|four-state")
+        doc = comparison(c, "x.vcd projected.csv --lossy-table", signals=1)
+        require(doc["projection"] == "lossy_table" and doc["losses"]
+                and "X" in str(doc["losses"]) and "Z" in str(doc["losses"]), "undisclosed state loss")
+        original = c.read("projected.csv")
+        c.invoke("compare x.vcd projected.csv --lossy-table --bless", 2)
+        require(c.read("projected.csv") == original, "lossy approval replaced a reference")
     with suite.case("axis_bless", "axis.csv") as c:
         c.invoke("compare axis.csv axis-golden.csv --bless --json", 3, reason="no dependent signals")
         require(not (c.path / "axis-golden.csv").exists(), "published a scale-only golden")

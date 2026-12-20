@@ -728,13 +728,27 @@ contract:
   sides, and every compared signal needs at least one pair of defined samples;
 - units must match exactly, including the case of SI prefixes (`mV` is not
   `MV`), and no unit conversion is performed;
-- complex data compares as separate `Re(..)` and `Im(..)` series, and a `.vcd`
-  file compares through the table `convert` builds from it.
+- complex data compares as separate `Re(..)` and `Im(..)` series.
+
+Two VCD files compare on their native timelines. Signal names, scopes,
+aliases and bus ranges are case sensitive. Logic states 0, 1, X and Z
+must match exactly. Real-valued channels use the numeric tolerances.
+Timescales are normalized to integer femtoseconds. Changes on one signal
+at the same tick retain their order. Repeated assignments of the held
+value and ordering across independent signals do not affect the verdict.
+Missing assignments and gaps in recording fail verification.
+
+JSON reports `projection=native_events`, each file's timescale and tick
+range, and up to ten differing events with their original state values.
+The `tick` field uses the golden tick when present, otherwise the result
+tick. The exact time in `femtoseconds` is a decimal string. `num_points`
+counts comparisons of initial values and transitions across signals.
 
 | Option | Effect |
 | :--- | :--- |
 | `--variables VAR` | Compare only these signals (repeatable; see `convert`) |
 | `--ignore-missing` | Waive missing probes while still requiring shared dependent signals |
+| `--lossy-table` | Explicitly compare VCD as samples against a table. X and Z both map to 0.5, same-tick changes collapse to the last assignment, and alias and bus declarations are flattened. JSON reports `projection=lossy_table` and `losses`. Incompatible with `--bless` |
 | `--allow-truncated` | Waive a row-count mismatch and compare the overlap |
 | `--interpolate` | Resample the result onto the golden's scale: analog signals linearly, digital and real event signals by holding their last value. The result must cover the golden range, within four ULPs at the endpoints; nothing is extrapolated |
 | `--fail-fast` | Stop at the first difference |

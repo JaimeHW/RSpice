@@ -252,7 +252,10 @@ pub(crate) fn write_vcd_artifact(path: &Path, document: &VcdDocument) -> Result<
 }
 
 /// Parse a dump, naming the file in any failure.
-fn parse_vcd(path: &Path, resource_limits: ResourceLimits) -> Result<VcdDocument, CliError> {
+pub(super) fn parse_vcd(
+    path: &Path,
+    resource_limits: ResourceLimits,
+) -> Result<VcdDocument, CliError> {
     let bytes = crate::commands::waveform_io::read_input_bytes_limited(
         path,
         resource_limits.max_external_data_bytes,
@@ -984,7 +987,7 @@ fn sample_value(value: &VcdValue) -> f64 {
 /// dump keeps whatever path still tells its signals apart. An alias shows
 /// under the first name it was declared with; a second column would be the
 /// same timeline twice.
-fn column_names(document: &VcdDocument) -> Vec<String> {
+pub(super) fn column_names(document: &VcdDocument) -> Vec<String> {
     let declared: Vec<Option<&VcdVariable>> = document
         .signals
         .iter()
@@ -997,6 +1000,53 @@ fn column_names(document: &VcdDocument) -> Vec<String> {
         .iter()
         .map(|signal| column_name(signal, shared))
         .collect()
+}
+
+/// Resolve a requested HDL signal on native timelines without editing the
+/// document. A bit selector cannot silently widen an exact comparison.
+pub(super) fn selected_event(
+    document: &VcdDocument,
+    want: &str,
+) -> Result<Option<usize>, CliError> {
+    let scope = document
+        .signals
+        .first()
+        .and_then(|signal| signal.variables.first())
+        .map(|variable| {
+            let depth = shared_scope_depth(
+                document
+                    .signals
+                    .iter()
+                    .filter_map(|signal| signal.variables.first()),
+            );
+            &variable.scope[..depth]
+        })
+        .unwrap_or_default();
+    let mut selected = None;
+    for (i, signal) in document.signals.iter().enumerate() {
+        let column = column_name(signal, scope.len());
+        match selection::signal_selection(signal, &column, want, scope, str::eq) {
+            selection::Selection::No => continue,
+            selection::Selection::WholeBusForOneBit { .. } if signal.width > 1 => {
+                return Err(CliError::InvalidArgument {
+                    message: format!("'{want}' selects one bit of a native VCD vector"),
+                    suggestion: Some("select the complete bus by name or range".into()),
+                });
+            }
+            selection::Selection::Whole | selection::Selection::WholeBusForOneBit { .. }
+                if selected.is_none() =>
+            {
+                selected = Some(i)
+            }
+            _ => {
+                return Err(CliError::InvalidArgument {
+                    message: format!("variable selector '{want}' is ambiguous"),
+                    suggestion: Some("specify a fully qualified scoped name".into()),
+                });
+            }
+        }
+    }
+    Ok(selected)
 }
 
 fn column_name(signal: &VcdSignal, shared: usize) -> String {
