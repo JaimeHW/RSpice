@@ -257,20 +257,25 @@ impl Sequential {
     /// device's state is unchanged.
     #[doc(hidden)]
     pub fn latch(&self, state: u32, now: [Option<bool>; 5], q: bool, qb: bool) -> u32 {
-        match self.function {
-            SequentialFunction::Clocked(ClockedFlipFlop::Jk | ClockedFlipFlop::T)
-                if !self.level(now, 3) =>
-            {
-                if !q {
-                    state & !LATCH
-                } else if !qb {
-                    state | LATCH
-                } else {
-                    state
-                }
-            }
-            _ => state,
+        if !self.latch_follows(now) {
+            state
+        } else if !q {
+            state & !LATCH
+        } else if !qb {
+            state | LATCH
+        } else {
+            state
         }
+    }
+
+    /// Whether a JKFF's or TFF's latch follows Q and `_Q` at the inputs
+    /// `now`, its clock low; no other device has one.
+    #[doc(hidden)]
+    pub fn latch_follows(&self, now: [Option<bool>; 5]) -> bool {
+        matches!(
+            self.function,
+            SequentialFunction::Clocked(ClockedFlipFlop::Jk | ClockedFlipFlop::T)
+        ) && !self.level(now, 3)
     }
 
     /// Whether a DFF's, JKFF's or TFF's PRE and CLR are both active among

@@ -589,6 +589,42 @@ impl LogicModel {
         }
     }
 
+    /// Whether a source at `x` is past the middle of its swing toward high.
+    fn past_middle(&self, x: Value) -> bool {
+        let stage = &self.stage;
+        (x - 0.5 * (stage.vhigh + stage.vlow)) * (stage.vhigh - stage.vlow) >= 0.0
+    }
+
+    /// Whether a JKFF's or TFF's latch reads high a source at `x` moving
+    /// toward the `high` level: once it is past the middle of its swing, or
+    /// within roundoff of it, as it is at the breakpoint there.
+    fn reads_high(&self, x: Value, high: bool) -> bool {
+        match self.middle_left(x, high) {
+            Some(left) if left > RAMP_RESOLUTION * self.stage.trise.max(self.stage.tfall) => !high,
+            Some(_) => high,
+            None => self.past_middle(x),
+        }
+    }
+
+    /// How long a source at `x` moving toward the `high` level takes to cross
+    /// the middle of its swing; None once it has, and for a source that
+    /// jumps.
+    fn middle_left(&self, x: Value, high: bool) -> Option<Value> {
+        if self.past_middle(x) == high {
+            return None;
+        }
+        let stage = &self.stage;
+        let middle = 0.5 * (stage.vhigh + stage.vlow);
+        Some(stage.ramp_duration(x, high)? - stage.ramp_duration(middle, high)?)
+    }
+
+    /// [`Self::middle_left`] where a JKFF's or TFF's latch reads the source
+    /// change: where it is more than roundoff away.
+    fn to_middle(&self, x: Value, high: bool) -> Option<Value> {
+        let resolution = RAMP_RESOLUTION * self.stage.trise.max(self.stage.tfall);
+        self.middle_left(x, high).filter(|left| *left > resolution)
+    }
+
     /// Whether input `index` is a DFF's, JKFF's or TFF's PRE or CLR.
     fn reads_preset_clear(&self, index: usize) -> bool {
         matches!(
@@ -880,9 +916,15 @@ impl CodeModel for LogicModel {
                     levels
                 };
                 let before = levels(None);
+                // A JKFF's or TFF's latch moves with the clock's fall too.
+                let (high, high_b) = bits(ctx.state_prev(slot::LEVEL));
+                let (q_past, qb_past) = (
+                    self.reads_high(ctx.state_prev(slot::Q), high),
+                    self.reads_high(ctx.state_prev(slot::QB), high_b),
+                );
                 for index in (0..5).filter(|&index| used[index]) {
                     let now = levels(Some(index));
-                    let next = device.next(state, before, now);
+                    let next = device.latch(device.next(state, before, now), now, q_past, qb_past);
                     let (q, qb) = device.outputs(next);
                     let both = device.both_active(now);
                     // The reference reads as itself through `Pclevel`, so a
@@ -992,6 +1034,22 @@ impl CodeModel for LogicModel {
                 return Some(switched);
             }
         }
+        // Where an output that left its rail crosses the middle of its swing
+        // while a JKFF's or TFF's latch follows it.
+        if let Decision::Sequential { device, used } = &self.decision {
+            let inputs: [Value; 5] = std::array::from_fn(|index| read(slot::INPUTS + index));
+            if device.latch_follows(Self::levels(device, *used, &inputs)) {
+                for output in OUTPUTS {
+                    let high = output.bit(level);
+                    let switched = read(output.switched);
+                    if let Some(middle) = self.to_middle(stage.level(!high), high)
+                        && near(switched + stage.delay + middle)
+                    {
+                        return Some(switched);
+                    }
+                }
+            }
+        }
         None
     }
 
@@ -1086,17 +1144,16 @@ impl CodeModel for LogicModel {
             let ([high_b, high], [qb, q]) = (highs, sources);
             let level = word(high, high_b);
             // A JKFF's or TFF's latch reads the outputs this step ends at.
+            let mut follows = false;
             if let Decision::Sequential { device, used } = &self.decision {
-                let past_middle = |x: Value| {
-                    (x - 0.5 * (stage.vhigh + stage.vlow)) * (stage.vhigh - stage.vlow) >= 0.0
-                };
                 let now_levels = Self::levels(device, *used, &inputs);
                 state = Value::from(device.latch(
                     state as u32,
                     now_levels,
-                    past_middle(q),
-                    past_middle(qb),
+                    self.reads_high(q, high),
+                    self.reads_high(qb, high_b),
                 ));
+                follows = device.latch_follows(now_levels);
             }
             ctx.set_state(slot::DESIRED, desired);
             ctx.set_state(slot::LEVEL, level);
@@ -1113,7 +1170,15 @@ impl CodeModel for LogicModel {
                         .filter(|ramp| *ramp > 0.0)
                         .map(|ramp| now + ramp)
                 });
-                for time in pending.into_iter().chain(trips).chain(ramps).flatten() {
+                // Where an output crosses the middle of its swing while a
+                // latch follows it, so the latch moves where it crosses.
+                let middles = [(q, high), (qb, high_b)].map(|(x, high)| {
+                    self.to_middle(x, high)
+                        .filter(|_| follows)
+                        .map(|left| now + left)
+                });
+                let times = pending.into_iter().chain(trips).chain(ramps).chain(middles);
+                for time in times.flatten() {
                     if !requested.contains(&time) {
                         requested.push(time);
                         ctx.request_breakpoint(time);
