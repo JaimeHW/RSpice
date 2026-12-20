@@ -108,6 +108,77 @@ fn ambiguous_table_aliases_cannot_replace_an_output_or_the_input() {
 }
 
 #[test]
+fn conversion_and_approval_protect_input_entries_and_resolved_symlink_targets() {
+    let dir = test_dir("result_input_aliases");
+    let source = dir.join("probe.csv");
+    let bytes = "time,V(out)\n0,1\n1,1\n";
+    std::fs::write(&source, bytes).unwrap();
+    let check = |input: &Path, output: &Path| {
+        for result in [
+            convert(input, output, "json", &[]),
+            common::compare(input, output, &["--bless"]),
+        ] {
+            assert_eq!(result.status.code(), Some(2), "{result:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("source"));
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), bytes);
+        }
+    };
+    check(&source, &dir.join("./probe.csv"));
+    #[cfg(windows)]
+    check(&source, &dir.join("PROBE.csv"));
+    let link = dir.join("link.csv");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(&source, &link) {
+        // Windows may restrict creation of symlinks without developer mode.
+        if error.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("{error}");
+    }
+    check(&link, &source);
+    check(&link, &link);
+    assert!(link.is_symlink());
+}
+
+#[test]
+fn conversion_and_approval_refuse_every_destination_in_a_source_store() {
+    let dir = test_dir("store_destination_aliases");
+    let deck = dir.join("in.cir");
+    std::fs::write(
+        &deck,
+        "* source\nv1 out 0 1\nr1 out 0 1k\n.tran 1n 4n\n.end\n",
+    )
+    .unwrap();
+    let reference = dir.join("full.csv");
+    let run = common::run_to(&deck, &reference, "csv");
+    assert!(run.status.success(), "{run:?}");
+    let store = dir.join("full.rsr");
+    let segment = store.join(rspice_results_store::StoreDir::segment_name(0));
+    let manifest = store.join(rspice_results_store::StoreDir::MANIFEST);
+    let original = std::fs::read(&segment).unwrap();
+    let original_manifest = std::fs::read(&manifest).unwrap();
+    let new_member = store.join("runs/new.csv");
+    for output in [&manifest, &segment, &new_member] {
+        for refused in [
+            convert(&store, output, "json", &[]),
+            common::compare(&store, output, &["--bless"]),
+        ] {
+            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        }
+        assert_eq!(std::fs::read(&segment).unwrap(), original);
+        assert_eq!(std::fs::read(&manifest).unwrap(), original_manifest);
+        assert!(!new_member.exists());
+    }
+    assert!(
+        convert(&store, &dir.join("distinct.json"), "json", &[])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn qualified_event_names_are_exact_for_grid_and_vcd_sources() {
     let dir = test_dir("exact_event_selection");
     let grid = dir.join("source.csv");

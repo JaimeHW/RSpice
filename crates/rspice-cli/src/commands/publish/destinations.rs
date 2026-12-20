@@ -198,6 +198,47 @@ pub(crate) fn protect_sources<'a>(
     Ok(())
 }
 
+/// A result can be a file accessed through a symlink or a store directory.
+/// Preserve both the named input and the bytes the reader will open. A
+/// store owns its whole tree, including files it has not written yet.
+pub(crate) fn protect_result_source(output: &Path, input: &Path) -> Result<(), CliError> {
+    let read_error = |source| CliError::InputReadError {
+        path: input.to_owned(),
+        source,
+    };
+    let canonical = input.canonicalize().map_err(read_error)?;
+    protect_sources(output, [input, &canonical])?;
+    if canonical.is_dir() {
+        let root = key(&canonical).map_err(read_error)?;
+        let destination = key(output).map_err(|error| CliError::output_error(output, error))?;
+        if destination.starts_with(root) {
+            return Err(conflict(format!(
+                "output '{}' is inside source results store '{}'",
+                output.display(),
+                input.display()
+            )));
+        }
+        // A store member itself may be a link to a file outside the tree.
+        use rspice_results_store::StoreDir;
+        for member in [
+            input.join(StoreDir::MANIFEST),
+            input.join(StoreDir::segment_name(0)),
+        ] {
+            match member.canonicalize() {
+                Ok(target) => protect_sources(output, [target.as_path()])?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(CliError::InputReadError {
+                        path: member,
+                        source,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn begin(
     declared: &[(Role, &Path)],
     reports: &[(Role, &Path)],

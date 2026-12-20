@@ -27,6 +27,10 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "File not found"),
         });
     }
+    // Preserve input format and selector diagnostics on invalid files.
+    // Check source ownership before the first writer in each output path.
+    let protect =
+        || crate::commands::publish::destinations::protect_result_source(&args.output, &args.input);
 
     if !quiet {
         crate::console::line(format_args!(
@@ -40,9 +44,9 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
     let from_format = args.from.unwrap_or_else(|| detect_format(&args.input));
     let raw_source = matches!(from_format, InputFormat::Raw | InputFormat::RawAscii);
     if raw_source && args.input.with_extension("log").exists() {
-        crate::commands::publish::destinations::protect_sources(
+        crate::commands::publish::destinations::protect_result_source(
             &args.output,
-            [args.input.with_extension("log").as_path()],
+            &args.input.with_extension("log"),
         )?;
     }
 
@@ -52,6 +56,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
 
     // A results store converts a chunk at a time where it can.
     if from_format == InputFormat::Rsr {
+        protect()?;
         let streamed = if args.to == OutputFormat::Vcd {
             store_input::convert_vcd_streamed(&args, config.resources.limits())?
         } else {
@@ -84,6 +89,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
         for note in &notes {
             crate::observability::diagnostic("conversion_note", None, format_args!("Note: {note}"));
         }
+        protect()?;
         vcd_io::write_vcd_artifact(&args.output, &document)?;
         if !quiet {
             crate::console::line(format_args!(
@@ -118,6 +124,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
             if !args.variables.is_empty() || args.start.is_some() || args.stop.is_some() {
                 return Err(CliError::ConversionError { message: "FFT conversion preserves the complete transform; --variables, --start, and --stop apply only to waveform tables".into() });
             }
+            protect()?;
             fft.write(&args.output, args.to)?;
             if !quiet {
                 crate::console::line(format_args!(
@@ -141,6 +148,7 @@ pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), Cl
         });
     }
     refuse_what_readers_refuse(&args.input, &table, rawfile)?;
+    protect()?;
     if let Some(steps) = steps {
         steps.publish(&args.input, &args.output, |writer| {
             table.write_stepped_raw(writer, &args.output, args.to == OutputFormat::Raw)

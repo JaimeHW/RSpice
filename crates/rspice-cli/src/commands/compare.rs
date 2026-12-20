@@ -236,10 +236,7 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
     validate_compare_tolerance("--abstol", args.abstol)?;
     validate_compare_tolerance("--reltol", args.reltol)?;
     if args.bless {
-        publish::destinations::protect_sources(
-            &args.golden,
-            config.source_paths().chain([args.result.as_path()]),
-        )?;
+        publish::destinations::protect_sources(&args.golden, config.source_paths())?;
         if detect_format(&args.golden) == crate::cli::InputFormat::Rsr {
             return Err(store_bless::store_golden_refusal(&args.golden));
         }
@@ -261,6 +258,19 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
             path: args.result.clone(),
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "Result file not found"),
         });
+    }
+    if args.bless {
+        publish::destinations::protect_result_source(&args.golden, &args.result)?;
+        if matches!(
+            detect_format(&args.result),
+            crate::cli::InputFormat::Raw | crate::cli::InputFormat::RawAscii
+        ) && args.result.with_extension("log").is_file()
+        {
+            publish::destinations::protect_result_source(
+                &args.golden,
+                &args.result.with_extension("log"),
+            )?;
+        }
     }
     // Promotion and validation must use the same bytes even if a simulator
     // replaces or edits the result while comparison is running. A results

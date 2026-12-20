@@ -801,6 +801,9 @@ accepted); each is validated in full against `max_external_data_bytes` and the
 value budgets before anything is selected or written, and a refused conversion
 leaves an existing destination unchanged.
 
+Use a destination distinct from the input and its resolved path.
+Conversion and approval also refuse destinations inside an input results store.
+
 For example,
 `convert mixed.raw grid.csv --to csv --section "Transient Analysis"` takes the
 sampled grid of a mixed-signal result, and

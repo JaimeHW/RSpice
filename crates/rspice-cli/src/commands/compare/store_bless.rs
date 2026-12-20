@@ -35,18 +35,6 @@ pub(super) fn snapshot(
     config: &Config,
 ) -> Result<ResultSnapshot, CliError> {
     let limits = config.resources.limits();
-    use rspice_results_store::StoreDir;
-    if result.is_dir() {
-        crate::commands::publish::destinations::protect_sources(
-            golden,
-            [
-                result.join(StoreDir::MANIFEST),
-                result.join(StoreDir::segment_name(0)),
-            ]
-            .iter()
-            .map(PathBuf::as_path),
-        )?;
-    }
     let to = golden_format(golden, limits.max_external_data_bytes)?;
     let staging = Staging::create()?;
     // The staged file carries the golden's name, so it reads back as the golden's format.
