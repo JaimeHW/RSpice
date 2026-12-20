@@ -2448,7 +2448,14 @@ fn collect_interface_node_aliases_impl_with_limits(
                     continue;
                 }
                 let canonical_subcircuit = subckt_name.to_ascii_uppercase();
-                let Some(definition) = self.definitions.get(&canonical_subcircuit).copied() else {
+                // A deck's own definition wins; otherwise the embedded
+                // library's, as the flattener resolves it.
+                let Some(definition) = self
+                    .definitions
+                    .get(&canonical_subcircuit)
+                    .copied()
+                    .or_else(|| super::builtin_subcircuit(&canonical_subcircuit))
+                else {
                     if self.external_subcircuits.contains(&canonical_subcircuit)
                         || self.defer_external_module_binding
                     {
@@ -4810,6 +4817,20 @@ R1 out ref 1k\n\
             collect_requested_interface_node_aliases(&netlist, &invalid),
             Err(ParseError::Syntax { message, .. }) if message.contains("Undefined subcircuit")
         ));
+    }
+
+    #[test]
+    fn requested_aliases_reach_into_the_embedded_functional_library() {
+        let netlist = Netlist::parse(
+            "a built-in part the deck does not define\n\
+             X1 d clk 0 0 q qb RSPICE_FN_TFF\n\
+             .END\n",
+        )
+        .expect("a deck naming a built-in part parses");
+        let requested = HashSet::from(["X1:Q".to_string()]);
+        let aliases = collect_requested_interface_node_aliases(&netlist, &requested)
+            .expect("the embedded library defines RSPICE_FN_TFF");
+        assert_eq!(aliases.resolve("X1.Q"), Some("Q"));
     }
 
     #[test]
