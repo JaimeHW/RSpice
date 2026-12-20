@@ -115,6 +115,74 @@ fn authored_sens_zero_output_retains_derivatives_and_explicit_availability() {
 }
 
 #[test]
+fn terminal_sensitivity_includes_the_shunt_and_its_own_parameter_dependence() {
+    use rspice_core::Complex64;
+
+    let lead = |f: f64, series: f64, shunt: f64| {
+        let coil = Complex64::new(10., std::f64::consts::TAU * f * 1e-3);
+        1. / (series + shunt * coil / (shunt + coil))
+    };
+    let expected = |f, name: &str| {
+        let h = 1e-4;
+        match name {
+            "V1" => lead(f, 10., 10.),
+            "R1" => (lead(f, 10. + h, 10.) - lead(f, 10. - h, 10.)) / (2. * h),
+            "PARAM:RP" => (lead(f, 10., 10. + h) - lead(f, 10., 10. - h)) / (2. * h),
+            _ => panic!("unexpected parameter {name}"),
+        }
+    };
+    let close = |actual: Complex64, wanted: Complex64| {
+        assert!(
+            (actual - wanted).norm() < wanted.norm() * 1e-5,
+            "{actual} vs {wanted}"
+        );
+    };
+    for observer in ["", "B1 view 0 V=I(L1)\nR2 view 0 1k"] {
+        let netlist = Netlist::parse(&format!(
+            "terminal derivative\n\
+             .param rp=10\n\
+             V1 in 0 1 AC 1\n\
+             R1 in out 10\n\
+             L1 out 0 1m Rser=10 Rpar={{rp}}\n\
+             {observer}\n\
+             .sens I(L1) R1 PARAM:rp V1\n\
+             .sens I(L1) R1 PARAM:rp AC LIN 2 1 1meg\n\
+             .end\n"
+        ))
+        .unwrap();
+        let run = |n: usize| {
+            Engine::default()
+                .run_sensitivity_from_card_with_abort(&netlist, &netlist.analyses[n], &NoAbort)
+                .unwrap()
+        };
+        let SensitivityCardResult::Dc(dc) = run(0) else {
+            panic!()
+        };
+        close(dc.output_value.into(), lead(0., 10., 10.));
+        assert_eq!(dc.sensitivities.len(), 3);
+        for row in dc.sensitivities {
+            close(row.absolute.into(), expected(0., &row.vector_name));
+        }
+        let SensitivityCardResult::Ac(ac) = run(1) else {
+            panic!()
+        };
+        assert_eq!(ac.sensitivities.len(), 2);
+        for (i, f) in [1., 1e6].into_iter().enumerate() {
+            let y = lead(f, 10., 10.);
+            close(ac.output_values[i], y);
+            for row in &ac.sensitivities {
+                let derivative = expected(f, &row.vector_name);
+                close(row.absolute[i], derivative);
+                close(
+                    row.magnitude[i].value().unwrap().into(),
+                    ((y.conj() * derivative).re / y.norm()).into(),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_authored_sens_card_resolves_its_own_output_node() {
     let netlist = Netlist::parse(DIVIDER).expect("deck parses");
     let engine = Engine::new(SimulationConfig::default());

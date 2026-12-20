@@ -358,6 +358,12 @@ impl DcSensitivityDeck {
         progress: &dyn Fn(usize) -> Result<(), SimulationError>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<ObjectiveTangents>, SimulationError> {
+        if outputs
+            .iter()
+            .all(|output| output.needs_lead_replay(circuit))
+        {
+            return Ok(Vec::new());
+        }
         let mut directions = Vec::new();
         let mut sources = Vec::new();
         for (row, target) in self.rows.iter().enumerate() {
@@ -464,6 +470,9 @@ impl DcSensitivityDeck {
         outputs
             .iter()
             .map(|output| {
+                if output.needs_lead_replay(circuit) {
+                    return Ok(ObjectiveTangents::default());
+                }
                 let read = |index: usize| {
                     Engine::dc_tangent_output_value(&layout, &tangents[index], output)
                 };

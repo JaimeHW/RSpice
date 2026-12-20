@@ -96,6 +96,21 @@ impl CircuitData {
         }
     }
 
+    /// Does the reported current combine several solution entries rather
+    /// than exposing one solved branch (possibly a series meter)?
+    pub(crate) fn has_projected_lead(&self, name: &str) -> bool {
+        let Some(leads) = &self.passive_leads else {
+            return false;
+        };
+        match self.get_branch_by_name(name) {
+            Some(ordinal) => leads.branches.contains_key(&(ordinal - 1)),
+            None => leads
+                .capacitors
+                .keys()
+                .any(|&i| self.capacitors.names[i].eq_ignore_ascii_case(name)),
+        }
+    }
+
     pub(crate) fn project_dc_passive_currents(
         &self,
         solution: &[Value],

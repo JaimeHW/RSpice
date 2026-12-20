@@ -380,11 +380,12 @@ impl Engine {
         let mut circuit = engine.build_circuit_with_abort(&directed, abort)?;
         // An enforced IC owns a DC voltage constraint whose direction has not
         // been captured. A transient-only seed adds no such physical equation.
-        if circuit
-            .capacitors
-            .ic_branch_indices
-            .iter()
-            .any(Option::is_some)
+        if output.needs_lead_replay(&circuit)
+            || circuit
+                .capacitors
+                .ic_branch_indices
+                .iter()
+                .any(Option::is_some)
         {
             return Ok(None);
         }
@@ -445,11 +446,12 @@ impl Engine {
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
-        if circuit
-            .capacitors
-            .ic_branch_indices
-            .iter()
-            .any(Option::is_some)
+        if output.needs_lead_replay(&circuit)
+            || circuit
+                .capacitors
+                .ic_branch_indices
+                .iter()
+                .any(Option::is_some)
         {
             return Ok(None);
         }

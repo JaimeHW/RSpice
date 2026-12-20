@@ -30,6 +30,15 @@ use crate::{CircuitData, Complex64, Netlist, Value};
 use rspice_veriloga_runtime::arithmetic::{ArithmeticError, ScaledValue};
 use std::collections::{HashMap, HashSet};
 
+impl AcSensitivityOutput {
+    // A projected lead has a parameter-dependent selector. Until the
+    // tangent and adjoint paths include its direct derivative, differentiate
+    // the public observation at each perturbed point.
+    fn needs_lead_replay(&self, circuit: &CircuitData) -> bool {
+        matches!(self, Self::BranchCurrent(name) if circuit.has_projected_lead(name))
+    }
+}
+
 fn finite_sensitivity(value: ScaledValue) -> Result<Value, SimulationError> {
     let result = value.binary64();
     if !result.is_finite() || (result == 0.0 && !value.is_zero()) {
