@@ -23,7 +23,7 @@ use super::transient::device_noise::processes::{
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::noise::{
     Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, NoiseContribution, NoisePort,
-    NoiseResult, NoiseSource, NoiseSourceIdentity, PortNoiseCorrelationResult,
+    NoiseResult, NoiseSource, NoiseSourceIdentity, PortNoiseCorrelationResult, ResistorAcNoise,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
@@ -683,8 +683,17 @@ impl Engine {
         frequency: Value,
         temperature: Value,
     ) -> Result<Value, SimulationError> {
+        Self::checked_noise_density(source, frequency, temperature, source.parameter)
+    }
+
+    fn checked_noise_density(
+        source: &NoiseSource,
+        frequency: Value,
+        temperature: Value,
+        resistance: Value,
+    ) -> Result<Value, SimulationError> {
         let density = source
-            .try_spectral_density(frequency, temperature)
+            .try_density_at(frequency, temperature, resistance)
             .map_err(|error| {
                 SimulationError::Circuit(format!(
                     "Noise source '{}' failed at {frequency} Hz: {error}",
@@ -698,8 +707,8 @@ impl Engine {
         // silently delete authored noise just as surely as an explicit
         // magnitude cutoff did.
         let should_be_positive = match source.noise_type {
-            crate::analysis::noise::NoiseSourceType::Thermal
-            | crate::analysis::noise::NoiseSourceType::Shot
+            crate::analysis::noise::NoiseSourceType::Thermal => resistance > 0.,
+            crate::analysis::noise::NoiseSourceType::Shot
             | crate::analysis::noise::NoiseSourceType::White => source.parameter > 0.0,
             crate::analysis::noise::NoiseSourceType::Flicker => {
                 frequency > 0.0 && source.parameter > 0.0 && source.current != 0.0
@@ -722,6 +731,33 @@ impl Engine {
             )));
         }
         Ok(density)
+    }
+
+    // Use the same held state and active FREQ as the transfer operator.
+    // Only a live resistor needs a per-point source parameter.
+    fn frequency_noise_density(
+        circuit: &mut CircuitData,
+        bias: &[Value],
+        source: &NoiseSource,
+        frequency: Value,
+        temperature: Value,
+    ) -> Result<Value, SimulationError> {
+        let Some(ResistorAcNoise::FrequencyDependent(index)) = source.ac_resistor else {
+            return Self::evaluated_noise_density(source, frequency, temperature);
+        };
+        let control = &mut circuit
+            .behavioral_resistors
+            .get_mut(&index)
+            .expect("noise and AC use the same resistor schedule")
+            .conductance;
+        control.set_frequency(frequency);
+        let g = control
+            .evaluate(bias, circuit.small_signal_time)
+            .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+        let Some(resistance) = Self::noise_resistance_from_conductance(&control.name, g)? else {
+            return Ok(0.);
+        };
+        Self::checked_noise_density(source, frequency, temperature, resistance)
     }
 
     /// Multiply two physical scale factors without allowing overflow or
@@ -985,9 +1021,9 @@ impl Engine {
     // current. A separate current across Vp and Vn would bypass the I read
     // by dependent sources. Scale the transfer, avoiding an explicit R².
     fn elementary_noise_transfer(adjoint: &[Complex64], source: &NoiseSource) -> Complex64 {
-        match source.ac_series {
-            Some((row, resistance)) => adjoint[row - 1] * resistance,
-            None => Self::noise_transfer_from_adjoint(adjoint, source.node_pos, source.node_neg),
+        match source.ac_resistor {
+            Some(ResistorAcNoise::Series(row, scale)) => adjoint[row - 1] * scale,
+            _ => Self::noise_transfer_from_adjoint(adjoint, source.node_pos, source.node_neg),
         }
     }
 
@@ -2107,7 +2143,8 @@ impl Engine {
             // stamp_switch_current divides the constitutive row by max(1,g).
             // Place the intrinsic Norton noise in that row, with the same
             // scale, so current controls see the complete lead current.
-            source.ac_series = row.map(|row| (row, 1. / conductance.max(1.)));
+            source.ac_resistor =
+                row.map(|row| ResistorAcNoise::Series(row, 1. / conductance.max(1.)));
             sources.push(source);
         }
         Ok(sources)
@@ -2424,6 +2461,16 @@ impl Engine {
         dc_solution: &[Value],
         dialect: crate::config::SpiceDialect,
         bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
+    ) -> Result<CollectedNoiseSources, SimulationError> {
+        Self::collect_noise_schedule(circuit, dc_solution, dialect, bjt_snapshots, false)
+    }
+
+    fn collect_noise_schedule(
+        circuit: &CircuitData,
+        dc_solution: &[Value],
+        dialect: crate::config::SpiceDialect,
+        bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
+        frequency_sweep: bool,
     ) -> Result<CollectedNoiseSources, SimulationError> {
         Self::validate_resistor_noise_storage(circuit)?;
         let mut noise_sources = Vec::new();
@@ -2812,7 +2859,7 @@ impl Engine {
 
         // The large-signal expression carries the bias current. AC=, when
         // present, selects the thermal conductance as for a scalar resistor.
-        for resistor in circuit.behavioral_resistors.values() {
+        for (&index, resistor) in &circuit.behavioral_resistors {
             let control = &resistor.conductance;
             let name = &control.name;
             if !resistor.noise.enabled || circuit.device_is_noiseless(name) {
@@ -2823,21 +2870,33 @@ impl Engine {
             if np == nn {
                 continue;
             }
-            if control.is_frequency_dependent() && resistor.ac_resistance.is_none() {
-                return Err(SimulationError::Circuit(format!(
-                    "Resistor '{name}' has a frequency-dependent resistance: specify AC= for thermal noise or NOISY=0"
-                )));
-            }
-            let g = control
-                .clone()
-                .evaluate(dc_solution, circuit.small_signal_time)
-                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-            let small_signal_g = resistor.ac_resistance.map_or(g, Value::recip);
-            let Some(resistance) = Self::noise_resistance_from_conductance(name, small_signal_g)?
-            else {
-                continue;
+            let bias_conductance = || {
+                let mut control = control.clone();
+                control.set_frequency(0.);
+                control
+                    .evaluate(dc_solution, circuit.small_signal_time)
+                    .map_err(|error| SimulationError::Circuit(error.to_string()))
             };
-            let mut thermal = NoiseSource::thermal(name.clone(), np, nn, resistance);
+            let mut thermal = if let Some(ac) = resistor.ac_resistance {
+                NoiseSource::thermal(name.clone(), np, nn, ac)
+            } else if control.is_frequency_dependent() {
+                if !frequency_sweep {
+                    return Err(SimulationError::Circuit(format!(
+                        "Resistor '{name}' has a frequency-dependent resistance: specify AC= for thermal noise or NOISY=0"
+                    )));
+                }
+                // A frequency-dependent R may have no value at zero Hz.
+                // Fill its thermal parameter only at an actual sweep point.
+                let mut source = NoiseSource::thermal(name.clone(), np, nn, Value::NAN);
+                source.ac_resistor = Some(ResistorAcNoise::FrequencyDependent(index));
+                source
+            } else {
+                let Some(r) = Self::noise_resistance_from_conductance(name, bias_conductance()?)?
+                else {
+                    continue;
+                };
+                NoiseSource::thermal(name.clone(), np, nn, r)
+            };
             thermal.temperature_offset = resistor.noise.temperature_offset;
             if let Some(temperature) = resistor.noise.absolute_temperature {
                 absolute_temperatures.insert(thermal.identity.clone(), temperature);
@@ -2846,7 +2905,7 @@ impl Engine {
             if let Some(flicker) = resistor.noise.flicker
                 && flicker.coefficient != 0.
             {
-                let current = g
+                let current = bias_conductance()?
                     * (Self::noise_node_voltage(dc_solution, np)
                         - Self::noise_node_voltage(dc_solution, nn));
                 if current != 0. || flicker.af <= 0. {
@@ -2898,7 +2957,7 @@ impl Engine {
                     ))
                 })?;
             let mut source = NoiseSource::thermal(name.clone(), np, nn, resistance);
-            source.ac_series = Some((row, resistance));
+            source.ac_resistor = Some(ResistorAcNoise::Series(row, resistance));
             let source_temperature = circuit.resistor_branches.noise_temperature(i, 0.0);
             if let Some(temperature) = circuit.resistor_branches.absolute_noise_temperatures[i] {
                 absolute_temperatures.insert(source.identity.clone(), temperature);
@@ -2932,7 +2991,7 @@ impl Engine {
                         current,
                     )
                     .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(name, "FN"));
-                    source.ac_series = Some((row, resistance));
+                    source.ac_resistor = Some(ResistorAcNoise::Series(row, resistance));
                     source.parameter_exponent = binary_scale;
                     noise_sources.push(source);
                 }
@@ -3507,7 +3566,13 @@ impl Engine {
             elementary_absolute_temperatures,
             correlated: mut correlated_noise_sources,
             private_bjts,
-        } = Self::try_collect_noise_sources(&circuit, &dc_solution, engine.config.spice_dialect)?;
+        } = Self::collect_noise_schedule(
+            &circuit,
+            &dc_solution,
+            engine.config.spice_dialect,
+            &[],
+            true,
+        )?;
         #[cfg(behavioral_kernels)]
         engine.install_noise_kernels(&mut noise_sources)?;
         Self::configure_noise_physical_constants(
@@ -3764,7 +3829,13 @@ impl Engine {
                 }
                 let source_temperature =
                     Self::elementary_noise_temperature(temperature, absolute_temperature);
-                let si = Self::evaluated_noise_density(source, freq, source_temperature)?;
+                let si = Self::frequency_noise_density(
+                    circuit,
+                    &dc_solution,
+                    source,
+                    freq,
+                    source_temperature,
+                )?;
                 let output_v2 = if si > 0.0 {
                     let transfer = Self::elementary_noise_transfer(transfer_solution, source);
                     Self::transferred_noise_density(&source.identity, si, transfer, freq)?
@@ -5013,12 +5084,59 @@ R2 out 0 1k
     }
 
     #[test]
+    fn frequency_resistor_contributes_thermal_noise_at_each_sweep_point() {
+        let parallel = xyce_frequency_resistor_netlist(
+            "live FREQ noise transfer\n\
+             .PARAM RUNTIME_R={FREQ}\n\
+             RNOISE out 0 1k\n\
+             RF out 0 {RUNTIME_R}\n\
+             .END\n",
+        );
+        let series = xyce_frequency_resistor_netlist(
+            "live FREQ port-noise transfer\n\
+             .PARAM RUNTIME_R={FREQ}\n\
+             VPORT p 0 0\n\
+             RNOISE n 0 1k\n\
+             RF n p {RUNTIME_R}\n\
+             .END\n",
+        );
+        let frequencies = [10., 100., 10_000.];
+        let engine = xyce_engine();
+        let voltage = engine
+            .run_noise(&parallel, 1, &frequencies, 300.15)
+            .unwrap();
+        let current = engine
+            .run_port_noise_correlation_with_abort(
+                &series,
+                &["VPORT".into()],
+                &frequencies,
+                300.15,
+                &crate::NoAbort,
+            )
+            .unwrap();
+        let four_kt = 4. * crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * 300.15;
+        for (i, r) in frequencies.into_iter().enumerate() {
+            let z = 1000. * r / (1000. + r);
+            let expected_v2 = four_kt * z;
+            let expected_i2 = four_kt / (1000. + r);
+            let rf = voltage[i]
+                .contributions
+                .iter()
+                .find(|source| source.identity.device.eq_ignore_ascii_case("RF"))
+                .unwrap();
+            assert!((rf.output_contribution / (four_kt * z * z / r) - 1.).abs() < 1e-9);
+            assert!((voltage[i].output_noise_density / expected_v2 - 1.).abs() < 1e-9);
+            assert!((current[i].current_correlation[0][0].re / expected_i2 - 1.).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn noise_refreshes_frequency_dependent_behavioral_conductance() {
         let netlist = xyce_frequency_resistor_netlist(
             "live FREQ noise transfer\n\
              .PARAM RUNTIME_R={FREQ}\n\
              RNOISE out 0 1k\n\
-             RF out 0 {RUNTIME_R}\n\
+             RF out 0 {RUNTIME_R} NOISY=0\n\
              .END\n",
         );
         let results = xyce_engine()
@@ -5038,7 +5156,7 @@ R2 out 0 1k
              .PARAM RUNTIME_R={FREQ}\n\
              VPORT p 0 0\n\
              RNOISE n 0 1k\n\
-             RF n p {RUNTIME_R}\n\
+             RF n p {RUNTIME_R} NOISY=0\n\
              .END\n",
         );
         let results = xyce_engine()

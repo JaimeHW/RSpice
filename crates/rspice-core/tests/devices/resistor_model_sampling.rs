@@ -42,8 +42,7 @@ fn behavioral_resistor_ac_replaces_direct_conductance_and_retains_control_partia
             .unwrap();
     let err = engine
         .build_circuit(&invalid)
-        .err()
-        .expect("invalid override")
+        .expect_err("invalid override")
         .to_string();
     assert!(err.contains("R1") && err.contains("AC"), "{err}");
 }

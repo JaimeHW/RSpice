@@ -225,7 +225,13 @@ impl Engine {
             elementary_absolute_temperatures,
             correlated: mut correlated_noise_sources,
             private_bjts,
-        } = Self::try_collect_noise_sources(&circuit, &dc_solution, self.config.spice_dialect)?;
+        } = Self::collect_noise_schedule(
+            &circuit,
+            &dc_solution,
+            self.config.spice_dialect,
+            &[],
+            true,
+        )?;
         Self::configure_noise_physical_constants(
             &mut noise_sources,
             &mut correlated_noise_sources,
@@ -523,7 +529,13 @@ impl PortNoiseLinearization {
             }
             let source_temperature =
                 Engine::elementary_noise_temperature(self.temperature, absolute_temperature);
-            let density = Engine::evaluated_noise_density(source, frequency, source_temperature)?;
+            let density = Engine::frequency_noise_density(
+                circuit,
+                &self.bias,
+                source,
+                frequency,
+                source_temperature,
+            )?;
             if density == 0.0 {
                 continue;
             }

@@ -618,6 +618,17 @@ impl NoiseSourceIdentity {
     }
 }
 
+/// Resistor noise that depends on the AC formulation or active frequency.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ResistorAcNoise {
+    /// One-based AC constitutive equation and its RHS scale per ampere
+    /// for branch-form resistors and switches. The spectrum stays in
+    /// current units even when the scaled equation has voltage units.
+    Series(usize, Value),
+    /// Index of the conductance law to sample at the active frequency.
+    FrequencyDependent(usize),
+}
+
 /// A noise source in the circuit
 #[derive(Debug, Clone)]
 pub struct NoiseSource {
@@ -629,10 +640,7 @@ pub struct NoiseSource {
     pub node_pos: usize,
     /// Node where noise current is injected (-)
     pub node_neg: usize,
-    /// One-based AC constitutive equation and its RHS scale per ampere
-    /// for branch-form resistors and switches. The spectrum stays in
-    /// current units even when the scaled equation has voltage units.
-    pub(crate) ac_series: Option<(usize, Value)>,
+    pub(crate) ac_resistor: Option<ResistorAcNoise>,
     /// Spectral parameter: R for thermal, I for shot, or the flicker
     /// coefficient before applying `parameter_exponent`.
     pub parameter: Value,
@@ -786,7 +794,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -809,7 +817,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -852,7 +860,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -876,7 +884,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -933,7 +941,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -961,7 +969,7 @@ impl NoiseSource {
             bsim4_flicker: Some(std::sync::Arc::new(model)),
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -989,7 +997,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: Some(std::sync::Arc::new(model)),
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -1024,7 +1032,7 @@ impl NoiseSource {
             bsim4_flicker: None,
             bsim3_flicker: None,
             spectrum: None,
-            ac_series: None,
+            ac_resistor: None,
         }
     }
 
@@ -1034,15 +1042,21 @@ impl NoiseSource {
     /// `Self::try_spectral_density` so it becomes a typed failure rather
     /// than an apparently inactive source.
     pub fn spectral_density(&self, frequency: Value, temperature: Value) -> Value {
+        self.density_at(frequency, temperature, self.parameter)
+    }
+
+    // For a resistor whose expression reads FREQ, the caller supplies
+    // the resistance at this point. All other laws use their held state.
+    fn density_at(&self, frequency: Value, temperature: Value, resistance: Value) -> Value {
         match self.noise_type {
             NoiseSourceType::Thermal => {
                 // Thermal noise: Si = 4kT/R (current noise spectral density)
                 // at the instance temperature, ngspice nevalsrc.c THERMNOISE:
                 // 4k·(CKTtemp + dtemp)·g.
-                if self.parameter > 0.0 {
+                if resistance > 0.0 {
                     4.0 * self.physical_constants.boltzmann
                         * (temperature + self.temperature_offset)
-                        / self.parameter
+                        / resistance
                 } else {
                     Value::NAN
                 }
@@ -1114,6 +1128,15 @@ impl NoiseSource {
         frequency: Value,
         temperature: Value,
     ) -> Result<Value, NoiseEvaluationError> {
+        self.try_density_at(frequency, temperature, self.parameter)
+    }
+
+    pub(crate) fn try_density_at(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        resistance: Value,
+    ) -> Result<Value, NoiseEvaluationError> {
         if self.noise_type == NoiseSourceType::Thermal {
             let source_temperature = temperature + self.temperature_offset;
             if !temperature.is_finite()
@@ -1126,7 +1149,7 @@ impl NoiseSource {
                 ));
             }
         }
-        let density = self.spectral_density(frequency, temperature);
+        let density = self.density_at(frequency, temperature, resistance);
         if !density.is_finite() {
             return Err(NoiseEvaluationError::NonFiniteDensity);
         }
