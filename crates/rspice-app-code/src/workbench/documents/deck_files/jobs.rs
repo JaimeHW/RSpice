@@ -131,8 +131,10 @@ impl<T: Send + 'static> Job<T> {
             #[cfg(any(test, feature = "test-support"))]
             let block = BLOCK.take();
             #[cfg(any(test, feature = "test-support"))]
+            let held = block.is_some();
+            #[cfg(any(test, feature = "test-support"))]
             let memory = super::super::deck_memory::assumed_machine_memory();
-            queue(Box::new(move || {
+            let work: Work = Box::new(move || {
                 #[cfg(any(test, feature = "test-support"))]
                 {
                     super::super::deck_memory::assume_machine_memory_here(memory);
@@ -142,8 +144,32 @@ impl<T: Send + 'static> Job<T> {
                 }
                 let result = flag.check().and_then(|()| task(flag));
                 let _ = send.send(result);
-            }))
-            .map_err(|_| JobError::Busy)?;
+            });
+            // A job a test holds waits on its own thread: held on one of the
+            // workers every test in the process shares, it would leave the
+            // other tests' jobs no worker and, once the queue fills, refuse
+            // them as busy.
+            #[cfg(any(test, feature = "test-support"))]
+            let work = if held {
+                std::thread::Builder::new()
+                    .name("deck-io-held".to_owned())
+                    .spawn(move || {
+                        work();
+                        // Woken as a worker wakes the frame after its job.
+                        if let Some(wake) = super::DECK_READ_WAKER.get() {
+                            wake();
+                        }
+                    })
+                    .map_err(|_| JobError::Busy)?;
+                None
+            } else {
+                Some(work)
+            };
+            #[cfg(not(any(test, feature = "test-support")))]
+            let work = Some(work);
+            if let Some(work) = work {
+                queue(work).map_err(|_| JobError::Busy)?;
+            }
         } else {
             let _ = send.send(task(flag));
         }
