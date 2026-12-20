@@ -285,7 +285,28 @@ impl NgspiceChargeTruncationContext {
             // A step grows at most twofold. Also limit the proposed next
             // interval, avoiding a rejection on every smooth growth step.
             if change * self.dt > 0.25 * budget && budget > 0. {
-                return Some(limit.min((self.dt * budget / change).sqrt()));
+                let mut width = (self.dt * budget / change).sqrt();
+                // On an accelerating ramp away from zero, the next interval
+                // ends at a larger charge. Freezing its relative scale at
+                // this interval's tiny endpoint makes a forced landing near
+                // zero hold back the next several steps. Once the trial fits
+                // its own budget, use the same curvature to predict
+                // |q| + h|q'| + h²|q''|/2 for growth only. Solve the resulting
+                // quadratic (1-4rel) h² <= width² + 2kh. The next trial still
+                // has to meet the budget at its actual endpoint.
+                if width >= self.dt
+                    && samples.q_curr.abs() > samples.q_prev.abs()
+                    && samples.cq_curr.abs() > samples.cq_prev.abs()
+                    && samples.q_curr.signum() == samples.cq_curr.signum()
+                {
+                    let remaining = 1. - 4. * rel;
+                    if remaining <= 0. {
+                        return Some(limit);
+                    }
+                    let k = 4. * rel * samples.cq_curr.abs() * self.dt / change;
+                    width = (k + (k * k + remaining * width * width).sqrt()) / remaining;
+                }
+                return Some(limit.min(width));
             }
         }
         Some(limit)

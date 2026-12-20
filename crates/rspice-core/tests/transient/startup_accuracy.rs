@@ -180,3 +180,34 @@ fn restarting_on_an_accepted_rc_step_keeps_the_interpolation_control() {
         "resumed RC at 1ns: {v}"
     );
 }
+
+#[test]
+fn small_rc_and_rl_decays_keep_the_absolute_error_budget() {
+    // Start at 100 times VNTOL or ABSTOL. Near one time constant, a
+    // tenfold relaxation of the absolute term can dominate interpolation.
+    for (card, initial, absolute) in [
+        ("C1 a 0 1p IC=100u", 1e-4, 1e-6),
+        ("L1 a 0 1u IC=100p", 1e-10, 1e-12),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "* small decay\n{card}\nR1 a 0 1k\n.tran 0 1m UIC\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, STOP, STOP / 1024.)
+            .unwrap();
+        let values = if card.starts_with('C') {
+            result.try_voltage_waveform_named("a").unwrap()
+        } else {
+            result.try_branch_current_waveform_named("L1").unwrap()
+        };
+        let j = result.time.partition_point(|t| *t < TAU);
+        let w = (TAU - result.time[j - 1]) / (result.time[j] - result.time[j - 1]);
+        let at_tau = values[j - 1] + w * (values[j] - values[j - 1]);
+        let want = initial * (-1.0_f64).exp();
+        assert!(
+            (at_tau - want).abs() <= 0.02 * want + absolute,
+            "{card} at tau: {at_tau:e} vs {want:e}"
+        );
+    }
+}
