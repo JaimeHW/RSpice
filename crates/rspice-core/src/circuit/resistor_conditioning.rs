@@ -55,6 +55,7 @@ struct SwitchLink {
     p: NodeId,
     n: NodeId,
     strong: Value,
+    weak: Value,
 }
 
 impl SwitchLink {
@@ -63,6 +64,7 @@ impl SwitchLink {
             p,
             n,
             strong: on.min(off).recip(),
+            weak: on.max(off).recip(),
         }
     }
 }
@@ -182,6 +184,12 @@ impl CircuitData {
             .collect()
     }
 
+    fn has_controlled_loads(&self) -> bool {
+        !self.vccs.names.is_empty()
+            || !self.cccs.names.is_empty()
+            || !self.behavioral_sources.current_sources.is_empty()
+    }
+
     // Evaluating g * (Vp - Vn) loses about g * ulp(V) at common
     // mode V, even without a weak diagonal stamp. Compare |I| / |V|
     // with conductance using this analysis's independent drives.
@@ -196,7 +204,10 @@ impl CircuitData {
     ) -> Result<(), SimulationError> {
         let drives = &self.voltage_sources;
         let loads = &self.current_sources;
-        if drives.is_empty() || (loads.is_empty() && matches!(excitation, Excitation::Ac)) {
+        let controlled = self.has_controlled_loads();
+        if !controlled
+            && (drives.is_empty() || (loads.is_empty() && matches!(excitation, Excitation::Ac)))
+        {
             return Ok(());
         }
         let (voltages, currents) = match excitation {
@@ -207,7 +218,9 @@ impl CircuitData {
         scan_magnitudes(voltages, abort, |v| voltage = voltage.max(v))?;
         // An ordinary build can also be reused for a transient. Include
         // known levels once here instead of revisiting the topology at steps.
-        if matches!(excitation, Excitation::Dc { sweep: None, .. }) && !loads.is_empty() {
+        if matches!(excitation, Excitation::Dc { sweep: None, .. })
+            && (!loads.is_empty() || controlled)
+        {
             for spec in drives.source_specs.iter().flatten() {
                 waveform_levels(spec, abort, |v| voltage = voltage.max(v.abs()))?;
             }
@@ -234,6 +247,39 @@ impl CircuitData {
                 swept_load = Some((index, load));
             } else {
                 scan_magnitudes(points, abort, |v| voltage = voltage.max(v))?;
+            }
+        }
+        if controlled {
+            // A G source can put its transconductance directly on a weak
+            // diagonal. An arbitrary current law may approach zero, so
+            // also budget the roundoff of the common-mode voltage against
+            // ABSTOL, as for an independent sweep through zero. Do not
+            // evaluate behavioral programs speculatively during planning.
+            let floor = match excitation {
+                Excitation::Dc { current_abstol, .. } => {
+                    load_scale(0., current_abstol) / voltage.max(1.)
+                }
+                Excitation::Ac => Value::INFINITY,
+            };
+            let mut record = |p: usize, n: usize, weak: Value| {
+                if p != n && at_risk(max, weak) {
+                    weakest.resize(self.num_nodes() + 1, Value::INFINITY);
+                    *min = min.min(weak);
+                    weakest[p] = weakest[p].min(weak);
+                    weakest[n] = weakest[n].min(weak);
+                }
+            };
+            let g = &self.vccs;
+            for (i, &gm) in g.transconductances.iter().enumerate() {
+                if gm != 0. && gm.is_finite() {
+                    record(g.node_pos[i], g.node_neg[i], gm.abs().min(floor));
+                }
+            }
+            for source in &self.behavioral_sources.current_sources {
+                record(source.node_pos, source.node_neg, floor);
+            }
+            for (&p, &n) in self.cccs.node_pos.iter().zip(&self.cccs.node_neg) {
+                record(p, n, floor);
             }
         }
         if voltage == 0.0 {
@@ -356,6 +402,9 @@ impl CircuitData {
             if link.strong.is_finite() {
                 max = max.max(link.strong);
             }
+            if link.weak > 0. && link.p != link.n {
+                min = min.min(link.weak);
+            }
         }
         if max == 0. {
             return Ok(());
@@ -399,7 +448,7 @@ impl CircuitData {
             }
         }
 
-        for (i, &SwitchLink { p, n, strong }) in switches.iter().enumerate() {
+        for (i, &SwitchLink { p, n, strong, .. }) in switches.iter().enumerate() {
             if p != 0 && n != 0 && p != n && strong.is_finite() && at_risk(strong, min) {
                 let index = r.len() + i;
                 links.entry(p).or_default().push(index);
@@ -423,11 +472,23 @@ impl CircuitData {
             .keys()
             .copied()
             .filter(|&n| !held[n] && at_risk(max, weakest[n]))
+            .map(|n| (n, weakest[n], None))
             .collect();
-        starts.sort_unstable_by(|&a, &b| weakest[a].total_cmp(&weakest[b]));
+        // The same switch cannot simultaneously be the weak OFF load
+        // and the strong ON link. Carry its identity while propagating
+        // leakage risk through all *other* strong edges.
+        for (i, sw) in switches.iter().enumerate() {
+            if sw.p != sw.n && sw.weak > 0. && at_risk(max, sw.weak) {
+                for node in [sw.p, sw.n] {
+                    if !held[node] && links.contains_key(&node) {
+                        starts.push((node, sw.weak, Some(r.len() + i)));
+                    }
+                }
+            }
+        }
+        starts.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
         let mut stack = Vec::new();
-        for start in starts {
-            let weak = weakest[start];
+        for (start, weak, origin) in starts {
             stack.push(start);
             while let Some(node) = stack.pop() {
                 let Some(edges) = links.remove(&node) else {
@@ -437,6 +498,11 @@ impl CircuitData {
                     return Err(SimulationError::Aborted);
                 }
                 for index in edges {
+                    if Some(index) == origin {
+                        // A different weak load may still need this edge.
+                        links.entry(node).or_default().push(index);
+                        continue;
+                    }
                     let (p, n, g) = if index < r.len() {
                         let stamp = r.stamps[index];
                         (stamp.pp.row, stamp.nn.row, conductances[index].abs())
@@ -492,7 +558,9 @@ impl CircuitData {
             if p == 0
                 || n == 0
                 || p == n
-                || (self.voltage_sources.is_empty() && !self.has_global_shunt())
+                || (self.voltage_sources.is_empty()
+                    && !self.has_global_shunt()
+                    && !self.has_controlled_loads())
             {
                 return Ok(());
             }
@@ -516,6 +584,7 @@ impl CircuitData {
         if r.len() > 1
             || !switches.is_empty()
             || !self.current_sources.is_empty()
+            || self.has_controlled_loads()
             || self.global_shunt_conductance != self.large_signal_shunt_conductance
         {
             self.vulnerable_links(Excitation::Ac, &switches, &mut held, &mut promote, abort)?;

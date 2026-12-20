@@ -103,3 +103,65 @@ fn a_weak_load_can_promote_a_current_controlled_switch() {
         .unwrap();
     assert!((ac.currents[i].re - 5e-11).abs() < 1e-14);
 }
+
+#[test]
+fn weak_switches_are_loads_on_a_strong_resistor_link() {
+    for (ctrl, resistance) in [("0", 1e12), ("vin", 1e8)] {
+        let deck = Netlist::parse(&format!(
+            "* weak switched arms\nV1 vin 0 12 AC 1\nS1 vin a {ctrl} 0 sw\nS3 b 0 {ctrl} 0 sw\n\
+             R2 a b 1n\n.model sw SW(Ron=100Meg Roff=1T Vt=5)\n.op\n.ac lin 1 1k 1k\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&deck).unwrap();
+        assert!(
+            (op.try_voltage_named("b").unwrap() - 6.).abs() < 1e-5,
+            "{ctrl}"
+        );
+        assert!((op.branch_current_named("R2").unwrap() - 6. / resistance).abs() < 1e-13);
+        let ac = engine.run_ac(&deck, &[1e3]).unwrap().pop().unwrap();
+        let n = ac
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("b"))
+            .unwrap();
+        assert!((ac.voltages[n].re - 0.5).abs() < 1e-5 && ac.voltages[n].im.abs() < 1e-12);
+    }
+}
+
+#[test]
+fn dependent_loads_preserve_current_balance_across_a_strong_link() {
+    for sign in [1., -1.] {
+        let source = format!("V1 vin 0 {sign}");
+        let constant = format!("B1 a 0 I={sign}n");
+        let independent = format!("I1 a 0 {sign}n");
+        for load in [
+            &*independent,
+            "G1 a 0 vin 0 1n",
+            &*constant,
+            "B1 a 0 I=1n*V(vin)",
+            "B1 a 0 I=1n*V(a)",
+        ] {
+            for reverse in [false, true] {
+                let mut elements = [&source, "R2 vin a 1n", load];
+                if reverse {
+                    elements.reverse();
+                }
+                let deck = Netlist::parse(&format!(
+                    "* controlled load\n{}\n.save V(a) I(V1) I(R2)\n.op\n.end",
+                    elements.join("\n")
+                ))
+                .unwrap();
+                let result = Engine::default().run_dc_op(&deck).unwrap();
+                let expected = sign * 1e-9;
+                let source_current = result.branch_current_named("V1").unwrap();
+                assert!(
+                    (source_current + expected).abs() < 1e-13,
+                    "{load} I(V1)={source_current:e}"
+                );
+                let link = result.branch_current_named("R2").unwrap();
+                assert!((link - expected).abs() < 1e-13, "{load} I(R2)={link:e}");
+            }
+        }
+    }
+}
