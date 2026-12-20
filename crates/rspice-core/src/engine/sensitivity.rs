@@ -752,7 +752,7 @@ impl Engine {
             .then(|| (device_name.to_string(), param_name.to_string()))
     }
 
-    fn apply_device_parameter_overrides_with_abort(
+    pub(super) fn apply_device_parameter_overrides_with_abort(
         netlist: &mut Netlist,
         overrides: &[(String, String, Value)],
         abort: &dyn AbortSignal,

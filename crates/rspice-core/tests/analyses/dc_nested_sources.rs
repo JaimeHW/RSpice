@@ -178,3 +178,75 @@ fn a_second_outer_temperature_sweep_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn an_outer_coordinate_never_evaluates_a_partial_parameter_pair() {
+    // b = 1 is invalid with the authored a, and valid at every requested a.
+    // Replaying for the outer resistor alone must not evaluate that pair either.
+    for (axes, inner_source) in [
+        ("V1 1 2 1 a 3 4 1 b 1 2 1", true),
+        ("a 3 4 1 R1 1k 2k 1k b 1 2 1", false),
+    ] {
+        for restart in ["", " restart=yes"] {
+            let netlist = Netlist::parse(&format!(
+                "all bindings together\n.param a=1 b=2\nV1 in 0 0\n\
+                 V2 out 0 {{1/(b-a)}}\nR1 out 0 1k\n.dc {axes}{restart}\n.end\n"
+            ))
+            .unwrap();
+            let result = run_card(&netlist).unwrap();
+            assert_eq!(result.points.len(), 8);
+            for row in 0..8 {
+                let b = result.axis_value(0, row).unwrap();
+                let a = result
+                    .axis_value(if inner_source { 1 } else { 2 }, row)
+                    .unwrap();
+                let expected = 1.0 / (b - a);
+                assert!((node(&result, row, "out") - expected).abs() < 1e-12);
+                if inner_source {
+                    assert_eq!(node(&result, row, "in"), result.axis_value(2, row).unwrap());
+                } else {
+                    let r = result.axis_value(1, row).unwrap();
+                    let i = result.points[row]
+                        .result
+                        .branch_current_named("V2")
+                        .unwrap();
+                    assert!((i + expected / r).abs() < 1e-12);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_outer_temperature_enters_the_same_parse_as_outer_parameters() {
+    let netlist = Netlist::parse(
+        "thermal pair\n.param a=10\nV1 in 0 0\nV2 out 0 {1/(temper-a)}\n\
+         R1 out 0 1k\n.dc V1 1 2 1 a 3 4 1 temper 10 20 10\n.end\n",
+    )
+    .unwrap();
+    let result = run_card(&netlist).unwrap();
+    assert_eq!(result.points.len(), 8);
+    for row in 0..8 {
+        let t = result.axis_value(0, row).unwrap();
+        let a = result.axis_value(1, row).unwrap();
+        assert!((node(&result, row, "out") - 1.0 / (t - a)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn temperature_aliases_cannot_sweep_the_primary_temperature_again() {
+    for axes in [
+        "temp 1 2 1 temper 10 20 10",
+        "temper 1 2 1 V1 0 1 1 temp 10 20 10",
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "temperature repeated\nV1 in 0 1\nR1 in 0 1k\n.dc {axes}\n.end\n"
+        ))
+        .unwrap();
+        let error = run_card(&netlist).unwrap_err();
+        assert!(
+            error.to_string().contains("temperature only once"),
+            "{error}"
+        );
+    }
+}

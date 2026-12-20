@@ -2204,7 +2204,7 @@ fn forget_deferred_params(deferred_params: &mut Vec<(String, String)>, aliases: 
         .retain(|(name, _)| !aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)));
 }
 
-fn apply_temperature_scalars(netlist: &mut Netlist, temp_c: Value) {
+pub(super) fn apply_temperature_scalars(netlist: &mut Netlist, temp_c: Value) {
     netlist.options.temp = Some(temp_c);
     netlist.params.set_circuit_temperature(temp_c);
     if let Some(coordinate) = &mut netlist.spectre_statistical_coordinate {
