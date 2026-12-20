@@ -248,8 +248,17 @@ fn the_generated_netlist_row_names_the_test_when_there_are_several_and_opens_its
         .active_plan_name()
         .as_str()
         .to_owned();
-    let row = format!("Generated netlist · {test}");
-    assert_eq!(rows(&replay.frames(Vec::new())), [row.clone()]);
+    // The new test's netlist is refused, so the page keeps the last build
+    // and the row says so after the test's name, as its tab does.
+    let named = rows(&replay.frames(Vec::new()));
+    let [row] = &named[..] else {
+        panic!("one row for the generated netlist: {named:?}");
+    };
+    assert!(
+        row.starts_with(&format!("Generated netlist · {test}")),
+        "{row}"
+    );
+    let row = row.clone();
 
     let state = &mut replay.app.state;
     rspice_app_code::workbench::chrome::document_bar::code::close_netlist_generated(

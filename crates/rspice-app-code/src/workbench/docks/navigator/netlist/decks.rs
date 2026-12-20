@@ -17,6 +17,7 @@ use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
 use crate::workbench::code::commands::SourceCommand;
 use crate::workbench::documents::netlist_document::NetlistTab;
+use crate::workbench::state::workbench_session::DocumentStanding;
 
 /// What a row of the list opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +45,12 @@ pub(super) struct Row {
     pub(super) unsaved: bool,
     /// The row's netlist is the one in front.
     pub(super) selected: bool,
-    /// What the row says on hover: where the deck's file is.
+    /// Whether the generated netlist shows what the design would build now,
+    /// marked in its padlock's place as its tab marks it; a deck is always
+    /// current.
+    pub(super) standing: DocumentStanding,
+    /// What the row says on hover: where the deck's file is, or why the
+    /// generated netlist shows the build it shows.
     pub(super) tooltip: Option<String>,
     /// What a screen reader names the row: its name and its state.
     pub(super) spoken: String,
@@ -271,15 +277,34 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
         } else {
             format!("{generated} · {}", catalog.active_plan_name().as_str())
         };
+        // The row stands as the tab does: the last build kept, or a build
+        // under way, says so in its padlock's place and on hover.
+        let standing = crate::workbench::surfaces::netlist::generated_standing(
+            parts.model,
+            parts.building,
+            messages,
+        );
+        let (tooltip, spoken) = match &standing {
+            DocumentStanding::Current => (None, label.clone()),
+            DocumentStanding::Kept { why } => (
+                Some(why.clone()),
+                messages.format(MessageId::DocumentTabKeptSpoken, &[("name", &label)]),
+            ),
+            DocumentStanding::Updating { why } => (
+                Some(why.clone()),
+                messages.format(MessageId::DocumentTabUpdatingSpoken, &[("name", &label)]),
+            ),
+        };
         rows.push(Row {
             target: RowTarget::Generated,
-            spoken: label.clone(),
+            spoken,
             label,
             meta: None,
             missing: false,
             unsaved: false,
             selected: netlist.front.shows_generated() && !netlist.shows_nothing(),
-            tooltip: None,
+            standing,
+            tooltip,
             folder: None,
         });
     }
@@ -336,6 +361,7 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
             missing,
             unsaved,
             selected: front == Some(deck.id),
+            standing: DocumentStanding::Current,
             folder: path
                 .as_deref()
                 .and_then(std::path::Path::parent)
@@ -403,7 +429,8 @@ fn list_rows(
                 meta: row.meta.as_deref(),
                 meta_tone: row.missing.then(|| Tokens::get(ui.ctx()).color.warn),
                 // The generated netlist's padlock is drawn over the row: it
-                // reads, and cannot be edited.
+                // reads, and cannot be edited. A kept or updating build's
+                // mark stands in its place.
                 icon: match row.target {
                     RowTarget::Generated => None,
                     RowTarget::Deck(_) => Some(WorkbenchIcon::File),
@@ -430,15 +457,24 @@ fn list_rows(
                     + NETLIST_OUTLINE_ICON_SIZE * 0.5,
                 rect.center().y,
             );
-            Icon::Lock.paint(
-                ui.painter(),
-                egui::Rect::from_center_size(center, egui::Vec2::splat(NETLIST_OUTLINE_ICON_SIZE)),
-                if row.selected {
-                    t.color.text
-                } else {
-                    t.color.text_dim
-                },
-            );
+            let lead =
+                egui::Rect::from_center_size(center, egui::Vec2::splat(NETLIST_OUTLINE_ICON_SIZE));
+            let ink = if row.selected {
+                t.color.text
+            } else {
+                t.color.text_dim
+            };
+            match &row.standing {
+                DocumentStanding::Current => Icon::Lock.paint(ui.painter(), lead, ink),
+                DocumentStanding::Kept { .. } => crate::ui::widgets::paint_problem_mark(
+                    ui.painter(),
+                    lead,
+                    crate::ui::widgets::Problem::Warning,
+                ),
+                DocumentStanding::Updating { .. } => {
+                    crate::ui::widgets::paint_busy_mark_in(ui.painter(), lead, t.color.text_faint);
+                }
+            }
         }
         if row.unsaved {
             // The unsaved dot a tab holding edits shows, at the row's end.

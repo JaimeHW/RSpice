@@ -60,6 +60,8 @@ pub(crate) struct NetlistNavigator<'a> {
     pub(crate) open_documents:
         &'a mut std::collections::HashSet<crate::workbench::state::WorkspaceDocumentId>,
     pub(crate) runs: &'a mut RunsState,
+    /// Whether a build of the Generated netlist is under way.
+    pub(crate) building: bool,
     pub(crate) filter: &'a str,
     pub(crate) messages: MessageCatalog,
 }

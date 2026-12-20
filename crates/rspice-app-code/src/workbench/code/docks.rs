@@ -55,6 +55,7 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             outline_collapsed: &mut cx.state.netlist_outline_collapsed,
             open_documents: &mut cx.state.netlist_open_documents,
             runs: cx.runs,
+            building: cx.state.generated.under_way(),
             filter: cx.wb.navigator_filter(),
             messages,
         },
