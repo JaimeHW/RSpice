@@ -4,7 +4,7 @@
 //! differs. The command tables in both manuals come from Clap.
 //! `RSPICE_WRITE_SUPPORT_TABLE=1` regenerates both tables and the gaps.
 
-use super::{AnalysisKind, PZ_STUDY, WORKFLOW_GAPS, execution_support, study_support};
+use super::{AnalysisKind, HDL_RUN, PZ_STUDY, WORKFLOW_GAPS, execution_support, study_support};
 
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
 const BEGIN: &str = "<!-- capability gaps: written from `rspice capabilities` by \
@@ -72,6 +72,7 @@ fn gaps() -> String {
         .collect::<Vec<_>>();
     lines.push(format!("- `study_files` (partial): {}", study_support()));
     lines.push(format!("- `pz-study` (partial): {PZ_STUDY}"));
+    lines.push(format!("- `hdl run` (partial): {HDL_RUN}"));
     lines.extend(
         WORKFLOW_GAPS
             .iter()

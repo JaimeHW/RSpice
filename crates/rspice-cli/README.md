@@ -31,6 +31,7 @@ models compiled into this binary. For a deck's own model definitions, use
 | Command | Purpose |
 | :--- | :--- |
 | `run` | Run a SPICE simulation |
+| `hdl` | Run standalone digital Verilog testbenches |
 | `pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `health` | Probe backend liveness or numerical readiness |
 | `capabilities` | Describe available CLI execution routes and result representations |
@@ -101,7 +102,8 @@ Without a `.control` block, `run` executes every physical analysis card in
 authored order and then the transient post-processors. A deck that authors no
 analysis runs a DC operating point. A title alone, a standalone HDL module and
 an unclosed control block are input errors (exit 65). Load HDL with `.hdl`
-inside a SPICE deck. A required analysis unavailable in this build (for
+inside a SPICE deck or use [`hdl run`](#standalone-verilog-hdl-run) for a
+digital testbench. A required analysis unavailable in this build (for
 example, `.HBAC`) stops the entire run before solving any sibling analysis,
 variant or coordinate (exit 69). `check` reports the card as a warning and
 `check --strict` exits 2.
@@ -1074,6 +1076,63 @@ Programmatic callers use `Engine::run_pz_study` or
 `Engine::run_pz_study_with_abort` with the authored card and a
 `rspice_core::analysis::pole_zero::PzMethod`.
 
+## Standalone Verilog (`hdl run`)
+
+Run these examples in [the fixture directory](tests/fixtures/cli_release).
+The [self-test](tests/fixtures/cli_release/selftest.v) drives a wire high and
+checks the sampled value. The direct and file-list forms elaborate the same
+top module and use the same seed.
+
+```sh
+rspice hdl run --top selftest -I . design.v selftest.v --seed 9 --summary -
+rspice hdl run --top selftest -I . -f bench.f --seed 9 --vcd result.vcd
+rspice hdl run --top tb clock.v --vcd clock.vcd --summary clock.json
+rspice hdl run --top tb runaway.v --end-time 10n --timeout 5
+```
+
+These negative controls cover a failed comparison, a fatal check, a missing
+module and a clock without a stop condition. Their expected exits are 3, 3,
+65 and 124 respectively.
+
+```sh
+rspice hdl run --top selftest -I . -f bench.f +EXPECT=0 --report-format junit --report-file failed.xml
+rspice hdl run --top tb fatal.v --summary -
+rspice hdl run --top missing clock.v --summary -
+rspice hdl run --top tb runaway.v --timeout 1 --summary -
+```
+
+* Supply `--top MODULE` and one or more sources. Each `-f LIST` or
+  `--file-list LIST` inserts sources at that position. Lists have one UTF-8
+  path per line, relative to the list. Blank lines and lines starting with
+  `#` or `//` are ignored. Put options and plusargs on the command line.
+* The sources form one compilation unit under Verilog-2005 keywords.
+  Preprocessor definitions and timescales carry between sources.
+  `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
+  `-I DIR` for include directories. Command-line roots precede the
+  configured `paths.veriloga_includes`. The first matching `+ARG` wins.
+* `--seed` sets the initial HDL random seed. The default is 0.
+  `--hdl-delay-select min|typ|max`, `--hdl-path-delays yes|no` and
+  `--hdl-timing-checks yes|no` default to `typ`, `yes` and `yes`.
+* `--end-time SECONDS` includes events through the last design tick at or
+  before the bound. The summary reports the final executed tick.
+  `--timeout SECONDS` limits elapsed wall time. A free-running clock
+  needs a stop condition or one of these limits.
+* `--hdl-run-dir DIR` sets the directory for testbench file operations.
+  The default is the working directory. `--hdl-unrestricted-io` allows
+  writes outside it. Explicit report and VCD paths use the process working
+  directory. A design with its own `$dump` tasks controls its trace files
+  and cannot also request `--vcd FILE`.
+* `--summary FILE` records completion, tick, seed, timing choices,
+  diagnostic locations and counts. With `--summary -` design text goes to
+  stderr. `--hdl-output-bytes` has the same diagnostic limit as `run`.
+  Use `--report-format junit|tap --report-file FILE` for CI.
+  A design's `$error` or `$fatal` fails verification even after the
+  diagnostic limit. A `$stop` ends the batch. Compile errors and
+  cancellation leave any prior VCD intact.
+
+For a Verilog-A model use `compile-va`. For a circuit with both analog
+and digital components, use `run` with a SPICE deck.
+
 ## Verilog-A models (`compile-va`)
 
 `rspice compile-va MODEL.va` checks the selected Verilog-A/AMS module
@@ -1197,6 +1256,7 @@ admission and numerical qualification still depend on the deck.
 - `optimize`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
 - `study_files` (partial): Study check, plan and run accept version 2 typed task graphs. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Structured sweeps, external compiled model binding and saved study result conversion are unavailable. Use rspice run for .STEP, .MC, --monte-carlo or --corners.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
+- `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
 - `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
@@ -1233,6 +1293,7 @@ parameters, and `ports` describes each header port):
 | `rspice.info` | `info --json` |
 | `rspice.comparison` | `compare --json` |
 | `rspice.compile_va` | `compile-va -o` |
+| `rspice.hdl.summary` | `hdl run --summary` |
 | `rspice.capabilities` | `capabilities --json` |
 | `rspice.measurements` | `run --meas-file` in JSON |
 | `rspice.diagnostic` | Nonfatal stderr diagnostics under `--error-format json` |
@@ -1387,7 +1448,7 @@ show_progress = false            # default for --progress
 [paths]
 include_paths = []                      # extra .include/.lib search dirs for run/check/info
 library_paths = []                      # extra .include/.lib search dirs for run/check/info
-veriloga_includes = []                  # extra HDL include dirs for compile-va, check and run
+veriloga_includes = []                  # extra HDL include dirs for compile-va, hdl run, check and run
 
 [resources]
 shipped_limits = true                    # start from the engine's shipped limits

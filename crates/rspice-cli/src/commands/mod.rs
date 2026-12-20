@@ -22,6 +22,7 @@ pub mod compare;
 pub mod compile_va;
 pub mod convert;
 pub(crate) mod export_table;
+pub mod hdl;
 pub mod health;
 pub mod info;
 pub(crate) mod input;

@@ -8,6 +8,7 @@
 pub mod args;
 pub mod config;
 pub mod error;
+pub mod hdl;
 mod numeric_bound;
 pub(crate) mod refusal;
 pub(crate) use numeric_bound::NumericBound;

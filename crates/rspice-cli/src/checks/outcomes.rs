@@ -93,6 +93,23 @@ impl RunChecks {
         }
     }
 
+    /// Standalone HDL has one event-kernel run and no SPICE analysis cards.
+    pub(crate) fn digital(console: &crate::console::HdlConsole, failure: Option<String>) -> Self {
+        let mut checks = Self::default();
+        checks.plan("hdl-001".into(), "hdl");
+        checks.next = 1;
+        let item = &mut checks.analyses[0];
+        item.status = if failure.is_some() {
+            Status::Failed
+        } else {
+            Status::Completed
+        };
+        item.reason = failure;
+        checks.capture_hdl(console);
+        checks.finish_hdl(console);
+        checks
+    }
+
     /// Count affected analyses, even when the same non-finite point is
     /// visited again in an output projection or a different signal.
     pub fn waive_nonfinite(&mut self) {

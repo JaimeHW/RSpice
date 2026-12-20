@@ -330,6 +330,9 @@ pub enum CliError {
         suggestion: Option<String>,
     },
 
+    #[error("Invalid Verilog input: {message}")]
+    HdlInput { message: String },
+
     #[error("Invalid study {path}: {message}")]
     StudyInput {
         path: PathBuf,
@@ -492,6 +495,7 @@ impl CliError {
                 Category::Engine(SimulationErrorCategory::Simulation)
             }
             CliError::ParseError { .. }
+            | CliError::HdlInput { .. }
             | CliError::StudyInput { .. }
             | CliError::AddResistorsMaterialization { .. } => {
                 Category::Engine(SimulationErrorCategory::Netlist)
@@ -659,6 +663,7 @@ impl CliError {
                 details.line = *line;
                 details
             }
+            Self::HdlInput { .. } => ErrorDetails::new("hdl.invalid_input", category, false),
             Self::StudyInput { path, line, .. } => {
                 let mut details = ErrorDetails::new("study.invalid_input", category, false);
                 details.path = Some(path.display().to_string());

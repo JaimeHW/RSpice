@@ -1,0 +1,379 @@
+//! The digital-only CLI runs the same event host as a mixed circuit.
+mod common;
+
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn fixtures(root: &Path, names: &[&str]) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli_release");
+    for name in names {
+        fs::copy(directory.join(name), root.join(name)).unwrap();
+    }
+}
+
+fn invoke(dir: &Path, args: &[&str], expected: i32) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(dir)
+        .args(["--quiet", "--error-format", "json", "hdl", "run"])
+        .args(args)
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(expected), "{args:?}: {output:?}");
+    output
+}
+
+fn summary(dir: &Path, args: &[&str], expected: i32) -> Value {
+    let mut full = args.to_vec();
+    full.extend(["--summary", "-"]);
+    let output = invoke(dir, &full, expected);
+    let doc: Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    assert_eq!(doc["schema"], "rspice.hdl.summary");
+    assert_eq!(doc["schema_version"], 1);
+    assert_eq!(doc["accepted"], expected == 0);
+    assert_eq!(doc["passed"], expected == 0);
+    let records: Vec<Value> = std::str::from_utf8(&output.stderr)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(
+        records.iter().all(|r| r["run_id"] == doc["run_id"]),
+        "{records:?}"
+    );
+    if expected != 0 {
+        assert_eq!(records.last().unwrap()["error"]["exit_code"], expected);
+    }
+    doc
+}
+
+#[test]
+fn ordered_sources_lists_seed_macros_delays_and_plusargs() {
+    let dir = common::test_dir("digital sources");
+    fs::create_dir(dir.join("include")).unwrap();
+    fs::create_dir(dir.join("list")).unwrap();
+    fixtures(&dir, &["selftest.v", "design.v"]);
+    fixtures(&dir.join("include"), &["source.vh"]);
+    fs::write(
+        dir.join("list/inputs.f"),
+        "# files\n../design.v\n../selftest.v\n",
+    )
+    .unwrap();
+    let flags = [
+        "--top",
+        "selftest",
+        "-I",
+        "include",
+        "-DEXPECTED=0",
+        "--seed",
+        "9",
+        "+EXPECT=1",
+        "+EXPECT=0",
+        "--hdl-delay-select",
+        "max",
+    ];
+    let direct = invoke(&dir, &[&flags[..], &["design.v", "selftest.v"]].concat(), 0);
+    let list = invoke(&dir, &[&flags[..], &["-f", "list/inputs.f"]].concat(), 0);
+    assert_eq!(direct.stdout, list.stdout);
+    let text = String::from_utf8(direct.stdout).unwrap();
+    assert!(
+        text.contains("expect=1") && text.contains("PASS") && text.contains("at=4000 "),
+        "{text}"
+    );
+    let fail = summary(
+        &dir,
+        &[
+            "--top",
+            "selftest",
+            "-Iinclude",
+            "-DEXPECTED=0",
+            "-f",
+            "list/inputs.f",
+        ],
+        3,
+    );
+    assert_eq!(fail["hdl_failures"], 1);
+    assert_eq!(
+        fail["hdl_diagnostics"][0]["source"]["analysis_id"],
+        "hdl-001"
+    );
+    assert_eq!(fail["hdl_diagnostics"][0]["line"], 14);
+    assert_eq!(fail["end"], "finish");
+    fs::write(dir.join("list/inputs.f"), "../design.v\n").unwrap();
+    fs::write(dir.join("first.v"), "\x60define EXPECTED 1\n").unwrap();
+    let ordered = summary(
+        &dir,
+        &[
+            "--top",
+            "selftest",
+            "-Iinclude",
+            "first.v",
+            "-f",
+            "list/inputs.f",
+            "selftest.v",
+        ],
+        0,
+    );
+    let paths = ordered["sources"].as_array().unwrap();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(paths[0], "first.v");
+    assert!(paths[1].as_str().unwrap().ends_with("design.v"));
+    assert_eq!(paths[2], "selftest.v");
+}
+
+#[test]
+fn digital_time_grid_trace_boundaries_and_cancelled_clock() {
+    let dir = common::test_dir("digital clock");
+    fixtures(&dir, &["runaway.v"]);
+    for (seconds, tick) in [("1n", 1000), ("1.9999n", 1000), ("2n", 2000)] {
+        let receipt = summary(
+            &dir,
+            &[
+                "--top",
+                "tb",
+                "runaway.v",
+                "--end-time",
+                seconds,
+                "--vcd",
+                "trace.vcd",
+            ],
+            0,
+        );
+        assert_eq!(receipt["end"], "end_time");
+        assert_eq!(receipt["end_tick"], tick);
+        assert_eq!(receipt["vcd"], "trace.vcd");
+        let text = fs::read_to_string(dir.join("trace.vcd")).unwrap();
+        assert!(
+            text.contains("$scope module tb")
+                && text.contains("$timescale\n\t1ps")
+                && text.contains("#1000\n1!"),
+            "{text}"
+        );
+        assert_eq!(text.contains("#2000\n0!"), tick == 2000);
+    }
+    let trace = fs::read(dir.join("trace.vcd")).unwrap();
+    let receipt = summary(
+        &dir,
+        &[
+            "--top",
+            "tb",
+            "runaway.v",
+            "--timeout",
+            "0.2",
+            "--vcd",
+            "trace.vcd",
+            "--report-file",
+            "out.tap",
+            "--report-format",
+            "tap",
+        ],
+        124,
+    );
+    assert_eq!(receipt["status"], "timed_out");
+    assert_eq!(receipt["error_details"]["code"], "timed_out");
+    assert!(receipt["vcd"].is_null());
+    assert_eq!(fs::read(dir.join("trace.vcd")).unwrap(), trace);
+    assert!(
+        fs::read_to_string(dir.join("out.tap"))
+            .unwrap()
+            .contains("not ok")
+    );
+}
+
+#[test]
+fn failed_and_missing_designs_publish_no_false_success() {
+    let dir = common::test_dir("digital error");
+    fixtures(&dir, &["fatal.v", "tb.v", "clock.v"]);
+    let receipt = summary(
+        &dir,
+        &[
+            "--top",
+            "tb",
+            "fatal.v",
+            "--report-format",
+            "junit",
+            "--report-file",
+            "checks.xml",
+            "--vcd",
+            "trace.vcd",
+        ],
+        3,
+    );
+    assert_eq!(receipt["end"], "fatal");
+    assert_eq!(receipt["end_tick"], 2000);
+    assert_eq!(receipt["hdl_diagnostics"][0]["file"], "fatal.v");
+    assert_eq!(receipt["hdl_diagnostics"][0]["line"], 7);
+    assert_eq!(receipt["hdl_output"]["diagnostics"]["fatals"], 1);
+    let xml = fs::read_to_string(dir.join("checks.xml")).unwrap();
+    assert!(
+        xml.contains("$fatal") && xml.contains("bad clock") && xml.contains("<failure"),
+        "{xml}"
+    );
+    let failure = summary(&dir, &["--top", "tb", "tb.v", "--hdl-output-bytes", "0"], 3);
+    assert_eq!(failure["omitted_hdl"]["errors"], 1);
+    assert_eq!(failure["omitted_hdl"]["first_failure"]["file"], "tb.v");
+    let missing = summary(
+        &dir,
+        &[
+            "--top",
+            "absent",
+            "clock.v",
+            "--report-file",
+            "bad.tap",
+            "--report-format",
+            "tap",
+        ],
+        65,
+    );
+    assert_eq!(missing["error_details"]["code"], "hdl.invalid_input");
+    assert!(
+        missing["error"].as_str().unwrap().contains("absent"),
+        "{missing}"
+    );
+    assert!(
+        fs::read_to_string(dir.join("bad.tap"))
+            .unwrap()
+            .contains("not ok")
+    );
+}
+
+#[test]
+fn validate_settings_and_protect_all_input_and_report_roles() {
+    let dir = common::test_dir("digital roles");
+    fixtures(&dir, &["selftest.v", "design.v", "source.vh", "bench.f"]);
+    let base = ["--top", "selftest", "-I.", "-f", "bench.f"];
+    for extra in [
+        &["--timeout", "0"][..],
+        &["--end-time", "1e300"],
+        &["--end-time", "NaN"],
+        &["--vcd", "out", "--summary", "./out"],
+        &["--hdl-output-bytes", "-1"],
+        &["--define", "9BAD"],
+        &["--summary", "selftest.v"],
+        &["--vcd", "source.vh"],
+        &["--summary", "bench.f"],
+        &["--report-format", "tap", "--report-file", "design.v"],
+    ] {
+        let before: Vec<_> = ["selftest.v", "design.v", "source.vh", "bench.f"]
+            .map(|name| fs::read(dir.join(name)).unwrap())
+            .into();
+        invoke(&dir, &[&base[..], extra].concat(), 2);
+        assert_eq!(
+            before,
+            ["selftest.v", "design.v", "source.vh", "bench.f"]
+                .map(|name| fs::read(dir.join(name)).unwrap())
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    }
+    fs::write(dir.join("source.vh"), "\x60include \"missing.vh\"\n").unwrap();
+    invoke(&dir, &[&base[..], &["--summary", "source.vh"]].concat(), 2);
+    assert_eq!(
+        fs::read_to_string(dir.join("source.vh")).unwrap(),
+        "\x60include \"missing.vh\"\n"
+    );
+}
+
+#[test]
+fn files_obey_the_run_directory_and_cannot_replace_a_report() {
+    let dir = common::test_dir("digital files");
+    fs::create_dir(dir.join("work")).unwrap();
+    fs::write(
+        dir.join("io.v"),
+        r#"module tb; integer fd; initial begin
+        fd = $fopen("out.txt","w");
+        if(fd) begin $fdisplay(fd,"done"); $fclose(fd); end
+        else $error("write failed");
+    end endmodule"#,
+    )
+    .unwrap();
+    let base = ["--top", "tb", "io.v", "--hdl-run-dir", "work"];
+    summary(&dir, &base, 0);
+    assert_eq!(
+        fs::read_to_string(dir.join("work/out.txt")).unwrap(),
+        "done\n"
+    );
+    assert!(!dir.join("out.txt").exists());
+    invoke(
+        &dir,
+        &[&base[..], &["--summary", "work/out.txt"]].concat(),
+        2,
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("work/out.txt")).unwrap(),
+        "done\n"
+    );
+}
+
+#[test]
+fn source_limits_apply_to_lists_includes_and_expansions_without_publication() {
+    let dir = common::test_dir("digital limits");
+    fixtures(&dir, &["bench.f", "design.v", "source.vh", "selftest.v"]);
+    for budget in [
+        "max_netlist_bytes",
+        "max_netlist_lines",
+        "max_dependency_source_bytes",
+        "max_expanded_source_bytes",
+    ] {
+        fs::write(dir.join("limit.toml"), format!("[resources]\n{budget}=1\n")).unwrap();
+        invoke(
+            &dir,
+            &[
+                "--config",
+                "limit.toml",
+                "--top",
+                "selftest",
+                "-I.",
+                "-f",
+                "bench.f",
+                "--vcd",
+                "out.vcd",
+                "--summary",
+                "result.json",
+            ],
+            75,
+        );
+        assert!(!dir.join("out.vcd").exists() && !dir.join("result.json").exists());
+    }
+}
+
+#[test]
+fn reports_and_traces_roll_back_as_a_set_on_delivery_failure() {
+    let dir = common::test_dir("digital delivery");
+    fixtures(&dir, &["clock.v"]);
+    for path in ["out.vcd", "checks.xml"] {
+        fs::write(dir.join(path), path).unwrap();
+    }
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "--error-format",
+            "json",
+            "hdl",
+            "run",
+            "--top",
+            "tb",
+            "clock.v",
+            "--vcd",
+            "out.vcd",
+            "--report-format",
+            "junit",
+            "--report-file",
+            "checks.xml",
+            "--summary",
+            "-",
+        ])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(74), "{output:?}");
+    for path in ["out.vcd", "checks.xml"] {
+        assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), path);
+    }
+}

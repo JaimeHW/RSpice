@@ -89,17 +89,7 @@ pub fn execute(
     }
     let compiler = VerilogACompiler::new(options);
     let limits = config.resources.limits();
-    let provider = rspice_veriloga::preprocessor::BoundedFileSystemSourceProvider::new(
-        rspice_veriloga::SourceProviderLimits {
-            max_dependencies: usize::MAX,
-            max_total_source_bytes: limits.max_dependency_source_bytes,
-            max_include_depth: limits.max_include_depth,
-            max_expanded_bytes: limits.max_expanded_source_bytes,
-        },
-        limits.max_netlist_bytes,
-        limits.max_netlist_lines,
-        &ProcessControl,
-    );
+    let provider = source_provider(limits);
     let backend = args.backend.map(|backend| match backend {
         crate::cli::CompileVaBackend::Native => rspice_veriloga::device::RuntimeBackend::NativeJit,
     });
@@ -486,14 +476,7 @@ fn usage_source_path(input: &std::path::Path) -> Result<String, CliError> {
 
 /// A `-D`/`-U` macro name: a simple identifier, as `` `define `` takes.
 fn macro_name<'a>(name: &'a str, flag: &str) -> Result<&'a str, CliError> {
-    let mut characters = name.chars();
-    let valid = characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '$'
-        });
-    if valid {
+    if crate::cli::hdl::macro_identifier(name) {
         Ok(name)
     } else {
         Err(CliError::InvalidArgument {
@@ -517,6 +500,46 @@ fn quote_netlist_token(value: &str) -> Result<String, CliError> {
     })
 }
 
+pub(super) fn source_provider(
+    limits: rspice_core::ResourceLimits,
+) -> rspice_veriloga::preprocessor::BoundedFileSystemSourceProvider<'static> {
+    rspice_veriloga::preprocessor::BoundedFileSystemSourceProvider::new(
+        rspice_veriloga::SourceProviderLimits {
+            max_dependencies: usize::MAX,
+            max_total_source_bytes: limits.max_dependency_source_bytes,
+            max_include_depth: limits.max_include_depth,
+            max_expanded_bytes: limits.max_expanded_source_bytes,
+        },
+        limits.max_netlist_bytes,
+        limits.max_netlist_lines,
+        &ProcessControl,
+    )
+}
+
+pub(super) fn source_limit(
+    path: std::path::PathBuf,
+    limit: rspice_veriloga::preprocessor::SourceResourceLimit,
+) -> CliError {
+    use rspice_veriloga::preprocessor::SourceResource;
+    let resource = match limit.resource {
+        SourceResource::RootBytes => rspice_core::ResourceKind::NetlistBytes,
+        SourceResource::RootLines => rspice_core::ResourceKind::NetlistLines,
+        SourceResource::TotalSourceBytes | SourceResource::Dependencies => {
+            rspice_core::ResourceKind::DependencySourceBytes
+        }
+        SourceResource::IncludeDepth => rspice_core::ResourceKind::IncludeDepth,
+        SourceResource::ExpandedBytes => rspice_core::ResourceKind::ExpandedSourceBytes,
+    };
+    CliError::ResourceLimit {
+        path,
+        source: rspice_core::ResourceLimitError {
+            resource,
+            requested: limit.requested,
+            limit: limit.limit,
+        },
+    }
+}
+
 struct ProcessControl;
 impl rspice_veriloga::PipelineControl for ProcessControl {
     fn is_cancelled(&self) -> bool {
@@ -529,7 +552,6 @@ fn compile_error(
     input: &std::path::Path,
     module: Option<&str>,
 ) -> CliError {
-    use rspice_veriloga::preprocessor::SourceResource;
     use rspice_veriloga::{CompileError, ProviderCompileError};
     match error {
         ProviderCompileError::Compile {
@@ -539,23 +561,7 @@ fn compile_error(
         ProviderCompileError::Source(error) if error.cancelled => CliError::Interrupted,
         ProviderCompileError::Source(error) if error.resource_limit.is_some() => {
             let limit = error.resource_limit.expect("matched resource failure");
-            let resource = match limit.resource {
-                SourceResource::RootBytes => rspice_core::ResourceKind::NetlistBytes,
-                SourceResource::RootLines => rspice_core::ResourceKind::NetlistLines,
-                SourceResource::TotalSourceBytes | SourceResource::Dependencies => {
-                    rspice_core::ResourceKind::DependencySourceBytes
-                }
-                SourceResource::IncludeDepth => rspice_core::ResourceKind::IncludeDepth,
-                SourceResource::ExpandedBytes => rspice_core::ResourceKind::ExpandedSourceBytes,
-            };
-            CliError::ResourceLimit {
-                path: error.file.unwrap_or_else(|| input.to_path_buf()),
-                source: rspice_core::ResourceLimitError {
-                    resource,
-                    requested: limit.requested,
-                    limit: limit.limit,
-                },
-            }
+            source_limit(error.file.unwrap_or_else(|| input.to_path_buf()), limit)
         }
         ProviderCompileError::Source(rspice_veriloga::PreprocessorError {
             io_error: Some(source),

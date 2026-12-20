@@ -229,6 +229,7 @@ Built for scripted runs and CI.
 | Command | Purpose |
 | :--- | :--- |
 | `rspice run` | Run a SPICE simulation |
+| `rspice hdl` | Run standalone digital Verilog testbenches |
 | `rspice pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `rspice health` | Probe backend liveness or numerical readiness |
 | `rspice capabilities` | Describe available CLI execution routes and result representations |
@@ -242,6 +243,8 @@ Built for scripted runs and CI.
 
 <!-- end CLI commands -->
 
+Use `rspice hdl run --top tb design.v tb.v --summary -` for a
+[standalone digital testbench](crates/rspice-cli/README.md#standalone-verilog-hdl-run).
 Use `rspice info circuit.sp --models --json` to inspect models declared by
 a deck. Running a deck prints its `.MEAS` results by default. Add
 `--meas-file measures.json` to keep the measurements for automation.

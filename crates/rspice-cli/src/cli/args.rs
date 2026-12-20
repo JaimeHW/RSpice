@@ -226,6 +226,10 @@ pub enum Commands {
     #[command(before_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
 
+    /// Run standalone digital Verilog testbenches
+    #[command(subcommand)]
+    Hdl(super::hdl::HdlCommands),
+
     /// Study Verilog-A sampled filters in z or approximate transport delays in s.
     ///
     /// Use a single operating-point .pz card. The result is a separate report
@@ -845,6 +849,7 @@ pub struct RunArgs {
     /// Invocation-wide byte limit for each of the HDL transcript and retained
     /// diagnostics. Zero keeps counts and live output only.
     #[arg(long, value_name="BYTES", default_value_t=crate::console::HDL_OUTPUT_BYTES)]
+    #[arg(help_heading = "HDL")]
     pub hdl_output_bytes: usize,
 
     /// Let HDL file writes leave the run directory

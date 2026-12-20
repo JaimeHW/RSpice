@@ -56,7 +56,7 @@ pub(crate) fn source(source: &str, path: &Path) -> Result<(), CliError> {
                 message: "standalone Verilog HDL module supplied as a SPICE deck".into(),
                 line: Some(line),
                 suggestion: Some(
-                    "use a SPICE deck with .hdl, an instance of the module and a .tran card".into(),
+                    "use rspice hdl run --top MODULE SOURCE.v for a digital testbench, or a SPICE deck with .hdl, an instance of the module and a .tran card".into(),
                 ),
             });
         }

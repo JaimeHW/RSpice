@@ -13,6 +13,7 @@ pub(crate) struct Role(&'static str);
 impl Role {
     pub(crate) const RESULT: Self = Self("result");
     pub(crate) const CHECKPOINT: Self = Self("checkpoint");
+    pub(crate) const HDL_FILE: Self = Self("HDL file");
     pub(crate) const TRANSCRIPT: Self = Self("HDL transcript");
     pub(crate) const TIMINGS: Self = Self("timings");
     pub(crate) const REPORT: Self = Self("CI report");

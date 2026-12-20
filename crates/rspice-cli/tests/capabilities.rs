@@ -224,6 +224,33 @@ fn capability_help_text_and_quiet_modes_are_discoverable() {
     assert!(text.contains("Control"));
     assert!(text.contains("optimize"));
     assert!(text.contains("unsupported"));
+    assert!(text.contains("hdl run: partial"));
+    let doc = capabilities(&config);
+    let workflow = doc["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "hdl run")
+        .unwrap();
+    assert_eq!(workflow["support"]["status"], "partial");
+    assert_eq!(workflow["summary"]["schema"], "rspice.hdl.summary");
+    let help = invoke(&config, &["hdl", "run", "--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for option in [
+        "--top",
+        "--file-list",
+        "--define",
+        "--include-dir",
+        "--vcd",
+        "--seed",
+        "--timeout",
+        "--end-time",
+        "--summary",
+        "--report-format",
+    ] {
+        assert!(help.contains(option), "{option}");
+    }
     let quiet = invoke(&config, &["--quiet", "capabilities"]);
     assert!(quiet.status.success());
     assert!(quiet.stdout.is_empty());

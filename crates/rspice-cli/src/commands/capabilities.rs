@@ -55,6 +55,7 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     crate::console::line(format_args!("Additional workflows:"))?;
     crate::console::line(format_args!("  study_files: partial — {}", study_support()))?;
     crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
+    crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
     for (name, reason) in WORKFLOW_GAPS {
         crate::console::line(format_args!("  {name}: unsupported — {reason}"))?;
     }
@@ -95,6 +96,8 @@ fn commands() -> Vec<String> {
         .map(|command| command.get_name().to_string())
         .collect()
 }
+
+const HDL_RUN: &str = "One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.";
 
 const PZ_STUDY: &str = "Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.";
 
@@ -280,6 +283,13 @@ fn report() -> Value {
             "sampled": { "status": "supported", "domain": "z", "scope": "single-rate filters below Nyquist" },
             "delay-pade": { "status": "approximate", "domain": "s", "scope": "first-order Padé, error bound on each delay operator" },
         },
+    }));
+    workflows.push(json!({
+        "id":"hdl run",
+        "support":Support::partial(HDL_RUN),
+        "summary":{"schema":"rspice.hdl.summary","schema_version":1},
+        "reports":["junit","tap"],
+        "trace":"vcd",
     }));
     let models = models();
     json!({
