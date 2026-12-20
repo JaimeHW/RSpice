@@ -1,7 +1,7 @@
 //! Standalone HDL command line. Keep ordered inputs distinct from SPICE
 //! parameter overrides and from simulator options.
 
-use super::{HdlDelaySelectArg, ReportFormat, spice_value};
+use super::{HdlDelaySelectArg, NumericBound, ReportFormat, spice_value};
 use clap::{ArgMatches, Args, Command, Error, FromArgMatches, Subcommand};
 use std::path::PathBuf;
 
@@ -37,8 +37,8 @@ pub struct HdlRunArgs {
     pub seed: u32,
 
     /// Stop at or before this simulation time in seconds (e.g. 250n)
-    #[arg(long,value_name="SECONDS",value_parser=spice_value)]
-    pub end_time: Option<f64>,
+    #[arg(long,value_name="SECONDS",value_parser=end_time)]
+    pub end_time: Option<NumericBound>,
 
     /// Wall-clock limit in seconds, including compilation
     #[arg(long,value_name="SECONDS",value_parser=spice_value)]
@@ -83,6 +83,17 @@ pub struct HdlRunArgs {
     /// CI report path
     #[arg(long, requires = "report_format", value_name = "FILE")]
     pub report_file: Option<PathBuf>,
+}
+
+fn end_time(text: &str) -> Result<NumericBound, String> {
+    let bound: NumericBound = text.parse()?;
+    if bound.is_negative() {
+        return Err("--end-time must be nonnegative".into());
+    }
+    if bound.value() == 0.0 && bound.grid_position(0) != Some((0, true)) {
+        return Err("--end-time is too small to represent in seconds".into());
+    }
+    Ok(bound)
 }
 
 pub(crate) fn macro_identifier(name: &str) -> bool {

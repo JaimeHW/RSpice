@@ -81,7 +81,13 @@ fn decimal_prefix(text: &str) -> Result<(bool, Vec<u8>, i64, &str), String> {
         .collect();
     let mut suffix = &text[end..];
     let mut exponent = 0_i64;
-    if suffix.starts_with(['e', 'E']) {
+    // Match the core's Fortran D exponent, while a bare D remains a
+    // unit suffix. The complete token has already passed the lexer.
+    if suffix.starts_with(['e', 'E', 'd', 'D'])
+        && suffix[1..]
+            .trim_start_matches(['+', '-'])
+            .starts_with(|c: char| c.is_ascii_digit())
+    {
         suffix = &suffix[1..];
         let sign = usize::from(suffix.starts_with(['+', '-']));
         let count = sign
@@ -202,6 +208,12 @@ mod tests {
 
     #[test]
     fn fractional_tails_underflow_and_signed_order_are_exact() {
+        for text in ["1d-9", "1D-9", "1e-9"] {
+            assert_eq!(
+                text.parse::<NumericBound>().unwrap().grid_position(-12),
+                Some((1000, true))
+            );
+        }
         let tail: NumericBound = "1.9999999999999999999999999999999999999999"
             .parse()
             .unwrap();

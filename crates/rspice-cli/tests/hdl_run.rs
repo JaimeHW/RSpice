@@ -130,7 +130,13 @@ fn ordered_sources_lists_seed_macros_delays_and_plusargs() {
 fn digital_time_grid_trace_boundaries_and_cancelled_clock() {
     let dir = common::test_dir("digital clock");
     fixtures(&dir, &["runaway.v"]);
-    for (seconds, tick) in [("1n", 1000), ("1.9999n", 1000), ("2n", 2000)] {
+    for (seconds, tick) in [
+        ("1n", 1000),
+        ("1d-9", 1000),
+        ("1.9999n", 1000),
+        ("1.99999999999999999999n", 1000),
+        ("2n", 2000),
+    ] {
         let receipt = summary(
             &dir,
             &[
@@ -240,6 +246,43 @@ fn failed_and_missing_designs_publish_no_false_success() {
             .unwrap()
             .contains("not ok")
     );
+}
+
+#[test]
+fn reject_invalid_stop_times_before_design_writes() {
+    let dir = common::test_dir("digital stop admission");
+    fs::write(dir.join("io.v"), "\x60timescale 1ns/1ps\nmodule tb; integer fd; initial begin fd=$fopen(\"ran\",\"w\"); $fdisplay(fd,\"started\"); $fclose(fd); end endmodule\n").unwrap();
+    for bound in [
+        "1e-999",
+        "-1e-999",
+        "NaN",
+        "-1n",
+        "1e300",
+        "1e999",
+        "18446744.073709551616",
+        "18446744.07370955161501",
+    ] {
+        invoke(
+            &dir,
+            &[
+                "--top",
+                "tb",
+                "io.v",
+                &format!("--end-time={bound}"),
+                "--vcd",
+                "out.vcd",
+                "--summary",
+                "out.json",
+            ],
+            2,
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "{bound}");
+    }
+    for bound in ["0", "18446744.073709551615"] {
+        summary(&dir, &["--top", "tb", "io.v", "--end-time", bound], 0);
+        assert_eq!(fs::read_to_string(dir.join("ran")).unwrap(), "started\n");
+        fs::remove_file(dir.join("ran")).unwrap();
+    }
 }
 
 #[test]

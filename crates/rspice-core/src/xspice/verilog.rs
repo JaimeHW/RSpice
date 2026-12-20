@@ -931,8 +931,10 @@ pub type TestbenchPathCheck = fn(&std::path::Path) -> Result<(), String>;
 pub struct TestbenchControl<'a> {
     /// Verilog preprocessor definitions for this compilation unit.
     pub defines: &'a [(String, Option<String>)],
-    /// Inclusive stop time on the design's own time grid.
-    pub end_seconds: Option<f64>,
+    /// Inclusive stop tick computed on the design's decimal precision
+    /// exponent. Resolve authored boundaries before running any HDL tasks.
+    pub end_tick:
+        Option<&'a dyn Fn(i8) -> Result<u64, crate::xspice::event_scheduler::SchedulerError>>,
     /// Stream records instead of retaining them in the completed report.
     pub output: Option<&'a dyn crate::config::HdlOutputSink>,
     /// Polled both between events and inside procedural loops.
@@ -1157,6 +1159,15 @@ fn execute_testbench(
             .plan
     };
     let resolution = TimeResolution::new(plan.timing.precision_exponent)?;
+    let ceiling = match (options.tick_ceiling, control.end_tick) {
+        (Some(_), Some(_)) => {
+            return Err(DigitalRunError::Compile {
+                detail: "supply either a tick ceiling or a stop time".into(),
+            });
+        }
+        (_, Some(stop)) => stop(plan.timing.precision_exponent)?,
+        (ticks, None) => ticks.unwrap_or(u64::MAX),
+    };
     let mut host = DigitalHost::from_plan(Arc::new(plan), resolution, SchedulerLimits::HDL);
     let target = if options.write_files {
         effects::files::HdlFileTarget::Disk
@@ -1186,15 +1197,6 @@ fn execute_testbench(
     if control.capture_vcd {
         host.capture_vcd()?;
     }
-    let ceiling = match (options.tick_ceiling, control.end_seconds) {
-        (Some(_), Some(_)) => {
-            return Err(DigitalRunError::Compile {
-                detail: "supply either a tick ceiling or a stop time".into(),
-            });
-        }
-        (_, Some(seconds)) => resolution.seconds_to_floor_ticks(seconds)?,
-        (ticks, None) => ticks.unwrap_or(u64::MAX),
-    };
     poll()?;
     host.start()?;
     let mut end_tick = 0;

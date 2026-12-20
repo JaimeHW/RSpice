@@ -2859,7 +2859,9 @@ fn observed_testbench_streams_sources_and_floor_aligned_time() {
         TestbenchControl {
             output: Some(&sink),
             defines: &[("N".into(), Some("42".into()))],
-            end_seconds: Some(2.9e-9),
+            end_tick: Some(&|precision| {
+                TimeResolution::new(precision)?.seconds_to_floor_ticks(2.9e-9)
+            }),
             capture_vcd: true,
             ..TestbenchControl::default()
         },

@@ -93,9 +93,6 @@ fn valid(args: &HdlRunArgs) -> Result<(), CliError> {
         message: message.into(),
         suggestion: None,
     };
-    if args.end_time.is_some_and(|t| t < 0.0) {
-        return Err(invalid("--end-time must be nonnegative"));
-    }
     if [args.vcd.as_deref(), args.report_file.as_deref()]
         .into_iter()
         .flatten()
@@ -161,13 +158,29 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         unrestricted_io: args.hdl_unrestricted_io,
         ..Default::default()
     };
+    // Floating-point seconds cannot distinguish a long fractional tail
+    // from the next event, or consecutive large tick counts. Floor the
+    // authored decimal directly on the elaborated design's grid.
+    let end_tick = |precision: i8| {
+        let Some(end) = &args.end_time else {
+            return Ok(u64::MAX);
+        };
+        match end.grid_position(i64::from(precision)) {
+            None | Some((u64::MAX, false)) => Err(
+                rspice_core::xspice::event_scheduler::SchedulerError::SecondsNotRepresentable {
+                    seconds: end.value(),
+                },
+            ),
+            Some((tick, _)) => Ok(tick),
+        }
+    };
     let control = TestbenchControl {
         provider: Some(&provider),
         output: Some(&bench),
         capture_vcd: args.vcd.is_some(),
         cancelled: Some(&|| abort::reason().is_some()),
         defines: &args.defines,
-        end_seconds: args.end_time,
+        end_tick: Some(&end_tick),
         inputs_ready: Some(&|| inputs_ready.set(true)),
         check_write: Some(|path| {
             destinations::current()
@@ -344,7 +357,7 @@ fn summary(
             "sources":sources.iter().map(|(path,_)|path).collect::<Vec<_>>(),
             "seed":args.seed,
             "timing":{
-                "end_seconds":args.end_time,
+                "end_seconds":args.end_time.as_ref().map(|time|time.value()),
                 "delay_select":format!("{:?}",args.hdl_delay_select).to_ascii_lowercase(),
                 "timing_checks":args.hdl_timing_checks,"path_delays":args.hdl_path_delays,
             },
