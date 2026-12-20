@@ -193,3 +193,52 @@ def studies(suite):
         [violation] = check["violations"]
         near(violation["start"], 0)
         near(violation["extreme"], 1)
+
+
+def publication(suite):
+    with suite.case("cancel_publish", "op.cir meas_fail.cir") as c:
+        c.replace("op.cir", ".end", ".tran 1p 1u 0 1p\n.end")
+        for interrupt, code, status, category in (
+                (False, 124, "timed_out", "timeout"), (True, 130, "interrupted", "cancellation")):
+            deadline = 10 if interrupt else 0.25
+            c.invoke(f"run op.cir --timeout {deadline} --no-store --summary stop.json "
+                     "--meas-file stop-meas.json --report-file stop.xml --report-format junit",
+                     code, interrupt=interrupt, reason="timed out|interrupt")
+            require("Simulation complete" not in c.out, "announced premature success")
+            doc = c.document(c.read("stop.json"), "rspice.run.summary")
+            require(doc["status"] == status and doc["accepted"] is False
+                    and doc["runs"][-1]["error_details"]["category"] == category,
+                    "missing cancellation reason")
+            report = c.document(c.read("stop-meas.json"), "rspice.measurements")
+            require(report["accepted"] is False and report["failed"] == 1
+                    and report["measurements"][-1]["name"] == "__rspice_run_status__",
+                    "missing cancellation in measurements")
+            junit(c.read("stop.xml"), checks=[("__rspice_run_status__", False)],
+                  failed_runs=1, invocation=c.invocation)
+        c.invoke("run meas_fail.cir --summary - --timings missing/time.json", 3, reason="vmax")
+        require(not c.out and c.error["publication"]["exit_code"] == 73 and
+                c.error["publication"]["code"] == "output_commit_failed",
+                "publication failure hid primary verification cause")
+    with suite.case("io_reuse", "op.cir") as c:
+        destinations = ["time.json", "checks.xml", "measure.json", "receipt.json"]
+
+        def run(files, *args, **kwargs):
+            timings, checks, measurements, receipt = files
+            c.invoke(f"run op.cir --timings {timings} --report-file {checks} --report-format junit "
+                     f"--meas-file {measurements} --summary {receipt}", *args, **kwargs)
+
+        run(destinations)
+        summary(c, "op.cir", [True], text=c.read("receipt.json"))
+        junit(c.read("checks.xml"), checks=[], invocation=c.invocation)
+        c.document(c.read("measure.json"), "rspice.measurements")
+        require(decode(c.read("time.json"))["run_id"] == c.invocation, "unmatched timing record")
+        prior = {path: digest(c.path / path) for path in destinations}
+        c.record["prior_sha256"] = prior
+        for i, name in enumerate(destinations):
+            broken = destinations.copy()
+            broken[i] = "missing/" + name
+            run(broken, 73, reason=re.escape(name))
+            require(not (c.path / broken[i]).exists() and "Simulation complete" not in c.out,
+                    "published a premature success")
+            require(prior == {path: digest(c.path / path) for path in destinations},
+                    f"prior group changed on failure staging {name}")

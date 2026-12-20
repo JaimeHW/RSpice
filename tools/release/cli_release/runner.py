@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -20,7 +21,7 @@ LTSPICE = ROOT / "crates/rspice-core-base/tests/fixtures/ltspice"
 CAPTURE_LIMIT = 2 << 20
 CATEGORY = {2: "usage", 3: "verification", 65: "netlist", 66: "input_not_found",
             69: "capability", 73: "output_commit", 74: "io", 75: "resource_limit",
-            80: "simulation", 124: "timeout"}
+            80: "simulation", 124: "timeout", 130: "cancellation"}
 
 
 def require(condition, message):
@@ -67,16 +68,24 @@ def digest(path):
     return state.hexdigest()
 
 
-def execute(command, folder, env, stdin, timeout=60):
+def execute(command, folder, env, stdin, timeout=60, *, interrupt=False):
     """Drain both pipes concurrently, killing a noisy process before unbounded buffering."""
     def capture(stream):
-        data = stream.read(CAPTURE_LIMIT + 1)
+        prefix = b""
+        if interrupt and stream is proc.stdout:
+            # The first progress line proves that the deck has been accepted
+            # and the process has installed its cooperative interrupt handler.
+            prefix = stream.readline(4096)
+            require(b"operating point" in prefix.lower(), "did not enter the OP solver")
+            proc.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        data = prefix + stream.read(CAPTURE_LIMIT + 1 - len(prefix))
         if len(data) > CAPTURE_LIMIT:
             proc.kill()
             raise ValueError("process output exceeded capture limit")
         return data.decode("utf8").replace("\r\n", "\n")
 
-    with subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.PIPE,
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if interrupt and os.name == "nt" else 0
+    with subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.PIPE, creationflags=flags,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         with ThreadPoolExecutor(max_workers=2) as pool:
             stdout, stderr = (pool.submit(capture, pipe) for pipe in (proc.stdout, proc.stderr))
@@ -191,7 +200,8 @@ class Case:
         require(identity == self.invocation, "mismatched invocation IDs")
         return obj
 
-    def invoke(self, args, expected=0, *, reason=None, config="clean.toml", env=None, stdin=""):
+    def invoke(self, args, expected=0, *, reason=None, config="clean.toml", env=None, stdin="",
+               interrupt=False):
         """Use fixed tokens. Neither the executable nor the scratch path goes through a shell."""
         exits = [expected] if isinstance(expected, int) else list(expected)
         flags = ["--config", config] if config else []
@@ -202,9 +212,11 @@ class Case:
         self.record["commands"].append(entry)
         if env:
             entry["settings"] = env
+        if interrupt:
+            entry["interrupt"] = "after OP start"
         self.invocation = self.error = None
         self.code, self.out, self.err = execute(
-            [self.suite.binary, *argv], self.path, self.suite.env | (env or {}), stdin
+            [self.suite.binary, *argv], self.path, self.suite.env | (env or {}), stdin, interrupt=interrupt
         )
         entry["exit"] = self.code
         if self.err:
