@@ -66,6 +66,7 @@ impl Engine {
             primary,
             outer.map_or(&[][..], std::slice::from_ref),
             None,
+            false,
             abort,
         )
     }
@@ -82,12 +83,38 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         self.run_dc_analysis_with_linearization_and_abort(
-            netlist, source, primary, outer, None, abort,
+            netlist, source, primary, outer, None, false, abort,
+        )
+    }
+
+    /// A nested sweep for flat exports. Retain only the requested operating
+    /// quantities for direct voltage and current saves. An accessor such as
+    /// `@D1[id]` or a raw expression can depend on a different internal name,
+    /// so those require the complete report. Measurements, assertions, print
+    /// operands and control scripts are checked by `DcSweepKept` as usual.
+    pub fn run_nested_dc_analysis_keeping_saves_with_abort(
+        &self,
+        netlist: &Netlist,
+        source: &str,
+        primary: &DcSweepSpec,
+        outer: &[DcSecondSweep],
+        abort: &dyn AbortSignal,
+    ) -> Result<DcSweepResult, SimulationError> {
+        use crate::netlist::SaveSignal;
+        let direct = netlist.saves.signals.iter().all(|signal| {
+            matches!(
+                signal,
+                SaveSignal::Voltage(_) | SaveSignal::VoltageDiff(..) | SaveSignal::Current(_)
+            )
+        });
+        self.run_dc_analysis_with_linearization_and_abort(
+            netlist, source, primary, outer, None, direct, abort,
         )
     }
 
     /// [`Self::run_nested_dc_analysis_with_abort`], with `linearize` run
     /// against every converged point before it is accepted.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_dc_analysis_with_linearization_and_abort(
         &self,
         netlist: &Netlist,
@@ -95,6 +122,7 @@ impl Engine {
         primary: &DcSweepSpec,
         outer: &[DcSecondSweep],
         linearize: Option<DcSweepLinearization<'_, '_>>,
+        keep_saves: bool,
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
@@ -119,7 +147,7 @@ impl Engine {
         config.resource_limits.max_result_values -= axis_values;
         let bounded = engine.try_resolved_with_config(config)?;
         let points = bounded.run_dc_sweep2_spec_with_linearization_and_abort(
-            netlist, source, primary, outer, linearize, false, abort,
+            netlist, source, primary, outer, linearize, keep_saves, abort,
         )?;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);

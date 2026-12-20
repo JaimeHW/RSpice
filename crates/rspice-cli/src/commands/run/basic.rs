@@ -499,6 +499,17 @@ pub(super) fn run_dc_sweep(
                 ctx.retain_xyce_dc_sensitivity(study);
                 result
             }),
+        // A typed document always carries the full device report, even
+        // when the save set narrows the projected node and branch samples.
+        None if ctx.format != OutputFormat::Json => {
+            ctx.engine.run_nested_dc_analysis_keeping_saves_with_abort(
+                ctx.netlist,
+                source,
+                spec,
+                outer,
+                &crate::abort::ProcessAbort,
+            )
+        }
         None => ctx.engine.run_nested_dc_analysis_with_abort(
             ctx.netlist,
             source,

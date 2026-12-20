@@ -401,3 +401,53 @@ fn a_save_card_narrows_a_rawfile_that_a_print_card_does_not() {
     }
     cleanup(&run.dir);
 }
+
+#[test]
+fn a_flat_dc_sweep_budgets_only_the_requested_resistor_currents() {
+    let mut deck = String::from(
+        "two saved currents\nV1 in 0 1\nX1 in cell\n.subckt cell p\nR1 p 0 1k\n.ends\n",
+    );
+    for i in 1..=100 {
+        deck.push_str(&format!("R{i} in 0 2k\n"));
+    }
+    deck.push_str(".save I(R37) I(X1:R1)\n.dc V1 0 2 1\n.end\n");
+    let dir = test_dir("saved_dc_budget");
+    let path = dir.join("input.cir");
+    let output = dir.join("result.csv");
+    std::fs::write(&path, &deck).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args(["--quiet", "run"])
+            .arg(&path)
+            .args(["--no-store", "-f", "csv", "-o"])
+            .arg(&output)
+            .env("RSPICE_MAX_RESULT_VALUES", "128")
+            .output()
+            .unwrap()
+    };
+    let saved = run();
+    assert!(saved.status.success(), "{saved:?}");
+    let csv = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(header_columns(&csv).len(), 3);
+    assert_eq!(csv_column(&csv, "I(R37)"), [0., 0.0005, 0.001]);
+    assert_eq!(csv_column(&csv, "I(X1:R1)"), [0., 0.001, 0.002]);
+
+    // The unrestricted result exceeds this same limit.
+    std::fs::write(&path, deck.replace(".save I(R37) I(X1:R1)\n", "")).unwrap();
+    let full = run();
+    assert_eq!(full.status.code(), Some(75), "{full:?}");
+}
+
+#[test]
+fn a_dc_measurement_can_read_an_unsaved_resistor_current() {
+    let run = run_deck(
+        "saved_dc_measure",
+        "hidden read\nV1 in 0 0\nR1 in 0 1k\nR2 in 0 2k\n.save I(R2)\n\
+         .dc V1 0 2 1\n.meas dc peak MAX I(R1) GOAL=0.002\n.end\n",
+        &["--no-store"],
+    );
+    assert!(run.output.status.success(), "{:?}", run.output);
+    let csv = std::fs::read_to_string(&run.output_path).unwrap();
+    assert_eq!(header_columns(&csv).len(), 2);
+    assert_eq!(csv_column(&csv, "I(R2)"), [0., 0.0005, 0.001]);
+}
