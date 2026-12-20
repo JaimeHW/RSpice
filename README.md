@@ -231,6 +231,7 @@ Built for scripted runs and CI.
 | `rspice run` | Run a SPICE simulation |
 | `rspice campaign` | Run independent decks from a versioned TOML manifest in isolated mode |
 | `rspice hdl` | Run standalone digital Verilog testbenches |
+| `rspice netlist` | Export the saved test of a native project as a runnable SPICE deck |
 | `rspice pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `rspice health` | Probe backend liveness or numerical readiness |
 | `rspice capabilities` | Describe available CLI execution routes and result representations |

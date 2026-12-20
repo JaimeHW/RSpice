@@ -263,6 +263,20 @@ fn capability_help_text_and_quiet_modes_are_discoverable() {
         .unwrap();
     assert_eq!(workflow["support"]["status"], "partial");
     assert_eq!(workflow["summary"]["schema"], "rspice.hdl.summary");
+    let netlist = doc["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "netlist")
+        .unwrap();
+    assert_eq!(netlist["support"]["status"], "partial");
+    assert_eq!(netlist["summary"]["schema"], "rspice.project.netlist");
+    let help = invoke(&config, &["netlist", "--help"]);
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    for option in ["--top", "--include", "--output", "--summary"] {
+        assert!(text.contains(option), "{option}");
+    }
     let help = invoke(&config, &["hdl", "run", "--help"]);
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();

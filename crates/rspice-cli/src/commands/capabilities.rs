@@ -60,6 +60,7 @@ pub fn execute(args: CapabilitiesArgs, quiet: bool) -> Result<(), CliError> {
     ))?;
     crate::console::line(format_args!("  pz-study: partial — {PZ_STUDY}"))?;
     crate::console::line(format_args!("  hdl run: partial — {HDL_RUN}"))?;
+    crate::console::line(format_args!("  netlist: partial — {NETLIST}"))?;
     crate::console::line(format_args!("  run --dry-run: supported — {RUN_PLAN}"))?;
     crate::console::line(format_args!(
         "  saved_result_processing: partial — {SAVED_RESULTS}"
@@ -113,6 +114,7 @@ fn commands() -> Vec<String> {
 
 const RUN_PLAN: &str = "Prepares a versioned JSON plan without solving. Use --isolated to skip ambient configuration. Dynamic work is resolved during simulation.";
 const COMPARE_POLICY: &str = "Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.";
+const NETLIST: &str = "One saved project test, single point, independent tasks and self-contained stimuli. Emits the deck, embedded HDL files and a JSON source map. No simulation or project edits.";
 const HDL_RUN: &str = "One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.";
 
 const PZ_STUDY: &str = "Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.";
@@ -304,6 +306,11 @@ fn report() -> Value {
         "summary":{"schema":"rspice.hdl.summary","schema_version":1},
         "reports":["junit","tap"],
         "trace":"vcd",
+    }));
+    workflows.push(json!({
+        "id":"netlist",
+        "support":Support::partial(NETLIST),
+        "summary":{"schema":"rspice.project.netlist","schema_version":1},
     }));
     workflows.push(json!({
         "id": "run --dry-run",

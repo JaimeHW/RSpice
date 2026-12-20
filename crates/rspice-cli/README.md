@@ -89,6 +89,7 @@ restrictions.
 | `run` | Run a SPICE simulation |
 | `campaign` | Run independent decks from a versioned TOML manifest in isolated mode |
 | `hdl` | Run standalone digital Verilog testbenches |
+| `netlist` | Export the saved test of a native project as a runnable SPICE deck |
 | `pz-study` | Study Verilog-A sampled filters in z or approximate transport delays in s |
 | `health` | Probe backend liveness or numerical readiness |
 | `capabilities` | Describe available CLI execution routes and result representations |
@@ -148,6 +149,46 @@ Numeric flag values accept SPICE magnitude suffixes (`--pss-freq 2.4G`,
 `--max-step 1u`, `-D RLOAD=4.7k`); `--temp` and `--sens-value` also take a
 negative value as a separate word (`--temp -40`). A node named on the command
 line is an authored node name, never a solver index.
+
+### Output path identity
+
+For commands that publish files atomically, keep each output path distinct
+from every source, configuration file and other output. The CLI resolves
+directory aliases and folds case on Windows and macOS. A separate hard link
+is a distinct directory entry. Publishing to that name replaces the entry
+and leaves the input file's bytes unchanged.
+
+## Exporting a native project (`netlist`)
+
+```sh
+rspice --isolated netlist amplifier.rspiceproj --top user/top/schematic \
+  -I models -o top.cir --summary top.json
+rspice --isolated run top.cir --summary -
+```
+
+The first command reads the saved test and uses the application's design
+projection, design rules and simulation preparation. It performs no solve
+and makes no project edits. Omit `--top` to use the saved configuration's
+root. An explicit top must name a saved schematic and agree with any active
+configuration. Project include paths come first. Additional `-I` directories
+are relative to the working directory. Linked library folders must resolve
+with their saved identity. Use explicit paths under `--isolated`.
+
+Keep the deck and its `<deck>.sources/` directory together. The deck contains
+the expanded includes, selected model cards and deck-relative HDL directives.
+The JSON receipt defaults to `<deck>.json`. Pass `--summary -` for one stdout
+object. The `rspice.project.netlist` version 1 receipt records the prepared
+source digest, project and deck SHA-256, resolved dependencies, model and HDL
+bindings, hierarchy and one-based deck line origins in `source_map`.
+An unresolved master or unreadable include fails preparation before files
+are published. Use `--error-format json` for the failure details.
+
+Export requires one saved test point, independent analyses and self-contained
+stimuli. Embed HDL sources in the project and save pending model and library
+edits first. Run-set sweeps, FFT, data-driven AC, dependent tasks, external
+stimulus tables, saved bias loads and retained measurement references cannot
+be carried in this standalone deck. Application result history, reporting
+preferences and test-level acceptance policies stay with the project.
 
 ## Running a deck
 
@@ -1539,6 +1580,7 @@ admission and numerical qualification still depend on the deck.
 - `study_files` (partial): Study check, plan and run accept version 2 typed task graphs. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Structured sweeps, external compiled model binding and saved study result conversion are unavailable. Use rspice run for .STEP, .MC, --monte-carlo or --corners.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
 - `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
+- `netlist` (partial): One saved project test, single point, independent tasks and self-contained stimuli. Emits the deck, embedded HDL files and a JSON source map. No simulation or project edits.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.
 - `monte_carlo_continuation` (partial): run --monte-carlo supports indexed batches, checkpoint resume and complete merges for named DC voltages on one independent deck. Authored .MC cards support indexed START batches only.
