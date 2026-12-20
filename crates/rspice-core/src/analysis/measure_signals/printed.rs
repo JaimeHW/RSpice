@@ -239,6 +239,12 @@ fn dc_trace(
         .or(statement.default_value)
         .unwrap_or(0.0);
     let from_end = from_end_count(statement).unwrap_or(1);
+    let inconsistent = || {
+        EquationMeasurementEvaluationError::Detail(format!(
+            "DC continuous measure '{}' has inconsistent event rows",
+            result.name
+        ))
+    };
     let mut reached = 0;
     let mut start = 0;
     let mut restarts = segments.iter().copied().peekable();
@@ -251,16 +257,23 @@ fn dc_trace(
         if restarts.next_if_eq(&row).is_some() {
             start = reached;
         }
-        while events.get(reached).is_some_and(|index| *index <= row) {
+        while events.get(reached) == Some(&row) {
             reached += 1;
         }
         let value = if reached - start >= from_end {
-            result.records[reached - from_end].value
+            result
+                .records
+                .get(reached - from_end)
+                .ok_or_else(inconsistent)?
+                .value
         } else {
             default
         };
         values.push(value);
         valid.push(!value.is_nan());
+    }
+    if reached != events.len() || restarts.peek().is_some() {
+        return Err(inconsistent());
     }
     Ok(EquationMeasureTrace {
         name: statement.name.clone(),

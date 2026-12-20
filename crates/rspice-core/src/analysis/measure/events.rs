@@ -1006,7 +1006,14 @@ impl Evaluation<'_, '_, '_> {
                 td,
                 minval,
             };
-            return delay_clause_event(clause, window, self.data, false, None);
+            return delay_clause_event(
+                clause,
+                window,
+                self.data,
+                0..self.data.axis.len(),
+                false,
+                None,
+            );
         }
         let crossings = self.changes(condition)?;
         let mut crossings = crossings.iter().filter_map(|change| {

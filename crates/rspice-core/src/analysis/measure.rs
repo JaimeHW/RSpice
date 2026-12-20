@@ -204,6 +204,16 @@ pub(crate) struct MeasureData<'a, 'b> {
     pub(crate) segment_starts: &'a [usize],
 }
 
+/// A trigger and target must come from one traversal of the inner axis.
+/// Keep original row indices so expressions and sampled signals stay aligned.
+fn delay_ranges(data: MeasureData<'_, '_>) -> impl Iterator<Item = std::ops::Range<usize>> {
+    data.segment_starts
+        .iter()
+        .copied()
+        .chain(std::iter::once(data.axis.len()))
+        .scan(0, |start, end| Some(std::mem::replace(start, end)..end))
+}
+
 // The statement types describe a parsed `.MEAS` card, so they live with the
 // rest of the deck syntax in `netlist::measure`. They are re-exported here
 // because this is where callers expect to find them, and because the engine
@@ -1803,40 +1813,52 @@ impl MeasureEngine {
                 Err(error) => MeasureResult::failed(name, &error),
             };
         }
-        let t_trig = match delay_clause_event(
-            trig,
-            MeasureWindow {
-                from,
-                to,
-                td: trigger_td,
-                minval,
+        let mut found_trigger = false;
+        for rows in delay_ranges(data) {
+            let trigger = match delay_clause_event(
+                trig,
+                MeasureWindow {
+                    from,
+                    to,
+                    td: trigger_td,
+                    minval,
+                },
+                data,
+                rows.clone(),
+                legacy,
+                None,
+            ) {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(error) => return MeasureResult::failed(name, &error),
+            };
+            found_trigger = true;
+            match delay_clause_event(
+                targ,
+                MeasureWindow {
+                    from,
+                    to,
+                    td: target_td,
+                    minval,
+                },
+                data,
+                rows,
+                legacy,
+                legacy.then_some(trigger),
+            ) {
+                Ok(Some(target)) => return MeasureResult::success(name, target - trigger),
+                Ok(None) => continue,
+                Err(error) => return MeasureResult::failed(name, &error),
+            }
+        }
+        MeasureResult::failed(
+            name,
+            if found_trigger {
+                "Target condition not found"
+            } else {
+                "Trigger condition not found"
             },
-            data,
-            legacy,
-            None,
-        ) {
-            Ok(Some(value)) => value,
-            Ok(None) => return MeasureResult::failed(name, "Trigger condition not found"),
-            Err(error) => return MeasureResult::failed(name, &error),
-        };
-        let t_targ = match delay_clause_event(
-            targ,
-            MeasureWindow {
-                from,
-                to,
-                td: target_td,
-                minval,
-            },
-            data,
-            legacy,
-            legacy.then_some(t_trig),
-        ) {
-            Ok(Some(value)) => value,
-            Ok(None) => return MeasureResult::failed(name, "Target condition not found"),
-            Err(error) => return MeasureResult::failed(name, &error),
-        };
-
-        MeasureResult::success(name, t_targ - t_trig)
+        )
     }
 
     fn measurement_window_bounds(
@@ -2696,6 +2718,7 @@ fn delay_clause_event(
     clause: &TrigSpec,
     window: MeasureWindow,
     data: MeasureData<'_, '_>,
+    rows: std::ops::Range<usize>,
     legacy: bool,
     after: Option<Value>,
 ) -> Result<Option<Value>, String> {
@@ -2704,18 +2727,17 @@ fn delay_clause_event(
         minval,
         ..
     } = window;
-    let MeasureData {
-        axis,
-        signals,
-        segment_starts,
-    } = data;
+    let MeasureData { axis, signals, .. } = data;
     match &clause.event {
         TriggerEvent::At(target) => {
             if !target.is_finite() {
                 return Ok(None);
             }
+            let segment = axis
+                .get(rows)
+                .ok_or_else(|| "invalid delay measurement segment".to_owned())?;
             if legacy {
-                Ok(axis.iter().copied().find(|sample| {
+                Ok(segment.iter().copied().find(|sample| {
                     legacy_delay_accepts_sample(
                         *sample,
                         effective_td,
@@ -2723,7 +2745,7 @@ fn delay_clause_event(
                     ) && *sample >= *target
                 }))
             } else {
-                Ok(delay_at_is_reached(axis, *target, segment_starts, minval).then_some(*target))
+                Ok(delay_at_is_reached(segment, *target, &[], minval).then_some(*target))
             }
         }
         TriggerEvent::When(condition) => {
@@ -2746,7 +2768,7 @@ fn delay_clause_event(
                 )
             };
             let mut events = Vec::new();
-            for row in 0..axis.len() {
+            for row in rows {
                 if legacy
                     && !legacy_delay_accepts_sample(
                         axis[row],
@@ -2755,9 +2777,6 @@ fn delay_clause_event(
                     )
                 {
                     continue;
-                }
-                if segment_starts.binary_search(&row).is_ok() {
-                    tracker.reset_segment();
                 }
                 let Some(right_value) = right.value_at(row) else {
                     return Ok(None);
@@ -3227,6 +3246,8 @@ impl DelayConditionTracker {
 
     pub(crate) fn reset_segment(&mut self) {
         self.previous = None;
+        self.actual_count = 0;
+        self.legacy_negative_search_open = true;
     }
 
     pub(crate) fn minval(&self) -> Value {

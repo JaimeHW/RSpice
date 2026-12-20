@@ -504,32 +504,43 @@ fn evaluate_one(
             if trig.frac_max.is_some() || targ.frac_max.is_some() {
                 return Err("FRAC_MAX is supported only by scalar TRAN TRIG/TARG".into());
             }
-            let mut triggers = DelayEvents::new(trig, trig.td, *minval, data, abort)?;
-            let mut targets = DelayEvents::new(targ, targ.td.or(trig.td), *minval, data, abort)?;
-            let trigger = triggers.next(abort)?;
-            let target = targets.next(abort)?;
-            let (Some((trigger_axis, trigger_row)), Some((target_axis, target_row))) =
-                (trigger, target)
-            else {
+            let mut partial = None;
+            let mut complete = false;
+            for rows in delay_ranges(data) {
+                poll(abort, 0)?;
+                let mut triggers =
+                    DelayEvents::new(trig, trig.td, *minval, data, rows.clone(), abort)?;
+                let mut targets =
+                    DelayEvents::new(targ, targ.td.or(trig.td), *minval, data, rows, abort)?;
+                loop {
+                    let trigger = triggers.next(abort)?;
+                    let target = targets.next(abort)?;
+                    let (Some((trigger_axis, trigger_row)), Some((target_axis, target_row))) =
+                        (trigger, target)
+                    else {
+                        // Preserve the first incomplete observation from one
+                        // sweep. An endpoint from a later sweep cannot fill it.
+                        if partial.is_none() && (trigger.is_some() || target.is_some()) {
+                            partial =
+                                Some((trigger.map(|event| event.0), target.map(|event| event.0)));
+                        }
+                        break;
+                    };
+                    emit(
+                        ContinuousMeasureRecord::delay(trigger_axis, target_axis),
+                        trigger_row.max(target_row),
+                    )?;
+                    complete = true;
+                }
+            }
+            if !complete {
+                let (trigger, target) = partial.unwrap_or_default();
                 return Ok(ContinuousMeasureResult::failed_delay(
                     &statement.name,
-                    trigger.map(|(axis, _)| axis),
-                    target.map(|(axis, _)| axis),
+                    trigger,
+                    target,
                     "trigger/target event pair not found",
                 ));
-            };
-            emit(
-                ContinuousMeasureRecord::delay(trigger_axis, target_axis),
-                trigger_row.max(target_row),
-            )?;
-            while let Some((trigger, trigger_row)) = triggers.next(abort)? {
-                let Some((target, target_row)) = targets.next(abort)? else {
-                    break;
-                };
-                emit(
-                    ContinuousMeasureRecord::delay(trigger, target),
-                    trigger_row.max(target_row),
-                )?;
             }
         }
         _ => {
@@ -562,7 +573,6 @@ enum DelayEvents<'a> {
         axis: &'a [Value],
         left: &'a [Value],
         right: ResolvedMeasureOperand<'a>,
-        segment_starts: &'a [usize],
         tracker: DelayConditionTracker,
         row: usize,
         td: Option<Value>,
@@ -575,6 +585,7 @@ impl<'a> DelayEvents<'a> {
         td: Option<Value>,
         minval: Value,
         data: MeasureData<'a, 'a>,
+        rows: std::ops::Range<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<Self, EvaluationError> {
         match &clause.event {
@@ -582,21 +593,19 @@ impl<'a> DelayEvents<'a> {
                 let mut minimum = Value::INFINITY;
                 let mut maximum = Value::NEG_INFINITY;
                 let mut direction = None;
-                for (row, value) in data.axis.iter().copied().enumerate() {
+                for row in rows.clone() {
+                    let value = data.axis[row];
                     poll(abort, row)?;
                     minimum = minimum.min(value);
                     maximum = maximum.max(value);
-                    if direction.is_none()
-                        && row > 0
-                        && data.segment_starts.binary_search(&row).is_err()
-                        && value != data.axis[row - 1]
-                    {
+                    if direction.is_none() && row > rows.start && value != data.axis[row - 1] {
                         direction = Some(value > data.axis[row - 1]);
                     }
                 }
                 let mut reached = None;
                 if target.is_finite() && *target >= minimum && *target <= maximum {
-                    for (row, value) in data.axis.iter().enumerate() {
+                    for row in rows {
+                        let value = data.axis[row];
                         poll(abort, row)?;
                         if if direction.unwrap_or(true) {
                             value - minval >= *target
@@ -621,17 +630,16 @@ impl<'a> DelayEvents<'a> {
                     .ok_or_else(|| format!("When signal '{}' not found", condition.left))?;
                 let right = resolve_measure_operand(&condition.right, data.signals)?;
                 Ok(Self::When {
-                    axis: data.axis,
+                    axis: &data.axis[..rows.end],
                     left,
                     right,
-                    segment_starts: data.segment_starts,
                     tracker: DelayConditionTracker::new_continuous(
                         condition.occurrence.edge,
                         condition.occurrence.number,
                         clause.occurrence_explicit,
                         minval,
                     ),
-                    row: 0,
+                    row: rows.start,
                     td,
                 })
             }
@@ -648,7 +656,6 @@ impl<'a> DelayEvents<'a> {
                 axis,
                 left,
                 right,
-                segment_starts,
                 tracker,
                 row,
                 td,
@@ -657,9 +664,6 @@ impl<'a> DelayEvents<'a> {
                     poll(abort, *row)?;
                     let index = *row;
                     *row += 1;
-                    if segment_starts.binary_search(&index).is_ok() {
-                        tracker.reset_segment();
-                    }
                     if let Some(right) = right.value_at(index)
                         && let Some(event) =
                             tracker.update_with_td(axis[index], left[index], right, *td)

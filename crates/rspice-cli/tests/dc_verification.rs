@@ -141,3 +141,44 @@ fn missing_derived_binding_never_reuses_the_nominal_value() {
     );
     assert!(run["measurements"][0]["value"].is_null());
 }
+
+#[test]
+fn nested_delay_never_pairs_endpoints_from_different_inner_sweeps() {
+    for (trigger, expected) in [("p-4*outer", None), ("p+0.5*outer", Some(1.0))] {
+        // In segment 1 the trigger is at 1 but there is no target. Segment
+        // 2 reaches the target at 1.5. Only the second deck also triggers
+        // there, at 0.5. Pairing across the reset would fabricate 0.5.
+        let source = format!(
+            "nested delay\n.param p=1 outer=0\nV1 trig 0 {{{trigger}}}\nV2 targ 0 {{p+4*(1-outer)}}\nR1 trig 0 1k\nR2 targ 0 1k\n.dc p 0 2 1 outer 0 1 1\n.meas dc_cont delay TRIG V(trig) VAL=1 RISE=1 TARG V(targ) VAL=1.5 RISE=1\n.meas dc scalar TRIG V(trig) VAL=1 RISE=1 TARG V(targ) VAL=1.5 RISE=1\n.print dc V(trig) V(targ) delay scalar\n.end\n"
+        );
+        let dir = common::test_dir("nested_delay");
+        let csv = dir.join("delay.csv");
+        let doc = summary(
+            &source,
+            &[
+                "--spice-dialect",
+                "xyce",
+                "-o",
+                csv.to_str().unwrap(),
+                "-f",
+                "csv",
+            ],
+            if expected.is_some() { 0 } else { 3 },
+        );
+        let rows = doc["runs"][0]["measurements"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{doc}");
+        for result in rows {
+            assert_eq!(result["passed"], expected.is_some(), "{doc}");
+            assert_eq!(result["value"].as_f64(), expected, "{doc}");
+        }
+        let table = std::fs::read_to_string(csv).unwrap();
+        for name in ["delay", "scalar"] {
+            let column = common::csv_column(&table, name);
+            assert_eq!(
+                column,
+                [0., 0., 0., 0., 0., expected.unwrap_or_default()],
+                "{table}"
+            );
+        }
+    }
+}

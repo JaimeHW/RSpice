@@ -4841,6 +4841,13 @@ impl LiveDelayClause {
             axis_maximum,
             starts_segment,
         } = sample;
+        if starts_segment {
+            self.selected = None;
+            self.negative_events.clear();
+            if let Some(condition) = &mut self.condition {
+                condition.tracker.reset_segment();
+            }
+        }
         if self.selected.is_some()
             && (self.at.is_some()
                 || self
@@ -4895,9 +4902,6 @@ impl LiveDelayClause {
             )
         {
             return Ok(());
-        }
-        if starts_segment {
-            condition.tracker.reset_segment();
         }
         let left = condition.left.value(row, signals, reads, params)?;
         let right = match &mut condition.right {
