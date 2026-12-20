@@ -3,6 +3,7 @@
 
 use super::{CircuitData, ResistorValues, xyce_load::XyceDeviceRef};
 use crate::abort_signal::AbortSignal;
+use crate::netlist::{Element, ElementKind, SourceSpec};
 use crate::resource::{ResourceKind, ResourceLimitError};
 use crate::{NodeId, SimulationError, Value};
 
@@ -40,6 +41,7 @@ fn scan_magnitudes(
 #[derive(Clone, Copy)]
 enum Excitation<'a> {
     Dc {
+        elements: &'a [Element],
         sweep: Option<(&'a str, &'a [Value])>,
         current_abstol: Value,
     },
@@ -111,7 +113,7 @@ impl CircuitData {
     ) -> Result<(), SimulationError> {
         let drives = &self.voltage_sources;
         let loads = &self.current_sources;
-        if drives.is_empty() || loads.is_empty() {
+        if drives.is_empty() || (loads.is_empty() && matches!(excitation, Excitation::Ac)) {
             return Ok(());
         }
         let (voltages, currents) = match excitation {
@@ -124,6 +126,7 @@ impl CircuitData {
         if let Excitation::Dc {
             sweep: Some((name, points)),
             current_abstol,
+            ..
         } = excitation
         {
             if let Some(index) = loads.index_by_name(name) {
@@ -145,6 +148,49 @@ impl CircuitData {
         }
         if voltage == 0.0 {
             return Ok(());
+        }
+        // Even an open terminal can draw a spurious current when the two
+        // ends of a link round to adjacent voltages. Count connections only
+        // if this error could exceed ABSTOL. Loaded nodes, including model
+        // internals, must not seed an open-end walk.
+        if let Excitation::Dc {
+            elements,
+            sweep,
+            current_abstol,
+        } = excitation
+            && !self.has_global_shunt()
+            && at_risk(max, load_scale(0., current_abstol) / voltage)
+        {
+            let mut degree = vec![0_u8; self.num_nodes() + 1];
+            for (index, element) in elements.iter().enumerate() {
+                if index.is_multiple_of(1024) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if matches!(element.kind, ElementKind::CurrentSource(SourceSpec::Dc(0.)))
+                    && sweep.is_none_or(|(name, _)| !element.name.eq_ignore_ascii_case(name))
+                {
+                    continue;
+                }
+                for node in &element.nodes {
+                    if let Some(&id) = self.node_map.get(node) {
+                        degree[id] = degree[id].saturating_add(1);
+                    }
+                }
+            }
+            let weak = load_scale(0., current_abstol) / voltage;
+            for (index, stamp) in self.resistors.stamps.iter().enumerate() {
+                let (p, n) = (stamp.pp.row, stamp.nn.row);
+                if p == 0 || n == 0 || !at_risk(self.resistors.conductances[index].abs(), weak) {
+                    continue;
+                }
+                for node in [p, n] {
+                    if degree[node] == 1 {
+                        weakest.resize(self.num_nodes() + 1, Value::INFINITY);
+                        *min = min.min(weak);
+                        weakest[node] = weak;
+                    }
+                }
+            }
         }
         for (index, &current) in currents.iter().enumerate() {
             if index.is_multiple_of(4096) && abort.is_aborted() {
@@ -298,15 +344,14 @@ impl CircuitData {
 
     pub(crate) fn condition_resistors(
         &mut self,
+        elements: &[Element],
         sweep: Option<(&str, &[Value])>,
         current_abstol: Value,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
-        if r.is_empty()
-            || (r.len() == 1 && !self.has_global_shunt() && self.current_sources.is_empty())
-        {
+        if r.is_empty() {
             return Ok(());
         }
         // Keep DC and AC scales separate. They never share a diagonal.
@@ -314,6 +359,7 @@ impl CircuitData {
         let mut held = None;
         self.vulnerable_links(
             Excitation::Dc {
+                elements,
                 sweep,
                 current_abstol,
             },

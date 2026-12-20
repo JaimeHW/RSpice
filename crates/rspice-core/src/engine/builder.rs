@@ -7167,7 +7167,6 @@ impl Engine {
         if default_ports.is_empty()
             // A sweep can add a branch an ordinary build would not have.
             && (dc_sweep.is_none()
-                || built.circuit.current_sources.is_empty()
                 || built.circuit.resistor_branches.is_empty())
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
         {
@@ -12282,6 +12281,7 @@ impl Engine {
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
         circuit.condition_resistors(
+            &flat_elements,
             dc_sweep,
             self.current_abstol(),
             self.config.resource_limits.max_matrix_unknowns,

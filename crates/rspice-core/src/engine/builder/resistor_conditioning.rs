@@ -175,6 +175,20 @@ fn zero_sweep_points_use_the_absolute_current_budget() {
 }
 
 #[test]
+fn an_open_link_has_zero_current_with_or_without_an_explicit_zero_load() {
+    for load in ["", "I1 a 0 0"] {
+        let deck = Netlist::parse(&format!(
+            "open terminal\nV1 vin 0 12\nR1 vin a 1n\n{load}\n.save I(R1) I(V1)\n.end\n"
+        ))
+        .unwrap();
+        let dc = Engine::default().run_dc_op(&deck).unwrap();
+        for name in ["R1", "V1"] {
+            assert!(dc.branch_current_named(name).unwrap().abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
 fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
     let deck = Netlist::parse(
         "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\
