@@ -113,7 +113,7 @@ pub(super) fn prepare(
 /// section read last overrides a nominal `.PARAM` the deck itself writes,
 /// wherever that definition and its readers sit. Read first, the deck's own
 /// definition would win and every corner would simulate the nominal circuit.
-fn with_corner_library(source: &str, library: &std::path::Path, corner: &str) -> String {
+pub(crate) fn with_corner_library(source: &str, library: &std::path::Path, corner: &str) -> String {
     let card = format!(".lib \"{}\" {corner}\n", library.display());
     // The first line is the title, never a card.
     let mut end = source.find('\n').map_or(source.len(), |at| at + 1);

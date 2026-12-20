@@ -8,17 +8,19 @@ use rspice_simulation::execution::{
     HeadlessPreparationError, HeadlessSourceResolver, PreparedRunSnapshot,
     prepare_headless_run_with_circuit,
 };
-use rspice_simulation::study_document::{StudyDocument, StudyDocumentError};
+use rspice_simulation::study_document::{StudyAxis, StudyDocument, StudyDocumentError};
 use serde_json::{Value, json};
 
 use crate::cli::{CliError, Config, NetlistOptions, StudyArgs, StudyCommands, StudyInspectArgs};
 
+mod axis;
 mod checks;
 mod failure;
 mod models;
 mod run;
 
 pub(super) const RESULT_VERSION: u32 = 1;
+pub(super) const INDEX_VERSION: u32 = 1;
 pub(super) const SUMMARY_VERSION: u32 = 1;
 
 pub fn execute(args: StudyArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
@@ -108,10 +110,23 @@ fn inspect(
                 task["instance_id"].as_str().unwrap_or_default(),
             ))?;
         }
-        crate::console::line(format_args!("Snapshot: {}", prepared.snapshot.digest()))?;
+        for (index, point) in prepared.points.iter().enumerate() {
+            if let Some(coordinate) = &point.coordinate {
+                crate::console::line(format_args!(
+                    "  Point {} {}: {}",
+                    index + 1,
+                    json!(coordinate),
+                    point.snapshot.digest()
+                ))?;
+            } else {
+                crate::console::line(format_args!("Snapshot: {}", point.snapshot.digest()))?;
+            }
+        }
     }
-    for advisory in prepared.snapshot.metadata().advisories {
-        crate::observability::diagnostic("study.advisory", None, advisory);
+    for point in &prepared.points {
+        for advisory in point.snapshot.metadata().advisories {
+            crate::observability::diagnostic("study.advisory", None, advisory);
+        }
     }
     Ok(())
 }
@@ -121,15 +136,72 @@ struct PreparedStudy {
     path: PathBuf,
     circuit_path: PathBuf,
     models: models::BoundModels,
-    snapshot: PreparedRunSnapshot,
-    checks: checks::RequiredChecks,
+    model_report: Value,
+    axis: Option<StudyAxis>,
+    points: Vec<PreparedPoint>,
     // Indexed by UUID strings, never by array order after topological sorting.
     names: HashMap<String, usize>,
 }
 
+struct PreparedPoint {
+    coordinate: Option<axis::Coordinate>,
+    snapshot: PreparedRunSnapshot,
+    checks: checks::RequiredChecks,
+}
+
+impl PreparedPoint {
+    fn new(
+        snapshot: PreparedRunSnapshot,
+        deck: &rspice_core::Netlist,
+        path: &Path,
+        coordinate: Option<axis::Coordinate>,
+    ) -> Result<Self, CliError> {
+        let checks = checks::RequiredChecks::collect(deck, &snapshot, path)?;
+        Ok(Self {
+            coordinate,
+            snapshot,
+            checks,
+        })
+    }
+}
+
 impl PreparedStudy {
     fn report(&self) -> Result<Value, CliError> {
-        let receipt = self
+        let first = self
+            .points
+            .first()
+            .ok_or_else(|| invalid(&self.path, "Empty study axis".into(), None))?;
+        let mut report = self.point_report(first)?;
+        if let Some(axis) = &self.axis {
+            let fields = report.as_object_mut().expect("report object");
+            for key in [
+                "coordinate",
+                "snapshot_digest",
+                "source_digest",
+                "advisories",
+            ] {
+                fields.remove(key);
+            }
+            let mut points = Vec::with_capacity(self.points.len());
+            for (index, point) in self.points.iter().enumerate() {
+                check_abort(None)?;
+                let metadata = point.snapshot.metadata();
+                points.push(json!({
+                    "index": index, "coordinate":point.coordinate,
+                    "snapshot_digest":metadata.snapshot_digest, "source_digest":metadata.source_digest,
+                    "advisories": metadata.advisories,
+                }));
+            }
+            report["axis"] = json!(axis);
+            report["point_count"] = json!(points.len());
+            report["task_count"] = json!(points.len().saturating_mul(self.document.tasks.len()));
+            report["points"] = Value::Array(points);
+        }
+        Ok(report)
+    }
+
+    fn point_report(&self, point: &PreparedPoint) -> Result<Value, CliError> {
+        let receipt = point
             .snapshot
             .prepared_run_receipt()
             .map_err(|error| invalid(&self.path, error.to_string(), None))?;
@@ -151,24 +223,28 @@ impl PreparedStudy {
                 })
             })
             .collect::<Vec<_>>();
-        let metadata = self.snapshot.metadata();
-        Ok(json!({
+        let metadata = point.snapshot.metadata();
+        let mut report = json!({
             "valid": true,
             "study": self.path,
             "study_id": self.document.id,
             "study_schema_version": self.document.schema_version,
             "circuit": self.circuit_path,
-            "models": self.models.report(),
+            "models": self.model_report,
             "task_count": tasks.len(),
             "tasks": tasks,
-            "execution_limits": self.snapshot.execution_limits(),
+            "execution_limits": point.snapshot.execution_limits(),
             "snapshot_digest": metadata.snapshot_digest,
             "source_digest": metadata.source_digest,
             "target": metadata.target,
             "advisories": metadata.advisories,
             "sign_off_blocker": receipt.sign_off_blocker(),
             "validation_scope": "Source and task preparation; no numerical analysis has been executed.",
-        }))
+        });
+        if let Some(coordinate) = &point.coordinate {
+            report["coordinate"] = json!(coordinate);
+        }
+        Ok(report)
     }
 }
 
@@ -186,7 +262,7 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
     })?;
     let source = super::read_netlist_input(&path, &NetlistOptions::default(), config)?;
     let limits = config.resources.limits();
-    let document = StudyDocument::from_json(
+    let mut document = StudyDocument::from_json(
         &source,
         limits.max_netlist_bytes,
         &crate::abort::ProcessAbort,
@@ -209,35 +285,57 @@ fn prepare(path: &Path, config: &Config) -> Result<PreparedStudy, CliError> {
         &include_search_paths,
         config,
     )?;
-    let mut input = document
-        .run_input(
-            models.source(&circuit),
-            &circuit_path,
-            HeadlessSourceResolver::Native {
-                include_search_paths,
-            },
-            limits,
-            &crate::abort::ProcessAbort,
-        )
-        .map_err(|error| map_document_error(error, &path))?;
-    models.install(&mut input);
-    let names = input
-        .tasks
-        .iter()
-        .enumerate()
-        .map(|(index, task)| (task.instance_id.to_string(), index))
-        .collect();
-    let (snapshot, deck) =
+    let axis = document.axis.take();
+    let mut names = HashMap::new();
+    let mut prepare_point = |source: &str| {
+        let mut input = document
+            .run_input(
+                source,
+                &circuit_path,
+                HeadlessSourceResolver::Native {
+                    include_search_paths: include_search_paths.clone(),
+                },
+                limits,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|error| map_document_error(error, &path))?;
+        models.install(&mut input);
+        if names.is_empty() {
+            names.extend(
+                input
+                    .tasks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, task)| (task.instance_id.to_string(), index)),
+            );
+        }
         prepare_headless_run_with_circuit(input, config.isolated, &crate::abort::ProcessAbort)
-            .map_err(|error| map_preparation_error(error, &path))?;
-    let checks = checks::RequiredChecks::collect(&deck, &snapshot, &path)?;
+            .map_err(|error| map_preparation_error(error, &path))
+    };
+    let source = models.source(&circuit);
+    let points = if let Some(axis) = &axis {
+        axis::AxisPlan {
+            axis,
+            tasks: document.tasks.len(),
+            source,
+            path: &circuit_path,
+            limits,
+            model_bytes: models.dependency_bytes(),
+        }
+        .expand(prepare_point)?
+    } else {
+        let (snapshot, deck) = prepare_point(source)?;
+        axis::check_dependencies(&snapshot, models.dependency_bytes(), limits, &circuit_path)?;
+        vec![PreparedPoint::new(snapshot, &deck, &path, None)?]
+    };
     Ok(PreparedStudy {
         document,
         path,
         circuit_path,
+        model_report: models.report(),
         models,
-        snapshot,
-        checks,
+        axis,
+        points,
         names,
     })
 }

@@ -26,6 +26,7 @@ pub(crate) mod campaign;
 mod context;
 mod control;
 mod corners;
+pub(crate) use corners::with_corner_library;
 mod deck;
 mod document;
 mod efficiency;

@@ -359,8 +359,14 @@ impl Destinations {
             }
         }
         state.inventory = Some(inventory);
-        self.digests.get_or_init(Default::default);
+        self.record_digests();
         Ok(())
+    }
+
+    /// An index can reference hashes of its staged members without building
+    /// the input inventory ordinary run receipts need.
+    pub(crate) fn record_digests(&self) {
+        self.digests.get_or_init(Default::default);
     }
 
     pub(crate) fn published_digests(&self, outputs: &[PathBuf]) -> Vec<serde_json::Value> {

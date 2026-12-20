@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,8 +22,9 @@ use rspice_simulation::runner::SimulationRunner;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{check_abort, failure, invalid, prepare};
+use super::{PreparedPoint, PreparedStudy, check_abort, failure, invalid, prepare};
 use crate::cli::{CliError, Config, StudyRunArgs, map_atomic_output_error};
+use crate::commands::publish::{self, destinations::Role};
 
 pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
     crate::abort::install_interrupt_handler();
@@ -89,39 +90,160 @@ fn execute_inner(
     config: &Config,
     quiet: bool,
 ) -> Result<(Value, Option<CliError>), CliError> {
-    let prepared = prepare(&args.study.input, config)?;
-    let report = prepared.report()?;
-    let metadata = prepared.snapshot.metadata();
-    let receipt = prepared
+    let mut prepared = prepare(&args.study.input, config)?;
+    let paths = if prepared.axis.is_some() {
+        (0..prepared.points.len())
+            .map(|i| point_path(&args.output, i))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![args.output.clone()]
+    };
+    let mut outputs = paths
+        .iter()
+        .map(|p| (Role::RESULT, p.as_path()))
+        .collect::<Vec<_>>();
+    if prepared.axis.is_some() {
+        outputs.push((Role::RESULT, &args.output));
+    }
+    let (destinations, _scope) = publish::destinations::begin(&outputs, &[])?;
+    for source in [prepared.path.as_path(), prepared.circuit_path.as_path()]
+        .into_iter()
+        .chain(prepared.models.paths())
+    {
+        destinations.protect_inputs(config, source)?;
+    }
+    for point in &prepared.points {
+        check_abort(args.study.timeout)?;
+        for dependency in point.snapshot.sealed_source_dependencies() {
+            destinations.protect(dependency.resolved_path())?;
+            destinations.protect(dependency.owner_path())?;
+        }
+        for data_file in point.snapshot.metadata().sealed_data_files {
+            destinations.protect(&data_file)?;
+        }
+    }
+    let storage_limit = prepared
+        .points
+        .first()
+        .and_then(|point| point.snapshot.save_policy().maximum_storage_bytes());
+    if prepared.axis.is_some() {
+        // Turn on the transaction's streaming hashes after source discovery.
+        destinations.record_digests();
+    }
+    let transaction = publish::begin()?;
+    let started = Instant::now();
+    let mut used = 0u64;
+    let mut summaries = Vec::with_capacity(paths.len());
+    let mut verification = None;
+    let points = std::mem::take(&mut prepared.points);
+    for (index, (path, point)) in paths.iter().zip(points).enumerate() {
+        let coordinate_index = prepared.axis.as_ref().map(|_| index);
+        let host = PointHost {
+            args,
+            quiet,
+            prepared: &prepared,
+            path,
+            index: coordinate_index,
+        };
+        let outcome = run_point(host, point, &mut used)?;
+        if let Some(error) = outcome.verification {
+            verification.get_or_insert(error);
+        }
+        summaries.push(outcome.summary);
+    }
+    let summary = if let Some(axis) = &prepared.axis {
+        let hashes = destinations.published_digests(&paths);
+        if hashes.len() != paths.len() || summaries.len() != paths.len() {
+            return Err(internal(
+                "Study point count or staged file digests do not match the plan".into(),
+            ));
+        }
+        for (point, hash) in summaries.iter_mut().zip(hashes) {
+            point["sha256"] = hash["sha256"].clone();
+        }
+        let mut summary = json!({
+            "success":verification.is_none(), "study_id":prepared.document.id,
+            "axis":axis, "point_count":summaries.len(),
+            "task_count":summaries.len().saturating_mul(prepared.document.tasks.len()),
+            "execution_limits":config.resources.limits(),
+            "elapsed_seconds":started.elapsed().as_secs_f64(),
+            "tool":super::super::health::tool_identity(),
+        });
+        summary["points"] = Value::Array(summaries);
+        let mut manifest = crate::observability::versioned_envelope(
+            "rspice.study.index",
+            super::INDEX_VERSION,
+            summary,
+        );
+        publish::set_manifest(&args.output, |output| {
+            write_artifact(
+                output,
+                &manifest,
+                storage_limit,
+                &args.output,
+                args.study.timeout,
+                &mut used,
+            )
+        })
+        .map_err(|error| map_atomic_output_error(&args.output, error))?;
+        let fields = manifest.as_object_mut().expect("index object");
+        for key in ["schema", "schema_version", "run_id"] {
+            fields.remove(key);
+        }
+        manifest["output"] = json!(args.output);
+        manifest
+    } else {
+        summaries
+            .pop()
+            .ok_or_else(|| internal("No study result was staged".into()))?
+    };
+    check_abort(args.study.timeout)?;
+    transaction.commit()?;
+    Ok((summary, verification))
+}
+
+fn point_path(index: &Path, position: usize) -> Result<PathBuf, CliError> {
+    let name =
+        index
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| CliError::InvalidArgument {
+                message: "A study index requires a UTF-8 file name".into(),
+                suggestion: None,
+            })?;
+    Ok(index.with_file_name(format!("{name}.point-{:06}.json", position + 1)))
+}
+
+struct PointOutcome {
+    summary: Value,
+    verification: Option<CliError>,
+}
+
+struct PointHost<'a> {
+    args: &'a StudyRunArgs,
+    quiet: bool,
+    prepared: &'a PreparedStudy,
+    path: &'a Path,
+    index: Option<usize>,
+}
+
+fn run_point(
+    host: PointHost<'_>,
+    point: PreparedPoint,
+    used: &mut u64,
+) -> Result<PointOutcome, CliError> {
+    let args = host.args;
+    let prepared = host.prepared;
+    let quiet = host.quiet;
+    let report = prepared.point_report(&point)?;
+    let digest = point.snapshot.digest();
+    let receipt = point
         .snapshot
         .prepared_run_receipt()
         .map_err(|error| invalid(&prepared.path, error.to_string(), None))?;
-    let (destinations, _scope) = super::super::publish::destinations::begin(
-        &[(
-            crate::commands::publish::destinations::Role::RESULT,
-            &args.output,
-        )],
-        &[],
-    )?;
-    for source in [&prepared.path, &prepared.circuit_path] {
-        destinations.protect(source)?;
-    }
-    for source in prepared.models.paths() {
-        destinations.protect(source)?;
-    }
-    for source in config.source_paths() {
-        destinations.protect(source)?;
-    }
-    for dependency in &metadata.sealed_source_dependencies {
-        destinations.protect(dependency.resolved_path())?;
-        destinations.protect(dependency.owner_path())?;
-    }
-    for data_file in &metadata.sealed_data_files {
-        destinations.protect(data_file)?;
-    }
     check_abort(args.study.timeout)?;
     let dispatch = PreparedRunAuthorization::default()
-        .authorize_campaign_member(prepared.snapshot)
+        .authorize_campaign_member(point.snapshot)
         .map_err(|error| invalid(&prepared.path, error, None))?;
     let policy = dispatch.save_policy();
     let started = Instant::now();
@@ -180,7 +302,7 @@ fn execute_inner(
                 TaskStatus::Skipped,
                 Some(reason),
             ));
-            emit_progress(args, "task_skipped", &authored.id, None);
+            emit_progress(args, host.index, "task_skipped", &authored.id, None);
             continue;
         }
         executed_netlists.insert(
@@ -193,7 +315,7 @@ fn execute_inner(
         let producer = resolved
             .artifact_producer()
             .map_err(|error| internal(error.to_string()))?;
-        emit_progress(args, "task_started", &authored.id, None);
+        emit_progress(args, host.index, "task_started", &authored.id, None);
         runner
             .start_prepared(resolved, false)
             .map_err(|error| failure::execution(error, &authored.id, args.study.timeout))?;
@@ -210,6 +332,7 @@ fn execute_inner(
             if Instant::now() >= next_progress {
                 emit_progress(
                     args,
+                    host.index,
                     "task_progress",
                     &authored.id,
                     runner.progress_fraction(),
@@ -281,7 +404,7 @@ fn execute_inner(
         // Native analysis.success records solver completion. Flipping it
         // would invalidate typed payloads. Task and run verdicts also include
         // every retained verification check.
-        prepared
+        point
             .checks
             .verify(task_receipt.result_analysis_type(), &retained)?;
         let reason = verification_failure(&retained);
@@ -289,7 +412,12 @@ fn execute_inner(
             blocked.insert(instance_id, authored.id.as_str());
             run.success = false;
             verification.get_or_insert_with(|| CliError::VerificationFailed {
-                message: format!("task {}: {reason}", authored.id),
+                message: match host.index {
+                    Some(index) => {
+                        format!("point {} task {}: {reason}", index + 1, authored.id)
+                    }
+                    None => format!("task {}: {reason}", authored.id),
+                },
             });
             (TaskStatus::Failed, "task_failed")
         } else {
@@ -314,7 +442,7 @@ fn execute_inner(
                 .iter()
                 .any(|consumer| consumer.dependencies().contains(producer))
         });
-        emit_progress(args, event, &authored.id, Some(1.0));
+        emit_progress(args, host.index, event, &authored.id, Some(1.0));
     }
     let lifecycle = if verification.is_some() {
         SimulationRunLifecycle::Failed
@@ -350,30 +478,36 @@ fn execute_inner(
         task_outcomes: &outcomes,
         executed_netlists: &executed_netlists,
     };
-    let storage_limit = policy.maximum_storage_bytes();
-    let transaction = super::super::publish::begin()?;
-    super::super::publish::artifact(&args.output, |output| {
+    let path = host.path;
+    publish::artifact(path, |output| {
         write_artifact(
             output,
             &artifact,
-            storage_limit,
-            &args.output,
+            policy.maximum_storage_bytes(),
+            path,
             args.study.timeout,
+            used,
         )
     })
-    .map_err(|error| map_atomic_output_error(&args.output, error))?;
-    check_abort(args.study.timeout)?;
-    transaction.commit()?;
-    Ok((
-        json!({
-            "success": run.success, "task_outcomes": outcomes, "study_id": prepared.document.id, "output": args.output,
-            "task_count": receipt.tasks().len(), "snapshot_digest": metadata.snapshot_digest,
-            "dataset_digest": run.dataset_content_digest_with_encoding(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
-            "elapsed_seconds": started.elapsed().as_secs_f64(),
-            "sign_off_blocker": receipt.sign_off_blocker(),
-        }),
+    .map_err(|error| map_atomic_output_error(path, error))?;
+    let mut summary = json!({
+        "success":run.success,"task_outcomes":outcomes,"study_id":prepared.document.id,
+        "task_count":receipt.tasks().len(),"snapshot_digest":digest,
+        "dataset_digest":run.dataset_content_digest_with_encoding(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
+        "elapsed_seconds":started.elapsed().as_secs_f64(),
+        "sign_off_blocker":receipt.sign_off_blocker(),
+    });
+    if let Some(index) = host.index {
+        summary["index"] = json!(index);
+        summary["coordinate"] = json!(point.coordinate);
+        summary["path"] = json!(path.file_name().and_then(|s| s.to_str()));
+    } else {
+        summary["output"] = json!(path);
+    }
+    Ok(PointOutcome {
+        summary,
         verification,
-    ))
+    })
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -490,10 +624,11 @@ struct StudyRunArtifact<'a> {
 
 fn write_artifact(
     output: &mut dyn Write,
-    artifact: &StudyRunArtifact<'_>,
+    artifact: &impl Serialize,
     limit: Option<u64>,
     path: &Path,
     timeout: Option<f64>,
+    used: &mut u64,
 ) -> Result<(), CliError> {
     struct BoundedWriter<'a> {
         output: &'a mut dyn Write,
@@ -524,12 +659,13 @@ fn write_artifact(
     }
     let mut writer = BoundedWriter {
         output,
-        bytes: 0,
+        bytes: *used,
         limit,
         failure: None,
         timeout,
     };
     let result = serde_json::to_writer(&mut writer, artifact);
+    *used = writer.bytes;
     if let Some(error) = writer.failure {
         return Err(error);
     }
@@ -559,14 +695,20 @@ fn check_storage(bytes: u64, limit: u64) -> Result<(), CliError> {
     }
 }
 
-fn emit_progress(args: &StudyRunArgs, event: &str, task: &str, fraction: Option<f32>) {
+fn emit_progress(
+    args: &StudyRunArgs,
+    index: Option<usize>,
+    event: &str,
+    task: &str,
+    fraction: Option<f32>,
+) {
     if args.progress_json {
         crate::console::diagnostic_line(format_args!(
             "{}",
             crate::observability::envelope(
                 "rspice.study.progress",
                 json!({
-                    "event": event, "task": task, "fraction": fraction,
+                    "event": event, "task": task, "fraction": fraction, "point_index":index,
                 })
             )
         ));
