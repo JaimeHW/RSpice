@@ -9,6 +9,7 @@ use rspice_formats::project_results::{
     ProjectSimulationResults, ProjectSimulationResultsData, ProjectSimulationRun,
     ProjectWaveformData,
 };
+use rspice_results::analysis_result::{AnalysisResult, CheckVerdict};
 use rspice_results::provenance::AnalysisResultProvenance;
 use rspice_results::run::{ExecutionTarget, SimulationRun, SimulationRunLifecycle};
 use rspice_results::saved_output::SavedOutputMaterializationStatus;
@@ -34,8 +35,13 @@ pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Resul
     let result = execute_inner(&args, config, quiet);
     drop(timeout);
     match result {
-        Ok(summary) => {
+        Ok((mut summary, verification)) => {
             if args.study.json {
+                if let Some(error) = &verification {
+                    summary["error"] =
+                        json!({"message":error.to_string(), "details":error.details()});
+                }
+
                 crate::console::line(format_args!(
                     "{}",
                     crate::observability::versioned_envelope(
@@ -45,9 +51,14 @@ pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Resul
                     )
                 ))?;
             } else if !quiet {
-                crate::console::line(format_args!("Study completed: {}", args.output.display()))?;
+                let status = if verification.is_some() {
+                    "verification failed"
+                } else {
+                    "completed"
+                };
+                crate::console::line(format_args!("Study {status}: {}", args.output.display()))?;
             }
-            Ok(())
+            verification.map_or(Ok(()), Err)
         }
         Err(error) => {
             let error = if crate::abort::ProcessAbort.is_aborted() {
@@ -73,7 +84,11 @@ pub(super) fn execute(args: StudyRunArgs, config: &Config, quiet: bool) -> Resul
     }
 }
 
-fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Value, CliError> {
+fn execute_inner(
+    args: &StudyRunArgs,
+    config: &Config,
+    quiet: bool,
+) -> Result<(Value, Option<CliError>), CliError> {
     let prepared = prepare(&args.study.input, config)?;
     let report = prepared.report()?;
     let metadata = prepared.snapshot.metadata();
@@ -114,6 +129,9 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
     let mut artifacts = HashMap::new();
     let mut executed_netlists = BTreeMap::new();
     let mut retained_bytes = 0u64;
+    let mut outcomes = Vec::with_capacity(receipt.tasks().len());
+    let mut blocked = HashMap::new();
+    let mut verification = None;
     let mut runner = SimulationRunner::new();
     // The run pauses where its results drive comes down to the reserve, and writes on once there
     // is room; Ctrl+C stops the runner, and with it the wait.
@@ -139,6 +157,29 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
         )
         .and_then(|provenance| provenance.with_transient_state(task.transient_state()))
         .map_err(internal)?;
+        // Keep authenticated order even for skipped tasks. A failed producer
+        // never feeds a consumer. Unrelated branches can still finish.
+        if let Some(dependency) = task.dependencies().iter().find_map(|id| blocked.get(id)) {
+            let reason = format!("prerequisite task {dependency} did not pass");
+            let mut skipped = AnalysisResult::failed(
+                0,
+                task_receipt.result_analysis_type(),
+                label,
+                reason.clone(),
+                now(),
+            );
+            skipped.provenance = Some(provenance);
+            run.add_analysis(skipped);
+            blocked.insert(instance_id, authored.id.as_str());
+            outcomes.push(TaskOutcome::new(
+                &authored.id,
+                instance_id.to_string(),
+                TaskStatus::Skipped,
+                Some(reason),
+            ));
+            emit_progress(args, "task_skipped", &authored.id, None);
+            continue;
+        }
         executed_netlists.insert(
             instance_id.to_string(),
             Arc::clone(task.executable_netlist()),
@@ -234,19 +275,26 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
                 rspice_core::SimulationErrorCategory::ResultSchema,
             )
         })?;
-        if let Some(measurement) = failed_verification(&retained) {
-            return Err(CliError::VerificationFailed {
-                message: format!(
-                    "task {} measurement {}: {}",
-                    authored.id,
-                    measurement.name,
-                    measurement
-                        .error
-                        .as_deref()
-                        .unwrap_or("verification failed")
-                ),
+        // Native analysis.success records solver completion. Flipping it
+        // would invalidate typed payloads. Task and run verdicts also include
+        // every retained verification check.
+        let reason = verification_failure(&retained);
+        let (status, event) = if let Some(reason) = &reason {
+            blocked.insert(instance_id, authored.id.as_str());
+            run.success = false;
+            verification.get_or_insert_with(|| CliError::VerificationFailed {
+                message: format!("task {}: {reason}", authored.id),
             });
-        }
+            (TaskStatus::Failed, "task_failed")
+        } else {
+            (TaskStatus::Passed, "task_completed")
+        };
+        outcomes.push(TaskOutcome::new(
+            &authored.id,
+            instance_id.to_string(),
+            status,
+            reason,
+        ));
         retained_bytes =
             retained_bytes.saturating_add(retained.result_data_ref().retained_data_bytes());
         if let Some(limit) = policy.maximum_storage_bytes() {
@@ -260,9 +308,14 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
                 .iter()
                 .any(|consumer| consumer.dependencies().contains(producer))
         });
-        emit_progress(args, "task_completed", &authored.id, Some(1.0));
+        emit_progress(args, event, &authored.id, Some(1.0));
     }
-    run.finish_lifecycle(SimulationRunLifecycle::Completed, || Ok(started.elapsed()))
+    let lifecycle = if verification.is_some() {
+        SimulationRunLifecycle::Failed
+    } else {
+        SimulationRunLifecycle::Completed
+    };
+    run.finish_lifecycle(lifecycle, || Ok(started.elapsed()))
         .map_err(internal)?;
     run.validate_provenance().map_err(internal)?;
     let results = ProjectSimulationResults::from(ProjectSimulationResultsData {
@@ -287,6 +340,8 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
         study: &prepared.document,
         preparation: &report,
         results: &results,
+        success: run.success,
+        task_outcomes: &outcomes,
         executed_netlists: &executed_netlists,
     };
     let storage_limit = policy.maximum_storage_bytes();
@@ -303,13 +358,89 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
     .map_err(|error| map_atomic_output_error(&args.output, error))?;
     check_abort(args.study.timeout)?;
     transaction.commit()?;
-    Ok(json!({
-        "success": true, "study_id": prepared.document.id, "output": args.output,
-        "task_count": receipt.tasks().len(), "snapshot_digest": metadata.snapshot_digest,
-        "dataset_digest": run.dataset_content_digest_with_encoding(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
-        "elapsed_seconds": started.elapsed().as_secs_f64(),
-        "sign_off_blocker": receipt.sign_off_blocker(),
-    }))
+    Ok((
+        json!({
+            "success": run.success, "task_outcomes": outcomes, "study_id": prepared.document.id, "output": args.output,
+            "task_count": receipt.tasks().len(), "snapshot_digest": metadata.snapshot_digest,
+            "dataset_digest": run.dataset_content_digest_with_encoding(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
+            "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "sign_off_blocker": receipt.sign_off_blocker(),
+        }),
+        verification,
+    ))
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum TaskStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Serialize)]
+struct TaskOutcome<'a> {
+    id: &'a str,
+    instance_id: String,
+    status: TaskStatus,
+    success: bool,
+    reason: Option<String>,
+}
+
+impl<'a> TaskOutcome<'a> {
+    fn new(id: &'a str, instance_id: String, status: TaskStatus, reason: Option<String>) -> Self {
+        Self {
+            id,
+            instance_id,
+            status,
+            success: matches!(status, TaskStatus::Passed),
+            reason,
+        }
+    }
+}
+
+fn verification_failure(result: &AnalysisResult) -> Option<String> {
+    use rspice_core::config::HdlSeverity;
+    if let Some(measurement) = failed_verification(result) {
+        return Some(format!(
+            "measurement {}: {}",
+            measurement.name,
+            measurement
+                .error
+                .as_deref()
+                .unwrap_or("verification failed")
+        ));
+    }
+    let checks = &result.checks;
+    if checks.verdict() != CheckVerdict::Failed {
+        return None;
+    }
+    for check in &checks.assertions {
+        if let Some(error) = &check.error {
+            return Some(format!("assertion {}: {error}", check.name));
+        }
+        if check.level == rspice_core::netlist::AssertLevel::Error
+            && check.after_stop.is_none()
+            && !check.violations.is_empty()
+        {
+            return Some(format!(
+                "assertion {} failed ({} violations)",
+                check.name,
+                check.violations.len()
+            ));
+        }
+    }
+    if let Some(message) = checks
+        .hdl
+        .iter()
+        .find(|m| matches!(m.severity, HdlSeverity::Error | HdlSeverity::Fatal))
+    {
+        return Some(format!("HDL {:?}: {}", message.severity, message.text));
+    }
+    if checks.finish.as_ref().is_some_and(|stop| stop.failed()) {
+        return Some("HDL execution stopped with a failing status".into());
+    }
+    Some("safe operating area violation".into())
 }
 
 fn failed_verification(
@@ -346,6 +477,8 @@ struct StudyRunArtifact<'a> {
     study: &'a rspice_simulation::study_document::StudyDocument,
     preparation: &'a Value,
     results: &'a ProjectSimulationResults,
+    success: bool,
+    task_outcomes: &'a [TaskOutcome<'a>],
     executed_netlists: &'a BTreeMap<String, Arc<str>>,
 }
 

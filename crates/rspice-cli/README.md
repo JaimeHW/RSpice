@@ -668,17 +668,28 @@ stderr stays machine-readable.
   custom limits is refused with capability `study.execution_resource_overrides`.
 
 The results document embeds the typed study, the preparation report, the exact
-netlist each task executed, and the retained typed results with their native
-payloads, complex samples, units, result digests and the prepared-run receipt.
-It is published only after every task and its results validate, so a failure
-leaves an existing output unchanged, and it may not replace the study, circuit,
-include or configuration files. `retention.disk_per_run_bytes` bounds the
-retained evidence and the final document; a study that states a `save_policy`
-and no `retention` is bounded at 10 GiB, the Preferences default. Ctrl-C and `--timeout` cancel the run
-(exit 130 and 124), and solver failures and failed authored measurements exit
-nonzero. STB margins that fall outside the swept band are recorded as
-unavailable without failing the study. Successful preparation is not evidence
-of convergence.
+netlist each executed task used, and the retained typed results with their native
+payloads, complex samples, units, result digests and prepared-run receipt.
+
+Both the summary and the results document include `success` and
+`task_outcomes` in execution order. Each task has an authored `id`, stable
+`instance_id`, `status` (`passed`, `failed` or `skipped`), `success` and
+a failure or skip `reason`. An error-level assertion, an unevaluable assertion,
+an HDL or safe operating area failure, or a failed authored measurement fails
+the task and the run. Dependents are skipped and name the failed prerequisite.
+Independent tasks continue. Warning-level violations and unavailable optional
+STB margins remain visible without failing the task.
+
+A completed verification failure exits 3 and atomically publishes the failed
+run with its evidence, including failed measurements. Use the task outcome
+to gate CI. The nested native `analysis.success` records solver completion
+so a converged waveform remains available after a failed check. A skipped
+task has no executed netlist or waveform. Validation, solver, storage and
+publication errors leave the previous output intact, as do Ctrl-C and
+`--timeout` (exit 130 and 124). An output cannot replace any input file.
+`retention.disk_per_run_bytes` bounds the retained evidence and final
+document. A study with a `save_policy` and no `retention` uses the 10 GiB
+Preferences default.
 
 ## Checking a deck (`check`)
 

@@ -416,9 +416,129 @@ fn failed_study_measurement_is_not_a_successful_run() {
             ],
         );
         assert_eq!(output.status.code(), Some(3), "{case}: {output:?}");
-        assert!(!destination.exists());
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(summary["success"], false);
+        let published = common::read_json(&destination);
+        assert_eq!(published["success"], false);
+        assert_eq!(published["task_outcomes"], summary["task_outcomes"]);
+        let task = &summary["task_outcomes"][0];
+        assert_eq!(task["id"], "waveform");
+        assert_eq!(task["status"], "failed");
+        assert!(task["reason"].as_str().unwrap().contains("measurement"));
+        let retained = &published["results"]["runs"][0];
+        assert_eq!(retained["success"], false);
+        assert_eq!(retained["analyses"][0]["measurements"][0]["passed"], false);
+    }
+}
+
+#[test]
+fn failed_assertion_retains_evidence_skips_descendants_and_runs_independent_tasks() {
+    let root = common::test_dir("study-assertions");
+    std::fs::write(root.join("config.toml"), "").unwrap();
+    let mut study: Value =
+        serde_json::from_str(include_str!("fixtures/cli_release/wave.json")).unwrap();
+    study["tasks"].as_array_mut().unwrap().extend([
+        json!({"id":"spectrum","depends_on":["wave"],"analysis":{"Fft":{"request":{
+            "output":"V(out)","points":16,"window":"RECT","start":0.0,"stop":1e-8
+        }}}}),
+        json!({"id":"after","depends_on":["spectrum"],"analysis":"DcOp"}),
+        json!({"id":"independent","analysis":{"Ac":{
+            "start_freq":1.0,"stop_freq":1000.0,"points_per_unit":5,"sweep":"Decade"
+        }}}),
+    ]);
+    let path = save(&root, &study);
+    let destination = root.join("study-results.json");
+    for (level, code) in [("warning", 0), ("error", 3)] {
+        std::fs::write(root.join("study.cir"),format!("study\nV1 out 0 DC 1 AC 1\nR1 out 0 1k\n.assert rail expr='V(out)' max=0.5 level={level}\n.end\n")).unwrap();
+        let output = invoke(
+            &root,
+            &[
+                "study",
+                "run",
+                path.to_str().unwrap(),
+                "-o",
+                destination.to_str().unwrap(),
+                "--json",
+                "--progress-json",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let artifact = common::read_json(&destination);
+        assert_eq!(summary["success"], code == 0);
+        assert_eq!(artifact["success"], summary["success"]);
+        assert_eq!(artifact["task_outcomes"], summary["task_outcomes"]);
+        let retained: rspice_formats::project_results::ProjectSimulationResults =
+            serde_json::from_value(artifact["results"].clone()).unwrap();
+        retained.validate().unwrap();
+        let restored = retained
+            .restore_with(rspice_formats::project_results::ProjectAnalysisResult::into_analysis)
+            .unwrap();
+        let run = &restored.runs[0];
+        run.validate_provenance().unwrap();
+        assert_eq!(run.success, code == 0);
+        assert_eq!(run.analyses.len(), 4);
+        let tasks = summary["task_outcomes"].as_array().unwrap();
+        assert_eq!(tasks.len(), 4);
+        for (task, analysis) in tasks.iter().zip(&run.analyses) {
+            let id = task["id"].as_str().unwrap();
+            let status = match (code, id) {
+                (3, "wave") => "failed",
+                (3, "spectrum" | "after") => "skipped",
+                _ => "passed",
+            };
+            assert_eq!(task["status"], status, "{task}");
+            assert_eq!(task["success"], status == "passed");
+            assert_eq!(analysis.success, status != "skipped");
+            let instance = task["instance_id"].as_str().unwrap();
+            assert_eq!(
+                instance,
+                analysis
+                    .provenance
+                    .as_ref()
+                    .unwrap()
+                    .source_instance_id()
+                    .to_string()
+            );
+            assert_eq!(
+                artifact["executed_netlists"][instance].is_string(),
+                status != "skipped"
+            );
+            if id == "wave" {
+                let rail = &analysis.checks.assertions[0];
+                assert_eq!(rail.name, "rail");
+                assert_eq!(rail.violations[0].start, Some(0.0));
+                assert_eq!(rail.violations[0].extreme, Some(1.0));
+            }
+            if status != "passed" {
+                let reason = task["reason"].as_str().unwrap();
+                let cause = match id {
+                    "wave" => "rail",
+                    "spectrum" => "wave",
+                    _ => "spectrum",
+                };
+                assert!(reason.contains(cause), "{task}");
+            }
+        }
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        let events = diagnostics
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["event"] == "task_skipped")
+                .count(),
+            if code == 0 { 0 } else { 2 }
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["event"] == "task_failed")
+                .count(),
+            usize::from(code == 3)
+        );
     }
 }
 
