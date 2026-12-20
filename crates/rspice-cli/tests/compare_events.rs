@@ -150,6 +150,47 @@ fn approval_preserves_missing_or_shorter_reference_timelines() {
 }
 
 #[test]
+fn approving_a_clock_checks_every_event_channel_in_the_new_reference() {
+    let dir = test_dir("whole_vcd");
+    let candidate = dir.join("result.vcd");
+    let golden = dir.join("golden.vcd");
+    let declarations = format!("{CLOCK}\n$var wire 2 @ bus [1:0] $end");
+    let original = dump(&declarations, "#0\n0!\nb00 @\n#2\n1!");
+    for invalid in [
+        dump(&declarations, "#0\n1!\n#2\n0!"),
+        dump(
+            &declarations,
+            "#0\n1!\nb00 @\n#1\n$dumpoff\nx!\n$end\n#2\n0!",
+        ),
+        dump(
+            &declarations.replace("2 @ bus [1:0]", "3 @ bus [2:0]"),
+            "#0\n1!\nb000 @\n#2\n0!",
+        ),
+        dump(
+            &declarations.replace("[1:0]", "[0:1]"),
+            "#0\n1!\nb00 @\n#2\n0!",
+        ),
+    ] {
+        std::fs::write(&candidate, invalid).unwrap();
+        std::fs::write(&golden, &original).unwrap();
+        let refused = compare(&candidate, &golden, &["--bless", "--variables", "clk"]);
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        assert_eq!(std::fs::read_to_string(&golden).unwrap(), original);
+    }
+    std::fs::write(&candidate, dump(&declarations, "#0\n1!\nb11 @\n#2\n0!")).unwrap();
+    let accepted = compare(&candidate, &golden, &["--bless", "--variables", "clk"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    let report: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(report["num_signals"], 1);
+    assert_eq!(report["approval"]["num_signals"], 2);
+    assert_eq!(
+        report["approval"]["timeline"]["golden_ticks"],
+        serde_json::json!([0, 2])
+    );
+    assert!(compare(&candidate, &golden, &[]).status.success());
+}
+
+#[test]
 fn native_reals_use_tolerance_and_missing_evidence_still_fails() {
     let dir = test_dir("real_events");
     let result = dir.join("result.vcd");

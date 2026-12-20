@@ -21,6 +21,7 @@ mod evidence;
 mod fft;
 mod interpolation;
 mod monte_carlo;
+mod promotion;
 mod sections;
 mod selection;
 mod store_bless;
@@ -81,6 +82,7 @@ impl Default for CompareArgs {
 /// Comparison result
 #[derive(Debug, Default)]
 pub struct CompareResult {
+    approval: Option<promotion::Approval>,
     timeline: Option<events::Timeline>,
     lossy_table: bool,
     sections: sections::SectionReport,
@@ -310,25 +312,34 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
     // replaces or edits the result while comparison is running. A results
     // store is blessed as those bytes converted to the golden's format.
     let store = detect_format(&args.result) == crate::cli::InputFormat::Rsr;
+    let limits = config.resources.limits();
     let snapshot = args
         .bless
         .then(|| {
             if store {
                 store_bless::snapshot(&args.result, &args.golden, config)
             } else {
-                ResultSnapshot::read(&args.result, config.resources.limits())
+                ResultSnapshot::read(&args.result, limits)
             }
         })
         .transpose()?;
+    let source = || match &snapshot {
+        Some(file) if !store => snapshot_data(&args.result, file, limits),
+        // A store's snapshot already contains the proposed projection.
+        // Independently read its source using the ordinary comparison path.
+        _ => load_comparison_data(&args.result, limits, &args),
+    };
     if !args.golden.exists() {
         if args.bless {
             // Missing-golden bootstrap is still a promotion of a result
             // artifact. Validate the result before copying so malformed CSV,
             // JSON, RAW, etc. cannot become the accepted baseline.
             let snapshot = snapshot.as_ref().expect("bless captured a snapshot");
-            let data = snapshot_data(&args.result, snapshot, config.resources.limits())?;
+            let data = source()?;
             let mut comparison = validate_bless_candidate(&data, &args)?;
-            bless_golden(snapshot, &data, &args.golden, quiet, "no golden file yet")?;
+            comparison.approval = Some(promotion::approve(
+                snapshot, &data, &args, limits, None, quiet,
+            )?);
             if args.format == OutputFormat::Json {
                 comparison.passed = false;
                 comparison
@@ -357,15 +368,20 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
     }
 
     // Load and parse files
-    let result_data = if let Some(snapshot) = &snapshot {
-        snapshot_data(&args.result, snapshot, config.resources.limits())?
+    let result_data = source()?;
+    let (golden_data, old_sha256) = if args.bless {
+        let old = ResultSnapshot::read(&args.golden, limits)?;
+        (
+            snapshot_data(&args.golden, &old, limits)?,
+            Some(promotion::digest(&old)),
+        )
     } else {
-        load_comparison_data(&args.result, config.resources.limits(), &args)?
+        (load_comparison_data(&args.golden, limits, &args)?, None)
     };
-    let golden_data = load_comparison_data(&args.golden, config.resources.limits(), &args)?;
 
     // Perform comparison
     let mut cmp_result = compare_data(&result_data, &golden_data, &args)?;
+    drop(golden_data);
     cmp_result.lossy_table = args.lossy_table;
 
     let blessed = !cmp_result.passed && args.bless;
@@ -373,30 +389,21 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         validate_bless_candidate(&result_data, &args)?;
     }
 
-    // Output results. JSON reports the final command outcome, so bless first
-    // and only then emit a machine-readable accepted/blessed status.
-    if args.format == OutputFormat::Json {
-        if blessed {
-            bless_golden(
-                snapshot.as_ref().expect("bless captured a snapshot"),
-                &result_data,
-                &args.golden,
-                quiet,
-                "differences accepted",
-            )?;
-        }
-        output_json(&cmp_result, blessed, args.section.as_deref())?;
-    } else {
+    if args.format != OutputFormat::Json {
         output_text(&cmp_result, quiet)?;
-        if blessed {
-            bless_golden(
-                snapshot.as_ref().expect("bless captured a snapshot"),
-                &result_data,
-                &args.golden,
-                quiet,
-                "differences accepted",
-            )?;
-        }
+    }
+    if blessed {
+        cmp_result.approval = Some(promotion::approve(
+            snapshot.as_ref().expect("bless captured a snapshot"),
+            &result_data,
+            &args,
+            limits,
+            old_sha256,
+            quiet,
+        )?);
+    }
+    if args.format == OutputFormat::Json {
+        output_json(&cmp_result, blessed, args.section.as_deref())?;
     }
 
     if cmp_result.passed || blessed {
@@ -435,13 +442,10 @@ fn validate_compare_tolerance(name: &str, value: f64) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Promote the result file to the new golden reference.
-fn bless_golden(
+fn validate_destination(
     result: &ResultSnapshot,
     candidate: &ComparisonInput,
     golden: &std::path::Path,
-    quiet: bool,
-    why: &str,
 ) -> Result<(), CliError> {
     if detect_format(result.path()) != detect_format(golden) {
         return Err(CliError::InvalidArgument {
@@ -474,6 +478,14 @@ fn bless_golden(
             ));
         }
     }
+    Ok(())
+}
+
+fn write_snapshot(
+    result: &ResultSnapshot,
+    candidate: &ComparisonInput,
+    golden: &std::path::Path,
+) -> Result<(), CliError> {
     let write = |writer: &mut dyn std::io::Write| {
         writer
             .write_all(result.bytes())
@@ -483,13 +495,6 @@ fn bless_golden(
         steps.publish(result.path(), golden, write)?;
     } else {
         publish::artifact(golden, write).map_err(|error| map_atomic_output_error(golden, error))?;
-    }
-    if !quiet {
-        crate::console::line(format_args!(
-            "✓ Golden updated ({}): {}",
-            why,
-            golden.display()
-        ))?;
     }
     Ok(())
 }
@@ -1097,6 +1102,7 @@ fn output_json(
         "comparison_passed": result.passed,
         "accepted": accepted,
         "blessed": blessed,
+        "approval": result.approval,
         "num_variables": result.num_variables,
         "num_signals": result.num_signals,
         "num_points": result.num_points,
@@ -1220,10 +1226,16 @@ mod tests {
         validate_bless_candidate(&data, &CompareArgs::default()).unwrap();
 
         std::fs::write(&source, b"invalid replacement").unwrap();
-        bless_golden(&snapshot, &data, &golden, true, "source changed").unwrap();
+        let args = CompareArgs {
+            result: source.clone(),
+            golden: golden.clone(),
+            bless: true,
+            ..Default::default()
+        };
+        promotion::approve(&snapshot, &data, &args, Default::default(), None, true).unwrap();
         assert_eq!(std::fs::read(&golden).unwrap(), original);
         std::fs::remove_file(&source).unwrap();
-        bless_golden(&snapshot, &data, &golden, true, "source removed").unwrap();
+        promotion::approve(&snapshot, &data, &args, Default::default(), None, true).unwrap();
         assert_eq!(std::fs::read(&golden).unwrap(), original);
     }
 

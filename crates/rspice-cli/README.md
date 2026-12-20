@@ -779,9 +779,10 @@ with up to ten examples and the responsible switches in `waived_problems`.
 `comparison_passed` reflects those waivers. `accepted` includes explicit approval.
 
 Reports keep exact mismatch counts and maximum errors, and show the first ten
-differences in JSON and five in text. Mismatches exit 3. `--bless` first checks
-that the result satisfies the requested selection and options, then writes the
-exact bytes it validated. With no golden yet it creates one. Except for
+differences in JSON and five in text. Mismatches exit 3. `--bless` reopens the
+staged golden under its proposed filename, checks the requested selection and
+verifies every source channel of that projection at zero tolerance before
+publishing the captured bytes. With no golden yet it creates one. Except for
 results stores, input and golden must share a format. Approval excludes `--section` and
 refuses a Touchstone destination name that would change the decoded network,
 such as a two-port `.s2p` renamed `.s1p`.
@@ -790,6 +791,13 @@ Use `--bless` only to accept a reviewed change, outside routine CI.
 The candidate and golden must be distinct paths. A coordinate-only candidate,
 a shorter time span or a candidate missing a requested or existing reference probe cannot be promoted,
 even if ordinary comparison permits missing probes or truncated data.
+
+When a file is promoted, JSON includes an `approval` object with `verified`,
+`projection`, `source_coverage`, `sections`, `timeline`, signal and point counts,
+and the SHA-256 digests of the old and new primary file in `old_sha256` and
+`new_sha256`. An absent predecessor has a null digest. The top-level comparison
+still reports the original differences. A passing comparison leaves an existing
+golden unchanged and returns `blessed=false` and `approval=null`.
 
 For a transient results store (`.rsr`), `compare` and `--bless` require one
 completed run with a matching manifest and a verified digest. A store is

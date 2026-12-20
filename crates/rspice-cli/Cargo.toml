@@ -30,6 +30,7 @@ env_filter = "2"
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 indicatif = "0.18"
 dirs = "7.0"
 toml.workspace = true

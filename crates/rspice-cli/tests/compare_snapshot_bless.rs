@@ -17,6 +17,9 @@ fn bless_and_replay(source: &Path, golden: &Path) {
     assert!(output.status.success(), "{}: {output:?}", source.display());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["blessed"], true);
+    assert_eq!(report["approval"]["verified"], true);
+    assert_eq!(report["approval"]["projection"], report["projection"]);
+    assert_eq!(report["approval"]["num_points"], report["num_points"]);
     assert_eq!(std::fs::read(golden).unwrap(), expected);
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
         .args(["--quiet", "compare"])

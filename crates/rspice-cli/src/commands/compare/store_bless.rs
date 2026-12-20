@@ -37,10 +37,7 @@ pub(super) fn snapshot(
     let limits = config.resources.limits();
     let to = golden_format(golden, limits.max_external_data_bytes)?;
     let staging = Staging::create()?;
-    // The staged file carries the golden's name, so it reads back as the golden's format.
-    let staged = staging
-        .0
-        .join(golden.file_name().unwrap_or("golden".as_ref()));
+    let staged = staging.path(golden);
     crate::commands::store_input::stage_golden(
         &ConvertArgs {
             section: None,
@@ -133,11 +130,15 @@ fn raw_values_are_text(path: &Path, limit: usize) -> Result<bool, CliError> {
     }
 }
 
-/// A private directory for the converted store, removed with everything in it when dropped.
-struct Staging(PathBuf);
+/// A private directory for one proposed golden and any companion files.
+pub(super) struct Staging(PathBuf);
 
 impl Staging {
-    fn create() -> Result<Self, CliError> {
+    pub(super) fn path(&self, golden: &Path) -> PathBuf {
+        self.0.join(golden.file_name().unwrap_or("golden".as_ref()))
+    }
+
+    pub(super) fn create() -> Result<Self, CliError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

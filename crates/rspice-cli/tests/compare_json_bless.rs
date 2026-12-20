@@ -3,6 +3,11 @@
 mod common;
 
 use common::test_dir;
+use sha2::{Digest, Sha256};
+
+fn digest(path: &std::path::Path) -> String {
+    format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
+}
 
 use std::process::Command;
 
@@ -13,6 +18,7 @@ fn json_bless_reports_accepted_mismatch_consistently() {
     let golden = dir.join("golden.csv");
     std::fs::write(&result, "time,V(OUT)\n0,1.0\n1e-6,2.5\n").unwrap();
     std::fs::write(&golden, "time,V(OUT)\n0,1.0\n1e-6,2.0\n").unwrap();
+    let old = digest(&golden);
 
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
         .args([
@@ -68,6 +74,18 @@ fn json_bless_reports_accepted_mismatch_consistently() {
         "successful bless should update the golden file"
     );
 
+    let approved = &json["approval"];
+    assert_eq!(approved["verified"], true);
+    assert_eq!(approved["old_sha256"], old);
+    assert_eq!(approved["new_sha256"], digest(&golden));
+    assert_eq!(approved["projection"], "numeric");
+    assert_eq!(approved["source_coverage"]["matched"]["count"], 1);
+    let unchanged = common::compare(&result, &golden, &["--bless"]);
+    assert!(unchanged.status.success());
+    let unchanged: serde_json::Value = serde_json::from_slice(&unchanged.stdout).unwrap();
+    assert_eq!(unchanged["blessed"], false);
+    assert!(unchanged["approval"].is_null());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -89,6 +107,9 @@ fn bootstrap_bless_reports_a_single_json_document_without_quiet() {
     assert_eq!(json["accepted"], true);
     assert_eq!(json["blessed"], true);
     assert_eq!(json["comparison_passed"], false);
+    assert_eq!(json["approval"]["verified"], true);
+    assert!(json["approval"]["old_sha256"].is_null());
+    assert_eq!(json["approval"]["new_sha256"], digest(&golden));
     assert_eq!(
         std::fs::read(result).unwrap(),
         std::fs::read(golden).unwrap()

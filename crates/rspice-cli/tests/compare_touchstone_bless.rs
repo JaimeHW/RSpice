@@ -84,6 +84,8 @@ fn compatible_touchstone_names_bless_and_replay_without_data_loss() {
         assert!(output.status.success(), "{tag}: {output:?}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["blessed"], true);
+        assert_eq!(report["approval"]["verified"], true);
+        assert_eq!(report["approval"]["num_signals"], report["num_signals"]);
         assert_eq!(std::fs::read_to_string(&golden).unwrap(), bytes);
         let output = compare(&source, &golden, &["--abstol", "0", "--reltol", "0"]);
         assert!(output.status.success(), "{tag}: {output:?}");

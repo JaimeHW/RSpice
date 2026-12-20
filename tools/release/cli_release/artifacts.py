@@ -21,6 +21,13 @@ def comparison(c, command, *, signals, points=None, passed=True, bless=False):
                     "reported differences on a match")
         else:
             require(doc["num_differences"] or doc["problems"], "failure without evidence")
+    else:
+        evidence = doc["approval"]
+        require(evidence["verified"] and not doc["comparison_passed"]
+                and evidence["projection"] == doc["projection"]
+                and evidence["new_sha256"] == digest(c.path / command.split()[1])
+                and evidence["source_coverage"]["matched"]["count"] >= signals,
+                "missing or inconsistent verification of promoted data")
     # v1 counts the axis. A selection covering only the axis is not a signal match.
     count = doc["num_signals"] if "num_signals" in doc else doc["num_variables"] - 1
     c.record.update(signals=count, points=doc["num_points"])
@@ -209,6 +216,36 @@ def stores(suite):
         require(store(c.path / "full.rsr") == len(rows), "incomplete source")
         near(rows[-1][0], 1e-4)
         c.record["rows"] = len(rows)
+    with suite.case("promotion_roundtrip", "rc.sp x.vcd") as c:
+        c.invoke("run rc.sp -o source.csv -f csv")
+        rows = len(table(c.read("source.csv"), RC))
+        c.write("source.s2p", "# Hz S RI R 50\n1 0 0 2 0 0 3 0 0\n")
+
+        def approve(source, golden, signals, points=None):
+            pair = f"{source} {golden} --abstol 0 --reltol 0"
+            before = digest(c.path / golden) if (c.path / golden).exists() else None
+            doc = comparison(c, f"{pair} --bless", signals=signals, points=points, bless=True)
+            evidence = doc["approval"]
+            require(evidence["old_sha256"] == before, "incorrect predecessor hash")
+            replay = comparison(c, pair, signals=signals, points=points)
+            require(replay["projection"] == evidence["projection"] and replay["approval"] is None,
+                    "ordinary recheck has a different projection or approved the result")
+
+        for extension in ("csv", "tsv", "json", "h5", "raw"):
+            golden = "reference." + extension
+            approve("source.rsr", golden, 5, rows)
+            approve(golden, "copy." + extension, 5, rows)
+        c.write("changed.csv", ",".join(RC) + "\n0,0,12,0,0,0\n")
+        approve("source.csv", "changed.csv", 5)
+        approve("x.vcd", "reference.vcd", 1)
+        approve("source.s2p", "reference.s2p", 10)  # Four complex entries and two impedances.
+        for source, golden, status, reason in [
+            ("source.rsr", "reference.s2p", 2, "touchstone"),
+            ("source.rsr", "reference.vcd", 3, "trace|event"),
+        ]:
+            before = digest(c.path / golden)
+            c.invoke(f"compare {source} {golden} --bless", status, reason=reason)
+            require(digest(c.path / golden) == before, "unsupported promotion changed prior data")
     with suite.case("limit_boundary", group="chunks") as c:
         count = 10002 * len(RC)
         c.record["values"] = count
