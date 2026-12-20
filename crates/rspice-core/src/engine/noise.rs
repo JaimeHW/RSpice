@@ -21,6 +21,7 @@ enum NoiseRetention<'a> {
     Detailed,
     WithBias(&'a mut Vec<(String, Value)>),
     Totals(&'a mut SpiceNoiseBand),
+    Spectra,
 }
 
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
@@ -691,7 +692,13 @@ impl Engine {
         frequency: Value,
         temperature: Value,
     ) -> Result<Value, SimulationError> {
-        Self::checked_noise_density(source, frequency, temperature, source.parameter)
+        Self::checked_noise_density(
+            source,
+            frequency,
+            temperature,
+            source.parameter,
+            &source.identity,
+        )
     }
 
     fn checked_noise_density(
@@ -699,13 +706,13 @@ impl Engine {
         frequency: Value,
         temperature: Value,
         resistance: Value,
+        label: impl std::fmt::Display,
     ) -> Result<Value, SimulationError> {
         let density = source
             .try_density_at(frequency, temperature, resistance)
             .map_err(|error| {
                 SimulationError::Circuit(format!(
-                    "Noise source '{}' failed at {frequency} Hz: {error}",
-                    Self::noise_source_label(&source.identity)
+                    "Noise source '{label}' failed at {frequency} Hz: {error}"
                 ))
             })?;
 
@@ -734,8 +741,7 @@ impl Engine {
         };
         if density == 0.0 && should_be_positive {
             return Err(SimulationError::Circuit(format!(
-                "Noise source '{}' underflowed to zero at {frequency} Hz",
-                Self::noise_source_label(&source.identity)
+                "Noise source '{label}' underflowed to zero at {frequency} Hz"
             )));
         }
         Ok(density)
@@ -765,7 +771,7 @@ impl Engine {
         let Some(resistance) = Self::noise_resistance_from_conductance(&control.name, g)? else {
             return Ok(0.);
         };
-        Self::checked_noise_density(source, frequency, temperature, resistance)
+        Self::checked_noise_density(source, frequency, temperature, resistance, &source.identity)
     }
 
     /// Multiply two physical scale factors without allowing overflow or
@@ -2289,7 +2295,7 @@ impl Engine {
         process: &CollectedNoiseProcess,
         frequency: Value,
     ) -> Result<Value, SimulationError> {
-        let instance = process.instance.clone();
+        let instance = String::new();
         let source = match &process.spectrum {
             NoiseProcessSpectrum::Table { points, log_interp } => {
                 NoiseSource::tabulated(instance, 0, 0, process.psd, points.clone(), *log_interp)
@@ -2299,7 +2305,13 @@ impl Engine {
                 NoiseSource::flicker_psd(instance, 0, 0, process.psd, *exponent)
             }
         };
-        Self::evaluated_noise_density(&source, frequency, T_NOMINAL)
+        Self::checked_noise_density(
+            &source,
+            frequency,
+            T_NOMINAL,
+            source.parameter,
+            &process.instance,
+        )
     }
 
     /// The contribution kind a collected process reports as.
@@ -3370,6 +3382,36 @@ impl Engine {
         )
     }
 
+    /// Compute only the output and input-referred spectra and gain.
+    /// Per-source values are validated, then discarded without allocating
+    /// contributions. AC traces and the contribution catalog are empty.
+    /// For the integrated RAW plot use
+    /// [Self::run_noise_totals_named_with_input_source_and_abort].
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_noise_spectra_named_with_input_source_and_abort(
+        &self,
+        netlist: &Netlist,
+        output_pos: &str,
+        output_neg: Option<&str>,
+        input_source: &str,
+        frequencies: &[Value],
+        temperature: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<NoiseResult>, SimulationError> {
+        self.run_noise_internal(
+            netlist,
+            NoiseOutputPort::NodeNames {
+                positive: output_pos,
+                negative: output_neg,
+            },
+            Some(input_source),
+            frequencies,
+            temperature,
+            NoiseRetention::Spectra,
+            abort,
+        )
+    }
+
     /// Solve the same named sweep as [Self::run_noise_named_with_input_source_and_abort],
     /// keeping only the two spectra, transfer gain and rawfile band totals.
     /// This opt-in mode processes points in order and retains at most two
@@ -3603,8 +3645,9 @@ impl Engine {
             super::small_signal_bias::BiasSource::OperatingPoint,
             abort,
         )?;
+        let spectra_only = matches!(retention, NoiseRetention::Spectra);
         let mut band = match retention {
-            NoiseRetention::Detailed => None,
+            NoiseRetention::Detailed | NoiseRetention::Spectra => None,
             NoiseRetention::WithBias(report) => {
                 *report =
                     Self::operating_point_device_parameters(netlist, &mut circuit, &dc_solution)?;
@@ -3612,7 +3655,8 @@ impl Engine {
             }
             NoiseRetention::Totals(band) => Some(band),
         };
-        let totals_only = band.is_some();
+        let integrate = band.is_some();
+        let totals_only = spectra_only || integrate;
         let CollectedNoiseSources {
             elementary: mut noise_sources,
             elementary_absolute_temperatures,
@@ -3646,17 +3690,19 @@ impl Engine {
             &elementary_absolute_temperatures,
             engine.config.spice_dialect,
         )?;
-        let process_catalog = Self::veriloga_noise_process_catalog(&circuit);
-        let maximum_elementary_sources = final_veriloga_noise_sources
-            .as_ref()
-            .map_or(noise_sources.len(), |sources| {
-                noise_sources.len().max(sources.0.len())
-            })
-            .saturating_add(process_catalog.len());
-        if totals_only {
-            // Frequency, two densities and gain per point, plus the RMS pair.
-            engine.ensure_result_values(frequencies.len().saturating_mul(4).saturating_add(2))?;
+        let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
+            // Frequency, two densities and gain per point, plus optional RMS.
+            let count = frequencies.len().saturating_mul(4);
+            engine.ensure_result_values(count.saturating_add(if integrate { 2 } else { 0 }))?;
+            Arc::default()
         } else {
+            let process_catalog = Self::veriloga_noise_process_catalog(&circuit);
+            let maximum_elementary_sources = final_veriloga_noise_sources
+                .as_ref()
+                .map_or(noise_sources.len(), |sources| {
+                    noise_sources.len().max(sources.0.len())
+                })
+                .saturating_add(process_catalog.len());
             engine.ensure_result_shape(
                 frequencies.len(),
                 circuit
@@ -3669,11 +3715,6 @@ impl Engine {
                             .saturating_mul(3),
                     ),
             )?;
-        }
-
-        let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
-            Arc::default()
-        } else {
             let mut contribution_catalog = noise_sources
                 .iter()
                 .map(|source| source.identity.clone())
@@ -3834,9 +3875,11 @@ impl Engine {
 
             let mut total_noise_v2_hz = 0.0;
             let mut total_noise_compensation = 0.0;
-            let mut contributions = Vec::with_capacity(
-                point_noise_sources.len() + point_correlated_noise_sources.len(),
-            );
+            let mut contributions = if spectra_only {
+                Vec::new()
+            } else {
+                Vec::with_capacity(point_noise_sources.len() + point_correlated_noise_sources.len())
+            };
             // Adjoint noise analysis reduces one linear solve per noise
             // source to one transpose solve per output/frequency:
             // c^T A^-1 b = (A^-T c)^T b. This is exact for complex AC
@@ -3920,6 +3963,12 @@ impl Engine {
                         freq,
                     )?;
                 }
+                if spectra_only {
+                    // Preserve the per-source overflow diagnostic even when
+                    // no attribution survives this point.
+                    Self::referred_noise_density(&source.identity, output_v2, input_gain_sq, freq)?;
+                    continue;
+                }
                 contributions.push(NoiseContribution {
                     identity: source.identity.clone(),
                     noise_type: source.noise_type,
@@ -3940,12 +3989,13 @@ impl Engine {
                     process,
                     freq,
                 )?;
-                let identity = crate::analysis::NoiseSourceIdentity::mechanism(
-                    process.instance.clone(),
-                    process.mechanism.clone(),
-                );
                 let output_v2 = if density > 0.0 {
-                    Self::transferred_noise_density(&identity, density, transfer, freq)?
+                    Self::transferred_noise_density(
+                        format_args!("{}:{}", process.instance, process.mechanism),
+                        density,
+                        transfer,
+                        freq,
+                    )?
                 } else {
                     0.0
                 };
@@ -3957,8 +4007,17 @@ impl Engine {
                         freq,
                     )?;
                 }
+                if spectra_only {
+                    Self::referred_noise_density(
+                        format_args!("{}:{}", process.instance, process.mechanism),
+                        output_v2,
+                        input_gain_sq,
+                        freq,
+                    )?;
+                    continue;
+                }
                 contributions.push(NoiseContribution {
-                    identity,
+                    identity: NoiseSourceIdentity::mechanism(&process.instance, &process.mechanism),
                     noise_type: Self::collected_process_noise_type(process),
                     output_contribution: output_v2,
                     input_contribution: 0.0,
@@ -4001,6 +4060,15 @@ impl Engine {
                         output_v2,
                         freq,
                     )?;
+                    if spectra_only {
+                        Self::referred_noise_density(
+                            &source.identity,
+                            output_v2,
+                            input_gain_sq,
+                            freq,
+                        )?;
+                        continue;
+                    }
                     contributions.push(NoiseContribution {
                         identity: source.identity.clone(),
                         noise_type: source.noise_type,
@@ -4137,7 +4205,7 @@ impl Engine {
         // workspace, and all solve vectors. Contiguous chunks preserve sweep
         // order when flattened and avoid a clone/allocation per frequency.
         #[cfg(feature = "parallel")]
-        if !totals_only && frequencies.len() >= 10 {
+        if !integrate && frequencies.len() >= 10 {
             use rayon::prelude::*;
 
             let workers = self.frequency_worker_count(circuit.device_count(), frequencies.len());

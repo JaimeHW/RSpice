@@ -228,18 +228,51 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
     };
     let compact = totals(&limited(budget)).unwrap();
     assert_eq!(compact.spice_band_totals, expected);
-    assert_eq!(compact.points.len(), detailed.len());
-    for (point, full) in compact.points.iter().zip(&detailed) {
-        assert_eq!(point.retained_value_count(), 4);
-        assert!(point.contribution_catalog.is_empty());
-        assert_eq!(point.contributions.capacity(), 0);
-        assert!(point.node_names.is_empty() && point.branch_names.is_empty());
-        assert_eq!(point.frequency, full.frequency);
-        assert_eq!(point.input_quantity, full.input_quantity);
-        assert_eq!(point.input_gain_squared, full.input_gain_squared);
-        assert_eq!(point.output_noise_density, full.output_noise_density);
-        assert_eq!(point.input_referred_density, full.input_referred_density);
-    }
+    let verify = |points: &[NoiseResult]| {
+        assert_eq!(points.len(), detailed.len());
+        for (point, full) in points.iter().zip(&detailed) {
+            assert_eq!(point.retained_value_count(), 4);
+            assert!(point.contribution_catalog.is_empty());
+            assert_eq!(point.contributions.capacity(), 0);
+            assert!(point.node_names.is_empty() && point.branch_names.is_empty());
+            assert_eq!(point.frequency, full.frequency);
+            assert_eq!(point.input_quantity, full.input_quantity);
+            assert_eq!(point.input_gain_squared, full.input_gain_squared);
+            assert_eq!(point.output_noise_density, full.output_noise_density);
+            assert_eq!(point.input_referred_density, full.input_referred_density);
+        }
+    };
+    verify(&compact.points);
+    let spectra = |workers, limit| {
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_parallel_workers = workers;
+        config.resource_limits.max_result_values = limit;
+        Engine::new(config).run_noise_spectra_named_with_input_source_and_abort(
+            &deck,
+            "out",
+            None,
+            "IIN",
+            &frequencies,
+            300.15,
+            &NoAbort,
+        )
+    };
+    let spectrum_budget = frequencies.len() * 4;
+    verify(&spectra(1, spectrum_budget).unwrap());
+    #[cfg(feature = "parallel")]
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap()
+        .install(|| {
+            verify(&spectra(4, spectrum_budget).unwrap());
+        });
+    assert!(
+        spectra(1, spectrum_budget - 1)
+            .unwrap_err()
+            .to_string()
+            .contains("result_values")
+    );
     assert!(
         totals(&limited(budget - 1))
             .unwrap_err()

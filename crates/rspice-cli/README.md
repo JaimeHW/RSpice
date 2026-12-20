@@ -462,9 +462,10 @@ A multi-run transcript groups output by run in plan order, even with
 
 Use `run --quiet --no-store` for a generated `.NOISE` sweep when you need
 only the output and input-referred spectra. For flat exports without
-output directives, measurements or a control script, the solver processes
-points in order and keeps at most two frequencies of source detail.
-RAW exports still include the source-by-source band integrals. JSON,
+output directives, measurements or a control script, the solver skips
+source histories and can split the frequencies across workers.
+RAW exports still integrate each source in order, keeping only two
+frequencies of detail at a time. JSON,
 `.DATA` tables and requests for contributor signals keep full detail.
 
 ### Phase timings

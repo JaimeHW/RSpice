@@ -134,6 +134,7 @@ fn quiet_noise_without_storage_preserves_raw_totals_and_explicit_source_columns(
     let full = run(false, "ascii", "");
     assert!(full.contains("Integrated Noise") && full.contains("inoise_total"));
     assert_eq!(run(true, "ascii", ""), full);
+    assert_eq!(run(true, "csv", ""), run(false, "csv", ""));
     let card = ".print noise onoise dno(R1) dni(R2) vr(out)";
     let csv = run(false, "csv", card);
     assert!(csv.to_lowercase().contains("dno(r1)"), "{csv}");

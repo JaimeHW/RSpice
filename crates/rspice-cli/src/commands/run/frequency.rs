@@ -1524,7 +1524,22 @@ pub(super) fn run_noise(
         && ctx.netlist.saves.is_empty()
         && ctx.netlist.measurements.is_empty()
         && ctx.netlist.control_script.is_none();
-    let (results, operating_point, band) = if totals_only {
+    let needs_band = ctx.output.is_some() && raw_format(ctx.format).is_some();
+    let (results, operating_point, band) = if totals_only && !needs_band {
+        let points = ctx
+            .engine
+            .run_noise_spectra_named_with_input_source_and_abort(
+                ctx.netlist,
+                output_node,
+                reference_node,
+                input_source,
+                &frequencies,
+                ctx.engine.config().temperature,
+                &crate::abort::ProcessAbort,
+            )
+            .map_err(|source| map_frequency_error(ctx, "Noise", source))?;
+        (points, Vec::new(), None)
+    } else if totals_only {
         let totals = ctx
             .engine
             .run_noise_totals_named_with_input_source_and_abort(
