@@ -187,6 +187,16 @@ impl<'p> Lowering<'p> {
                 layout: self.layout,
                 descriptors: self.descriptors,
                 nested: Vec::new(),
+                #[cfg(any(
+                    all(feature = "wasm-jit", target_arch = "wasm32"),
+                    feature = "digital-oracle-wasm"
+                ))]
+                descriptor_table: 0,
+                #[cfg(any(
+                    all(feature = "wasm-jit", target_arch = "wasm32"),
+                    feature = "digital-oracle-wasm"
+                ))]
+                descriptor_addresses: Box::new([]),
             },
             nested: self.nested,
         }

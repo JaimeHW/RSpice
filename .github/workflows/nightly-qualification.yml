@@ -274,6 +274,12 @@ jobs:
           python3 tools/ci/checked_tests.py --require digital_process_execution --
           cargo test --locked --release -p rspice-veriloga --features digital-oracle-a64
           --test digital_process_execution
+      - name: Compare WebAssembly and interpreted digital processes
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require digital_process_execution --
+          cargo test --locked --release -p rspice-veriloga --features digital-oracle-wasm
+          --test digital_process_execution
 
   veriloga-release-probes:
     name: Verilog-A branch, state and JSON agreement

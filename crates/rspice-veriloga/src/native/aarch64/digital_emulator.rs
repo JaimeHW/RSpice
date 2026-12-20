@@ -473,17 +473,47 @@ pub(crate) mod tests {
     use crate::jit::digital::runtime::Cell;
 
     /// What the test helpers see as a kernel context: the countdown a
-    /// kernel decrements first, as the real context's.
+    /// kernel decrements first, and the running frame's cells, or zero, as
+    /// the real context's.
     #[repr(C)]
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
     pub(crate) struct FakeContext {
         pub(crate) countdown: i64,
+        pub(crate) cells: usize,
         pub(crate) journal: u64,
     }
 
+    impl FakeContext {
+        /// A context running `cells`, [`CELLS`] of them.
+        pub(crate) fn new(countdown: i64, cells: &mut [Cell]) -> Self {
+            assert_eq!(cells.len(), CELLS as usize, "a frame of every cell");
+            Self {
+                countdown,
+                cells: cells.as_mut_ptr() as usize,
+                journal: 1,
+            }
+        }
+
+        /// What a run leaves that two runs must agree on.
+        pub(crate) fn observed(&self) -> (i64, u64) {
+            (self.countdown, self.journal)
+        }
+    }
+
+    /// As a real helper, reads one of the running frame's cells and writes
+    /// another.
     unsafe extern "C" fn helper(context: *mut c_void, arg: u64) -> u64 {
         let context = unsafe { &mut *(context as *mut FakeContext) };
         context.journal = context.journal.rotate_left(7) ^ arg;
+        if context.cells != 0 {
+            let cells = context.cells as *mut Cell;
+            let cell = |index: u64| (index % u64::from(CELLS)) as usize;
+            // Safety: the context's cells are a frame of every cell.
+            let read = unsafe { *cells.add(cell(arg)) };
+            context.journal ^= read.a.rotate_left(13) ^ read.b;
+            let written = unsafe { &mut *cells.add(cell(arg >> 7)) };
+            written.b ^= context.journal;
+        }
         u64::from(arg % 11 == 0)
     }
 
@@ -750,10 +780,7 @@ pub(crate) mod tests {
             let countdown = 1 + random.below(4) as i64;
             for index in 0..function.entries.len() as u32 {
                 let mut x64_cells = cells.clone();
-                let mut x64_context = FakeContext {
-                    countdown,
-                    journal: 1,
-                };
+                let mut x64_context = FakeContext::new(countdown, &mut x64_cells);
                 let x64 = unsafe {
                     entry(
                         &mut x64_context as *mut FakeContext as *mut c_void,
@@ -762,10 +789,7 @@ pub(crate) mod tests {
                     )
                 };
                 let mut a64_cells = cells.clone();
-                let mut a64_context = FakeContext {
-                    countdown,
-                    journal: 1,
-                };
+                let mut a64_context = FakeContext::new(countdown, &mut a64_cells);
                 let a64 = unsafe {
                     emulated.run(
                         0,
@@ -776,7 +800,8 @@ pub(crate) mod tests {
                 };
                 assert_eq!(a64, x64, "status of entry {index} of {function:#?}");
                 assert_eq!(
-                    a64_context, x64_context,
+                    a64_context.observed(),
+                    x64_context.observed(),
                     "context of entry {index} of {function:#?}"
                 );
                 assert!(

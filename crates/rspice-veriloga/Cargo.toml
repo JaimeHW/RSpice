@@ -26,6 +26,9 @@ rspice-veriloga-runtime = { workspace = true, features = ["serde"] }
 web-time = "1.1"
 wasm-encoder = { workspace = true, optional = true }
 wasmparser = { workspace = true, optional = true }
+# The digital-oracle-wasm configuration runs the browser's digital modules in
+# an independent engine on the host. Never in a shipped build.
+wasmi = { workspace = true, optional = true }
 
 # Complex arithmetic for the s-domain (Laplace) filter realization.
 num-complex = { workspace = true }
@@ -75,6 +78,9 @@ frame-oracle = ["native"]
 # The oracle against the AArch64 digital backend on a host that cannot
 # execute it: its kernels are interpreted word by word. Never shipped.
 digital-oracle-a64 = ["digital-oracle"]
+# The oracle against the WebAssembly digital backend on the host: the
+# browser's modules run in wasmi. Never shipped.
+digital-oracle-wasm = ["digital-oracle", "wasm-jit", "dep:wasmi"]
 # Compile deterministic standard WebAssembly modules from the canonical JIT
 # plan. The emitter and verifier are host-testable; browser instantiation lives
 # in the UI worker and is selected separately from the portable interpreter.

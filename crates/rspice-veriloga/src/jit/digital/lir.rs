@@ -207,7 +207,7 @@ pub(crate) struct Function {
 }
 
 /// Bytes between two cells.
-// Read by the machine-code emitters, which a browser build has none of yet.
+// Read by the emitters, which a host build without the native JIT has none of.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) const CELL_BYTES: u32 = 16;
 

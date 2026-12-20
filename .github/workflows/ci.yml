@@ -313,6 +313,13 @@ jobs:
       - name: Execute generated Verilog-A WebAssembly with Wasmi
         run: |
           python3 tools/ci/checked_tests.py --require rspice_veriloga=wasm_jit::tests:: -- cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --lib -- wasm_jit::tests::
+      # The browser's compiled digital processes, in Wasmi: random kernels
+      # against native code, then every digital process against the
+      # interpreter.
+      - name: Execute compiled Verilog digital processes as WebAssembly with Wasmi
+        run: |
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=digital_wasm_engine_ -- cargo test --locked -p rspice-veriloga --features digital-oracle-wasm --lib -- digital_wasm_engine_
+          python3 tools/ci/checked_tests.py --require digital_process_execution -- cargo test --locked -p rspice-veriloga --features digital-oracle-wasm --test digital_process_execution
       - name: Test remaining workspace crates
         run: >-
           cargo test --locked --workspace --no-fail-fast --features rspice-output/durable-file

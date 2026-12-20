@@ -116,6 +116,42 @@ pub(crate) struct Kernel {
     /// The program's kernels for this function's event expressions, in the
     /// order its lowering met them.
     pub(crate) nested: Vec<usize>,
+    /// Where a WebAssembly kernel reads its helpers' arguments, through the
+    /// running context: the address of [`Self::descriptor_addresses`]' first.
+    /// So a module holds no address, and every compile of a plan makes the
+    /// same module, which the worker installs once.
+    #[cfg(any(
+        all(feature = "wasm-jit", target_arch = "wasm32"),
+        feature = "digital-oracle-wasm"
+    ))]
+    pub(crate) descriptor_table: usize,
+    /// Each descriptor's address, by its index.
+    #[cfg(any(
+        all(feature = "wasm-jit", target_arch = "wasm32"),
+        feature = "digital-oracle-wasm"
+    ))]
+    pub(crate) descriptor_addresses: Box<[u64]>,
+}
+
+impl Kernel {
+    /// Number this kernel's descriptors, for a WebAssembly kernel to find
+    /// them by.
+    #[cfg(any(
+        all(feature = "wasm-jit", target_arch = "wasm32"),
+        feature = "digital-oracle-wasm"
+    ))]
+    pub(crate) fn index_descriptors(&mut self) {
+        let addresses: Box<[u64]> = self
+            .descriptors
+            .iter()
+            .map(|descriptor| {
+                let data = (&**descriptor as *const (dyn Any + Send + Sync)).cast::<()>();
+                data as usize as u64
+            })
+            .collect();
+        self.descriptor_table = addresses.as_ptr() as usize;
+        self.descriptor_addresses = addresses;
+    }
 }
 
 impl std::fmt::Debug for Kernel {
@@ -211,6 +247,10 @@ pub struct DigitalKernelScratch {
     /// The interpreter's working set, when the oracle runs both.
     #[cfg(feature = "digital-oracle")]
     pub(crate) oracle: Option<Box<crate::canonical_ir::digital_eval::DigitalEvalScratch>>,
+    /// The interpreter's working set, in a browser whose WebAssembly JIT
+    /// did not qualify.
+    #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+    interpreter: Option<Box<crate::canonical_ir::digital_eval::DigitalEvalScratch>>,
     cells: Vec<Vec<Cell>>,
     wide: Vec<Vec<FourStateValue>>,
 }
@@ -240,6 +280,10 @@ impl DigitalKernelScratch {
 
     /// Take back a sensitivity list the kernel has finished with.
     pub fn recycle_terms(&mut self, mut terms: Vec<DigitalSensitivityTerm>) {
+        #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+        if let Some(interpreter) = self.interpreter.as_mut() {
+            return interpreter.recycle_terms(terms);
+        }
         terms.clear();
         if terms.capacity() > self.terms.capacity() {
             self.terms = terms;
@@ -322,7 +366,7 @@ pub(crate) struct KernelContext<'r> {
 /// # Safety
 /// `context` is the driver's running context. The references it returns
 /// outlive the kernel call; nothing borrows the context itself.
-#[cfg(feature = "digital-oracle-a64")]
+#[cfg(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))]
 pub(crate) unsafe fn running<'r>(context: *mut c_void) -> (&'r DigitalProgram, usize) {
     // Safety: the caller's contract. Both fields are copied out before the
     // shared borrow ends.
@@ -794,6 +838,17 @@ impl DigitalProgram {
         scratch: &mut DigitalKernelScratch,
         step_limit: Option<usize>,
     ) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+        #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+        if self.interpreted() {
+            let interpreter = scratch.interpreter.get_or_insert_default();
+            return crate::canonical_ir::digital_eval::start_interpreted(
+                plan,
+                process,
+                environment,
+                interpreter,
+                step_limit,
+            );
+        }
         #[cfg(feature = "digital-oracle")]
         {
             super::oracle::run_with(
@@ -827,6 +882,18 @@ impl DigitalProgram {
         scratch: &mut DigitalKernelScratch,
         step_limit: Option<usize>,
     ) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+        #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+        if self.interpreted() {
+            let interpreter = scratch.interpreter.get_or_insert_default();
+            return crate::canonical_ir::digital_eval::resume_interpreted(
+                plan,
+                process,
+                state,
+                environment,
+                interpreter,
+                step_limit,
+            );
+        }
         #[cfg(feature = "digital-oracle")]
         {
             super::oracle::run_with(
@@ -848,6 +915,13 @@ impl DigitalProgram {
             scratch,
             step_limit,
         )
+    }
+
+    /// Whether this program keeps the interpreter: a browser whose
+    /// WebAssembly JIT did not qualify installs no module.
+    #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+    fn interpreted(&self) -> bool {
+        self._image.is::<super::wasm::Interpreted>()
     }
 
     /// Run one activation on the compiled path alone.
@@ -1065,6 +1139,30 @@ fn drive<'r>(
                 context.cells,
                 entry,
             )
+        };
+        // A module the worker evicted answers before running anything: it
+        // is installed again, in the same slots, and the call made once more.
+        #[cfg(all(
+            feature = "wasm-jit",
+            target_arch = "wasm32",
+            not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
+        ))]
+        let status = if status == super::wasm::UNKNOWN_KERNEL {
+            super::wasm::reinstall(context.program);
+            // Safety: as above.
+            let status = unsafe {
+                code(
+                    context as *mut KernelContext<'r> as *mut c_void,
+                    context.cells,
+                    entry,
+                )
+            };
+            if status == super::wasm::UNKNOWN_KERNEL {
+                super::wasm::still_missing(context.program);
+            }
+            status
+        } else {
+            status
         };
         let pending = std::mem::replace(&mut context.pending, Pending::None);
         match (status, pending) {

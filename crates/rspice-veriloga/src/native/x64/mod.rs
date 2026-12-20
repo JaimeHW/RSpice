@@ -13,7 +13,10 @@
 mod calling_convention;
 pub(crate) mod codegen;
 // An oracle configuration checks another backend in its place.
-#[cfg_attr(feature = "digital-oracle-a64", allow(dead_code))]
+#[cfg_attr(
+    any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"),
+    allow(dead_code)
+)]
 pub(crate) mod digital;
 mod driver;
 pub mod encoder;

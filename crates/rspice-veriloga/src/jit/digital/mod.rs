@@ -1,11 +1,13 @@
-//! Digital processes, tasks and functions compiled to machine code.
+//! Digital processes, tasks and functions compiled to machine code, or in
+//! the browser to WebAssembly.
 //!
 //! One kernel per process, per routine, and per event expression a function
 //! evaluates where it waits. The lowering ([`lower`]) is shared and holds
 //! every semantic decision; a backend translates its LIR ([`lir`]) for one
-//! instruction set: x86-64 and AArch64 in `crate::native`. The driver
-//! ([`runtime`]) runs kernels for the host exactly where the interpreter used
-//! to run: it takes and returns the same resume states, outcomes and errors.
+//! instruction set: x86-64 and AArch64 in `crate::native`, WebAssembly in
+//! `wasm`. The driver ([`runtime`]) runs kernels for the host exactly where
+//! the interpreter used to run: it takes and returns the same resume states,
+//! outcomes and errors.
 
 pub(crate) mod helpers;
 pub(crate) mod lir;
@@ -14,6 +16,13 @@ pub(crate) mod lower;
 pub(crate) mod oracle;
 pub(crate) mod reads;
 pub(crate) mod runtime;
+#[cfg(all(
+    feature = "wasm-jit",
+    any(target_arch = "wasm32", feature = "digital-oracle-wasm")
+))]
+pub(crate) mod wasm;
+#[cfg(feature = "digital-oracle-wasm")]
+mod wasm_oracle;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -116,7 +125,30 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             _image: Box::new(()),
         });
     }
-    let published = publish(&functions)?;
+    #[cfg(all(
+        feature = "wasm-jit",
+        target_arch = "wasm32",
+        not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
+    ))]
+    if !crate::wasm_jit::kernel_installer_present() {
+        // A browser whose WebAssembly JIT did not qualify can install no
+        // module, as it can compile no model: its processes keep the
+        // interpreter, as its models and expressions do.
+        return Ok(DigitalProgram {
+            identity: plan.content_identity,
+            kernels,
+            routine_base,
+            _image: Box::new(wasm::Interpreted),
+        });
+    }
+    #[cfg(any(
+        all(feature = "wasm-jit", target_arch = "wasm32"),
+        feature = "digital-oracle-wasm"
+    ))]
+    for kernel in &mut kernels {
+        kernel.index_descriptors();
+    }
+    let published = publish(&functions, &kernels)?;
     for (kernel, entry) in kernels.iter_mut().zip(published.entries) {
         kernel.code = Some(entry);
     }
@@ -142,7 +174,7 @@ struct Published {
 #[cfg(all(
     feature = "native",
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    not(feature = "digital-oracle-a64")
+    not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
 ))]
 fn native_entries(
     memory: crate::native::runtime::ExecutableMemory,
@@ -166,9 +198,9 @@ fn native_entries(
 #[cfg(all(
     feature = "native",
     target_arch = "x86_64",
-    not(feature = "digital-oracle-a64")
+    not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
 ))]
-fn publish(functions: &[lir::Function]) -> JitResult<Published> {
+fn publish(functions: &[lir::Function], _kernels: &[Kernel]) -> JitResult<Published> {
     let functions: Vec<&lir::Function> = functions.iter().collect();
     let image = crate::native::x64::digital::publish(&functions)?;
     native_entries(image.memory, &image.starts)
@@ -177,18 +209,33 @@ fn publish(functions: &[lir::Function]) -> JitResult<Published> {
 #[cfg(all(
     feature = "native",
     target_arch = "aarch64",
-    not(feature = "digital-oracle-a64")
+    not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
 ))]
-fn publish(functions: &[lir::Function]) -> JitResult<Published> {
+fn publish(functions: &[lir::Function], _kernels: &[Kernel]) -> JitResult<Published> {
     let functions: Vec<&lir::Function> = functions.iter().collect();
     let image = crate::native::aarch64::digital::publish(&functions)?;
     native_entries(image.memory, &image.starts)
 }
 
+/// One module, installed in the browser worker's function table.
+#[cfg(all(
+    feature = "wasm-jit",
+    target_arch = "wasm32",
+    not(any(feature = "digital-oracle-a64", feature = "digital-oracle-wasm"))
+))]
+fn publish(functions: &[lir::Function], lowered: &[Kernel]) -> JitResult<Published> {
+    let functions: Vec<&lir::Function> = functions.iter().collect();
+    let kernels = wasm::BrowserKernels::install(&functions, lowered)?;
+    Ok(Published {
+        entries: kernels.entries(),
+        keep: Box::new(kernels),
+    })
+}
+
 /// The AArch64 kernels, interpreted word by word: the oracle's check of that
 /// backend on any host.
-#[cfg(feature = "digital-oracle-a64")]
-fn publish(functions: &[lir::Function]) -> JitResult<Published> {
+#[cfg(all(feature = "digital-oracle-a64", not(feature = "digital-oracle-wasm")))]
+fn publish(functions: &[lir::Function], _kernels: &[Kernel]) -> JitResult<Published> {
     let functions: Vec<&lir::Function> = functions.iter().collect();
     let encoded = crate::native::aarch64::digital::encode(&functions)?;
     Ok(Published {
@@ -202,7 +249,7 @@ fn publish(functions: &[lir::Function]) -> JitResult<Published> {
 ///
 /// # Safety
 /// As calling the kernel natively.
-#[cfg(feature = "digital-oracle-a64")]
+#[cfg(all(feature = "digital-oracle-a64", not(feature = "digital-oracle-wasm")))]
 unsafe extern "C" fn emulated_a64(
     context: *mut std::ffi::c_void,
     cells: *mut runtime::Cell,
@@ -219,14 +266,28 @@ unsafe extern "C" fn emulated_a64(
     unsafe { image.run(index, context, cells, entry) }
 }
 
+/// The browser's module, run in an independent engine on the host: the
+/// oracle's check of the WebAssembly backend.
+#[cfg(feature = "digital-oracle-wasm")]
+fn publish(functions: &[lir::Function], lowered: &[Kernel]) -> JitResult<Published> {
+    let functions: Vec<&lir::Function> = functions.iter().collect();
+    let (entries, kernels) = wasm_oracle::publish(&functions, lowered)?;
+    Ok(Published {
+        entries,
+        keep: Box::new(kernels),
+    })
+}
+
 #[cfg(not(any(
     all(
         feature = "native",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
-    feature = "digital-oracle-a64"
+    all(feature = "wasm-jit", target_arch = "wasm32"),
+    feature = "digital-oracle-a64",
+    feature = "digital-oracle-wasm"
 )))]
-fn publish(_functions: &[lir::Function]) -> JitResult<Published> {
+fn publish(_functions: &[lir::Function], _kernels: &[Kernel]) -> JitResult<Published> {
     Err(JitError::UnsupportedTarget {
         target: std::env::consts::ARCH.into(),
         reason: "digital processes have no code generator for this target".into(),
