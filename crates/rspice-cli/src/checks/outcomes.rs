@@ -272,16 +272,10 @@ impl RunChecks {
             }
         }
         let measurements: usize = self.analyses.iter().map(|a| a.measurements).sum();
-        if measurements != rows.len()
-            && !rows.iter().any(|m| {
-                m.source
-                    .as_ref()
-                    .is_some_and(|s| s.analysis_id == "unevaluated")
-            })
-        {
+        let evaluated = rows.iter().filter(|row| !row.unevaluated()).count();
+        if measurements != evaluated {
             self.missing.push(format!(
-                "expected {measurements} measurements, found {}",
-                rows.len()
+                "expected {measurements} measurements, found {evaluated}"
             ));
         }
         let expected: usize = self.analyses.iter().map(|a| a.assertions).sum();

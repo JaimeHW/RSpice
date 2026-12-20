@@ -221,6 +221,21 @@ fn requested_mode_unevaluated_measurement_exits_three() {
         json["runs"][0]["measurements"][0]["passed"], false,
         "unevaluated measurement must be recorded: {json}"
     );
+    let waiver = run_rspice(&[
+        "--quiet",
+        "run",
+        deck.to_str().unwrap(),
+        "--sparam",
+        "in,0,out,0",
+        "--allow-failed-meas",
+        "--summary",
+        "-",
+    ]);
+    assert_eq!(waiver.status.code(), Some(3), "{waiver:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&waiver.stdout).unwrap();
+    assert_eq!(summary["runs"][0]["accepted"], false);
+    assert_eq!(summary["runs"][0]["waived_measurements"], 0);
+    assert_eq!(summary["counts"]["missing"], 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -138,6 +138,12 @@ fn requested_analysis_failures_are_reported_for_every_outer_run() {
             let xml = std::fs::read_to_string(&report_path).unwrap();
             let junit = roxmltree::Document::parse(&xml).unwrap();
             assert_eq!(junit.root_element().attribute("failures"), Some("4"));
+            assert_eq!(junit.root_element().attribute("tests"), Some("4"));
+            assert_eq!(summary["counts"]["missing"], 2);
+            assert_eq!(measurements["waived"], 0);
+            for run in measurements["runs"].as_array().unwrap() {
+                assert_eq!(run["failures"], serde_json::json!(["SKIPPED"]));
+            }
             assert_eq!(
                 junit
                     .descendants()

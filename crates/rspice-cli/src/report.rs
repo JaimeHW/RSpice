@@ -56,23 +56,29 @@ impl SimulationReport {
             .count()
     }
 
+    /// Include placeholder rows in coverage statistics. JUnit and TAP
+    /// already issue their failure as a named measurement case.
+    pub(crate) fn missing_checks(&self) -> Vec<String> {
+        let mut missing = self.checks.missing.clone();
+        missing.extend(
+            self.measurements
+                .iter()
+                .filter(|row| row.unevaluated())
+                .map(|row| format!("measurement {} has no analysis", row.name)),
+        );
+        missing
+    }
+
     /// A waiver changes acceptance alone. It cannot mask an absent
     /// evaluation, a simulation error or another check's failure.
     pub(crate) fn finalize(&mut self, allow_failed_meas: bool) {
         self.checks.allow_failed_meas = allow_failed_meas;
         self.checks.validate_coverage(&self.measurements);
-        for row in &self.measurements {
-            if row
-                .source
-                .as_ref()
-                .is_some_and(|source| source.analysis_id == "unevaluated")
-            {
-                self.checks
-                    .missing
-                    .push(format!("measurement {} has no analysis", row.name));
-            }
-        }
-        let required = self.error.is_none() && self.checks.required_passed();
+        // An unevaluated placeholder is already one named, failing case.
+        // Keep missing work unwaivable without emitting a second case.
+        let required = self.error.is_none()
+            && self.checks.required_passed()
+            && !self.measurements.iter().any(MeasurementReport::unevaluated);
         let all_measurements_passed = self.measurements.iter().all(|row| row.passed);
         self.passed = required && self.checks.nonfinite == 0 && all_measurements_passed;
         self.accepted = required && (allow_failed_meas || all_measurements_passed);
@@ -158,12 +164,14 @@ impl MeasurementReport {
         }
     }
 
+    pub(crate) fn unevaluated(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.analysis_id == "unevaluated")
+    }
+
     fn waivable(&self) -> bool {
-        !self.passed
-            && self
-                .source
-                .as_ref()
-                .is_some_and(|source| source.analysis_id != "unevaluated")
+        !self.passed && self.source.is_some() && !self.unevaluated()
     }
 
     /// Numerical payload retained by this row. Charge at least one value for
