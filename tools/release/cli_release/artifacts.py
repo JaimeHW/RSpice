@@ -93,7 +93,26 @@ def digital(suite):
         c.invoke("convert clk.csv picked.csv --to csv --variables clk")
         require(table(c.read("picked.csv"), ("time", "D(clk)")) == [(0, 0), (1, 1)], "wrong clk")
     with suite.case("select_compare", "clk.csv") as c:
-        comparison(c, "clk.csv clk.csv --variables clk", signals=1, points=2)
+        doc = comparison(c, "clk.csv clk.csv --variables clk", signals=1, points=2)
+        require(doc["coverage"]["matched"]["names"] == ["D(clk)"], "wrong selected clock")
+    with suite.case("selector_conflicts", "rc_step.raw rc_step.log") as c:
+        c.write("probes.csv", "time,D(clk),D(CLK),V(x),I(x)\n0,0,1,2,3\n")
+        c.write("ref.csv", "time,D(clk),D(CLK),V(x),I(x),V(missing)\n0,0,0,2,3,4\n")
+        doc = comparison(c, "probes.csv ref.csv --variables clk", signals=1)
+        coverage = doc["coverage"]
+        require(coverage["matched"]["names"] == ["D(clk)"]
+                and "D(CLK)" in coverage["excluded"]["names"], "lost HDL case")
+        doc = comparison(c, "probes.csv ref.csv --ignore-missing", signals=4, passed=False)
+        require(doc["differences"][0]["variable"] == "D(CLK)"
+                and doc["coverage"]["missing_from_result"]["names"] == ["V(missing)"],
+                "wrong excluded or missing probes")
+        for alias in ("x", "Clk"):
+            doc = comparison(c, f"probes.csv probes.csv --variables {alias}", signals=0, passed=False)
+            require("ambiguous" in " ".join(doc["problems"]), "ambiguous selector accepted")
+            c.invoke(f"convert probes.csv bad.csv --to csv --variables {alias}", 2, reason="ambiguous")
+            require(not (c.path / "bad.csv").exists(), "ambiguous selection published")
+        c.invoke("compare rc_step.raw rc_step.raw --section 4", 1)
+        require("missing or ambiguous" in c.err, "bad section diagnostic")
 
 
 def sections(suite):
@@ -111,6 +130,9 @@ def sections(suite):
                              signals=4 if name == "auto" else 2, passed=False)
             [item] = doc["differences"]
             require("v(onoise_total)" in item["variable"], "wrong noise quantity")
+            require(item["section"] == "Integrated Noise", "wrong noise section")
+            require([d["num_points"] for d in doc["sections"]["details"]]
+                    == ([3, 1] if name == "auto" else [1]), "lost noise grids")
             near(item["result"], 9e-7, 1e-18)
             near(item["golden"], noise(c.read("noise.raw")), 1e-18)
     with suite.case("step_convert", "rc_step.raw rc_step.log", "steps") as c:
@@ -118,6 +140,8 @@ def sections(suite):
         raw = c.read("steps.raw")
         require(re.search(r"(?im)^Flags:.*\bstepped\b", raw)
                 and re.search(r"(?im)^No. Points:\s*105$", raw), "missing steps or flags")
+        require(c.read("steps.log").splitlines() ==
+                [".step r=1000", ".step r=2000", ".step r=4000"], "lost step assignments")
     for source in ("rc_step", "steps"):
         with suite.case("extract_" + source, group="steps") as c:
             c.invoke(f"convert {source}.raw {source}.csv --to csv --section 1")
@@ -127,6 +151,8 @@ def sections(suite):
     with suite.case("step_compare", group="steps") as c:
         doc = comparison(c, "rc_step.raw rc_step.csv --section 1", signals=5, points=55)
         require(str(doc["section"]) == "1", "wrong RAW section")
+        require(doc["sections"]["excluded_result"]["count"] == 2
+                and "r=1000" in doc["sections"]["matched"]["names"][0], "wrong step coverage")
 
 
 def stores(suite):
@@ -145,6 +171,23 @@ def stores(suite):
         require(store(c.path / "full.rsr") == len(rows), "incomplete source")
         near(rows[-1][0], 1e-4)
         c.record["rows"] = len(rows)
+    with suite.case("limit_boundary", group="chunks") as c:
+        count = 10002 * len(RC)
+        c.record["values"] = count
+        for source in ("full.rsr", "full.csv"):
+            for limit in (count, count - 1):
+                c.write("limit.toml", f"[resources]\nmax_external_data_values={limit}\n")
+                for command in (f"convert {source} limited.csv --to csv --variables out --stop 1n",
+                                f"compare {source} full.csv",
+                                f"compare {source} limited.csv --bless"):
+                    previous = "time,V(OUT)\n0,17\n"
+                    c.write("limited.csv", previous)
+                    if limit == count:
+                        c.invoke(command, config="limit.toml")
+                    else:
+                        c.invoke(command, 75, config="limit.toml", reason="external_data_values")
+                        require(c.error["limit"] == limit and c.error["requested"] > limit
+                                and c.read("limited.csv") == previous, "incorrect total budget")
     for name, command, output in (("csv", "convert full.csv c.tsv --to tsv", "c.tsv"),
                                   ("store", "convert full.rsr s.tsv --to tsv", "s.tsv"),
                                   ("compare", "compare full.rsr full.csv", None)):

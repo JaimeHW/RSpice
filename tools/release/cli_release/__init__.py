@@ -25,3 +25,5 @@ IDS = {name: f"CLI{i:03}" for i, name in enumerate(NAMES, 1)}
 IDS["waivers"] = "CLI106"
 IDS["efficiency"] = "CLI111"
 IDS["schema"] = "CLI112"
+IDS["selector_conflicts"] = "CLI115"
+IDS["limit_boundary"] = "CLI119"
