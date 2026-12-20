@@ -58,12 +58,23 @@ impl CircuitData {
 
     fn vulnerable_links(
         &self,
-        conductances: &[Value],
+        small_signal: bool,
         held: &mut Option<Vec<bool>>,
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
-        let mut min = Value::INFINITY;
+        // GSHUNT belongs only to the large-signal equations, while
+        // RSHUNT also appears on the AC diagonal.
+        let r = &self.resistors;
+        let (conductances, shunt) = if small_signal {
+            (
+                &r.small_signal_conductances,
+                self.global_shunt_conductance - self.large_signal_shunt_conductance,
+            )
+        } else {
+            (&r.conductances, self.global_shunt_conductance)
+        };
+        let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
         let mut max = 0.0_f64;
         for chunk in conductances.chunks(4096) {
             if abort.is_aborted() {
@@ -83,7 +94,6 @@ impl CircuitData {
 
         // Build adjacency only for potentially strong links. Ground has
         // no equation and a shunt has no mutual stamp to cancel.
-        let r = &self.resistors;
         let mut weakest = vec![Value::INFINITY; self.num_nodes() + 1];
         let mut links = rustc_hash::FxHashMap::<usize, Vec<usize>>::default();
         for (i, stamp) in r.stamps.iter().enumerate() {
@@ -110,6 +120,14 @@ impl CircuitData {
             {
                 links.entry(p).or_default().push(i);
                 links.entry(n).or_default().push(i);
+            }
+        }
+
+        if shunt > 0.0 && at_risk(max, shunt) {
+            for &node in links.keys() {
+                if self.has_global_shunt_at(node - 1) {
+                    weakest[node] = weakest[node].min(shunt);
+                }
             }
         }
 
@@ -164,15 +182,15 @@ impl CircuitData {
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
-        if r.len() < 2 {
+        if r.is_empty() || (r.len() == 1 && !self.has_global_shunt()) {
             return Ok(());
         }
         // The usual case only reads two dense columns. Don't compare a DC
         // value with an AC one: they never share a diagonal.
         let mut promote = Vec::new();
         let mut held = None;
-        self.vulnerable_links(&r.conductances, &mut held, &mut promote, abort)?;
-        self.vulnerable_links(&r.small_signal_conductances, &mut held, &mut promote, abort)?;
+        self.vulnerable_links(false, &mut held, &mut promote, abort)?;
+        self.vulnerable_links(true, &mut held, &mut promote, abort)?;
         promote.sort_unstable();
         promote.dedup();
         if promote.is_empty() {

@@ -54,6 +54,41 @@ fn diagonal_resolution_depends_on_local_ratio_and_hits_both_ends() {
 }
 
 #[test]
+fn a_single_link_preserves_the_global_shunt_current_in_dc_and_ac() {
+    let engine = Engine::default();
+    for (link, shunt) in [(1e-9, 1e8), (1e-3, 1e12)] {
+        let deck = Netlist::parse(&format!(
+            "global shunt\nV1 vin 0 12 AC 1\nR1 vin a {link:e}\n\
+             .options rshunt={shunt:e}\n.save I(R1) V(a) I(V1)\n.end\n"
+        ))
+        .unwrap();
+        let dc = engine.run_dc_op(&deck).unwrap();
+        let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+        let through_link = 1. / (link + shunt);
+        let drawn = through_link + 1. / shunt;
+        for (name, current) in [("R1", through_link), ("V1", -drawn)] {
+            close(dc.branch_current_named(name).unwrap(), 12. * current);
+            let branch = ac.branch_names.iter().position(|n| n == name).unwrap();
+            close(ac.currents[branch].re, current);
+        }
+    }
+}
+
+#[test]
+fn gshunt_alone_only_conditions_the_dc_conductance() {
+    let deck = Netlist::parse(
+        "DC shunt\nV1 vin 0 12 AC 1\nR1 vin a 1n AC=1k\nR2 vin b 1k AC=1n\n\
+         .options gshunt=1e-8\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let circuit = engine.build_circuit(&deck).unwrap();
+    assert_eq!(circuit.resistor_branches.names, ["R1"]);
+    let dc = engine.run_dc_op(&deck).unwrap();
+    close(dc.branch_current_named("R1").unwrap(), 12e-8);
+}
+
+#[test]
 fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
     let deck = Netlist::parse(
         "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\
