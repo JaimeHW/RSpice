@@ -606,7 +606,7 @@ pub(super) fn finish_dc_sweep_result(
     let signals = dc_export_signals(
         ctx.netlist,
         &ctx.engine.module_variable_units(),
-        results,
+        result,
         ctx.engine.config().resource_limits,
         &crate::abort::ProcessAbort,
     )

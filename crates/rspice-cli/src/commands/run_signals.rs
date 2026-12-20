@@ -980,12 +980,23 @@ pub(crate) fn project_dc_operating_point<'a>(
 pub(crate) fn dc_export_signals(
     netlist: &rspice_core::Netlist,
     modules: &ModuleVariableUnits,
-    results: &[impl rspice_core::analysis::measure_signals::DcRow],
+    grid: &rspice_core::engine::DcSweepResult,
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     let projection = projection(netlist)?;
-    let ordered = projection.ordered_dc_columns(netlist, results, limits, abort)?;
+    let ordered = projection.ordered_dc_grid_columns(netlist, grid, limits, abort)?;
+    project_dc_rows(netlist, modules, &grid.points, projection, ordered, abort)
+}
+
+fn project_dc_rows(
+    netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
+    results: &[impl rspice_core::analysis::measure_signals::DcRow],
+    projection: SignalProjection,
+    ordered: Option<Vec<ProjectedSignal>>,
+    abort: &dyn rspice_core::AbortSignal,
+) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     let signals = dc_sweep_signals(results)?;
     let observables = rspice_core::execution::dc_sweep_observable_series(results);
     let mut source_signals = scalar_sources(&signals, "DC")?;
@@ -1356,11 +1367,12 @@ mod tests {
         assert_eq!(op[1].values, [7.5e-3]);
         assert_eq!(op[1].kind, SignalKind::DeviceObservable);
 
-        let sweep = dc_export_signals(
+        let sweep = project_dc_rows(
             &netlist,
             &ModuleVariableUnits::default(),
             &[(0.0, result.clone()), (1.0, result)],
-            rspice_core::ResourceLimits::default(),
+            projection(&netlist).unwrap(),
+            None,
             &NoAbort,
         )
         .expect("DC sweep observable is available");

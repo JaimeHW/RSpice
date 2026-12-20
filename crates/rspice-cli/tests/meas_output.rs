@@ -724,3 +724,14 @@ fn xyce_prints_a_continuous_measure_as_its_latest_record() {
         }
     }
 }
+
+#[test]
+fn xyce_print_dc_projects_accepted_parameters_and_live_measurements() {
+    let source = "print\n.param p=1 q={2*p} unmeasured={3*p}\nV1 out 0 {q}\nR1 out 0 1k\n.dc p 1 3 1\n.meas dc measured MAX {q}\n.meas dc_cont crossing FIND {q} WHEN V(out)=4 CROSS=1\n.print dc V(out) {q} {unmeasured} measured crossing\n.end\n";
+    let dc = print_run("print_bound_dc", "xyce", source).unwrap();
+    for name in ["V(out)", "{q}", "measured"] {
+        assert_rows(name, &csv_column(&dc, name), [2., 4., 6.]);
+    }
+    assert_rows("unmeasured", &csv_column(&dc, "{unmeasured}"), [3., 6., 9.]);
+    assert_rows("crossing", &csv_column(&dc, "crossing"), [0., 4., 4.]);
+}

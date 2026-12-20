@@ -2461,6 +2461,7 @@ pub(crate) fn evaluate_tran_output_requests(
 fn evaluate_dc_output_columns_with_abort(
     netlist: &Netlist,
     sweep: &[impl DcRow],
+    grid: Option<&crate::engine::DcSweepResult>,
     analysis: OutputAnalysisKind,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
@@ -2546,13 +2547,16 @@ fn evaluate_dc_output_columns_with_abort(
             alias_projection
                 .augment(&mut measure_signals)
                 .map_err(measure_error)?;
+            for (name, values) in grid.into_iter().flat_map(|grid| &grid.bindings) {
+                insert_case_variants(&mut measure_signals, name, values);
+            }
             printed::printed_real_measure_traces(
                 netlist,
                 analysis,
                 measure_series.axis(),
                 &measure_signals,
                 None,
-                |measured| continuous::dc_continuous(measured, sweep, &[], None, &limits, abort),
+                |measured| continuous::dc_continuous(measured, sweep, &[], grid, &limits, abort),
                 abort,
             )?
         }
@@ -2563,6 +2567,9 @@ fn evaluate_dc_output_columns_with_abort(
     alias_projection
         .augment(&mut signals)
         .map_err(|detail| output_request_error(first_request, analysis, 0, None, detail))?;
+    for (name, values) in grid.into_iter().flat_map(|grid| &grid.bindings) {
+        insert_case_variants(&mut signals, name, values);
+    }
     insert_printed_measure_traces(&mut signals, &printed);
     sweep_variables.insert(
         &mut signals,
@@ -2695,6 +2702,26 @@ impl DcSweepVariables {
     }
 }
 
+impl crate::engine::DcSweepResult {
+    pub(crate) fn output_columns_with_abort(
+        &self,
+        netlist: &Netlist,
+        limits: ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<FrontendOutputColumn>, SimulationError> {
+        evaluate_dc_output_columns_with_abort(
+            netlist,
+            &self.points,
+            Some(self),
+            OutputAnalysisKind::Dc,
+            limits,
+            abort,
+        )
+        .map(frontend_output_columns)
+        .map_err(frontend_output_error)
+    }
+}
+
 /// Evaluate ordered real `.PRINT DC` columns for frontend export.
 ///
 /// Each tuple is `(authored_name, physical_type, values)`, where DC rows are
@@ -2705,9 +2732,16 @@ pub fn evaluate_dc_output_requests_with_abort(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<FrontendOutputColumn>, SimulationError> {
-    evaluate_dc_output_columns_with_abort(netlist, sweep, OutputAnalysisKind::Dc, limits, abort)
-        .map(frontend_output_columns)
-        .map_err(frontend_output_error)
+    evaluate_dc_output_columns_with_abort(
+        netlist,
+        sweep,
+        None,
+        OutputAnalysisKind::Dc,
+        limits,
+        abort,
+    )
+    .map(frontend_output_columns)
+    .map_err(frontend_output_error)
 }
 
 /// Evaluate ordered real `.PRINT SENS` columns at the operating points of a
@@ -2718,9 +2752,16 @@ pub(crate) fn evaluate_sens_output_requests_with_abort(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<FrontendOutputColumn>, SimulationError> {
-    evaluate_dc_output_columns_with_abort(netlist, sweep, OutputAnalysisKind::Sens, limits, abort)
-        .map(frontend_output_columns)
-        .map_err(frontend_output_error)
+    evaluate_dc_output_columns_with_abort(
+        netlist,
+        sweep,
+        None,
+        OutputAnalysisKind::Sens,
+        limits,
+        abort,
+    )
+    .map(frontend_output_columns)
+    .map_err(frontend_output_error)
 }
 
 #[cfg(test)]
@@ -2731,6 +2772,7 @@ pub(crate) fn evaluate_dc_output_requests(
     evaluate_dc_output_columns_with_abort(
         netlist,
         sweep,
+        None,
         OutputAnalysisKind::Dc,
         ResourceLimits::default(),
         &NoAbort,
@@ -5699,6 +5741,34 @@ pub(crate) fn dc_check_bindings(
 ) -> Result<Vec<(String, Vec<Value>)>, SimulationError> {
     use crate::netlist::{AssertAnalysis, AssertCheck};
     let mut names = std::collections::BTreeSet::new();
+    let mut collect = |prepared: LivePreparedExpression| {
+        names.extend(
+            prepared
+                .parameters
+                .into_iter()
+                .filter(|(name, _)| netlist.params.get(name).is_some())
+                .map(|(_, param)| param.canonical_measure),
+        );
+    };
+    for request in matching_print_requests(netlist, OutputAnalysisKind::Dc) {
+        for (index, operand) in request.operand_kinds().iter().enumerate() {
+            super::measure::continuous::poll(abort, index)?;
+            let text = match operand {
+                OutputOperandKind::Probe(SaveSignal::Raw(name)) => name,
+                OutputOperandKind::Expression { body } => body,
+                OutputOperandKind::Probe(_) => continue,
+            };
+            if let Ok(output) = OutputExpression::parse(text, &netlist.params, abort)
+                && let Ok(prepared) = LivePreparedExpression::compile_output_with_abort(
+                    &output,
+                    &netlist.params,
+                    abort,
+                )
+            {
+                collect(prepared);
+            }
+        }
+    }
     let mut visit = |text: &str| {
         let expression = text
             .strip_prefix('{')
@@ -5712,13 +5782,7 @@ pub(crate) fn dc_check_bindings(
             && let Ok(prepared) =
                 LivePreparedExpression::compile_with_abort(&node, &netlist.params, abort)
         {
-            names.extend(
-                prepared
-                    .parameters
-                    .into_iter()
-                    .filter(|(name, _)| netlist.params.get(name).is_some())
-                    .map(|(_, param)| param.canonical_measure),
-            );
+            collect(prepared);
         }
     };
     for (index, statement) in netlist.measurements.iter().enumerate() {

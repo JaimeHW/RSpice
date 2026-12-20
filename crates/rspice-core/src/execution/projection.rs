@@ -676,6 +676,23 @@ impl SignalProjection {
             .map(Some)
     }
 
+    /// Print the native grid, including point-specific parameter bindings
+    /// for expressions and live Xyce measurements.
+    pub fn ordered_dc_grid_columns(
+        &self,
+        netlist: &Netlist,
+        grid: &crate::engine::DcSweepResult,
+        limits: crate::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Vec<ProjectedSignal>>, SimulationError> {
+        if self.keeps_everything || !self.has_ordered_card(AnalysisResultKind::DcSweep) {
+            return Ok(None);
+        }
+        grid.output_columns_with_abort(netlist, limits, abort)
+            .and_then(frontend_columns)
+            .map(Some)
+    }
+
     /// Evaluate this deck's ordered `.PRINT`/`.PLOT NOISE` columns.
     ///
     /// Xyce prints exactly the operands of a `.PRINT NOISE` card. `V(x)` and
