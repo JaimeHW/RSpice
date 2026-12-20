@@ -229,6 +229,10 @@ fn smooth_behavioral_drive_preserves_matched_line_delay_and_continuation() {
     }
 }
 
+/// The rounding of a solve of a handful of unknowns of a volt: a few dozen
+/// roundings.
+const DC_ROUNDING: f64 = 64.0 * f64::EPSILON;
+
 #[test]
 fn loaded_lossless_line_preserves_dc_bias_through_startup_and_resume() {
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
@@ -249,12 +253,14 @@ fn loaded_lossless_line_preserves_dc_bias_through_startup_and_resume() {
             .unwrap();
             let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
             let dc = engine.run_dc_op(&deck).unwrap();
-            // The existing DC fallback has a 1 mOhm series resistance. Its
-            // small bias error is allowed; a Z0-sized startup droop is not.
+            // 20 mA through the line's DC resistance, 1e-12 of its 50 ohm,
+            // and a solve's rounding of the 3 V rails at the operating point
+            // and once per transit of the 1 us line after it.
+            let bound = 1e-12 * 50.0 * 20e-3 + 5.0 * DC_ROUNDING * 3.0;
             for (node, reference) in [("near", near_reference), ("far", far_reference)] {
                 let voltage = polarity * (dc.try_voltage_named(node).unwrap() - reference);
                 assert!(
-                    (voltage - 1.5).abs() < 2e-5,
+                    (voltage - 1.5).abs() <= bound,
                     "{dialect:?}: {node} DC={voltage}"
                 );
             }
@@ -281,7 +287,7 @@ fn loaded_lossless_line_preserves_dc_bias_through_startup_and_resume() {
                     {
                         let voltage = polarity * (voltage - reference);
                         assert!(
-                            (voltage - 1.5).abs() < 2e-5,
+                            (voltage - 1.5).abs() <= bound,
                             "{dialect:?}, refs={near_reference}/{far_reference}, polarity={polarity}: {node} at {time:e} = {voltage}"
                         );
                     }
@@ -292,6 +298,294 @@ fn loaded_lossless_line_preserves_dc_bias_through_startup_and_resume() {
     }
 }
 
+/// At DC a lossless line is a connection: its ends at one voltage, and the
+/// current entering one port leaving the other. From 1 V through 50 Ω into
+/// 50 Ω both ends sit at 0.5 V at the operating point, at every point of a DC
+/// sweep (`VIN/2`), and through a transient that starts from that bias, to
+/// the rounding of the solve and the drop of at most 20 mA on the line's DC
+/// resistance, 1e-12 of its 50 Ω.
+#[test]
+fn a_lossless_line_connects_its_ends_at_dc() {
+    const TOLERANCE: f64 = DC_ROUNDING + 1e-12 * 50.0 * 20e-3;
+    let deck = Netlist::parse(
+        "lossless line at dc\nVIN in 0 1\nRS in p1 50\nT1 p1 0 p2 0 Z0=50 TD=1n\n\
+         RL p2 0 50\n.end\n",
+    )
+    .unwrap();
+    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let dc = engine.run_dc_op(&deck).unwrap();
+        for node in ["p1", "p2"] {
+            let voltage = dc.try_voltage_named(node).unwrap();
+            assert!(
+                (voltage - 0.5).abs() <= TOLERANCE,
+                "{dialect:?}: OP V({node}) = {voltage}"
+            );
+        }
+        for (drive, point) in engine.run_dc_sweep(&deck, "VIN", -1.0, 2.0, 0.5).unwrap() {
+            for node in ["p1", "p2"] {
+                let voltage = point.try_voltage_named(node).unwrap();
+                assert!(
+                    (voltage - drive / 2.0).abs() <= TOLERANCE,
+                    "{dialect:?}: DC sweep V({node}) = {voltage} at VIN = {drive}"
+                );
+            }
+        }
+        let result = engine.run_tran(&deck, 3.0e-9, 0.1e-9).unwrap();
+        for node in ["p1", "p2"] {
+            for (&time, &voltage) in result
+                .time
+                .iter()
+                .zip(result.try_voltage_waveform_named(node).unwrap())
+            {
+                assert!(
+                    (voltage - 0.5).abs() <= TOLERANCE,
+                    "{dialect:?}: V({node}) = {voltage} at {time:e}"
+                );
+            }
+        }
+    }
+}
+
+/// The coupler's lines, in the order p1-p2, p2-p3, p3-p4, p4-p1.
+const COUPLER_LINES: [f64; 4] = [35.355, 50.0, 35.355, 50.0];
+const COUPLER_DELAY: f64 = 0.25e-9;
+
+/// A branch-line coupler: four lossless lines in a loop, port one driven
+/// by `source` through 50 Ω and every other port at 50 Ω.
+fn coupler_deck(source: &str) -> Netlist {
+    let [t1, t2, t3, t4] = COUPLER_LINES;
+    Netlist::parse(&format!(
+        "branch-line coupler\nV1 s 0 {source}\nRS s p1 50\n\
+         T1 p1 0 p2 0 Z0={t1} TD=0.25n\nT2 p2 0 p3 0 Z0={t2} TD=0.25n\n\
+         T3 p3 0 p4 0 Z0={t3} TD=0.25n\nT4 p4 0 p1 0 Z0={t4} TD=0.25n\n\
+         R2 p2 0 50\nR3 p3 0 50\nR4 p4 0 50\n.end\n"
+    ))
+    .unwrap()
+}
+
+/// Lossless lines may close a loop at DC, with each other, an inductor or
+/// voltage sources: every node keeps the voltage the loop's one connection
+/// gives it, to the solve's rounding and the drop on the lines' DC
+/// resistance, 1e-12 of their impedance, of all the current the source
+/// gives. GMIN has no part in it.
+#[test]
+fn loops_of_lossless_lines_solve_their_operating_point() {
+    let deck = |body: &str| Netlist::parse(&format!("line loop\n{body}\n.end\n")).unwrap();
+    let parallel = "V1 s 0 1\nRS s p1 50\nT1 p1 0 p2 0 Z0=50 TD=1n\n\
+                    T2 p1 0 p2 0 Z0=75 TD=2n\nRL p2 0 50";
+    let cases = [
+        (
+            "coupler",
+            coupler_deck("DC 1"),
+            &[("p1", 0.25), ("p2", 0.25), ("p3", 0.25), ("p4", 0.25)][..],
+            170.71 * 15e-3,
+        ),
+        (
+            "parallel lines",
+            deck(parallel),
+            &[("p1", 0.5), ("p2", 0.5)],
+            125.0 * 10e-3,
+        ),
+        (
+            "parallel lines without GMIN",
+            deck(&format!("{parallel}\n.options gmin=0")),
+            &[("p1", 0.5), ("p2", 0.5)],
+            125.0 * 10e-3,
+        ),
+        (
+            "line across an inductor",
+            deck("V1 a 0 1\nL1 a b 1u\nT1 a 0 b 0 Z0=50 TD=1n\nRL b 0 50"),
+            &[("a", 1.0), ("b", 1.0)],
+            50.0 * 20e-3,
+        ),
+        (
+            "line between voltage sources",
+            deck("V1 a 0 0\nT1 a 0 b 0 Z0=50 TD=1n\nVSH b 0 0"),
+            &[("a", 0.0), ("b", 0.0)],
+            0.0,
+        ),
+    ];
+    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        for (name, netlist, nodes, drop) in &cases {
+            let op = engine
+                .run_dc_op(netlist)
+                .unwrap_or_else(|error| panic!("{dialect:?}: {name}: {error}"));
+            for &(node, want) in *nodes {
+                let got = op.try_voltage_named(node).unwrap();
+                assert!(
+                    (got - want).abs() <= DC_ROUNDING + 1e-12 * drop,
+                    "{dialect:?}: {name}: V({node}) = {got} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The coupler's port voltages per volt of its source, by its symmetry
+/// about the plane that halves lines two and four: an even drive leaves
+/// their halves open stubs, an odd one shorted, and each half circuit is
+/// line one between two stubs.
+fn coupler_response(omega: f64) -> [num_complex::Complex64; 4] {
+    use num_complex::Complex64;
+    let theta = omega * COUPLER_DELAY;
+    let [through, branch, ..] = COUPLER_LINES;
+    let half = |stub: f64| {
+        let stub = Complex64::new(0.0, stub / branch);
+        let load = 1.0 / 50.0 + stub;
+        let near = theta.cos() + Complex64::new(0.0, through * theta.sin()) * load;
+        let current = Complex64::new(0.0, theta.sin() / through) + theta.cos() * load;
+        let far = 0.5 / (near + 50.0 * (current + stub * near));
+        (far * near, far)
+    };
+    let (even_near, even_far) = half((theta / 2.0).tan());
+    let (odd_near, odd_far) = half(-1.0 / (theta / 2.0).tan());
+    [
+        even_near + odd_near,
+        even_far + odd_far,
+        even_far - odd_far,
+        even_near - odd_near,
+    ]
+}
+
+/// The coupler's AC is its closed form to the rounding of the solve and of
+/// the phase its four lines add up to.
+#[test]
+fn a_loop_of_lossless_lines_answers_ac_with_its_closed_form() {
+    let deck = coupler_deck("DC 1 AC 1");
+    for frequency in [0.3e9, 0.9e9, 1.0e9, 1.1e9] {
+        let omega = std::f64::consts::TAU * frequency;
+        let point = Engine::default()
+            .run_ac(&deck, &[frequency])
+            .unwrap()
+            .remove(0);
+        for (node, want) in ["p1", "p2", "p3", "p4"]
+            .into_iter()
+            .zip(coupler_response(omega))
+        {
+            let index = point
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(node));
+            let got = point.voltages[index.unwrap()];
+            assert!(
+                (got - want).norm() <= DC_ROUNDING * (1.0 + 4.0 * omega * COUPLER_DELAY),
+                "V({node}) {got} at {frequency:e} Hz against {want}"
+            );
+        }
+    }
+}
+
+/// The coupler's port voltages at `time` under `source`, constant before
+/// zero, by its waves: what reaches a port left the far end of its line one
+/// delay earlier, `v + Z0·i`, and each port's currents add up to zero. All
+/// delays are equal, so the instants `time - k·TD` form a recursion of their
+/// own, from the operating point.
+fn coupler_waves(time: f64, source: impl Fn(f64) -> f64) -> [f64; 4] {
+    let dc = source(-1.0) / 4.0;
+    let mut volts = [dc; 4];
+    // Current into line k at its first end and at its second.
+    let share = dc / 50.0;
+    let mut currents = [
+        [2.0 * share, -2.0 * share],
+        [share, -share],
+        [0.0, 0.0],
+        [-share, share],
+    ];
+    let transits = (time / COUPLER_DELAY).floor() as i32;
+    for step in (0..=transits.max(0)).rev() {
+        let now = time - f64::from(step) * COUPLER_DELAY;
+        let arriving: [[f64; 2]; 4] = std::array::from_fn(|k| {
+            let z = COUPLER_LINES[k];
+            [
+                volts[(k + 1) % 4] + z * currents[k][1],
+                volts[k] + z * currents[k][0],
+            ]
+        });
+        volts = std::array::from_fn(|port| {
+            let before = (port + 3) % 4;
+            let (out, back) = (1.0 / COUPLER_LINES[port], 1.0 / COUPLER_LINES[before]);
+            let drive = if port == 0 { source(now) / 50.0 } else { 0.0 };
+            (arriving[port][0] * out + arriving[before][1] * back + drive)
+                / (out + back + 1.0 / 50.0)
+        });
+        currents = std::array::from_fn(|k| {
+            let z = COUPLER_LINES[k];
+            [
+                (volts[k] - arriving[k][0]) / z,
+                (volts[(k + 1) % 4] - arriving[k][1]) / z,
+            ]
+        });
+    }
+    volts
+}
+
+/// The operating point leaves the current around a loop of lossless lines to
+/// rounding. Any such current is a steady state of the loop, so a transient
+/// from that bias holds the coupler's ports still, to a solve's rounding at
+/// the operating point and at each transit after it.
+#[test]
+fn a_loop_of_lossless_lines_holds_its_bias_through_a_transient() {
+    let stop = 3e-9;
+    let bound = DC_ROUNDING * (1.0 + stop / COUPLER_DELAY) + 1e-12 * 170.71 * 15e-3;
+    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let result = engine
+            .run_tran(&coupler_deck("DC 1"), stop, 20e-12)
+            .unwrap();
+        for node in ["p1", "p2", "p3", "p4"] {
+            let wave = result.try_voltage_waveform_named(node).unwrap();
+            for (&time, &voltage) in result.time.iter().zip(wave) {
+                assert!(
+                    (voltage - 0.25).abs() <= bound,
+                    "{dialect:?}: V({node}) = {voltage} at {time:e}"
+                );
+            }
+        }
+    }
+}
+
+/// A pulse on the biased coupler goes round its loop as its waves do: to a
+/// solve's rounding of its 2 V, and of a corner's time on its 10 V/ns edges,
+/// at every transit, from the operating point the line's DC resistance
+/// leaves.
+#[test]
+fn a_pulse_goes_round_a_loop_of_lossless_lines() {
+    let stop = 3e-9;
+    let source = |time: f64| match time {
+        t if t <= 0.1e-9 => 1.0,
+        t if t < 0.2e-9 => 1.0 + (t - 0.1e-9) / 0.1e-9,
+        t if t <= 0.6e-9 => 2.0,
+        t if t < 0.7e-9 => 2.0 - (t - 0.6e-9) / 0.1e-9,
+        _ => 1.0,
+    };
+    let bound = (2.0 * DC_ROUNDING + 1e10 * f64::EPSILON * stop) * (1.0 + stop / COUPLER_DELAY)
+        + 1e-12 * 170.71 * 15e-3;
+    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let result = engine
+            .run_tran(&coupler_deck("PULSE(1 2 .1n .1n .1n .4n 1u)"), stop, 20e-12)
+            .unwrap();
+        let mut worst = (0.0_f64, 0.0, 0);
+        for (port, node) in ["p1", "p2", "p3", "p4"].into_iter().enumerate() {
+            let wave = result.try_voltage_waveform_named(node).unwrap();
+            for (&time, &voltage) in result.time.iter().zip(wave) {
+                let error = (voltage - coupler_waves(time, source)[port]).abs();
+                if error > worst.0 {
+                    worst = (error, time, port + 1);
+                }
+            }
+        }
+        assert!(
+            worst.0 <= bound,
+            "{dialect:?}: off by {:e} at {:e} on port {}",
+            worst.0,
+            worst.1,
+            worst.2
+        );
+    }
+}
 #[test]
 fn native_diode_storage_has_finite_current_at_line_arrival_and_packed_restart() {
     let deck = Netlist::parse("diode line arrival\nV1 s 0 PWL(0 0 .5n 0 .5n 1 2n 1)\nRS s near 50\nT1 near 0 far 0 Z0=50 TD=1n\nRL far 0 50\nD1 far 0 dm\n.model dm D(IS=1e-30 CJO=1p VJ=1 M=0)\n.options GMIN=0 RELTOL=1e-7 ABSTOL=1e-16 VNTOL=1e-10 CHGTOL=1e-26\n.save v(far) i(d1)\n.end\n").unwrap();

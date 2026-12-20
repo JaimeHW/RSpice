@@ -1076,6 +1076,45 @@ fn a_lossy_tline_is_the_line_ngspices_ac_implies_at_dc_and_in_ac() {
     }
 }
 
+/// A lossless `tline` (z = 50 Ω, l = 1 m) driven from 1 V through 50 Ω
+/// into `load`.
+fn lossless_tline_deck(load: f64) -> String {
+    format!(
+        "\
+* lossless tline
+vin in 0 dc 1
+rs in p1 50
+a1 p1 0 p2 0 p1 0 p2 0 tl
+rl p2 0 {load}
+.model tl tline (l=1 z=50)
+.end
+"
+    )
+}
+
+/// At DC a lossless `tline` connects its ends, as its code model does: both
+/// sit at the divider's `RL/(RL + 50)` volts, which ngspice-46 prints as
+/// 0.5 into 50 Ω and 0.6666667 into 100 Ω, but for the load's current through
+/// the line's DC resistance, 1e-12 of its impedance.
+#[test]
+fn a_lossless_tline_connects_its_ends_at_the_operating_point() {
+    let engine = Engine::default();
+    for load in [50.0, 100.0] {
+        let op = engine
+            .run_dc_op(&parse(&lossless_tline_deck(load)))
+            .expect("operating point solves");
+        let want = load / (load + 50.0);
+        let drop = 1e-12 * 50.0 / (load + 50.0);
+        for port in ["p1", "p2"] {
+            let got = op.node_voltages[node(&op.node_names, port)];
+            assert!(
+                (got - want).abs() <= TLINE_TOLERANCE + drop,
+                "OP V({port}) {got} against {want} into {load} Ω"
+            );
+        }
+    }
+}
+
 /// Matched at both ends, the lossy line passes its input on one time of
 /// flight later, attenuated: `V(p1) = vin/2` and `V(p2)(t) =
 /// e^{-αl}·vin(t - l/c0)/2`. On a ramp the delayed history is read by
