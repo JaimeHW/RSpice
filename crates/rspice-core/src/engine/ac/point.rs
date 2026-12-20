@@ -70,6 +70,21 @@ impl AcExcitation {
         Self::for_branch(circuit, source)
     }
 
+    /// Unit voltage at an external terminal without changing the topology of
+    /// an accepted transient state. Return its direct feedthrough separately.
+    pub(in crate::engine) fn dc_terminal_probe(
+        circuit: &CircuitData,
+        name: &str,
+    ) -> Result<(Self, Value), SimulationError> {
+        if circuit.has_projected_lead(name) {
+            let mut probe = Self::current_probe(circuit, 0, 0)?;
+            if let Some(direct) = circuit.drive_dc_lead_probe(name, &mut probe.rhs) {
+                return Ok((probe, direct));
+            }
+        }
+        Ok((Self::for_branch(circuit, name)?, 0.))
+    }
+
     /// Unit voltage across a branch equation, including current-output TF probes.
     pub(in crate::engine) fn for_branch(
         circuit: &CircuitData,

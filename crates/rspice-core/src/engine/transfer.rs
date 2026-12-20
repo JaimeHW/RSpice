@@ -28,8 +28,8 @@ const NGSPICE_INFINITE_IMPEDANCE: Value = 1.0e20;
 
 impl Engine {
     /// A composite terminal's response includes its shunt paths. A series
-    /// meter provides one physical row both for driving the DC probe and for
-    /// selecting the swept response, including its frequency dependence.
+    /// meter provides one physical row for the swept response, including
+    /// its frequency dependence.
     fn transfer_circuit(
         &self,
         netlist: &Netlist,
@@ -71,8 +71,9 @@ impl Engine {
         };
         let reference_node =
             reference_node.map(|node| netlist.ground_policy().canonical_node(node));
-        let circuit =
-            engine.transfer_circuit(netlist, output_is_current.then_some(output_node), abort)?;
+        // A DC transfer can adopt a transient's state. Preserve its layout
+        // and use the same lead projection as ordinary AC at zero frequency.
+        let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         let voltage_input = circuit
             .voltage_sources
             .names
@@ -103,14 +104,17 @@ impl Engine {
                 SimulationError::Netlist(format!(".TF references unknown node `{name}`"))
             })
         };
-        let output_probe = if output_is_current {
-            AcExcitation::for_branch(&circuit, output_node)?
+        let (output_probe, direct) = if output_is_current {
+            AcExcitation::dc_terminal_probe(&circuit, output_node)?
         } else {
-            AcExcitation::current_probe(
-                &circuit,
-                node_id(output_node)?,
-                node_id(reference_node.unwrap_or("0"))?,
-            )?
+            (
+                AcExcitation::current_probe(
+                    &circuit,
+                    node_id(output_node)?,
+                    node_id(reference_node.unwrap_or("0"))?,
+                )?,
+                0.,
+            )
         };
         // One elaboration and bias state, with independent right-hand sides.
         // Authored excitations at every hierarchy level are excluded, and no
@@ -189,7 +193,7 @@ impl Engine {
                                 ".TF output `{output_node}` has no branch current"
                             ))
                         })?;
-                        1.0 / current.max(1.0 / NGSPICE_INFINITE_IMPEDANCE)
+                        1.0 / (current + direct).max(1.0 / NGSPICE_INFINITE_IMPEDANCE)
                     } else {
                         voltage_difference(&output, output_node, reference_node)?
                     }
@@ -476,15 +480,12 @@ impl Engine {
 
 fn ac_result(circuit: &CircuitData, solution: Vec<Complex64>) -> AcResult {
     let num_nodes = circuit.num_nodes();
-    let mut currents = solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
-    circuit
-        .capacitors
-        .project_complex_ic_branch_currents(&solution, &mut currents, 0.0);
+    let currents = circuit.ac_branch_currents(&solution, 0.0);
     AcResult {
         unlisted_labels: Default::default(),
         frequency: 0.0,
         node_names: circuit.node_names_sorted().into(),
-        branch_names: circuit.branch_names_sorted().into(),
+        branch_names: circuit.ac_branch_names().into(),
         voltages: solution[..num_nodes].to_vec(),
         currents,
     }

@@ -128,6 +128,57 @@ fn transfer_observes_the_same_external_lead_as_dc_and_ac() {
 }
 
 #[test]
+fn a_saved_transient_keeps_the_unmetered_layout_for_terminal_probes() {
+    use rspice_core::engine::{SensitivityCardResult, SmallSignalCardResult, TransientEnd};
+
+    let deck = Netlist::parse(
+        "lead at transient bias\n\
+         V1 in 0 1 AC 1\n\
+         V2.__LEAD aux 0 0\n\
+         R1 in out 10\n\
+         L1 out 0 1m Rser=10 Rpar=10\n\
+         .tran 1u 10u 0 1u\n\
+         .tf I(L1) V1\n\
+         .sens I(L1) R1 AC LIN 1 1meg 1meg\n\
+         .end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let (_, end) = engine
+        .run_tran_checkpointed_with_abort(&deck, 5e-6, 1e-6, &NoAbort)
+        .unwrap();
+    let TransientEnd::Checkpoint(saved) = end else {
+        panic!()
+    };
+    let restored = engine
+        .run_small_signal_at_checkpoint(&deck, 1, &saved, &NoAbort)
+        .unwrap();
+    let SmallSignalCardResult::TransferFunction(dc) = restored.result else {
+        panic!()
+    };
+    assert!((dc.gain - 1. / 15.).abs() < 1e-12);
+    assert_eq!(dc.output_impedance, 1e20);
+    let states = engine
+        .run_small_signal_at_transient_times(&deck, 2, &[5e-6], &NoAbort)
+        .unwrap();
+    let SmallSignalCardResult::Sensitivity(sens) = &states[0].result else {
+        panic!()
+    };
+    let SensitivityCardResult::Ac(ac) = sens.as_ref() else {
+        panic!()
+    };
+    let y = ac.output_values[0];
+    assert!((ac.sensitivities[0].absolute[0] + y * y).norm() < 1e-5 * y.norm_sqr());
+
+    // Authored sources with private-looking names remain independent inputs.
+    let swept = engine
+        .run_swept_transfer_function_with_abort(&deck, "L1", None, true, &[1e6], &NoAbort)
+        .unwrap();
+    assert_eq!(swept.sources.len(), 2);
+    assert!(swept.sources.iter().any(|s| s.source == "V2.__LEAD"));
+}
+
+#[test]
 fn swept_transfer_from_every_source_equals_ac_with_that_source_alone() {
     let netlist = Netlist::parse(&deck(None)).expect("deck parses");
     let engine = Engine::new(SimulationConfig::default());

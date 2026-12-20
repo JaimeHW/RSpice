@@ -99,16 +99,50 @@ impl CircuitData {
     /// Does the reported current combine several solution entries rather
     /// than exposing one solved branch (possibly a series meter)?
     pub(crate) fn has_projected_lead(&self, name: &str) -> bool {
-        let Some(leads) = &self.passive_leads else {
-            return false;
-        };
+        self.projected_lead(name).is_some()
+    }
+
+    fn projected_lead(&self, name: &str) -> Option<Lead> {
+        let leads = self.passive_leads.as_ref()?;
         match self.get_branch_by_name(name) {
-            Some(ordinal) => leads.branches.contains_key(&(ordinal - 1)),
-            None => leads
-                .capacitors
-                .keys()
-                .any(|&i| self.capacitors.names[i].eq_ignore_ascii_case(name)),
+            Some(ordinal) => leads.branches.get(&(ordinal - 1)).copied(),
+            None => leads.capacitors.iter().find_map(|(&i, &lead)| {
+                self.capacitors.names[i]
+                    .eq_ignore_ascii_case(name)
+                    .then_some(lead)
+            }),
         }
+    }
+
+    /// A unit voltage inserted in the external lead drives every parallel
+    /// path. A nodal shunt then carries G·(Vp - Vn - 1), so return the
+    /// direct -G term as well as stamping the RHS. Capacitors are open at DC.
+    pub(crate) fn drive_dc_lead_probe(&self, name: &str, rhs: &mut [Complex64]) -> Option<Value> {
+        let lead = self.projected_lead(name)?;
+        if let Some(series) = lead.series {
+            rhs[self.num_nodes() + series].re = 1.;
+            return Some(0.);
+        }
+        if let Some(branch) = self.get_branch_by_name(name)
+            && !self.capacitors.ic_branch_indices.contains(&Some(branch))
+        {
+            rhs[self.get_branch_matrix_index(branch) - 1].re = 1.;
+        }
+        if let Some(branch) = lead.resistor_branch {
+            rhs[self.num_nodes() + branch].re = 1.;
+        }
+        if let Some(i) = lead.resistance {
+            let stamp = self.resistors.stamps[i];
+            let g = self.resistors.small_signal_conductance(i);
+            if stamp.pp.row > 0 {
+                rhs[stamp.pp.row - 1].re += g;
+            }
+            if stamp.nn.row > 0 {
+                rhs[stamp.nn.row - 1].re -= g;
+            }
+            return Some(-g);
+        }
+        Some(0.)
     }
 
     pub(crate) fn project_dc_passive_currents(
