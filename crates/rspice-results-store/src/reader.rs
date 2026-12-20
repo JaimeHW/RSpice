@@ -1383,9 +1383,12 @@ impl<I: SegmentIo> SegmentReader<I> {
         decode_events(&payload, frame.offset, kind, out)
     }
 
-    /// The position of signal id `signal` among the event signals.
+    /// Signals are collected in schema order, so their ids are strictly
+    /// increasing even when analog and event channels are interleaved.
     fn event_position(&self, signal: u32) -> Option<usize> {
-        self.event_signals.iter().position(|&(id, _)| id == signal)
+        self.event_signals
+            .binary_search_by_key(&signal, |&(id, _)| id)
+            .ok()
     }
 
     fn end_matches(&self, end: &EndRecord, catalogue: &Catalogue) -> bool {

@@ -199,13 +199,14 @@ fn checked_reader(
     path: &Path,
     purpose: Purpose,
     limits: rspice_core::ResourceLimits,
-) -> Result<SegmentReader<FileIo>, CliError> {
+) -> Result<(SegmentReader<FileIo>, usize), CliError> {
     static NOTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let reader = SegmentReader::open(open_io(path)?).map_err(|error| read_error(path, error))?;
+    let values = store_values(path, &reader)?;
     enforce_resource_limit(
         path,
         rspice_core::ResourceKind::ExternalDataValues,
-        store_values(path, &reader)?,
+        values,
         limits.max_external_data_values,
     )?;
     let checked = inspect_store(path, &reader);
@@ -238,7 +239,7 @@ fn checked_reader(
                 "run digest does not match the recorded samples".into(),
             ));
         }
-        return Ok(reader);
+        return Ok((reader, values));
     }
     let notes = checked?;
     let first = NOTED
@@ -254,20 +255,21 @@ fn checked_reader(
             );
         }
     }
-    Ok(reader)
+    Ok((reader, values))
 }
 
-/// The transient a store holds, with its event histories read back.
+/// The transient with its event histories and the preflight value count
+/// for the resident budget if this run needs to be materialized.
 fn open(
     path: &Path,
     purpose: Purpose,
     limits: rspice_core::ResourceLimits,
-) -> Result<StoredTransientRun<FileIo>, CliError> {
-    let mut run =
-        StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose, limits)?)
-            .map_err(|error| read_error(path, error))?;
+) -> Result<(StoredTransientRun<FileIo>, usize), CliError> {
+    let (reader, values) = checked_reader(path, purpose, limits)?;
+    let mut run = StoredTransientRun::from_reader_leaving_events(reader)
+        .map_err(|error| read_error(path, error))?;
     fill_event_traces(&run.reader, &mut run.shell).map_err(|error| read_error(path, error))?;
-    Ok(run)
+    Ok((run, values))
 }
 
 /// The signals of a table over the rows `shell` holds, as a run with no output request names
@@ -318,13 +320,13 @@ pub(crate) fn comparison_table(
 
 fn read_table(
     path: &Path,
-    mut run: StoredTransientRun<FileIo>,
+    (mut run, values): (StoredTransientRun<FileIo>, usize),
     limits: rspice_core::ResourceLimits,
 ) -> Result<ExportTable, CliError> {
     enforce_resource_limit(
         path,
         rspice_core::ResourceKind::ResultValues,
-        store_values(path, &run.reader)?,
+        values,
         limits.max_result_values,
     )?;
     run.read_all().map_err(|error| read_error(path, error))?;
@@ -361,7 +363,8 @@ pub(crate) fn convert_streamed(
         InputFormat::Rsr,
         args.section.as_deref(),
     )?;
-    write_streamed(args, limits, &mut open(path, Purpose::Convert, limits)?)
+    let (mut run, _) = open(path, Purpose::Convert, limits)?;
+    write_streamed(args, limits, &mut run)
 }
 
 fn write_streamed(
@@ -611,9 +614,9 @@ fn write_vcd(
     limits: rspice_core::ResourceLimits,
 ) -> Result<bool, CliError> {
     let path = args.input.as_path();
-    let run =
-        StoredTransientRun::from_reader_leaving_events(checked_reader(path, purpose, limits)?)
-            .map_err(|error| read_error(path, error))?;
+    let (reader, _) = checked_reader(path, purpose, limits)?;
+    let run = StoredTransientRun::from_reader_leaving_events(reader)
+        .map_err(|error| read_error(path, error))?;
     let shell = &run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(false);
@@ -638,7 +641,7 @@ pub(crate) fn event_traces(
     path: &Path,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Option<rspice_core::execution::RawEventTraces>, CliError> {
-    let run = open(path, Purpose::Convert, limits)?;
+    let (run, _) = open(path, Purpose::Convert, limits)?;
     let shell = run.shell;
     if shell.digital_traces.is_empty() && shell.real_traces.is_empty() {
         return Ok(None);
@@ -664,9 +667,9 @@ pub(crate) fn stage_golden(
             });
         }
     } else {
-        let mut run = open(path, Purpose::Bless, limits)?;
+        let (mut run, values) = open(path, Purpose::Bless, limits)?;
         if !write_streamed(args, limits, &mut run)? {
-            let table = read_table(path, run, limits)?;
+            let table = read_table(path, (run, values), limits)?;
             table.write(&args.output, args.to)?;
         }
     }
