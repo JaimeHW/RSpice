@@ -7461,8 +7461,7 @@ fn at_discrete_edge(result: &TransientResult, values: &[f64]) -> f64 {
 fn continuous_operators_read_a_discrete_step_at_its_left_limit() {
     let ramp = |time: f64| ((time - DISCRETE_EDGE) * 1e9).max(0.0);
     let unit_ramp = |time: f64| ramp(time).min(1.0);
-    let delayed = |time: f64| f64::from(time > DISCRETE_EDGE + 2.0e-9);
-    let exact: [(&str, &str, Response); 7] = [
+    let exact: [(&str, &str, Response); 6] = [
         ("edge_idt", "V(out) <+ 1e9 * idt(d, 0);", &ramp),
         (
             "edge_idt_variable",
@@ -7470,7 +7469,6 @@ fn continuous_operators_read_a_discrete_step_at_its_left_limit() {
             &ramp,
         ),
         ("edge_idtmod", "V(out) <+ 1e9 * idtmod(d, 0, 1e3);", &ramp),
-        ("edge_absdelay", "V(out) <+ absdelay(d, 2e-9);", &delayed),
         (
             "edge_transition",
             "V(out) <+ transition(d, 0, 1e-9);",
@@ -7491,6 +7489,50 @@ fn continuous_operators_read_a_discrete_step_at_its_left_limit() {
                 "{name}: V(out) at {time:e} s is {value}, the response to a step at the edge \
                  is {}",
                 closed(*time)
+            );
+        }
+    }
+    // A delay lands on the first representable clock at or after the
+    // physical arrival. Adding 2 ns to this edge rounds down, 1 ns rounds
+    // up, and 7 ns is exact. Subtracting the edge from any clock in
+    // [10 ns, 20 ns] is exact by Sterbenz's lemma, so we can check the
+    // landing independently of how the scheduler adds the delay.
+    for (name, body, delay) in [
+        ("edge_absdelay", "V(out) <+ absdelay(d, 2e-9);", 2e-9),
+        (
+            "edge_absdelay_bounded",
+            "V(out) <+ absdelay(d, 1e-9, 2e-9);",
+            1e-9,
+        ),
+        (
+            "edge_absdelay_variable",
+            "v = d; V(out) <+ absdelay(v, 7e-9);",
+            7e-9,
+        ),
+    ] {
+        let result = discrete_edge_run(name, body, "rout out 0 1k", 20.0e-9);
+        let arrival = result
+            .time
+            .iter()
+            .position(|&time| time - DISCRETE_EDGE >= delay)
+            .expect("the delayed edge is within the run");
+        let landed = result.time[arrival];
+        assert!(
+            landed.next_down() - DISCRETE_EDGE < delay,
+            "{name} landed late at {landed:e} s"
+        );
+        assert!(
+            result
+                .time
+                .get(arrival + 1)
+                .is_some_and(|&time| time > landed),
+            "{name} needs a sample after the edge"
+        );
+        for (time, value) in result.time.iter().zip(waveform(&result, "out")) {
+            let expected = f64::from(*time > landed);
+            assert!(
+                (value - expected).abs() < 1e-9,
+                "{name}: V(out) at {time:e} s is {value}, expected {expected} for a step at {landed:e} s"
             );
         }
     }
