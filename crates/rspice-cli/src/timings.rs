@@ -12,36 +12,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The JSON keys `--timings` writes, for the command-line help.
-pub(crate) const TIMINGS_HELP: &str = "\
-Write phase timings to PATH as JSON (`-` writes them to stderr). Times are \
-wall-clock seconds; result files are identical with and without this flag.
-
-Top level: schema (\"rspice-timings/1\"), command, netlist, total_wall_s; \
-expand_s (reading the deck with its includes and libraries, and .ALTER/.DATA \
-expansion), parse_s, preflight_s (run planning and request checks, any \
-elaboration they do included), flatten_s and build_s (every circuit \
-elaboration: hierarchy flattening, and the rest of the build), \
-circuit_builds, output_s (writing result files); operating_point and \
-transient summed over the run; analyses, one entry per analysis run.
-
-operating_point: wall_s, solves, newton_iterations.
-
-transient (null without one): runs, wall_s (stepping loop, initial operating \
-point excluded), device_evaluation_s and matrix_assembly_s (the Newton \
-assemblies), linear_solve_s (the Newton solves; of which factor_s, solve_s \
-and certificate_s, the backward-error check with its refinement and \
-fallback), convergence_check_s (device update and convergence tests at each \
-candidate), residual_proof_s (true-residual restamp), truncation_s, \
-output_s (recording accepted samples), other_s (the rest of wall_s); \
-accepted_steps, rejected_steps, newton_iterations, factorizations, \
-refactorizations.
-
-analyses[]: analysis, wall_s, flatten_s, build_s, circuit_builds, output_s, \
-operating_point, transient.
-
-`check` writes the same top level without analyses.";
-
 /// One front-end phase the CLI times itself.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Phase {

@@ -446,18 +446,41 @@ fn a_dash_writes_the_report_to_stderr() {
 }
 
 #[test]
-fn the_help_names_every_timing_key() {
-    let output = rspice(&["run".as_ref(), "--help".as_ref()]);
-    passed(&output);
-    let help = String::from_utf8_lossy(&output.stdout);
-    for key in [
-        "--timings",
-        "expand_s",
-        "preflight_s",
-        "device_evaluation_s",
-        "residual_proof_s",
-        "refactorizations",
-    ] {
-        assert!(help.contains(key), "`{key}` missing from run --help");
+fn help_points_to_timings_and_the_manual_describes_every_key() {
+    for command in ["run", "check"] {
+        let output = rspice(&[command.as_ref(), "--help".as_ref()]);
+        passed(&output);
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("--timings"));
+        assert!(!help.contains("device_evaluation_s"));
     }
+    let dir = test_dir("timings_manual");
+    let deck = dir.join("rc.cir");
+    std::fs::write(
+        &deck,
+        "RC\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1u\n.tran 10u 1m\n.end\n",
+    )
+    .unwrap();
+    let path = dir.join("timings.json");
+    passed(&run(&deck, &dir.join("rc.raw"), Some(&path)));
+    let manual = include_str!("../README.md")
+        .split_once("### Phase timings")
+        .unwrap()
+        .1
+        .split_once("### ")
+        .unwrap()
+        .0;
+    fn verify(value: &Value, manual: &str) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| verify(item, manual)),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    assert!(manual.contains(&format!("`{key}`")), "manual missing {key}");
+                    verify(field, manual);
+                }
+            }
+            _ => {}
+        }
+    }
+    verify(&read_report(&path), manual);
 }

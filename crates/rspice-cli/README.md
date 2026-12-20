@@ -302,11 +302,37 @@ analyses as skipped and records the reason. Other variants keep running.
 A multi-run transcript groups output by run in plan order, even with
 `--jobs`. An interrupt or timeout cancels the entire invocation.
 
+### Phase timings
+
 Both `run` and `check` accept `--timings FILE` for a JSON phase report.
 `--timings -` sends the report to stderr. Choose separate paths for inputs,
 results, reports, timings and the potential HDL transcript. A timing write
 after an incomplete parse can create a new file but cannot replace an
 existing one because the full set of source files may still be unknown.
+
+The document identifies its `schema` (`rspice-timings/1`), `run_id`, `command`
+and `netlist`. Durations are wall-clock seconds. Parallel workers can overlap,
+so the individual phase times need not sum to `total_wall_s`.
+
+| Fields | What they measure |
+| :--- | :--- |
+| `expand_s`, `parse_s`, `preflight_s` | Source and variant expansion, parsing, then planning and request checks |
+| `flatten_s`, `build_s`, `circuit_builds` | Hierarchy flattening, remaining circuit construction and build count |
+| `output_s` | Time writing result files |
+| `operating_point` | DC `wall_s`, `solves` and `newton_iterations` |
+| `transient` | Totals over all transient runs, or null if none ran |
+| `analyses` | For `run`, one entry per `analysis` with `wall_s`, build and output fields, `operating_point` and `transient`. With multiple workers, attribution to individual analyses is approximate |
+
+Within `transient`, `runs` counts integrations. `wall_s` excludes the initial
+operating point. `accepted_steps`, `rejected_steps`, `newton_iterations`,
+`factorizations` and `refactorizations` count solver work.
+
+| Transient fields | What they measure |
+| :--- | :--- |
+| `device_evaluation_s`, `matrix_assembly_s` | Device evaluations and Newton matrix assembly |
+| `linear_solve_s` | Includes factorization (`factor_s`), solving (`solve_s`) and backward error checks, refinement and fallback (`certificate_s`) |
+| `convergence_check_s`, `residual_proof_s`, `truncation_s` | Convergence checks, residual restamping and timestep error control |
+| `output_s`, `other_s` | Recording accepted samples and remaining time in the integration loop |
 
 ### `run` flag reference
 

@@ -170,7 +170,7 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
 
-    /// Enable verbose output and debug logging (unless --log-level is set)
+    /// Show build features with --version, or enable verbose output and debug logging
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
@@ -223,6 +223,7 @@ pub enum Commands {
     /// HDL tasks publish accepted samples. $stop ends a batch successfully.
     /// $fatal ends it with exit code 3. $error records a failed check and
     /// continues to the requested end, then exits with code 3.
+    #[command(before_long_help = RUN_EXAMPLES)]
     Run(RunArgs),
 
     /// Study Verilog-A sampled filters in z or approximate transport delays in s.
@@ -238,6 +239,7 @@ pub enum Commands {
     Capabilities(CapabilitiesArgs),
 
     /// Prepare and execute a versioned study over named analysis tasks
+    #[command(after_help = format!("Study input JSON requires schema version {}.", rspice_simulation::study_document::STUDY_SCHEMA_VERSION))]
     Study(StudyArgs),
 
     /// Display netlist information without simulating
@@ -406,20 +408,39 @@ pub struct NetlistOptions {
     /// HDL searches beside the source, then these working-directory-relative
     /// roots in order, config-file roots and built-in headers.
     #[arg(short = 'I', long = "include", value_name = "DIR")]
+    #[arg(help_heading = "Netlist")]
     pub includes: Vec<PathBuf>,
 
     /// Override or define a root-scope netlist parameter (repeatable)
     #[arg(short = 'D', long = "define", value_name = "NAME=VALUE")]
+    #[arg(help_heading = "Netlist")]
     pub defines: Vec<String>,
 
     /// Select a consistent parsing and simulation compatibility dialect
     #[arg(long, value_enum, value_name = "DIALECT")]
+    #[arg(help_heading = "Netlist")]
     pub spice_dialect: Option<SpiceDialectArg>,
 
     /// Xyce-compatible policy for repeated .PARAM definitions
     #[arg(long = "redefined-params", value_enum, value_name = "MODE")]
+    #[arg(help_heading = "Netlist")]
     pub redefined_params: Option<RedefinedParamsMode>,
 }
+
+const RUN_EXAMPLES: &str = "Save this deck as demo.cir
+  * RC circuit
+  V1 in 0 1
+  R1 in out 1k
+  C1 out 0 1u
+  .tran 10u 1m
+  .meas tran peak MAX v(out)
+  .end
+
+Run locally
+  rspice run demo.cir -o demo.csv -f csv
+
+Run in CI and check the exit status
+  rspice run demo.cir --summary - --report-format junit --report-file checks.xml --timeout 60";
 
 /// Arguments for the `run` subcommand
 #[derive(Args, Debug, Clone)]
@@ -433,6 +454,7 @@ pub struct RunArgs {
 
     /// Output file, or - for one CSV or TSV table on stdout. Use ./- for a literal dash.
     #[arg(short, long, value_name = "FILE")]
+    #[arg(help_heading = "Storage and output")]
     pub output: Option<PathBuf>,
 
     /// Output format (default: config `output.format`, else `raw`).
@@ -440,10 +462,12 @@ pub struct RunArgs {
     /// happened: one wire per digital node, one real per real event node, and
     /// one N-bit vector per declared digital bus
     #[arg(short, long, value_name = "FORMAT")]
+    #[arg(help_heading = "Storage and output")]
     pub format: Option<OutputFormat>,
 
     /// Override simulation temperature (Celsius)
     #[arg(long, value_name = "TEMP", value_parser = spice_value, allow_hyphen_values = true)]
+    #[arg(help_heading = "Execution")]
     pub temp: Option<f64>,
 
     #[command(flatten)]
@@ -452,37 +476,44 @@ pub struct RunArgs {
     /// Exit 0 even when .MEAS measurements fail (default: failed
     /// measurements exit with code 3)
     #[arg(long)]
+    #[arg(help_heading = "Verification exceptions")]
     pub allow_failed_meas: bool,
 
     /// Export results even when they contain NaN/Inf (default: non-finite
     /// results are a simulation error)
     #[arg(long)]
+    #[arg(help_heading = "Verification exceptions")]
     pub allow_nonfinite: bool,
 
     /// Delete the results store (`<output>.rsr/`) a transient leaves beside
     /// its output once the output is written
     #[arg(long)]
+    #[arg(help_heading = "Storage and output")]
     pub no_store: bool,
 
     /// Abort the run after this many seconds (exit code 124). Transient
     /// and DC sweep analyses stop at the next safe point.
     #[arg(long, value_name = "SECONDS", value_parser = spice_value)]
+    #[arg(help_heading = "Execution")]
     pub timeout: Option<f64>,
 
     /// Override the .TRAN stop time without editing the deck (checkpoint
     /// segments must keep identical source text). With --checkpoint, a time
     /// before the deck's own stop interrupts the deck's run there
     #[arg(long, value_name = "TIME", value_parser = spice_value)]
+    #[arg(help_heading = "Execution")]
     pub tran_stop: Option<f64>,
 
     /// Write each digital bus member as its own one-bit $var instead of one
     /// vector (--format vcd only), for readers that cannot take vectors
     #[arg(long)]
+    #[arg(help_heading = "HDL")]
     pub expand_buses: bool,
 
     /// Save the transient integrator state to FILE when the run completes,
     /// or where --tran-stop interrupts it, for later --resume
     #[arg(long, value_name = "FILE")]
+    #[arg(help_heading = "Storage and output")]
     pub checkpoint: Option<PathBuf>,
 
     /// Resume a transient from a checkpoint written by --checkpoint; the
@@ -493,18 +524,22 @@ pub struct RunArgs {
     /// by the integration error. A resume that runs past the deck's stop
     /// continues from the checkpoint with its own steps
     #[arg(long, value_name = "FILE")]
+    #[arg(help_heading = "Storage and output")]
     pub resume: Option<PathBuf>,
 
     /// Show a completed-percentage progress bar during transient analysis
     #[arg(long)]
+    #[arg(help_heading = "Diagnostics")]
     pub progress: bool,
 
     /// Enable waveform compression for long simulations
     #[arg(long)]
+    #[arg(help_heading = "Storage and output")]
     pub compress: bool,
 
     /// Compression tolerance (default: 1e-4)
     #[arg(long, value_name = "TOL", requires = "compress", value_parser = spice_value)]
+    #[arg(help_heading = "Storage and output")]
     pub compress_tol: Option<f64>,
 
     /// Parallel workers for multi-run plans (.alter/.data variants) and
@@ -512,34 +547,42 @@ pub struct RunArgs {
     /// console output reduces to status lines (files and reports carry
     /// the data)
     #[arg(short = 'j', long, value_name = "N", default_value_t = 1)]
+    #[arg(help_heading = "Execution")]
     pub jobs: usize,
 
     /// Maximum Newton-Raphson iterations
     #[arg(long, value_name = "N")]
+    #[arg(help_heading = "Solver")]
     pub maxiter: Option<usize>,
 
     /// Convergence tolerance
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub abstol: Option<f64>,
 
     /// Relative tolerance
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub reltol: Option<f64>,
 
     /// Relative residual tolerance for equation convergence checks
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub residual_reltol: Option<f64>,
 
     /// Minimum timestep for transient analysis
     #[arg(long, value_name = "TIME", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub min_step: Option<f64>,
 
     /// Maximum timestep for transient analysis
     #[arg(long, value_name = "TIME", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub max_step: Option<f64>,
 
     /// DC convergence mode: fast, default, or robust
     #[arg(long, value_name = "MODE", value_parser = ["fast", "default", "robust"])]
+    #[arg(help_heading = "Solver")]
     pub convergence: Option<String>,
 
     /// Transient integration method (default: trap; trapgear switches to Gear-2 on ringing)
@@ -548,43 +591,53 @@ pub struct RunArgs {
         value_name = "METHOD",
         value_parser = ["trap", "gear", "trapgear", "euler"]
     )]
+    #[arg(help_heading = "Solver")]
     pub integration_method: Option<String>,
 
     /// Transient truncation-error tolerance (TRTOL)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub trtol: Option<f64>,
 
     /// Initial GMIN conductance for convergence aids
     #[arg(long, value_name = "G", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub gmin: Option<f64>,
 
     /// Voltage absolute tolerance (VNTOL)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub voltage_abstol: Option<f64>,
 
     /// Current absolute tolerance
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub current_abstol: Option<f64>,
 
     /// Charge absolute tolerance (CHGTOL)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub charge_abstol: Option<f64>,
 
     /// Physical-event flux-linkage absolute tolerance in weber-turns (EVENTFLUXTOL)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
+    #[arg(help_heading = "Solver")]
     pub event_flux_abstol: Option<f64>,
 
     /// Limit exported signals (repeatable; overrides the netlist
     /// .SAVE/.PROBE/.PRINT/.PLOT selection), e.g. --save "V(out)" --save "I(v1)"
     #[arg(long = "save", value_name = "SIGNAL")]
+    #[arg(help_heading = "Storage and output")]
     pub saves: Vec<String>,
 
     /// Number of Monte Carlo iterations (enables Monte Carlo mode)
     #[arg(long, value_name = "N")]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub monte_carlo: Option<usize>,
 
     /// Override the random seed for --monte-carlo or authored Monte Carlo cards
     #[arg(long, value_name = "SEED")]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub seed: Option<u64>,
 
     /// Monte Carlo parameter distribution (default: gaussian)
@@ -594,41 +647,50 @@ pub struct RunArgs {
         requires = "monte_carlo",
         value_parser = ["gaussian", "uniform", "worst-case"]
     )]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_distribution: Option<String>,
 
     /// Monte Carlo relative spread: non-negative sigma for gaussian,
     /// tolerance for uniform/worst-case (0 = deterministic nominal samples;
     /// default: 0.01 = 1%)
     #[arg(long, value_name = "SPREAD", requires = "monte_carlo", value_parser = spice_value)]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_spread: Option<f64>,
 
     /// Restrict Monte Carlo variation to specific parameters (repeatable)
     #[arg(long = "mc-param", value_name = "PARAM", requires = "monte_carlo")]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_params: Vec<String>,
 
     /// CI/CD report format (junit, tap)
     #[arg(long, value_name = "FORMAT", requires = "report_file")]
+    #[arg(help_heading = "Reporting")]
     pub report_format: Option<ReportFormat>,
 
     /// CI/CD report output file
     #[arg(long, value_name = "FILE", requires = "report_format")]
+    #[arg(help_heading = "Reporting")]
     pub report_file: Option<PathBuf>,
 
     /// Machine-readable .MEAS output format (json, csv)
     #[arg(long, value_name = "FORMAT", requires = "meas_file")]
+    #[arg(help_heading = "Reporting")]
     pub meas_format: Option<MeasFormat>,
 
     /// .MEAS output file (defaults to JSON format if --meas-format not specified)
     #[arg(long, value_name = "FILE")]
+    #[arg(help_heading = "Reporting")]
     pub meas_file: Option<PathBuf>,
 
     /// Write a JSON run summary (tool version, per-run status, measurements,
     /// verdict) to FILE, or to stdout with `-`
     #[arg(long, value_name = "FILE")]
+    #[arg(help_heading = "Reporting")]
     pub summary: Option<PathBuf>,
 
     /// Write phase timings as JSON to PATH (`-` for stderr)
-    #[arg(long, value_name = "PATH", long_help = crate::timings::TIMINGS_HELP)]
+    #[arg(long, value_name = "PATH")]
+    #[arg(help_heading = "Diagnostics")]
     pub timings: Option<PathBuf>,
 
     /// The collector `--timings` reports from, shared by every engine the
@@ -656,14 +718,17 @@ pub struct RunArgs {
         help = "Enable PSS analysis at specified frequency",
         value_parser = spice_value
     )]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pss_freq: Option<f64>,
 
     /// Number of harmonics for PSS analysis (default: 9)
     #[arg(long, value_name = "N", default_value = "9", requires = "pss_freq")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pss_harmonics: usize,
 
     /// PSS stabilization time before shooting method (default: auto)
     #[arg(long, value_name = "TIME", requires = "pss_freq", value_parser = spice_value)]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pss_tstab: Option<f64>,
 
     /// HB (Harmonic Balance) fundamental frequency in Hz
@@ -673,10 +738,12 @@ pub struct RunArgs {
         help = "Enable HB analysis at specified frequency",
         value_parser = spice_value
     )]
+    #[arg(help_heading = "RF and analog analyses")]
     pub hb_freq: Option<f64>,
 
     /// Number of harmonics for HB analysis (default: 9)
     #[arg(long, value_name = "N", default_value = "9", requires = "hb_freq")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub hb_harmonics: usize,
 
     /// PZ (Pole-Zero) analysis input node (name)
@@ -686,14 +753,17 @@ pub struct RunArgs {
         help = "Input node for pole-zero analysis",
         requires = "pz_output"
     )]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pz_input: Option<String>,
 
     /// PZ (Pole-Zero) analysis output node (name)
     #[arg(long, value_name = "NODE", requires = "pz_input")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pz_output: Option<String>,
 
     /// PZ input transfer type (default: voltage)
     #[arg(long, value_enum, value_name = "TYPE", requires = "pz_input")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub pz_transfer: Option<PzTransferMode>,
 
     /// Sensitivity analysis output node (name)
@@ -703,14 +773,17 @@ pub struct RunArgs {
         requires = "sens_param",
         help = "Output node for sensitivity analysis"
     )]
+    #[arg(help_heading = "RF and analog analyses")]
     pub sens_output: Option<String>,
 
     /// Sensitivity analysis parameter name
     #[arg(long, value_name = "PARAM", requires = "sens_output")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub sens_param: Option<String>,
 
     /// Sensitivity analysis parameter nominal value
     #[arg(long, value_name = "VALUE", requires = "sens_param", value_parser = spice_value, allow_hyphen_values = true)]
+    #[arg(help_heading = "RF and analog analyses")]
     pub sens_value: Option<f64>,
 
     // =========================================================================
@@ -723,6 +796,7 @@ pub struct RunArgs {
         value_name = "CORNERS",
         help = "Run simulation for each specified corner, named by its library section"
     )]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub corners: Option<String>,
 
     /// Internal identity of one prepared corner after the sweep is expanded.
@@ -735,14 +809,17 @@ pub struct RunArgs {
     /// .AC card for the sweep; ports are driven through Z0 with the other
     /// port terminated in Z0
     #[arg(long, value_name = "NODES")]
+    #[arg(help_heading = "RF and analog analyses")]
     pub sparam: Option<String>,
 
     /// S-parameter reference impedance in ohms (default: 50)
     #[arg(long, value_name = "OHMS", requires = "sparam", value_parser = spice_value)]
+    #[arg(help_heading = "RF and analog analyses")]
     pub sparam_z0: Option<f64>,
 
     /// Model file whose sections --corners names
     #[arg(long, value_name = "FILE", requires = "corners")]
+    #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub corner_lib: Option<PathBuf>,
 
     // =========================================================================
@@ -752,27 +829,33 @@ pub struct RunArgs {
     /// (`rspice run tb.cir +VERBOSE +N=4`). They come before the deck's
     /// `.options hdl_plusargs`, and the first match wins
     #[arg(value_name = "+PLUSARG", value_parser = plusarg)]
+    #[arg(help_heading = "HDL")]
     pub plusargs: Vec<String>,
 
     /// Directory that relative HDL file paths resolve against (default: the
     /// deck's directory)
     #[arg(long, value_name = "DIR")]
+    #[arg(help_heading = "HDL")]
     pub hdl_run_dir: Option<PathBuf>,
 
     /// Let HDL file writes leave the run directory
     #[arg(long)]
+    #[arg(help_heading = "HDL")]
     pub hdl_unrestricted_io: bool,
 
     /// Which value of each min:typ:max HDL delay to use (default: typ)
     #[arg(long, value_enum, value_name = "WHICH")]
+    #[arg(help_heading = "HDL")]
     pub hdl_delay_select: Option<HdlDelaySelectArg>,
 
     /// Delay the destinations of HDL `specify` module paths (default: yes)
     #[arg(long, value_name = "yes|no", value_parser = clap::builder::BoolishValueParser::new())]
+    #[arg(help_heading = "HDL")]
     pub hdl_path_delays: Option<bool>,
 
     /// Run the timing checks of HDL `specify` blocks (default: yes)
     #[arg(long, value_name = "yes|no", value_parser = clap::builder::BoolishValueParser::new())]
+    #[arg(help_heading = "HDL")]
     pub hdl_timing_checks: Option<bool>,
 }
 
@@ -928,7 +1011,7 @@ pub struct CheckArgs {
     pub json: bool,
 
     /// Write phase timings as JSON to PATH (`-` for stderr)
-    #[arg(long, value_name = "PATH", long_help = crate::timings::TIMINGS_HELP)]
+    #[arg(long, value_name = "PATH")]
     pub timings: Option<PathBuf>,
 
     /// The collector `--timings` reports from.
