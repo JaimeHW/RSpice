@@ -1953,6 +1953,21 @@ fn the_non_finite_sentinel_never_depends_on_a_nan_sign_bit() {
 }
 
 #[test]
+fn substitution_observers_are_nested_and_preserve_xyce_values() {
+    for bad in [Value::NAN, Value::INFINITY, Value::NEG_INFINITY] {
+        let ((value, inner), outer) = observe_xyce_substitutions(|| {
+            observe_xyce_substitutions(|| normalize_xyce_expression_component(bad))
+        });
+        assert!(inner && outer);
+        assert_eq!(value, normalize_xyce_expression_component(bad));
+        assert_eq!(
+            observe_xyce_substitutions(|| normalize_xyce_expression_component(value)),
+            (value, false)
+        );
+    }
+}
+
+#[test]
 fn xyce_hyperbolic_functions_follow_expression_dialect() {
     let mut ctx = ParamContext::new();
     assert!(eval_with(&ctx, "atanh(1)").is_infinite());

@@ -101,6 +101,63 @@ fn remeasure_is_identical_to_live_values_and_reports_failed_contracts() {
 }
 
 #[test]
+fn saved_evaluations_refuse_xyce_substitutions_but_keep_real_finite_values() {
+    let dir = test_dir("finite");
+    circuit(&dir);
+    let store = dir.join("wave.rsr");
+    let input = store.to_str().unwrap();
+    let output = dir.join("plot.csv");
+    let derive = |expr: &str| {
+        invoke(&[
+            "results",
+            "derive",
+            input,
+            "--expression",
+            expr,
+            "-o",
+            output.to_str().unwrap(),
+            "--json",
+        ])
+    };
+    let measure = |expr: &str| {
+        invoke(&[
+            "results",
+            "measure",
+            input,
+            "--meas",
+            &format!("peak MAX {{{expr}}}"),
+            "--json",
+        ])
+    };
+    let real = "V(out)*0+1e50";
+    document(derive(real));
+    let (_, rows) = common::read_numeric_csv(&output);
+    assert!(rows.len() > 100 && rows.iter().all(|r| r[1] == Some(1e50)));
+    assert_eq!(document(measure(real))["measurements"][0]["value"], 1e50);
+    let prior = std::fs::read(&output).unwrap();
+    for expr in [
+        "V(out)*1e308",
+        "V(out)*(-1e308)",
+        "V(out)*1e308-V(out)*1e308",
+    ] {
+        for result in [derive(expr), measure(expr)] {
+            assert_eq!(result.status.code(), Some(3), "{expr} {result:?}");
+            assert!(result.stdout.is_empty());
+            let error = common::stderr_document(&result);
+            assert_eq!(error["error"]["category"], "verification");
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("non-finite"),
+                "{error}"
+            );
+        }
+        assert_eq!(std::fs::read(&output).unwrap(), prior);
+    }
+}
+
+#[test]
 fn derive_evaluates_expressions_at_each_accepted_row_and_preserves_prior_outputs() {
     let dir = test_dir("derive");
     circuit(&dir);

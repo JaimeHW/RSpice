@@ -43,31 +43,34 @@ pub(super) fn measure(
         count,
     )
     .map_err(|e| store_input::read_error(path, e))?;
-    let streamed = run::measure_stored(
-        &run.reader,
-        &run.targets,
-        &mut run.shell,
-        &netlist,
-        limits,
-        path,
-        |_| {},
-    )
-    .map_err(|e| match e {
-        CliError::CoreSimulationError { source, .. } => evaluation(source),
-        other => other,
-    })?;
-    let results = if let Some(results) = streamed {
-        results
-    } else {
-        saved.materialize(path, limits)?;
-        rspice_core::analysis::evaluate_tran_measurements_with_limits_and_abort(
+    let results = finite_evaluation(|| {
+        let run = &mut saved.run;
+        let streamed = run::measure_stored(
+            &run.reader,
+            &run.targets,
+            &mut run.shell,
             &netlist,
-            &saved.run.shell,
-            &limits,
-            &ProcessAbort,
+            limits,
+            path,
+            |_| {},
         )
-        .map_err(evaluation)?
-    };
+        .map_err(|e| match e {
+            CliError::CoreSimulationError { source, .. } => evaluation(source),
+            other => other,
+        })?;
+        if let Some(results) = streamed {
+            Ok(results)
+        } else {
+            saved.materialize(path, limits)?;
+            rspice_core::analysis::evaluate_tran_measurements_with_limits_and_abort(
+                &netlist,
+                &saved.run.shell,
+                &limits,
+                &ProcessAbort,
+            )
+            .map_err(evaluation)
+        }
+    })?;
     if results.len() != bodies.len() {
         return Err(unavailable(
             "the stored evidence did not yield every requested measurement",

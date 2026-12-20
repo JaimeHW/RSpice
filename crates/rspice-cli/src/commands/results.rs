@@ -69,6 +69,20 @@ fn evaluation(error: rspice_core::SimulationError) -> CliError {
     }
 }
 
+// Stored projections and reducers run synchronously. Check the whole evaluation
+// before reporting a measurement or staging a chunk, since a single overflow
+// could otherwise disappear inside a plausible-looking MIN, MAX or crossing.
+fn finite_evaluation<T>(f: impl FnOnce() -> Result<T, CliError>) -> Result<T, CliError> {
+    let (result, substituted) = rspice_core::netlist::expr::observe_xyce_substitutions(f);
+    let value = result?;
+    if substituted {
+        return Err(unavailable(
+            "non-finite expression result on saved evidence (overflow or invalid operation)",
+        ));
+    }
+    Ok(value)
+}
+
 // Neither the temperature defaults of a synthetic deck nor a new random
 // draw is evidence from the stored circuit. Probe arguments are names, so
 // V(temp) remains usable. Check numeric spellings before they round to zero.
@@ -158,12 +172,14 @@ fn parse(bodies: &[String], measurement: bool) -> Result<Netlist, CliError> {
     text.push_str(".end\n");
     // Bind probes against the stored signal map during evaluation. A
     // deck-level symbol check would look for devices in this empty circuit.
-    let netlist = Netlist::parse_with_abort(&text, &ProcessAbort).map_err(|error| {
-        if crate::abort::reason().is_some() {
-            CliError::Interrupted
-        } else {
-            invalid(format!("invalid saved-result request: {error}"))
-        }
+    let netlist = finite_evaluation(|| {
+        Netlist::parse_with_abort(&text, &ProcessAbort).map_err(|error| {
+            if crate::abort::reason().is_some() {
+                CliError::Interrupted
+            } else {
+                invalid(format!("invalid saved-result request: {error}"))
+            }
+        })
     })?;
     if let Some(diagnostic) = netlist.diagnostics.first() {
         return Err(invalid(diagnostic.message.clone()));
@@ -318,13 +334,15 @@ fn project(
             .saturating_mul(expressions.len().saturating_add(1)),
         limits,
     )?;
-    let values = rspice_core::analysis::evaluate_tran_output_requests_with_abort(
-        netlist,
-        shell,
-        limits,
-        &ProcessAbort,
-    )
-    .map_err(evaluation)?;
+    let values = finite_evaluation(|| {
+        rspice_core::analysis::evaluate_tran_output_requests_with_abort(
+            netlist,
+            shell,
+            limits,
+            &ProcessAbort,
+        )
+        .map_err(evaluation)
+    })?;
     if values.len() != expressions.len() {
         return Err(unavailable("each expression must yield one complete trace"));
     }

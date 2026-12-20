@@ -91,7 +91,7 @@ pub use error::ExprError;
 pub use eval::{
     ExpressionEvaluationError, PreparedExpression, evaluate_complex_raw,
     evaluate_complex_with_functions_and_abort, normalize_xyce_expression_component,
-    normalize_xyce_expression_result,
+    normalize_xyce_expression_result, observe_xyce_substitutions,
 };
 pub(crate) use eval::{PreparedProgress, draws_random_sample, fixed_stream_steps};
 pub use eval::{evaluate, evaluate_complex};

@@ -1142,6 +1142,23 @@ pub fn normalize_xyce_expression_result(value: ComplexValue) -> ComplexValue {
     )
 }
 
+thread_local! {
+    // Only the exceptional path touches this counter. A generation lets nested
+    // observers coexist without changing evaluation semantics or carrying a
+    // mode through every parser, evaluator and measurement implementation.
+    static XYCE_SUBSTITUTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Report whether evaluating `f` on the current thread replaced any non-finite
+/// component. Check before publishing or reducing evidence. A genuine finite
+/// value equal to the Xyce replacement is indistinguishable after evaluation.
+#[doc(hidden)]
+pub fn observe_xyce_substitutions<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let before = XYCE_SUBSTITUTIONS.get();
+    let result = f();
+    (result, XYCE_SUBSTITUTIONS.get() != before)
+}
+
 /// Replace one non-finite component with Xyce's sentinel.
 ///
 /// Xyce spells this as two steps in `ast.h`, and they do not treat the sign
@@ -1171,8 +1188,10 @@ pub fn normalize_xyce_expression_result(value: ComplexValue) -> ComplexValue {
 #[doc(hidden)]
 pub fn normalize_xyce_expression_component(component: Value) -> Value {
     if component.is_finite() {
-        component
-    } else if component.is_nan() {
+        return component;
+    }
+    XYCE_SUBSTITUTIONS.set(XYCE_SUBSTITUTIONS.get().wrapping_add(1));
+    if component.is_nan() {
         XYCE_NONFINITE_REPLACEMENT
     } else {
         XYCE_NONFINITE_REPLACEMENT.copysign(component)

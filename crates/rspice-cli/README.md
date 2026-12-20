@@ -1234,6 +1234,9 @@ are rejected. A missing probe or crossing, insufficient coverage or a failed
 GOAL/TOL check exits 3. To plot a derived waveform, repeat `--expression`
 for each real expression and choose a `.csv`, `.tsv` or `.json` destination
 outside the source store. The time column contains the accepted time points.
+If a saved-result expression evaluates to infinity or NaN, processing exits
+3 before publishing the table or reporting a measurement. A real finite
+value of `1e50` remains valid.
 Use recorded signals and numeric literals. These commands cannot reconstruct
 unsaved device state, original deck functions or discarded probes.
 
