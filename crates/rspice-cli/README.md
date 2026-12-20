@@ -684,6 +684,9 @@ binary rawfile can be checked against a CSV golden. The golden defines the
 contract:
 
 - a golden variable missing from the result fails, unless `--ignore-missing`;
+- at least one dependent signal must match, even with `--ignore-missing`.
+  JSON `num_signals` counts the dependent series compared. `num_variables`
+  also counts the independent coordinate for waveform tables.
 - a point-count mismatch fails, so a truncated result cannot pass on its
   overlap, unless `--allow-truncated`;
 - a finite sample passes when its absolute error is at most `--abstol`
@@ -715,6 +718,11 @@ exact bytes it validated; with no golden yet it creates one. It needs the result
 and golden to share a file format, does not combine with `--section`, and
 refuses a Touchstone destination name that would change the decoded network,
 such as a two-port `.s2p` renamed `.s1p`.
+
+Use `--bless` only to accept a reviewed change, outside routine CI.
+The candidate and golden must be distinct paths. A coordinate-only candidate,
+a shorter time span or a candidate missing a requested or existing reference probe cannot be promoted,
+even if ordinary comparison permits missing probes or truncated data.
 
 Typed results compare by identity. FFT bundles compare request by request and
 cannot be interpolated, and an incomplete spectrum never passes. STB,

@@ -79,6 +79,8 @@ pub struct CompareResult {
     pub passed: bool,
     /// Number of variables compared
     pub num_variables: usize,
+    /// Dependent series actually compared, excluding independent coordinates.
+    pub num_signals: usize,
     /// Number of points compared
     pub num_points: usize,
     /// Maximum absolute difference found
@@ -166,7 +168,10 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
     validate_compare_tolerance("--abstol", args.abstol)?;
     validate_compare_tolerance("--reltol", args.reltol)?;
     if args.bless {
-        publish::destinations::protect_sources(&args.golden, config.source_paths())?;
+        publish::destinations::protect_sources(
+            &args.golden,
+            config.source_paths().chain([args.result.as_path()]),
+        )?;
         if detect_format(&args.golden) == crate::cli::InputFormat::Rsr {
             return Err(store_bless::store_golden_refusal(&args.golden));
         }
@@ -256,6 +261,13 @@ pub fn execute(args: CompareArgs, config: &Config, quiet: bool) -> Result<(), Cl
         config.resources.limits(),
         args.section.as_deref(),
     )?;
+
+    if args.bless
+        && let (ComparisonData::Waveform(candidate), ComparisonData::Waveform(reference)) =
+            (&result_data, &golden_data)
+    {
+        validate_promotion_coverage(candidate, reference, &args)?;
+    }
 
     // Perform comparison
     let cmp_result = compare_data(&result_data, &golden_data, &args)?;
@@ -414,13 +426,64 @@ fn compare_data(
     }
 }
 
+/// A golden is replaced as a whole, even when the verification selected
+/// only one probe. Never let a permissive comparison shrink its coverage.
+fn validate_promotion_coverage(
+    candidate: &WaveformData,
+    reference: &WaveformData,
+    args: &CompareArgs,
+) -> Result<(), CliError> {
+    let refuse = |reason: String| CliError::VerificationFailed {
+        message: format!("cannot bless a result with {reason}"),
+    };
+    let names: HashSet<_> = candidate.variables[1..]
+        .iter()
+        .map(|name| parse_variable_name(name).key)
+        .collect();
+    if names.is_empty() {
+        return Err(refuse("no dependent signals".into()));
+    }
+    if let Some(missing) = reference.variables[1..]
+        .iter()
+        .find(|name| !names.contains(&parse_variable_name(name).key))
+    {
+        return Err(refuse(format!("missing reference signal '{missing}'")));
+    }
+    // Interpolation independently verifies every reference coordinate.
+    // A DC sweep or scalar can legitimately change its domain.
+    if !args.interpolate && quantity_type(&reference.variable_types[0]).as_deref() == Some("s") {
+        if quantity_type(&candidate.variable_types[0]).as_deref() != Some("s")
+            || !units_compatible(candidate, 0, reference, 0)
+        {
+            return Err(refuse("a different time coordinate".into()));
+        }
+        let current = &candidate.values[0];
+        let old = &reference.values[0];
+        if current.first() > old.first() || current.last() < old.last() {
+            return Err(refuse(format!(
+                "a truncated time range [{}..{}], reference covers [{}..{}]",
+                current[0],
+                current[current.len() - 1],
+                old[0],
+                old[old.len() - 1]
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A blessed baseline must pass the same selection when compared to itself.
 /// Missing or ambiguous requested probes cannot become an accepted reference.
 fn validate_bless_candidate(
     candidate: &ComparisonData,
     args: &CompareArgs,
 ) -> Result<CompareResult, CliError> {
-    let comparison = compare_data(candidate, candidate, args)?;
+    let strict = CompareArgs {
+        allow_truncated: false,
+        ignore_missing: false,
+        ..args.clone()
+    };
+    let comparison = compare_data(candidate, candidate, &strict)?;
     if !comparison.passed {
         return Err(CliError::VerificationFailed {
             message: format!(
@@ -631,6 +694,7 @@ fn compare_waveforms(
     let mut cmp_result = CompareResult {
         passed: true,
         num_variables: 0,
+        num_signals: 0,
         num_points: 0,
         max_abs_diff: 0.0,
         max_rel_diff: 0.0,
@@ -698,6 +762,7 @@ fn compare_waveforms(
         }
 
         cmp_result.num_variables += 1;
+        cmp_result.num_signals += usize::from(var_idx != 0 && golden_idx != 0);
 
         let result_vals = &result.values[var_idx];
         let golden_vals = &golden.values[golden_idx];
@@ -853,6 +918,7 @@ fn output_json(
         "accepted": accepted,
         "blessed": blessed,
         "num_variables": result.num_variables,
+        "num_signals": result.num_signals,
         "num_points": result.num_points,
         "max_abs_diff": result.max_abs_diff,
         "max_rel_diff": result.max_rel_diff,

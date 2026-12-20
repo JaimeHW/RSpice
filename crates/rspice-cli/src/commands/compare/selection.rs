@@ -98,6 +98,12 @@ pub(super) fn pairs(
     } else if !pairs.contains(&(0, 0)) {
         pairs.insert(0, (0, 0));
     }
+    // A shared coordinate does not verify any of the circuit's outputs.
+    if !pairs.iter().any(|&(left, right)| left != 0 && right != 0) {
+        comparison
+            .problems
+            .push("no dependent signals matched the requested comparison".into());
+    }
     pairs
 }
 

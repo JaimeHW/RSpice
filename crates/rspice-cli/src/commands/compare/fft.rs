@@ -12,6 +12,7 @@ pub(super) fn compare(
     let mut comparison = CompareResult {
         passed: true,
         num_variables: 0,
+        num_signals: 0,
         num_points: 0,
         max_abs_diff: 0.0,
         max_rel_diff: 0.0,
@@ -81,6 +82,7 @@ pub(super) fn compare(
             continue;
         }
         comparison.num_variables += 1;
+        comparison.num_signals += 1;
         comparison.num_points += golden_spectrum.bins.len();
         if result_spectrum.bins.len() != golden_spectrum.bins.len() {
             comparison.problems.push(format!("{id}: bin counts differ"));

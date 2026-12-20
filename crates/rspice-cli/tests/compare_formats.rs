@@ -463,7 +463,7 @@ fn compare_variable_filter_matches_complex_signal_aliases() {
 }
 
 #[test]
-fn compare_explicit_missing_variable_respects_ignore_missing() {
+fn ignoring_missing_variables_still_requires_signal_coverage() {
     let dir = test_dir("explicit_ignore_missing");
     std::fs::write(dir.join("result.csv"), "time,V(OUT)\n0,1.0\n1e-6,2.0\n").unwrap();
     std::fs::write(dir.join("golden.csv"), "time,V(OUT)\n0,1.0\n1e-6,2.0\n").unwrap();
@@ -479,15 +479,84 @@ fn compare_explicit_missing_variable_respects_ignore_missing() {
         ])
         .output()
         .expect("run rspice");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "explicit missing variables should be skippable with --ignore-missing; stdout: {}; stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no dependent signals"));
+    let output = common::compare(
+        &dir.join("result.csv"),
+        &dir.join("golden.csv"),
+        &[
+            "--variables",
+            "V(MISSING)",
+            "--variables",
+            "V(OUT)",
+            "--ignore-missing",
+        ],
     );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["num_signals"], 1);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_axis_alone_cannot_pass_or_become_a_golden() {
+    let dir = test_dir("axis_only");
+    let axis = dir.join("axis.csv");
+    let actual = dir.join("actual.csv");
+    let missing = dir.join("new.csv");
+    let original = "time,V(out)\n0,17\n1,-200\n";
+    std::fs::write(&axis, "time\n0\n1\n").unwrap();
+    std::fs::write(&actual, original).unwrap();
+    for flags in [&[][..], &["--ignore-missing", "--allow-truncated"][..]] {
+        let result = common::compare(&actual, &axis, flags);
+        assert_eq!(result.status.code(), Some(3), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["num_signals"], 0);
+        assert_eq!(report["passed"], false);
+        for golden in [&missing, &actual] {
+            let mut approve = vec!["--bless"];
+            approve.extend_from_slice(flags);
+            let result = common::compare(&axis, golden, &approve);
+            assert_eq!(result.status.code(), Some(3), "{result:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("no dependent signals"));
+            assert!(!missing.exists());
+            assert_eq!(std::fs::read_to_string(&actual).unwrap(), original);
+        }
+    }
+    let alias = common::compare(&actual, &dir.join("./actual.csv"), &["--bless"]);
+    assert_eq!(alias.status.code(), Some(2), "{alias:?}");
+    let prefix = dir.join("prefix.csv");
+    for rows in ["0,99\n", "0,99\n0.5,42\n", "0,99\n0.1,10\n0.9,42\n"] {
+        std::fs::write(&prefix, format!("time,V(out)\n{rows}")).unwrap();
+        let truncated = common::compare(&prefix, &actual, &["--bless", "--allow-truncated"]);
+        assert_eq!(truncated.status.code(), Some(3), "{truncated:?}");
+        assert_eq!(std::fs::read_to_string(&actual).unwrap(), original);
+    }
+    std::fs::write(&prefix, "time,V(out)\n0,99\n0.5,42\n1,-200\n").unwrap();
+    let full_range = common::compare(&prefix, &actual, &["--bless", "--interpolate"]);
+    assert!(full_range.status.success(), "{full_range:?}");
+}
+
+#[test]
+fn approval_cannot_discard_a_reference_probe_even_when_unselected() {
+    let dir = test_dir("preserve_reference_probes");
+    let golden = dir.join("reference.csv");
+    let result = dir.join("result.csv");
+    let original = "time,V(a),V(b)\n0,0,1\n1,0,1\n";
+    std::fs::write(&golden, original).unwrap();
+    for probe in ["V(a)", "V(c)"] {
+        std::fs::write(&result, format!("time,{probe}\n0,1\n1,2\n")).unwrap();
+        for flags in [
+            &["--bless"][..],
+            &["--bless", "--ignore-missing", "--variables", probe][..],
+        ] {
+            let refusal = common::compare(&result, &golden, flags);
+            assert_eq!(refusal.status.code(), Some(3), "{refusal:?}");
+            assert!(String::from_utf8_lossy(&refusal.stderr).contains("missing reference signal"));
+            assert_eq!(std::fs::read_to_string(&golden).unwrap(), original);
+        }
+    }
 }
 
 /// NaN is malformed waveform input, not a value that can compare equal.
