@@ -858,7 +858,16 @@ impl AnalysisResultDocument {
                     });
                     index
                 });
-                observables[column].values[row].get_or_insert(*value);
+                let sample = observables
+                    .get_mut(column)
+                    .and_then(|series| series.values.get_mut(row))
+                    .ok_or_else(|| {
+                        source_error(
+                            LOCATION,
+                            format!("missing slot for observable '{name}' at column {column}, sweep row {row}"),
+                        )
+                    })?;
+                sample.get_or_insert(*value);
             }
         }
         // SPICE spellings can change case when a coordinate rebuilds the
