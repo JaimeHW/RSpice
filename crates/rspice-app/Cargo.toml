@@ -157,7 +157,7 @@ objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSMenu", "NSM
 objc2-foundation = "0.2.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

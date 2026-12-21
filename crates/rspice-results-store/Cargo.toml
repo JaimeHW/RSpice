@@ -29,7 +29,7 @@ rspice-core-base.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 # A browser's origin-private file system, through a worker's synchronous access
 # handles, for a store in the browser.

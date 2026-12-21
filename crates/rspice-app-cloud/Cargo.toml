@@ -69,7 +69,7 @@ rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = f
 
 [target.'cfg(windows)'.dependencies]
 # The stored cloud session is sealed to the signed-in Windows user (DPAPI).
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
