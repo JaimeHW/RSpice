@@ -1322,12 +1322,31 @@ impl ProbeGrid {
             });
             let mut pair = [Vec::new(), Vec::new()];
             if !held.contains(&col) {
-                for (sign, samples) in [-1.0, 1.0].into_iter().zip(&mut pair) {
-                    samples.reserve(AUDIT_OFFSETS.len());
-                    for relative in AUDIT_OFFSETS {
-                        let offset = sign * scale * relative;
-                        moved[col] = value + offset;
-                        samples.push(Sample::new(offset, evaluate(&moved), point.len())?);
+                // If a whole side is outside the real domain, try up to three
+                // smaller ladders. Keep all refused samples for diagnostics.
+                // The first offset of each ladder halves the preceding last.
+                for reduction in [1.0, 16.0, 256.0, 4096.0] {
+                    let start = pair[0].len();
+                    for (sign, samples) in [-1.0, 1.0].into_iter().zip(&mut pair) {
+                        samples.reserve(AUDIT_OFFSETS.len());
+                        for relative in AUDIT_OFFSETS {
+                            let offset = sign * scale * relative / reduction;
+                            moved[col] = value + offset;
+                            samples.push(Sample::new(offset, evaluate(&moved), point.len())?);
+                        }
+                    }
+                    if start == 0 {
+                        if pair
+                            .iter()
+                            .all(|side| side.iter().any(|s| s.refusal.is_none()))
+                        {
+                            break;
+                        }
+                    } else if pair
+                        .iter()
+                        .all(|side| side[start..].iter().all(|s| s.refusal.is_none()))
+                    {
+                        break;
                     }
                 }
                 moved[col] = value;
@@ -1377,6 +1396,8 @@ impl ProbeGrid {
                     if left.is_empty() {
                         continue;
                     }
+                    // Only compare adjacent offsets from the same ladder.
+                    let k = left.len() - AUDIT_OFFSETS.len() + k;
                     let h = right[k].offset;
                     rung.steps[col] = h;
                     for row in 0..n {
@@ -1784,9 +1805,30 @@ mod tests {
                 assert!(positive.slope.is_none());
             } else {
                 assert_eq!(positive.slope, Some(2.0));
-                assert_eq!(positive.finite_range, Some([5e-4, 4e-3]));
+                assert_eq!(positive.finite_range, Some([5e-4 / 4096.0, 4e-3]));
             }
         }
+    }
+
+    #[test]
+    fn a_narrow_domain_keeps_the_refusals_and_still_catches_a_wrong_sign() {
+        let grid = ProbeGrid::measure(&[0.0], vec![0.0], 1, &[], |p| {
+            if p[0] < -1e-5 {
+                return Err(GoldenError::NonFinite {
+                    model_name: "narrow".into(),
+                    detail: "pow".into(),
+                });
+            }
+            Ok(vec![2.0 * p[0]])
+        })
+        .unwrap();
+        let valid = grid.clone().audit("narrow", &[2.0]);
+        assert_eq!(valid.checked().count(), 1);
+        let cell = valid.diagnostics(&valid.entries[0]);
+        assert_eq!(cell.negative.samples.len(), 12);
+        assert_eq!(cell.negative.first_nonfinite, Some((-2e-3, "pow".into())));
+        assert!(cell.negative.converged && cell.positive.converged);
+        assert_eq!(grid.audit("narrow", &[-2.0]).failures(1e-5).len(), 1);
     }
 
     #[test]

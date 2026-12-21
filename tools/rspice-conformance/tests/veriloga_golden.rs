@@ -29,7 +29,9 @@
 
 #![cfg(feature = "veriloga-builtins-base")]
 
-use rspice_conformance::suites::veriloga::golden::{GoldenHarness, StampAuditEntry};
+use rspice_conformance::suites::veriloga::golden::{
+    GoldenError, GoldenHarness, StampAudit, StampAuditEntry,
+};
 use rspice_core::constants::GMIN;
 use rspice_core::device::veriloga_builtins::{GeneratedSimulationParameters, builtins};
 
@@ -84,21 +86,6 @@ fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) 
     // thermal terminals shift b2, c1 and c2 between variants.
     const MEXTRAM_GUARD: &str = "epilayer charge slope changes at abs(Vc1c2) < 1e-5 * Vt";
     match (model, block) {
-        ("EPFL_HEMT_10a", Conductance) => (
-            &[
-                (0, 4, 5, Unresolved),
-                (0, 4, 6, Unresolved),
-                (0, 5, 5, Unresolved),
-                (0, 5, 6, Unresolved),
-                (0, 6, 5, Unresolved),
-                (0, 6, 6, Unresolved),
-                (0, 12, 5, Unresolved),
-                (0, 12, 6, Unresolved),
-                (0, 13, 5, Unresolved),
-                (0, 13, 6, Unresolved),
-            ],
-            "perturbing di or si at equilibrium yields no finite derivative pair",
-        ),
         ("PSPNQS102EVA", Charge) => (
             &[
                 (2, 4, 0, Unresolved),
@@ -526,6 +513,71 @@ fn bsimimg_back_gate_slope_is_resolved_beside_the_series_conductance() {
         assert!(slope.stamped > audit.significance_floor, "{slope:?}");
         assert!(slope.converged(), "{slope:?}");
         assert!(slope.relative_error <= JACOBIAN_TOLERANCE, "{slope:?}");
+    });
+}
+
+// Independent controls: ngspice 46 with OpenVAF Reloaded 12955fff at
+// 27 °C. Differentiate the primal outputs in DC with a five-point stencil.
+// Check a value on each side as well as the original probe. The external
+// references constrain the stamp AND the independent RSpice measurements.
+fn check_control(audit: &StampAudit, row: u32, col: u32, reference: f64, tolerance: f64) {
+    let entry = audit
+        .entries
+        .iter()
+        .find(|e| (e.row, e.col) == (row, col))
+        .unwrap();
+    assert!(entry.converged(), "{entry:?}");
+    for slope in [entry.numeric, entry.stamped] {
+        assert!(
+            (slope - reference).abs() <= tolerance * reference.abs(),
+            "{entry:?}, reference {reference:e}"
+        );
+    }
+}
+
+#[test]
+fn epfl_access_currents_are_resolved_inside_the_real_power_domain() {
+    if !builtins::builtin_names().contains(&"EPFL_HEMT_10a") {
+        return;
+    }
+    catalog_sweep(|| {
+        // EPFL-HEMT 3.0.0: expose di and si as ports, clamp t to zero and
+        // leave d and s open. The DC outputs for rows 4,5,6,12,13 are
+        // -I(Vt), -I(Vdi), -I(Vsi), V(s), -V(d). Step = 4 µV on di/si.
+        // At di = -28 µV or si = +28 µV, T8 = ids/Iaccsat is already
+        // negative. pow(T8,gsar=1.2) at epfl_hemt.va:606 is outside its
+        // real domain. The refusal should survive, the derivative at 0
+        // should still be measured from both sides.
+        let mut h = GoldenHarness::new("EPFL_HEMT_10a", &[]).unwrap();
+        let mut x = vec![0.0; h.size()];
+        for (col, sign) in [(5, -1.0), (6, 1.0)] {
+            x[col] = sign * 28e-6;
+            assert!(matches!(
+                h.device_currents(&x),
+                Err(GoldenError::NonFinite { .. })
+            ));
+            x[col] = 0.0;
+        }
+        for (vdi, thermal) in [
+            (-2e-6, [-2.72557586e-5, 2.72559168e-5]),
+            (0.0, [-3.04787257e-5, 3.04789083e-5]),
+            (2e-6, [-3.37016919e-5, 3.37018994e-5]),
+        ] {
+            x[5] = vdi;
+            let audit = h.jacobian_audit(&x).unwrap();
+            // Electrical slopes vary by less than 2e-7 relatively across
+            // these three biases. Thermal power changes appreciably.
+            for (row, [di, si]) in [
+                (4, thermal),
+                (5, [0.453856560, -0.453861032]),
+                (6, [-0.453856560, 0.453861032]),
+                (12, [-0.418124750, 1.418128870]),
+                (13, [-1.357198603, 0.357202123]),
+            ] {
+                check_control(&audit, row, 5, di, JACOBIAN_TOLERANCE);
+                check_control(&audit, row, 6, si, JACOBIAN_TOLERANCE);
+            }
+        }
     });
 }
 
