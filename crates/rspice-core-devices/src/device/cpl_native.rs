@@ -2587,13 +2587,8 @@ fn matrix_p_mult(
 fn mult_p(p1: &[Dd], p2: &[Dd], d1: usize, d2: usize, d3: usize) -> Vec<Dd> {
     let mut p3 = vec![Dd::ZERO; d3 + 1];
     for (i, &left) in p1.iter().enumerate().take(d1 + 1) {
-        let mut j = i;
-        for &right in p2.iter().take(d2 + 1) {
-            if j > d3 {
-                break;
-            }
-            p3[j] = p3[j].add(left.mul(right));
-            j += 1;
+        for (coefficient, &right) in p3.iter_mut().skip(i).zip(p2.iter().take(d2 + 1)) {
+            *coefficient = coefficient.add(left.mul(right));
         }
     }
     p3

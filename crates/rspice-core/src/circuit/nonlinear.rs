@@ -1388,7 +1388,7 @@ impl CircuitData {
             for (binding, update) in self
                 .jiles_atherton_inductors
                 .iter_mut()
-                .zip(core_mag_updates.into_iter())
+                .zip(core_mag_updates)
             {
                 if let Some(update) = update {
                     binding.device.restore_xyce_core_mag_update(update);
@@ -1398,7 +1398,7 @@ impl CircuitData {
             for (group, update) in self
                 .xyce_core_groups
                 .iter_mut()
-                .zip(grouped_core_mag_updates.into_iter())
+                .zip(grouped_core_mag_updates)
             {
                 if let Some(update) = update {
                     group.device.restore_xyce_core_mag_update(update);

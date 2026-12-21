@@ -6734,7 +6734,7 @@ impl MixedSignalHost {
                     }),
             )
             .collect();
-        nets.sort_by(|left, right| right.moves.cmp(&left.moves));
+        nets.sort_by_key(|net| std::cmp::Reverse(net.moves));
         nets.iter().map(BoundaryNetActivity::to_string).collect()
     }
 
@@ -6806,7 +6806,7 @@ impl MixedSignalHost {
                 Some(net)
             }))
             .collect();
-        nets.sort_by(|left, right| right.moves.cmp(&left.moves));
+        nets.sort_by_key(|net| std::cmp::Reverse(net.moves));
         MixedSignalError::BoundaryOscillation {
             tick: trial.tick,
             limit,
