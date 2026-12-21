@@ -32,9 +32,13 @@ harness consumes the hand-written Verilog-A suite.
 | `suites::execution` | checked-in ngspice captures where available; explicit execution contracts otherwise | numerical comparison of declared outputs, or completion/refusal coverage |
 | `suites::mixed` | per design: checked-in ngspice, Xyce and ngspice+`d_cosim`+Icarus references, RSpice on the held-digital (O5) deck, analytic expectations, live Icarus replay | measures against tolerances fixed in advance; every design × variant × analysis × route cell classified pass/refused/fail/wrong/unverified and held by `outcomes.tsv` |
 
-The Verilog-A suite uses snapshots and an independent oracle rather than
-external conformance because the thing under test is a code generator, and
-there is no second simulator computing the same Jacobian to ask.
+For generated Verilog-A models, snapshot replay compares stamps with saved
+references. `rspice-veriloga-golden audit` independently estimates
+derivatives from finite differences of physical currents and stored
+charges. It exits 1 for a mismatch or an evaluation error (`FAIL`), 3 for
+significant unresolved derivatives alone (`GAP`), and 0 when neither
+occurs. The [catalog tests](tests/veriloga_golden.rs)
+check the expected one-sided slopes separately.
 
 `suites::verilog` costs what a checked-in reference does not: with neither
 oracle binary installed (the current state everywhere, CI included), it can
