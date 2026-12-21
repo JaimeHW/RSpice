@@ -416,7 +416,7 @@ fn shape(face: PrintFace, text: &str, range: Range<usize>, right_to_left: bool) 
     });
     buffer.guess_segment_properties();
     let shaper = shaping.data.shaper(&shaping.font).build();
-    let output = shaper.shape(buffer, &[]);
+    let output = shaper.shape(buffer, harfrust::ShapeOptions::new());
     let infos = output.glyph_infos();
     let mut starts: Vec<usize> = infos.iter().map(|info| info.cluster as usize).collect();
     starts.sort_unstable();
