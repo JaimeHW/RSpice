@@ -4527,10 +4527,8 @@ fn mark_canonical_entry_variable_roots(
 fn mark_native_program_variable_reads(program: &NativeProgram, live: &mut [bool]) {
     for op in program.ops() {
         match op {
-            NativeOp::LoadVariable(index) => {
-                if *index < live.len() {
-                    live[*index] = true;
-                }
+            NativeOp::LoadVariable(index) if *index < live.len() => {
+                live[*index] = true;
             }
             NativeOp::LoadDiscreteVariableDyn {
                 base,

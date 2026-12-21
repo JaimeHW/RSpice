@@ -261,10 +261,8 @@ fn guard_unobserved_loops(
                 continue;
             }
             match &mut block.terminator {
-                CfgTerminator::Jump { target, .. } => {
-                    if *target == header {
-                        *target = dispatch;
-                    }
+                CfgTerminator::Jump { target, .. } if *target == header => {
+                    *target = dispatch;
                 }
                 CfgTerminator::Branch {
                     then_target,

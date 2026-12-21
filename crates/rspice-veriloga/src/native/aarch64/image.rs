@@ -625,7 +625,7 @@ impl A64ImageBuilder {
                     )
                 })
                 .collect::<Vec<_>>();
-            largest.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+            largest.sort_unstable_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
             for (bytes, kind) in largest.into_iter().take(40) {
                 eprintln!("native-aarch64-image function_bytes={bytes} entry={kind}");
             }
