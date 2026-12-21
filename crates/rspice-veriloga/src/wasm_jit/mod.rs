@@ -218,6 +218,16 @@ pub const WASM_JIT_IMPORT_MODULE: &str = "rspice_jit";
 /// The only memory capability accepted by the architecture probe.
 pub const WASM_JIT_MEMORY_IMPORT: &str = "memory";
 
+/// Both analog and digital frames use the worker's single imported linear memory.
+pub(crate) const fn frame_mem(offset: u64, align: u32) -> wasm_encoder::MemArg {
+    wasm_encoder::MemArg {
+        offset,
+        align,
+        target: wasm_encoder::MemArgTarget::Memory(0),
+        ordering: None,
+    }
+}
+
 /// Probe entrypoint installed in the browser worker.
 pub const WASM_JIT_PROBE_EXPORT: &str = "rspice_wasm_jit_probe";
 

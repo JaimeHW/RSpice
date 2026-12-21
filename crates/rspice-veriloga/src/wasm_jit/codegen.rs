@@ -13,7 +13,7 @@ use super::abi::*;
 use super::locals::{MAX_FUNCTION_LOCALS, SpillGlobals, WasmBody};
 use super::{
     WASM_JIT_ABI_VERSION, WASM_JIT_CONTRACT_SECTION, WASM_JIT_EMITTER_VERSION,
-    WASM_JIT_IMPORT_MODULE, WASM_JIT_MEMORY_IMPORT, WasmJitError, WasmJitResult,
+    WASM_JIT_IMPORT_MODULE, WASM_JIT_MEMORY_IMPORT, WasmJitError, WasmJitResult, frame_mem,
 };
 #[cfg(test)]
 use crate::jit::expr::NativeProgram;
@@ -2751,15 +2751,6 @@ fn index_i32(index: usize) -> WasmJitResult<i32> {
     u32::try_from(index)
         .map(|value| value as i32)
         .map_err(|_| WasmJitError::Encoding("model index exceeds wasm32".into()))
-}
-
-fn frame_mem(offset: u64, align: u32) -> MemArg {
-    MemArg {
-        offset,
-        align,
-        target: wasm_encoder::MemArgTarget::Memory(0),
-        ordering: None,
-    }
 }
 
 fn i32_mem(offset: u64) -> MemArg {

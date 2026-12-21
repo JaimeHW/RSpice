@@ -65,7 +65,7 @@ use super::lir::{
     BinOp, CmpOp, FloatCmp, FloatOp, Function, Label, Op, Reg, ShiftOp, Terminator, cell_offset,
 };
 use crate::jit::{JitError, JitResult};
-use crate::wasm_jit::{WASM_JIT_IMPORT_MODULE, WASM_JIT_MEMORY_IMPORT};
+use crate::wasm_jit::{WASM_JIT_IMPORT_MODULE, WASM_JIT_MEMORY_IMPORT, frame_mem};
 
 /// The worker module's function table, as a digital module imports it.
 pub(crate) const TABLE_IMPORT: &str = "table";
@@ -613,18 +613,10 @@ struct Asm<'s, S> {
 
 /// A cell's plane, as a memory operand off the cells' base.
 fn cell(cell: u32, half: super::lir::Half) -> MemArg {
-    MemArg {
-        offset: u64::from(cell_offset(cell, half)),
-        align: 3,
-        memory_index: 0,
-    }
+    frame_mem(u64::from(cell_offset(cell, half)), 3)
 }
 
-const COUNTDOWN: MemArg = MemArg {
-    offset: 0,
-    align: 3,
-    memory_index: 0,
-};
+const COUNTDOWN: MemArg = frame_mem(0, 3);
 
 impl<S: FnMut(usize) -> JitResult<u32>> Asm<'_, S> {
     fn emit(&mut self, instruction: Instruction<'_>) {
@@ -688,19 +680,10 @@ impl<S: FnMut(usize) -> JitResult<u32>> Asm<'_, S> {
                     .descriptors
                     .get(&address)
                     .ok_or_else(|| encoding("a call names no descriptor of its kernel"))?;
-                let pointer = |offset| MemArg {
-                    offset,
-                    align: 2,
-                    memory_index: 0,
-                };
                 self.emit(Instruction::LocalGet(CONTEXT));
-                self.emit(Instruction::I32Load(pointer(CONTEXT_KERNEL)));
-                self.emit(Instruction::I32Load(pointer(KERNEL_DESCRIPTORS)));
-                self.emit(Instruction::I64Load(MemArg {
-                    offset: u64::from(index) * 8,
-                    align: 3,
-                    memory_index: 0,
-                }));
+                self.emit(Instruction::I32Load(frame_mem(CONTEXT_KERNEL, 2)));
+                self.emit(Instruction::I32Load(frame_mem(KERNEL_DESCRIPTORS, 2)));
+                self.emit(Instruction::I64Load(frame_mem(u64::from(index) * 8, 3)));
             }
         }
         self.emit(Instruction::I32Const(slot as i32));
