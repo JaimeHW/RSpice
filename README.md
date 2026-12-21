@@ -185,6 +185,27 @@ physical accuracy requires independent data for that model version.
 ASM-HEMT and MVSG-CMC lack that qualification. The in-tree `Z`-device GaN
 HEMT is a separate physics-based model.
 
+#### Model qualification notes
+
+- The [bundled HiSIM-SOTB 1.3.0 correction](models/veriloga/cmc/PROVENANCE.md)
+  restores small-signal drain conductance at exactly zero VDS. Both carrier
+  currents remain zero there. The slope stays zero when both channels are
+  inactive. The nonzero-bias equations are unchanged.
+- At equilibrium, the [catalog tests](tools/rspice-conformance/tests/veriloga_golden.rs)
+  track 38 entries where the one-sided charge slopes differ. Of these, 32
+  occur at `Ic1c2 = 0` in eight MEXTRAM 504/505 variants and six at
+  source/drain reversal in `bsimsoi__18c250bc` and `bsimsoi_va`. The tests
+  check both slopes and the branch selected at equality. The raw audit
+  reports gaps because no single two-sided derivative exists.
+- Harmonic balance refuses generated [BSIM-SOI 4.6.1](models/veriloga/bsimsoi_4.6.1/PROVENANCE.md)
+  (`bsimsoi_va`). In the tested 1 MHz common-source stage, the floating
+  body settled too slowly to verify a periodic solution against transient
+  and shooting results.
+- One [historical external BSIM4.8 file](crates/rspice-veriloga/README.md#testing)
+  fails the native-device comparison. Its unnamed noise branches disconnect
+  the internal drain and source. The linked test notes identify the exact
+  file by SHA-256.
+
 ## Netlist dialect
 
 `.SUBCKT` subcircuits are flattened during elaboration, with hierarchical path
