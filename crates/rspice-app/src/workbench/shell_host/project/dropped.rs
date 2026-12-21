@@ -75,7 +75,7 @@ fn name_of(file: &DroppedFile) -> String {
 /// workflow, including its checks and background reads. A name-only handle
 /// supplies its own bytes, as in a replay of a browser drop.
 #[cfg(not(target_arch = "wasm32"))]
-fn take_drop(ctx: &Context) -> Vec<DroppedFile> {
+fn take_drop(ctx: &Context, _: &mut RSpiceApp) -> Vec<DroppedFile> {
     ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files))
         .into_iter()
         .map(|handle| {
@@ -97,59 +97,16 @@ fn take_drop(ctx: &Context) -> Vec<DroppedFile> {
         .collect()
 }
 
-/// A browser exposes the handles together but the bytes arrive later. Keep
-/// one batch intact so a Verilog-A root and its includes reach one import.
-/// Deliver batches in drop order, even if a later read finishes first.
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser;
 #[cfg(target_arch = "wasm32")]
-fn take_drop(ctx: &Context) -> Vec<DroppedFile> {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, OnceLock};
-
-    type Pending = VecDeque<Arc<OnceLock<Vec<DroppedFile>>>>;
-    let id = egui::Id::new("rspice.browser.drops");
-    let handles = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-    if !handles.is_empty() {
-        let slot = Arc::new(OnceLock::new());
-        ctx.data_mut(|data| {
-            data.get_temp_mut_or_default::<Pending>(id)
-                .push_back(slot.clone())
-        });
-        let ctx = ctx.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let mut files = Vec::with_capacity(handles.len());
-            for handle in handles {
-                files.push(DroppedFile {
-                    path: None,
-                    name: handle.path().to_string_lossy().into_owned(),
-                    bytes: handle.bytes_async().await.ok().map(Into::into),
-                });
-            }
-            let _ = slot.set(files);
-            ctx.request_repaint();
-        });
-    }
-    let (files, more) = ctx
-        .data_mut(|data| {
-            let pending = data.get_temp_mut_or_default::<Pending>(id);
-            let ready = pending.front()?.get()?.clone();
-            pending.pop_front();
-            Some((
-                ready,
-                pending.front().is_some_and(|next| next.get().is_some()),
-            ))
-        })
-        .unwrap_or_default();
-    if more {
-        ctx.request_repaint();
-    }
-    files
-}
+use browser::take_drop;
 
 /// Open what was dropped on the window this frame, if the shell opens it,
 /// before any page draws: a page that takes drops never sees a project or a
 /// schematic as one of its own files.
 pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
-    let dropped = take_drop(ctx);
+    let dropped = take_drop(ctx, app);
     if dropped.is_empty() {
         return;
     }
@@ -165,7 +122,8 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     }
     let project_open = app.state.platform.project_lifecycle.is_open();
     let start_screen = !project_open || app.state.project.project_launcher_open;
-    if !start_screen && model_files_dropped(app, &dropped, &kinds) {
+    if !start_screen && takes_model_files(app, &dropped, &kinds) {
+        read_model_files(app, &dropped);
         return;
     }
     // A Verilog-A source becomes cells of the open project wherever it is
@@ -230,13 +188,10 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
 /// dropped is a deck.
 const MODEL_FILE_EXTENSIONS: [&str; 7] = ["lib", "sub", "mod", "model", "inc", "scs", "ngspice"];
 
-/// Read model files dropped on the Models page, where every file that is not
-/// a project or a schematic is one, or on the Design canvas, where a file
-/// written under a model file's extension is one. True when the drop was
-/// taken. A Verilog-A source dropped on the canvas is left to the form that
-/// imports it.
-fn model_files_dropped(app: &mut RSpiceApp, dropped: &[DroppedFile], kinds: &[Dropped]) -> bool {
-    let taken = match app.state.workbench.workspace {
+/// The Models page takes every file except projects and schematics. The
+/// Design canvas takes only files with a model file's extension.
+fn takes_model_files(app: &RSpiceApp, dropped: &[DroppedFile], kinds: &[Dropped]) -> bool {
+    match app.state.workbench.workspace {
         Workspace::Models => kinds.iter().all(|kind| kind.may_hold_models()),
         Workspace::Design => dropped.iter().all(|file| {
             Path::new(&name_of(file))
@@ -247,11 +202,7 @@ fn model_files_dropped(app: &mut RSpiceApp, dropped: &[DroppedFile], kinds: &[Dr
                 })
         }),
         _ => false,
-    };
-    if taken {
-        read_model_files(app, dropped);
     }
-    taken
 }
 
 /// Read the files of a drop for Add model file…: those on this computer
