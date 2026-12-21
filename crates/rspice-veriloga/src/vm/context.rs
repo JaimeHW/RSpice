@@ -2304,6 +2304,16 @@ impl VmContext {
         }
     }
 
+    /// The frequency sweep starts a new set of observations after the
+    /// initial operating point was accepted. JIT kernels read the event
+    /// slots through this compact input vector. A replay of the operating
+    /// point itself still needs the old input, so update it only at the
+    /// phase boundary and leave per-frequency replays alone.
+    pub(crate) fn begin_frequency_observations(&mut self) {
+        self.evaluation_state_inputs
+            .clone_from(&self.accepted_event_variables);
+    }
+
     /// Present each event-owned variable's candidate as its evaluation input.
     ///
     /// A static DAE probe replays no event body: the analysis-phase events and

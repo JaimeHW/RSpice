@@ -18,6 +18,63 @@ fn compile_per_statement(source: &str) -> rspice_veriloga::CompiledModel {
 }
 
 #[test]
+fn frequency_sources_start_from_the_accepted_equilibrium_event_state() {
+    use rspice_veriloga::device::VerilogADevice;
+    use rspice_veriloga_runtime::AnalogAnalysisPhase::{Equilibrium, Point};
+
+    // The accepted voltage, not a rejected Newton trial or the voltage of
+    // a later probe, selects the resistance for both small-signal sources.
+    let report = VerilogACompiler::default()
+        .compile_runtime(
+            r#"
+        module held(p); inout p; electrical p;
+        real r;
+        analog begin
+            @(initial_step) r = 1e3 * V(p);
+            I(p) <+ V(p) / r;
+            I(p) <+ ac_stim("ac",1.0/r);
+            I(p) <+ white_noise(1e-17/r, "held");
+        end endmodule"#,
+            None,
+        )
+        .unwrap();
+    let mut dev =
+        VerilogADevice::try_new_with_canonical_ir("held", report.model, &report.canonical_ir, &[1])
+            .unwrap();
+    for (analysis, voltage) in [(1, 1.0), (3, 2.0), (1, 0.25), (3, 0.5)] {
+        dev.try_begin_analysis_in_phase(analysis, Equilibrium)
+            .unwrap();
+        dev.try_set_analysis_step(true, false).unwrap();
+        assert!(dev.try_stamp(&[0.], |_, _, _| {}, |_, _| {}).is_err());
+        dev.try_stamp(&[3.0], |_, _, _| {}, |_, _| {}).unwrap();
+        dev.try_stamp(&[voltage], |_, _, _| {}, |_, _| {}).unwrap();
+        dev.try_advance_state().unwrap();
+        dev.try_set_analysis_phase(Point).unwrap();
+        dev.try_set_analysis_step(false, false).unwrap();
+        for frequency in [10.0, 1e6] {
+            let r = 1e3 * voltage;
+            if analysis == 1 {
+                let obs = dev
+                    .try_ac_stimulus(&[0.75])
+                    .unwrap()
+                    .injections_at(frequency)
+                    .unwrap();
+                assert_eq!(obs.len(), 1);
+                assert!((obs[0].gain.re * r + 1.0).abs() < 1e-12, "{obs:?}");
+            } else {
+                let obs = dev
+                    .try_small_signal_noise(&[0.75])
+                    .unwrap()
+                    .processes_at(frequency)
+                    .unwrap();
+                assert_eq!(obs.len(), 1);
+                assert!((obs[0].psd * r / 1e-17 - 1.0).abs() < 1e-12, "{obs:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn metadata_only_integrators_do_not_create_noise_transfer_poles() {
     for (body, expected_gain) in [
         (

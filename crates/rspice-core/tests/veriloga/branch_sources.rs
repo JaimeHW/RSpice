@@ -151,6 +151,48 @@ fn parallel_noise_current_needs_its_own_branch_to_preserve_a_short() {
 }
 
 #[test]
+fn bias_initialization_reaches_ac_and_noise_replays() {
+    let source = r#"module dut(p); inout p; electrical p;
+        real r;
+        analog begin
+            @(initial_step) r = 1e3;
+            I(p)<+V(p)/r;
+            I(p)<+ac_stim("ac",1.0/r);
+            I(p)<+white_noise(1e-17/r,"thermal");
+        end endmodule"#;
+    let (_files, net) = deck(source, "X1 p dut", "V1 v 0 1\nR1 v p 1k");
+    let engine = Engine::default();
+    let node = engine
+        .build_circuit(&net)
+        .unwrap()
+        .get_node_by_name("p")
+        .unwrap();
+    let frequencies = [1.0, 1000.0, 1e6];
+    let thermal = 4.0 * rspice_core::constants::K_BOLTZMANN * 300.15 * 1e3;
+    let expected = (thermal + 1e-20 * 1e6) / 4.0;
+    for _ in 0..2 {
+        let op = engine.run_dc_op(&net).unwrap();
+        close(op.try_voltage_named("p").unwrap(), 0.5);
+        let ac = engine.run_ac(&net, &frequencies).unwrap();
+        assert_eq!(ac.len(), frequencies.len());
+        for point in ac {
+            let idx = point
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("p"))
+                .unwrap();
+            close(point.voltages[idx].re, -0.5);
+            close(point.voltages[idx].im, 0.);
+        }
+        let noise = engine.run_noise(&net, node, &frequencies, 300.15).unwrap();
+        assert_eq!(noise.len(), frequencies.len());
+        for point in noise {
+            close(point.output_noise_density / expected, 1.);
+        }
+    }
+}
+
+#[test]
 fn empty_loop_keeps_branch_open() {
     for bound in ["0", "n"] {
         let source = format!(

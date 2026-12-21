@@ -5017,6 +5017,13 @@ impl VerilogADevice {
             return Ok(());
         }
         let previous = self.context.clone();
+        if matches!(self.context.analysis_type, 1 | 3)
+            && self.context.analysis_phase
+                == rspice_veriloga_runtime::AnalogAnalysisPhase::Equilibrium
+            && phase == rspice_veriloga_runtime::AnalogAnalysisPhase::Point
+        {
+            self.context.begin_frequency_observations();
+        }
         self.context.analysis_phase = phase;
         self.context.numerical_evaluation_valid = false;
         if let Err(error) = self.try_refresh_static_conditions() {
