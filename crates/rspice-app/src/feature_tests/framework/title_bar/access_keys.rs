@@ -329,6 +329,39 @@ fn a_tap_of_alt_takes_the_bar_and_underlines_its_letters() {
     assert!(rules_under(&bar, &after, ApplicationMenu::File).is_empty());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_short_alt_tap_toggles_once_and_a_modifier_chord_leaves_the_bar_alone() {
+    use egui::Event::ModifiersChanged;
+
+    let mut bar = Bar::new(OperatingSystem::Windows);
+    bar.settle();
+    bar.ctx.on_end_pass(
+        "repeat the menu pass",
+        std::sync::Arc::new(|ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("exercise a second pass");
+            }
+        }),
+    );
+    // Each frame starts with Alt down. Shift joins and leaves it entirely
+    // within the first frame, before Alt comes back up.
+    bar.frame(
+        vec![
+            ModifiersChanged(Modifiers::ALT | Modifiers::SHIFT),
+            ModifiersChanged(Modifiers::ALT),
+            ModifiersChanged(Modifiers::NONE),
+        ],
+        Modifiers::ALT,
+    );
+    assert_eq!(bar.focused_trigger(), None);
+    let output = bar.frame(vec![ModifiersChanged(Modifiers::NONE)], Modifiers::ALT);
+    assert_eq!(output.platform_output.num_completed_passes, 2);
+    assert_eq!(bar.focused_trigger(), Some(ApplicationMenu::File));
+    bar.frame(vec![ModifiersChanged(Modifiers::NONE)], Modifiers::ALT);
+    assert_eq!(bar.focused_trigger(), None);
+}
+
 /// Alt held through a digit (the workspaces' keys), a click or a drag (the
 /// canvas pans with Alt) is no tap: the bar stays where it was, and Alt+2
 /// still opens Design.

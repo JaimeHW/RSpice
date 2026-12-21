@@ -346,38 +346,37 @@ struct AltTap {
 /// no tap. Read from the pass's raw input, which keeps a key that a
 /// shortcut has already taken.
 fn alt_tapped(ctx: &Context) -> bool {
-    let (modifiers, interrupted) = ctx.input(|input| {
-        let interrupted = !input.raw.focused
-            || input.pointer.any_down()
-            || input.raw.events.iter().any(|event| {
-                !matches!(
-                    event,
-                    egui::Event::PointerMoved(_)
-                        | egui::Event::MouseMoved(_)
-                        | egui::Event::PointerGone
-                )
-            });
-        (input.modifiers, interrupted)
-    });
     let id = Id::new(ALT_TAP_ID);
     let mut tap = ctx
         .data(|data| data.get_temp::<AltTap>(id))
         .unwrap_or_default();
-    let mut tapped = false;
-    if modifiers.alt {
-        if !tap.down {
-            tap = AltTap {
-                down: true,
-                clean: true,
-            };
+    let tapped = ctx.input(|input| {
+        let mut interrupted = !input.raw.focused || input.pointer.any_down();
+        let mut tapped = false;
+        // Both edges of a short tap, or a whole modifier chord, can arrive
+        // in one frame. Only the first pass receives the raw events.
+        for event in &input.raw.events {
+            match event {
+                egui::Event::ModifiersChanged(modifiers) => {
+                    interrupted |= modifiers.any() && !alt_alone(*modifiers);
+                    if modifiers.alt && !tap.down {
+                        tap.clean = true;
+                    } else if !modifiers.alt && tap.down && tap.clean {
+                        tapped = !tapped;
+                    }
+                    tap.down = modifiers.alt;
+                }
+                egui::Event::PointerMoved(_)
+                | egui::Event::MouseMoved(_)
+                | egui::Event::PointerGone => {}
+                _ => interrupted = true,
+            }
         }
-        if !alt_alone(modifiers) || interrupted {
-            tap.clean = false;
-        }
-    } else {
-        tapped = tap.down && tap.clean && !interrupted;
-        tap.down = false;
-    }
+        // egui also clears held modifiers on focus loss.
+        tap.down = input.modifiers.alt;
+        tap.clean &= !interrupted;
+        tapped && !interrupted
+    });
     ctx.data_mut(|data| data.insert_temp(id, tap));
     tapped
 }
