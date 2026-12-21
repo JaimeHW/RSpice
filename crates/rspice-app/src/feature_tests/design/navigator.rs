@@ -16,6 +16,8 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::requests::FocusNavigatorSearch;
 use rspice_app_workbench::workbench::state::navigator_tree::NavigatorTreeNode;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A design that recurses. The root places `XA` of `work/child`, and
 /// `work/child` places a leaf beside a second instance of the root cell — so
@@ -186,7 +188,7 @@ impl NavigatorPanel {
         let app = &mut self.app;
         let height = self.height;
         let mut survived = Vec::new();
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -500,7 +502,7 @@ fn navigator_tree_expansion_survives_a_re_render_and_is_per_workspace() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut frame = || {
-        painted_text(&ctx.run_ui(Default::default(), |ctx| {
+        painted_text(&ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
@@ -647,7 +649,7 @@ fn the_nets_section_states_an_unresolved_configuration_instead_of_buffer_nets() 
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
 
-    let resolved = painted_text(&ctx.run_ui(Default::default(), |ctx| {
+    let resolved = painted_text(&ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -662,7 +664,7 @@ fn the_nets_section_states_an_unresolved_configuration_instead_of_buffer_nets() 
 
     unresolve_configuration(&mut app.state);
 
-    let refused = painted_text(&ctx.run_ui(Default::default(), |ctx| {
+    let refused = painted_text(&ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -717,7 +719,7 @@ fn a_net_row_announces_the_meta_column_it_paints() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(Default::default(), |ctx| {
+    let output = ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -933,7 +935,7 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
     // A closure over the app rather than a helper handed it, so the frame
     // harness costs the whole-application-access ratchet nothing.
     let mut navigator_output = |events: Vec<egui::Event>| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1044,7 +1046,7 @@ fn the_parent_a_path_click_ascends_to_draws_on_the_frame_the_click_repaints() {
     // As the shell draws it: the navigator in the design feature's context,
     // then what it raised answered.
     let frame = |app: &mut RSpiceApp, events| {
-        ctx.run_ui(navigator_input(events), |ctx| {
+        ctx.run_headless(navigator_input(events), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
@@ -1120,7 +1122,7 @@ fn the_pins_a_contract_update_places_are_listed_on_the_frame_the_click_repaints(
     // As the shell draws it: the navigator in the design feature's context,
     // then what it raised answered.
     let frame = |app: &mut RSpiceApp, events| {
-        ctx.run_ui(navigator_input(events), |ctx| {
+        ctx.run_headless(navigator_input(events), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {

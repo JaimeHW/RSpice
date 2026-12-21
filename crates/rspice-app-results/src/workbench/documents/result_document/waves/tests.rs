@@ -5,6 +5,7 @@
 //! policy, and a copied cursor value must carry its explicit numeric policy.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 mod branches;
 mod conversion;
@@ -558,7 +559,7 @@ fn shared_x_frame_exposes_current_and_full_ranges_to_accessibility() {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(Default::default(), |ctx| {
+    let output = ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             show(ui, &mut state.results_parts());
         });

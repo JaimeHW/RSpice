@@ -3,6 +3,7 @@
 //! the op-amp's subcircuits into the model catalogue and the Verilog-A
 //! module as a cell of the library the sheet chose, with no second dialog.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Key, Pos2, Rect, vec2};
@@ -54,7 +55,7 @@ fn write(folder: &Path, name: &str, text: &str) -> PathBuf {
 }
 
 fn frame(ctx: &Context, app: &mut RSpiceApp, events: Vec<egui::Event>) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
             events,

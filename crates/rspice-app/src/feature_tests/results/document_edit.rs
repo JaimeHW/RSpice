@@ -16,6 +16,7 @@ use rspice_app_state::state::{AnalysisType, RetainedTrace, SimulationRun, Simula
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_results_ui::document_dialogs::ResultDocumentDialog;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn transient_run(id: u64) -> SimulationRun {
     let mut run = SimulationRun::new(id);
@@ -108,7 +109,7 @@ fn drive_frame(body: impl FnMut(&mut egui::Ui)) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut body = body;
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| body(ui));
+    let _ = ctx.run_headless(egui::RawInput::default(), |ui| body(ui));
 }
 
 fn show_document(app: &mut RSpiceApp, document_id: ResultDocumentId) {

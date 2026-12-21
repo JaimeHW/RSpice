@@ -9,6 +9,7 @@ use rspice_app_settings::workbench::app::dialogs::preferences::PreferencePageAct
 use rspice_app_settings::workbench::app::dialogs::preferences::shortcut_preferences::*;
 use rspice_app_state::state::shortcuts::ChordTimeoutPolicy;
 use rspice_app_state::state::shortcuts::ShortcutPreferences;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(crate) fn input(width: f32, height: f32) -> egui::RawInput {
     egui::RawInput {
@@ -112,7 +113,7 @@ fn desktop_page_publishes_its_rows_its_actions_and_its_policy_heading() {
     ctx.enable_accesskit();
     let mut state = AppState::default();
     let mut actions = PreferencePageActions::default();
-    let output = ctx.run_ui(input(1_100.0, 900.0), |ctx| {
+    let output = ctx.run_headless(input(1_100.0, 900.0), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             render_page(ui, &mut preferences_dialogs(&mut state), &mut actions);
         });
@@ -156,7 +157,7 @@ fn editor_exposes_modal_search_table_and_44_point_phone_targets() {
     let mut state = AppState::default();
     let profile = state.model.preferences.shortcuts().clone();
     state.settings.shortcut_editor.open(&profile);
-    let output = ctx.run_ui(input(390.0, 844.0), |ctx| {
+    let output = ctx.run_headless(input(390.0, 844.0), |ctx| {
         render_editor(ctx, &mut preferences_dialogs(&mut state))
     });
     let nodes = output

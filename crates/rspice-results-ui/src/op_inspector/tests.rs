@@ -1,5 +1,6 @@
 use super::*;
 use rspice_results::engine_evidence::{ModuleOpQuantity, ModuleOpReport};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn node(name: &str, value: f64) -> OperatingPointValue {
     OperatingPointValue {
@@ -993,7 +994,7 @@ fn a_column_is_as_wide_as_what_it_holds_and_the_last_one_stands_whole() {
     let mut nodes = Vec::new();
     for _ in 0..2 {
         let input = rspice_ui_kit::raster::display_input(egui::vec2(980.0, 400.0), 1.0);
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             let _ = show(ui, Some(&plan), &view);
         });
         nodes = output
@@ -1326,7 +1327,7 @@ fn a_stale_schematic_greys_the_one_cross_probe_button_and_says_why_once() {
     let mut nodes = Vec::new();
     for _ in 0..2 {
         let input = rspice_ui_kit::raster::display_input(SIZE, 1.0);
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             assert_eq!(
                 right_panel(ui, &evidence(), true, None, Some(&detail)),
                 None
@@ -1362,7 +1363,7 @@ fn frame(
     let mut input = rspice_ui_kit::raster::display_input(SIZE, 1.0);
     input.events = events;
     let mut response = None;
-    let _ = ctx.run_ui(input, |ui| response = Some(show(ui, Some(plan), view)));
+    let _ = ctx.run_headless(input, |ui| response = Some(show(ui, Some(plan), view)));
     response.expect("the frame ran")
 }
 

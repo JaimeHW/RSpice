@@ -16,6 +16,7 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_simulation::netlist_gen::{MasterCrossProbe, SheetNetGeometry};
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 /// One net drawn by one wire from `a` to `b`, as a run's map keeps it.
@@ -577,7 +578,7 @@ impl RunDetailsFrames {
         };
         let _ = rspice_ui_kit::probe::take(&self.ctx);
         let mut routes = None;
-        let _ = self.ctx.run_ui(input, |ui| {
+        let _ = self.ctx.run_headless(input, |ui| {
             routes = Some(run_details::show(
                 ui.ctx(),
                 &mut app.state.results.run_details,

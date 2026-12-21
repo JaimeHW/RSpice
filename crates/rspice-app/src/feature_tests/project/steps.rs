@@ -6,6 +6,7 @@ use rspice_app_state::state::{Cell, Library, View, ViewType};
 use rspice_app_workbench::workbench::framework::dialogs::DialogKey;
 use rspice_app_workbench::workbench::framework::feature::FeatureRegistry;
 use rspice_app_workbench::workbench::framework::requests::Drain;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::with_cx;
 
@@ -42,7 +43,7 @@ fn assert_the_step_raises_nothing(app: &mut RSpiceApp, key: &'static str) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     for _ in 0..2 {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
             with_cx(app, |cx| (dialog.render)(cx, ctx));
         });
     }

@@ -9,6 +9,7 @@ use rspice_app_design::workbench::app::dialogs::selection::rename::tests::{
 use rspice_app_design::workbench::app::dialogs::selection::rename::*;
 use rspice_app_state::state::Component;
 use rspice_app_state::state::{ComponentType, NetLabel, Point, Wire};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the dialog as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -241,8 +242,8 @@ fn rendered_enter_commits_and_escape_cancels() {
         &app.state.model
     ));
     app.state.design.rename_selection.draft = "R_ENTER".to_owned();
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
     assert!(!app.state.design.rename_selection.open);
@@ -265,8 +266,8 @@ fn rendered_enter_commits_and_escape_cancels() {
         &app.state.model
     ));
     app.state.design.rename_selection.draft = "R_ESCAPE".to_owned();
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render(&mut app, ctx)
     });
     assert!(!app.state.design.rename_selection.open);

@@ -11,6 +11,7 @@ use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::chrome::toolbar::ToolbarCommandPresentation;
 use rspice_app_workbench::workbench::chrome::toolbar::overflow::*;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The toolbar's last slot with two tools set aside, driven by real frames
 /// and read back through the AccessKit tree.
@@ -73,7 +74,7 @@ impl Strip {
         let Self {
             ctx, app, layout, ..
         } = self;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(390.0, 844.0))),
                 time: Some(ctx.input(|input| input.time) + 0.1),

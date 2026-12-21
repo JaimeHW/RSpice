@@ -12,6 +12,7 @@ use rspice_app_state::state::{
     ProjectSourceFile, ProjectSourceId, ProjectSourceOwner, View, ViewType,
 };
 use rspice_app_workbench::workbench::localization::{MessageCatalog, MessageId, UiTextLocale};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const LIBRARY: &str = "behavioral";
 const ROOT: &str = "gain.va";
@@ -162,7 +163,7 @@ impl Reader {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 events,

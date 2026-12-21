@@ -6,6 +6,7 @@ use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector;
 use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 /// The inspector at the dock's width over a selection, driven by pointer and
@@ -83,7 +84,7 @@ impl Panel {
 
     fn pass(&mut self, events: Vec<egui::Event>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

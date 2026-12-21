@@ -7,6 +7,7 @@ use rspice_design::{
     symbol::{SymbolCurve, SymbolDocument, SymbolPin, SymbolShape},
 };
 use rspice_design_model::port::PortDirection;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use rspice_ui_kit::{Theme, raster::display_input, tokens::Tokens};
 
 use super::*;
@@ -58,7 +59,7 @@ fn painted(component: &Component, zoom: f32, ppp: f32) -> Vec<PaintedShape> {
     let ctx = Context::default();
     Theme::default().apply(&ctx);
     let mut shapes = Vec::new();
-    let _ = ctx.run_ui(display_input(SIZE, ppp), |ui| {
+    let _ = ctx.run_headless(display_input(SIZE, ppp), |ui| {
         let painter = ui.painter().clone();
         draw_component(
             &painter,

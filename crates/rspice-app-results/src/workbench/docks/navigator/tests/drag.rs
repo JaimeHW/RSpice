@@ -2,6 +2,7 @@
 
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::documents::result_document::browser_plot::{
     last_strip_models, plotted_signal_color,
@@ -67,7 +68,7 @@ impl Workspace {
             ..Default::default()
         };
         let mut run_details = None;
-        let output = ctx.run_ui(input, |ctx| {
+        let output = ctx.run_headless(input, |ctx| {
             egui::Panel::left("browser")
                 .exact_size(300.0)
                 .show(ctx, |ui| {

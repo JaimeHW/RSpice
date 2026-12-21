@@ -8,6 +8,7 @@ use rspice_app_design::workbench::surfaces::stimulus::tests::stage_size;
 use rspice_app_design::workbench::surfaces::stimulus::*;
 use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::stimulus_library::fixtures;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An application whose project holds the fixture library.
 pub(super) fn seeded(selection: &str) -> RSpiceApp {
@@ -58,7 +59,7 @@ fn published(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<String> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()
@@ -87,7 +88,7 @@ fn published(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<String> {
 fn painted(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<(String, Rect, Rect)> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()
@@ -222,7 +223,7 @@ fn drag_point(app: &mut RSpiceApp, index: usize, to: &dyn Fn(&[Pos2]) -> Pos2) -
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,

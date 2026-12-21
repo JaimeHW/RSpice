@@ -10,6 +10,7 @@ use crate::workbench::RSpiceApp;
 use egui::{Pos2, Rect, pos2, vec2};
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisInstance, AnalysisKind};
 use rspice_app_state::state::SimulationPage;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const SURFACE: (f32, f32) = (1280.0, 1400.0);
 
@@ -55,7 +56,7 @@ impl Route {
 
     fn pass(&mut self, events: Vec<egui::Event>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(SURFACE.0, SURFACE.1))),
                 events,

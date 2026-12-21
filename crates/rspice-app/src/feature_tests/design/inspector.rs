@@ -22,6 +22,8 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::console_views::{InlineEditField, InlineEditSession};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 /// A whole application whose sheet holds one instance bound to a vendor model
@@ -246,7 +248,7 @@ fn terminals_list_each_pin_and_a_press_selects_its_net() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

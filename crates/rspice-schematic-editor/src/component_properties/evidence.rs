@@ -298,6 +298,7 @@ fn evidence_row(ui: &mut Ui, label: &str, value: &str) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     use rspice_vocabulary::property::PropertyValue;
 
     /// The Stimulus section's verbs, as a screen reader receives them.
@@ -310,7 +311,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut action = ComponentPropertyDialogResult::None;
         let stimulus = context.stimulus.clone().expect("a source context");
-        ctx.run_ui(Default::default(), |ctx| {
+        ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 stimulus_body(ui, draft, &stimulus, &mut action);
             });
@@ -375,7 +376,7 @@ mod tests {
             rspice_ui_kit::Theme::default().apply(&ctx);
             let draft = ComponentPropertyDraft::default();
             let mut action = ComponentPropertyDialogResult::None;
-            ctx.run_ui(Default::default(), |ctx| {
+            ctx.run_headless(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     evidence_pane(
                         ui,

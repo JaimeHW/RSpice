@@ -1270,6 +1270,7 @@ mod tests {
         analysis_type::AnalysisType,
         operating_point::{DcOpResult, OperatingPointValue},
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A copied operating-point row carries its value in the format Copied
     /// values chose, unit included, at full precision.
@@ -1679,7 +1680,7 @@ mod tests {
         rspice_ui_kit::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let labels: Vec<String> = ctx
-            .run_ui(
+            .run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

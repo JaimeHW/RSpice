@@ -5,6 +5,7 @@ use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::documents::netlist_document;
 use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the Netlist page's editor over `app` for `frames` frames.
 fn draw_editor(ctx: &egui::Context, app: &mut RSpiceApp, frames: usize) {
@@ -16,7 +17,7 @@ fn draw_editor(ctx: &egui::Context, app: &mut RSpiceApp, frames: usize) {
         ..Default::default()
     };
     for _ in 0..frames {
-        let _ = ctx.clone().run_ui(input.clone(), |ui| {
+        let _ = ctx.clone().run_headless(input.clone(), |ui| {
             let state = &mut app.state;
             netlist_document::show_editor(
                 ui,

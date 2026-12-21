@@ -1,6 +1,7 @@
 //! Shared-axis viewport transformations stay inside the retained domain.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn overview_preserves_gaps_and_reuses_bounded_knots_until_source_changes() {
@@ -148,7 +149,7 @@ fn a_focused_ruler_keeps_its_arrows() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = ctx.run_headless(input, |ui| {
             let text = |value: f64| format!("{value}");
             let ruler_rect =
                 egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(420.0, 60.0));

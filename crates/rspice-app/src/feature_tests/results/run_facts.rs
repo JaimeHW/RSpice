@@ -15,6 +15,7 @@ use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity
 use rspice_simulation_contract::run_set::{
     RunSetAction, RunSetDimension, RunSetDimensionKind, dispatch,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The divider fixture with an operating point its only analysis.
 fn divider() -> rspice_app_runs::simulation::controller::test_host::RunTestHost {
@@ -92,7 +93,7 @@ fn run_details_shown_keeping(run: SimulationRun, deck: Option<&str>) -> Shown {
     let mut nodes = Vec::new();
     let mut words = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ui| {
             run_details::show(
                 ui.ctx(),
                 &mut app.state.results.run_details,

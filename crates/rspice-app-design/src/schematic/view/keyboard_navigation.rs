@@ -58,6 +58,8 @@ pub mod tests {
     use egui::{Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
     #[cfg(test)]
     use rspice_schematic_editor::requests::{EditorAction, EditorRequest};
+    #[cfg(test)]
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     use crate::state::{Component, ComponentType, Point};
 
@@ -198,7 +200,7 @@ pub mod tests {
         focus_canvas: bool,
     ) -> (bool, bool) {
         let mut outcome = (false, false);
-        let _ = ctx.run_ui(key_input(key, modifiers), |root| {
+        let _ = ctx.run_headless(key_input(key, modifiers), |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 // accessibility-pointer-shim: test-only canvas focus harness.
                 let response = ui.interact(

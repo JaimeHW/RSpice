@@ -1,5 +1,6 @@
 //! The sheet inspector edits the sheet in place and repeats nothing.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 use super::apply_drawing_sheet_edit;
@@ -106,7 +107,7 @@ impl SheetPanel {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1147,7 +1148,7 @@ fn canvas_pictures(state: &AppState) -> (Vec<egui::Rect>, egui::Rect) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let frame = || {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(bounds),
                 ..Default::default()
@@ -1365,7 +1366,7 @@ fn the_sheet_fields_start_where_a_parts_fields_do() {
     let mut part = None;
     for _ in 0..2 {
         let app = &mut panel.app;
-        let output = panel.ctx.run_ui(
+        let output = panel.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

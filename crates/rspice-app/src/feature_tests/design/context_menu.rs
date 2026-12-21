@@ -23,6 +23,7 @@ use rspice_schematic_editor::view::context_menu::ContextMenuRequest;
 use rspice_schematic_editor::view::context_menu::ContextMenuView;
 use rspice_schematic_editor::view::context_menu::{self as context_surface, ContextAction};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The row names its shortcut, the Descend command, so the command must do
 /// what the row does on a Verilog-A instance: it was disabled there, because
@@ -366,14 +367,14 @@ fn focused_keyboard_context_row_activates_with_enter_or_space() {
         state.design.interaction.context_target = Some((ContextTarget::Component(7), (0, 0)));
         let symbol_context = schematic_symbol_context(&*state);
 
-        let _ = ctx.run_ui(Default::default(), |ctx| {
+        let _ = ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 render_context_contents(ui, state, &symbol_context, true);
             });
         });
 
         let mut key_still_available = true;
-        let _ = ctx.run_ui(context_key_input(key), |root| {
+        let _ = ctx.run_headless(context_key_input(key), |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 render_context_contents(ui, state, &symbol_context, false);
                 key_still_available = ui
@@ -427,7 +428,7 @@ fn the_arrows_reach_a_greyed_canvas_row_and_it_says_why() {
             input.events.clear();
         }
         let mut left = false;
-        let output = ctx.run_ui(input, |root| {
+        let output = ctx.run_headless(input, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 render_context_contents(ui, state, &symbol_context, focus_first);
                 left = key.is_some_and(|key| {
@@ -1973,7 +1974,7 @@ fn a_pin_ends_no_connection_row_marks_the_pin_and_clears_it() {
     // One frame of the open menu: where it drew the row, and whether the
     // row reads as checked.
     let frame = |app: &mut crate::workbench::RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 480.0))),
                 events,

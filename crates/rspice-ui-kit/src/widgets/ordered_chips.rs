@@ -496,6 +496,7 @@ fn chip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -530,7 +531,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::Theme::default().apply(&ctx);
             ctx.enable_accesskit();
-            let output = ctx.run_ui(Default::default(), |ctx| {
+            let output = ctx.run_headless(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ordered_chips(ui, "views", "View list", "View", &values, &[], enabled);
                 });
@@ -562,7 +563,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::Theme::default().apply(&ctx);
             ctx.enable_accesskit();
-            let output = ctx.run_ui(Default::default(), |ctx| {
+            let output = ctx.run_headless(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     required_ordered_chips(ui, "views", "View list", "View", &values, &[], true);
                 });

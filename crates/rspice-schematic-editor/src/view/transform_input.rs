@@ -306,6 +306,7 @@ pub fn typed_distance_readout(typed: &str, inches: bool, lands: &str) -> (bool, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn move_keyboard_input() -> egui::RawInput {
         egui::RawInput {
             events: [egui::Key::ArrowRight, egui::Key::Enter]
@@ -327,7 +328,7 @@ mod tests {
         let mut intent = None;
         let mut keys_remain = None;
 
-        let _ = ctx.run_ui(move_keyboard_input(), |ctx| {
+        let _ = ctx.run_headless(move_keyboard_input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 // accessibility-pointer-shim: test-only canvas focus harness.
                 let response = ui.interact(
@@ -355,7 +356,7 @@ mod tests {
         let mut intent = None;
         let mut keys_remain = None;
 
-        let _ = ctx.run_ui(move_keyboard_input(), |ctx| {
+        let _ = ctx.run_headless(move_keyboard_input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 // accessibility-pointer-shim: test-only canvas focus harness.
                 let response = ui.interact(
@@ -472,7 +473,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         ] {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     events,
                     ..Default::default()

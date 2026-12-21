@@ -11,6 +11,7 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::{
 };
 use rspice_hardcopy::render::max_raster_dpi;
 use rspice_hardcopy_contract::{OutputFormat, StandardPaper};
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,7 +93,7 @@ impl Studio {
     fn pass(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let app = &mut self.app;
         let viewport = self.viewport;
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
                 events,

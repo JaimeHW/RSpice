@@ -1,6 +1,8 @@
 //! Command palette search, navigation, and input ownership regressions.
 
 use egui::{Context, Id, Key, Modifiers, Order, Rect, pos2, vec2};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::commands::SourceCommand;
@@ -336,14 +338,14 @@ fn opening_shortcut_and_repeated_letters_in_one_frame_preserve_the_search() {
         };
         press(key, modifiers, Some(character));
     }
-    let _ = ctx.run_ui(raw_input(events), |ctx| {
+    let _ = ctx.run_headless(raw_input(events), |ctx| {
         app.handle_shortcuts(ctx);
         render_command_palette(&mut app, ctx);
     });
     assert!(app.state.workbench.command_palette.open);
     assert_eq!(app.state.workbench.command_palette.query, query);
 
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         app.handle_shortcuts(ctx);
         render_command_palette(&mut app, ctx);
     });
@@ -373,7 +375,7 @@ fn typing_straight_after_new_configuration_lands_in_its_name() {
         let mut tree = None;
         for _ in 0..3 {
             time += 0.1;
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
                     time: Some(time),
@@ -474,7 +476,7 @@ fn opening_input_keeps_palette_editing_keys() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let mut app = test_app();
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![
             primary_key_event(Key::K),
             egui::Event::Text("wrong".to_owned()),
@@ -523,7 +525,7 @@ fn opening_input_respects_custom_palette_bindings() {
             )
             .unwrap();
         if chord {
-            let _ = ctx.run_ui(raw_input(vec![primary_key_event(Key::K)]), |ctx| {
+            let _ = ctx.run_headless(raw_input(vec![primary_key_event(Key::K)]), |ctx| {
                 app.handle_shortcuts(ctx)
             });
             assert!(!app.state.workbench.command_palette.open);
@@ -540,7 +542,7 @@ fn opening_input_respects_custom_palette_bindings() {
             ]);
         }
         events.push(egui::Event::Paste("Check cellview".to_owned()));
-        let _ = ctx.run_ui(raw_input(events), |ctx| {
+        let _ = ctx.run_headless(raw_input(events), |ctx| {
             app.handle_shortcuts(ctx);
             render_command_palette(&mut app, ctx);
         });
@@ -557,14 +559,14 @@ fn opening_input_is_owned_before_background_text_edits() {
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
         let underlying_id = Id::new("palette-opening-background-editor");
         let mut underlying = "unchanged".to_owned();
-        let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+        let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut underlying).id(underlying_id))
                     .request_focus();
             });
         });
         let mut app = test_app();
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             raw_input(vec![
                 egui::Event::Text(before.to_owned()),
                 primary_key_event(Key::K),
@@ -704,7 +706,7 @@ fn the_open_palette_lists_a_cell_view_a_library_gains() {
     }
     fn listed(ctx: &Context, app: &mut RSpiceApp) -> Vec<String> {
         let mut rows = ctx
-            .run_ui(raw_input(Vec::new()), |ctx| {
+            .run_headless(raw_input(Vec::new()), |ctx| {
                 render_command_palette(app, ctx);
             })
             .platform_output
@@ -922,10 +924,10 @@ fn enter_executes_a_dynamic_row_without_polluting_command_recents() {
     app.state.workbench.command_palette.open();
     app.state.workbench.command_palette.query = "opa189_a".to_owned();
 
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::Enter)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
 
@@ -1090,7 +1092,7 @@ fn accesskit_exposes_modal_combobox_scopes_listbox_and_options() {
     ctx.enable_accesskit();
     let mut app = test_app();
     app.state.workbench.command_palette.open();
-    let output = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let output = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
     let nodes = output
@@ -1154,27 +1156,27 @@ fn keyboard_navigation_wraps_and_enter_runs_only_available_commands() {
         egui::os::OperatingSystem::Windows,
     )
     .len();
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
 
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::ArrowDown)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::ArrowDown)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
     assert_eq!(app.state.workbench.command_palette.selected, 1);
 
     app.state.workbench.command_palette.selected = 0;
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::ArrowUp)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::ArrowUp)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
     assert_eq!(app.state.workbench.command_palette.selected, row_count - 1);
 
     app.state.workbench.command_palette.query = "Stop".to_owned();
     app.state.workbench.command_palette.selected = 0;
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::Enter)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
     assert!(app.state.workbench.command_palette.open);
@@ -1182,10 +1184,10 @@ fn keyboard_navigation_wraps_and_enter_runs_only_available_commands() {
 
     app.state.workbench.command_palette.query = "About RSpice".to_owned();
     app.state.workbench.command_palette.selected = 0;
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::Enter)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
     assert!(!app.state.workbench.command_palette.open);
@@ -1203,12 +1205,12 @@ fn tab_moves_to_an_action_without_leaving_the_modal_layer() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = test_app();
     app.state.workbench.command_palette.open();
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)
     });
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(search_id()));
 
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::Tab)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::Tab)]), |ctx| {
         render_command_palette(&mut app, ctx);
     });
     let focused = ctx.memory(|memory| memory.focused()).expect("modal focus");
@@ -1227,7 +1229,7 @@ fn modal_claims_and_restores_prior_focus_on_escape() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let underlying_id = Id::new("command-palette-test-underlying");
     let mut underlying = String::from("baseline");
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut underlying).id(underlying_id))
                 .request_focus();
@@ -1237,7 +1239,7 @@ fn modal_claims_and_restores_prior_focus_on_escape() {
 
     let mut app = test_app();
     app.state.workbench.command_palette.open();
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut underlying).id(underlying_id));
         });
@@ -1246,7 +1248,7 @@ fn modal_claims_and_restores_prior_focus_on_escape() {
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(search_id()));
 
     ctx.memory_mut(|memory| memory.request_focus(underlying_id));
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut underlying).id(underlying_id));
         });
@@ -1254,7 +1256,7 @@ fn modal_claims_and_restores_prior_focus_on_escape() {
     });
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(search_id()));
 
-    let _ = ctx.run_ui(raw_input(vec![key_event(Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(raw_input(vec![key_event(Key::Escape)]), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut underlying).id(underlying_id));
         });
@@ -1269,7 +1271,7 @@ fn modal_claims_and_restores_prior_focus_on_escape() {
 /// accessibility label it drew.
 #[cfg(not(target_arch = "wasm32"))]
 fn application_frame(ctx: &Context, app: &mut RSpiceApp, events: Vec<egui::Event>) -> Vec<String> {
-    let output = ctx.run_ui(raw_input(events), |ui| {
+    let output = ctx.run_headless(raw_input(events), |ui| {
         let ctx = ui.ctx().clone();
         app.prepare_frame(&ctx);
         app.render_frame_chrome(ui);

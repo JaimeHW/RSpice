@@ -1200,6 +1200,7 @@ pub fn right_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     /// The histogram a zero-variation Monte Carlo produces.
     ///
     /// `VariableStatistics::compute_histogram` returns `(vec![n], vec![v, v])`
@@ -1360,7 +1361,7 @@ mod tests {
                         },
                     ];
                 }
-                let output = ctx.run_ui(input, |root| {
+                let output = ctx.run_headless(input, |root| {
                     egui::CentralPanel::default().show(root, |ui| {
                         let out = show(
                             ui,

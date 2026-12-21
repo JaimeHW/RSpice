@@ -143,6 +143,7 @@ fn with_card(ui: &Ui, sentence: &str, card: &str) -> egui::text::LayoutJob {
 mod tests {
     use super::*;
     use crate::workbench::UiTextLocale;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn messages() -> MessageCatalog {
         MessageCatalog::new(UiTextLocale::EnglishUnitedStates)
@@ -192,7 +193,7 @@ mod tests {
             line: 52,
         };
         let mut chosen = None;
-        let output = context.run_ui(input(events), |ui| {
+        let output = context.run_headless(input(events), |ui| {
             chosen = dialect_hint_band(ui, hint, deck, messages());
         });
         (chosen, painted(&output))
@@ -249,6 +250,7 @@ mod tests {
 
     /// The Netlist page over a deck, drawn as the application draws it.
     mod page {
+        use rspice_ui_kit::raster::HeadlessContext as _;
         use std::path::PathBuf;
 
         use crate::workbench::code::tests::{SourceHarness, harness};
@@ -314,7 +316,7 @@ mod tests {
                 <crate::workbench::code::SourceFeature as Feature>::FOREIGN_AVAILABILITY,
                 |_| CommandAvailability::Available,
             );
-            let output = context.run_ui(input(events), |ui| {
+            let output = context.run_headless(input(events), |ui| {
                 super::super::super::show_prepared(
                     ui,
                     &mut harness.cx().with_foreign_availability(answers.clone()),

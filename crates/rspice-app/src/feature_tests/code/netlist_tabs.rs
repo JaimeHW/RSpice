@@ -13,6 +13,7 @@ use rspice_app_workbench::workbench::chrome::document_bar::{
     visible_documents,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const DECK: &str = "standalone\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
 
@@ -66,7 +67,7 @@ fn drawn_frame_sized(app: &mut RSpiceApp, seconds: f64, size: egui::Vec2) -> Str
         time: Some(seconds),
         ..Default::default()
     };
-    let output = themed_context().run_ui(input, |ui| {
+    let output = themed_context().run_headless(input, |ui| {
         app.prepare_frame(ui.ctx());
         app.render_frame_chrome(ui);
         app.render_frame_dialogs(ui.ctx());

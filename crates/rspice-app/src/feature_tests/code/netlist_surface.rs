@@ -7,6 +7,7 @@ use rspice_app_code::workbench::surfaces::netlist::fixtures::seal_manual_run;
 use rspice_app_code::workbench::surfaces::netlist::{
     RunStripPhase, reveal_in_netlist, run_strip_projection, show_prepared, step_netlist_problem,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// F8 in the netlist editor goes to the deck's next finding, on its
 /// column, and Shift+F8 back; each says which finding it reached. A
@@ -48,7 +49,7 @@ fn a_problem_step_in_the_deck_goes_to_the_finding_and_says_which() {
     // The page's order: the step, the reveal it queued, then the editor.
     let press = |app: &mut RSpiceApp, step: ProblemStep| {
         for frame in 0..3 {
-            let _ = ctx.clone().run_ui(input.clone(), |ui| {
+            let _ = ctx.clone().run_headless(input.clone(), |ui| {
                 if frame == 0 {
                     ui.ctx().memory_mut(|memory| memory.request_focus(editor));
                     queue_problem_step(ui.ctx(), editor, step);

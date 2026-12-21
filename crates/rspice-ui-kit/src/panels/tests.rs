@@ -1,13 +1,14 @@
 //! Tests for the workbench visual primitives.
 
 use super::*;
+use crate::raster::HeadlessContext as _;
 
 #[test]
 fn workspace_title_row_uses_visible_pane_not_offscreen_content_extent() {
     let ctx = egui::Context::default();
     crate::Theme::default().apply(&ctx);
     let mut measured_width = f32::INFINITY;
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))),
             ..Default::default()
@@ -78,7 +79,7 @@ fn an_action_row_takes_a_click_that_lands_on_its_title() {
         } else {
             Vec::new()
         };
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 200.0))),
                 events,
@@ -133,7 +134,7 @@ fn a_truncated_painted_label_shows_its_full_text_on_hover() {
         } else {
             vec![egui::Event::PointerMoved(slot.center())]
         };
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 200.0))),
                 events,
@@ -172,7 +173,7 @@ fn property_controls_and_section_headers_expose_their_full_accessible_names() {
     ];
 
     let nodes = ctx
-        .run_ui(Default::default(), |ctx| {
+        .run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(160.0);
                 section_header(
@@ -239,7 +240,7 @@ fn empty_state_recovery_actions_are_exposed_as_named_buttons() {
     ctx.enable_accesskit();
 
     let nodes = ctx
-        .run_ui(
+        .run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))),
                 ..Default::default()
@@ -282,7 +283,7 @@ fn a_long_path_keeps_its_root_and_the_folder_it_names() {
     let path = r"C:\Users\Example\AppData\Local\RSpice\.rspice-recovery";
     let font = crate::theme::mono(tokens::FS_0, FontWeight::Regular);
     let mut shortened = Vec::new();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let full = ui
                 .painter()
@@ -312,7 +313,7 @@ fn words_that_fit_keep_their_own_ellipsis() {
     let text = ".subckt diffpair inp inn outp outn tail params\u{2026}";
     let font = crate::theme::mono(tokens::FS_0, FontWeight::Regular);
     let mut shown = Vec::new();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let full = ui
                 .painter()
@@ -372,7 +373,7 @@ fn a_checklist_reports_the_box_ticked_and_stays_open() {
     ];
     let run = |events: Vec<egui::Event>, items: &[(String, bool)]| {
         let mut toggled = None;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(320.0, 400.0))),
                 events,
@@ -497,7 +498,7 @@ fn title_field_pass(
     value: &mut String,
 ) -> Response {
     let mut field = None;
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 120.0))),
             time: Some(time),
@@ -582,7 +583,7 @@ fn a_field_states_its_note_after_its_value_where_it_fits() {
                 events,
                 ..Default::default()
             };
-            output = Some(ctx.run_ui(screen, |ctx| {
+            output = Some(ctx.run_headless(screen, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     field = property_row_input_action_noted(
                         ui,

@@ -10,6 +10,7 @@
 //! `RSPICE_BENCH_DESKTOP_READER=1` in that isolated process to run the
 //! desktop tile worker instead of the test harness's synchronous reads.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ fn app_frame(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
     let mut prepare = Duration::ZERO;
     let mut chrome = Duration::ZERO;
     let mut dialogs = Duration::ZERO;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
             ..Default::default()

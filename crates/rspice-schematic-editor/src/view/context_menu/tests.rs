@@ -1,5 +1,6 @@
 //! Geometry and visual contracts for schematic context surfaces.
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 /// A one-row menu on instance 7.
 fn one_row_view(summary: Option<String>) -> ContextMenuView {
     ContextMenuView {
@@ -45,7 +46,7 @@ fn a_menu_with_nothing_to_name_has_no_header() {
         let ctx = Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         let view = one_row_view(summary);
-        ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_headless(egui::RawInput::default(), |ui| {
             let _ = render_context_contents(ui, &view, false);
         })
         .shapes
@@ -80,7 +81,7 @@ fn an_open_popup_cannot_retarget_its_action_when_the_source_or_selection_changes
                     _ => {}
                 }
             }
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 700.0))),
                     events: if frame == 1 {

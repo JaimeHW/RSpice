@@ -5,10 +5,11 @@ use super::*;
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::FrameSimulationInput;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// One whole application frame at 1600 x 900, as the shell paints it.
 fn frame(ctx: &egui::Context, app: &mut RSpiceApp) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

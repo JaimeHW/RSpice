@@ -10,6 +10,7 @@
 //! do not take the press, or a button that no longer opens what the script
 //! expects fails here first.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 use egui::accesskit::{Affine, NodeId, Point, Role, TreeUpdate};
@@ -176,7 +177,7 @@ impl Replay {
 
     fn frame_of(&mut self, input: egui::RawInput) -> egui::FullOutput {
         self.time += 0.1;
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
                 time: Some(self.time),

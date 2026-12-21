@@ -3,6 +3,7 @@
 //! project's tests, and that each is one Undo step.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::*;
 use crate::product::{AnalysisInstanceId, ContentDigest};
@@ -51,7 +52,7 @@ impl Driver {
         };
         let harness = &mut self.harness;
         let report = self.report.as_ref();
-        self.ctx.run_ui(input, |ctx| {
+        self.ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut cx = harness.cx();
                 let actions = tests_list(ui, cx.model, report, &mut cx.state.tests_list);

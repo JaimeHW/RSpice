@@ -34,11 +34,12 @@ pub(crate) fn context_menu<R>(
 #[cfg(test)]
 mod tests {
     use super::context_menu;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A focused plot area and its menu, one frame: whether the menu drew.
     fn plot_frame(ctx: &egui::Context, focus: bool) -> bool {
         let mut shown = false;
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

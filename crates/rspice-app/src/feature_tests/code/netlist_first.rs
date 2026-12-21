@@ -13,6 +13,7 @@ use rspice_app_code::workbench::documents::netlist_document::{
 use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
 use rspice_app_state::state::DeckId;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const DECK: &str = "Precision front-end bench\n\
     * differential input stage\n\
@@ -118,7 +119,7 @@ fn painted_text(size: Vec2, mut pass: impl FnMut(&mut Ui)) -> Vec<String> {
     let mut shapes = Vec::new();
     for _ in 0..2 {
         shapes = ctx
-            .run_ui(
+            .run_headless(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()

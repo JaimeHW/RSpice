@@ -13,6 +13,7 @@ use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
     DesignVariable, DesignVariableQuantity, SavedOutput, SavedOutputCompatibility,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// One setup page, rendered with its controls announced so a test can press
 /// the same button an engineer presses.
@@ -48,7 +49,7 @@ impl Registry {
 
     fn pass(&mut self, events: Vec<egui::Event>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

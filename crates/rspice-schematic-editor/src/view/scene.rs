@@ -868,6 +868,7 @@ mod hover_tests {
         component::Component, component_type::ComponentType, document::SchematicDocument,
         rotation::Rotation,
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Every shape a scene paints, in paint order.
     fn paint(
@@ -887,7 +888,7 @@ mod hover_tests {
         let ctx = egui::Context::default();
         // Instance labels lay out text, which needs the fonts a first pass
         // loads.
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
         let painter = Painter::new(
             ctx,

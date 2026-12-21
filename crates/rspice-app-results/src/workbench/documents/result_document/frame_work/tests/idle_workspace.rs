@@ -3,6 +3,7 @@
 //! Neither digests the netlist or a run again until one of them changes.
 
 use rspice_results::waveform::column_work::ColumnWork;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::super::super::{ResultsTestHost, create_document, persistent_document};
 use super::super::{DatasetWalk, WorkCounts};
@@ -247,7 +248,7 @@ fn workspace_frame(
     use crate::workbench::documents::result_document::document_edit::compare::compare_availability;
 
     let mut run_details = None;
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

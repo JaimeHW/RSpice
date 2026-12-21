@@ -5,6 +5,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::{Role, Toggled, TreeUpdate};
@@ -31,7 +32,7 @@ impl Window {
     fn frame(&mut self) -> egui::FullOutput {
         self.time += 0.1;
         let (app, frame) = (&mut self.app, &mut self.frame);
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
                 time: Some(self.time),

@@ -7,6 +7,7 @@ use rspice_app_design::schematic::view::mobile_controls::{operation_live, show};
 use rspice_app_design::workbench::app::dialogs::selection::commands::duplicate_schematic_selection_at;
 use rspice_app_state::state::{ComponentType, Point, SchematicState, Tool};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A Design workspace under a finger: the canvas and the strip, drawn as the
 /// design surface draws them.
@@ -95,7 +96,7 @@ impl Finger {
             ..Default::default()
         };
         eframe::App::raw_input_hook(app, ctx, &mut input);
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             app.state.reconcile_schematic_drag(ui.ctx(), false);
             *canvas = ui.available_rect_before_wrap();
             rspice_app_design::schematic::view::render_schematic_view(

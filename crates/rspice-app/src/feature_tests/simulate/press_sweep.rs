@@ -78,6 +78,7 @@
 //! every press still starts from a fixture nothing else has touched.
 
 use super::workflow_dialogs;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -211,7 +212,7 @@ impl Sweep {
     /// One rendered pass: what it published, and what could be observed of it.
     fn pass(&mut self, events: Vec<egui::Event>) -> (Observation, Vec<(NodeId, Node)>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -16,6 +16,7 @@ use rspice_results::result_presentation::{
     ResultArtifactPresentationKey, SourceWaveformPresentationKey,
 };
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn result_navigator_app() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
@@ -704,7 +705,7 @@ fn the_artifact_menu_opens_from_the_keyboard_on_the_focused_row() {
     // A closure over the app rather than a helper handed it, so the frame
     // harness costs the whole-application-access ratchet nothing.
     let mut browser_output = |events: Vec<egui::Event>| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -821,7 +822,7 @@ fn navigator_painted_lines(width: f32, mut app: RSpiceApp) -> Vec<(String, egui:
         )),
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {

@@ -4,6 +4,7 @@ use crate::workbench::app::RSpiceApp;
 use egui::Context;
 use rspice_app_design::workbench::app::dialogs::placement::design_note::tests as dialog;
 use rspice_app_design::workbench::app::schematic::edit_authority::schematic_editor_request_source;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the dialog as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -20,7 +21,7 @@ fn opening_input_reaches_design_note_text() {
     app.state.design.design_note.open(source);
     // The form asks for the caret once its rows exist, so the frame that
     // builds them is the frame before the one that can be typed into.
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -30,7 +31,7 @@ fn opening_input_reaches_design_note_text() {
         },
         |ctx| render(&mut app, ctx),
     );
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

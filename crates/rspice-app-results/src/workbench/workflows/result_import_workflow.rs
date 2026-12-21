@@ -2232,6 +2232,7 @@ pub fn poll_browser_result_dataset_import(state: &mut ResultsParts<'_>) -> bool 
 mod tests {
     use super::*;
     use crate::workbench::documents::result_document::test_host::ResultsTestHost;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A refused file says why in a notice that offers its Console line, as
     /// a failed export does. The reason went to the Console alone, so the
@@ -2292,7 +2293,7 @@ mod tests {
         events: Vec<egui::Event>,
         label: &str,
     ) -> Option<egui::Rect> {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, BROWSER_SCREEN)),
                 events,
@@ -2319,7 +2320,7 @@ mod tests {
 
     /// Draw the import dialog once; the nodes the frame published.
     fn frame_nodes(ctx: &egui::Context, state: &mut ResultsTestHost) -> Vec<egui::accesskit::Node> {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, BROWSER_SCREEN)),
                 ..Default::default()

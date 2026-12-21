@@ -5,6 +5,7 @@ use crate::workbench::app_state::AppState;
 use egui::Context;
 use rspice_app_design::workbench::app::dialogs::visibility_options::*;
 use rspice_app_state::state::SchematicParameterLabelVisibility;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the dialog as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -39,7 +40,7 @@ fn one_display_options_dialog_owns_visibility_and_sheet_layers() {
     // what every pass published.
     let mut labels = String::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ui| {
             render(&mut app, ui.ctx());
         });
         if let Some(update) = output.platform_output.accesskit_update {

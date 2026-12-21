@@ -706,6 +706,7 @@ fn toast_contents(ui: &mut Ui, toast: &Toast, large_targets: bool) -> ToastOutco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     #[test]
     fn titled_toasts_replace_only_the_matching_visible_tone_and_title() {
@@ -839,7 +840,7 @@ mod tests {
             ..Default::default()
         };
         input.viewports.insert(egui::ViewportId::ROOT, viewport);
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             let _ = toasts.show(ui.ctx(), 24.0, false);
         })
     }

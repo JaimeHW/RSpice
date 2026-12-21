@@ -1,3 +1,4 @@
+use crate::raster::HeadlessContext as _;
 use egui::{Context, Event, FontId, Id, Key, Modifiers, PointerButton, RawInput, TextEdit, pos2};
 
 use super::*;
@@ -46,7 +47,7 @@ impl Field {
             ..
         } = self;
         *time += 1.0 / 60.0;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
                 time: Some(*time),
@@ -298,7 +299,7 @@ fn wrapped_rows_hold_the_characters_and_line_breaks_of_the_logical_rows() {
     crate::Theme::default().apply(&ctx);
     let mut laid = None;
     for _ in 0..2 {
-        let _ = ctx.run_ui(RawInput::default(), |ui| {
+        let _ = ctx.run_headless(RawInput::default(), |ui| {
             laid = ui.fonts_mut(|fonts| {
                 edit_layout(
                     fonts,
@@ -339,7 +340,7 @@ fn wrapped_rows_hold_the_characters_and_line_breaks_of_the_logical_rows() {
 fn text_without_right_to_left_characters_keeps_egui_s_editor() {
     let ctx = Context::default();
     crate::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    let _ = ctx.run_headless(RawInput::default(), |ui| {
         assert!(
             ReadingOrderEdit::new(ui, "R1 4.7 kΩ", FontSelection::Default, None, false).is_none()
         );

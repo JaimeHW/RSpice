@@ -3,6 +3,7 @@
 //! defined in the visible readout.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A trace that repeats has its period and frequency read with its other
 /// readings, as `period()` and `freq()` read them, and each reading of a
@@ -401,7 +402,7 @@ fn a_measurement_row_names_its_trace_as_drawn() {
     // after it arrives.
     let mut painted = Vec::new();
     let shown = (0..3_000).any(|_| {
-        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 readout::right_panel(ui, &mut state.results_parts());
             });

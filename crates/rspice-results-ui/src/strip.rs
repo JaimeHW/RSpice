@@ -942,6 +942,7 @@ fn legend_chip(ui: &mut Ui, chip: &LegendChip<'_>) -> (egui::Response, egui::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Two strips drawn one above the other in one parent, as a pane's stack
     /// draws two analyses, keep their legends' scroll positions apart. Named
@@ -960,8 +961,9 @@ mod tests {
         rspice_ui_kit::Theme::default().apply(&ctx);
         let mut output = None;
         for _ in 0..2 {
-            output = Some(
-                ctx.run_ui(rspice_ui_kit::raster::display_input(SIZE, 1.0), |ui| {
+            output = Some(ctx.run_headless(
+                rspice_ui_kit::raster::display_input(SIZE, 1.0),
+                |ui| {
                     for analysis in ["tran", "ac"] {
                         ui.allocate_ui_with_layout(
                             vec2(SIZE.x, 40.0),
@@ -973,8 +975,8 @@ mod tests {
                             },
                         );
                     }
-                }),
-            );
+                },
+            ));
         }
         let output = output.expect("a frame ran");
         let texts = rspice_ui_kit::raster::text_contrasts(&ctx, SIZE, &output);

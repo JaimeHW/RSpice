@@ -5,6 +5,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::Path;
 
 use crate::workbench::RSpiceApp;
@@ -17,7 +18,7 @@ use super::recovery_frames::offscreen;
 /// One whole application frame with `file` dropped on it.
 fn drop_on(app: &mut RSpiceApp, file: egui::DroppedFile) {
     let ctx = offscreen();
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

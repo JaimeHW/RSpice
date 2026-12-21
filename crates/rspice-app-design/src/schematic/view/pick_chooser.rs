@@ -443,6 +443,7 @@ fn first_words(text: &str, kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn cycle(index: usize) -> PickCycle {
         PickCycle {
@@ -494,7 +495,7 @@ mod tests {
     /// long-click watcher.
     fn frame(ctx: &Context, time: f64, events: Vec<egui::Event>) -> Option<Pos2> {
         let mut released = None;
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 time: Some(time),
                 events,

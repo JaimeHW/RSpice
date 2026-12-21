@@ -7,6 +7,7 @@
 //! becomes a vertex at infinity and takes the whole draw call with it.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A run that failed to converge — or an expression that divided by zero —
 /// retains exactly this: empty vectors, ragged x/y pairs, NaN, ±inf, a lone
@@ -102,7 +103,7 @@ fn draw_and_tessellate(state: &mut ResultsTestHost, sheet: fn(&mut Ui, &mut Resu
     // Two frames: the first builds the model and derived caches, the second
     // is the cached path the user actually spends their time in.
     for _ in 0..2 {
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| sheet(ui, &mut state.results_parts()));
         });
         for primitive in ctx.tessellate(output.shapes, output.pixels_per_point) {

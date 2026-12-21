@@ -10,6 +10,7 @@
 use super::stage::show_on_stage;
 use egui::{Rect, vec2};
 use rspice_app_simulate::workbench::surfaces::simulate::{page_outputs, page_runset};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_state::product::ContentDigest;
@@ -44,7 +45,7 @@ fn render_with(page: SimulationPage, width: f32, seed: impl FnOnce(&mut AppState
     let mut app = RSpiceApp::test_instance();
     app.state.simulate.simulation_page = page;
     seed(&mut app.state);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,

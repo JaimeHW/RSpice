@@ -1001,6 +1001,7 @@ fn previous_char_boundary(source: &str, mut byte: usize) -> usize {
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn caret(position: usize) -> ByteSelection {
         ByteSelection {
@@ -1297,7 +1298,7 @@ mod tests {
         queue_go_to_line(&context, editor_id);
         let mut accepted = None;
         for _ in 0..3 {
-            let _ = context.run_ui(input(Vec::new()), |ui| {
+            let _ = context.run_headless(input(Vec::new()), |ui| {
                 accepted = show_go_to_line(ui, editor_id, || line_count_of(source), english());
             });
         }
@@ -1323,7 +1324,7 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         };
-        let _ = context.run_ui(input(vec![enter]), |ui| {
+        let _ = context.run_headless(input(vec![enter]), |ui| {
             accepted = show_go_to_line(ui, editor_id, || line_count_of(source), english());
         });
         assert_eq!(accepted, Some(3));

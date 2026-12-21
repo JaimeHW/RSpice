@@ -189,6 +189,7 @@ fn neighbour(options: &[ViewOption<'_>], from: usize, forward: bool) -> Option<u
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     const OPTIONS: [ViewOption<'static>; 3] = [
         ViewOption {
@@ -211,7 +212,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
                 ..Default::default()

@@ -9,6 +9,7 @@ use rspice_app_state::state::command_catalog::CommandPlatform;
 use rspice_app_workbench::workbench::chrome::title_bar::application_menus::{
     access_key_index, access_keys_apply,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Rows that go without an access key, each because its menu has no letter
 /// left to give it (see the menu's own note): a command's row by its id, a
@@ -78,7 +79,7 @@ impl Bar {
             ..Default::default()
         };
         let app = &mut self.app;
-        self.ctx.run_ui(input, |ui| {
+        self.ctx.run_headless(input, |ui| {
             app.handle_shortcuts(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| {
                 menus(ui, app, MenuProjection::All, 35.0);

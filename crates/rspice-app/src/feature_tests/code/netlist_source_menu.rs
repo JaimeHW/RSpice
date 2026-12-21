@@ -16,6 +16,7 @@ use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::{
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 use rspice_app_workbench::workbench::framework::feature::Feature;
 use rspice_app_workbench::workbench::framework::host::Host;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The commands the source feature declares its menus read are the source
 /// editor menu's, in its order.
@@ -79,7 +80,7 @@ fn deck_page(page: DeckPage, project_open: bool) -> RSpiceApp {
 fn draw(app: &mut RSpiceApp) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(Default::default(), |ui| {
+    let _ = ctx.run_headless(Default::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             show_prepared(ui, &mut features::cx_with_menu_answers(app, |_| false));
         });
@@ -154,7 +155,7 @@ fn page_frame(ctx: &egui::Context, app: &mut RSpiceApp, events: Vec<egui::Event>
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             show_prepared(ui, &mut features::cx_with_menu_answers(app, |_| false));
         });

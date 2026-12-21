@@ -8,6 +8,8 @@ use crate::workbench::RSpiceApp;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::inspector::*;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The inspector dock's header names its panel to assistive technology:
 /// Design's as its two pages' tabs with the inspector current, every other
@@ -23,7 +25,7 @@ fn inspector_header_exposes_its_workspace_heading() {
         ctx.enable_accesskit();
         let mut app = RSpiceApp::test_instance();
         app.state.workbench.activate(workspace);
-        ctx.run_ui(Default::default(), |ctx| {
+        ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(312.0);
                 header(ui, &mut app, crate::feature_tests::dock_header_height());

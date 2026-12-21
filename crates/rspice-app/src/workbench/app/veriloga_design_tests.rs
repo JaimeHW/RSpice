@@ -10,6 +10,7 @@ use rspice_app_state::state::{
     ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const LIBRARY: &str = "behavioral";
 
@@ -94,7 +95,7 @@ pub(crate) fn frame_with(
     size: egui::Vec2,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,

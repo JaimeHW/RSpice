@@ -1,6 +1,7 @@
 //! The strip's geometry, latches and request routing, through real frames.
 use super::*;
 use egui::accesskit;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn source() -> EditorRequestSource {
     EditorRequestSource {
@@ -40,7 +41,7 @@ fn frame(
     requested: &mut Option<MobileCanvasRequest>,
 ) -> Strip {
     let source = source();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
             events,
@@ -171,7 +172,7 @@ fn requests_keep_the_pressed_document_and_honor_disabled_controls() {
             } else {
                 Vec::new()
             };
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
                         egui::Pos2::ZERO,

@@ -12,6 +12,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::console::CONSOLE_BODY_PADDING_TOP;
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The RC low-pass example's project, on its own short transient, the
 /// session settled on it.
@@ -2478,7 +2479,7 @@ fn host_the_plot_window_natively(user: &mut User) -> Typed {
                 ..Default::default()
             },
         );
-        let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        let _ = ctx.run_headless(input, |ui| (viewport.viewport_ui_cb)(ui));
     });
     user.settle();
     typed

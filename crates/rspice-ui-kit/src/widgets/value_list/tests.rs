@@ -1,6 +1,7 @@
 //! The list's keys, its paste and its height.
 
 use super::{ValueList, pasted_values};
+use crate::raster::HeadlessContext as _;
 use crate::widgets::CanvasEntry;
 use egui::{Context, Event, Id, Key, Modifiers};
 
@@ -37,7 +38,7 @@ impl Card {
             caret,
             finished,
         } = self;
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

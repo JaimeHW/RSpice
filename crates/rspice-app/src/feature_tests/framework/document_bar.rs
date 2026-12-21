@@ -12,6 +12,8 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::document_bar::*;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn multi_document_netlist_state() -> AppState {
     let mut state = AppState::default();
@@ -338,7 +340,7 @@ fn strip_frame_across(
     width: f32,
 ) -> egui::FullOutput {
     let size = egui::vec2(width, 900.0);
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,

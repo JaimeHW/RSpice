@@ -6,6 +6,7 @@
 
 use super::lanes::{FRAME, verticals, well};
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Two milliseconds of a core driven through its loop: the field H in A/m,
 /// which runs 0 to 400 between 1 and 1.5 ms and −400 to 400 over the whole
@@ -55,7 +56,7 @@ fn frame_of(
         events,
         ..Default::default()
     };
-    ctx.run_ui(input, |ui| {
+    ctx.run_headless(input, |ui| {
         well(ui);
         show(ui, &mut state.results_parts());
     })

@@ -7,6 +7,7 @@ use crate::workbench::text_editor::text_editor_commands::{
     line_count_of, queue_caret_position, queue_go_to_line, queue_reveal_line,
     queue_source_editor_request, show_go_to_line, take_reveal_line,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const SCREEN: Vec2 = Vec2::new(900.0, 600.0);
 const EDITOR: Vec2 = Vec2::new(600.0, 340.0);
@@ -66,7 +67,7 @@ impl Bench {
         let (id, editable) = (self.id, self.editable);
         let source = &mut self.source;
         let mut shown = None;
-        let output = self.context.run_ui(input, |ui| {
+        let output = self.context.run_headless(input, |ui| {
             let _ = ui.button("Above");
             ui.horizontal(|ui| {
                 let _ = ui.button("Left");
@@ -559,7 +560,7 @@ fn go_to_line_proposes_the_caret_line() {
     };
     let mut accepted = None;
     for _ in 0..3 {
-        let _ = bench.context.run_ui(input(Vec::new()), |ui| {
+        let _ = bench.context.run_headless(input(Vec::new()), |ui| {
             accepted = show_go_to_line(
                 ui,
                 id,
@@ -577,7 +578,7 @@ fn go_to_line_proposes_the_caret_line() {
         repeat: false,
         modifiers: Modifiers::NONE,
     };
-    let _ = bench.context.run_ui(input(vec![enter]), |ui| {
+    let _ = bench.context.run_headless(input(vec![enter]), |ui| {
         accepted = show_go_to_line(
             ui,
             id,
@@ -625,7 +626,7 @@ fn a_jump_to_a_line_and_column_lands_the_caret_in_view() {
     // A revealed line lands the same way, at its start.
     queue_reveal_line(&bench.context, bench.id, 40);
     let (id, source) = (bench.id, bench.source.to_string());
-    let _ = bench.context.run_ui(
+    let _ = bench.context.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
             time: Some(bench.time),

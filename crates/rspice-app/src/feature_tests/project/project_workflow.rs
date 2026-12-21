@@ -6,6 +6,8 @@ use rspice_app_workbench::workbench::app::dialogs::confirmation_state::Confirmat
 use rspice_results_ui::bode::BodeData;
 use rspice_results_ui::eye_diagram::{EyeData, EyeTrace};
 use rspice_results_ui::fft::{FftData, window::WindowFunction};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::Path;
 
 use crate::workbench::app::project_transactions::apply_loaded_project;
@@ -1397,7 +1399,7 @@ fn pack_with_unsaved_changes_offers_save_and_pack_in_one_prompt() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut painted = Vec::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

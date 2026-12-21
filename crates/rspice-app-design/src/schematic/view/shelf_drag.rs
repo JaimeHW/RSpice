@@ -506,6 +506,7 @@ mod tests {
     use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
     use egui::{Context, Event, Id, RawInput, Rect, Sense, pos2, vec2};
     use rspice_design::connectivity::extract_with_hierarchy;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn placement_key_input(key: Key, modifiers: Modifiers) -> RawInput {
         RawInput {
@@ -528,7 +529,7 @@ mod tests {
         shelf_drag_over_canvas: bool,
     ) -> (bool, bool) {
         let mut outcome = (false, false);
-        let _ = ctx.run_ui(input, |root| {
+        let _ = ctx.run_headless(input, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 // accessibility-pointer-shim: test-only placement canvas harness.
                 let response =
@@ -933,7 +934,7 @@ mod tests {
         state.model.schematic.session.editor.tool = Tool::Place(ComponentType::Capacitor);
 
         let mut handled = false;
-        let _ = ctx.run_ui(placement_key_input(Key::R, Modifiers::NONE), |ctx| {
+        let _ = ctx.run_headless(placement_key_input(Key::R, Modifiers::NONE), |ctx| {
             handled =
                 handle_pre_render_placement_transform(ctx, &mut canvas_parts(&mut state), true);
         });

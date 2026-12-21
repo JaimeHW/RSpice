@@ -3,6 +3,7 @@
 
 use rspice_results::result_presentation::ResultArtifactPresentationKey;
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
 use crate::workbench::documents::result_document::{
@@ -79,7 +80,7 @@ impl Browser {
             ..Default::default()
         };
         let mut run_details = None;
-        let output = ctx.run_ui(input, |ctx| {
+        let output = ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 results(ui, &mut host.results_parts(), &mut run_details);
             });

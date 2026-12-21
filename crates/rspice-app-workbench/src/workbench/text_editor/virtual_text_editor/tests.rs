@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::workbench::text_editor::text_editor_commands::queue_caret_char_index;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(super) fn test_style<'a>(
     edited: &'a std::collections::HashSet<usize>,
@@ -111,7 +112,7 @@ fn release_text_fidelity_matrix_preserves_large_unicode_ime_clipboard_and_paste_
         },
     ]);
     let context = egui::Context::default();
-    let output = context.run_ui(Default::default(), |ui| copy_selection(ui, &selected));
+    let output = context.run_headless(Default::default(), |ui| copy_selection(ui, &selected));
     let expected_copy = format!("{alpha}\r\n{beta}");
     assert!(output.platform_output.commands.iter().any(|command| {
         matches!(
@@ -136,7 +137,7 @@ fn release_text_fidelity_matrix_preserves_large_unicode_ime_clipboard_and_paste_
         tab_moves_focus: false,
         now: 0.0,
     };
-    let _ = context.run_ui(Default::default(), |ui| {
+    let _ = context.run_headless(Default::default(), |ui| {
         handle_event(
             ui,
             &mut session,
@@ -335,7 +336,7 @@ fn requested_line_unfolds_and_reveals_a_collapsed_target() {
     });
     let edited = std::collections::HashSet::new();
     let style = test_style(&edited);
-    let _ = context.run_ui(Default::default(), |ui| {
+    let _ = context.run_headless(Default::default(), |ui| {
         let _ = show_virtual_text_editor(
             ui,
             editor_id,
@@ -489,7 +490,7 @@ fn widget_lays_out_only_a_bounded_large_document_viewport() {
         )),
         ..Default::default()
     };
-    let _ = context.run_ui(raw_input, |ui| {
+    let _ = context.run_headless(raw_input, |ui| {
         let output = show_virtual_text_editor(
             ui,
             egui::Id::new("large-editor-test"),
@@ -571,7 +572,7 @@ fn widget_exposes_active_line_read_only_and_diagnostic_context_to_accesskit() {
         ..Default::default()
     };
     let nodes = context
-        .run_ui(raw_input, |ui| {
+        .run_headless(raw_input, |ui| {
             let _ = show_virtual_text_editor(
                 ui,
                 egui::Id::new("accessible-editor-test"),
@@ -647,7 +648,7 @@ fn accessible_text_is_the_caret_line_and_three_lines_either_side() {
     let edited = std::collections::HashSet::new();
     let style = test_style(&edited);
     let nodes = context
-        .run_ui(
+        .run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -716,7 +717,7 @@ fn accesskit_active_line_payload_is_bounded_for_extreme_source_lines() {
     let edited = std::collections::HashSet::new();
     let style = test_style(&edited);
     let nodes = context
-        .run_ui(
+        .run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -784,7 +785,7 @@ fn accesskit_excerpt_geometry_tracks_the_real_horizontal_source_column() {
     let edited = std::collections::HashSet::new();
     let style = test_style(&edited);
     let nodes = context
-        .run_ui(
+        .run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -891,7 +892,7 @@ impl ScriptedEditor {
         let style = test_style(&edited);
         let (id, syntax, source) = (self.id, self.syntax, &mut self.source);
         let mut frame = None;
-        let _ = self.context.run_ui(input, |ui| {
+        let _ = self.context.run_headless(input, |ui| {
             let output = show_virtual_text_editor(
                 ui,
                 id,
@@ -1424,7 +1425,7 @@ fn drawn_view(
         )),
         ..Default::default()
     };
-    let _ = context.run_ui(raw_input, |ui| {
+    let _ = context.run_headless(raw_input, |ui| {
         let output = show_virtual_text_editor(
             ui,
             id,

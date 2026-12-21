@@ -10,6 +10,7 @@ use rspice_app_design::workbench::app::dialogs::placement::pin_port::*;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::Tool;
 use rspice_app_state::state::{Point, PortDirection, PortDiscipline, PortSignalType};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the form as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -151,8 +152,8 @@ fn enter_arms_the_whole_sequence_without_touching_the_document() {
     app.state.design.pin_port.fields.signal_type = PortSignalType::Logic;
     app.state.design.pin_port.fields.discipline = PortDiscipline::Logic;
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
 
@@ -202,8 +203,8 @@ fn reopening_while_armed_offers_the_remaining_names() {
     app.state.design.pin_port.fields.discipline_touched = true;
     app.state.design.pin_port.fields.discipline = PortDiscipline::Wreal;
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
     app.state
@@ -241,8 +242,8 @@ fn the_prefill_is_empty_until_a_batch_has_been_armed() {
     assert_eq!(app.state.design.pin_port.fields.names, "");
 
     app.state.design.pin_port.fields.names = "BIAS".to_owned();
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
     app.state.model.schematic.cancel_tool();
@@ -302,7 +303,7 @@ fn a_blocked_form_never_arms_on_enter() {
             .bootstrap_for_cell_view(&master.key(), "Sheet 1", [])
             .unwrap();
         open_with(&mut app.state, "EN");
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
         match change {
             "document" => app.state.model.active_schematic_epoch += 1,
             "design" => app.state.model.design_execution_epoch += 1,
@@ -350,7 +351,7 @@ fn a_blocked_form_never_arms_on_enter() {
             DOCUMENT_CHANGED
         };
         assert_eq!(draft(&app.state), Draft::Blocked(expected), "{change}");
-        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+        let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
             render(&mut app, ctx)
         });
 
@@ -384,8 +385,8 @@ fn escape_closes_the_form_at_once() {
     let mut app = RSpiceApp::test_instance();
     open_with(&mut app.state, "INP INN");
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render(&mut app, ctx)
     });
 

@@ -2,6 +2,7 @@
 //! and on a configured hierarchy, and how often it resolves the design.
 
 use egui::Color32;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::examples::hierarchy_reference;
@@ -110,7 +111,7 @@ fn frame(app: &mut RSpiceApp, width: f32) -> Frame {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

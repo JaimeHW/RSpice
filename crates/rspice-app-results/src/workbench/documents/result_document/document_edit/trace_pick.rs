@@ -40,6 +40,7 @@ mod tests {
     use rspice_results::calculator::catalogue;
     use rspice_results_ui::document_dialogs::measurement::MeasurementDraft;
     use rspice_results_ui::session::TracePick;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
     use crate::workbench::documents::result_document::{ResultsTestHost, waves};
@@ -59,7 +60,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ctx| {
+        ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 waves::show(ui, &mut host.results_parts());
             });

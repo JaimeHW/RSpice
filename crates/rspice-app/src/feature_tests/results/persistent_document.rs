@@ -26,6 +26,7 @@ use rspice_app_state::state::SimulationRunLifecycle;
 use rspice_app_state::state::{
     AnalysisResult, AnalysisResultProvenance, AnalysisType, SimulationRun,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A document that follows the newest run of one authored analysis, plus
 /// the identities a second run needs to be a candidate for it.
@@ -645,7 +646,7 @@ pub(crate) fn drive_frame(body: impl FnMut(&mut Ui)) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut body = body;
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| body(ui));
+    let _ = ctx.run_headless(egui::RawInput::default(), |ui| body(ui));
 }
 
 /// Re-selecting the binding a persistent pane already holds must be inert.
@@ -1517,7 +1518,7 @@ fn document_frame(app: &mut RSpiceApp, document_id: ResultDocumentId, time: f64)
         time: Some(time),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         super::with_surface_parts(app, |state, run_controller| {
             rspice_app_results::workbench::documents::result_document::show_persistent_document(
                 ui,

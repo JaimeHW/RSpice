@@ -17,6 +17,7 @@ use rspice_app_state::state::DeckId;
 use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::fs;
 
 const A: &str = "* a\n.lib models.inc tt\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n";
@@ -60,7 +61,7 @@ fn checked(app: &mut RSpiceApp) {
     let ctx = themed_context();
     frame(&ctx, app, DESKTOP);
     for time in [100.0, 100.5, 101.0] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 time: Some(time),

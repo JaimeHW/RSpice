@@ -7,13 +7,14 @@ use egui::Context;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_workbench::workbench::app::dialogs::confirmation::*;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn render_close_review(app: &mut RSpiceApp, size: egui::Vec2) -> egui::FullOutput {
     let ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut output = None;
     for _ in 0..3 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()

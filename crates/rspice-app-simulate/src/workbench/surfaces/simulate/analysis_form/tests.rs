@@ -17,6 +17,8 @@ use super::transfer_function::XF_FIELD_LABELS;
 #[cfg(not(target_arch = "wasm32"))]
 use super::transfer_function::XF_INFER_LABEL;
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -179,7 +181,7 @@ fn render_analysis_form_knowing(
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let mut height = 0.0;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -673,7 +675,7 @@ fn xf_form_frames(
     ctx.enable_accesskit();
 
     let pass = |draft: &mut AnalysisDraft, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

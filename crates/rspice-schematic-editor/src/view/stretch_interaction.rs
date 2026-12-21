@@ -367,6 +367,7 @@ pub fn stretch_delta_for_policy(
 mod tests {
     use super::*;
     use rspice_design::schematic::wire::Wire;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     #[test]
     fn target_resolution_is_limited_to_the_frozen_selection() {
         let mut document = SchematicDocument::default();
@@ -502,7 +503,7 @@ mod tests {
             let snap = SnapEngine::default();
             let mut frame = |events: Vec<egui::Event>| {
                 let mut commit = false;
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,

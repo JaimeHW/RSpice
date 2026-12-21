@@ -541,9 +541,10 @@ mod tests {
         };
         let mut update = None;
         for _ in 0..2 {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let _ = table(ui, &[], &mut draft);
             });
+            output.textures_delta.clear();
             update = output.platform_output.accesskit_update;
         }
         // The update lists its nodes in no set order.

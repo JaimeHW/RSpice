@@ -68,6 +68,7 @@ mod tests {
         FamilyMemberId, FamilyMemberMeasurements, MonteCarloVariableMetadata, SimulationRun,
         SpecEntry, SpecPointScope,
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn population_analysis(trials: usize) -> AnalysisResult {
         let members = (0..trials)
             .map(|index| {
@@ -168,7 +169,7 @@ mod tests {
         let egui = egui::Context::default();
         crate::ui::Theme::default().apply(&egui);
         egui.enable_accesskit();
-        let output = egui.run_ui(
+        let output = egui.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -210,7 +211,7 @@ mod tests {
         results.session.plot_view_mut(viewer, 0).y = Some((-5.0, 5.0));
         let egui = egui::Context::default();
         crate::ui::Theme::default().apply(&egui);
-        let _ = egui.run_ui(
+        let _ = egui.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

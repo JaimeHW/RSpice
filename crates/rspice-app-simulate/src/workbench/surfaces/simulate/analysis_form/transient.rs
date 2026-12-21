@@ -435,6 +435,7 @@ fn continue_from(setup: &mut TranSetup, states: Vec<crate::product::ContentDiges
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A simulation holding one imported checkpoint of a small RC transient,
     /// imported as `name`.
@@ -484,7 +485,7 @@ mod tests {
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let pass = |setup: &mut TranSetup, events: Vec<egui::Event>| {
-            ctx.run_ui(
+            ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

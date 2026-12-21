@@ -5,6 +5,7 @@
 use super::*;
 use crate::workbench::code::tests::{SourceHarness, harness};
 use rspice_core::abort_signal::NoAbort;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The editor drawn over the parts of `state` it reads.
 fn show_state(ui: &mut Ui, harness: &mut SourceHarness) -> egui::Response {
@@ -198,7 +199,7 @@ fn completion_reaches_a_document_that_has_content_in_it() {
     // Frame one builds the model and takes focus; the caret request is
     // applied on the frame after, which is when an anchor exists.
     for frame in 0..3 {
-        let _ = context.clone().run_ui(input.clone(), |ui| {
+        let _ = context.clone().run_headless(input.clone(), |ui| {
             if frame == 0 {
                 let editor_id = editor_id_in(&harness.model, &harness.state.netlist);
                 ui.ctx()
@@ -1350,7 +1351,7 @@ fn the_netlist_editor_draws_at_the_preferred_text_size() {
     crate::workbench::text_editor::editor_font::publish(&context, 18.0);
     let mut output = None;
     for _ in 0..3 {
-        output = Some(context.run_ui(
+        output = Some(context.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1403,7 +1404,7 @@ fn the_netlist_editor_keeps_its_keys_and_its_caret_in_view() {
             events,
             ..Default::default()
         };
-        context.run_ui(input, |ui| {
+        context.run_headless(input, |ui| {
             let _ = ui.button("Before");
             show_state(ui, harness);
         })
@@ -1473,7 +1474,7 @@ fn drawn_deck(
         ..Default::default()
     };
     for frame in 0..frames {
-        let _ = context.clone().run_ui(input.clone(), |ui| {
+        let _ = context.clone().run_headless(input.clone(), |ui| {
             let editor_id = editor_id_in(&harness.model, &harness.state.netlist);
             each(frame, ui.ctx(), editor_id);
             show_state(ui, &mut harness);
@@ -1731,7 +1732,7 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
         ..Default::default()
     };
     let frame = |harness: &mut SourceHarness| {
-        let _ = context.clone().run_ui(input.clone(), |ui| {
+        let _ = context.clone().run_headless(input.clone(), |ui| {
             release_closed_editors(
                 ui.ctx(),
                 &open_editor_ids_in(
@@ -2008,7 +2009,7 @@ fn the_deck_shows_at_once_and_its_findings_once_the_check_reports() {
         )),
         ..Default::default()
     };
-    let _ = context.clone().run_ui(input.clone(), |ui| {
+    let _ = context.clone().run_headless(input.clone(), |ui| {
         show_state(ui, &mut harness);
     });
     let editor = editor_id_in(&harness.model, &harness.state.netlist);
@@ -2020,7 +2021,7 @@ fn the_deck_shows_at_once_and_its_findings_once_the_check_reports() {
     );
 
     harness.state.netlist.live_check.wait();
-    let _ = context.clone().run_ui(input, |ui| {
+    let _ = context.clone().run_headless(input, |ui| {
         show_state(ui, &mut harness);
     });
     assert_eq!(

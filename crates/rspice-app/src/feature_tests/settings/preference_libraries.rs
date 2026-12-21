@@ -4,11 +4,12 @@ use crate::feature_tests::settings::preferences_dialogs;
 use crate::workbench::app_state::AppState;
 use egui::vec2;
 use rspice_app_settings::workbench::app::dialogs::preferences::preference_pages::libraries::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 type Nodes = Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>;
 
 fn frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Nodes {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -125,7 +126,7 @@ fn a_folder_this_machine_lacks_is_marked_missing() {
         .set_folders(KEY, vec![std::env::temp_dir(), gone])
         .expect("full paths");
     frame(&ctx, &mut state, Vec::new());
-    let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default()
             .show(ctx, |ui| section(ui, &mut preferences_dialogs(&mut state)));
     });

@@ -3,6 +3,7 @@
 //! is reshaped by its handles, and the canvas's context menu runs the same
 //! commands its keys do.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 use crate::feature_tests::design::symbol_actions_drawn::open_symbol;
@@ -73,7 +74,7 @@ impl Canvas {
             viewport,
             controls,
         } = self;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

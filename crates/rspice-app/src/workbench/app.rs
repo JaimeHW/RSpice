@@ -1376,6 +1376,7 @@ mod tests {
         UnresolvedBindingPolicy,
     };
     use rspice_design::drc::{DrcLocation, DrcResult, DrcSeverity, DrcViolation, DrcViolationType};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A frame in which the window's title-bar close was pressed, and the
     /// commands it sent the window.
@@ -1391,7 +1392,7 @@ mod tests {
             .collect(),
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| app.prepare_frame(ui.ctx()));
+        let mut output = ctx.run_headless(input, |ui| app.prepare_frame(ui.ctx()));
         output
             .viewport_output
             .remove(&egui::ViewportId::ROOT)
@@ -1520,7 +1521,7 @@ mod tests {
         impl Fixture {
             fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
                 let Self { ctx, app } = self;
-                ctx.run_ui(
+                ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,

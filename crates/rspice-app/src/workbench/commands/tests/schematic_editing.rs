@@ -9,6 +9,7 @@
 use super::*;
 use crate::workbench::commands::vocabulary::command_registry;
 use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn descend_requires_a_resolved_schematic_master() {
@@ -368,7 +369,7 @@ fn plain_r_turns_the_selection_while_move_carries_it() {
 
     let ctx = egui::Context::default();
     let mut handled = false;
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::R,

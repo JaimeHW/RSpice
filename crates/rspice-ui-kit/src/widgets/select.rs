@@ -1429,6 +1429,7 @@ fn matching_option(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     fn options() -> Vec<String> {
         ["Browser", "Comfortable", "Compact", "System"]
@@ -1448,7 +1449,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut popup = None;
         for _ in 0..3 {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

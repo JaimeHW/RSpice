@@ -10,6 +10,7 @@ use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
     PreflightIssue, PreflightRemediation, PreflightReport, PreparedPreflightContract,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn current_report(
     state: &crate::workbench::AppState,
@@ -109,7 +110,7 @@ fn frame_words(app: &mut RSpiceApp) -> String {
     let mut words = String::new();
     // A window is laid out on the frame it opens and painted on the next.
     for _ in 0..2 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

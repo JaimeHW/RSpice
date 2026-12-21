@@ -3,6 +3,7 @@
 //! the route history says.
 
 use egui::{Context, Rect, Vec2, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::session::project_transactions::{SafeModeStart, start_local_safe_mode};
@@ -117,7 +118,7 @@ fn painted_launcher_page(
     app.state.model.safe_mode.active = safe_mode;
     let mut output = None;
     for _ in 0..3 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
@@ -283,7 +284,7 @@ fn launcher_frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> (Placed, Placed) {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
             events,
@@ -467,7 +468,7 @@ fn the_launcher_lists_recent_projects_as_the_landing_does() {
     app.state.platform.recent_files = recents;
     let landing_ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&landing_ctx);
-    let output = landing_ctx.run_ui(
+    let output = landing_ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
             ..Default::default()

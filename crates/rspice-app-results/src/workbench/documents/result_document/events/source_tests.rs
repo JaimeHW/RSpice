@@ -1,6 +1,7 @@
 //! Event readers must resolve current evidence without losing an unchanged selection.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::state::{SimulationRunLifecycle, SimulationRunProvenance};
 
@@ -20,7 +21,7 @@ fn state_with(analysis: AnalysisResult) -> ResultsTestHost {
 fn paint(state: &mut ResultsTestHost, panel: bool) {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             if panel {
                 right_panel(ui, &mut state.results_parts());
@@ -44,7 +45,7 @@ fn panel_text(state: &mut ResultsTestHost) -> String {
     }
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -931,7 +932,7 @@ fn event_frame(
     state: &mut ResultsTestHost,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1152,7 +1153,7 @@ fn a_run_with_only_check_messages_has_the_events_sheet_as_its_messages() {
     state.results.results.session.viewer = ResultViewer::Events;
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

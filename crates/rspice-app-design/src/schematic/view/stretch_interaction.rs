@@ -198,6 +198,8 @@ pub mod tests {
     use crate::workbench::design::test_host::DesignTestHost;
     #[cfg(test)]
     use crate::workbench::design::test_host::{canvas_facts, canvas_parts};
+    #[cfg(test)]
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     pub fn selected_stretch_wire() -> DesignTestHost {
         selected_stretch_wire_in(DesignTestHost::default())
@@ -269,7 +271,7 @@ pub mod tests {
             } else {
                 Vec::new()
             };
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

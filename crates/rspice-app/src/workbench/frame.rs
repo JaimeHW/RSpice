@@ -1358,6 +1358,8 @@ mod tests {
     use super::*;
     use rspice_app_state::diagnostics::LogSource;
     use rspice_app_state::workbench::workspace::Workspace;
+    #[cfg(not(target_arch = "wasm32"))]
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Where the end of a run pressed on `workspace` lands, the reader still
     /// there or not, for a run that ended `lifecycle` holding one result per
@@ -1545,7 +1547,7 @@ mod tests {
         app.state
             .report_failure("Project save failed", "The disk is full.");
 
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2369,7 +2371,7 @@ mod tests {
         );
         assert_ne!(app.state.workbench.workspace, Workspace::Simulate);
 
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2419,7 +2421,7 @@ mod tests {
         ctx: &Context,
         toasts: &mut rspice_app_workbench::ui::widgets::Toasts,
     ) -> Vec<String> {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2560,7 +2562,7 @@ mod tests {
             },
         );
 
-        let output = ctx.run_ui(input, |ui| announce_run_completion(ui.ctx(), &mut app));
+        let output = ctx.run_headless(input, |ui| announce_run_completion(ui.ctx(), &mut app));
 
         let commands = output
             .viewport_output
@@ -2652,7 +2654,7 @@ mod tests {
                 },
             );
 
-            let _ = ctx.run_ui(input, |ui| announce_run_completion(ui.ctx(), &mut app));
+            let _ = ctx.run_headless(input, |ui| announce_run_completion(ui.ctx(), &mut app));
 
             let mut posted = posted.borrow().clone();
             posted.sort();

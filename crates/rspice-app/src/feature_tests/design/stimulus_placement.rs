@@ -5,6 +5,8 @@ use rspice_app_design::workbench::app::actions::stimulus_placement::arm_placemen
 use rspice_app_state::state::Tool;
 use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 use rspice_app_state::state::{ComponentType, Point};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn app_with_definition() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
@@ -171,7 +173,7 @@ fn a_stimulus_deleted_while_armed_is_not_placed_at_the_click() {
         }],
         Vec::new(),
     ] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(screen),
                 events,
@@ -244,7 +246,7 @@ fn click_canvas(app: &mut RSpiceApp, at: egui::Pos2) {
         vec![button(false)],
         Vec::new(),
     ] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(screen),
                 events,

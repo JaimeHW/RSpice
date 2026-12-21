@@ -109,6 +109,7 @@ mod tests {
     use rspice_results::sensitivity::{
         SensitivityBasisEvidence, SensitivityStudyEvidence, SensitivityStudyRow, SensitivityValue,
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
     use viewer::swept_evidence;
     pub(super) fn state_with(evidence: SensitivityStudyEvidence) -> ResultsTestHost {
         let mut state = ResultsTestHost::default();
@@ -201,7 +202,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -239,7 +240,7 @@ mod tests {
         let mut state = state_with(swept_evidence());
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

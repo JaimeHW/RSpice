@@ -1104,6 +1104,7 @@ mod tests {
     };
     use crate::workbench::documents::result_document::test_host::ResultsTestHost;
     use crate::workbench::state::Workspace;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// The form measures a stored trace a block at a time, as the calculator
     /// reads one: adding `max(V(out))` over a stored run read both of its
@@ -1377,7 +1378,7 @@ mod tests {
         let mut output = None;
         for _ in 0..4 {
             let input = rspice_ui_kit::raster::display_input(size, 2.0);
-            output = Some(ctx.run_ui(input, |ctx| {
+            output = Some(ctx.run_headless(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     super::super::super::persistent_document::show(
                         ui,
@@ -1475,7 +1476,7 @@ mod tests {
             let mut text = String::new();
             for _ in 0..3 {
                 let input = rspice_ui_kit::raster::display_input(egui::vec2(1100.0, 620.0), 1.0);
-                let output = ctx.run_ui(input, |ctx| {
+                let output = ctx.run_headless(input, |ctx| {
                     crate::workbench::documents::result_document::show_document_dialog(
                         ctx,
                         &mut host.results_parts(),

@@ -4,6 +4,7 @@
 //! costs in undo - a junction placed or removed is exactly one step, and an
 //! automatic marker is not a toggle target at all.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashSet;
 
 use super::*;
@@ -211,7 +212,7 @@ fn library_cell_placement_rejects_changed_context_or_permission_without_an_edit(
 fn with_test_ui(mut body: impl FnMut(&egui::Ui)) {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| body(ui));
     });
 }
@@ -952,7 +953,7 @@ fn stale_documentation_shape_authority_is_consumed_without_document_mutation() {
             if finish_polygon {
                 // Enter completes a polygon without going through the pointer-click gate.
                 let ctx = egui::Context::default();
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         events: vec![egui::Event::Key {
                             key: egui::Key::Enter,
@@ -1061,7 +1062,7 @@ fn focused_keyboard_cursor_places_exact_grid_resolved_shape_points() {
                 .collect(),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ctx| {
+        let _ = ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 // accessibility-pointer-shim: test-only canvas event harness.
                 let response = ui.interact(
@@ -1838,7 +1839,7 @@ fn net_label_text_bounds_are_a_first_class_pointer_target() {
     let symbol_context = SchematicSymbolContext::default();
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
     let viewport = pointer_viewport();
     let hit = rspice_schematic_editor::view::net_labels::hit_bounds(&ctx, &viewport, &label)
         .expect("visible label")

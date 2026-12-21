@@ -2,6 +2,7 @@
 //! draws, opened as its command opens it and drawn by the real frame through
 //! the feature's own context.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 mod armed_array_requests;
 mod armed_move_requests;
 mod armed_stretch_requests;
@@ -267,7 +268,7 @@ fn frame_nodes(app: &mut RSpiceApp) -> Vec<Node> {
     let mut frame = eframe::Frame::_new_kittest();
     let mut nodes = Vec::new();
     for pass in 1..=3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
                 time: Some(f64::from(pass) * 0.1),
@@ -527,7 +528,7 @@ fn a_descent_is_carried_out_in_the_frame_it_is_chosen() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut frame = eframe::Frame::_new_kittest();
     let mut run = |app: &mut RSpiceApp, time: f64, events: Vec<egui::Event>| {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
                 time: Some(time),

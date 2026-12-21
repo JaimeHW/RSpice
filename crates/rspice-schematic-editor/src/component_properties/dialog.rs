@@ -401,6 +401,7 @@ mod tests {
     use rspice_design::schematic::component::Component;
     use rspice_design::schematic::component_type::ComponentType;
     use rspice_design_model::Point;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     struct NoServices;
 
@@ -427,7 +428,7 @@ mod tests {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         let mut run = |events: Vec<egui::Event>| {
-            ctx.run_ui(
+            ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -544,7 +545,7 @@ mod tests {
         let mut run = |events: Vec<egui::Event>| {
             let mut result = ComponentPropertyDialogResult::None;
             let shapes = ctx
-                .run_ui(
+                .run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,

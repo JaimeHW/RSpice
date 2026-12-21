@@ -13,6 +13,7 @@ use rspice_app_state::state::DesignNote;
 use rspice_app_state::state::DesignNoteKind;
 use rspice_app_state::state::Point;
 use rspice_schematic_editor::object_properties::ObjectPropertiesDraft;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the dialog as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -117,7 +118,7 @@ fn retained_properties_reject_changed_context_without_committing() {
         };
         draft.declaration = "ADDR[7:0]".to_owned();
         app.state.design.object_properties.mark_edited();
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
         let cached = ctx
             .data(|data| {
                 data.get_temp::<CachedDraftResolution>(egui::Id::new(
@@ -222,7 +223,7 @@ fn retained_properties_reject_changed_context_without_committing() {
             .schematic
             .undo_description()
             .map(str::to_owned);
-        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+        let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
             render(&mut app, ctx)
         });
         assert!(app.state.design.object_properties.open, "{change}");
@@ -269,8 +270,8 @@ fn rendered_primary_revalidates_and_commits_one_undoable_bus_transaction() {
     draft.declaration = "ADDR<0:15>".to_owned();
     app.state.design.object_properties.mark_edited();
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
 
@@ -308,8 +309,8 @@ fn rendered_escape_leaves_without_a_second_question() {
     draft.declaration = "ADDR[7:0]".to_owned();
     app.state.design.object_properties.mark_edited();
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render(&mut app, ctx)
     });
 
@@ -356,7 +357,7 @@ fn accessibility_tree_exposes_modal_fields_and_actions() {
         .push(bus.clone());
     open_bus_dialog(&mut app, &bus);
 
-    let output = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let output = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
     let nodes = output
         .platform_output
         .accesskit_update

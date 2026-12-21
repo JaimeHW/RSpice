@@ -2,6 +2,7 @@
 //! inspector Simulate does not keep.
 
 use egui::Vec2;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::verify::raster::seed_monte_carlo;
@@ -54,7 +55,7 @@ fn simulate_pass(
             _ => {}
         }
     }
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

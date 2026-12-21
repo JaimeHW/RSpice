@@ -194,6 +194,7 @@ mod tests {
     use crate::workbench::RSpiceApp;
     use crate::workbench::commands::vocabulary::ShellCommand;
     use egui::{Context, OpenUrl, OutputCommand, Rect, pos2, vec2};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// One whole application frame with `events`; the pages it asked the
     /// platform to open. Generic over the app, so the helper is not a
@@ -202,7 +203,7 @@ mod tests {
         let ctx = Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         let mut frame = eframe::Frame::_new_kittest();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
                 time: Some(0.1),

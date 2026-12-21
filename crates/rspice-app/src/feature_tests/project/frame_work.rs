@@ -8,6 +8,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::PathBuf;
 
 use egui::Context;
@@ -371,7 +372,7 @@ fn a_library_added_since_the_last_frame_is_a_dependency() {
 
 /// One whole application frame on a screen of `size`.
 fn sized_frame(ctx: &Context, app: &mut RSpiceApp, size: egui::Vec2) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()

@@ -13,6 +13,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_schematic_editor::symbol_editor::session::SymbolSelection;
 use rspice_schematic_editor::view::coordinates::viewport_from_camera;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Half the side of the square the canvas marks a terminal with.
 const MARK_HALF_SIDE: f32 = 4.0;
@@ -620,7 +621,7 @@ impl Fixture {
             time,
             ..
         } = self;
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
                 events,

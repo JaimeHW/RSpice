@@ -7,6 +7,7 @@ use rspice_app_workbench::workbench::docks::{
 };
 use rspice_app_workbench::workbench::layout::LayoutSpec;
 use rspice_app_workbench::workbench::state::workbench_session::WorkbenchSession;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn responsive_and_reset_layouts_discard_egui_panel_memory() {
@@ -81,7 +82,7 @@ fn every_dock_keeps_the_size_it_was_dragged_to() {
         // its splitter, which egui centres on the dock's free edge.
         let mut frame = |events: Vec<egui::Event>| {
             let layout = LayoutSpec::resolve(SCREEN.x, SCREEN.y, &app.state.workbench);
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
                     events,

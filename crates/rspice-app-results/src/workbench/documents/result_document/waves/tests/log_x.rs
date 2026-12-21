@@ -4,6 +4,7 @@
 
 use super::*;
 use rspice_results_ui::waves::stack::log_x_refusal;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn strip_host(kind: AnalysisType, x: Vec<f64>) -> ResultsTestHost {
     let y: Vec<f64> = x.iter().map(|x| x * 2.0).collect();
@@ -47,7 +48,7 @@ fn x_log_toggle(state: &mut ResultsTestHost) -> Option<(bool, bool)> {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(Default::default(), |ctx| {
+    let output = ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::show_sheet_bar(ui, &mut state.results_parts(), None);
             show(ui, &mut state.results_parts());

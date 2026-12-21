@@ -1,5 +1,6 @@
 //! A menu's height against its rows, and its keyboard.
 
+use crate::raster::HeadlessContext as _;
 use egui::{
     CentralPanel, Context, Event, Id, Key, LayerId, Modifiers, Pos2, RawInput, Rect, Ui, pos2, vec2,
 };
@@ -33,7 +34,7 @@ fn menu_frame(ctx: &Context, rows: usize, room: f32) {
         screen_rect: Some(SCREEN),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         menu_popup_at(
             Id::new(POPUP),
             ui.ctx().clone(),
@@ -109,7 +110,7 @@ fn greyed_frame(ctx: &Context, events: Vec<Event>, open: &mut bool) -> (Rect, Re
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         CentralPanel::default().show(ui, |ui| {
             if *open {
                 menu_popup_at(
@@ -174,7 +175,7 @@ fn keyed_frame(ctx: &Context, events: Vec<Event>, open: &mut bool) -> (Option<us
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         CentralPanel::default().show(ui, |ui| {
             let response = ui.add(egui::Button::new("Field"));
             if *open {

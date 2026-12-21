@@ -270,6 +270,7 @@ pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// The catalogue window itself, driven one frame per keystroke.
     struct Catalogue {
@@ -309,7 +310,7 @@ mod tests {
                 shapes,
                 chosen,
             } = self;
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_400.0, 900.0))),
                     events,

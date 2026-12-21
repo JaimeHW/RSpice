@@ -1171,6 +1171,7 @@ mod tests {
         family_metadata::{AnalysisResultFamilyMetadata, MonteCarloVariableMetadata},
         specification::{PreparedSpecification, SpecEntry, SpecPointScope},
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn population_analysis(trials: usize) -> AnalysisResult {
         let samples: Vec<f64> = (0..trials)
             .map(|index| (index as f64 - trials as f64 / 2.0) / (trials as f64 / 2.0))
@@ -1398,7 +1399,7 @@ mod tests {
         rspice_ui_kit::Theme::default().apply(&ctx);
         let mut text = String::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 rspice_ui_kit::raster::display_input(egui::vec2(420.0, 2400.0), 1.0),
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {

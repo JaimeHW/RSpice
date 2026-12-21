@@ -5,6 +5,7 @@ use rspice_app_sheets::workbench::app::dialogs::drawing_sheet_preview::*;
 use rspice_app_state::state::{
     DrawingSheetFrameLayer, DrawingSheetFrameMark, SchematicSheetFormat,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn the_preview_letters_the_zones_the_sheet_model_letters() {
@@ -29,7 +30,7 @@ fn the_preview_letters_the_zones_the_sheet_model_letters() {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(6_000.0, 4_500.0))),
         ..Default::default()
     };
-    let output = egui::Context::default().run_ui(input, |ui| {
+    let output = egui::Context::default().run_headless(input, |ui| {
         drawing_sheet_preview(ui, &format, 4_000.0, "", None);
     });
     let lettered = output
@@ -66,7 +67,7 @@ fn the_preview_seats_the_projects_logo_in_its_title_block() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             drawing_sheet_preview(ui, &format, 560.0, "", logo);
         });
         let block_fill = DrawingSheetPalette::resolve(&Tokens::get(&ctx)).block;

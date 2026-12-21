@@ -12,6 +12,8 @@ use rspice_app_workbench::workbench::routing::navigation::BrowserHistoryEffect;
 use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
 use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
 use rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(crate) fn preferences_route() -> SurfaceRoute {
     SurfaceRoute::surface(SurfaceId::Preferences)
@@ -85,7 +87,7 @@ fn stale_retention_marker_cannot_orphan_preferences() {
     let ctx = Context::default();
     let mut app = test_app();
     app.state.settings.preferences_open = true;
-    let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
         preferences_dialogs(&mut app.state).render(ctx);
         app.after_contribution();
     });
@@ -108,7 +110,7 @@ fn route_loss_releases_idle_preferences_child_modals() {
         .workspace_layout_manager
         .open(rspice_app_state::workbench::preferences::WorkspacePreset::Engineering);
 
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         preferences_dialogs(&mut app.state).render(ctx);
         app.after_contribution();
     });
@@ -133,7 +135,7 @@ fn every_category_renders_a_control_the_reader_can_operate() {
     for category in PreferenceCategory::ALL {
         let mut state = AppState::default();
         let mut actions = PreferencePageActions::default();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -381,7 +383,7 @@ fn restore_defaults_asks_before_it_resets_the_page() {
     app.state.workbench.theme.mode = rspice_app_workbench::ui::Mode::Light;
     set_pending_restore(&ctx, Some(PreferenceCategory::Appearance));
 
-    let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
         preferences_dialogs(&mut app.state).render(ctx);
         app.after_contribution();
     });
@@ -401,7 +403,7 @@ fn restore_defaults_asks_before_it_resets_the_page() {
         "the question names the page it resets"
     );
 
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::Escape,
@@ -453,7 +455,7 @@ fn the_layout_form_closes_without_applying() {
         ..Default::default()
     };
     let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        ctx.run_ui(input(events), |ui| {
+        ctx.run_headless(input(events), |ui| {
             app.prepare_frame(ui.ctx());
             app.render_frame_chrome(ui);
             app.render_frame_dialogs(ui.ctx());

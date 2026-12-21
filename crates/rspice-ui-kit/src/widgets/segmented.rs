@@ -256,6 +256,7 @@ pub fn segmented_where(
 #[cfg(test)]
 mod tests {
     use super::{SegmentedWidth, segmented};
+    use crate::raster::HeadlessContext as _;
 
     /// A group with no option chosen is drawn, not refused: the run chip
     /// passes `usize::MAX` for a plan with no analysis, and the divider rule
@@ -265,7 +266,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut selected = usize::MAX;
         let mut changed = true;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             changed = segmented(
                 ui,
                 "segmented.none-chosen",
@@ -285,7 +286,7 @@ mod tests {
         let ctx = egui::Context::default();
         let options = ["Random", "Latin hypercube", "Low discrepancy"];
         let mut drawn = (0.0, 0.0, 0.0);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             let column = ui.available_width();
             let widest = super::natural_widths(ui, &options)
                 .into_iter()

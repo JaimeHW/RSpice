@@ -11,6 +11,8 @@ use rspice_app_state::workbench::preferences::ConsoleLaunchBehavior;
 use rspice_app_state::workbench::preferences::FolderListPreference;
 use rspice_app_state::workbench::preferences::ScalarPreference;
 use rspice_app_state::workbench::preferences::TogglePreference;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The page source, with each file's test module cut off its end.
 ///
@@ -164,7 +166,7 @@ fn labels_found_by(query: &str) -> Vec<String> {
     let mut category = PreferenceCategory::Appearance;
     let mut update = None;
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

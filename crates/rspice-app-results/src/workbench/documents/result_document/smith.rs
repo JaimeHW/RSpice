@@ -728,6 +728,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A retained S-parameter analysis whose S11 locus is `values`.
     fn sparam_analysis(
@@ -935,7 +936,7 @@ mod tests {
     fn draw(state: &mut ResultsTestHost) {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1035,7 +1036,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

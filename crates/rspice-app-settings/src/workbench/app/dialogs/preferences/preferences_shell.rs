@@ -1512,7 +1512,7 @@ mod tests {
         let mut category = PreferenceCategory::Appearance;
         let mut update = None;
         for _ in 0..3 {
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_060.0, 760.0))),
                     ..Default::default()
@@ -1535,6 +1535,7 @@ mod tests {
                     });
                 },
             );
+            output.textures_delta.clear();
             update = output.platform_output.accesskit_update;
         }
         update
@@ -1745,7 +1746,7 @@ mod tests {
         let at = rect.center();
         let table = Id::new("table");
         let pass = |events: Vec<egui::Event>| {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -1762,7 +1763,8 @@ mod tests {
                     }
                     unmount(ui.ctx());
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         };
         let edge = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -1842,11 +1844,12 @@ mod tests {
         };
         let mut category = PreferenceCategory::Appearance;
 
-        let output = ctx.run_ui(input, |ctx| {
+        let mut output = ctx.run_ui(input, |ctx| {
             let _ = show(ctx, &mut category, true, |ui, _| {
                 section_heading(ui, "Visual system");
             });
         });
+        output.textures_delta.clear();
         let update = output
             .platform_output
             .accesskit_update

@@ -7,6 +7,7 @@ use egui::Context;
 use rspice_app_settings::workbench::app::dialogs::preferences::preferences_shell::PreferenceCategory;
 use rspice_app_settings::workbench::app::dialogs::preferences::*;
 use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Restoring Results and precision starts the open waveform view from
 /// the restored defaults in the frame the reader confirms it, as a new
@@ -24,7 +25,7 @@ fn restored_waveform_defaults_reach_the_open_view_in_the_same_frame() {
     app.state.results.results.session.show_minor_grid = false;
     set_pending_restore(&ctx, Some(PreferenceCategory::Results));
 
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         preferences_dialogs(&mut app.state).render(ctx);
         app.after_contribution();
     });
@@ -33,7 +34,7 @@ fn restored_waveform_defaults_reach_the_open_view_in_the_same_frame() {
         "nothing is restored until the reader confirms"
     );
 
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::Enter,

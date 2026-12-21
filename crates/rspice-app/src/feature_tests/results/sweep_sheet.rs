@@ -11,6 +11,7 @@ use rspice_app_workbench::workbench::framework::feature::Execute;
 use rspice_app_workbench::workbench::framework::requests::ShowSweepOutput;
 use rspice_app_workbench::workbench::state::Workspace;
 use rspice_results::sweep_table::{OutputKind, signal_values, sweep_table};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A divider whose upper leg steps through 1k, 2k and 4k over a 1 kΩ lower
 /// leg, its gain measured at 5 µs: 1k / (r + 1k) at each point.
@@ -67,7 +68,7 @@ fn a_stepped_transient_reads_its_gain_against_the_stepped_value() {
         ..Default::default()
     };
     for _ in 0..2 {
-        let _ = ctx.run_ui(input.clone(), |ctx| {
+        let _ = ctx.run_headless(input.clone(), |ctx| {
             egui::Panel::right("inspector")
                 .show(ctx, |ui| right_panel(ui, &mut app.state.results_parts()));
             egui::CentralPanel::default().show(ctx, |ui| {

@@ -13,6 +13,8 @@
 
 use super::stage::show_on_stage;
 use crate::workbench::RSpiceApp;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The Analyses route expands the declared space when the run set or the
 /// plan changes, not on every frame: two frames with nothing edited between
@@ -42,7 +44,7 @@ fn the_analyses_route_expands_the_declared_space_again_only_when_it_changes() {
         dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     let frame = |app: &mut RSpiceApp| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -134,7 +136,7 @@ fn derivations_for_route(page: rspice_app_state::state::SimulationPage) -> (usiz
     }
 
     reset();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -176,7 +178,7 @@ fn the_analyses_route_validates_its_plan_again_only_when_it_changes() {
     app.state.sync_active_schematic_to_workspace();
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     let frame = |app: &mut RSpiceApp| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -308,7 +310,7 @@ fn the_run_set_route_expands_its_space_again_only_when_it_changes() {
         dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     let frame = |app: &mut RSpiceApp| {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

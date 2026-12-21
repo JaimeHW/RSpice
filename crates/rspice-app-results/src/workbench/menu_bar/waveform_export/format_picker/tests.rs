@@ -6,6 +6,7 @@
 use super::*;
 use crate::workbench::EngineeringExportFormat;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// NumPy .npy: one array, so one analysis.
 const NPY: usize = 6;
@@ -67,7 +68,7 @@ fn export_remembers_the_format_and_cancel_does_not() {
         ..egui::RawInput::default()
     };
     let mut exported = false;
-    let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
         exported |= show_dataset_export_picker(
             ctx,
             &mut state.results.dataset_export,
@@ -80,7 +81,7 @@ fn export_remembers_the_format_and_cancel_does_not() {
         state.results.dataset_export.is_some(),
         "the picker stays open until it is answered"
     );
-    let _ = ctx.run_ui(escape, |ctx| {
+    let _ = ctx.run_headless(escape, |ctx| {
         exported |= show_dataset_export_picker(
             ctx,
             &mut state.results.dataset_export,
@@ -153,7 +154,7 @@ fn form_nodes(
     ctx.enable_accesskit();
     let mut nodes = std::collections::HashMap::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -194,7 +195,7 @@ fn painted(state: &mut ResultsTestHost) -> Vec<String> {
     crate::ui::Theme::default().apply(&ctx);
     let mut painted = Vec::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -346,7 +347,7 @@ fn the_form_opens_with_no_field_focused() {
     let mut nodes = std::collections::HashMap::new();
     let mut focus = None;
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -3,6 +3,7 @@
 //! nothing behind.
 
 use rspice_results::waveform::column_work::ColumnWork;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::documents::result_document::import::ResultImportJob;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
@@ -40,7 +41,7 @@ fn ac_sweep_csv(rows: usize) -> (std::path::PathBuf, std::path::PathBuf) {
 fn draw(ctx: &egui::Context, state: &mut ResultsTestHost, frames: usize) -> ColumnWork {
     let before = ColumnWork::read();
     for _ in 0..frames {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -210,7 +211,7 @@ fn draw_navigator(ctx: &egui::Context, state: &mut ResultsTestHost, frames: usiz
     let before = ColumnWork::read();
     let mut run_details = None;
     for _ in 0..frames {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -412,7 +413,7 @@ fn kept_unchecked_transient(
 fn draw_waves(ctx: &egui::Context, state: &mut ResultsTestHost) -> std::time::Duration {
     use crate::workbench::documents::result_document::{prepare_viewer_state, waves};
     let started = std::time::Instant::now();
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

@@ -7,6 +7,7 @@ use rspice_app_state::state::ComponentType;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::console_views::InlineEditField;
 use rspice_ui_kit::panels::PropertyRowCaption;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 #[test]
@@ -467,7 +468,7 @@ impl Editor {
     }
 
     pub(crate) fn pass(&mut self, events: Vec<egui::Event>) {
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

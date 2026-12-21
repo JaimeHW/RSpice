@@ -19,6 +19,7 @@ use rspice_app_state::state::{Component, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 
@@ -44,7 +45,7 @@ impl Frames {
     /// Draw one frame; every string it published.
     fn draw(&mut self, app: &mut RSpiceApp) -> Vec<String> {
         self.time += 0.1;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
                 time: Some(self.time),

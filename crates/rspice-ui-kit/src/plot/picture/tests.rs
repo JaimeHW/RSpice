@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::plot::{Axis, Curves, DecimationWork};
+use crate::raster::HeadlessContext as _;
 
 const COLOR: Color32 = Color32::from_rgb(90, 170, 250);
 
@@ -49,7 +50,7 @@ fn frame_over(
         curve.0.in_memory().unwrap_or_default(),
         curve.1.in_memory().unwrap_or_default(),
     );
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()
@@ -379,7 +380,7 @@ fn made_frame(
     cache.ensure_version(1);
     let before = cache.work();
     let owned = (curve.0.clone(), curve.1.clone());
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()

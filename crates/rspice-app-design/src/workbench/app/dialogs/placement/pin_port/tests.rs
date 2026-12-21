@@ -10,6 +10,7 @@
 use super::*;
 #[cfg(test)]
 use crate::state::{Point, PortDirection, PortDiscipline, PortSignalType};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the form as its dialog step does.
 pub fn render(form: &mut PinPortDialogState, model: &mut Model, ctx: &egui::Context) {
@@ -108,7 +109,7 @@ pub fn published(
     ctx.enable_accesskit();
     let mut nodes = std::collections::HashMap::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(form, model, ctx));
+        let output = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(form, model, ctx));
         nodes.extend(
             output
                 .platform_output

@@ -12,6 +12,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::docks::inspector::show;
 use rspice_results_ui::session::PaneAxis;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn historical_result_revision_cannot_cross_probe_current_geometry() {
@@ -157,7 +158,7 @@ fn run_provenance_lives_in_run_details_not_on_the_panel() {
     let frame = |app: &mut RSpiceApp| {
         let mut nodes = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let output = ctx.run_headless(egui::RawInput::default(), |ui| {
                 run_details::show(
                     ui.ctx(),
                     &mut app.state.results.run_details,
@@ -441,7 +442,7 @@ pub(crate) fn run_inspector(
     };
     let mut last = None;
     for _ in 0..3 {
-        last = Some(ctx.run_ui(input(), |ui| {
+        last = Some(ctx.run_headless(input(), |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
@@ -681,7 +682,7 @@ fn materialize_in_the_run_section_evaluates_a_deferred_output() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
     let pass = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
@@ -874,7 +875,7 @@ fn the_phase_noise_range_fields_state_their_units() {
     let mut frame = eframe::Frame::_new_kittest();
     let mut nodes = Vec::new();
     for index in 0..4 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
                 time: Some(0.1 * f64::from(index)),

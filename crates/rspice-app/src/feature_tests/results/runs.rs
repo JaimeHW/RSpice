@@ -25,6 +25,7 @@ use rspice_app_workbench::workbench::chrome::document_bar::activate_document;
 use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_results_ui::document_dialogs::ResultDocumentDialog;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const TIME: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
@@ -227,7 +228,7 @@ impl Desk {
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.02;
         let app = &mut self.app;
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

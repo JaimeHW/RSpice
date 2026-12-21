@@ -683,6 +683,7 @@ fn pick_button(ui: &mut Ui, label: &str, kind: PickKind, field: u64, side: f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn typing_filters_by_any_part_of_the_name() {
@@ -762,7 +763,7 @@ mod tests {
         let well = std::cell::Cell::new(0_u64);
         let pass = |value: &mut String, events: Vec<egui::Event>, answers: Vec<(u64, String)>| {
             let mut asked = None;
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

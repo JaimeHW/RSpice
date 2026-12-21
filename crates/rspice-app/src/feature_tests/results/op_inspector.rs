@@ -1,6 +1,7 @@
 //! The operating-point inspector's refusals over a whole application.
 
 use rspice_results_ui::op_inspector::OpAction;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::AppState;
 use rspice_app_results::workbench::documents::result_document::op_inspector::apply_action;
@@ -105,7 +106,7 @@ R2 out 0 1k
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut words = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
             egui::Panel::right("inspector").show(ctx, |ui| {
                 rspice_app_results::workbench::documents::result_document::op_inspector::right_panel(
                     ui,

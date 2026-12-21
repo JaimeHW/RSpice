@@ -4,6 +4,7 @@
 //! and a command raised where it cannot run refused with its reason.
 
 use egui::{Context, Event, Key, Modifiers, RawInput, Rect};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::{CommandRegistry, command_registry};
@@ -175,7 +176,7 @@ impl Desk {
         self.time += 0.02;
         let app = &mut self.app;
         let navigator = self.navigator;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             RawInput {
                 events,
                 focused: true,

@@ -9,6 +9,7 @@ use egui::Rect;
 use egui::vec2;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_simulate::workbench::surfaces::simulate::catalog::ANALYSIS_CATALOG_SEARCH_LABEL;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The simulation plan workflows as the frame's dialog walk draws them, with
 /// what they raised answered straight after.
@@ -40,7 +41,7 @@ fn the_analysis_catalogue_opens_over_a_plan_that_does_not_resolve() {
     app.state.model.sim_setup.session.palette_open = true;
 
     let mut run = || {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_200.0, 900.0))),
                 ..egui::RawInput::default()

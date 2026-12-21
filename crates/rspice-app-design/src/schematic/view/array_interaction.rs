@@ -182,6 +182,7 @@ mod tests {
     use crate::schematic::view::schematic_symbol_context;
     use crate::state::{Component, ComponentType, Point};
     use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn armed_array_commit_creates_one_transaction_and_returns_to_select() {
@@ -230,7 +231,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

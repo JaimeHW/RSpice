@@ -2,6 +2,7 @@
 //! a reader drives it — opened from its command, filled in, saved, and read
 //! back from the profile document it wrote.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::BTreeMap;
 
 use super::veriloga_design::wait_for_compile;
@@ -533,7 +534,7 @@ fn undoing_build_settings_voids_the_compile_evidence_in_its_frame() {
             ..egui::Modifiers::NONE
         },
     };
-    let _ = themed_context().run_ui(
+    let _ = themed_context().run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
             events: vec![z(true), z(false)],

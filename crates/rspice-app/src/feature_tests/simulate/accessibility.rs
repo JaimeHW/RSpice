@@ -17,6 +17,7 @@
 
 use super::workflow_dialogs;
 use egui::{Rect, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::page_contracts::RENDER_VIEWPORT_HEIGHT;
 use super::stage::show_on_stage;
@@ -210,7 +211,7 @@ pub(super) fn studio_route_nodes(
     // Two passes: the surface resolves its content width against the scrollbar
     // track it reserves, which it only knows on a second pass.
     for _ in 0..2 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -252,7 +253,7 @@ fn studio_route_passes(
     ctx.enable_accesskit();
     let mut recorded = Vec::with_capacity(passes);
     for _ in 0..passes {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -309,7 +310,7 @@ fn workflow_host_nodes(
     ctx.enable_accesskit();
     let mut nodes = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,

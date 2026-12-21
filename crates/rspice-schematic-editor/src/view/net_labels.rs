@@ -669,6 +669,7 @@ pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
 mod tests {
     use super::*;
     use egui::{Id, LayerId, Order, Vec2};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn viewport() -> Viewport {
         Viewport {
@@ -681,7 +682,7 @@ mod tests {
     fn initialized_context() -> Context {
         let ctx = Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
         ctx
     }
 

@@ -6,6 +6,7 @@
 //! top of its neighbour, and a direction mark that rendered as a tofu box, and
 //! none of those would fail an assertion about the presence of ink.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::sync::Arc;
 
 use egui::accesskit::Role;
@@ -286,7 +287,7 @@ impl Harness {
             // took of the same session must not answer for them.
             state.model.diagnostics.forget_pass();
         }
-        let output = self.ctx.run_ui(input, |ui| {
+        let output = self.ctx.run_headless(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.page.set(Some(ui.id()));
                 problems(ui, state);
@@ -1063,34 +1064,37 @@ fn following_a_row_with_a_click_leaves_the_shortcuts_working() {
     // other than the canvas has focus" read exactly as here.
     let next_finding = |harness: &Harness, state: &mut AppState| {
         let mut command = None;
-        let _ = harness.ctx.run_ui(keyed(egui::Key::CloseBracket), |ui| {
-            let ctx = ui.ctx().clone();
-            let focus = if ctx.memory(|memory| memory.focused().is_some()) {
-                KeyFocus::Widget { takes: &[] }
-            } else {
-                KeyFocus::None
-            };
-            let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
-            let profile = state.model.preferences.shortcuts().clone();
-            command = state
-                .shortcut_resolver
-                .resolve(
-                    &snapshot,
-                    &profile,
-                    &crate::workbench::commands::vocabulary::CommandRegistry,
-                    runtime_command_platform(&ctx),
-                    ShortcutEnvironment {
-                        workspace: rspice_app_state::workbench::workspace::Workspace::Design,
-                        active_view: Some(rspice_app_state::state::ViewType::Schematic),
-                        canvas_focus: false,
-                        source_editor_focus: false,
-                    },
-                    std::time::Duration::from_secs(1),
-                    |_| true,
-                )
-                .command;
-            egui::CentralPanel::default().show(ui, |ui| problems(ui, state));
-        });
+        let _ = harness
+            .ctx
+            .run_headless(keyed(egui::Key::CloseBracket), |ui| {
+                let ctx = ui.ctx().clone();
+                let focus = if ctx.memory(|memory| memory.focused().is_some()) {
+                    KeyFocus::Widget { takes: &[] }
+                } else {
+                    KeyFocus::None
+                };
+                let snapshot =
+                    ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
+                let profile = state.model.preferences.shortcuts().clone();
+                command = state
+                    .shortcut_resolver
+                    .resolve(
+                        &snapshot,
+                        &profile,
+                        &crate::workbench::commands::vocabulary::CommandRegistry,
+                        runtime_command_platform(&ctx),
+                        ShortcutEnvironment {
+                            workspace: rspice_app_state::workbench::workspace::Workspace::Design,
+                            active_view: Some(rspice_app_state::state::ViewType::Schematic),
+                            canvas_focus: false,
+                            source_editor_focus: false,
+                        },
+                        std::time::Duration::from_secs(1),
+                        |_| true,
+                    )
+                    .command;
+                egui::CentralPanel::default().show(ui, |ui| problems(ui, state));
+            });
         command
     };
     assert_eq!(
@@ -1132,7 +1136,7 @@ fn app_frame(
     app: &mut crate::workbench::RSpiceApp,
     input: egui::RawInput,
 ) -> Render {
-    collect(ctx.run_ui(input, |ui| {
+    collect(ctx.run_headless(input, |ui| {
         app.handle_shortcuts(ui.ctx());
         let whole = ui.max_rect();
         let (canvas, dock) = whole.split_top_bottom_at_y(whole.top() + 160.0);
@@ -1212,7 +1216,7 @@ fn escape_on_the_first_focused_frame_is_the_tables_and_not_cancel() {
     let harness = Harness::new();
 
     let mut taken = false;
-    let _ = harness.ctx.run_ui(keyed(egui::Key::Escape), |ui| {
+    let _ = harness.ctx.run_headless(keyed(egui::Key::Escape), |ui| {
         app.handle_shortcuts(ui.ctx());
         taken = !ui.input(|input| input.key_pressed(egui::Key::Escape));
     });

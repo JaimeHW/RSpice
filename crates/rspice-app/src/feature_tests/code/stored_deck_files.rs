@@ -7,6 +7,7 @@
 //! and on the desktop it is saved as files, and the project keeps it as the
 //! file from then on.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::io::Write as _;
 
 use crate::workbench::RSpiceApp;
@@ -161,7 +162,7 @@ fn an_include_the_deck_does_not_keep_is_the_error_on_its_line() {
 fn checked_again(app: &mut RSpiceApp) {
     let ctx = themed_context();
     for time in [100.0, 100.5] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 time: Some(time),

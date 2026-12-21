@@ -446,6 +446,7 @@ pub(crate) mod tests {
     use crate::state::{AnalysisResultFamilyMetadata, SimulationRun};
     use crate::workbench::documents::result_document::test_fixtures::network_matrix_analysis;
     use rspice_results::network_matrix::forms as view_form;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn complete_physical_and_mixed_matrices_have_exact_references_and_values() {
@@ -615,7 +616,7 @@ pub(crate) mod tests {
             let ctx = egui::Context::default();
             crate::ui::Theme::default().apply(&ctx);
             let mut frame = |events: Vec<egui::Event>| {
-                ctx.run_ui(
+                ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -793,7 +794,7 @@ pub(crate) mod tests {
              form: view_form::NetworkForm| {
                 let mut shown = Vec::new();
                 for _ in 0..2 {
-                    let output = ctx.run_ui(
+                    let output = ctx.run_headless(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
@@ -872,7 +873,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             crate::ui::Theme::default().apply(&egui);
-            let output = egui.run_ui(input, |ui| {
+            let output = egui.run_headless(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     show(ui, &mut SheetContext::of(&mut app.results_parts()))
                 });

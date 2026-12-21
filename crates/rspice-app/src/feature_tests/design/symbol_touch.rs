@@ -11,6 +11,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_ch
 use rspice_app_state::state::{Point, SymbolDocument, SymbolEditorMetadata, SymbolShape};
 use rspice_schematic_editor::symbol_editor::SymbolViewport;
 use rspice_schematic_editor::symbol_editor::session::{SymbolSelection, SymbolTool};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Someone at the application with nothing but a finger.
 struct Finger {
@@ -92,7 +93,7 @@ impl Finger {
             ..Default::default()
         };
         eframe::App::raw_input_hook(app, ctx, &mut input);
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             let ctx = ui.ctx().clone();
             let before = FrameSimulationInput::capture(&app.state);
             app.prepare_frame(&ctx);

@@ -4,6 +4,7 @@
 //! undo entry and that choosing the default section removes the instance
 //! override rather than writing it.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 #[cfg(test)]
 mod off_sheet_connectors;
 
@@ -45,7 +46,7 @@ pub fn accesskit_nodes(
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    ctx.run_ui(Default::default(), |ctx| {
+    ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| add_contents(ui));
     })
     .platform_output
@@ -74,7 +75,7 @@ pub fn painted_panel(mut contents: impl FnMut(&mut Ui)) -> String {
 
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(Default::default(), |ctx| {
+    let output = ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {

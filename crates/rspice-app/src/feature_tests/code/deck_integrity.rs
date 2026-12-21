@@ -16,6 +16,7 @@ use rspice_app_workbench::workbench::app::dialogs::{
     confirmation::ConfirmationHost, confirmation_state::ConfirmationResponse,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::fs;
 
 const SOURCE: &str = "* divider\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
@@ -273,7 +274,7 @@ fn edited_deck_files_guard_navigation_and_window_close() {
         .or_default()
         .events
         .push(egui::ViewportEvent::Close);
-    let output = themed_context().run_ui(input, |ui| app.prepare_frame(ui.ctx()));
+    let output = themed_context().run_headless(input, |ui| app.prepare_frame(ui.ctx()));
     assert!(
         output.viewport_output[&egui::ViewportId::ROOT]
             .commands

@@ -6,6 +6,7 @@ use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::surfaces::netlist::generation::refresh_generated_artifact;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::{ComponentType, LibraryCellInstance, Point};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A deck that cannot be written is built once per set of inputs, its
 /// failure is recorded once, and the page states the generator's own
@@ -233,7 +234,7 @@ fn an_unsaved_designs_include_by_full_path_is_read_as_a_run_reads_it() {
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);
     for time in [100.0, 100.5, 101.0] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 time: Some(time),
@@ -657,7 +658,7 @@ fn the_generated_tab_says_when_it_shows_the_last_netlist_that_built() {
     let tooltip = format!("Showing the last netlist that built. {reason}");
     let mut drawn = Vec::new();
     for step in 1..=30 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 time: Some(f64::from(step) * 0.1),

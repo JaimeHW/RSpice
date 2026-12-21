@@ -1,6 +1,7 @@
 //! The inspector states each kind of selected check by its own facts.
 
 use egui::{Pos2, Rect, Vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::*;
 use crate::workbench::framework::feature::harness::FeatureHarness;
@@ -38,7 +39,7 @@ fn rows(harness: &FeatureHarness<SimulateFeature>) -> Vec<(String, String)> {
     ctx.enable_accesskit();
     let mut rows = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 900.0))),
                 ..egui::RawInput::default()

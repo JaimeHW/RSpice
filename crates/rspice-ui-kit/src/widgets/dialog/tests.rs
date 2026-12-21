@@ -4,6 +4,7 @@
 //! contracts that individual workflow dialogs rely on.
 
 use super::*;
+use crate::raster::HeadlessContext as _;
 
 const TEST_TITLE: &str = "Modal behavior";
 const TEST_DESCRIPTION: &str = "Review this modal operation and its available actions.";
@@ -39,7 +40,7 @@ fn key_event(key: Key, modifiers: Modifiers) -> egui::Event {
 }
 
 fn focus_underlying_editor(ctx: &Context, underlying: &mut String) {
-    let _output = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _output = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(
                 egui::TextEdit::singleline(underlying)
@@ -59,7 +60,7 @@ fn run_dialog(
     mut body: impl FnMut(&mut Ui),
 ) -> (DialogChoice, egui::FullOutput) {
     let mut choice = DialogChoice::None;
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let _ = ui.add(
                 egui::TextEdit::singleline(underlying)
@@ -178,7 +179,7 @@ fn retained_cancel_focus_moves_escape_to_discard_then_confirm_restores_workspace
     focus_underlying_editor(&ctx, &mut underlying);
 
     let mut choice = DialogChoice::None;
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let _ = ui.add(
                 egui::TextEdit::singleline(&mut underlying)
@@ -194,7 +195,7 @@ fn retained_cancel_focus_moves_escape_to_discard_then_confirm_restores_workspace
             });
     });
 
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         raw_input(vec![key_event(Key::Escape, Modifiers::NONE)]),
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -232,7 +233,7 @@ fn retained_cancel_focus_moves_escape_to_discard_then_confirm_restores_workspace
     assert_eq!(focused_node.role(), egui::accesskit::Role::Button);
     assert_eq!(focused_node.label(), Some("Discard changes"));
 
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![key_event(Key::Escape, Modifiers::NONE)]),
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -262,7 +263,7 @@ fn transaction_state_is_absent_when_idle_and_exposes_an_assertive_strip_on_error
     let ctx = Context::default();
     crate::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let output = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         let _ = Dialog::new(TEST_TITLE, "Accept")
             .transaction_state(
                 DialogTransactionTone::Error,
@@ -315,7 +316,7 @@ fn requested_body_control_receives_initial_focus_once() {
     crate::Theme::default().apply(&ctx);
     let mut preferred_id = None;
 
-    let _output = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _output = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         let _ = Dialog::new(TEST_TITLE, "Accept")
             .initial_focus(DialogInitialFocus::BodyControl)
             .show_with_initial_body_focus(ctx, |ui| {
@@ -347,7 +348,7 @@ fn known_body_control_processes_opening_input_and_preserves_later_focus() {
                 Some(response.id)
             });
     };
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![
             key_event(Key::A, Modifiers::CTRL | Modifiers::COMMAND),
             egui::Event::Paste("first".to_owned()),
@@ -355,7 +356,7 @@ fn known_body_control_processes_opening_input_and_preserves_later_focus() {
         &mut render,
     );
     ctx.memory_mut(|memory| memory.request_focus(second));
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![egui::Event::Paste("second".to_owned())]),
         render,
     );
@@ -372,7 +373,7 @@ fn unavailable_known_body_control_falls_back_without_editing_another_field() {
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
         let declared = Id::new("unavailable-declared-field");
         let mut text = "unchanged".to_owned();
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             raw_input(vec![egui::Event::Paste("wrong owner".to_owned())]),
             |ctx| {
                 Dialog::new(TEST_TITLE, "Accept")
@@ -421,10 +422,10 @@ fn escape_keeps_preceding_edits_and_routes_later_input_once_to_restored_focus() 
             open = choice == DialogChoice::None;
         }
     };
-    let _ = ctx.run_ui(raw_input(Vec::new()), &mut render);
+    let _ = ctx.run_headless(raw_input(Vec::new()), &mut render);
     ctx.memory_mut(|memory| memory.request_focus(second));
-    let _ = ctx.run_ui(raw_input(Vec::new()), &mut render);
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(raw_input(Vec::new()), &mut render);
+    let _ = ctx.run_headless(
         raw_input(vec![
             egui::Event::Paste("before".to_owned()),
             key_event(Key::Escape, Modifiers::NONE),
@@ -433,11 +434,11 @@ fn escape_keeps_preceding_edits_and_routes_later_input_once_to_restored_focus() 
         &mut render,
     );
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(underlying_id()));
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![egui::Event::Text(" new".to_owned())]),
         &mut render,
     );
-    let _ = ctx.run_ui(raw_input(Vec::new()), render);
+    let _ = ctx.run_headless(raw_input(Vec::new()), render);
     assert!(!open);
     assert_eq!(first_text, "");
     assert_eq!(second_text, "before");
@@ -459,10 +460,10 @@ fn enter_before_escape_submits_before_the_later_cancellation() {
                 Some(ui.add(egui::TextEdit::singleline(&mut text).id(field)).id)
             });
     };
-    let _ = ctx.run_ui(raw_input(Vec::new()), &mut render);
+    let _ = ctx.run_headless(raw_input(Vec::new()), &mut render);
     let escape = key_event(Key::Escape, Modifiers::NONE);
     let after = egui::Event::Paste("later".to_owned());
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         raw_input(vec![
             egui::Event::Paste("submitted".to_owned()),
             key_event(Key::Enter, Modifiers::NONE),
@@ -473,16 +474,16 @@ fn enter_before_escape_submits_before_the_later_cancellation() {
     );
     assert_eq!(choice, DialogChoice::Primary);
     assert_eq!(text, "submitted");
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ui| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ui| {
         assert!(ui.input(|input| input.events.is_empty()));
     });
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ui| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ui| {
         assert_eq!(
             ui.input(|input| input.events.clone()),
             vec![escape.clone(), after.clone()]
         );
     });
-    let _ = ctx.run_ui(raw_input(Vec::new()), |ui| {
+    let _ = ctx.run_headless(raw_input(Vec::new()), |ui| {
         assert!(ui.input(|input| input.events.is_empty()));
     });
 }
@@ -512,7 +513,7 @@ fn escape_edits_only_the_top_dialog_and_returns_following_text_to_the_parent() {
         } else {
             Vec::new()
         };
-        let _ = ctx.run_ui(raw_input(events), |ui| {
+        let _ = ctx.run_headless(raw_input(events), |ui| {
             parent_choice = Dialog::new("Parent", "Accept")
                 .initial_focus(DialogInitialFocus::BodyControl)
                 .show_with_initial_body_focus(ui.ctx(), |ui| {
@@ -563,7 +564,7 @@ fn escape_continuation_does_not_revive_removed_or_disabled_focus() {
         );
         assert_eq!(choice, DialogChoice::Cancelled);
         for _ in 0..3 {
-            let _ = ctx.run_ui(raw_input(Vec::new()), |ui| {
+            let _ = ctx.run_headless(raw_input(Vec::new()), |ui| {
                 if !removed {
                     ui.add_enabled(
                         false,
@@ -621,7 +622,7 @@ fn unavailable_initial_focus_target_falls_back_to_modal_container() {
     let ctx = Context::default();
     crate::Theme::default().apply(&ctx);
 
-    let _output = ctx.run_ui(raw_input(Vec::new()), |ctx| {
+    let _output = ctx.run_headless(raw_input(Vec::new()), |ctx| {
         let _ = Dialog::new(TEST_TITLE, "Accept")
             .primary_enabled(false)
             .initial_focus(DialogInitialFocus::Primary)
@@ -824,7 +825,7 @@ fn paints_fill(output: &egui::FullOutput, fill: Color32) -> bool {
 fn a_lone_close_is_the_neutral_button_and_enter_still_closes() {
     let show = |ctx: &Context, primary: &str, events: Vec<egui::Event>| {
         let mut choice = DialogChoice::None;
-        let output = ctx.run_ui(raw_input(events), |ctx| {
+        let output = ctx.run_headless(raw_input(events), |ctx| {
             choice = Dialog::new(TEST_TITLE, primary).show(ctx, |ui| {
                 let _ = ui.label("Ready");
             });

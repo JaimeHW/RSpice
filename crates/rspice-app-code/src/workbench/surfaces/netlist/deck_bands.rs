@@ -360,6 +360,7 @@ fn disk_moment(ui: &Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::disk_moment;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// For each pass that draws the page, whether it looked at the disk;
     /// each pass is `(the window has the focus, the page is drawn)`.
@@ -371,7 +372,7 @@ mod tests {
                 focused,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = ctx.run_headless(input, |ui| {
                 if drawn {
                     looked.push(disk_moment(ui));
                 }

@@ -4,6 +4,7 @@ use crate::workbench::app_state::AppState;
 use egui::Rect;
 use rspice_app_state::state::Point;
 use rspice_app_state::state::{Component, ComponentType};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The centres of the open-pin squares one canvas frame paints, in
 /// schematic units: the view is at 100 % with the origin at the canvas's
@@ -13,7 +14,7 @@ fn open_pin_marks(ctx: &egui::Context, state: &mut AppState) -> Vec<Point> {
     (editor.needs_fit, editor.needs_drawing_sheet_fit) = (false, false);
     (editor.pan, editor.zoom) = ((0.0, 0.0), 1.0);
     let mut canvas = Rect::NOTHING;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,

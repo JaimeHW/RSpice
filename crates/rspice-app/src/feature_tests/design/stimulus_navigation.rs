@@ -3,6 +3,8 @@
 //! verbs on a source selected in Design.
 
 use egui::{Context, Key, Modifiers, Rect, pos2, vec2};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::commands::DesignCommand;
@@ -97,7 +99,7 @@ fn alt_4_opens_the_stimulus_library() {
     let mut app = drawn_source(false);
     assert_eq!(app.state.workbench.workspace, Workspace::Design);
 
-    let _ = ctx.run_ui(frame_input(pressed(Key::Num4, Modifiers::ALT)), |ctx| {
+    let _ = ctx.run_headless(frame_input(pressed(Key::Num4, Modifiers::ALT)), |ctx| {
         app.handle_shortcuts(ctx);
     });
 
@@ -139,10 +141,10 @@ fn new_stimulus_from_the_palette_in_design_opens_the_library_and_makes_one() {
     app.state.workbench.command_palette.open();
     app.state.workbench.command_palette.query = query.to_owned();
     app.state.workbench.command_palette.selected = row;
-    let _ = ctx.run_ui(frame_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(frame_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx);
     });
-    let _ = ctx.run_ui(frame_input(pressed(Key::Enter, Modifiers::NONE)), |ctx| {
+    let _ = ctx.run_headless(frame_input(pressed(Key::Enter, Modifiers::NONE)), |ctx| {
         render_command_palette(&mut app, ctx);
     });
 

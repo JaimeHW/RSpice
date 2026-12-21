@@ -16,6 +16,7 @@ use rspice_schematic_editor::symbol_editor::inspector::{self, SymbolInspectorReq
 use rspice_schematic_editor::symbol_editor::interaction::SymbolEditCapabilities;
 use rspice_schematic_editor::symbol_editor::session::SymbolSelection;
 use rspice_ui_kit::panels::panel_body;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 #[test]
@@ -882,7 +883,7 @@ impl Editor {
             source,
         );
         let mut request = None;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

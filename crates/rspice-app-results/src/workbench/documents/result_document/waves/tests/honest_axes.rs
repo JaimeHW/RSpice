@@ -7,6 +7,7 @@
 //! that says nothing at all to a reader who cannot see it.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::state::{ExecutedDeck, ExecutedDeckPoint};
 
@@ -415,7 +416,7 @@ fn the_cursor_table_publishes_what_it_paints() {
     };
     let mut nodes: Vec<(egui::accesskit::Role, String)> = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 cursors_page(ui, &mut state.results_parts());
             });

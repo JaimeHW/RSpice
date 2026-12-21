@@ -3,6 +3,7 @@
 //! was filled with, and a loaded library's parts are measured from the
 //! library's own text.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::time::{Duration, Instant};
 
 use rspice_core::library::GenericDeviceFamily;
@@ -30,7 +31,7 @@ fn drawn(subject: &CurveSubject, state: &mut ModelCurvesState) -> Arc<Answer> {
             )),
             ..egui::RawInput::default()
         };
-        let _ = ctx.run_ui(input, |ctx| {
+        let _ = ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 show_model_curves(ui, subject, state, None);
             });

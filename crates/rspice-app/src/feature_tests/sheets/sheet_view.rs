@@ -6,6 +6,7 @@
 use egui::{Rect, Vec2};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_sheets::workbench::app::actions::sheets::activate_sheet;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
@@ -24,7 +25,7 @@ const CANVAS: Vec2 = Vec2::new(1_200.0, 800.0);
 fn draw_canvas(state: &mut AppState, time: f64) -> Vec<String> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, CANVAS)),
             time: Some(time),

@@ -4,6 +4,7 @@
 //! list shows, hides and solos curves through the results store.
 
 use egui::{Context, Event, Modifiers, Pos2, RawInput, Rect};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_results::workbench::documents::result_document::{
@@ -65,7 +66,7 @@ impl Desk {
     fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         self.time += 0.1;
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             RawInput {
                 events,
                 modifiers,

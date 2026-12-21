@@ -178,6 +178,7 @@ mod tests {
     use super::*;
     use crate::state::{ComponentType, Point, Wire};
     use crate::workbench::design::test_host::DesignTestHost;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn armed_move() -> DesignTestHost {
         let mut state = DesignTestHost::default();
@@ -269,7 +270,7 @@ mod tests {
         // drawing's origin lands on screen.
         let frame = |state: &mut DesignTestHost| {
             let mut measured = (0.0, 0.0);
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 show(ui, &mut state.model, &mut state.design);
                 let canvas_top = f64::from(ui.cursor().top());
                 measured = (
@@ -349,7 +350,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         let frame = |harness: &mut FeatureHarness<DesignFeature>, events: Vec<egui::Event>| {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

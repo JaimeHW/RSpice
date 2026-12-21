@@ -20,6 +20,8 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The authored identities of a plan with a transient and an AC sweep, which
 /// every run of the plan solves.
@@ -307,7 +309,7 @@ fn run_details_lists_the_inventory_and_no_sheet_does() {
     ctx.enable_accesskit();
     let mut nodes = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ui| {
             run_details::show(
                 ui.ctx(),
                 &mut app.state.results.run_details,

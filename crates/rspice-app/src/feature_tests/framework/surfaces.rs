@@ -4,6 +4,7 @@
 use crate::workbench::RSpiceApp;
 use egui::Context;
 use rspice_app_code::workbench::documents::source_editing;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An application on the page that edits a Verilog-A source, and the owner
 /// of the bundle it edits.
@@ -57,7 +58,7 @@ fn source_editor_page() -> (
 
 /// One frame of the page, with `events`.
 fn render_page(ctx: &Context, app: &mut RSpiceApp, events: Vec<egui::Event>) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

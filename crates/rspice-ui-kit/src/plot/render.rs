@@ -3079,6 +3079,7 @@ mod tests {
     use super::*;
     use crate::plot::format::tick_label;
     use crate::plot::{Axis, Marker, Trace, XScale};
+    use crate::raster::HeadlessContext as _;
 
     /// A pan stops at the first or last sample with its width kept, a zoom
     /// out stops at the whole span and lets X go back to its fit, a box is
@@ -3322,7 +3323,7 @@ mod tests {
                 events: events.clone(),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| {
+            let output = ctx.run_headless(input, |ui| {
                 let out = show(ui, spec, &mut cache, None, None);
                 view = out.view;
             });
@@ -3549,7 +3550,7 @@ mod tests {
                     modifiers: shift,
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(input, |ui| {
+                let _ = ctx.run_headless(input, |ui| {
                     let out = show(ui, &spec, &mut cache, None, None);
                     if out.view.any() {
                         view = out.view;
@@ -3602,7 +3603,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(Default::default(), |ctx| {
+        let output = ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut cache = DecimationCache::default();
                 show(ui, &spec, &mut cache, None, None);

@@ -11,6 +11,7 @@ use rspice_app_state::state::stimulus_library::definition::StimulusFamily;
 use rspice_app_state::state::stimulus_library::fixtures;
 use rspice_app_state::state::{Component, Point};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The mockup's fourteen stimuli, with nothing following them, in the workspace
 /// whose navigator lists them.
@@ -34,10 +35,10 @@ fn announced(size: egui::Vec2, mut pass: impl FnMut(&mut egui::Ui)) -> Vec<Strin
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input(), |ctx| {
+    let _ = ctx.run_headless(input(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| pass(ui));
     });
-    let output = ctx.run_ui(input(), |ctx| {
+    let output = ctx.run_headless(input(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| pass(ui));
     });
     output

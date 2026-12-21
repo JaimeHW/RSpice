@@ -1,6 +1,7 @@
 //! Console rendering and diagnostic-projection contract tests.
 
 use egui::Vec2;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::AppState;
 use crate::workbench::RSpiceApp;
@@ -310,7 +311,7 @@ fn settled_missing(character: char) -> char {
                 std::time::Instant::now() < deadline,
                 "the faces are asked about {character:?}"
             );
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -861,7 +862,7 @@ fn a_pressed_console_tab_opens_its_page_without_taking_keyboard_focus() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
     let mut frame = |events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -973,7 +974,7 @@ fn a_console_tab_press_survives_widgets_coming_and_going_before_the_strip() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
     let mut frame = |before: usize, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1018,7 +1019,7 @@ fn a_press_on_a_collapsed_docks_tab_opens_it_on_that_page() {
     // whether it shows that page.
     let mut frame = |events: Vec<egui::Event>| {
         let layout = LayoutSpec::resolve(1_280.0, 760.0, &app.state.workbench);
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1086,7 +1087,7 @@ fn painted_console_body(mut render: impl FnMut(&mut egui::Ui)) -> String {
 
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1150,7 +1151,7 @@ fn console_dock_output(app: &mut RSpiceApp, width: f32) -> egui::FullOutput {
     let layout = LayoutSpec::resolve(1_280.0, 760.0, &app.state.workbench);
     let mut output = None;
     for _ in 0..3 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

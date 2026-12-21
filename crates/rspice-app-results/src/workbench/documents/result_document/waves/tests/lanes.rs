@@ -13,6 +13,7 @@ use rspice_results::events::projection::bus_word;
 use rspice_results::visualization_document::{BusRadix, BusValueName, VisualizationDocument};
 use rspice_results_ui::waves::lanes::{BusView, EventLaneLayout, LaneKey, UserLaneBus, lane_specs};
 use rspice_results_ui::waves::logic::LOGIC_ROW_HEIGHT;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::sync::OnceLock;
 
 /// The converter's result bits, MSB first.
@@ -156,7 +157,7 @@ pub(super) fn frame(
         events,
         ..Default::default()
     };
-    ctx.run_ui(input, |ctx| {
+    ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
     })
     .shapes
@@ -436,7 +437,7 @@ fn document_frame(state: &mut ResultsTestHost, document: crate::product::ResultD
         ..Default::default()
     };
     let mut controller = crate::simulation::SimulationController::new();
-    let _ = ctx.run_ui(input, |ctx| {
+    let _ = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::persistent_document::show(
                 ui,
@@ -686,7 +687,7 @@ fn a_fitted_strip_counts_the_lanes_it_has_no_room_for() {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| {
+            let output = ctx.run_headless(input, |ui| {
                 well(ui);
                 show_compact(ui, &mut state.results_parts(), None);
             });

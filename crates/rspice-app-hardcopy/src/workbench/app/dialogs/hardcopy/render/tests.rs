@@ -126,34 +126,36 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
             events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ctx| {
+        let mut output = ctx.run_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 main_body(ui, draft);
             });
-        })
-        .platform_output
-        .accesskit_update
-        .expect("AccessKit tree update")
-        .nodes
-        .into_iter()
-        .filter(|(_, node)| node.role() == Role::RadioButton)
-        .filter_map(|(_, node)| {
-            let label = node.label()?.to_owned();
-            let bounds = node.bounds()?;
-            ["Normal", "Narrow", "Custom"]
-                .contains(&label.as_str())
-                .then(|| {
-                    (
-                        label,
-                        node.toggled() == Some(Toggled::True),
-                        egui::pos2(
-                            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-                        ),
-                    )
-                })
-        })
-        .collect()
+        });
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit tree update")
+            .nodes
+            .into_iter()
+            .filter(|(_, node)| node.role() == Role::RadioButton)
+            .filter_map(|(_, node)| {
+                let label = node.label()?.to_owned();
+                let bounds = node.bounds()?;
+                ["Normal", "Narrow", "Custom"]
+                    .contains(&label.as_str())
+                    .then(|| {
+                        (
+                            label,
+                            node.toggled() == Some(Toggled::True),
+                            egui::pos2(
+                                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                            ),
+                        )
+                    })
+            })
+            .collect()
     }
     fn lit(row: &[(String, bool, egui::Pos2)]) -> Vec<&str> {
         row.iter()

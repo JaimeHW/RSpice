@@ -12,6 +12,7 @@ use rspice_app_workbench::ui::widgets::table::{Sort, SortDirection};
 use rspice_app_workbench::workbench::app::dialogs::choose_model::{
     ChooseModelState, render_choose_model,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Two files of bipolar transistors: the first read holds names close to the
 /// second's 2N3904, and a 140 V part beside the 40 V ones.
@@ -117,7 +118,7 @@ fn in_choose_model(typed: &str) -> Vec<String> {
             focused: true,
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             let ctx = ui.ctx().clone();
             let _ = render_choose_model(&ctx, &mut state, &index, &model.model_library_manager);
         });

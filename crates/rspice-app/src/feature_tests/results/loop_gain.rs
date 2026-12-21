@@ -9,6 +9,7 @@ use rspice_app_state::state::{
     SimulationRunProvenance,
 };
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The loop gain L = 4/(1 + jf/1 kHz)³ at five points a decade from 1 Hz to
 /// 1 MHz, retained as a stability analysis retains it: its Re and Im, and
@@ -86,7 +87,7 @@ fn margins(state: &mut AppState, viewer: ResultViewer) -> Vec<(String, String)> 
     state.results.results.session.viewer = viewer;
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

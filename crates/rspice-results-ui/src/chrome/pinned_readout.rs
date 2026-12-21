@@ -137,6 +137,7 @@ fn tab_separated(rows: &[ReadoutRow]) -> String {
 mod tests {
     use super::*;
     use rspice_ui_kit::plot::{self, Axis, DecimationCache, PlotSpec};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// One frame of a plot reading `level(x)`, with the pin followed.
     fn frame(
@@ -146,7 +147,7 @@ mod tests {
         level: f64,
     ) -> egui::FullOutput {
         let mut cache = DecimationCache::default();
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

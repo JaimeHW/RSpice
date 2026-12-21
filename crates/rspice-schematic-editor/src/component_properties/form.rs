@@ -2068,6 +2068,7 @@ mod tests {
     use rspice_design::schematic::component::Component;
     use rspice_design::schematic::component_type::ComponentType;
     use rspice_design_model::Point;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn every_placed_source_has_one_matching_function_choice() {
@@ -2148,7 +2149,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ctx| {
+        ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
                     render_component_parameters(

@@ -150,6 +150,7 @@ mod tests {
     use crate::workbench::simulate::test_host::SimulateTestHost;
     use crate::workbench::state::Workspace;
     use crate::workbench::state::workbench_session::Drawer;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Picking a view in the compact navigator drawer closes the drawer, as
     /// picking a Simulate page does, so the view is not left under it.
@@ -170,7 +171,7 @@ mod tests {
             ..Default::default()
         };
         let row = ctx
-            .run_ui(input(Vec::new()), |ctx| {
+            .run_headless(input(Vec::new()), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| show_navigator(&mut harness.cx(), ui));
             })
             .platform_output
@@ -188,7 +189,7 @@ mod tests {
             ((row.x0 + row.x1) / 2.0) as f32,
             ((row.y0 + row.y1) / 2.0) as f32,
         );
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             input(vec![
                 egui::Event::PointerMoved(at),
                 egui::Event::PointerButton {

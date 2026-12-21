@@ -5,11 +5,12 @@ use rspice_app_design::schematic::view::interaction::handle_tool_interactions;
 use rspice_app_design::schematic::view::schematic_symbol_context;
 use rspice_app_state::state::{BusDeclaration, ComponentType, Point, Tool, Wire};
 use rspice_schematic_editor::view::viewport::Viewport;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// One frame of the armed tool at `time` seconds with `events`, on a focused
 /// canvas whose screen points are document points.
 fn canvas_frame(ctx: &egui::Context, state: &mut AppState, time: f64, events: Vec<egui::Event>) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

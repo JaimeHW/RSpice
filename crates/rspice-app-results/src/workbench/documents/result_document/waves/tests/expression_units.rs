@@ -3,6 +3,7 @@
 //! unlabeled pane of its own and never borrows another unit's axis.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn power_fixture() -> ResultsTestHost {
     let x = vec![0.0, 1.0e-3, 2.0e-3];
@@ -47,7 +48,7 @@ fn draw(state: &mut ResultsTestHost) -> (Vec<String>, Vec<String>) {
     let mut labels = Vec::new();
     let mut painted = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(Default::default(), |ctx| {
+        let output = ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 show(ui, &mut state.results_parts());
             });
@@ -315,7 +316,7 @@ pub(super) fn document_frame(
         ..Default::default()
     };
     let mut controller = crate::simulation::SimulationController::new();
-    let _ = ctx.run_ui(input, |ctx| {
+    let _ = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::persistent_document::show(
                 ui,

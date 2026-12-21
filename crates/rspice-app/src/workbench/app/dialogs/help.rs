@@ -662,6 +662,7 @@ mod tests {
     /// list item keeps its marker and its indent with its wrapped lines
     /// joined behind them, a marker padded to line up with its siblings'
     /// included.
+    use rspice_ui_kit::raster::HeadlessContext as _;
     #[test]
     fn legal_files_reflow_into_paragraphs_and_hanging_items() {
         let blocks = super::legal_blocks(&super::legal_text(super::THIRD_PARTY_NOTICES));
@@ -772,7 +773,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut update = None;
         for _ in 0..3 {
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

@@ -6,6 +6,7 @@ use crate::workbench::app::*;
 use egui::{Event, Pos2, Rect, TouchPhase, Vec2};
 use rspice_app_state::state::{ComponentType, Point, SchematicState};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A tablet's browser tab with the schematic open.
 struct Tab {
@@ -60,7 +61,7 @@ impl Tab {
         self.time += 0.02;
         crate::workbench::app::browser_touch::rewrite(&self.ctx, &mut events);
         let Self { ctx, app, .. } = self;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1180.0, 820.0))),
                 events,

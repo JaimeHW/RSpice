@@ -338,6 +338,7 @@ fn paint_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn rows(count: u64) -> Vec<ChooserRow> {
         (1..=count)
@@ -366,7 +367,7 @@ mod tests {
     fn key(chooser: &mut PickChooser, key: Key, modifiers: Modifiers) -> Option<ChooserOutcome> {
         let ctx = Context::default();
         let mut outcome = None;
-        let _ = ctx.run_ui(press(key, modifiers), |ui| {
+        let _ = ctx.run_headless(press(key, modifiers), |ui| {
             outcome = chooser.handle_keys(ui.ctx());
         });
         outcome
@@ -458,7 +459,7 @@ mod tests {
     /// back through the AccessKit tree and the painted shapes.
     fn shown(ctx: &Context, chooser: &mut PickChooser, events: Vec<egui::Event>) -> Seen {
         let mut outcome = None;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0))),
                 time: Some(ctx.input(|input| input.time) + 0.1),

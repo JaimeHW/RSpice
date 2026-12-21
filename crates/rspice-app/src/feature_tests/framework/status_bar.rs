@@ -20,6 +20,7 @@ use rspice_app_workbench::ui::widgets::Problem;
 use rspice_app_workbench::workbench::chrome::status_bar::*;
 use rspice_app_workbench::workbench::framework::host::StatusMark;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The counts the bar states, read as the page reads them.
 fn counts(app: &RSpiceApp) -> DiagnosticCounts {
@@ -52,7 +53,7 @@ fn the_bar_draws_the_prompt_and_drops_it_once_it_expires() {
         let ctx = egui::Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
@@ -94,7 +95,7 @@ fn prompt_spoken(
     events: Vec<egui::Event>,
 ) -> Vec<String> {
     let size = egui::vec2(1440.0, 900.0);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,

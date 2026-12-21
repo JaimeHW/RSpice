@@ -3,6 +3,7 @@
 
 use super::engine::{add_operating_point, binned_library, enable_only, step_sections};
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use rspice_app_design::workbench::design::inspector::component::component_panel;
 use rspice_app_design::workbench::design::inspector::model_bin::{
@@ -453,7 +454,7 @@ fn inspector_frame(
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
     let sheet = sheet_connectivity(&app.state.model);
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

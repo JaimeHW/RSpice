@@ -9,6 +9,7 @@ use crate::workbench::app::*;
 use egui::{Event, Pos2, Rect, TouchPhase, Vec2};
 use rspice_app_state::state::{ComponentType, Point, SchematicState, Tool};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Someone at the application with nothing but a finger.
 struct Finger {
@@ -65,7 +66,7 @@ impl Finger {
             time,
             named,
         } = self;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
                 events,

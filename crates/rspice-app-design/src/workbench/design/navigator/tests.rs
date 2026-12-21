@@ -19,6 +19,8 @@
 use super::shelf::*;
 use super::*;
 use crate::state::{CellViewRef, ComponentType, SchematicState};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
@@ -68,7 +70,7 @@ pub fn placed(id: u64, name: &str, library: &str, cell: &str) -> crate::state::C
 /// Everything one navigator surface paints, at the dock's real width.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn painted_panel(ctx: &egui::Context, mut contents: impl FnMut(&mut Ui)) -> String {
-    painted_text(&ctx.run_ui(Default::default(), |ctx| {
+    painted_text(&ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {

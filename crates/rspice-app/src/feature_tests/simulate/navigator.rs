@@ -8,6 +8,7 @@ use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_state::state::{PreflightIssue, PreflightRemediation, PreflightReport};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::navigator;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Every painted run of text in the navigator, with where it landed.
 fn navigator_painted_lines(width: f32, app: &mut RSpiceApp) -> Vec<(String, egui::Rect)> {
@@ -35,7 +36,7 @@ fn navigator_painted_lines(width: f32, app: &mut RSpiceApp) -> Vec<(String, egui
         )),
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {

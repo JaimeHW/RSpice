@@ -3,6 +3,7 @@
 //! the frame does, so a control pressed here reaches whatever part carries
 //! it out.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::PathBuf;
 
 use egui::Color32;
@@ -60,7 +61,7 @@ impl ModelsStudio {
 
     fn pass(&mut self, events: Vec<egui::Event>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, STUDIO_SIZE)),
                 events,

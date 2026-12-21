@@ -10,6 +10,7 @@
 //! a second account of where the code put things.
 
 use egui::{Rect, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::VerificationPage;
@@ -110,7 +111,7 @@ pub fn page_pass(
     mut page: impl FnMut(&mut egui::Ui),
 ) -> (egui::FullOutput, PageGeometry) {
     let _ = take_probes(ctx);
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| page(ui));

@@ -898,6 +898,7 @@ pub fn swept_evidence() -> SensitivityStudyEvidence {
 mod tests {
     use super::*;
     use rspice_results::simulation_values::ComplexResultValue;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     #[test]
     fn the_frequency_profile_is_scaled_to_the_sweep_not_to_the_row() {
         let evidence = swept_evidence();
@@ -992,7 +993,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut rows = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

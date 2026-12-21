@@ -347,6 +347,7 @@ pub fn menu_radio_rows(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use crate::raster::HeadlessContext as _;
     use egui::{
         CentralPanel, Context, Event, Id, Modifiers, PointerButton, Popup, PopupCloseBehavior,
         Pos2, RawInput,
@@ -371,7 +372,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = ctx.run_headless(input, |ui| {
             CentralPanel::default().show(ui, |ui| {
                 let anchor = ui.button("Menu");
                 out = crate::widgets::menu_popup(&anchor)

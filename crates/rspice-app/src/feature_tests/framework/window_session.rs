@@ -5,6 +5,7 @@ use egui::Context;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::window_session::*;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceLayoutState;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Detach and New window are command forms: each fact and choice on the
 /// label grid, the choices kit selects, Cancel and Esc close. They had a
@@ -32,7 +33,7 @@ fn the_window_workflows_are_command_forms_without_a_monitor_row() {
         };
         let mut nodes = std::collections::HashMap::new();
         for _ in 0..3 {
-            let output = ctx.run_ui(input(Vec::new()), |ctx| {
+            let output = ctx.run_headless(input(Vec::new()), |ctx| {
                 render_window_session_dialog(&mut app, ctx);
             });
             if let Some(update) = output.platform_output.accesskit_update {
@@ -62,7 +63,7 @@ fn the_window_workflows_are_command_forms_without_a_monitor_row() {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = ctx.run_ui(input(vec![escape]), |ctx| {
+        let _ = ctx.run_headless(input(vec![escape]), |ctx| {
             render_window_session_dialog(&mut app, ctx);
         });
         assert!(
@@ -91,7 +92,7 @@ fn move_document_to_new_window_opens_one_beside_another_window() {
     );
     open_window_workflow(&mut app, WindowWorkflow::DetachDocument);
     let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -173,7 +174,7 @@ fn app_with_detached_windows(workflow: WindowWorkflow) -> RSpiceApp {
 fn window_dialog_texts(ctx: &Context, app: &mut RSpiceApp) -> Vec<String> {
     let mut nodes = std::collections::HashMap::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -245,7 +246,7 @@ fn consolidate_and_recovery_are_command_forms_without_explainers() {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

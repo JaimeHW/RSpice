@@ -249,6 +249,8 @@ pub mod tests {
     use super::*;
     #[cfg(test)]
     use crate::workbench::design::test_host::DesignTestHost;
+    #[cfg(test)]
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Draw the dialog as its dialog step does.
     pub fn render(dialog: &mut DesignNoteDialogState, model: &mut Model, ctx: &Context) {
@@ -319,7 +321,7 @@ pub mod tests {
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let frame = |state: &mut DesignTestHost, events| {
-            ctx.run_ui(
+            ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -512,7 +514,7 @@ pub mod tests {
 
             let ctx = egui::Context::default();
             crate::ui::Theme::default().apply(&ctx);
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 render(&mut state.design.design_note, &mut state.model, ui.ctx());
             });
 

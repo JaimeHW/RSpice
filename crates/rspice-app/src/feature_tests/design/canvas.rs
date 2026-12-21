@@ -3,6 +3,7 @@
 use crate::workbench::app_state::AppState;
 use rspice_app_design::schematic::view::*;
 use rspice_app_state::state::{Component, ComponentType, Point};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -28,7 +29,7 @@ fn canvas_accessibility_uses_a_stable_node_and_concise_live_selection_status() {
         .selection
         .select_only_component(17);
 
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -97,7 +98,7 @@ fn rest_mouse(
                 modifiers: egui::Modifiers::NONE,
             }));
         }
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(screen),
                 events,
@@ -195,7 +196,7 @@ fn right_drag(state: &mut AppState, from: egui::Pos2, to: egui::Pos2) {
         egui::Event::PointerMoved(to),
         button(to, false),
     ] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -442,6 +442,7 @@ pub fn right_panel(
 mod tests {
     use super::*;
     use rspice_results::harmonic_spectrum::settings::CoefficientScale;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A 1 MHz tone's 40 harmonic lines on V(out), each 1/k² of the
     /// fundamental (H3 at −19.08 dBc), and a current I(V1) beside it.
@@ -491,7 +492,7 @@ mod tests {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

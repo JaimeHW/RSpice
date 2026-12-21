@@ -1,6 +1,7 @@
 //! Clear result history… through a whole application: it asks first, and
 //! keeps what a project relies on unless told otherwise.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::{HashMap, HashSet};
 
 use crate::workbench::RSpiceApp;
@@ -35,7 +36,7 @@ fn frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> HashMap<String, egui::Rect> {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

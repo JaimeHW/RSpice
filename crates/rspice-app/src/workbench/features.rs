@@ -688,6 +688,7 @@ mod tests {
     use super::*;
     use crate::workbench::commands::vocabulary::command_registry;
     use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A feature's context lends the cloud's sessions as a peer, so the
     /// account it names is the one the cloud names.
@@ -936,7 +937,7 @@ mod tests {
             .push(RevealSheetSection { focus: None });
         let ctx = egui::Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(Default::default(), |ctx| {
+        let _ = ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(312.0);
                 show_inspector::<SheetsFeature>(&mut app, ui);

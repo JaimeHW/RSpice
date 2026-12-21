@@ -6,6 +6,7 @@
 //! things. Every widget publishes into one report per context, so a page's
 //! test sees the page's own elements and the kit's alike.
 
+use crate::raster::HeadlessContext as _;
 use egui::Rect;
 
 /// Rects published this pass, by what they are, in the order published.
@@ -62,7 +63,7 @@ pub fn pass(
     mut page: impl FnMut(&mut egui::Ui),
 ) -> (egui::FullOutput, Geometry) {
     let _ = take(ctx);
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| page(ui));

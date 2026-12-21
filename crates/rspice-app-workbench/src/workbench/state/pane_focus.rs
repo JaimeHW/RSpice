@@ -204,6 +204,7 @@ impl PaneFocus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     const SCREEN: egui::Vec2 = egui::vec2(800.0, 600.0);
 
@@ -222,7 +223,7 @@ mod tests {
                 ..Default::default()
             };
             let mut ids = [None, None];
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = ctx.run_headless(raw, |ui| {
                 panes.begin_frame();
                 let left = egui::Panel::left("left").show(ui, |ui| {
                     if first_has_a_control {

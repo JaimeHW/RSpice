@@ -305,11 +305,12 @@ fn hit_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn initialized_context() -> Context {
         let ctx = Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
         ctx
     }
 

@@ -13,6 +13,8 @@ use rspice_app_workbench::workbench::state::workbench_session::{
 };
 use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::session::PlotPresentationKey;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn transient(id: u64) -> AnalysisResult {
     AnalysisResult::new(id, AnalysisType::Transient, "Transient").with_waveforms(vec![
@@ -230,7 +232,7 @@ fn a_shortcut_typed_in_a_second_window_acts_in_that_window() {
         modifiers: egui::Modifiers::ALT,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| crate::workbench::show_secondary(ui, &mut app));
+    let _ = ctx.run_headless(input, |ui| crate::workbench::show_secondary(ui, &mut app));
     app.capture_application_window_projection(window);
     assert!(app.project_application_window(primary, layout));
 

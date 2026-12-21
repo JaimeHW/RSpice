@@ -23,6 +23,7 @@ use crate::workbench::surfaces::verify::set_reference_run;
 use rspice_results::yield_analysis::{
     DistributionStats, MonteCarloSamplingMode, YieldAnalysisProvenance, YieldResult, YieldSpec,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn result(trail: Vec<bool>) -> YieldResult {
     let pass_count = trail.iter().filter(|passes| **passes).count();
@@ -323,7 +324,7 @@ fn navigator_pass(
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
     let mut ask = None;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

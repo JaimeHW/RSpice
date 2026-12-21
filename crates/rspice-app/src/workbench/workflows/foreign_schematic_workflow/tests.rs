@@ -8,6 +8,7 @@ use rspice_design_model::Point;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::config::NoiseSweepType;
 use rspice_simulation_contract::options::IntegrationMethod;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::plan::{ForeignPlan, plan_from_cards};
 use super::*;
@@ -1680,7 +1681,7 @@ fn painted_sheet(state: &mut AppState) -> Vec<String> {
         editor.zoom = 2.0;
         editor.pan = (40.0, 40.0);
         let input = rspice_app_workbench::ui::raster::display_input(egui::vec2(1200.0, 900.0), 1.0);
-        output = Some(ctx.run_ui(input, |ui| {
+        output = Some(ctx.run_headless(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
@@ -2323,7 +2324,7 @@ fn an_imported_drawing_opens_framed_whole_with_its_lettering() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut output = None;
     for time in [0.0, 1.0] {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(canvas),
                 time: Some(time),

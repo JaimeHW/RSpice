@@ -4,6 +4,7 @@
 use super::*;
 use crate::workbench::FolderListPreference;
 use crate::workbench::code::tests::{SourceHarness, harness};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The errors the editor last published.
 fn errors(harness: &SourceHarness) -> Vec<String> {
@@ -77,7 +78,7 @@ fn the_editor_resolves_an_include_only_a_library_folder_holds() {
         .expect("a full path");
     harness.state.netlist.last_edit_time = f64::NEG_INFINITY;
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
         refresh_diagnostics(
             ui,
             &harness.model,

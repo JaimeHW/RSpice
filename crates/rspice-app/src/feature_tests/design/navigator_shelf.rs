@@ -15,6 +15,8 @@ use rspice_app_design::workbench::design::navigator::tests::*;
 use rspice_app_state::state::part_placement::PartPlacement;
 use rspice_app_state::state::{ComponentType, Tool, functional_part};
 use rspice_app_workbench::workbench::framework::requests::FocusPlacementSearch;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashSet;
 
 /// The Component shelf under test: the application it paints from and the
@@ -63,7 +65,7 @@ impl ShelfHarness {
     /// see one frame, as they do in the product.
     fn output(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let Self { ctx, app } = self;
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -332,7 +334,7 @@ fn shelf_frame(
     state: &mut AppState,
     events: Vec<egui::Event>,
 ) -> (String, Vec<(String, egui::Rect, Option<bool>)>) {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

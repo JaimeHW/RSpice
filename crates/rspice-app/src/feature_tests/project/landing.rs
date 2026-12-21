@@ -2,6 +2,7 @@
 //! pressing them asks for, at every supported width.
 
 use egui::{Context, Pos2, Rect, Vec2, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::features;
@@ -63,7 +64,7 @@ impl Frame {
 
 fn frame(ctx: &Context, app: &mut RSpiceApp, size: Vec2, events: Vec<egui::Event>) -> Frame {
     let mut action = None;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             events,

@@ -41,11 +41,12 @@ impl RSpiceApp {
 mod tests {
     use super::*;
     use rspice_app_state::state::{ComponentType, Point};
+    use rspice_ui_kit::raster::HeadlessContext as _;
     use std::time::Duration;
 
     /// How long the frame that ran at `now` asks the next one to wait.
     fn frame(app: &mut RSpiceApp, ctx: &egui::Context, now: Instant) -> Duration {
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ui| {
             app.refresh_live_checks_at(ui.ctx(), now);
         });
         output

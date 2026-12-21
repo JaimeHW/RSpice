@@ -11,6 +11,7 @@ use rspice_app_workbench::workbench::app::dialogs::choose_model::{
     ChooseModelState, render_choose_model,
 };
 use rspice_app_workbench::workbench::app::parts_table::PARTS_LISTED;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const IDLE_FRAMES: usize = 10;
 
@@ -144,7 +145,7 @@ fn choose_model_lists_its_models_once() {
     state.open_for("Q1", ComponentType::NpnBjt, None, None);
     listed();
     for _ in 0..IDLE_FRAMES {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx().clone();
             let manager = &model.model_library_manager;
             let _ = render_choose_model(&ctx, &mut state, &index, manager);

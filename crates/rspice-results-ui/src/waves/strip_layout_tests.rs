@@ -6,6 +6,7 @@ use rspice_results::{
     analysis_result::AnalysisResult, analysis_type::AnalysisType,
     executed_deck::ExecutedDeckArchive, waveform::RetainedTrace,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 use rspice_ui_kit::tokens::Tokens;
 use std::collections::HashSet;
 
@@ -325,7 +326,7 @@ fn frames(
             events: frame_events,
             ..Default::default()
         };
-        output = Some(ctx.run_ui(input, &mut pass));
+        output = Some(ctx.run_headless(input, &mut pass));
     }
     output.expect("at least one pass")
 }

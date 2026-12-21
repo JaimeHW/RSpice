@@ -4,6 +4,7 @@
 use egui::{Area, Context, Id, Order, Sense, UiKind};
 use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
 use rspice_app_workbench::workbench::docks::drawers::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[derive(Clone, Copy)]
 struct ModalFocusFixtureIds {
@@ -43,7 +44,7 @@ fn run_modal_focus_fixture(
     request_first: bool,
 ) -> ModalFocusFixtureIds {
     let mut rendered = None;
-    let _output = ctx.run_ui(input, |ctx| {
+    let _output = ctx.run_headless(input, |ctx| {
         let background = egui::CentralPanel::default()
             .show(ctx, |ui| ui.button("Background action"))
             .inner;

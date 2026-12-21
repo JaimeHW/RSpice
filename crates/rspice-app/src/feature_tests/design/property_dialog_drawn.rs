@@ -10,6 +10,7 @@ use rspice_app_design::workbench::app::dialogs::property_dialog::{
 use rspice_app_state::state::{CellViewRef, Component, ComponentType, Point, PropertyValue};
 use rspice_design::schematic::document_policy::PropertyCommitPolicy;
 use rspice_schematic_editor::component_properties::ComponentPropertyDialogResult;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the editor as its dialog step does, over the application's parts,
 /// then answer what it raised as the shell does straight after.
@@ -89,7 +90,7 @@ fn last_closed_property_group_meets_the_footer() {
     let mut frame = |time| {
         let mut input = dialog_input(Vec::new());
         input.time = Some(time);
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             render_property_dialog(ui, &mut state);
         })
     };
@@ -203,7 +204,7 @@ fn retained_component_properties_reject_changed_context_without_committing() {
             .tabbed_property_dialog
             .draft
             .set_value("r", PropertyValue::Expression("2k".to_owned()));
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
         assert!(state.design.tabbed_property_dialog.session_error.is_none());
@@ -300,7 +301,7 @@ fn retained_component_properties_reject_changed_context_without_committing() {
         );
         let undo = state.model.schematic.undo_description().map(str::to_owned);
         let project_undo = state.model.project_undo_sequence();
-        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+        let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
         assert!(state.design.tabbed_property_dialog.open, "{change}");
@@ -364,10 +365,10 @@ fn rendered_component_primary_commits_name_with_one_real_undo_record() {
         .draft
         .set_value("r", PropertyValue::Expression("2k".to_owned()));
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
 
@@ -455,10 +456,10 @@ fn rendered_property_commit_refusal_keeps_the_design_and_draft_intact() {
         .tabbed_property_dialog
         .draft
         .set_value("r", PropertyValue::Expression("2k".to_owned()));
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     assert!(before.is_equal_document(state.model.schematic.document()));
@@ -519,10 +520,10 @@ fn malformed_parameter_refusal_keeps_rendered_property_edits_and_references_isol
             .tabbed_property_dialog
             .draft
             .set_value("r", PropertyValue::Expression("2k".to_owned()));
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
-        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+        let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
         assert!(before.is_equal_document(state.model.schematic.document()));
@@ -567,10 +568,10 @@ fn component_dirty_escape_discards_the_isolated_draft() {
         .draft
         .set_value("name", PropertyValue::String("R99".to_owned()));
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     assert!(!state.design.tabbed_property_dialog.open);
@@ -635,10 +636,10 @@ fn escape_closes_nested_choose_model_before_dirty_parent_dialog() {
         None,
     );
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
 
@@ -661,10 +662,10 @@ fn first_parameter_editor_retains_invalid_source_across_repaints() {
         .expect("resistance source")
         .to_owned();
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         dialog_input(vec![
             // Move explicitly to the end. Ctrl+A is Select All on
             // Windows/Linux but an Emacs-style line-start command on
@@ -696,7 +697,7 @@ fn first_parameter_editor_retains_invalid_source_across_repaints() {
             .contains_key("r")
     );
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     assert_eq!(
@@ -740,10 +741,10 @@ fn a_stored_partial_commit_setting_applies_edits_whole() {
             Some("Multiplier must be at least 1".to_owned()),
         );
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
 
@@ -780,10 +781,10 @@ fn a_stored_partial_commit_setting_applies_edits_whole() {
         .tabbed_property_dialog
         .draft
         .set_value("m", PropertyValue::number(2.0));
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
 
@@ -819,10 +820,10 @@ fn a_level_1_mosfet_editor_offers_only_the_fields_its_card_reads() {
     assert!(state.design.tabbed_property_dialog.open);
 
     // The first pass only measures the dialog.
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let output = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let output = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     let painted: Vec<String> = super::raster_review::painted_text(&output.shapes)
@@ -871,10 +872,10 @@ fn properties_open_read_only_on_a_read_only_view() {
     state.open_property_editor(44);
     assert!(state.design.tabbed_property_dialog.open);
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         dialog_input(vec![
             key_event(egui::Key::End),
             egui::Event::Text("9".to_owned()),
@@ -901,7 +902,7 @@ fn properties_open_read_only_on_a_read_only_view() {
     );
 
     // Escape closes it, as Close does.
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     assert!(!state.design.tabbed_property_dialog.open);
@@ -923,10 +924,10 @@ fn drawn_editor_of(
     state.model.schematic.clear_undo_history();
     state.open_property_editor(id);
     assert!(state.design.tabbed_property_dialog.open);
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
-    let output = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+    let output = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
     });
     (state, output.shapes)
@@ -1016,7 +1017,7 @@ fn a_symbol_named_by_the_palette_stores_its_drawings_key() {
             vec![press(false)],
             Vec::new(),
         ] {
-            output = Some(ctx.run_ui(dialog_input(events), |ctx| {
+            output = Some(ctx.run_headless(dialog_input(events), |ctx| {
                 render_property_dialog(ctx, state);
             }));
         }
@@ -1130,7 +1131,7 @@ impl Editor {
 
     fn pass(&mut self, events: Vec<egui::Event>) {
         let state = &mut self.state;
-        let output = self.ctx.run_ui(dialog_input(events), |ctx| {
+        let output = self.ctx.run_headless(dialog_input(events), |ctx| {
             render_property_dialog(ctx, state);
         });
         self.controls.clear();
@@ -1337,10 +1338,10 @@ fn a_properties_edit_of_a_followers_own_fields_keeps_it_following() {
         let draft = &mut state.design.tabbed_property_dialog.draft;
         draft.set_value("name", PropertyValue::String("VDRIVE".to_owned()));
         draft.set_value("rs", PropertyValue::Expression("5".to_owned()));
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
-        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+        let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
             render_property_dialog(ctx, &mut state);
         });
 

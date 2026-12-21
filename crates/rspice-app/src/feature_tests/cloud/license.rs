@@ -4,6 +4,7 @@
 use crate::workbench::app::RSpiceApp;
 use rspice_app_cloud::services::license;
 use rspice_app_cloud::workbench::app::dialogs::license::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Every text the dialog published for a reader to hear. Generic over the
 /// app so that a test helper is not counted as a handler that takes the
@@ -14,7 +15,7 @@ fn shown_texts<App: LicenseDialogHost>(app: &mut App) -> Vec<String> {
     ctx.enable_accesskit();
     let mut update = None;
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

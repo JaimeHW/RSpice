@@ -8,6 +8,7 @@
 //! or "nearest" is measured in a space nobody is looking at.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An AC run whose one analysis projects a magnitude pane over a phase pane —
 /// the two-pane strip every shared-abscissa question needs.
@@ -328,7 +329,7 @@ fn document_frame(
     };
     let mut controller = crate::simulation::SimulationController::new();
     let mut parts = state.results_parts();
-    let _ = ctx.run_ui(input, |ctx| {
+    let _ = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::show(ui, &mut parts, &mut controller);
         });
@@ -574,7 +575,7 @@ pub(super) fn painted_texts(
     // reader actually spends their time in.
     for _ in 0..2 {
         texts.clear();
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| sheet(ui, &mut state.results_parts()));
         });
         collect_texts(&output.shapes, &mut texts);
@@ -639,7 +640,7 @@ pub(super) fn painted_path_points(
     let mut points = 0;
     for _ in 0..2 {
         points = 0;
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| sheet(ui, &mut state.results_parts()));
         });
         for clipped in &output.shapes {

@@ -5,6 +5,7 @@ use super::*;
 use crate::ui::widgets::table::Selection;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A session whose plan owns `variables`, each a number with no label, added
 /// through the store.
@@ -831,7 +832,7 @@ fn copied_by_the_table(
 ) -> Option<String> {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let output = ctx.run_headless(egui::RawInput::default(), |ui| {
         table(ui, &mut harness.cx(), plan_id);
     });
     output

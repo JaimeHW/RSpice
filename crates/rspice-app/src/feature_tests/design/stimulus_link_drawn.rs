@@ -14,6 +14,8 @@ use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 use rspice_app_state::state::{ComponentType, Point};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::tokens::Mode;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Save the instance's waveform as the dialog's primary does, over the whole
 /// state.
@@ -728,7 +730,7 @@ fn a_failed_save_shows_its_reason_in_the_dialog() {
             events,
             ..egui::RawInput::default()
         };
-        let output = ctx.run_ui(input, |ctx| {
+        let output = ctx.run_headless(input, |ctx| {
             render_stimulus_link_dialog(ctx, &mut app.state);
         });
         let mut text = String::new();
@@ -970,10 +972,10 @@ fn painted(scene: Scene, screen: egui::Vec2, mode: Mode) -> Painted {
     };
     // Two passes: the first builds the font set and measures the surface, the
     // second lays out against both, which is when the runs are worth reading.
-    let _ = ctx.run_ui(input(), |ctx| {
+    let _ = ctx.run_headless(input(), |ctx| {
         render_stimulus_link_dialog(ctx, &mut app.state);
     });
-    let output = ctx.run_ui(input(), |ctx| {
+    let output = ctx.run_headless(input(), |ctx| {
         render_stimulus_link_dialog(ctx, &mut app.state);
     });
     let mut painted = Painted {

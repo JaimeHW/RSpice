@@ -21,6 +21,8 @@ use crate::state::ComponentType;
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(test)]
 use rspice_app_state::veriloga_library::BUILTIN_VERILOGA_MODELS;
+#[cfg(test)]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The shelf's built-in Verilog-A rows read and stand as the Library page
 /// lists them: its name, its device class and its order.
@@ -88,7 +90,7 @@ fn a_long_list_draws_only_the_rows_in_view() {
     let mut height = 0.0;
     for _ in 0..2 {
         drawn.clear();
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

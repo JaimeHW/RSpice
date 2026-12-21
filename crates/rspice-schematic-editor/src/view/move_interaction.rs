@@ -248,6 +248,7 @@ fn pointer_is_in_frozen_move_selection(
 mod tests {
     use super::*;
     use rspice_design::schematic::{document::SchematicDocument, wire::Wire};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn real_pointer_move_requires_the_frozen_selection_and_retains_drag_or_two_click_pitch() {
@@ -267,7 +268,7 @@ mod tests {
             let symbols = SchematicSymbolContext::default();
             let mut frame = |events: Vec<egui::Event>| {
                 let mut commit = false;
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,

@@ -989,6 +989,7 @@ fn cardinal_bounds(center: Point, radius: i32) -> [Point; 4] {
 mod tests {
     use super::*;
     use egui::{Align, pos2};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     use rspice_design::{
         schematic::{component_type::ComponentType, rotation::Rotation},
@@ -1731,7 +1732,7 @@ mod tests {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         let mut angles = Vec::new();
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             rspice_ui_kit::raster::display_input(egui::vec2(400.0, 400.0), 1.0),
             |ui| {
                 let painter = ui.painter().clone();
@@ -1842,7 +1843,7 @@ mod tests {
             let ctx = egui::Context::default();
             rspice_ui_kit::Theme::default().apply(&ctx);
             let mut texts = Vec::new();
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 rspice_ui_kit::raster::display_input(egui::vec2(400.0, 400.0), 1.0),
                 |ui| {
                     let painter = ui.painter().clone();

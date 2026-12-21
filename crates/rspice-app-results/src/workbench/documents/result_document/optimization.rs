@@ -519,6 +519,7 @@ fn significant_digits(state: ResultsReads<'_>) -> usize {
 mod tests {
     use super::*;
     use crate::state::{AnalysisType, RetainedTrace};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// A retained optimizer run of `iterations` candidates over one variable.
     fn optimization_state(iterations: usize) -> ResultsTestHost {
@@ -639,7 +640,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

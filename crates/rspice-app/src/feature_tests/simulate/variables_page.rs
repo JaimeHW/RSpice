@@ -5,6 +5,7 @@
 //! variable to the file the reader picks.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::stage::show_on_stage;
 use crate::workbench::{AppState, RSpiceApp};
@@ -39,7 +40,7 @@ impl Page {
 
     fn pass(&mut self, events: Vec<Event>) {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
                 events,

@@ -694,6 +694,7 @@ fn paint_status(ui: &mut Ui, status: Result<Option<&str>, &str>) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     fn entry(
         ctx: &Context,
@@ -705,7 +706,7 @@ mod tests {
     ) -> (CanvasEntryChoice, egui::Rect) {
         let mut rect = egui::Rect::NOTHING;
         let mut choice = CanvasEntryChoice::None;
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -831,7 +832,7 @@ mod tests {
         let card = |object: egui::Rect| {
             let mut name = String::new();
             for _ in 0..2 {
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -886,7 +887,7 @@ mod tests {
             let mut shapes = Vec::new();
             for _ in 0..3 {
                 shapes = ctx
-                    .run_ui(
+                    .run_headless(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,

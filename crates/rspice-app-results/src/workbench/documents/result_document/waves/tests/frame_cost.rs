@@ -7,6 +7,7 @@
 //! rebuild count is not.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use rspice_ui_kit::plot::DecimationWork;
 
@@ -172,7 +173,7 @@ pub(super) fn frame(
     events: Vec<egui::Event>,
 ) -> FrameCost {
     let before = state.results.results.session.cache.work();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
             events,
@@ -575,7 +576,7 @@ fn expression_curves(
 #[cfg(not(target_arch = "wasm32"))]
 fn painted_frame(ctx: &egui::Context, state: &mut ResultsTestHost, hold: bool) -> Vec<String> {
     crate::workbench::results_job::hold_jobs_for_tests(hold);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
             ..Default::default()

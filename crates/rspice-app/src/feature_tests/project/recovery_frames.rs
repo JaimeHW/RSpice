@@ -5,6 +5,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::time::{Duration, Instant};
 
 use egui::{Context, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
@@ -33,7 +34,7 @@ pub(super) fn app_frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             events,

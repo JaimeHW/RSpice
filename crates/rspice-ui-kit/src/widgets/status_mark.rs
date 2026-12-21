@@ -333,6 +333,8 @@ pub fn problem_line(ui: &mut Ui, problem: Problem, text: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::raster::HeadlessContext as _;
 
     /// A screen reader hears the severity the mark shows.
     #[cfg(not(target_arch = "wasm32"))]
@@ -342,7 +344,7 @@ mod tests {
         crate::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let nodes = ctx
-            .run_ui(Default::default(), |ctx| {
+            .run_headless(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     problem_line(ui, Problem::Warning, "Two ports share index 1");
                     problem_line(ui, Problem::Failure, "The card does not parse");

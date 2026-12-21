@@ -7,6 +7,7 @@ use crate::state::{DesignVariable, SavedOutput, SavedOutputCompatibility};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 use crate::workbench::surfaces::simulate::fixtures::plan_id;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The test instance's plan with one variable, `rload` at `10k`, and one
 /// plotted output, `vout`, added through the store.
@@ -78,7 +79,7 @@ fn the_page_lists_the_tests_analyses_variables_and_outputs() {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let mut listed = Vec::new();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
         show(&mut harness.cx(), ui);
         listed = kept_plan_rows(ui, &harness.model)
             .expect("the plan resolves")
@@ -254,7 +255,7 @@ fn escape_puts_back_a_refused_value_after_its_cell_closed() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             events: vec![escape],
             ..Default::default()

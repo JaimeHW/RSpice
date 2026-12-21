@@ -711,6 +711,7 @@ pub fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     #[test]
     fn a_finger_keeps_the_densitys_sizes_and_says_nothing_hovers() {
@@ -766,7 +767,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = ctx.run_headless(input, |ui| {
             let response = ui.interact(
                 egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(200.0, 200.0)),
                 egui::Id::new("focus-visible-canvas"),
@@ -1041,7 +1042,7 @@ mod tests {
                 ..Default::default()
             };
             let mut focused = false;
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = ctx.run_headless(input, |ui| {
                 let field = ui.add(egui::TextEdit::singleline(&mut text).id(id));
                 if give_keyboard {
                     field.request_focus();

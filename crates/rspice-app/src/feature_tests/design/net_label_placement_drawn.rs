@@ -21,6 +21,7 @@ use rspice_app_state::state::Rotation;
 use rspice_app_state::state::Tool;
 use rspice_design::schematic::net_label::NetLabelSide;
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the entry as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -92,10 +93,10 @@ fn opening_input_reaches_the_name_field_for_both_placement_kinds() {
         // The entry asks for the caret once its field exists, so the
         // frame that builds it is the frame before the one that can be
         // typed into.
-        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| {
             render(&mut app, ctx);
         });
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             dialog_input(vec![egui::Event::Paste("BUSY".into())]),
             |ctx| {
                 render(&mut app, ctx);
@@ -368,8 +369,8 @@ fn rendered_enter_commits_and_escape_closes_at_once() {
     open_at(&mut app, Point::new(30, 50));
     app.state.design.net_label_placement.name = "sense_out".to_owned();
 
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
         render(&mut app, ctx)
     });
     assert!(!app.state.design.net_label_placement.open);
@@ -381,8 +382,8 @@ fn rendered_enter_commits_and_escape_closes_at_once() {
 
     open_at(&mut app, Point::new(60, 50));
     app.state.design.net_label_placement.name = "discard_me".to_owned();
-    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
-    let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(vec![key_event(egui::Key::Escape)]), |ctx| {
         render(&mut app, ctx)
     });
     assert!(!app.state.design.net_label_placement.open);
@@ -400,7 +401,7 @@ fn the_entry_is_anchored_at_the_click_and_does_not_follow_the_pointer() {
     let click = egui::pos2(420.0, 260.0);
     let mut input = dialog_input(vec![egui::Event::PointerMoved(click)]);
     input.events.push(egui::Event::PointerMoved(click));
-    let _ = ctx.run_ui(input, |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(input, |ctx| render(&mut app, ctx));
     let anchored = app
         .state
         .design
@@ -409,7 +410,7 @@ fn the_entry_is_anchored_at_the_click_and_does_not_follow_the_pointer() {
         .expect("the entry took its place from the click");
     assert_eq!(anchored, click);
 
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         dialog_input(vec![egui::Event::PointerMoved(egui::pos2(900.0, 700.0))]),
         |ctx| render(&mut app, ctx),
     );

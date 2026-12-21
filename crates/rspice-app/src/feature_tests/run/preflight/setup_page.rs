@@ -5,6 +5,7 @@
 use super::*;
 use egui::{Pos2, Rect, vec2};
 use rspice_app_state::state::SimulationPage;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// One control as the page's accessibility tree announces it.
 #[derive(Debug, Clone)]
@@ -58,7 +59,7 @@ impl Page {
     pub(super) fn pass(&mut self, events: Vec<egui::Event>) {
         use rspice_app_workbench::workbench::framework::host::{Host, Point};
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1600.0))),
                 events,

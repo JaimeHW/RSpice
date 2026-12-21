@@ -13,6 +13,8 @@ use rspice_app_workbench::workbench::routing::{
     surface_catalog::SurfaceId,
     surface_route::SurfaceRoute,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The console's parts in `app`.
 fn console_parts(app: &mut RSpiceApp) -> AccountConsoleParts<'_> {
@@ -203,7 +205,7 @@ fn painted_console(app: &mut RSpiceApp, size: egui::Vec2) -> String {
     // A content-height dialog settles its size over its first passes.
     for _ in 0..4 {
         rendered.clear();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
@@ -332,7 +334,7 @@ fn typed_command_and_rendered_surface_disclose_the_same_offline_boundary() {
         SurfaceId::AccountOrganization
     );
 
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

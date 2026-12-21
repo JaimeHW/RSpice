@@ -11,6 +11,7 @@
 //! command forms this helper serves are scroll-free by construction, so a run
 //! below the fold is a run nobody will ever see.
 
+use crate::raster::HeadlessContext as _;
 use egui::{Rect, Vec2};
 
 use crate::tokens::Mode;
@@ -106,9 +107,9 @@ pub fn painted_runs(
         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
         ..egui::RawInput::default()
     };
-    let mut output = ctx.run_ui(input(), |ui| pass(ui));
+    let mut output = ctx.run_headless(input(), |ui| pass(ui));
     for _ in 1..passes.max(1) {
-        output = ctx.run_ui(input(), |ui| pass(ui));
+        output = ctx.run_headless(input(), |ui| pass(ui));
     }
 
     let mut painted = PaintedRuns {

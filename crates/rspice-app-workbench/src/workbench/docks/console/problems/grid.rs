@@ -991,6 +991,7 @@ fn fitting_characters(width: f32, columns: &Columns) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// What [`Columns::measure`] decides for a table `width` wide, in the face
     /// the page prints in, with the room it was measured against.
@@ -1013,7 +1014,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = ctx.run_headless(input, |ui| {
             let scrollbar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
             let band = ui.available_rect_before_wrap().x_range();
             measured = Some(Measured {

@@ -12,6 +12,7 @@ use rspice_app_state::state::{
     ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A module lands in the cell named after it, unless that name is taken by a
 /// cell that already has a Verilog-A view or declares a different interface;
@@ -406,7 +407,7 @@ fn a_file_dropped_on_the_veriloga_editor_opens_the_import_form() {
     let sources = app.state.model.workspace.content.project_sources.clone();
     let text = root_text(&app, &reference);
 
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
             dropped_files: vec![egui::DroppedFile {
@@ -454,7 +455,7 @@ fn a_veriloga_source_dropped_on_any_page_opens_the_import_form_and_never_a_deck(
         frame(&ctx, &mut app, DESKTOP);
         let decks = app.state.model.workspace.content.decks.clone();
 
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 dropped_files: vec![egui::DroppedFile {
@@ -514,7 +515,7 @@ fn node_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
 
 fn click(ctx: &egui::Context, app: &mut RSpiceApp, at: egui::Pos2) {
     for pressed in [true, false] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 events: vec![

@@ -367,6 +367,7 @@ pub(super) fn filtered_out(ui: &mut Ui, listed: usize, total: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Findings at every rung, some waived, from two producers.
     fn tally() -> Tally {
@@ -406,7 +407,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            output = Some(ctx.run_ui(input, |ui| filter_strip(ui, &mut view, &tally)));
+            output = Some(ctx.run_headless(input, |ui| filter_strip(ui, &mut view, &tally)));
         }
         let output = output.expect("a pass ran");
         let mut texts = Vec::new();

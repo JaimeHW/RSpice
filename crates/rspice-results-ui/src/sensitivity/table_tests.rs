@@ -4,6 +4,7 @@
 use super::mismatch::{self, ActiveMismatch, MismatchPlan, MismatchView};
 use super::study::{self, ActiveStudy, StudyPlan, StudyView};
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn rows(named: &[(&str, f64)]) -> Vec<SensitivityResultRow> {
     named
@@ -40,7 +41,7 @@ fn frame(
     events: Vec<egui::Event>,
     mut draw: impl FnMut(&mut Ui),
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

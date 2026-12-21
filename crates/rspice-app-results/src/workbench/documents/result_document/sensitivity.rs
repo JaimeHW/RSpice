@@ -185,6 +185,7 @@ mod tests {
     use rspice_results::sensitivity::{
         SensitivityResultMode, SensitivityResultRow, SensitivityUnavailability, SensitivityValue,
     };
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn sensitivity_result(id: u64, label: &str, rows: Vec<SensitivityResultRow>) -> AnalysisResult {
         AnalysisResult::new(id, AnalysisType::Sensitivity, label).with_result_payload(
             AnalysisResultPayload::Sensitivity {
@@ -282,7 +283,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 show(ui, &mut state.results_parts());
                 right_panel(ui, &mut state.results_parts());
@@ -356,7 +357,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -378,7 +379,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

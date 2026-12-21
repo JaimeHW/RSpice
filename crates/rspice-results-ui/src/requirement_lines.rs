@@ -115,6 +115,7 @@ pub fn specification_action(measurement: &str) -> String {
 mod tests {
     use super::*;
     use rspice_ui_kit::plot::{self, Axis, PlotSpec};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Which line a primary click at the data point `at` follows, on a plot
     /// of 0..10 by 0..10 with a vertical line at 5 and a horizontal one at
@@ -149,7 +150,7 @@ mod tests {
                     },
                 ];
             }
-            let _ = ctx.run_ui(input, |root| {
+            let _ = ctx.run_headless(input, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     let spec = PlotSpec::new(
                         Axis::linear(0.0, 10.0, ""),

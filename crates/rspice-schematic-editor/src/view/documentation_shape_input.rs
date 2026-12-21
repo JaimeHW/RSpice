@@ -191,6 +191,7 @@ pub fn keyboard(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn keys(
         drawing: &DocumentationShapeDrawing,
@@ -198,7 +199,7 @@ mod tests {
     ) -> Option<ShapeInputTransition> {
         let ctx = egui::Context::default();
         let mut transition = None;
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 events: keys
                     .iter()

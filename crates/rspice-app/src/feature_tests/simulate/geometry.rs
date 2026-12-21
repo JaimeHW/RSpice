@@ -8,6 +8,7 @@
 use super::stage::show_on_stage;
 use egui::{Rect, vec2};
 use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::insert_analysis_instance;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_state::simulation::plan::AnalysisKind;
@@ -123,7 +124,7 @@ fn analyses_form_lines(kind: AnalysisKind, width: f32) -> Option<Vec<PaintedLine
     app.state.simulate.active_analysis_instance = Some(instance);
     super::accessibility::open_every_option_section(&mut app);
     let mut run = || {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 2_600.0))),
                 ..egui::RawInput::default()
@@ -167,7 +168,7 @@ impl AnalysesRoute {
 
     fn pass(&mut self, events: Vec<egui::Event>) -> Vec<PaintedLine> {
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -299,7 +300,7 @@ fn analyses_route_in_centre(centre: f32) -> Vec<PaintedLine> {
     let mut app = RSpiceApp::test_instance();
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     let mut run = || {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,

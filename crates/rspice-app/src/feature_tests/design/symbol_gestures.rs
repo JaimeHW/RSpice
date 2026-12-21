@@ -12,6 +12,7 @@ use rspice_app_state::state::{
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_schematic_editor::symbol_editor::SymbolViewport;
 use rspice_schematic_editor::symbol_editor::session::SymbolTool;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const SIZE: Vec2 = egui::vec2(1440.0, 900.0);
 
@@ -92,7 +93,7 @@ impl Desk {
         input.modifiers = self.mods;
         eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut input);
         let app = &mut self.app;
-        let output = self.ctx.run_ui(input, |ui| {
+        let output = self.ctx.run_headless(input, |ui| {
             let ctx = ui.ctx().clone();
             let before = FrameSimulationInput::capture(&app.state);
             app.prepare_frame(&ctx);

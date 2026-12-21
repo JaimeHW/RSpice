@@ -4,6 +4,7 @@
 use super::workflow_dialogs;
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::fixtures::{open, plan};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Every refused row is reachable inside the dialog it is refused in.
 ///
@@ -44,7 +45,7 @@ fn every_refused_row_is_inside_the_dialog_that_refuses_it() {
         );
 
         let mut run = || {
-            ctx.run_ui(
+            ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

@@ -1,6 +1,7 @@
 //! A page bar's controls, actions and end against the widths it is laid out
 //! at.
 
+use crate::raster::HeadlessContext as _;
 use std::cell::RefCell;
 
 use egui::{
@@ -40,7 +41,7 @@ fn frame(ctx: &Context, width: f32, events: Vec<Event>) -> Placed {
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         placed.borrow_mut().clear();
         CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
             PageBar::new().show_with_end(
@@ -192,7 +193,7 @@ fn the_folded_actions_are_rows_of_the_more_menu_in_their_order() {
 #[test]
 fn a_fact_stands_whole_or_not_at_all_and_no_report_is_cut_inside_a_figure() {
     let ctx = context();
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    let _ = ctx.run_headless(RawInput::default(), |ui| {
         let font = report_font();
         let width = |words: &str| {
             ui.painter()

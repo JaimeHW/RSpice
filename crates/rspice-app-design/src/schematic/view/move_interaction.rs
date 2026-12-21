@@ -221,6 +221,7 @@ mod tests {
     use crate::schematic::view::schematic_symbol_context;
     use crate::state::{Component, ComponentType, Wire};
     use crate::workbench::design::test_host::{DesignTestHost, canvas_facts, canvas_parts};
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn arm_test_move(state: &mut DesignTestHost, mode: crate::state::MoveSelectionMode) {
         state.design.move_selection.mode = mode;
         crate::workbench::app::arm_move_selection_in(
@@ -275,7 +276,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -823,7 +824,7 @@ mod tests {
             for gesture in [&click, &drag] {
                 state.workbench.prompt = None;
                 for events in gesture.iter().cloned() {
-                    let _ = ctx.run_ui(
+                    let _ = ctx.run_headless(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,

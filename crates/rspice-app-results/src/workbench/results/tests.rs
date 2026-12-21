@@ -13,6 +13,7 @@ use crate::workbench::state::{WorkbenchSession, Workspace};
 use egui::epaint::ClippedShape;
 use rspice_results::calculator::functions::FunctionRegistry;
 use rspice_results::calculator::value::RealValue;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::f64::consts::PI;
 
 /// `exp(-t/TAU) sin(2 pi F t)` over five periods.
@@ -77,7 +78,7 @@ fn whole_frame(
         ..Default::default()
     };
     let mut controller = crate::simulation::SimulationController::new();
-    ctx.run_ui(input, |ctx| {
+    ctx.run_headless(input, |ctx| {
         // The dock's Cursors page under the stage, as the shell lays them out.
         egui::Panel::bottom("cursors-page")
             .exact_size(240.0)

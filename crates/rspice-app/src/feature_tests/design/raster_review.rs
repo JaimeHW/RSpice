@@ -8,6 +8,7 @@
 
 use egui::{Color32, Rect, Shape, epaint::ClippedShape};
 use rspice_design::schematic::{net_label::NetLabel, rotation::Rotation};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use rspice_app_state::state::{
     AnalysisResult, AnalysisType, Component, ComponentType, CrossSheetPortDirection, DcOpResult,
@@ -246,7 +247,7 @@ pub(super) fn render(
             f64::from(SCREEN.y) * 0.5 - f64::from(framing.centre.y) * zoom,
         );
         let input = rspice_app_workbench::ui::raster::display_input(SCREEN, pixels_per_point);
-        output = Some(ctx.run_ui(input, |ui| {
+        output = Some(ctx.run_headless(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {

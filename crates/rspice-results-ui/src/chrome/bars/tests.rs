@@ -1,4 +1,5 @@
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[derive(Default)]
 struct FilterHost {
@@ -37,7 +38,7 @@ fn strip() -> egui::Context {
 fn frame(ctx: &egui::Context, host: &mut FilterHost, events: Vec<egui::Event>) {
     let mut input = rspice_ui_kit::raster::display_input(egui::vec2(900.0, 40.0), 1.0);
     input.events = events;
-    let _ = ctx.run_ui(input, |ui| show_structured_result_strip(ui, host));
+    let _ = ctx.run_headless(input, |ui| show_structured_result_strip(ui, host));
 }
 
 fn settle(ctx: &egui::Context, host: &mut FilterHost) {

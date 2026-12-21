@@ -11,6 +11,7 @@ use rspice_app_state::state::stimulus_library::definition::{StimulusDefinition, 
 use rspice_app_state::state::{ComponentType, SimulationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Give the fixture project one more schematic master: the library cell view,
 /// and the content the projection will materialize for it.
@@ -492,7 +493,7 @@ fn the_library_names_a_test_that_chooses_the_stimulus_and_shows_it() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
     let pass = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

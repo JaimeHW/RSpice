@@ -10,6 +10,7 @@
 //! actually goes wrong here is a quantity — a re-derivation per model, a row
 //! painted per model — which a counter states exactly.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::PathBuf;
 
 use crate::product::{ContentDigest, ModelSourceId};
@@ -328,7 +329,7 @@ pub(super) fn render_page(
         crate::state::SYMBOL_VIEW_PARSES.with(|count| count.set(0));
         crate::state::CATALOG_LIBRARY_SERIALIZATIONS.with(|count| count.set(0));
         crate::workbench::app_state::model::MODEL_FILE_HASHES.with(|count| count.set(0));
-        output = Some(ctx.run_ui(input(), |ctx| {
+        output = Some(ctx.run_headless(input(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| super::super::workspace::show(ui, &mut app.cx()));

@@ -7,6 +7,7 @@ use rspice_app_design::workbench::app::dialogs::replace_instance::open_replace_i
 use rspice_app_design::workbench::app::dialogs::replace_instance::*;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::Point;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Replace instance is a wide command form: Current, a pick list of the
 /// masters that can stand in (not a free-text field), and the mapping
@@ -40,7 +41,7 @@ fn replace_instance_is_a_command_form_with_a_pick_list_and_a_mapping_table() {
     let mut nodes = Vec::new();
     for _ in 0..2 {
         nodes = ctx
-            .run_ui(
+            .run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

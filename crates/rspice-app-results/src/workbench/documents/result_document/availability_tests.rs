@@ -10,6 +10,7 @@ use crate::state::{
 use crate::workbench::documents::result_document::test_fixtures::{
     events_analysis, optimization_analysis,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 mod markers;
 
@@ -789,7 +790,7 @@ fn rendered_tab_labels(analysis: AnalysisResult) -> Vec<String> {
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
     let mut state = state_with_analysis(analysis);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -842,7 +843,7 @@ fn every_tab_the_strip_draws_can_be_opened() {
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
     let mut state = state_with_analysis(optimization_analysis());
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -882,7 +883,7 @@ fn quick_view_nodes(state: &mut ResultsTestHost) -> Vec<egui::accesskit::Node> {
     let mut controller = SimulationController::new();
     let mut output = None;
     for _ in 0..2 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -10,6 +10,7 @@ use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandFlags, WorkbenchCommand,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn canvas_grid_command_cycles_display_without_mutating_snap_configuration() {
@@ -205,7 +206,7 @@ fn schematic_zoom_commands_match_the_mockup_bounds_and_request_a_real_fit() {
 fn draw_schematic_canvas(state: &mut AppState, width: f32, height: f32) {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -457,7 +458,7 @@ fn zoom_to_selection_frames_what_is_selected() {
 /// One frame of the canvas with these pointer events, on a context that
 /// lives across frames so egui can tell a drag from a click.
 fn drive_schematic_canvas(state: &mut AppState, ctx: &egui::Context, events: Vec<egui::Event>) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

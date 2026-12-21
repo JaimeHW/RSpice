@@ -11,6 +11,8 @@ use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
 use rspice_schematic_editor::symbol_editor::interaction::SymbolCanvasInput;
 #[cfg(test)]
 use rspice_schematic_editor::symbol_editor::session::{SymbolSelection, SymbolTextDraft};
+#[cfg(test)]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub fn open_symbol() -> DesignTestHost {
     let mut state = DesignTestHost::default();
@@ -157,7 +159,7 @@ fn a_multi_object_grab_moves_the_whole_selection_as_one_edit() {
     .into_iter()
     .enumerate()
     {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(viewport().rect),
                 events,

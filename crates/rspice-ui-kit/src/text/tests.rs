@@ -1,3 +1,4 @@
+use crate::raster::HeadlessContext as _;
 use std::cell::Cell;
 
 use egui::{Context, RawInput, pos2, vec2};
@@ -18,7 +19,7 @@ fn with_fonts<R>(read: impl FnOnce(&mut FontsView<'_>) -> R) -> R {
     crate::Theme::default().apply(&ctx);
     let mut read = Some(read);
     let mut out = None;
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    let _ = ctx.run_headless(RawInput::default(), |ui| {
         if let Some(read) = read.take() {
             out = Some(ui.fonts_mut(read));
         }

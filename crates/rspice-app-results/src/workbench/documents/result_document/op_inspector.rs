@@ -560,6 +560,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 mod tests {
     use super::*;
     use rspice_results::operating_point::DcOpResult;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     fn op_state(nodes: usize, devices: usize) -> ResultsTestHost {
         use crate::state::{AnalysisResult, SimulationRun};
 
@@ -678,7 +679,7 @@ mod tests {
         assert!(changed.display.device_indices().all(|index| index < 2));
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 show(ui, &mut state.results_parts());
                 right_panel(ui, &mut state.results_parts());

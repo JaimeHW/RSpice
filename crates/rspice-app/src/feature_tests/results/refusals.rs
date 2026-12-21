@@ -5,6 +5,7 @@
 //! a name the Measurements table already has is refused in its cell, and a
 //! failure met again on every frame raises one notice.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 use egui::accesskit::{Node, NodeId, Role};
@@ -76,7 +77,7 @@ impl Desk {
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         self.time += 0.05;
         let app = &mut self.app;
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
                 events,
@@ -301,7 +302,7 @@ fn a_style_for_a_strip_no_view_keeps_is_greyed_with_why() {
     let mut time = 0.0;
     let mut pass = |app: &mut RSpiceApp, events: Vec<Event>| {
         time += 0.25;
-        ctx.run_ui(
+        ctx.run_headless(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,

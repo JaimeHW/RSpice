@@ -261,6 +261,7 @@ impl ToolPointerView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// What one frame over a focused canvas reads with `key` pressed.
     fn read_with_key(tool: Tool, key: egui::Key) -> ToolInput {
@@ -276,7 +277,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         ] {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

@@ -6,6 +6,7 @@
 
 use egui::accesskit::Role;
 use egui::{Context, Pos2, Rect, Vec2, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
@@ -30,7 +31,7 @@ pub(super) fn settled_frame(ctx: &Context, app: &mut RSpiceApp, size: Vec2) -> e
     let mut step = 0_u32;
     let mut frame = || {
         step += 1;
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 time: Some(f64::from(step) * 0.1),

@@ -18,6 +18,7 @@ use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_state::state::ConfigurationSetId;
 use rspice_app_workbench::ui::widgets::DialogChoice;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The configuration dialogs' parts over `app`, as the project feature's
 /// context lends them.
@@ -47,7 +48,7 @@ fn announced(app: &mut RSpiceApp) -> Vec<String> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -240,7 +241,7 @@ fn press(app: &mut RSpiceApp, ctx: &egui::Context, keys: &[egui::Key]) {
 }
 
 fn dialog_frame(app: &mut RSpiceApp, ctx: &egui::Context, events: Vec<egui::Event>) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

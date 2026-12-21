@@ -3,6 +3,7 @@
 
 use egui::Ui;
 use rspice_app_state::veriloga_library::{BUILTIN_VERILOGA_MODELS, BuiltinVerilogAModel};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::docks::inspector::project::{
@@ -55,8 +56,8 @@ fn announced(
         });
     };
     // Two passes: the first builds the fonts the rows are measured in.
-    let _ = ctx.run_ui(input(), &mut pass);
-    ctx.run_ui(input(), &mut pass)
+    let _ = ctx.run_headless(input(), &mut pass);
+    ctx.run_headless(input(), &mut pass)
         .platform_output
         .accesskit_update
         .expect("AccessKit tree")

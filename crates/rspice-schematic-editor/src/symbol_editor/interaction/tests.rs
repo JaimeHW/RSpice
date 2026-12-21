@@ -1,6 +1,7 @@
 //! Local symbol draft edits and their undo intent, without application state.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn finishing_pending_polyline_creates_one_selected_shape() {
@@ -82,7 +83,7 @@ fn a_drag_starts_where_the_press_was() {
     ];
     let mut started = None;
     for events in frames {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(screen),
                 events,
@@ -599,7 +600,7 @@ fn run_canvas(
         window: 1,
     };
     let mut request = None;
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(screen()),
             events,

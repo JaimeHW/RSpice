@@ -11,6 +11,7 @@ use rspice_app_design::workbench::design::inspector::model_evidence::component_m
 use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::console_views::InlineEditField;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::HashMap;
 
 /// One painted run of text and where it was painted.
@@ -95,7 +96,7 @@ impl Panel {
         let component = self.component();
         let evidence = component_model_evidence(&self.app.state.model, &component);
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -264,9 +265,10 @@ fn the_inspector_shows_a_mosfet_in_the_component_editors_groups() {
     let mut view = |events: Vec<egui::Event>| {
         let mut painted = Vec::new();
         for events in [events, Vec::new(), Vec::new()] {
-            let output = ctx.run_ui(super::property_dialog_drawn::dialog_input(events), |ctx| {
-                super::property_dialog_drawn::render_property_dialog(ctx, &mut app.state);
-            });
+            let output =
+                ctx.run_headless(super::property_dialog_drawn::dialog_input(events), |ctx| {
+                    super::property_dialog_drawn::render_property_dialog(ctx, &mut app.state);
+                });
             painted = painted_text(&output);
         }
         painted

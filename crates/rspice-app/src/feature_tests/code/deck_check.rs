@@ -9,6 +9,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
 use rspice_app_code::workbench::documents::deck_files;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use rspice_vocabulary::diagnostics::DiagnosticSeverity;
 
 /// The errors the check of the file in front found, each its line (from 0)
@@ -30,7 +31,7 @@ fn checked(app: &mut RSpiceApp) {
     let ctx = themed_context();
     frame(&ctx, app, DESKTOP);
     for time in [100.0, 100.5, 101.0] {
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
                 time: Some(time),

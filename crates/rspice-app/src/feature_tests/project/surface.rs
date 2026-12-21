@@ -3,6 +3,7 @@
 //! clicked in.
 
 use egui::{Modifiers, Ui, pos2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_project::workbench::project::ProjectFeature;
@@ -46,7 +47,7 @@ fn render_project_workspace(project_open: bool) -> String {
     if !project_open {
         app.state.close_project_session();
     }
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -91,7 +92,7 @@ pub(super) fn project_frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -389,7 +390,7 @@ fn netlist_first_project_app() -> RSpiceApp {
 pub(super) fn painted_project_page(size: egui::Vec2, mut pass: impl FnMut(&mut Ui)) -> String {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
@@ -412,7 +413,7 @@ fn the_overview_states_the_project_from_live_state() {
         let ctx = egui::Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()

@@ -3,6 +3,7 @@
 //! edits a view, and opening the transactions they name.
 
 use egui::{Rect, vec2};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::features;
@@ -398,7 +399,7 @@ fn painted_frame(app: &mut RSpiceApp) -> String {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut output = None;
     for _ in 0..3 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 900.0))),
                 ..Default::default()

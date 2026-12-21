@@ -4,6 +4,7 @@ use super::super::ActiveViewer;
 use super::*;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRunLifecycle, SimulationRunProvenance};
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn state_with(variable: MonteCarloVariableMetadata) -> ResultsTestHost {
     let count = variable.samples.len();
@@ -49,7 +50,7 @@ fn paint(state: &mut ResultsTestHost, panel: bool) -> String {
     }
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

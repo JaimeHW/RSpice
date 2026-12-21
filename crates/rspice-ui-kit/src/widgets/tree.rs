@@ -313,6 +313,7 @@ impl<'a> TreeRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     fn accesskit_nodes(
         mut add_contents: impl FnMut(&mut egui::Ui),
@@ -320,7 +321,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        ctx.run_ui(Default::default(), |ctx| {
+        ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| add_contents(ui));
         })
         .platform_output
@@ -390,7 +391,7 @@ mod tests {
                 let mut measured = Rect::NOTHING;
                 // The frame's output is not the subject here: what the pass is
                 // for is the value the row wrote and the rect it landed in.
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -433,7 +434,7 @@ mod tests {
         fn paint(problem: Option<Problem>) -> Vec<egui::epaint::ClippedShape> {
             let ctx = egui::Context::default();
             crate::Theme::default().apply(&ctx);
-            ctx.run_ui(Default::default(), |ctx| {
+            ctx.run_headless(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     TreeRow::new("1. IN")
                         .meta("unplaced")

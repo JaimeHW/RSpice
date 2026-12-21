@@ -8,6 +8,7 @@ use crate::workbench::RSpiceApp;
 use egui::{Rect, vec2};
 use rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id;
 use rspice_app_state::state::SimulationPage;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Render one page and collect the text it painted.
 pub(super) fn render(page: SimulationPage, width: f32) -> String {
@@ -53,7 +54,7 @@ pub(super) fn render_with(
     let mut app = RSpiceApp::test_instance();
     app.state.simulate.simulation_page = page;
     seed(&mut app);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,

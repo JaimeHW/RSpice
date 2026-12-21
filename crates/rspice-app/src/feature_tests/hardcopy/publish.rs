@@ -16,6 +16,8 @@ use rspice_hardcopy_contract::HardcopyOutcome;
 use rspice_hardcopy_contract::HardcopyPlan;
 use rspice_hardcopy_contract::PrinterJobSettings;
 use rspice_hardcopy_contract::PrinterMediaSource;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn results_export_selects_the_active_project_document_pane_authority() {
@@ -452,7 +454,7 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
         )),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input(), |ui| {
+    let _ = ctx.run_headless(input(), |ui| {
         render_hardcopy_dialog(&mut hardcopy_parts(&mut app), ui)
     });
     let job_active = PENDING_PUBLICATION.with(|slot| slot.borrow().is_some())
@@ -471,7 +473,7 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
             "the export never finished"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = ctx.run_ui(input(), |ui| {
+        let _ = ctx.run_headless(input(), |ui| {
             render_hardcopy_dialog(&mut hardcopy_parts(&mut app), ui)
         });
     }

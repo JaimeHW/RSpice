@@ -10,6 +10,7 @@ use super::*;
 use egui::epaint::ClippedShape;
 use rspice_results::visualization_document::Abscissa;
 use rspice_results_ui::session::XyStrip;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::f64::consts::PI;
 
 const OMEGA: f64 = 2.0 * PI * 1.0e3;
@@ -260,7 +261,7 @@ fn controls_named(ctx: &egui::Context, state: &mut ResultsTestHost, name: &str) 
         )),
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
     });
     output
@@ -298,7 +299,7 @@ fn sheet_frame(
         events,
         ..Default::default()
     };
-    ctx.run_ui(input, |ctx| {
+    ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::show_sheet_bar(ui, &mut state.results_parts(), None);
             show(ui, &mut state.results_parts());
@@ -354,7 +355,7 @@ fn sheet_control(
         )),
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ctx| {
+    let output = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::show_sheet_bar(ui, &mut state.results_parts(), None);
             show(ui, &mut state.results_parts());

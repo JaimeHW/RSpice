@@ -13,6 +13,7 @@
 
 use rspice_design::projection::{materialization_count, reset_materialization_count};
 use rspice_design_model::work_tally::{self, WorkTally};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::app_state_of;
 use crate::workbench::app_state::AppState;
@@ -109,7 +110,7 @@ fn drag_work(columns: usize, rows: usize) -> DragWork {
         };
         let _ = work_tally::take();
         reset_materialization_count();
-        let _ = ctx.run_ui(input, |ctx| {
+        let _ = ctx.run_headless(input, |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {

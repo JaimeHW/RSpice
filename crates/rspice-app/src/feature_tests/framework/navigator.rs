@@ -4,6 +4,8 @@
 use crate::workbench::RSpiceApp;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::navigator::{header, panel_search};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -17,7 +19,7 @@ fn navigator_heading_and_search_expose_explicit_accesskit_names() {
     let mut focus_pending = false;
 
     let nodes = ctx
-        .run_ui(Default::default(), |ctx| {
+        .run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(260.0);
                 header(ui, &mut app, crate::feature_tests::dock_header_height());

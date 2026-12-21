@@ -13,6 +13,7 @@ use rspice_app_state::state::{
     Point, Selection,
 };
 use rspice_app_workbench::workbench::framework::requests::ClipboardImage;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A sheet holding objects of every kind Edit ▸ Select ▸ names, each kind's
 /// expected selection beside it.
@@ -153,7 +154,7 @@ fn select_by_kind_is_grey_for_a_kind_the_sheet_lacks() {
 
 /// One frame of the schematic canvas, `time` seconds into the session.
 fn canvas_frame(ctx: &Context, app: &mut RSpiceApp, time: f64) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -251,7 +252,7 @@ fn waveform_sheet_app() -> (
 
 /// One frame of the Results workspace, `time` seconds into the session.
 fn results_frame(ctx: &Context, app: &mut RSpiceApp, time: f64) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,

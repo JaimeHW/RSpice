@@ -682,6 +682,7 @@ impl<'a> IconButton<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     fn accesskit_nodes(
         mut add_contents: impl FnMut(&mut egui::Ui),
@@ -689,7 +690,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        ctx.run_ui(Default::default(), |ctx| {
+        ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| add_contents(ui));
         })
         .platform_output
@@ -725,7 +726,7 @@ mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             shapes = ctx
-                .run_ui(Default::default(), |ctx| {
+                .run_headless(Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| add_contents(ui));
                 })
                 .shapes;
@@ -870,7 +871,7 @@ mod tests {
                 } else {
                     Vec::new()
                 };
-                let _ = ctx.run_ui(
+                let _ = ctx.run_headless(
                     egui::RawInput {
                         events,
                         ..Default::default()

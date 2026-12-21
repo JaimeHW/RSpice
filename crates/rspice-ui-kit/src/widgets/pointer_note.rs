@@ -201,6 +201,7 @@ impl PointerRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     struct Bench {
         ctx: Context,
@@ -237,7 +238,7 @@ mod tests {
             };
             let id = self.id;
             let mut held = None;
-            let _ = self.ctx.run_ui(input, |ui| {
+            let _ = self.ctx.run_headless(input, |ui| {
                 if let Some(reason) = raise {
                     PointerRefusal::raise_at_pointer(ui.ctx(), id, reason);
                 }

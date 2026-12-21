@@ -9,6 +9,7 @@
 //! steady state, and a reader who is not touching anything is entitled to
 //! have nothing recomputed.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::collections::BTreeMap;
 
 use super::{DatasetWalk, FrameSampleRead, WorkCounts};
@@ -475,7 +476,7 @@ fn frame(
     state: &mut ResultsTestHost,
     surface: &mut dyn FnMut(&mut egui::Ui, &mut ResultsTestHost),
 ) {
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

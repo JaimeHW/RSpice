@@ -6,6 +6,7 @@ use crate::workbench::examples::hierarchy_reference;
 use rspice_app_project::workbench::docks::inspector::project::configuration::project_configuration;
 use rspice_app_project::workbench::project::configuration_state::ConfigurationRow;
 use rspice_app_state::state::{ConfigurationPlatform, ConfigurationSetOverride};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn reference_app() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
@@ -26,7 +27,7 @@ fn resolve(app: &mut RSpiceApp) {
 
 /// One frame of the inspector with `events`, and every string it painted.
 fn frame(ctx: &egui::Context, app: &mut RSpiceApp, events: Vec<egui::Event>) -> Vec<String> {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

@@ -194,6 +194,7 @@ pub fn engineering_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn focus_requires_exact_canvas_id_view_and_workspace() {
@@ -248,7 +249,7 @@ mod tests {
         let ctx = egui::Context::default();
         let canvas = Id::new("canvas");
         let pass = |request: bool, draw: bool| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 if request {
                     request_engineering_canvas_focus(ui.ctx());
                 }
@@ -306,7 +307,7 @@ mod tests {
         let canvas = Id::new("canvas");
         let field = Id::new("field");
         let pass = |give_back: bool| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 if give_back {
                     return_engineering_canvas_focus(ui.ctx());
                 }

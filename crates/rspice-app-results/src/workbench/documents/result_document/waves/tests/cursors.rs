@@ -16,6 +16,7 @@ use rspice_results::result_presentation::{MarkerKind, WavePanePresentationKey};
 use rspice_results_ui::chrome::instrument::ResultPlotTool;
 use rspice_results_ui::waves::cursor_values::marker_position;
 use rspice_results_ui::waves::navigation::CursorJump;
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::f64::consts::PI;
 
 /// `exp(-t/TAU) sin(2 pi F t)` over five periods.
@@ -74,7 +75,7 @@ fn whole_frame(
         ..Default::default()
     };
     let mut controller = crate::simulation::SimulationController::new();
-    ctx.run_ui(input, |ctx| {
+    ctx.run_headless(input, |ctx| {
         // The dock's Cursors page under the stage, as the shell lays them out.
         egui::Panel::bottom("cursors-page")
             .exact_size(240.0)

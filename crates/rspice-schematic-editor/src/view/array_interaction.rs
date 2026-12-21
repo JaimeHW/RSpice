@@ -226,6 +226,7 @@ fn update_preview_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
     #[test]
     fn pointer_and_keyboard_delta_arithmetic_rejects_overflow() {
         assert_eq!(
@@ -247,7 +248,7 @@ mod tests {
     impl Canvas {
         fn frame(&mut self, events: Vec<egui::Event>) -> bool {
             let mut commit = false;
-            let _ = self.ctx.run_ui(
+            let _ = self.ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

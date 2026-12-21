@@ -5,6 +5,7 @@
 use egui::{Context, vec2};
 use rspice_app_state::workbench::examples::{EXAMPLES, Example, load_example};
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
@@ -124,7 +125,7 @@ fn open_hands_back_the_selected_example_and_closes_the_dialog() {
     let components = app.state.model.schematic.document().components.len();
     let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
         let mut asked = None;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

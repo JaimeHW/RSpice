@@ -11,6 +11,8 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::MarginsChoice;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render::*;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn studio_app() -> RSpiceApp {
@@ -27,7 +29,7 @@ fn studio_app() -> RSpiceApp {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn render_studio(ctx: &Context, app: &mut RSpiceApp, viewport: Vec2) -> egui::FullOutput {
-    ctx.run_ui(
+    ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
             ..Default::default()

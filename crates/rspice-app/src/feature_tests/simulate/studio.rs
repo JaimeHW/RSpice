@@ -12,6 +12,7 @@ use rspice_app_simulate::workbench::state::workflow_drafts::DesignVariableImport
 use rspice_app_simulate::workbench::surfaces::simulate::workflows::finish_workflow_choice;
 use rspice_app_workbench::ui::widgets::DialogChoice;
 use rspice_app_workbench::workbench::framework::feature::Cx;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A committed plan edit is answered on the status bar: the reader made the
 /// gesture and is looking at its result, so nothing is toasted.
@@ -54,7 +55,7 @@ fn simulate_frame(app: &mut RSpiceApp, page: Option<rspice_app_state::state::Sim
     if let Some(page) = page {
         app.state.simulate.simulation_page = page;
     }
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_280.0, 900.0))),
             ..egui::RawInput::default()

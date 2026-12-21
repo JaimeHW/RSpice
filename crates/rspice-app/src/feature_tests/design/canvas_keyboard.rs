@@ -7,6 +7,7 @@ use egui::{Context, Id, Key, Modifiers, Popup, Sense};
 use rspice_app_design::schematic::view::keyboard_navigation::tests::{components, key_input};
 use rspice_app_design::schematic::view::keyboard_navigation::*;
 use rspice_app_design::schematic::view::schematic_symbol_context;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn run_navigation_frame(
     ctx: &Context,
@@ -16,7 +17,7 @@ fn run_navigation_frame(
     focus_canvas: bool,
 ) -> (bool, bool) {
     let mut outcome = (false, false);
-    let _ = ctx.run_ui(key_input(key, modifiers), |root| {
+    let _ = ctx.run_headless(key_input(key, modifiers), |root| {
         egui::CentralPanel::default().show(root, |ui| {
             // accessibility-pointer-shim: test-only canvas focus harness.
             let response = ui.interact(

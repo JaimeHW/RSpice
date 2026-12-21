@@ -1,5 +1,6 @@
 use super::*;
 use egui::Rect;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The well the Results workspace hands a blocking state on a desktop.
 const WELL: egui::Vec2 = egui::vec2(1280.0, 720.0);
@@ -52,7 +53,7 @@ fn a_blocking_card_is_published_once() {
             ..Default::default()
         };
         update = ctx
-            .run_ui(input, |ui| {
+            .run_headless(input, |ui| {
                 let _ = show(ui, &status, CardOffers::default);
             })
             .platform_output
@@ -93,7 +94,7 @@ fn run_again_answers_as_run_plan_does() {
                 ..Default::default()
             };
             nodes = ctx
-                .run_ui(input, |ui| {
+                .run_headless(input, |ui| {
                     let _ = show(ui, &status, || CardOffers {
                         run_again: Some(RunAgainControl { unavailable }),
                         ..CardOffers::default()

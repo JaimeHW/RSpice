@@ -21,6 +21,7 @@ use rspice_app_state::state::shortcuts::ShortcutProfileIssueSeverity;
 use rspice_app_state::state::shortcuts::ShortcutSequence;
 use rspice_app_state::state::shortcuts::ShortcutStroke;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn capture_platforms_preserve_defaults_and_protected_alternates() {
@@ -126,7 +127,7 @@ fn ordered_same_frame_keydowns_produce_one_multi_stroke_sequence() {
         repeat: false,
         modifiers,
     };
-    let _ = ctx.run_ui(
+    let _ = ctx.run_headless(
         egui::RawInput {
             events: vec![
                 key_event(Key::K, ctrl),
@@ -289,7 +290,7 @@ fn pending_editor_is_immutable_and_exposes_a_disabled_progress_state() {
     state.settings.shortcut_editor.dirty = true;
     state.settings.shortcut_editor.persistence_pending = true;
     let before = state.settings.shortcut_editor.clone();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: input(1_100.0, 900.0).screen_rect,
             events: vec![egui::Event::Key {

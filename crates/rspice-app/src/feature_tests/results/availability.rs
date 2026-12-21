@@ -3,6 +3,7 @@
 //! evidence tables cost their viewport, not their dataset.
 
 use rspice_results_ui::session::PaneAxis;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
@@ -55,7 +56,7 @@ pub(super) fn draw_sheet_and_tessellate(app: &mut RSpiceApp, viewer: ResultViewe
     // Twice: the first frame builds the caches, the second is the path a
     // reader actually spends their time on.
     for _ in 0..2 {
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::Panel::right("inspector")
                 .show(ctx, |ui| right_panel(ui, &mut app.state.results_parts()));
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -91,7 +92,7 @@ fn sheet_route_nodes(
     ctx.enable_accesskit();
     let mut nodes = Vec::new();
     for _ in 0..2 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -133,7 +134,7 @@ fn drawn_shape_count(app: &mut RSpiceApp, viewer: ResultViewer) -> usize {
     };
     let mut shapes = 0;
     for _ in 0..2 {
-        let output = ctx.run_ui(input.clone(), |ctx| {
+        let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 super::with_surface_parts(app, |state, run_controller| {
                     show_persistent_pane_viewer(ui, state, run_controller, viewer, None)
@@ -438,7 +439,7 @@ fn a_run_that_did_not_complete_says_so_on_the_sheet_that_draws_it() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1005,7 +1006,7 @@ fn every_sheet_opens_as_a_document_pane() {
             .unwrap_or_else(|error| panic!("{viewer:?} cannot be a document pane: {error}"));
         let ctx = egui::Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             super::with_surface_parts(&mut app, |state, run_controller| {
                 show_persistent_document(ui, state, run_controller, document_id);
             });

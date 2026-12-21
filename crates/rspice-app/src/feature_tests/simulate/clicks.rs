@@ -22,6 +22,7 @@ use super::stage::show_on_stage;
 use super::workflow_dialogs;
 use egui::vec2;
 use rspice_app_simulate::workbench::surfaces::simulate::catalog::ANALYSIS_CATALOG_SEARCH_LABEL;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_state::state::SimulationPage;
@@ -122,7 +123,7 @@ impl Studio {
         let app = &mut self.app;
         let shell = self.shell;
         let size = self.size;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

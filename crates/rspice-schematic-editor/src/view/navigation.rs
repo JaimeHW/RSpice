@@ -757,6 +757,7 @@ impl<V: Clone + PartialEq, P> ViewHistory<V, P> {
 mod tests {
     use super::*;
     use egui::{pos2, vec2};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
     fn view_history_keeps_the_view_each_gesture_left() {
@@ -1111,7 +1112,7 @@ mod tests {
         let mut pan = (0.0, 0.0);
         let hover = (-1.0, Event::PointerMoved(canvas.center()));
         for (time, event) in std::iter::once(hover).chain(frames) {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(canvas),
                     modifiers,

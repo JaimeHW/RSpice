@@ -8,6 +8,7 @@ use rspice_app_design::workbench::app_state::interaction_state::DragType;
 use rspice_app_state::state::{ComponentType, Point, SchematicState, Tool, Wire};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
 fn gesture_release_commits_selection_and_wire_vertex_moves_once() {
@@ -1124,7 +1125,7 @@ impl Fixture {
             origin,
             time,
         } = self;
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

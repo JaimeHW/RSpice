@@ -260,9 +260,10 @@ mod tests {
     /// Draw frames until the check settles; the phase it settled in.
     fn settled(dialog: &mut UpdateCheckDialogState, ctx: &Context) -> UpdateCheckPhase {
         for _ in 0..500 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
                 render_update_check_dialog(dialog, ui.ctx());
-            });
+            })
+            .drop_without_applying_deltas();
             if dialog.phase != UpdateCheckPhase::Checking {
                 return dialog.phase.clone();
             }
@@ -278,9 +279,10 @@ mod tests {
         dialog.use_source(source);
         let ctx = themed();
         for _ in 0..3 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
                 render_update_check_dialog(&mut dialog, ui.ctx());
-            });
+            })
+            .drop_without_applying_deltas();
         }
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         assert_eq!(dialog.phase, UpdateCheckPhase::Checking);

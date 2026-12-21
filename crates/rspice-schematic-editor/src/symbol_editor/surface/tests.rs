@@ -2,6 +2,7 @@
 
 use super::*;
 use rspice_design_model::cell_view::CellViewRef;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn text_rect(shape: &egui::Shape, label: &str) -> Option<Rect> {
     match shape {
@@ -32,7 +33,7 @@ fn click_label(label: &str, mut draw: impl FnMut(&mut Ui)) {
         } else {
             Vec::new()
         };
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 750.0))),
                 events,
@@ -115,7 +116,7 @@ fn the_generate_overlay_takes_no_room_and_fades_without_input() {
     let frame = |shown: bool, time: f64, events: Vec<egui::Event>| {
         let mut canvas = Rect::NOTHING;
         let mut request = None;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 750.0))),
                 time: Some(time),

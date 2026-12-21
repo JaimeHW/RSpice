@@ -4,6 +4,7 @@
 
 use super::*;
 use rspice_app_state::workbench::app_state::waivers::WaiverAction;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 const REASON: &str = "the stub is a probe point";
 
@@ -387,7 +388,7 @@ fn console_frame(
     app: &mut crate::workbench::RSpiceApp,
     input: egui::RawInput,
 ) -> Render {
-    collect(harness.ctx.run_ui(input, |ui| {
+    collect(harness.ctx.run_headless(input, |ui| {
         let layout = rspice_app_workbench::workbench::layout::LayoutSpec::resolve(
             1_280.0,
             760.0,

@@ -1991,6 +1991,7 @@ mod strip_fit_tests {
 #[cfg(test)]
 mod cut_label_tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// As its room shrinks a point at a time, a tab naming its library
     /// gives up the library first, cut and then dropped, and only then cuts
@@ -2008,7 +2009,7 @@ mod cut_label_tests {
             standing: DocumentStanding::Current,
         };
         let mut shown = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             let font = theme::sans(tokens::FS_1, FontWeight::Regular);
             let mut room = text_width(ui.painter(), document.label(), &font).ceil();
             while room > 0.0 {

@@ -2,6 +2,7 @@
 //! and copy, what is announced, and where a notice's Show in Console lands.
 
 use egui::{Key, Modifiers, Rect};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_state::diagnostics::{LogAnchor, LogBuffer, LogSeverity, LogSource};
@@ -32,7 +33,7 @@ fn input(events: Vec<egui::Event>) -> egui::RawInput {
 }
 
 fn frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> egui::FullOutput {
-    ctx.run_ui(input(events), |ctx| {
+    ctx.run_headless(input(events), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| console(ui, state));
     })
 }
@@ -256,7 +257,7 @@ fn the_arrows_move_the_selection_and_escape_lets_go() {
 fn ctrl_f_finds_and_escape_returns_to_the_log() {
     // The header band and the body, in the order the dock draws them.
     fn page(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
-        let _ = ctx.run_ui(input(events), |ctx| {
+        let _ = ctx.run_headless(input(events), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| toolbar(ui, state));
                 console(ui, state);

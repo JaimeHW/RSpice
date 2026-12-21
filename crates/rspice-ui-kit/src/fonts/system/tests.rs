@@ -1,3 +1,4 @@
+use crate::raster::HeadlessContext as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -65,7 +66,7 @@ fn frame(ctx: &Context, text: &str) -> FullOutput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
         ..Default::default()
     };
-    ctx.run_ui(input, |ui| {
+    ctx.run_headless(input, |ui| {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {

@@ -8,6 +8,7 @@ use super::*;
 use egui::os::OperatingSystem;
 use rspice_app_state::state::command_catalog::CommandPlatform;
 use rspice_app_workbench::workbench::framework::requests::WindowFrame;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// `rows` without their key: `label | command id | state`.
 fn without_keys(rows: &[String]) -> Vec<String> {
@@ -225,7 +226,7 @@ impl TitleBar {
             ..Default::default()
         };
         let app = &mut self.app;
-        let _ = self.ctx.run_ui(input, |ui| {
+        let _ = self.ctx.run_headless(input, |ui| {
             let layout = LayoutSpec::resolve(1_440.0, 900.0, &app.state.workbench);
             show(ui, app, layout);
         });

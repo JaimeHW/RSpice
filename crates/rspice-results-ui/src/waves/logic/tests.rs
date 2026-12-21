@@ -8,6 +8,7 @@ use rspice_results::events::{
     DigitalBusEvidence, DigitalBusSourceEvidence, DigitalEventPointEvidence,
     DigitalEventTraceEvidence, RealEventTraceEvidence,
 };
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(super) const NS: f64 = 1.0e-9;
 
@@ -464,7 +465,7 @@ fn lane_frame(
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = ctx.run_headless(input, |ui| {
         response = Some(show_lanes(
             ui,
             &LaneStackInput {
@@ -503,7 +504,7 @@ fn a_lane_names_its_net_as_the_host_shows_it() {
         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 60.0))),
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ui| {
+    let output = ctx.run_headless(input, |ui| {
         show_lanes(
             ui,
             &LaneStackInput {
@@ -744,7 +745,7 @@ fn clicking_a_marker_moves_the_cursor_and_asks_for_its_source_line() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = ctx.run_headless(input, |ui| {
             response = Some(show_marker_strip(
                 ui,
                 &MarkerStripInput {

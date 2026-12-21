@@ -19,6 +19,8 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_results::document_creation::ResultDocumentLayout;
 use rspice_results_ui::create_document::CreateResultDocumentDialogState;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn retained_run_with(analysis_type: AnalysisType) -> SimulationRun {
     let mut run = SimulationRun::new(7);
@@ -631,7 +633,7 @@ impl ResultsWindow {
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.1;
         let (app, frame) = (&mut self.app, &mut self.frame);
-        self.ctx.run_ui(
+        self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),

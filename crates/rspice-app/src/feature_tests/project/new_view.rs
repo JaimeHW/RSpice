@@ -5,6 +5,7 @@
 
 use egui::accesskit::Role;
 use egui::{Context, Key, Modifiers};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::documents::source_editing::{VerilogACellSymbol, symbol_standing};
@@ -80,7 +81,7 @@ fn new_view_is_a_command_form_that_says_what_create_waits_for() {
     // Access updates are incremental: keep the latest of every node.
     let mut nodes = std::collections::HashMap::new();
     for _ in 0..4 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

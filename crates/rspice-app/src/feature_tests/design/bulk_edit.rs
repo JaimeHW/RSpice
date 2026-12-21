@@ -4,6 +4,7 @@ use crate::workbench::app::RSpiceApp;
 use egui::Context;
 use rspice_app_design::workbench::app::dialogs::selection::bulk_edit::tests::component;
 use rspice_app_design::workbench::app::dialogs::selection::bulk_edit::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Draw the dialog as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -41,7 +42,7 @@ fn accessibility_tree_exposes_the_bulk_edit_actions_and_the_ticked_part() {
     // from the next.
     let mut nodes = Vec::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

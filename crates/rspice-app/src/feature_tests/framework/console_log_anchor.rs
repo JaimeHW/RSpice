@@ -10,6 +10,7 @@ use rspice_app_state::state::SimulationRun;
 use rspice_app_workbench::workbench::docks::console::log_anchor::*;
 use rspice_app_workbench::workbench::docks::console::transcript::console;
 use rspice_app_workbench::workbench::state::console_views::{ConsoleChannel, ConsoleView};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Where the console painted the row whose message contains `needle`.
 ///
@@ -33,7 +34,7 @@ fn console_row_position(ctx: &egui::Context, state: &mut AppState, needle: &str)
         }
     }
 
-    let output = ctx.run_ui(console_input(Vec::new()), |ctx| {
+    let output = ctx.run_headless(console_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| console(ui, state));
     });
     let mut found = None;
@@ -83,7 +84,7 @@ fn double_click_console_row(state: &mut AppState, needle: &str) {
     let ctx = console_context_for_tests();
     let position = console_row_position(&ctx, state, needle);
     for _ in 0..2 {
-        let _ = ctx.run_ui(console_input(press(position)), |ctx| {
+        let _ = ctx.run_headless(console_input(press(position)), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| console(ui, state));
         });
     }

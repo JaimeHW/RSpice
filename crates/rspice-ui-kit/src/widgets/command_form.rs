@@ -2901,6 +2901,7 @@ fn mark_invalid(ctx: &Context, field: Option<Id>, message: &str) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::raster::HeadlessContext as _;
 
     /// One frame of a form holding one list, with `events` delivered to it:
     /// what the form chose and whether the list asked to add.
@@ -2912,7 +2913,7 @@ mod tests {
     ) -> (DialogChoice, bool) {
         let entries = vec!["include".to_owned()];
         let mut outcome = (DialogChoice::None, false);
-        let _ = ctx.run_ui(
+        let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2983,7 +2984,7 @@ mod tests {
     #[test]
     fn a_form_opens_with_its_prefilled_value_selected_for_typing_over() {
         fn frame(ctx: &Context, name: &mut String, width: &mut String, events: Vec<egui::Event>) {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -3065,7 +3066,7 @@ mod tests {
         let mut pass = pass;
         let mut shapes = Vec::new();
         for _ in 0..3 {
-            shapes = ctx.run_ui(input(), |ctx| pass(ctx)).shapes;
+            shapes = ctx.run_headless(input(), |ctx| pass(ctx)).shapes;
         }
         let mut texts = Vec::new();
         for clipped in &shapes {
@@ -3091,7 +3092,7 @@ mod tests {
         };
         let mut nodes = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(input(), |ui| {
+            let output = ctx.run_headless(input(), |ui| {
                 let _ = CommandForm::new("Rename", "Rename").show(ui, |rows| {
                     rows.value("Object", "Resistor R1");
                     None
@@ -3133,7 +3134,7 @@ mod tests {
         ];
         let mut nodes = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(input(), |ui| {
+            let output = ctx.run_headless(input(), |ui| {
                 let _ = CommandForm::new("Bus tap", "Place").show(ui, |rows| {
                     rows.value("Bus", "bus<3:0>");
                     rows.derived(lines[0]);

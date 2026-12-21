@@ -4,6 +4,7 @@
 //! created from its canvas, compiled, placed, wired and run. The flow tests
 //! themselves are the source feature's, in feature_tests/code/veriloga_flow.
 
+use rspice_ui_kit::raster::HeadlessContext as _;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -112,7 +113,7 @@ impl User {
         };
         raw.viewports
             .extend(windows.iter().map(|(id, info)| (*id, info.clone())));
-        let output = ctx.run_ui(raw, |ui| {
+        let output = ctx.run_headless(raw, |ui| {
             let ctx = ui.ctx().clone();
             let before = FrameSimulationInput::capture(&app.state);
             app.prepare_frame(&ctx);

@@ -3,6 +3,7 @@
 //! it states the plan's acceptance settings and the run being judged.
 
 use rspice_results::specification::SpecificationComparison;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::*;
 use crate::product::ObjectRevision;
@@ -57,7 +58,7 @@ fn inspector_words(harness: &mut Harness) -> Vec<String> {
     }
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

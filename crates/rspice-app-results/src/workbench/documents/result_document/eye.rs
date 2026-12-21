@@ -218,6 +218,7 @@ mod tests {
     use super::*;
     use crate::workbench::documents::result_document::test_host::ResultsTestHost;
     use rspice_results_ui::eye_diagram::{EyeData, EyeTrace};
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// Panning and zooming must not rebake. The bake walks every acquisition,
     /// and a drag is exactly when the reader can least afford it.
@@ -236,7 +237,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         let frame = |state: &mut ResultsTestHost| {
-            let _ = ctx.run_ui(
+            let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

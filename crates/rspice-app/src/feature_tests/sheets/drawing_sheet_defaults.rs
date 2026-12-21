@@ -6,6 +6,8 @@ use rspice_app_state::state::{
     AuthoredDrawingSheetSize, DrawingSheetInheritance, DrawingSheetStandard,
     SchematicPageOrientation, SchematicSheetFormat,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A format reaches several sheets through the project default: a new
 /// default is the new format of every sheet that follows it, a sheet with
@@ -305,7 +307,7 @@ fn the_defaults_speak_in_sentence_case_through_named_selects() {
     let mut frame = eframe::Frame::_new_kittest();
     let mut output = None;
     for index in 0..4u32 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

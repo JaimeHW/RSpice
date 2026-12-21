@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::plot::{Axis, Trace, XScale, fmt_si_significant};
+use crate::raster::HeadlessContext as _;
 
 const SIZE: egui::Vec2 = egui::vec2(480.0, 300.0);
 const X0: (f64, f64) = (0.0, 1.0);
@@ -97,7 +98,7 @@ impl Host {
         }
         let cursors = self.cursors;
         let mut reported = None;
-        let output = self.ctx.run_ui(input, |ui| {
+        let output = self.ctx.run_headless(input, |ui| {
             let out = show(ui, &spec, &mut self.cache, cursors.as_ref(), None);
             reported = Some((
                 out.view,

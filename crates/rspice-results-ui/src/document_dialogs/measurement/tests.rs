@@ -1,4 +1,5 @@
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn preview(value: Result<Option<String>, String>) -> MeasurementPreview {
     MeasurementPreview {
@@ -61,7 +62,7 @@ fn a_family_pane_offers_the_statistics_and_the_yield_limits() {
     ctx.enable_accesskit();
     let mut read = Vec::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             rspice_ui_kit::raster::display_input(egui::vec2(900.0, 760.0), 1.0),
             |ui| {
                 show(ui.ctx(), &mut draft, &preview);
@@ -123,7 +124,7 @@ fn a_plain_pane_shows_no_family_rows() {
     let preview = preview(Ok(Some("1 V".to_owned())));
     let mut read = Vec::new();
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             rspice_ui_kit::raster::display_input(egui::vec2(900.0, 700.0), 1.0),
             |ui| {
                 show(ui.ctx(), &mut draft, &preview);
@@ -156,7 +157,7 @@ fn an_empty_expression_says_what_add_waits_for() {
     let preview = preview(Ok(None));
     let mut said = false;
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -197,7 +198,7 @@ fn the_description_takes_one_line_and_is_read_out_whole() {
     let preview = preview(Ok(None));
     let mut bounds = None;
     for _ in 0..3 {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -285,7 +286,7 @@ fn words_in_field(expression: &str, x_unit: &str, label: &str) -> Vec<String> {
     };
     let mut output = None;
     for _ in 0..3 {
-        output = Some(ctx.run_ui(
+        output = Some(ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -368,7 +369,7 @@ fn spoken_labels(
     let preview = preview(Ok(None));
     let mut labels = Vec::new();
     for pass in 0..passes {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -506,7 +507,7 @@ fn render_form(
                 },
             ];
         }
-        let frame_output = ctx.run_ui(input, |ui| {
+        let frame_output = ctx.run_headless(input, |ui| {
             show(ui.ctx(), draft, preview);
         });
         // The form has settled where it opens by the third pass.

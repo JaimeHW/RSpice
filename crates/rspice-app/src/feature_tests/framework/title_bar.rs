@@ -5,6 +5,8 @@
 //! capability the workbench does not have.
 
 use egui::{Context, Frame, Id, Key, Modifiers, Popup, Rect, Ui};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::{ShellCommand, command_registry};
@@ -81,7 +83,7 @@ fn unsaved_project_changes_put_a_star_after_the_painted_title() {
         let ctx = title_test_ctx();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         let bounds = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 32.0));
-        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default()
                 .frame(Frame::NONE)
                 .show(ctx, |ui| paint_title_context(ui, app, bounds, false, false));
@@ -133,7 +135,7 @@ fn run_title_menu_frame(ctx: &Context, app: &mut RSpiceApp, events: Vec<egui::Ev
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ctx| {
+    let _ = ctx.run_headless(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             menus(ui, app, MenuProjection::All, 35.0);
         });
@@ -194,7 +196,7 @@ fn rendered_simulate_menu_rows(
         app.state.model.sim_setup.analysis_plan = None;
     }
     let availability = app.command_availability(SimulateCommand::AddAnalysis.key());
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -300,7 +302,7 @@ fn menu_controls_reference_only_rendered_popups() {
         Some(Key::Escape),
         None,
     ] {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -545,7 +547,7 @@ fn the_grid_rows_choose_the_drawn_style() {
     let ctx = title_test_ctx();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -715,7 +717,7 @@ fn menu_items_after_frame(
     events: Vec<egui::Event>,
     mut draw: impl FnMut(&mut Ui),
 ) -> (Vec<String>, Option<String>) {
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1399,7 +1401,7 @@ fn switching_rows_read_as_checkable_menu_items_with_their_state() {
     let mut app = title_test_app();
     app.state.workbench.navigator_visible = true;
     app.state.workbench.inspector_visible = false;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1564,7 +1566,7 @@ fn a_greyed_row_says_why_under_the_keyboard_focus_and_a_tap() {
     // One frame: the words the window's labels say, the focused row and
     // where each menu row is.
     let mut frame = |events| {
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1751,7 +1753,7 @@ impl TitleBarWindow {
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::accesskit::Role, Rect)> {
         let size = self.size;
         let app = &mut self.app;
-        let output = self.ctx.run_ui(
+        let output = self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 events,

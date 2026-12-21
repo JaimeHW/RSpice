@@ -340,6 +340,7 @@ mod tests {
     use super::super::AnalysisPresentationKey;
     use super::*;
     use crate::state::{AnalysisResult, AnalysisResultPayload};
+    use rspice_ui_kit::raster::HeadlessContext as _;
     #[test]
     fn retained_view_source_artifact_tracks_restoration_errors_and_repair() {
         use super::super::ResultArtifactPresentationKey;
@@ -461,7 +462,7 @@ mod tests {
         crate::ui::Theme::default().apply(&ctx);
         let draw = |state: &mut ResultsTestHost| {
             state.quick_frame();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
             });
         };

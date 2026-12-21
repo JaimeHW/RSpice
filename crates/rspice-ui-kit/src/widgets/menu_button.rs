@@ -63,6 +63,7 @@ pub fn menu_button<'a, R>(
 
 #[cfg(test)]
 mod tests {
+    use crate::raster::HeadlessContext as _;
     use egui::{CentralPanel, Context, PopupCloseBehavior, RawInput, Shape};
 
     use super::*;
@@ -73,7 +74,7 @@ mod tests {
         crate::fonts::install(&ctx);
         let mut glyphs = Vec::new();
         for _ in 0..3 {
-            let output = ctx.run_ui(RawInput::default(), |ui| {
+            let output = ctx.run_headless(RawInput::default(), |ui| {
                 CentralPanel::default().show(ui, |ui| {
                     let anchor = ui.button("Menu");
                     crate::widgets::menu_popup(&anchor)

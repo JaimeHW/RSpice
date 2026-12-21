@@ -481,6 +481,7 @@ const RETRACE: &str = "Sweeps the source up and then back down in one continued 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
 
     use crate::workbench::app_state::design_names::DesignNames;
 
@@ -519,7 +520,7 @@ mod tests {
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let pass = |setup: &mut DcSetup, events: Vec<egui::Event>| {
-            ctx.run_ui(
+            ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

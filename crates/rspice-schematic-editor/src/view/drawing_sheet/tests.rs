@@ -13,6 +13,7 @@ use rspice_design_model::design_management::{
     drawing_sheet_title_layout,
 };
 use rspice_design_model::{SchematicPageOrientation, SchematicPageSize};
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn test_sheet() -> ActiveDrawingSheet {
     let format = SchematicSheetFormat::default();
@@ -172,7 +173,7 @@ fn painted_frame(sheet: &ActiveDrawingSheet, zoom: f32) -> Vec<Shape> {
     };
     let context = egui::Context::default();
     context
-        .run_ui(Default::default(), |context| {
+        .run_headless(Default::default(), |context| {
             let painter = context.layer_painter(egui::LayerId::background());
             let lod = DrawingSheetLod::resolve(zoom, 1.0, test_lettering());
             let palette = DrawingSheetPalette::resolve(&Tokens::get(context));
@@ -260,7 +261,7 @@ fn painted_title_block(
     let ctx = egui::Context::default();
     rspice_ui_kit::Theme::default().apply(&ctx);
     let frame = || {
-        ctx.run_ui(
+        ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2_000.0, 2_000.0))),
                 ..Default::default()
@@ -473,7 +474,7 @@ fn painted_halos(
         screen_rect: Some(viewport.bounds),
         ..Default::default()
     };
-    ctx.run_ui(input, |ui| {
+    ctx.run_headless(input, |ui| {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         draw_overflow_advisories(&painter, viewport.bounds, viewport, summary);
     })

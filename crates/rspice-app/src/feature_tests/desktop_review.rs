@@ -1,5 +1,6 @@
 //! Optional approval images. Use a dedicated test invocation with RSPICE_REVIEW_DIR set.
 use crate::workbench::RSpiceApp;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(crate) fn capture(app: &mut RSpiceApp, name: &str) {
     let Some(directory) = std::env::var_os("RSPICE_REVIEW_DIR") else {
@@ -52,7 +53,7 @@ pub(crate) fn capture(app: &mut RSpiceApp, name: &str) {
             events,
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let output = ctx.run_headless(input, |ui| {
             app.prepare_frame(&ctx);
             app.render_frame_chrome(ui);
             app.render_frame_dialogs(&ctx);

@@ -4,6 +4,7 @@ use crate::feature_tests::design::hierarchy_descend::hierarchy_state;
 use crate::workbench::app::RSpiceApp;
 use egui::Context;
 use rspice_app_design::workbench::app::dialogs::hierarchy::descend::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Every text the descent form paints over `app`, after three frames.
 fn painted_texts(app: &mut RSpiceApp) -> Vec<String> {
@@ -12,7 +13,7 @@ fn painted_texts(app: &mut RSpiceApp) -> Vec<String> {
     let mut shapes = Vec::new();
     for _ in 0..3 {
         shapes = ctx
-            .run_ui(
+            .run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

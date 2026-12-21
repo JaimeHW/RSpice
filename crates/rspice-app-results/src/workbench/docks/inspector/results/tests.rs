@@ -2,6 +2,7 @@
 //! its cross-probe into Design, and the run details beside them.
 
 use super::*;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -32,7 +33,7 @@ fn convergence_inspector_speaks_only_of_forced_acceptances() {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let output = ctx.run_ui(Default::default(), |ctx| {
+        let output = ctx.run_headless(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(312.0);
                 result_authority::result_convergence(ui, &analysis);
@@ -59,7 +60,7 @@ fn dc_inspector_names_its_sources_and_primary_traversal() {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let output = ctx.run_ui(Default::default(), |ctx| {
+    let output = ctx.run_headless(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.set_width(312.0);
             result_authority::result_dc_sweep(ui, &analysis);
@@ -117,7 +118,7 @@ fn inspector_rows(
     host: &mut crate::workbench::documents::result_document::ResultsTestHost,
 ) -> std::collections::HashMap<String, String> {
     let mut run_details = None;
-    let output = ctx.run_ui(
+    let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -330,7 +331,7 @@ fn the_colour_swatch_is_the_colour_the_strip_drew_the_curve_in() {
     let mut swatch = None;
     for _ in 0..2 {
         let mut run_details = None;
-        let output = ctx.run_ui(
+        let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -403,7 +404,7 @@ fn trace_statistics_read_to_the_readers_significant_digits() {
         let mut value = None;
         for _ in 0..2 {
             let mut run_details = None;
-            let output = ctx.run_ui(
+            let output = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
