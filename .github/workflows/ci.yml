@@ -1286,7 +1286,7 @@ jobs:
   feature-matrix:
     name: Clippy feature shard (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout_minutes || 45 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -1304,6 +1304,7 @@ jobs:
       matrix:
         include:
           - label: core, no default features
+            timeout_minutes: 60
             package: rspice-core
             features: --no-default-features
             target: ""
