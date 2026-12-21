@@ -84,7 +84,7 @@ fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) 
     use Finding::{Kink, ZeroVds};
     // Mextram 504 and 505 share this epilayer guard. The body and
     // thermal terminals shift b2, c1 and c2 between variants.
-    const MEXTRAM_GUARD: &str = "epilayer charge slope changes at abs(Vc1c2) < 1e-5 * Vt";
+    const MEXTRAM_GUARD: &str = "epilayer charge slopes differ at Ic1c2 = 0";
     match (model, block) {
         ("bjt504tva" | "bjt505t_va", Charge) => (
             &[
@@ -989,4 +989,153 @@ fn check_gmin_stepping() {
         "a device that reads $simparam(\"gmin\") must see the solver's value:\n{}",
         failures.join("\n")
     );
+}
+
+// The two slopes exist independently. Check both against the charge itself
+// and check that equality selects exactly the branch the source specifies.
+#[test]
+fn kinked_charge_stamps_follow_the_active_branch_on_both_sides() {
+    catalog_sweep(|| {
+        for &model in builtins::builtin_names() {
+            let (cells, _) = expected_cells(model, Block::Charge);
+            if !cells.iter().any(|c| c.3 == Finding::Kink) {
+                continue;
+            }
+            let mut h = GoldenHarness::new(model, &[]).unwrap();
+            let n = h.size();
+            let mut p = vec![0.0; n];
+            let q0 = h.stored_charges(&p).unwrap();
+            let c0 = h.evaluate(&p).unwrap().capacitance;
+            let mextram = model.starts_with("bjt");
+            for &(_, row, col, _) in cells.iter().filter(|c| c.3 == Finding::Kink) {
+                let (r, j) = (row as usize, col as usize);
+                let k = r * n + j;
+                // Mextram evaluate.inc selects the Ic1c2 <= 0 arm at zero.
+                // BSIM-SOI selects the vds >= 0 arm (di minus si).
+                let active = if mextram {
+                    let d = builtins::descriptor(model).unwrap();
+                    match d.internal_node_names[j - d.terminals.len()] {
+                        "c1" => -1.0,
+                        "c2" => 1.0,
+                        other => panic!("{model}: unexpected epilayer node {other}"),
+                    }
+                } else {
+                    assert!(matches!(model, "bsimsoi_va" | "bsimsoi__18c250bc"));
+                    match j {
+                        7 => 1.0,
+                        8 => -1.0,
+                        _ => panic!("{model}: expected di or si"),
+                    }
+                };
+                let label = format!("{model} [{r},{j}]");
+                let guard =
+                    1e-5 * 8.617_086_918_058_125e-5 * rspice_core::constants::TEMP_REFERENCE;
+                for sign in [active, -active] {
+                    // Shrink on one side only. The BSIM-SOI inverse-mode
+                    // body slope can be zero, so scale by the equilibrium cell.
+                    for step in [0.5 * guard, 0.25 * guard] {
+                        let x = sign * step;
+                        p[j] = x;
+                        let measured = (h.stored_charges(&p).unwrap()[r] - q0[r]) / x;
+                        let local = h.evaluate(&p).unwrap().capacitance[k];
+                        let tol = CAPACITANCE_TOLERANCE * c0[k].abs();
+                        assert!(
+                            (measured - local).abs() <= tol,
+                            "{label}: {x:e}: {measured:e} vs {local:e}"
+                        );
+                        assert_eq!(
+                            (measured - c0[k]).abs() <= tol,
+                            sign == active,
+                            "{label}: wrong branch at {x:e}"
+                        );
+                    }
+                    if mextram {
+                        // Straddle the 1e-5 Vt guard without ever taking
+                        // a difference across either switch.
+                        for ratio in [0.875, 1.125] {
+                            let x = sign * guard * ratio;
+                            let dx = guard / 16.0;
+                            p[j] = x;
+                            let local = h.evaluate(&p).unwrap().capacitance[k];
+                            p[j] = x + dx;
+                            let plus = h.stored_charges(&p).unwrap()[r];
+                            p[j] = x - dx;
+                            let minus = h.stored_charges(&p).unwrap()[r];
+                            let measured = (plus - minus) / (2.0 * dx);
+                            assert!(
+                                (measured - local).abs() <= CAPACITANCE_TOLERANCE * local.abs(),
+                                "{label}: {x:e}: {measured:e} vs {local:e}"
+                            );
+                        }
+                    }
+                }
+                p[j] = 0.0;
+            }
+        }
+    });
+}
+
+#[test]
+fn soi_reversal_conserves_charge_and_integrates_in_both_directions() {
+    catalog_sweep(|| {
+        for &model in builtins::builtin_names() {
+            if !matches!(model, "bsimsoi_va" | "bsimsoi__18c250bc") {
+                continue;
+            }
+            let mut h = GoldenHarness::new(model, &[]).unwrap();
+            let n = h.size();
+            // Both sources order the physical nodes d,g,s,e,p,b,t,di,si,
+            // gi,gm,sb,db. Auxiliary equations are not charge terminals.
+            let mut p = vec![0.0; n];
+            for start in [-0.01, 0.01] {
+                p[7] = start;
+                let q0 = h.stored_charges(&p).unwrap();
+                p[7] = -start;
+                let q1 = h.stored_charges(&p).unwrap();
+                p[7] = 0.0;
+                p[8] = -start;
+                let swapped = h.stored_charges(&p).unwrap();
+                p[8] = 0.0;
+                for (i, &j) in [2, 1, 0, 3, 4, 5, 6, 8, 7, 9, 10, 12, 11]
+                    .iter()
+                    .enumerate()
+                {
+                    assert!(
+                        (q1[i] - swapped[j]).abs() < 1e-25,
+                        "{model}: charge mapping {i} to {j}"
+                    );
+                }
+                // A linear voltage ramp gives i = C * dV/dt. Integrate at
+                // midpoint samples so no step evaluates the kink itself.
+                let mut previous = f64::INFINITY;
+                for steps in [8, 16, 32] {
+                    let dx = -2.0 * start / steps as f64;
+                    let mut integrated = [0.0; 13];
+                    for k in 0..steps {
+                        p[7] = start + (k as f64 + 0.5) * dx;
+                        let c = h.evaluate(&p).unwrap().capacitance;
+                        let mut sum = 0.0;
+                        for (i, q) in integrated.iter_mut().enumerate() {
+                            let slope = c[i * n + 7];
+                            *q += slope * dx;
+                            sum += slope;
+                        }
+                        assert!(sum.abs() < 1e-24, "{model}: net slope {sum:e}");
+                    }
+                    let mut worst = 0.0_f64;
+                    for (i, &q) in integrated.iter().enumerate() {
+                        let error = (q - (q1[i] - q0[i])).abs();
+                        assert!(error < 1e-21, "{model}: row {i}, charge error {error:e}");
+                        worst = worst.max(error);
+                    }
+                    assert!(
+                        worst <= 0.4 * previous + 1e-27,
+                        "{model}: no refinement {worst:e}"
+                    );
+                    previous = worst;
+                    p[7] = 0.0;
+                }
+            }
+        }
+    });
 }
