@@ -141,7 +141,7 @@ const AUDIT_BLOCK_RELATIVE_FLOOR: Value = 1.0e-9;
 /// Absolute floor, for the case where the entire block is zero.
 const AUDIT_ABSOLUTE_FLOOR: Value = 1.0e-30;
 
-/// Companion scales the charge oracle drives `ddt` with, in inverse seconds.
+/// Minimum companion scales the charge oracle drives `ddt` with, in inverse seconds.
 ///
 /// A charge has to be recovered by subtracting two current vectors, and the
 /// charge term is `scale * q` while the conduction term is whatever the device
@@ -905,7 +905,8 @@ impl GoldenHarness {
         let size = self.size();
         let stamped = self.stamp_capacitance_dense(unknowns)?;
 
-        let [coarse_scale, fine_scale] = CHARGE_RECOVERY_SCALES;
+        let scales = self.charge_scales(unknowns)?;
+        let [coarse_scale, fine_scale] = scales;
         let (coarse, rounding) = self.recovered_charges(unknowns, coarse_scale)?;
         let fine = self.device_charges(unknowns, fine_scale)?;
 
@@ -929,7 +930,13 @@ impl GoldenHarness {
         )?;
         probes.recovery = (0..size)
             .map(|row| {
-                ChargeRecovery::check(coarse[row], probes.center[row], rounding[row], charge_floor)
+                ChargeRecovery::check(
+                    scales,
+                    coarse[row],
+                    probes.center[row],
+                    rounding[row],
+                    charge_floor,
+                )
             })
             .collect();
 
@@ -941,7 +948,23 @@ impl GoldenHarness {
     /// The quantity the reactive stamp claims to be the derivative of, obtained
     /// without consulting the reactive stamp.
     pub fn stored_charges(&mut self, unknowns: &[Value]) -> Result<Vec<Value>, GoldenError> {
-        self.device_charges(unknowns, CHARGE_RECOVERY_SCALES[1])
+        let [_, fine] = self.charge_scales(unknowns)?;
+        self.device_charges(unknowns, fine)
+    }
+
+    /// Select both weights from the primal DC residual alone, then hold
+    /// them fixed for the entire stencil. PSPNQS102EVA can drive 5e47 A
+    /// through its correlated-noise node at an unconstrained probe. Even
+    /// the larger nominal weight then loses CGeff * V(NOI) completely.
+    /// Bound EPSILON * |I| / k by the absolute charge floor where possible.
+    /// Leave headroom for products. The two-scale check must still pass.
+    fn charge_scales(&mut self, unknowns: &[Value]) -> Result<[Value; 2], GoldenError> {
+        self.set_ddt_scale(None);
+        let inert = self.device_currents(unknowns)?;
+        let peak = inert.into_iter().map(Value::abs).fold(0.0, Value::max);
+        let ratio = (Value::EPSILON * peak / CHARGE_RECOVERY_SCALES[0] / AUDIT_ABSOLUTE_FLOOR)
+            .clamp(1.0, 1e100);
+        Ok(CHARGE_RECOVERY_SCALES.map(|k| k * ratio))
     }
 
     /// The charge the device stores at `unknowns`, recovered from its residual.
@@ -1253,14 +1276,20 @@ pub struct ChargeRecovery {
 }
 
 impl ChargeRecovery {
-    fn check(coarse: Value, fine: Value, rounding: Value, floor: Value) -> Self {
+    fn check(
+        companion_scales: [Value; 2],
+        coarse: Value,
+        fine: Value,
+        rounding: Value,
+        floor: Value,
+    ) -> Self {
         let scale = magnitude_scale(coarse, fine, floor.max(AUDIT_ABSOLUTE_FLOOR));
         let resolved = coarse.is_finite()
             && fine.is_finite()
             && (coarse - fine).abs() / scale <= CHARGE_LINEARITY_TOLERANCE
             && rounding / scale <= CHARGE_LINEARITY_TOLERANCE;
         Self {
-            companion_scales: CHARGE_RECOVERY_SCALES,
+            companion_scales,
             coarse,
             fine,
             rounding,
@@ -1869,6 +1898,7 @@ mod tests {
         })
         .unwrap();
         grid.recovery.push(ChargeRecovery::check(
+            CHARGE_RECOVERY_SCALES,
             charge(1.0, a),
             charge(1.0, b),
             Value::EPSILON * shunt / a,

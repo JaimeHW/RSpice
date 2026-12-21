@@ -81,21 +81,11 @@ type Cell = (usize, u32, u32, Finding);
 
 fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) {
     use Block::{Charge, Conductance};
-    use Finding::{Kink, Unresolved, ZeroVds};
+    use Finding::{Kink, ZeroVds};
     // Mextram 504 and 505 share this epilayer guard. The body and
     // thermal terminals shift b2, c1 and c2 between variants.
     const MEXTRAM_GUARD: &str = "epilayer charge slope changes at abs(Vc1c2) < 1e-5 * Vt";
     match (model, block) {
-        ("PSPNQS102EVA", Charge) => (
-            &[
-                (2, 4, 0, Unresolved),
-                (2, 4, 2, Unresolved),
-                (2, 4, 4, Unresolved),
-                (2, 4, 6, Unresolved),
-                (2, 4, 7, Unresolved),
-            ],
-            "in accumulation the 1e40 S NOI shunt masks the charge residual",
-        ),
         ("bjt504tva" | "bjt505t_va", Charge) => (
             &[
                 (0, 7, 8, Kink),
@@ -582,6 +572,101 @@ fn epfl_access_currents_are_resolved_inside_the_real_power_domain() {
 }
 
 #[test]
+fn psp_nqs_accumulation_recovers_the_noise_capacitor_beside_the_shunt() {
+    use rspice_core::{Engine, Netlist};
+
+    if !builtins::builtin_names().contains(&"PSPNQS102EVA") {
+        return;
+    }
+    catalog_sweep(|| {
+        // PSP 102.5.0: probe CGeff * V(testnoi) directly as a separate
+        // output before adding it to NOIC. Perturb D, S, testnoi, GP, BP
+        // by 0.5 mV each, with GP and BP driven via their ideal shorts.
+        let mut h = GoldenHarness::new("PSPNQS102EVA", &[]).unwrap();
+        let x = h.settled_probe_points(3).unwrap().pop().unwrap();
+        assert!(x.starts_with(&[
+            0.4313543467431362,
+            -0.11830543643250535,
+            0.4130854033210739,
+            0.4178455970530043,
+            0.08181566437714916,
+            0.4252495861106982,
+            -0.5294679293620153,
+            0.6686366094816896,
+        ]));
+        for (gp, refs) in [
+            (
+                -0.5394679293620153,
+                [
+                    2.46287093e-20,
+                    5.15093733e-20,
+                    8.07441031e-15,
+                    -5.47160672e-17,
+                    5.46399291e-17,
+                ],
+            ),
+            (
+                -0.5294679293620153,
+                [
+                    2.37663317e-20,
+                    4.97057653e-20,
+                    8.06783812e-15,
+                    -5.28001765e-17,
+                    5.27267045e-17,
+                ],
+            ),
+            (
+                -0.5194679293620152,
+                [
+                    2.28363653e-20,
+                    4.77608009e-20,
+                    8.06150932e-15,
+                    -5.07341288e-17,
+                    5.06635317e-17,
+                ],
+            ),
+        ] {
+            let mut y = x.clone();
+            y[6] = gp;
+            assert!(h.device_currents(&y).unwrap()[4].abs() > 1e47);
+            let audit = h.charge_audit(&y).unwrap();
+            for (col, expected) in [0, 2, 4, 6, 7].into_iter().zip(refs) {
+                check_control(&audit, 4, col, expected, CAPACITANCE_TOLERANCE);
+            }
+            // For MULT=1 the added terminal charge is +q on GP and
+            // -q/2 on both S and D (PSP102_module.include:2694–2695).
+            let on = h.stored_charges(&y).unwrap();
+            y[4] = 0.0;
+            let off = h.stored_charges(&y).unwrap();
+            let q = x[4] * refs[2];
+            for (row, fraction) in [(4, 1.0), (6, 1.0), (0, -0.5), (2, -0.5)] {
+                assert!((on[row] - off[row] - q * fraction).abs() <= q * 1e-6);
+            }
+        }
+
+        // Independent terminal transfer with no internal probes driven.
+        let deck = Netlist::parse(&format!(
+            "* PSP gate in accumulation\nVD d 0 {}\nVS s 0 {}\nVB b 0 {}\n\
+             VG input 0 DC {} AC 1\nRG input g 10meg\nX1 d g s b PSPNQS102EVA\n.end\n",
+            x[0], x[2], x[7], x[6]
+        ))
+        .unwrap();
+        let ac = Engine::default().run_ac(&deck, &[1e6]).unwrap();
+        let row = ac[0]
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("g"))
+            .unwrap();
+        let expected = num_complex::Complex64::new(0.80249568124, -0.39811601680);
+        assert!(
+            (ac[0].voltages[row] - expected).norm() <= 1e-5,
+            "{:?}",
+            ac[0].voltages[row]
+        );
+    });
+}
+
+#[test]
 fn stamped_reactive_blocks_match_a_numerical_derivative_of_the_stored_charge() {
     catalog_sweep(|| audit_matrix(Block::Charge));
 }
@@ -657,20 +742,10 @@ fn audit_matrix(block: Block) {
             }
             // Guard the actual terminal bias as well as its index. A change
             // of probe seed must not silently move an exception.
-            if expected.iter().any(|cell| cell.0 == index) {
-                let bias_matches = match index {
-                    0 => point.iter().all(|&v| v == 0.0),
-                    2 if model == "PSPNQS102EVA" => point.starts_with(&[
-                        0.4313543467431362,
-                        -0.11830543643250535,
-                        0.4130854033210739,
-                        0.4178455970530043,
-                    ]),
-                    _ => false,
-                };
-                if !bias_matches {
-                    failures.push(format!("{model}: changed bias at point {index}: {point:?}"));
-                }
+            if expected.iter().any(|cell| cell.0 == index)
+                && (index != 0 || point.iter().any(|&v| v != 0.0))
+            {
+                failures.push(format!("{model}: changed bias at point {index}: {point:?}"));
             }
             for entry in audit.unverified_significant() {
                 gaps += 1;
