@@ -4392,10 +4392,7 @@ impl CircuitData {
                 );
             }
             let mut normalized = Vec::with_capacity(target_templates.len());
-            for (device, mut target) in self
-                .generated_veriloga_devices
-                .iter()
-                .zip(target_templates.into_iter())
+            for (device, mut target) in self.generated_veriloga_devices.iter().zip(target_templates)
             {
                 let key = self.generated_veriloga_dc_state_key(device, &target)?;
                 let source = captured.remove(&key).ok_or_else(|| {

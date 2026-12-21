@@ -1503,19 +1503,19 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
                 {
                     gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
                 }
-                F::GeneratedVerilogA => {
-                    #[cfg(feature = "veriloga-builtins-base")]
+                #[cfg(feature = "veriloga-builtins-base")]
+                F::GeneratedVerilogA
                     if circuit.generated_veriloga_devices.iter().any(|device| {
                         device.harmonic_balance_refusal().is_some()
                             || (device.periodic_integral_count() > 0
                                 && device.periodic_integral_count()
                                     < device.harmonic_balance_periodic_sites().len())
-                    }) {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "generated Verilog-A integration state outside F(x) + dQ(x)/dt",
-                        ));
-                    }
+                    }) =>
+                {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "generated Verilog-A integration state outside F(x) + dQ(x)/dt",
+                    ));
                 }
                 F::XspiceInstance => gaps.extend(xspice_gaps(circuit, |instance| {
                     if super::analysis_capability::mixed_instant_dac(circuit, instance)
