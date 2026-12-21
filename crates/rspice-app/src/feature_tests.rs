@@ -40,3 +40,46 @@ fn dock_header_height() -> f32 {
     )
     .document_bar_height
 }
+
+/// Supply either a desktop path or a browser file's name and bytes through
+/// the same dropped-file interface as the windowing integration.
+fn drop_handle(
+    path: impl Into<std::path::PathBuf>,
+    bytes: Option<&[u8]>,
+) -> egui::DroppedFileHandle {
+    #[derive(Debug)]
+    struct File {
+        path: std::path::PathBuf,
+        bytes: Option<Vec<u8>>,
+    }
+
+    impl egui::DroppedFile for File {
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            self.bytes
+                .clone()
+                .ok_or_else(|| "read the native path".to_owned())
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn bytes_async(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + '_>>
+        {
+            Box::pin(async {
+                self.bytes
+                    .clone()
+                    .ok_or_else(|| "missing contents".to_owned())
+            })
+        }
+    }
+
+    std::sync::Arc::new(File {
+        path: path.into(),
+        bytes: bytes.map(<[u8]>::to_vec),
+    })
+}

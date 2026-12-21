@@ -295,11 +295,6 @@ pub fn source_menu_open(
 /// the feature reads, and its menu's while [`source_menu_open`] says the
 /// source editor's menu is open or opening.
 pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
-    // A file dropped on the page opens as a deck once the page has drawn.
-    let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
-    if !dropped.is_empty() {
-        cx.wb.outbox.push(SourceRequest::OpenDroppedDeck(dropped));
-    }
     // A run held for more memory than is free asks above the deck, where the
     // run's band speaks: Run anyway, or Stop, which Stop's command carries
     // out as it stops any run.

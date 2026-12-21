@@ -124,6 +124,16 @@ pub enum SourceCommand {
     VerilogAPlace,
 }
 
+/// A dropped file ready to dispatch. Desktop files stay on disk until the
+/// receiving workflow opens them. Browsers hand over a name and the result
+/// of an asynchronous read, with no native path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedFile {
+    pub path: Option<std::path::PathBuf>,
+    pub name: String,
+    pub bytes: Option<std::sync::Arc<[u8]>>,
+}
+
 /// What the source feature hands the shell, which carries it out over the
 /// whole application as the shell's table once did in place: opening and
 /// importing a netlist or a Verilog-A file through the file workflow,
@@ -214,7 +224,7 @@ pub enum SourceRequest {
     /// Save the file in front: the deck, or the include on its tab.
     SaveDeckFile,
     /// Open the file dropped on the netlist page as a deck.
-    OpenDroppedDeck(Vec<egui::DroppedFile>),
+    OpenDroppedDeck(Vec<DroppedFile>),
     /// Run anyway: start the deck's run held for more memory than is free.
     RunAnyway,
 }
@@ -257,7 +267,7 @@ pub enum CodeHandOff {
         note: u64,
         line: Option<usize>,
     },
-    OpenDroppedDeck(Vec<egui::DroppedFile>),
+    OpenDroppedDeck(Vec<DroppedFile>),
     /// Add file…: ask for the file a line of the deck kept as text names,
     /// and keep it with the deck.
     AddDeckFile(crate::state::netlist_diagnostics::DeckFileRequest),

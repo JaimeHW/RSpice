@@ -410,11 +410,10 @@ fn a_file_dropped_on_the_veriloga_editor_opens_the_import_form() {
     let _ = ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
-            dropped_files: vec![egui::DroppedFile {
-                name: "pair.va".to_owned(),
-                bytes: Some(TWO_TOP_MODULES.as_bytes().into()),
-                ..Default::default()
-            }],
+            dropped_files: vec![crate::feature_tests::drop_handle(
+                "pair.va",
+                Some(TWO_TOP_MODULES.as_bytes()),
+            )],
             ..Default::default()
         },
         |ui| {
@@ -458,11 +457,10 @@ fn a_veriloga_source_dropped_on_any_page_opens_the_import_form_and_never_a_deck(
         let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
-                dropped_files: vec![egui::DroppedFile {
-                    name: "pair.va".to_owned(),
-                    bytes: Some(TWO_TOP_MODULES.as_bytes().into()),
-                    ..Default::default()
-                }],
+                dropped_files: vec![crate::feature_tests::drop_handle(
+                    "pair.va",
+                    Some(TWO_TOP_MODULES.as_bytes()),
+                )],
                 ..Default::default()
             },
             |ui| {

@@ -16,7 +16,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use super::recovery_frames::offscreen;
 
 /// One whole application frame with `file` dropped on it.
-fn drop_on(app: &mut RSpiceApp, file: egui::DroppedFile) {
+fn drop_on(app: &mut RSpiceApp, file: egui::DroppedFileHandle) {
     let ctx = offscreen();
     let _ = ctx.run_headless(
         egui::RawInput {
@@ -35,15 +35,8 @@ fn drop_on(app: &mut RSpiceApp, file: egui::DroppedFile) {
     );
 }
 
-fn dropped(path: &Path) -> egui::DroppedFile {
-    egui::DroppedFile {
-        path: Some(path.to_path_buf()),
-        name: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        ..Default::default()
-    }
+fn dropped(path: &Path) -> egui::DroppedFileHandle {
+    crate::feature_tests::drop_handle(path, None)
 }
 
 /// A saved project on disk, its folder and its file.
@@ -150,11 +143,7 @@ fn a_file_the_start_screen_cannot_open_is_answered() {
     let mut app = start_screen();
     drop_on(
         &mut app,
-        egui::DroppedFile {
-            name: "notes.txt".to_owned(),
-            bytes: Some(b"notes".as_slice().into()),
-            ..Default::default()
-        },
+        crate::feature_tests::drop_handle("notes.txt", Some(b"notes")),
     );
     assert!(!app.state.platform.project_lifecycle.is_open());
     let raised = app.state.raised_notices();

@@ -166,11 +166,7 @@ impl Replay {
     /// file's bytes and no path.
     pub(super) fn drop_bytes(&mut self, name: &str, bytes: &[u8]) {
         self.frame_of(egui::RawInput {
-            dropped_files: vec![egui::DroppedFile {
-                name: name.to_owned(),
-                bytes: Some(bytes.into()),
-                ..Default::default()
-            }],
+            dropped_files: vec![super::drop_handle(name, Some(bytes))],
             ..Default::default()
         });
     }

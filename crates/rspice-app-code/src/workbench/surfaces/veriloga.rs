@@ -26,7 +26,7 @@ use crate::workbench::app::actions::veriloga_placement::{
     veriloga_placement_target,
 };
 use crate::workbench::app::actions::veriloga_symbol::update_active_veriloga_symbol_in;
-use crate::workbench::code::commands::{SourceRequest, VerilogAStripRequest};
+use crate::workbench::code::commands::{DroppedFile, SourceRequest, VerilogAStripRequest};
 use crate::workbench::documents::source_editing::{
     EditorFindings, SourceEditingState, SourceEditorLanguage, show_veriloga_document_versioned,
 };
@@ -361,7 +361,7 @@ pub fn place_veriloga_device(
 pub fn import_dropped_veriloga_files(
     model: &mut crate::workbench::app_state::Model,
     veriloga: &mut crate::workbench::documents::source_editing::VerilogAWorkbenchState,
-    dropped: &[egui::DroppedFile],
+    dropped: &[DroppedFile],
     messages: crate::workbench::MessageCatalog,
 ) {
     let result = dropped
@@ -381,7 +381,7 @@ pub fn import_dropped_veriloga_files(
 
 /// One dropped file's name, text and folder.
 fn dropped_source(
-    file: &egui::DroppedFile,
+    file: &DroppedFile,
 ) -> Result<crate::workbench::documents::source_editing::PickedSource, String> {
     let name = (!file.name.trim().is_empty())
         .then(|| file.name.clone())

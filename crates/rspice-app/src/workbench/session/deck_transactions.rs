@@ -1031,7 +1031,7 @@ impl AppState {
     /// as a deck: in a new project when `new_project` says so.
     pub(crate) fn open_dropped_deck(
         &mut self,
-        dropped: &[egui::DroppedFile],
+        dropped: &[rspice_app_code::workbench::code::commands::DroppedFile],
         new_project: bool,
     ) -> bool {
         if self.application_modal_open() {
