@@ -819,7 +819,10 @@ fn carried_line_map(
         .iter()
         .map(|&index| lines[index])
         .collect::<Vec<_>>();
-    for operation in similar::capture_diff_slices(similar::Algorithm::Myers, &written, &outside) {
+    // Keep as many unchanged lines as possible. The heuristic Myers split
+    // can discard a match and leave that line without its source.
+    for operation in similar::capture_diff_slices(similar::Algorithm::RawMyers, &written, &outside)
+    {
         if let similar::DiffOp::Equal {
             old_index,
             new_index,
