@@ -20,7 +20,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser};
 use rspice_conformance::suites::veriloga::fixture::{GoldenCase, GoldenFixture, GoldenPoint};
 use rspice_conformance::suites::veriloga::golden::{
-    GoldenHarness, StructuralDefect, structural_defects,
+    CellDiagnostics, GoldenHarness, StampAudit, StampAuditEntry, StructuralDefect,
+    structural_defects,
 };
 use rspice_core::device::veriloga_builtins::builtins;
 use serde::Serialize;
@@ -52,6 +53,9 @@ const NOISE_TOLERANCE: f64 = 1.0e-10;
 /// Relative agreement demanded of the derivative oracle where the numerical
 /// difference converged.
 const AUDIT_BASE_TOLERANCE: f64 = 1.0e-5;
+// Charge recovery subtracts two currents. Use the reactive gate from
+// tests/veriloga_golden.rs, independently of its expected exceptions.
+const AUDIT_CHARGE_TOLERANCE: f64 = 1.0e-3;
 
 /// A fixture that records the capturing backend's defect rather than the model.
 ///
@@ -159,7 +163,8 @@ enum GoldenCommand {
     Capture(CaptureArgs),
     /// Re-evaluate every model and compare against the checked-in fixtures.
     Verify(VerifyArgs),
-    /// Check stamped Jacobians against a numerical derivative of the stamped currents.
+    /// Check conductance and capacitance against physical current and charge samples.
+    /// Exits 1 for errors or mismatches, 3 for significant coverage gaps alone.
     Audit(AuditArgs),
 }
 
@@ -197,7 +202,7 @@ struct AuditArgs {
     /// Bias points per model.
     #[arg(long, default_value_t = DEFAULT_PROBE_POINTS, value_parser = parse_positive_usize)]
     points: usize,
-    /// Write a JSON report here.
+    /// Write every mismatch and significant gap with its bias and signed samples.
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -242,6 +247,15 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
 }
 
 fn run(args: &Cli) -> Result<ExitCode, GoldenError> {
+    // Only audit can run with a feature shard. A partial registry cannot
+    // establish whether all fixtures have been written or matched.
+    if !cfg!(feature = "veriloga-builtins-models")
+        && !matches!(args.command, GoldenCommand::Audit(_))
+    {
+        return Err(GoldenError {
+            message: "capture and verify require the veriloga-builtins-models feature".into(),
+        });
+    }
     match &args.command {
         GoldenCommand::Capture(capture) => run_capture(capture),
         GoldenCommand::Verify(verify) => run_verify(verify),
@@ -1078,99 +1092,205 @@ fn expected_point_count(fixture: &GoldenFixture) -> usize {
 
 #[derive(Serialize)]
 struct AuditReport {
+    build_commit: Option<&'static str>,
     models: Vec<AuditModelReport>,
+    errors: Vec<String>,
 }
 
 #[derive(Serialize)]
 struct AuditModelReport {
     model_name: &'static str,
+    source_identity: &'static str,
+    // Keep existing per-model conductance fields at their original paths.
+    #[serde(flatten)]
+    conductance: AuditBlock,
+    charge: AuditBlock,
+}
+
+#[derive(Default, Serialize)]
+struct AuditBlock {
     entries: usize,
-    tightly_verified_fraction: f64,
+    #[serde(skip)]
+    tight: usize,
+    tightly_verified_fraction: Option<f64>,
     unverified_significant: usize,
     worst_relative_error: f64,
+    findings: Vec<AuditFinding>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AuditOutcome {
+    Mismatch,
+    Gap,
+}
+
+#[derive(Serialize)]
+struct AuditFinding {
+    outcome: AuditOutcome,
+    block: &'static str,
+    point: usize,
+    bias: Vec<f64>,
+    cause: &'static str,
+    #[serde(flatten)]
+    entry: StampAuditEntry,
+    significance_floor: f64,
+    tolerance: Option<f64>,
+    diagnostics: CellDiagnostics,
+}
+
+impl AuditBlock {
+    fn record(
+        &mut self,
+        block: &'static str,
+        point: usize,
+        bias: &[f64],
+        audit: &StampAudit,
+        tolerance: f64,
+    ) {
+        self.entries += audit.entries.len();
+        self.tight += audit.checked().count();
+        self.tightly_verified_fraction =
+            (self.entries > 0).then(|| self.tight as f64 / self.entries as f64);
+        self.worst_relative_error = self.worst_relative_error.max(audit.worst_relative_error());
+
+        let gaps = audit.unverified_significant();
+        self.unverified_significant += gaps.len();
+        let mismatches = audit
+            .failures(tolerance)
+            .into_iter()
+            .map(|entry| (AuditOutcome::Mismatch, entry));
+        for (outcome, entry) in
+            mismatches.chain(gaps.into_iter().map(|entry| (AuditOutcome::Gap, entry)))
+        {
+            let diagnostics = audit.diagnostics(&entry);
+            let cause = if !entry.stamped.is_finite() {
+                "nonfinite_stamp"
+            } else if diagnostics.recovery.is_some_and(|r| !r.resolved) {
+                "unresolved_charge"
+            } else if entry.discontinuous {
+                "persistent_slope_jump"
+            } else if !entry.numeric.is_finite() {
+                "no_finite_pair"
+            } else if entry.unverifiable() {
+                "imprecise"
+            } else {
+                "mismatch"
+            };
+            self.findings.push(AuditFinding {
+                outcome,
+                block,
+                point,
+                bias: bias.to_vec(),
+                cause,
+                entry,
+                significance_floor: audit.significance_floor,
+                tolerance: (!entry.unverifiable()).then(|| entry.required_tolerance(tolerance)),
+                diagnostics,
+            });
+        }
+    }
 }
 
 fn run_audit(args: &AuditArgs) -> Result<ExitCode, GoldenError> {
     let models = selected_models(&args.models)?;
-    let mut reports = Vec::new();
-    let mut failures = Vec::new();
-
+    let mut report = AuditReport {
+        build_commit: option_env!("RSPICE_BUILD_COMMIT"),
+        models: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut failed = false;
+    let mut gaps = false;
     println!(
-        "{:<26} {:>8} {:>10} {:>12} {:>12}",
-        "model", "entries", "verified", "gaps", "worst"
+        "{:<26} {:<12} {:>8} {:>10} {:>12} {:>12}",
+        "model", "block", "entries", "verified", "gaps", "worst"
     );
 
     for model_name in models {
         let mut harness = GoldenHarness::new(model_name, &[]).map_err(|error| GoldenError {
             message: error.to_string(),
         })?;
-
-        let mut entries = 0usize;
-        let mut tight = 0usize;
-        let mut gaps = 0usize;
-        let mut worst = 0.0_f64;
-
+        let descriptor = builtins::descriptor(model_name).ok_or_else(|| GoldenError {
+            message: format!("{model_name}: missing model descriptor"),
+        })?;
+        let mut model = AuditModelReport {
+            model_name,
+            source_identity: descriptor.source_identity,
+            conductance: AuditBlock::default(),
+            charge: AuditBlock::default(),
+        };
         let points = harness
             .settled_probe_points(args.points)
             .map_err(|error| GoldenError {
                 message: error.to_string(),
             })?;
-        for (index, point) in points.into_iter().enumerate() {
-            let audit = match harness.jacobian_audit(&point) {
-                Ok(audit) => audit,
-                Err(error) => {
-                    failures.push(format!("{model_name}: point {index}: {error}"));
-                    continue;
+        for (block, summary, tolerance) in [
+            ("conductance", &mut model.conductance, AUDIT_BASE_TOLERANCE),
+            ("charge", &mut model.charge, AUDIT_CHARGE_TOLERANCE),
+        ] {
+            for (index, point) in points.iter().enumerate() {
+                let result = if block == "charge" {
+                    harness.charge_audit(point)
+                } else {
+                    harness.jacobian_audit(point)
+                };
+                match result {
+                    Ok(audit) => summary.record(block, index, point, &audit, tolerance),
+                    Err(error) => report
+                        .errors
+                        .push(format!("{model_name}: {block} point {index}: {error}")),
                 }
-            };
-            entries += audit.entries.len();
-            tight += audit.checked().count();
-            gaps += audit.unverified_significant().len();
-            worst = worst.max(audit.worst_relative_error());
-
-            for failure in audit.failures(AUDIT_BASE_TOLERANCE).into_iter().take(3) {
-                failures.push(format!(
-                    "{model_name}: point {index}: d(row {})/d(col {}) stamped {:e}, numeric {:e}, relative error {:.3e}",
-                    failure.row, failure.col, failure.stamped, failure.numeric, failure.relative_error
-                ));
+            }
+            let verified = summary
+                .tightly_verified_fraction
+                .map_or_else(|| "n/a".to_owned(), |f| format!("{:.1}%", 100.0 * f));
+            println!(
+                "{model_name:<26} {block:<12} {:>8} {verified:>10} {:>12} {:>12.2e}",
+                summary.entries, summary.unverified_significant, summary.worst_relative_error
+            );
+            for finding in &summary.findings {
+                let status = match finding.outcome {
+                    AuditOutcome::Gap => {
+                        gaps = true;
+                        "GAP"
+                    }
+                    AuditOutcome::Mismatch => {
+                        failed = true;
+                        "FAIL"
+                    }
+                };
+                let entry = &finding.entry;
+                eprintln!(
+                    "{status} {model_name}: {block} point {}: d(row {})/d(col {}) {} stamped {:e}, numeric {:e}, relative error {:.3e}",
+                    finding.point,
+                    entry.row,
+                    entry.col,
+                    finding.cause,
+                    entry.stamped,
+                    entry.numeric,
+                    entry.relative_error
+                );
             }
         }
-
-        let fraction = if entries == 0 {
-            1.0
-        } else {
-            tight as f64 / entries as f64
-        };
-        println!(
-            "{model_name:<26} {entries:>8} {:>9.1}% {gaps:>12} {worst:>12.2e}",
-            fraction * 100.0
-        );
-        reports.push(AuditModelReport {
-            model_name,
-            entries,
-            tightly_verified_fraction: fraction,
-            unverified_significant: gaps,
-            worst_relative_error: worst,
-        });
+        report.models.push(model);
     }
 
     if let Some(path) = &args.out {
-        let json =
-            serde_json::to_string_pretty(&AuditReport { models: reports }).map_err(|error| {
-                GoldenError {
-                    message: format!("serializing audit report: {error}"),
-                }
-            })?;
+        let json = serde_json::to_string_pretty(&report).map_err(|error| GoldenError {
+            message: format!("serializing audit report: {error}"),
+        })?;
         write_atomic(path, format!("{json}\n").as_bytes())?;
     }
 
-    for failure in &failures {
-        eprintln!("FAIL {failure}");
+    for error in &report.errors {
+        eprintln!("FAIL {error}");
     }
-    Ok(if failures.is_empty() {
-        ExitCode::SUCCESS
-    } else {
+    Ok(if failed || !report.errors.is_empty() {
         ExitCode::FAILURE
+    } else if gaps {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
@@ -1321,6 +1441,62 @@ mod tests {
             arguments.extend(["--points", "0"]);
             let error = Cli::try_parse_from(arguments).expect_err("zero points must fail");
             assert!(error.to_string().contains("value must be at least 1"));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "veriloga-model-diode-cmc")]
+    fn report_keeps_every_mismatch_and_distinguishes_a_gap() {
+        let mut harness = GoldenHarness::new("DIODE_CMC", &[]).unwrap();
+        let point = vec![0.0; harness.size()];
+        let mut audit = harness.jacobian_audit(&point).unwrap();
+        audit.entries.truncate(5);
+        for entry in &mut audit.entries {
+            entry.stamped = 1.0;
+            entry.numeric = -1.0;
+            entry.relative_error = 2.0;
+            entry.uncertainty = 0.0;
+            entry.discontinuous = false;
+        }
+        audit.entries[4].uncertainty = f64::INFINITY;
+        let mut block = AuditBlock::default();
+        block.record("conductance", 0, &point, &audit, AUDIT_BASE_TOLERANCE);
+        let report = serde_json::to_value(&block).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 5);
+        assert!(findings[..4].iter().all(|e| e["outcome"] == "mismatch"));
+        assert_eq!(findings[4]["outcome"], "gap");
+        assert!(findings[4]["uncertainty"].is_null());
+        assert_eq!(
+            findings[4]["diagnostics"]["negative"]["samples"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "veriloga-builtins-models"))]
+    fn a_partial_catalog_can_only_run_the_audit() {
+        for command in [
+            GoldenCommand::Verify(VerifyArgs {
+                fixtures: None,
+                models: vec![],
+                exact: false,
+            }),
+            GoldenCommand::Capture(CaptureArgs {
+                out: PathBuf::new(),
+                models: vec![],
+                points: 1,
+            }),
+        ] {
+            assert!(
+                run(&Cli { command })
+                    .unwrap_err()
+                    .message
+                    .contains("veriloga-builtins-models")
+            );
         }
     }
 

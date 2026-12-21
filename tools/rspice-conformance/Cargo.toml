@@ -314,7 +314,8 @@ required-features = ["circuit-suites"]
 [[bin]]
 name = "rspice-veriloga-golden"
 path = "src/bin/rspice_veriloga_golden.rs"
-required-features = ["veriloga-builtins-models"]
+# Allow derivative investigations to compile just the affected models.
+required-features = ["veriloga-builtins-base"]
 
 [lints]
 workspace = true
