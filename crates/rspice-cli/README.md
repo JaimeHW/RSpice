@@ -111,10 +111,44 @@ restrictions.
 | `-v`, `--verbose` | More console detail, and debug logging unless `--log-level` is set |
 | `-q`, `--quiet` | Suppress progress and routine logs. Requested data, script prints, HDL output and errors remain visible |
 | `--config FILE` | Use this configuration file instead of the user and project files |
+| `--shipped-limits` | Start with the engine's fixed [resource limits](#configuration-file). Individual settings still apply, including environment overrides outside `--isolated` mode. |
 | `--isolated` | Skip user and project settings, RSpice environment overrides and implicit search-path overrides. Keep explicit `--config`, `-I` and deck inputs. |
 | `--log-level LEVEL` | `off`, `error`, `warn`, `info`, `debug` or `trace`; overrides `--verbose` and `RUST_LOG` |
 | `--log-format FORMAT` | `text` (default) or `json` log records on stderr |
 | `--error-format FORMAT` | `text` (default) or `json` diagnostics on stderr; `json` also selects JSON logs |
+
+### Shell completions
+
+`rspice completions SHELL` writes a script to stdout for `bash`, `zsh`,
+`fish`, `elvish` or `powershell`. Regenerate the script after upgrading
+RSpice. Each example loads completions in the current shell. Add the
+indicated startup lines once to load them in future sessions.
+
+**Bash**
+
+```bash
+rspice completions bash > "$HOME/.rspice.bash"
+# Add this line to ~/.bashrc
+source "$HOME/.rspice.bash"
+```
+
+**Zsh**
+
+```zsh
+rspice completions zsh > "$HOME/.rspice.zsh"
+# Add these lines to ~/.zshrc. Skip the first two if compinit already runs.
+autoload -Uz compinit
+compinit
+source "$HOME/.rspice.zsh"
+```
+
+**PowerShell**
+
+```powershell
+rspice completions powershell | Set-Content -Encoding utf8 "$HOME/rspice-completion.ps1"
+# Add this line to the profile file named by $PROFILE
+. "$HOME/rspice-completion.ps1"
+```
 
 ### Netlist options
 
@@ -1512,7 +1546,7 @@ checks the sampled value. The direct and file-list forms elaborate the same
 top module and use the same seed.
 
 ```sh
-rspice hdl run --top selftest -I . design.v selftest.v --seed 9 --summary -
+rspice hdl run --top selftest --include-dir . design.v selftest.v --seed 9 --summary -
 rspice hdl run --top selftest -I . -f bench.f --seed 9 --vcd result.vcd
 rspice hdl run --top tb clock.v --vcd clock.vcd --summary clock.json
 rspice hdl run --top tb runaway.v --end-time 10n --timeout 5
@@ -1536,10 +1570,10 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
 * The sources form one compilation unit under Verilog-2005 keywords.
   Preprocessor definitions and timescales carry between sources.
   `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
-  `-I DIR` for include directories. Command-line roots precede the
-  configured `paths.veriloga_includes`, then source directories in input
-  order. The working directory is a final fallback unless `--isolated` is
-  set. A bare source name still declares its parent directory. Nested
+  `-I DIR` or `--include-dir DIR` for each include directory. The CLI
+  searches those directories first, then `paths.veriloga_includes`,
+  then source directories in input order. The working directory is a
+  final fallback unless `--isolated` is set. A bare source name still declares its parent directory. Nested
   includes search the including header's directory first. The first
   matching `+ARG` wins. Netlist byte and line limits cover the ordered
   sources and file lists together. The dependency byte limit covers
