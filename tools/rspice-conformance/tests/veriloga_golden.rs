@@ -1201,3 +1201,48 @@ fn mextram_reverse_epilayer_retains_the_charge_derivative_above_the_guard() {
         }
     });
 }
+
+/// Resolve the default floating body's very small restoring current separately
+/// from the large conductive stamp. A positive slope distinguishes weak
+/// restoration from a free charge. This is a fixed-terminal control for the
+/// periodic-analysis refusal, not a certificate for the coupled circuit.
+#[cfg(feature = "veriloga-model-bsimsoi-va")]
+#[test]
+fn bsimsoi_floating_body_has_a_weak_restoring_current() {
+    catalog_sweep(|| {
+        let mut h = GoldenHarness::new("bsimsoi_va", &[]).unwrap();
+        let n = h.size();
+        // In the default four-terminal device p,b,sb,db move together.
+        // Sum their residuals so the tying branches cancel.
+        let body = [4, 5, 11, 12];
+        let sum = |v: &[f64]| body.iter().map(|&r| v[r]).sum::<f64>();
+        let mut p = vec![0.0; n];
+        p[..13].copy_from_slice(&[
+            1.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.6, 0.6, 0.0, 0.0,
+        ]);
+        let bias = 0.035369205874;
+        let step = 1e-5;
+        let mut measure = |v| {
+            for r in body {
+                p[r] = v;
+            }
+            (
+                sum(&h.device_currents(&p).unwrap()),
+                sum(&h.stored_charges(&p).unwrap()),
+            )
+        };
+        let (lo, q_lo) = measure(bias - step);
+        let (hi, q_hi) = measure(bias + step);
+        let (center, _) = measure(bias);
+        assert!(lo < 0.0 && hi > 0.0 && center.abs() < 1e-26);
+        let g = (hi - lo) / (2.0 * step);
+        let c = (q_hi - q_lo) / (2.0 * step);
+        let record = h.evaluate(&p).unwrap();
+        let block = |m: &[f64]| body.iter().map(|&r| sum(&m[r * n..])).sum::<f64>();
+        assert!((block(&record.jacobian) / g - 1.0).abs() < JACOBIAN_TOLERANCE);
+        assert!((block(&record.capacitance) / c - 1.0).abs() < JACOBIAN_TOLERANCE);
+        // At 1 MHz, 1 - exp(-T g/C) is only about four parts per billion.
+        let contraction = -(-1e-6 * g / c).exp_m1();
+        assert!((3.8e-9..3.9e-9).contains(&contraction), "{g} S, {c} F");
+    });
+}
