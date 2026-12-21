@@ -1386,7 +1386,7 @@
     },
     "toolchain": {
       "edition": "2024",
-      "minimum_rust_version": "1.94"
+      "minimum_rust_version": "1.95"
     }
   },
   "gates": [

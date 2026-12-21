@@ -11,7 +11,7 @@ operating points and transient waveforms through harmonic balance and phase
 noise.
 
 [![License](https://img.shields.io/badge/license-source--available-informational?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.94-orange?style=flat-square)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-1.95-orange?style=flat-square)](rust-toolchain.toml)
 [![Platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-lightgrey?style=flat-square)](https://github.com/JaimeHW/RSpice)
 
 [Quick start](#quick-start) · [Analyses](#analyses) · [Devices](#devices) ·
@@ -43,8 +43,8 @@ lists which Verilog features depend on the build, model and analysis.
 
 ## Quick start
 
-The toolchain is pinned to Rust 1.94 by [rust-toolchain.toml](rust-toolchain.toml);
-rustup picks it up automatically. The validation corpora make the full
+[rust-toolchain.toml](rust-toolchain.toml) pins Rust 1.95.0.
+`rustup` selects it automatically. The validation corpora make the full
 history large, so clone it shallow unless you need it.
 
 ```bash
