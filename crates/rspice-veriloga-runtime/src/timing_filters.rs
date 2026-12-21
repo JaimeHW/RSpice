@@ -393,10 +393,7 @@ impl TransitionFilter {
     }
 
     fn advance_to(state: &mut TransitionState, time: f64) -> Result<(), String> {
-        loop {
-            let Some(event) = state.pending.front().copied() else {
-                break;
-            };
+        while let Some(event) = state.pending.front().copied() {
             if event.start_time > time {
                 break;
             }

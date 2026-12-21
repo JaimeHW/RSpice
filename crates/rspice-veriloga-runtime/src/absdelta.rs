@@ -109,21 +109,21 @@ impl AbsDeltaState {
             None if flags != 0 || direction != 0 || extremum != 0 => {
                 return Err("uninitialized absdelta checkpoint has history".into());
             }
-            Some(sample) => {
-                // A disabled initialization can retain an older event from a
-                // prior DC sweep. Re-enabling emits a new baseline before use.
+            // A disabled initialization can retain an older event from a
+            // prior DC sweep. Re-enabling emits a new baseline before use.
+            Some(sample)
                 if state.enabled && state.event.is_some_and(|event| event.time > sample.time)
-                    || state.pending && state.event.is_some_and(|event| event.value == sample.value)
+                    || state.pending
+                        && state.event.is_some_and(|event| event.value == sample.value)
                     || match state.direction {
                         1 => state.extremum < sample.value,
                         -1 => state.extremum > sample.value,
                         _ => state.extremum.to_bits() != sample.value.to_bits(),
-                    }
-                {
-                    return Err("inconsistent absdelta checkpoint samples or extremum".into());
-                }
+                    } =>
+            {
+                return Err("inconsistent absdelta checkpoint samples or extremum".into());
             }
-            None => {}
+            _ => {}
         }
         Ok(state)
     }
