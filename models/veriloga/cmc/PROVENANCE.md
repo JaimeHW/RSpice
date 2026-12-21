@@ -30,6 +30,14 @@ License: stated per release, in that release's own license file.
   `BSIMCMG110.0.0_20160101`: no separate license file; the University of
   California grant is carried in the header of each `code/bsimcmg.va`.
 
+- `HiSIM_SOTB_1.3.0_Release_20211116.patch` restores the zero-bias drain
+  conductance in the bundled HiSIM-SOTB release. At exactly zero Vds the
+  upstream guard assigns constants to both carrier currents. The patch
+  keeps their value zero and differentiates the converged surface-potential
+  equations at equilibrium, preserving the nonnegative channel clamps.
+  Where both channels are inactive the slope stays zero. The reference
+  test checks both sides of the vendor I-V curve and terminal AC gain.
+  This correction leaves the vendor files and nonzero-bias equations intact.
 - `vacode_504.12.1`: Mextram 504.12.1 (July 2016), taken from the Mextram
   site at Auburn University,
   https://www.eng.auburn.edu/~niuguof/mextram/codes/index.html, as

@@ -1,0 +1,34 @@
+HiSIM_SOTB 1.3.0 replaces both carrier currents by constants at zero Vds.
+RSpice keeps their exact zero value and supplies the tangent of the nearby
+solutions, preserving the vendor clamp on each channel. At equilibrium the
+second and third potential equations (PF2, PF3) fix the differences between
+the three SOI potentials. Thus their drain-side increments relative to the
+source side share one slope (dPhi). The mobile-charge square roots give
+dQ = beta/2 * Q * (Q+2Qdep)/(Q+Qdep) * (dPhi-1). Substitute both into PF1
+and solve for dPhi, then differentiate the two Idd expressions above the
+guard. This avoids second derivatives and requires no extra Newton solve.
+--- a/HiSIM_SOTB_1.3.0_VA-Code/hisimsotb_va/hisimsotb.va
++++ b/HiSIM_SOTB_1.3.0_VA-Code/hisimsotb_va/hisimsotb.va
+@@ -3638,4 +3638,20 @@
+             // final equation of Idd //
+-            if (Idd1 < 0.0 || Vds == 0.0) Idd1 = 0.0 ;
+-            if (Idd2 < 0.0 || Vds == 0.0) Idd2 = 0.0 ;
++            if (Vds == 0.0) begin : equilibrium_current
++                real front, back, bulk, dPhi ;
++                Idd1 = 0.0 ;
++                Idd2 = 0.0 ;
++                if (Q_nL < 0.0 || Q_bL < 0.0) begin
++                    front = 0.0 ;
++                    back = 0.0 ;
++                    if (Q_nL < 0.0) front = 0.5 * beta * Q_nL * (Q_nL + 2.0 * Q_sL_dep) / (Q_nL + Q_sL_dep) ;
++                    if (Q_bL < 0.0) back = 0.5 * beta * Q_bL * (Q_bL + 2.0 * Q_bL_dep) / (Q_bL + Q_bL_dep) ;
++                    bulk = Q_sL_bulk_dPsb / phi_bL_SOI_dPsb ;
++                    dPhi = -(front + back) / (C_fox - bulk - front - back) ;
++                    Idd1 = Vds * max(0.0, front * (dPhi - 1.0) - beta * Q_nL * dPhi) ;
++                    Idd2 = Vds * max(0.0, back * (dPhi - 1.0) - beta * Q_bL * dPhi) ;
++                end
++            end else begin
++                if (Idd1 < 0.0) Idd1 = 0.0 ;
++                if (Idd2 < 0.0) Idd2 = 0.0 ;
++            end
+             Idd = Idd1  + Idd2 ;

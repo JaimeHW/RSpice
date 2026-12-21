@@ -581,13 +581,18 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 ///
 /// 0eb170c0… updates the eight MEXTRAM 504/505 modules for the epilayer
-/// correction in 0132fc96bf. The rationalized charge law adds four helper
+/// correction in 829e4c1be4. The rationalized charge law adds four helper
 /// calls per isothermal module and five per thermal module. Re-emitting
 /// their System V images on Windows reproduced all eight previous digests,
 /// byte sizes and call counts from Linux job 156357871956 before the
 /// correction. The other 52 module digests come from that job.
+///
+/// 0c4e19fb… adds the HiSIM-SOTB equilibrium tangent to that census.
+/// The hisimsotb_va System V image grows from 4,741,522 to 4,830,530
+/// bytes and from 9,412 to 9,579 helper calls. Its previous image also
+/// matched Linux job 156357871956 before applying the release patch.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "0eb170c0b17abf3236efc170c6ac4b413b7673923e02604abac046876aa87c55";
+    "0c4e19fbe1fb7f9ae24029aecdcfb06e341ced7ab010af785a6c6547eed4822a";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
