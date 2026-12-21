@@ -887,16 +887,20 @@ impl XspiceCompanionPolicy<'_> {
 impl CircuitData {
     /// Authenticate the event image against actual elaborated producers and a
     /// restored shared owner, before the circuit installs either component.
-    #[cfg(feature = "veriloga")]
     pub(crate) fn xspice_event_checkpoint_topology(
         &self,
-        coordinator: Option<&crate::xspice::verilog::MixedDigitalCoordinator>,
+        #[cfg(feature = "veriloga")] coordinator: Option<
+            &crate::xspice::verilog::MixedDigitalCoordinator,
+        >,
     ) -> Result<crate::xspice::event_checkpoint::EventCheckpointTopology, String> {
         let mut drivers = Vec::new();
         for instance in &self.xspice_instances {
             instance.for_each_digital_output_driver(|target| drivers.push((target, false)));
             instance.for_each_real_output_driver(|target| drivers.push((target, true)));
         }
+        #[cfg(not(feature = "veriloga"))]
+        let (shared, external) = ([], []);
+        #[cfg(feature = "veriloga")]
         let shared = match (&self.scheduler.mixed_xspice_bindings, coordinator) {
             (Some(bindings), Some(owner)) => bindings.checkpoint_observations(owner)?,
             (Some(_), None) => {
@@ -904,14 +908,20 @@ impl CircuitData {
             }
             (None, _) => Vec::new(),
         };
-        crate::xspice::event_checkpoint::EventCheckpointTopology::new(
-            drivers,
-            shared,
-            coordinator
-                .into_iter()
-                .flat_map(|owner| owner.external_contributions())
-                .map(|(target, value)| (target.clone(), value)),
-        )
+        #[cfg(feature = "veriloga")]
+        let external = coordinator
+            .into_iter()
+            .flat_map(|owner| owner.external_contributions())
+            .map(|(target, value)| (target.clone(), value));
+        let mut topology = crate::xspice::event_checkpoint::EventCheckpointTopology::new(
+            drivers, shared, external,
+        )?;
+        // Match the accepted wave's drain horizon. An uncoupled model can
+        // see an event up to one coincidence window ahead of analog time.
+        if self.has_xspice_event_driven_devices() && !self.has_coupled_event_nets() {
+            topology.coincidence = self.xspice_code_model_coincidence;
+        }
+        Ok(topology)
     }
 
     //=========================================================================

@@ -13,7 +13,6 @@ use super::{
 };
 use crate::{Complex64, Value};
 
-#[cfg(any(feature = "veriloga", test))]
 #[doc(hidden)]
 pub mod checkpoint;
 
@@ -1819,11 +1818,12 @@ impl XspiceInstance {
         }
     }
 
-    /// Whether this instance can be resumed from a transient checkpoint.
+    /// Whether this instance can be resumed from its context-only checkpoint.
+    /// Event models instead need the circuit's complete runtime image.
     pub fn checkpoint_support(&self) -> XspiceCheckpointSupport {
         if self.ports.iter().any(port_declares_event_type) {
             return XspiceCheckpointSupport::unsupported(
-                "event node values, drivers, event times, and pending events are not serialized",
+                "event models require a complete circuit runtime checkpoint",
             );
         }
         if let Some(summary) = self
@@ -3231,8 +3231,7 @@ impl XspiceInstance {
     /// Enumerate original digital output identities, including vector element
     /// indices and inverted connections. Inversion belongs to schedule_events;
     /// an observer or an input alias is never an additional driver.
-    #[cfg(any(feature = "veriloga", test))]
-    #[doc(hidden)]
+        #[doc(hidden)]
     pub fn for_each_digital_output_driver(
         &self,
         visit: impl FnMut(super::event_scheduler::EventTarget),
@@ -3240,7 +3239,6 @@ impl XspiceInstance {
         self.for_each_typed_event_output_driver(false, visit);
     }
 
-    #[cfg(feature = "veriloga")]
     #[doc(hidden)]
     pub fn for_each_real_output_driver(
         &self,
@@ -3249,7 +3247,6 @@ impl XspiceInstance {
         self.for_each_typed_event_output_driver(true, visit);
     }
 
-    #[cfg(any(feature = "veriloga", test))]
     fn for_each_typed_event_output_driver(
         &self,
         real: bool,

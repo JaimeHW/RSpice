@@ -742,6 +742,12 @@ fn d_source_breakpoint_times(
 }
 
 impl CodeModel for DigitalSource {
+    fn checkpoint_support(&self, _ctx: &CmContext) -> crate::xspice::XspiceCheckpointSupport {
+        crate::xspice::XspiceCheckpointSupport::unsupported(
+            "external d_source stimulus rows are not checkpointed",
+        )
+    }
+
     fn input_data_file_parameters(&self) -> &[crate::xspice::InputDataFileParameter] {
         &[crate::xspice::InputDataFileParameter {
             name: "input_file",

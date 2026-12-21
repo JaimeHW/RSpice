@@ -6184,13 +6184,10 @@ impl TransientCheckpoint {
             .iter()
             .map(|instance| format!("{}({})", instance.name, instance.model_name()))
             .collect();
-        #[cfg(feature = "veriloga")]
         let mixed_runtime_image = circuit
-            .has_mixed_signal_hosts()
+            .has_event_driven_boundaries()
             .then(|| mixed::Image::capture(circuit, time))
             .transpose()?;
-        #[cfg(not(feature = "veriloga"))]
-        let mixed_runtime_image: Option<mixed::Image> = None;
         let xspice_resume_blockers = if mixed_runtime_image.is_some() {
             Vec::new()
         } else {
@@ -6504,7 +6501,12 @@ impl TransientCheckpoint {
             .behavioral_sources
             .validate_accepted_history(&self.behavioral_states, self.time)?;
         capacitor_sdt::validate_target(circuit, &self.capacitor_sdt_states)?;
-        #[cfg(feature = "veriloga")]
+        if circuit.has_event_driven_boundaries() != self.mixed_runtime_image.is_some() {
+            return Err(
+                "transient checkpoint event network differs from the circuit; re-run from t=0"
+                    .into(),
+            );
+        }
         let restored_mixed = self
             .mixed_runtime_image
             .as_ref()
@@ -6538,10 +6540,6 @@ impl TransientCheckpoint {
                 "transient checkpoint does not contain coupled transmission-line convolution history"
                     .to_string(),
             );
-        }
-        #[cfg(feature = "veriloga")]
-        if circuit.has_mixed_signal_hosts() && self.mixed_runtime_image.is_none() {
-            return Err("transient checkpoint does not contain mixed Verilog-AMS accepted digital state; re-run from t=0".into());
         }
         if self.tline_states.len() != circuit.tlines.len() {
             return Err(format!(
@@ -6754,7 +6752,6 @@ impl TransientCheckpoint {
         circuit
             .restore_runtime_veriloga_checkpoint_states(&self.runtime_veriloga_instance_states)?;
         circuit.tlines = restored_tlines;
-        #[cfg(feature = "veriloga")]
         if let Some(restored) = restored_mixed {
             restored.install(circuit);
         }

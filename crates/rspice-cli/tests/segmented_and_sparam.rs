@@ -9,9 +9,8 @@ use std::process::Command;
 #[test]
 fn unusable_explicit_checkpoint_is_refused_before_write_and_preserves_destination() {
     let dir = test_dir("checkpoint_preflight_preserves_destination");
-    // An XSPICE digital source's event-node values are state a transient
-    // checkpoint cannot carry yet, so this deck is the one the preflight
-    // refuses. (Switches used to be the example; they checkpoint now.)
+    // The event network is portable, but the external source's stimulus
+    // file is not part of a checkpoint.
     let events = dir.join("events.txt");
     std::fs::write(&events, "0 0s\n1n 1s\n").expect("write d_source events");
     let deck = dir.join("stateful.cir");
@@ -54,7 +53,7 @@ fn unusable_explicit_checkpoint_is_refused_before_write_and_preserves_destinatio
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("checkpoint capability preflight failed")
-            && stderr.contains("event node values"),
+            && stderr.contains("external d_source stimulus rows"),
         "CLI must surface core checkpoint capability failure: {stderr}"
     );
     assert_eq!(
@@ -71,6 +70,65 @@ fn unusable_explicit_checkpoint_is_refused_before_write_and_preserves_destinatio
         "preflight refusal must not create an atomic-write temporary"
     );
     std::fs::remove_dir_all(dir).expect("remove checkpoint preflight fixture");
+}
+
+#[test]
+fn xspice_checkpoint_keeps_a_cancelled_glitch_and_a_pending_edge_across_processes() {
+    // The first pulse is shorter than the gate's delay. At 2 ns that pulse
+    // has been cancelled and the later rising edge has yet to reach the DAC.
+    let dir = test_dir("xspice_pending_edge");
+    let run = |name: &str, restart: &str| {
+        let deck = dir.join(format!("{name}.cir"));
+        let csv = dir.join(format!("{name}.csv"));
+        std::fs::write(
+            &deck,
+            format!(
+                "* inertial buffer into a DAC
+vin in 0 pwl(0 0 0.4n 0 0.41n 1 0.7n 1 0.71n 0 1n 0 1.01n 1)
+aadc [in] [d] adc
+abuf [d] [q] gate
+adac [q] [out] dac
+.model adc adc_bridge(in_low=0.5 in_high=0.5 rise_delay=10p fall_delay=10p)
+.model gate d_buffer(rise_delay=2n fall_delay=2n inertial_delay=true)
+.model dac dac_bridge(out_low=0 out_high=1 t_rise=1n t_fall=1n)
+rload out 0 1k
+.tran 50p 6n
+.options restart {restart}
+.end
+"
+            ),
+        )
+        .unwrap();
+        let result = run_rspice(&[
+            "--quiet",
+            "run",
+            deck.to_str().unwrap(),
+            "-o",
+            csv.to_str().unwrap(),
+            "-f",
+            "csv",
+        ]);
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        csv
+    };
+    let whole = run("whole", "job=state initial_interval=2n");
+    let suffix = run("suffix", "file=state2e-09");
+    assert!((last_vout(&whole).1 - 1.0).abs() < 1e-9);
+    let rows = |path: &std::path::Path| {
+        common::delimited_data_text(&std::fs::read_to_string(path).unwrap(), b',')
+            .lines()
+            .skip(1)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let resumed = rows(&suffix);
+    assert!(resumed.len() > 2 && csv_times(&suffix)[0] < 2.1e-9);
+    assert!(rows(&whole).ends_with(&resumed));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn last_vout(path: &std::path::Path) -> (f64, f64) {

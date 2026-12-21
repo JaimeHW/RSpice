@@ -17,7 +17,6 @@ struct Header {
 }
 
 impl Image {
-    #[cfg(feature = "veriloga")]
     pub(super) fn capture(circuit: &CircuitData, time: f64) -> Result<Self, String> {
         let image = circuit.mixed_runtime_checkpoint(time, Default::default())?;
         let json = serde_json::to_string(&image).map_err(|error| error.to_string())?;
@@ -41,7 +40,6 @@ impl Image {
         Ok(())
     }
 
-    #[cfg(feature = "veriloga")]
     pub(super) fn prepare(
         &self,
         circuit: &CircuitData,
@@ -65,9 +63,6 @@ pub(super) fn read(
     match parse_count_header(header, "mixed_runtime_image")? {
         0 => Ok(None),
         1 => {
-            if !cfg!(feature = "veriloga") {
-                return Err("mixed runtime checkpoint requires a Verilog-AMS enabled build".into());
-            }
             let header = lines.next().ok_or("missing mixed runtime byte count")?;
             let bytes = parse_count_header(header, "mixed_runtime_bytes")?;
             if bytes == 0 || bytes > MAX_BYTES {
@@ -129,7 +124,7 @@ pub(super) fn write(
     Ok(())
 }
 
-#[cfg(all(test, feature = "veriloga"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

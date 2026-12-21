@@ -333,7 +333,6 @@ macro_rules! port_size {
 }
 
 impl CmContext {
-    #[cfg(feature = "veriloga")]
     pub(crate) fn has_checkpoint_host_resources(&self) -> bool {
         !self.resources.values.is_empty() || !self.resources.transactional.is_empty()
     }

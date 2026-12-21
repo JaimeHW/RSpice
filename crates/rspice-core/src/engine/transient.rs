@@ -4707,16 +4707,14 @@ impl Engine {
             .into_iter()
             .map(|(message, _)| message.to_string())
             .collect();
-        // The mixed image owns both the HDL design and all code-model state.
+        // The mixed image owns the event network and all code-model state,
+        // with or without an HDL design on that network.
         // Native models must explicitly declare a portable context contract.
-        #[cfg(feature = "veriloga")]
-        let extension = if circuit.has_mixed_signal_hosts() {
+        let extension = if circuit.has_event_driven_boundaries() {
             circuit.mixed_checkpoint_resume_blockers()
         } else {
             circuit.xspice_checkpoint_resume_blockers()
         };
-        #[cfg(not(feature = "veriloga"))]
-        let extension = circuit.xspice_checkpoint_resume_blockers();
         (blockers, extension)
     }
 
@@ -4925,17 +4923,13 @@ impl Engine {
         // integration state, so they are reported here under that one source
         // (the inventory `exact_integration_runtime_resume_blockers_by_owner`
         // stores is the same split).
-        #[cfg(feature = "veriloga")]
-        let mixed = circuit.has_mixed_signal_hosts();
+        let mixed = circuit.has_event_driven_boundaries();
         for instance in &circuit.xspice_instances {
-            #[cfg(feature = "veriloga")]
             let message = if mixed {
                 instance.runtime_checkpoint_resume_blocker()
             } else {
                 instance.checkpoint_resume_blocker()
             };
-            #[cfg(not(feature = "veriloga"))]
-            let message = instance.checkpoint_resume_blocker();
             if let Some(message) = message {
                 push(
                     TransientCheckpointBlockerSource::ExtensionState,
@@ -6341,10 +6335,14 @@ impl Engine {
         // edge's model asked for there, and every checkpoint the other
         // breakpoints its models asked for; no model is evaluated at this
         // first point to ask again.
+        let restore_model_schedule =
+            |breakpoints: &mut BreakpointManager, checkpoint: &TransientCheckpoint| {
+                breakpoints.restore_edge_completion_schedule(checkpoint.edge_completions(), tstop);
+                breakpoints.restore_model_requests(checkpoint.requested_breakpoints(), tstop);
+                breakpoints.restore_model_landings(checkpoint.requested_landings(), tstop);
+            };
         if let Some(checkpoint) = resume {
-            breakpoints.restore_edge_completion_schedule(checkpoint.edge_completions(), tstop);
-            breakpoints.restore_model_requests(checkpoint.requested_breakpoints(), tstop);
-            breakpoints.restore_model_landings(checkpoint.requested_landings(), tstop);
+            restore_model_schedule(&mut breakpoints, checkpoint);
         }
         let configured_initial_step = self
             .config
@@ -7629,6 +7627,20 @@ impl Engine {
             checkpoint
                 .inject(&mut circuit)
                 .map_err(SimulationError::Circuit)?;
+            // The first resumed step needs the restored queue's head, which
+            // is independent of the breakpoints requested by model bodies.
+            // Recollecting activations replaces the temporary schedule, so
+            // merge the accepted model requests back into that schedule.
+            if circuit.has_xspice_event_driven_devices() {
+                Self::collect_xspice_runtime_breakpoints(
+                    &mut circuit,
+                    &mut breakpoints,
+                    resume_time,
+                    (tstop, max_step),
+                    false,
+                )?;
+                restore_model_schedule(&mut breakpoints, checkpoint);
+            }
             (
                 pending_veriloga_event_time,
                 pending_analog_model_event,

@@ -1992,7 +1992,7 @@ rload out 0 1k
 }
 
 #[test]
-fn event_driven_xspice_checkpoint_is_refused_during_preflight() {
+fn external_xspice_stimulus_is_refused_during_checkpoint_preflight() {
     let uri = "virtual://transient_checkpoint/event_state_blocker";
     register_data_file(uri, "0 0s\n1n 1s\n").expect("register virtual d_source data");
     let deck = format!(
@@ -2016,16 +2016,16 @@ rload out 0 1k
     assert!(!capability.is_resumable());
     assert!(capability.blockers().iter().any(|blocker| {
         blocker.source == rspice_core::engine::TransientCheckpointBlockerSource::ExtensionState
-            && blocker.message.contains("event node values")
+            && blocker.message.contains("external d_source stimulus rows")
     }));
     let err = engine
         .run_tran_checkpointed_with_abort(&netlist, 1e-9, 100e-12, &rspice_core::NoAbort)
-        .expect_err("event-driven XSPICE checkpoint must be refused before solver work");
+        .expect_err("external XSPICE stimulus must be refused before solver work");
     let _ = unregister_data_file(uri);
     let message = format!("{err}");
     assert!(
         message.contains("checkpoint capability preflight failed")
-            && message.contains("event node values"),
+            && message.contains("external d_source stimulus rows"),
         "diagnostic should explain the unsupported checkpoint before solving: {message}"
     );
 }
@@ -2077,7 +2077,7 @@ m1 out out 0 0 vd
     assert!(
         blockers.iter().any(|blocker| {
             blocker.source == rspice_core::engine::TransientCheckpointBlockerSource::ExtensionState
-                && blocker.message.contains("event node values")
+                && blocker.message.contains("external d_source stimulus rows")
         }),
         "an XSPICE model's pending state is owned by an extension runtime: {blockers:?}"
     );

@@ -123,7 +123,6 @@ impl SchedulerCheckpoint {
         Ok(())
     }
 
-    #[cfg(any(feature = "veriloga", test))]
     #[doc(hidden)]
     pub fn targets(&self) -> &[EventTarget] {
         &self.targets
@@ -133,7 +132,6 @@ impl SchedulerCheckpoint {
     pub(crate) fn target_count(&self) -> usize {
         self.targets.len()
     }
-    #[cfg(any(feature = "veriloga", test))]
     #[doc(hidden)]
     pub fn live_events(
         &self,

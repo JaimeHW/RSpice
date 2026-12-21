@@ -127,7 +127,6 @@ pub use data_file::{register_data_file, register_data_file_with_limits, unregist
 pub use digital::{DigitalState, DigitalStrength, DigitalValue};
 pub(crate) use event::EventNodeMap;
 pub use event::EventValue;
-#[cfg(any(feature = "veriloga", test))]
 #[doc(hidden)]
 pub use event::checkpoint as event_checkpoint;
 #[doc(hidden)]
@@ -141,7 +140,6 @@ pub use external::{
     set_digital_cosim_runtime_factory, set_digital_process_runtime_factory,
 };
 pub(crate) use instance::EventSourceNodes;
-#[cfg(feature = "veriloga")]
 #[doc(hidden)]
 pub use instance::checkpoint as instance_checkpoint;
 pub use instance::{AnalogInputConnection, DigitalPortConnection, PortConnection, XspiceInstance};

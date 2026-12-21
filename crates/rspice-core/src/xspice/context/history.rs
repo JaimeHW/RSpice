@@ -97,7 +97,6 @@ impl TransientHistory {
         self.tail.drain(..count.min(self.tail.len()));
     }
 
-    #[cfg(any(feature = "veriloga", test))]
     pub(super) fn iter(&self) -> impl Iterator<Item = &TransientHistorySample> {
         self.chunks
             .iter()
@@ -124,7 +123,6 @@ impl TransientHistory {
     }
 }
 
-#[cfg(any(feature = "veriloga", test))]
 impl FromIterator<TransientHistorySample> for TransientHistory {
     fn from_iter<I: IntoIterator<Item = TransientHistorySample>>(samples: I) -> Self {
         let mut history = Self::default();

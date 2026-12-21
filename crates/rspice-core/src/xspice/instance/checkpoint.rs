@@ -87,7 +87,10 @@ impl std::io::Write for HashWriter {
 }
 
 impl XspiceInstance {
-    #[cfg(feature = "veriloga")]
+    pub(crate) fn checkpoint_analog_time(&self) -> f64 {
+        self.context.time
+    }
+
     #[doc(hidden)]
     pub fn runtime_checkpoint_resume_blocker(&self) -> Option<String> {
         self.require_runtime_checkpoint_support()
@@ -103,7 +106,6 @@ impl XspiceInstance {
     }
 
     /// Resolve receiving-circuit loads without evaluating model inputs or body.
-    #[cfg(feature = "veriloga")]
     #[doc(hidden)]
     pub fn prepare_checkpoint_loads(
         &mut self,
@@ -175,12 +177,9 @@ impl XspiceInstance {
                 .to_string()
         })?;
         match support {
-            XspiceCheckpointSupport::Unsupported { reason } => Err(format!(
-                "{}({}): {}",
-                self.name,
-                self.model_name(),
-                sanitize_checkpoint_text(&reason)
-            )),
+            XspiceCheckpointSupport::Unsupported { reason } => {
+                Err(sanitize_checkpoint_text(&reason))
+            }
             XspiceCheckpointSupport::Stateless
                 if self.context.has_owned_runtime_checkpoint_state() =>
             {

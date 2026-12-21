@@ -1896,7 +1896,6 @@ impl EventScheduler {
         }
     }
 
-    #[cfg(any(feature = "veriloga", test))]
     #[doc(hidden)]
     pub fn limits(&self) -> SchedulerLimits {
         self.limits

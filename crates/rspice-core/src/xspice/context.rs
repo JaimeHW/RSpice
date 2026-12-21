@@ -28,7 +28,6 @@ use std::vec::Drain;
 type HashMap<K, V> = rustc_hash::FxHashMap<K, V>;
 type HashSet<T> = rustc_hash::FxHashSet<T>;
 
-#[cfg(any(feature = "veriloga", test))]
 pub(crate) mod checkpoint;
 mod history;
 

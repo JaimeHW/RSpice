@@ -116,18 +116,129 @@ fn dac_bias_changes_only_on_a_real_event_and_holds_through_settling() {
 }
 
 #[test]
-fn dac_checkpoint_refuses_to_omit_the_event_network() {
-    // The DAC's numeric state is serializable. The event kernel's driver
-    // and queue state is also necessary to resume this circuit.
+fn dac_checkpoint_rejects_a_missing_network_or_an_old_event_schema() {
+    use rspice_core::engine::TransientCheckpoint;
+
     let netlist = Netlist::parse(DAC_BIAS).unwrap();
-    let error = Engine::default()
+    let engine = Engine::default();
+    let (_, checkpoint) = engine
         .run_tran_checkpointed_with_abort(&netlist, 7e-9, 0.1e-9, &rspice_core::NoAbort)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("ADAC1") && error.contains("event node values"),
-        "{error}"
-    );
+        .unwrap();
+    let text = checkpoint.into_checkpoint().unwrap().to_text();
+    let missing = text
+        .lines()
+        .filter(|line| {
+            !line.starts_with("mixed_runtime ") && !line.starts_with("mixed_runtime_bytes ")
+        })
+        .map(|line| {
+            if line == "mixed_runtime_image 1" {
+                "mixed_runtime_image 0"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let old = text.replacen(r#""events":{"version":1"#, r#""events":{"version":0"#, 1);
+    assert_ne!(old, text);
+    for (invalid, reason) in [
+        (missing, "event network"),
+        (old, "XSPICE checkpoint schema"),
+    ] {
+        let image = TransientCheckpoint::from_text(&invalid).unwrap();
+        let error = engine
+            .run_tran_resume_with_abort(&netlist, &image, 20e-9, 0.1e-9, &rspice_core::NoAbort)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// A delayed multi-bit change with both a clocked DAC and a settling
+/// unclocked DAC. Compare every accepted analog point and digital edge.
+#[test]
+fn dac_checkpoints_resume_pending_coincident_events_and_settling() {
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+
+    let source = DAC_BIAS
+        .replace("dc 0.5", "pwl(0 0.51 2n 0.51 2.01n 0.96 20n 0.96)")
+        .replace("adc(quantize", "adc(delay=2n quantize");
+    let netlist = Netlist::parse(&source).unwrap();
+    let engine = Engine::default();
+    let (stop, step) = (20e-9, 0.05e-9);
+    let whole = engine.run_tran(&netlist, stop, step).unwrap();
+    let edge = events(&whole, "b0").last().unwrap().0;
+    assert_eq!(edge, events(&whole, "b1").last().unwrap().0);
+    assert!((edge - 4.01e-9).abs() < 1e-18);
+    let at = whole.time.iter().position(|&time| time == edge).unwrap();
+    let splits = &whole.time[at - 1..=at + 1];
+    let (_, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            splits,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(scheduled.len(), splits.len());
+    for node in ["out1", "out2"] {
+        assert!((0.51..0.94).contains(&value_at(&whole, node, 7e-9)));
+    }
+    for (&split, entry) in splits.iter().zip(scheduled) {
+        assert_eq!(entry.checkpoint.time, split);
+        let bytes = entry
+            .checkpoint
+            .to_bytes(TransientCheckpointEncoding::Packed)
+            .unwrap();
+        let image = TransientCheckpoint::from_bytes(&bytes).unwrap();
+        let (suffix, _) = engine
+            .run_tran_resume_with_abort(&netlist, &image, stop, step, &rspice_core::NoAbort)
+            .unwrap();
+        let start = whole.time.iter().position(|&time| time == split).unwrap();
+        assert_eq!(suffix.time, &whole.time[start..]);
+        assert_eq!(suffix.node_names, whole.node_names);
+        assert_eq!(suffix.branch_names, whole.branch_names);
+        assert_eq!(suffix.step_sizes[1..], whole.step_sizes[start + 1..]);
+        for (actual, expected) in suffix
+            .voltages
+            .iter()
+            .chain(&suffix.branch_currents)
+            .zip(whole.voltages.iter().chain(&whole.branch_currents))
+        {
+            // Event-only nets have no analog waveform.
+            assert_eq!(
+                actual,
+                expected.get(start..).unwrap_or_default(),
+                "split {split:e}"
+            );
+        }
+        for bit in &BITS[..4] {
+            let after = |result: &TransientResult| {
+                result
+                    .digital_trace_named(bit)
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|point| point.time > split)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(after(&suffix), after(&whole), "{bit} at {split:e}");
+        }
+        // Delivered charge through the clocked DAC's 1 kΩ load.
+        let charge = |result: &TransientResult, first: usize| {
+            result.time[first..]
+                .windows(2)
+                .zip(node_series(result, "out2")[first..].windows(2))
+                .map(|(t, v)| (t[1] - t[0]) * (v[0] + v[1]) / 2000.0)
+                .sum::<f64>()
+        };
+        assert_eq!(charge(&suffix, 0), charge(&whole, start));
+    }
 }
 
 const STAIRCASE: &str = "\

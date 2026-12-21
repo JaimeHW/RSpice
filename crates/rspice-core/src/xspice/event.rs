@@ -18,7 +18,6 @@ use crate::{NodeId, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[cfg(any(feature = "veriloga", test))]
 #[doc(hidden)]
 pub mod checkpoint;
 

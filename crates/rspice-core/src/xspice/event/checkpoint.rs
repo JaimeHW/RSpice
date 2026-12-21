@@ -30,6 +30,8 @@ pub struct EventCheckpointTopology {
     drivers: BTreeMap<EventTarget, bool>,
     shared: BTreeMap<(NodeId, bool), ValueImage>,
     shared_drivers: BTreeMap<EventTarget, ValueImage>,
+    /// The receiving circuit's drain window. Never supplied by image bytes.
+    pub(crate) coincidence: f64,
 }
 impl EventCheckpointTopology {
     #[doc(hidden)]
@@ -42,6 +44,7 @@ impl EventCheckpointTopology {
             drivers: BTreeMap::new(),
             shared: BTreeMap::new(),
             shared_drivers: BTreeMap::new(),
+            coincidence: 0.0,
         };
         for (driver, real) in drivers {
             if topology.drivers.insert(driver, real).is_some() {
@@ -77,6 +80,10 @@ impl EventCheckpointTopology {
             return Err("HDL owner is missing a shared XSPICE driver".into());
         }
         Ok(topology)
+    }
+
+    pub(crate) fn event_horizon(&self, accepted_time: f64) -> f64 {
+        accepted_time + self.coincidence
     }
 
     fn identity(&self, retention: &[bool]) -> [u8; 32] {
@@ -268,8 +275,10 @@ impl XspiceEventCheckpoint {
             scheduler,
             nodes,
         };
-        image.validate_queue(&queue.inner, topology, time)?;
-        image.validate_nodes(topology, time)?;
+        let horizon = topology.event_horizon(time);
+        accepted_time(horizon)?;
+        image.validate_queue(&queue.inner, topology, horizon)?;
+        image.validate_nodes(topology, horizon)?;
         Ok(image)
     }
 
@@ -297,8 +306,10 @@ impl XspiceEventCheckpoint {
         inner
             .restore_checkpoint(&self.scheduler, check_budget(&self.nodes, limits)?)
             .map_err(|e| e.to_string())?;
-        self.validate_queue(&inner, topology, time)?;
-        self.validate_nodes(topology, time)?;
+        let horizon = topology.event_horizon(time);
+        accepted_time(horizon)?;
+        self.validate_queue(&inner, topology, horizon)?;
+        self.validate_nodes(topology, horizon)?;
         let mut restored = XspiceEventValues {
             traces: values.traces.clone(),
             ..Default::default()
