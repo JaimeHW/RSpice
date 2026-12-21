@@ -2963,12 +2963,14 @@ pub fn rename_deck(
         return Ok(Some(renamed));
     };
     let to = path.with_file_name(name);
-    // A name that differs only in case is the same file on a disk that
-    // ignores case, and renaming to it is no clash.
-    if to.exists() && !same_file_path(&to, &path) {
-        return Err(messages.format(MessageId::NetlistDeckRenameTaken, &[("name", name)]));
-    }
-    std::fs::rename(&path, &to).map_err(|error| {
+    #[cfg(not(target_arch = "wasm32"))]
+    let moved = crate::io::durable_file::rename_no_replace(&path, &to);
+    #[cfg(target_arch = "wasm32")]
+    let moved = std::fs::rename(&path, &to);
+    moved.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return messages.format(MessageId::NetlistDeckRenameTaken, &[("name", name)]);
+        }
         messages.format(
             MessageId::NetlistDeckRenameFailed,
             &[("name", &old), ("why", &error.to_string())],

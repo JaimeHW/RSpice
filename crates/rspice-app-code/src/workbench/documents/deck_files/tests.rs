@@ -86,6 +86,33 @@ fn root(harness: &SourceHarness) -> &OpenFile {
         .root
 }
 
+#[test]
+fn a_deck_keeps_its_edit_after_a_hard_link_collision_and_a_case_change() {
+    let folder = Folder::new("rename");
+    let path = folder.write("b.cir", DECK.as_bytes());
+    let link = folder.0.join("other.cir");
+    std::fs::hard_link(&path, &link).expect("a second entry for the deck");
+    let mut harness = opened(&path);
+    let messages = harness.wb.messages();
+    let id = harness.state.netlist.decks.first().expect("open").id;
+    let edited = format!("{DECK}* mine\n");
+    let netlist = &mut harness.state.netlist;
+    assert!(edit_deck_file(&mut harness.model, netlist, edited.clone()));
+    assert_eq!(
+        rename_deck(&mut harness.model, netlist, id, "other.cir", messages),
+        Err("A file named other.cir is already in that folder.".to_owned())
+    );
+    assert!(netlist.decks.unsaved(id).is_some());
+    rename_deck(&mut harness.model, netlist, id, "B.cir", messages).expect("change the case");
+    save_shown_file(netlist, messages).expect("save under the new name");
+    assert!(root(&harness).path.ends_with("B.cir"));
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("B.cir")).unwrap(),
+        edited
+    );
+    assert_eq!(std::fs::read_to_string(link).unwrap(), DECK);
+}
+
 /// A file grown on disk past what the machine can hold is not read again,
 /// as an open would not read it: the look says why, in the open's words,
 /// the tab keeps its text, and Save does not write over the file it could
