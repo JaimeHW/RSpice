@@ -993,7 +993,7 @@ pub(crate) fn cycle_active_symbol_pin_finding(nav: &mut NavigationParts<'_>, ste
         return false;
     }
     // Worst first; stable within a severity.
-    visitable.sort_by(|left, right| right.level.cmp(&left.level));
+    visitable.sort_by_key(|finding| std::cmp::Reverse(finding.level));
 
     let len = visitable.len() as isize;
     let standing = nav

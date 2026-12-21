@@ -312,11 +312,12 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     // that click is this surface's transaction, not the painter's.
     match run_strip(ui, cx.model, &cx.state.netlist, cx.runs, cx.wb.messages()) {
         Some(RunStripAction::OpenDeckSnapshot) => {
-            if !crate::workbench::documents::netlist_document::open_run_deck_snapshot_in(
+            let opened = crate::workbench::documents::netlist_document::open_run_deck_snapshot_in(
                 cx.model,
                 &mut cx.state.netlist,
                 cx.runs,
-            ) {
+            );
+            if !opened {
                 let text = cx.wb.messages().format(
                     crate::workbench::MessageId::NetlistRunDeckUnavailable,
                     &[("reason", crate::state::absent_deck_reason())],
@@ -337,13 +338,14 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             }
         }
         Some(RunStripAction::OpenTaskDeck { run_id, point }) => {
-            if !crate::workbench::documents::netlist_document::open_executed_deck_in(
+            let opened = crate::workbench::documents::netlist_document::open_executed_deck_in(
                 cx.model,
                 &mut cx.state.netlist,
                 cx.runs,
                 run_id,
                 point,
-            ) {
+            );
+            if !opened {
                 let text = cx.wb.messages().format(
                     crate::workbench::MessageId::NetlistRunSourceUnavailable,
                     &[

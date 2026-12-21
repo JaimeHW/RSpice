@@ -540,7 +540,7 @@ impl NavigationParts<'_> {
             return;
         }
         // Worst first; stable within a severity.
-        anchored.sort_by(|a, b| b.severity.cmp(&a.severity));
+        anchored.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
 
         let len = anchored.len() as isize;
         // Where the tour stands is wherever the current finding sits in it. A

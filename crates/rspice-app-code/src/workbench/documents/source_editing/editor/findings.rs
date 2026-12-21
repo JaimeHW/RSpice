@@ -211,7 +211,7 @@ impl HeldFindings {
                     || (finding.range.is_empty() && finding.range.start == byte)
             })
             .collect::<Vec<_>>();
-        covering.sort_by(|left, right| right.severity.cmp(&left.severity));
+        covering.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
         covering
     }
 

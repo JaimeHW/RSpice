@@ -553,7 +553,7 @@ pub fn show(
             .iter()
             .filter(|problem| problem.mark.line == line)
             .collect::<Vec<_>>();
-        on_line.sort_by(|left, right| right.severity.cmp(&left.severity));
+        on_line.sort_by_key(|problem| std::cmp::Reverse(problem.severity));
         on_line
     };
     if let Some(problem) = clicked_problem_line.and_then(|line| on_line(line).first().copied()) {
