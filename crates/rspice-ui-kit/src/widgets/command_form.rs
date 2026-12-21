@@ -2467,21 +2467,16 @@ fn paint_row_label(ui: &Ui, label: &str, rect: egui::Rect) {
     );
 }
 
-/// Keep the whole value selected while the field is without the keyboard, so
-/// it takes the keyboard with its value selected — when the form opens, or by
-/// Tab — and typing replaces a prefilled name. A click still lands the caret
-/// where it was aimed: the press places it over this selection.
-///
-/// egui's own default is a caret at position zero, which for a prefilled name
-/// means the reader types in front of a suggestion instead of over it. The
-/// selection waits for the keyboard rather than following it in, because the
-/// dialog hands its first field the keyboard only after drawing it, so the
-/// field never reports gaining focus as a form opens.
+/// Prime the selection before the dialog gives its first field focus after
+/// drawing. On Tab, egui can collapse that selection while the field still
+/// lacks focus, then grant focus during layout. Restore it on keyboard entry
+/// unless the field already accepted an edit. Keep a pointer's own caret.
 fn select_all_until_focused(ui: &Ui, response: &Response, value: &str) {
-    if response.has_focus() || value.is_empty() {
-        return;
+    let keyboard_entry =
+        response.gained_focus() && response.interact_pointer_pos().is_none() && !response.changed();
+    if !value.is_empty() && (!response.has_focus() || keyboard_entry) {
+        select_text(ui, response.id, value);
     }
-    select_text(ui, response.id, value);
 }
 
 fn select_text(ui: &Ui, id: Id, value: &str) {
