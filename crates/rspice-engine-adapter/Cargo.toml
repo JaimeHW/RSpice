@@ -34,7 +34,7 @@ rspice-output = { workspace = true, features = ["test-support"] }
 ctrlc = { version = "3.4", features = ["termination"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
 
 [lints]
 workspace = true

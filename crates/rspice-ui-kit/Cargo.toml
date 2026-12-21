@@ -31,7 +31,7 @@ rspice-fonts = { workspace = true, features = ["bidi", "egui", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 # The Menu key, which egui has no name for, is read from the keyboard.
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
 serde_json.workspace = true

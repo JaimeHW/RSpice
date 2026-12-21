@@ -52,7 +52,7 @@ uuid = { workspace = true, features = ["v5"] }
 rayon.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
