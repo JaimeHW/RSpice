@@ -2102,15 +2102,13 @@ impl WhenState {
                     self.found = Some(event);
                 }
             }
-            Some(keep) => {
-                if edge_matches_measure_condition(self.edge, direction) {
-                    self.last.push_back(event);
-                    if self.last.len() > keep {
-                        self.last.pop_front();
-                    }
+            Some(keep) if edge_matches_measure_condition(self.edge, direction) => {
+                self.last.push_back(event);
+                if self.last.len() > keep {
+                    self.last.pop_front();
                 }
             }
-            None => {}
+            _ => {}
         }
     }
 

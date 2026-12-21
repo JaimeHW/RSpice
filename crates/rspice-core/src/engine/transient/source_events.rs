@@ -113,12 +113,10 @@ fn activation(spec: &SourceSpec, basis: SourceTimeBasis, rules: SourceRules) -> 
         } => activation(inner, basis, rules),
         // A PWL table the dialect does not zero before TD is only shifted by
         // it: every shifted knot from t = 0 on is one of its clocks.
-        SourceSpec::Pwl { delay, .. } | SourceSpec::PwlFile { delay, .. } => {
-            if VoltageSources::pwl_is_zero_before_delay(rules.dialect) {
-                delay.max(0.0)
-            } else {
-                0.0
-            }
+        SourceSpec::Pwl { delay, .. } | SourceSpec::PwlFile { delay, .. }
+            if VoltageSources::pwl_is_zero_before_delay(rules.dialect) =>
+        {
+            delay.max(0.0)
         }
         SourceSpec::Pulse { delay, .. } => delay.max(0.0),
         SourceSpec::Exp {

@@ -1243,20 +1243,19 @@ fn periodic_descriptor_gaps_in_context(
             Inapplicable | Complete => {}
             Absent(missing) => gaps.push(CapabilityGap::new(family, missing)),
             Restricted(_) => match family {
-                F::Capacitor => {
+                F::Capacitor
                     if !carrier
                         && circuit
                             .capacitors
                             .value_expressions
                             .iter()
                             .flatten()
-                            .any(|expression| !expression.has_periodic_response_context())
-                    {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "live-frequency capacitor response equations",
-                        ));
-                    }
+                            .any(|expression| !expression.has_periodic_response_context()) =>
+                {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "live-frequency capacitor response equations",
+                    ));
                 }
                 F::TransmissionLine => {
                     if circuit.tlines.iter().any(|line| line.has_txl_runtime()) {
@@ -1276,17 +1275,16 @@ fn periodic_descriptor_gaps_in_context(
                         ));
                     }
                 }
-                F::CoupledTransmissionLine => {
+                F::CoupledTransmissionLine
                     if circuit
                         .coupled_tlines
                         .iter()
-                        .any(|line| line.lossless_frequency_data().is_none())
-                    {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "lossy CPL lines without retained full physical RLGC matrices",
-                        ));
-                    }
+                        .any(|line| line.lossless_frequency_data().is_none()) =>
+                {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "lossy CPL lines without retained full physical RLGC matrices",
+                    ));
                 }
                 F::XspiceInstance => gaps.extend(xspice_gaps(circuit, |instance| {
                     if driven_hb && super::analysis_capability::mixed_instant_dac(circuit, instance)
@@ -1295,15 +1293,14 @@ fn periodic_descriptor_gaps_in_context(
                     }
                     instance.memoryless_sampling_refusal()
                 })),
-                F::Vdmos => {
+                F::Vdmos
                     if circuit
                         .vdmoses
                         .devices
                         .iter()
-                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias())
-                    {
-                        gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
-                    }
+                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias()) =>
+                {
+                    gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
                 }
                 _ => {}
             },
@@ -1453,15 +1450,15 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
             Inapplicable | Complete => {}
             Absent(missing) => gaps.push(CapabilityGap::new(family, missing)),
             Restricted(_) => match family {
-                F::Jfet => {
+                F::Jfet
                     if circuit.jfets.iter().any(|jfet| {
                         jfet.params.channel_model != crate::device::JfetChannelModel::ShichmanHodges
-                    }) {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "non-classic JFET/MESFET charge and trap history",
-                        ));
-                    }
+                    }) =>
+                {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "non-classic JFET/MESFET charge and trap history",
+                    ));
                 }
                 F::Bjt => {
                     if circuit
@@ -1485,31 +1482,26 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
                         ));
                     }
                 }
-                F::CoupledInductorPair => {
-                    if !circuit.has_positive_definite_mutual_inductance() {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "coupled-inductor flux constraints: the inductance matrix must be positive definite for the current shooting basis",
-                        ));
-                    }
+                F::CoupledInductorPair if !circuit.has_positive_definite_mutual_inductance() => {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "coupled-inductor flux constraints: the inductance matrix must be positive definite for the current shooting basis",
+                    ));
                 }
-                F::Resistor => {
-                    if circuit.resistors.thermal.iter().any(Option::is_some) {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "thermal resistor accepted temperature state",
-                        ));
-                    }
+                F::Resistor if circuit.resistors.thermal.iter().any(Option::is_some) => {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "thermal resistor accepted temperature state",
+                    ));
                 }
-                F::Vdmos => {
+                F::Vdmos
                     if circuit
                         .vdmoses
                         .devices
                         .iter()
-                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias())
-                    {
-                        gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
-                    }
+                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias()) =>
+                {
+                    gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
                 }
                 F::GeneratedVerilogA => {
                     #[cfg(feature = "veriloga-builtins-base")]
@@ -1533,17 +1525,16 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
                     }
                     instance.periodic_refusal()
                 })),
-                F::TransmissionLine => {
+                F::TransmissionLine
                     if circuit
                         .tlines
                         .iter()
-                        .any(|line| !tline_has_sampled_periodic_history(line))
-                    {
-                        gaps.push(CapabilityGap::new(
-                            family,
-                            "transmission-line convolution or lossy history without a shooting basis; scalar lossless history requires finite positive TD and Z0 >= 1e-12",
-                        ));
-                    }
+                        .any(|line| !tline_has_sampled_periodic_history(line)) =>
+                {
+                    gaps.push(CapabilityGap::new(
+                        family,
+                        "transmission-line convolution or lossy history without a shooting basis; scalar lossless history requires finite positive TD and Z0 >= 1e-12",
+                    ));
                 }
                 _ => {}
             },
