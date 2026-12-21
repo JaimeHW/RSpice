@@ -579,8 +579,15 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// operand the survey's first pass did not walk (`bsimbulk` `FNPowerAt1Hz`,
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
+///
+/// 0eb170c0… updates the eight MEXTRAM 504/505 modules for the epilayer
+/// correction in 0132fc96bf. The rationalized charge law adds four helper
+/// calls per isothermal module and five per thermal module. Re-emitting
+/// their System V images on Windows reproduced all eight previous digests,
+/// byte sizes and call counts from Linux job 156357871956 before the
+/// correction. The other 52 module digests come from that job.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "a33f59a047dd0a4a5b030ad66796e25c4de573e2a7c48fc158fd7388f066584e";
+    "0eb170c0b17abf3236efc170c6ac4b413b7673923e02604abac046876aa87c55";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
