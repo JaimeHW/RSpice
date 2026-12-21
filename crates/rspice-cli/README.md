@@ -412,13 +412,21 @@ on its own, with its raw value, threshold, verdict and event or trigger/target
 coordinates; JUnit and TAP name it `name[record N]`. With `--compress`,
 measurements still read the exact accepted samples.
 
-A failed measurement fails the run with exit 3, whether it missed its goal, did
-not evaluate, or belongs to an analysis that never ran. `--allow-failed-meas`
-restores exit 0 while every report keeps the individual verdicts. Results
-containing NaN or Inf fail the run with exit 80 unless `--allow-nonfinite` is
-given. The console prints measurements by default. `--meas-file FILE` writes them as JSON, or
-as CSV with `--meas-format csv`, to enough digits to recover every stored value
-exactly.
+A failed `.MEAS` normally exits 3. `--allow-failed-meas` can waive a failed
+row from an analysis that ran, including a missed goal or a trigger that
+never fired. For example, a missed `.MEAS TRAN` trigger can be waived after
+a transient run. An `.MEAS AC` on a transient-only deck has no AC data.
+Its placeholder has `source.analysis_id="unevaluated"` and still fails
+verification. Missing checks, assertion failures, HDL errors and failed
+energy checksums also remain failures.
+
+By default, `run` exits 80 on a NaN or Inf result. `--allow-nonfinite`
+permits those values where the output format supports them. It leaves
+measurement checks and solver errors in force.
+
+The console prints measurements by default. `--meas-file FILE` writes JSON,
+or CSV with `--meas-format csv`, with enough digits to recover each stored
+value exactly. Waived measurements retain their failed verdicts.
 
 ### HDL designs
 
@@ -565,8 +573,8 @@ Output and reports:
 | `--report-file FILE`, `--report-format FORMAT` | Write a `junit` or `tap` CI report; each flag requires the other |
 | `--summary FILE` | Write a JSON run summary, or print it to stdout with `-` |
 | `--dry-run` | Prepare without solving and write a JSON plan to stdout or the `--summary` destination |
-| `--allow-failed-meas` | Exit 0 when only measurements fail |
-| `--allow-nonfinite` | Export results containing NaN or Inf instead of failing |
+| `--allow-failed-meas` | Waive failed measurement rows from analyses that ran. Missing work still fails. |
+| `--allow-nonfinite` | Permit NaN or Inf in analysis results where the output format supports them |
 | `--progress` | Show a progress bar during transient analysis |
 
 Execution:
@@ -1163,15 +1171,21 @@ with up to ten examples and the responsible switches in `waived_problems`.
 `comparison_passed` reflects those waivers. `accepted` includes explicit approval.
 
 Reports keep exact mismatch counts and maximum errors, and show the first ten
-differences in JSON and five in text. Mismatches exit 3. `--bless` reopens the
-staged golden under its proposed filename, checks the requested selection and
+differences in JSON and five in text. Unwaived mismatches exit 3.
+`--bless` reopens the staged golden under its proposed filename, checks the requested selection and
 verifies every source channel of that projection at zero tolerance before
 publishing the captured bytes. With no golden yet it creates one. Except for
 results stores, input and golden must share a format. Approval excludes `--section` and
 refuses a Touchstone destination name that would change the decoded network,
 such as a two-port `.s2p` renamed `.s1p`.
 
-Use `--bless` only to accept a reviewed change, outside routine CI.
+To replace a golden after reviewing an intentional change, run this
+command manually outside CI.
+
+```sh
+rspice compare results.csv golden.csv --bless
+```
+
 The candidate and golden must be distinct paths. A coordinate-only candidate,
 a shorter time span or a candidate missing a requested or existing reference probe cannot be promoted,
 even if ordinary comparison permits missing probes or truncated data.
@@ -1829,10 +1843,11 @@ metadata can increase this cost. Budget separately for the final waveform,
 staging files, previous files and any checkpoints. The summary's `stores`
 array reports retained paths, rows, events, bytes, digest and stop reason.
 
-With free-space monitoring the run pauses at a 2 GiB reserve. Free space,
-interrupt the run, or use `--timeout` in unattended jobs. If a drive fills
-during a write, inspect the diagnostic for retained chunks. A later run
-cleans up abandoned private stores when it can take their locks. Use
+A monitored run pauses at the 2 GiB reserve and resumes when space is
+available. Use `--timeout` to bound the wait in CI. If storage fills and
+the run stops with exit 86, `error.path` in the JSON diagnostic identifies
+the partial store when one was retained. A later run cleans up abandoned
+private stores when it can take their locks. Use
 `convert` to recover a readable prefix from a damaged store. The
 `results_store_unverified` warning means it cannot establish completeness.
 A checkpoint saves the state for resuming the solver. A compatible retained
@@ -1968,72 +1983,72 @@ Environment variable overrides:
 
 ## Exit Codes
 
-The exit status is the verification contract: a deck whose measurements fail,
-or whose results are non-finite, does not exit 0.
-
-Every nonzero code is derived from one failure category, and for anything the
-engine produced that category is the engine's own
-(`rspice_core::SimulationErrorCategory`), so the exit status, the
-`--error-format json` `category` field and the `--summary` report always agree.
-Automation can branch on the number alone:
+Use the process exit code to gate CI. For `run`, require exit 0 and
+`raw_passed=true` in the current summary if all checks must pass without
+waivers. A successful `--dry-run` confirms preparation only. For a nonzero
+exit, read `error.category` in the `--error-format json` diagnostic.
+[Publication and interruption](#publication-and-interruption) describes
+how the CLI reports simultaneous failures.
 
 | Code | Category | Meaning |
 | :--- | :--- | :--- |
-| 0 | — | Success: simulation ran and every check passed |
+| 0 | — | Command succeeded under the selected policy, including any applicable waivers |
 | 1 | `compilation`, `conversion` | A failure with no engine category: Verilog-A compile failure, result-format conversion failure |
 | 2 | `usage` | Usage error (invalid arguments, or warnings under `check --strict`) |
-| 3 | `verification` | A `.MEAS` failed or did not evaluate, an efficiency report's energy checksum failed, or `compare` found mismatches |
+| 3 | `verification` | Unwaived measurement failure, missing required evidence, failed or unevaluable assertion, HDL `$error` or `$fatal`, failed energy checksum or comparison mismatch |
 | 65 | `netlist` | Invalid authored input: netlist parse failure, singular topology from `check` |
 | 66 | `input_not_found` | Input file not found |
 | 69 | `capability` | The deck is well formed and this build does not execute it: an unsupported analysis/device combination, model family, or netlist construct |
 | 70 | `internal` | Internal error |
-| 73 | `output_commit` | The run produced correct results and publishing them failed; the previous artifact is intact unless the message says otherwise |
+| 73 | `output_commit` | A required artifact could not be published. Check the diagnostic for recovery paths. |
 | 74 | `io` | I/O error outside a publication transaction (input read or console output failure) |
 | 75 | `resource_limit` | A configured resource budget was exceeded; the same workload succeeds under a larger budget |
 | 76 | `persistence` | A checkpoint or other persisted artifact was written by an incompatible format version |
 | 78 | `configuration` | Configuration error |
-| 80 | `simulation` | Circuit construction or device evaluation failed |
+| 80 | `simulation` | Circuit construction or device evaluation failed, or an analysis returned a disallowed non-finite result |
 | 81 | `solver` | The numerical solver failed |
 | 82 | `convergence` | An iterative analysis exhausted its convergence strategy |
 | 83 | `signal_unavailable` | A valid authored output symbol is absent from the produced result |
 | 84 | `result_schema` | A produced result violates its own published schema |
 | 85 | `materialization` | A materialized `.STEP`/`.TEMP` run disagrees with the plan that produced it |
+| 86 | `storage_full` | Results storage filled. Check `error.path` for a retained [partial store](#streams-and-storage). |
 | 124 | `timeout` | Run exceeded `--timeout` |
 | 130 | `cancellation` | Interrupted (Ctrl-C) |
 
-65-78 keep their `sysexits.h` meanings; 80-85 are an RSpice block for
-engine-domain outcomes `sysexits` has no name for. No engine category exits 1,
-so a `1` means only the two frontend failures listed above.
+Codes 65–78 follow `sysexits.h`. Codes 80–86 cover RSpice-specific failures.
 
 ## CI integration
 
-`--report-format junit` writes JUnit XML that CI systems ingest as test
-results: one test suite per run, holding a `simulation` case and one case per
-`.MEAS` statement, so a missed goal shows up as a named failing test rather than
-a log line. `--report-format tap` reports the same content as TAP. The
-`--summary` JSON carries the run's verdict, per-run status, the full
-measurement records (the same fields as `--meas-file` JSON), the resource
-limits in force and an `outputs` list naming only the artifacts this invocation
-published.
+With `--report-format junit`, each run has a suite whose `simulation`
+case reflects the run's `accepted` verdict. With `--report-format tap`,
+the first case for each run gives the same verdict under the run name.
+Both formats then list individual cases for
+measurement rows (including each continuous record), assertions, energy
+checksums, retained HDL diagnostics, missing evidence and analyses with
+waived non-finite results. If the HDL output limit hides errors or fatals,
+one additional case reports the omitted failures for that run.
 
-A typical verification pipeline:
+A failed check can fail both its own case and the run case. Waived cases
+record the option and reason in JUnit `<system-out>` or a TAP comment.
+JUnit counts no failure for that case and TAP marks it `ok`. Use
+`--summary` to inspect the original verdicts and waiver counts.
+
+This Bash pipeline stops at the first failed step.
 
 ```bash
-# 1. Validate the deck, treating connectivity warnings as failures (exit 2)
+set -e
+
+# 1. Treat connectivity warnings as failures (exit 2)
 rspice check circuit.sp --connectivity --strict
 
-# 2. Run with a time budget; failed .MEAS checks exit 3, non-finite results 80
+# 2. Enforce the default checks and a 600-second time limit
 rspice run circuit.sp -q -o results.csv -f csv --timeout 600 \
         --summary summary.json --report-format junit --report-file junit.xml
 
-# 3. Compare against the golden reference (mismatches exit 3)
+# 3. Verify against the golden reference (mismatches exit 3)
 rspice compare results.csv golden.csv --abstol 1e-9
-
-# 4. After a reviewed, intentional change: accept the new waveforms
-rspice compare results.csv golden.csv --bless
 ```
 
-Every failure category maps to a documented nonzero exit code, so a pipeline
-step can gate on the exit status alone.
+Keep [golden approval](#comparing-results-compare) separate from this job.
 
 Licensed under the [RSpice License](../../LICENSE).

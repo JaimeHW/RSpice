@@ -38,6 +38,7 @@ fn every_category() -> Vec<FailureCategory> {
         FailureCategory::Internal,
         FailureCategory::Compilation,
         FailureCategory::Conversion,
+        FailureCategory::StorageFull,
     ]);
     categories
 }

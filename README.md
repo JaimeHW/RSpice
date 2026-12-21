@@ -252,23 +252,30 @@ Use `rspice info circuit.sp --models --json` to inspect models declared by
 a deck. Running a deck prints its `.MEAS` results by default. Add
 `--meas-file measures.json` to keep the measurements for automation.
 
-The exit status is the verification contract: a deck whose measurements fail,
-or whose results are non-finite, does not exit 0. Every nonzero code derives
-from one failure category, so the status, the `--error-format json` category
-field and the `--summary` report always agree. The
-[CLI manual](crates/rspice-cli/README.md#exit-codes) tabulates every code.
+For `rspice run`, exit 0 means the run was accepted under the selected
+policy. By default a failed measurement exits 3 and a non-finite result
+exits 80. `--allow-failed-meas` can waive a failed measurement from an
+analysis that ran. Missing checks still fail. `--allow-nonfinite` separately
+permits NaN or Inf in results. To require a clean run, check both the
+exit status and `raw_passed` in the JSON summary. See the
+[exit codes](crates/rspice-cli/README.md#exit-codes) in the CLI manual.
 
 ```bash
-# Quiet batch run with a JUnit report and a time budget
-rspice run circuit.sp -q --report-format junit --report-file results.xml --timeout 600
+set -e
 
 # Deployment readiness probe (versioned JSON, nonzero when not ready)
 rspice health --json
 
-# Compare against a golden file, then accept a reviewed change
+# Quiet batch run with a JUnit report and a time budget
+rspice run circuit.sp -q -o results.csv -f csv --timeout 600 \
+    --summary summary.json --report-format junit --report-file results.xml
+
+# Verify results against a golden file
 rspice compare results.csv golden.csv --abstol 1e-9 --reltol 1e-6
-rspice compare results.csv golden.csv --bless
 ```
+
+[Approve a new golden](crates/rspice-cli/README.md#comparing-results-compare)
+separately after reviewing the change.
 
 Runs can also emit TAP reports, a versioned JSON run summary (`--summary`),
 machine-readable measurement files, newline-delimited JSON logs

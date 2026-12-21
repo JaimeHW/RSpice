@@ -544,8 +544,8 @@ pub struct RunArgs {
     #[command(flatten)]
     pub netlist_options: NetlistOptions,
 
-    /// Exit 0 even when .MEAS measurements fail (default: failed
-    /// measurements exit with code 3)
+    /// Waive failed .MEAS results from analyses that ran, including missed
+    /// triggers. Missing analyses and checks still fail verification.
     #[arg(long)]
     #[arg(help_heading = "Verification exceptions")]
     pub allow_failed_meas: bool,
