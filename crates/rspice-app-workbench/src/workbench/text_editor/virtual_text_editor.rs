@@ -3161,23 +3161,41 @@ fn handle_ime(session: &mut VirtualEditorSession, event: egui::ImeEvent) {
                 return;
             }
             grow_maximum_cells_for_insertion(session, &text);
-            let starts = session
+            session.model.insert_at_selections(&text);
+            let length = text.chars().count();
+            let preedit_ranges = session
                 .model
                 .selections()
                 .iter()
-                .map(|selection| selection.range().start)
-                .collect::<Vec<_>>();
-            session.model.insert_at_selections(&text);
-            let length = text.chars().count();
-            let preedit_ranges = starts
-                .into_iter()
-                .map(|start| start..start + length)
+                .map(|selection| selection.cursor.saturating_sub(length)..selection.cursor)
                 .collect();
             session.ime = Some(ImeComposition {
                 before,
                 preedit_ranges,
                 active_range: active_range_chars,
             });
+        }
+        egui::ImeEvent::DeleteSurrounding {
+            before_chars,
+            after_chars,
+        } => {
+            // Update the committed text underneath a temporary preedit, so
+            // the next composition update or commit retains the deletion.
+            let preedit = session.ime.take().and_then(|composition| {
+                let text = composition
+                    .preedit_ranges
+                    .first()
+                    .map(|range| session.model.text_range(range.clone()));
+                session.model = composition.before;
+                text.map(|text| egui::ImeEvent::Preedit {
+                    text,
+                    active_range_chars: composition.active_range,
+                })
+            });
+            session.model.delete_surrounding(before_chars, after_chars);
+            if let Some(preedit) = preedit {
+                handle_ime(session, preedit);
+            }
         }
         egui::ImeEvent::Commit(text) => {
             if let Some(composition) = session.ime.take() {
@@ -3494,6 +3512,7 @@ fn paint_carets_and_ime(
             .unwrap_or_default();
         ui.output_mut(|output| {
             output.ime = Some(egui::output::IMEOutput {
+                purpose: egui::IMEPurpose::Normal,
                 rect: to_global * clip,
                 cursor_rect: to_global * cursor_rect,
                 should_interrupt_composition: false,

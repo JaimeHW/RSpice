@@ -630,6 +630,47 @@ impl TextDocumentModel {
             .copied()
             .map(TextSelection::range)
             .collect::<Vec<_>>();
+        self.replace_ranges(edits, replacements, None)
+    }
+
+    /// Delete the IME's character counts on either side of each selection.
+    /// Adjacent cursors can request the same characters. Remove them once,
+    /// keeping the selected text and the direction of every selection.
+    pub(super) fn delete_surrounding(&mut self, before_chars: usize, after_chars: usize) {
+        let mut edits = Vec::new();
+        let mut mapped = Vec::with_capacity(self.selections.len());
+        let mut removed = 0;
+        let mut end = 0;
+        for (index, selection) in self.selections.iter().enumerate() {
+            let range = selection.range();
+            let start = range.start.saturating_sub(before_chars).max(end);
+            if start < range.start {
+                edits.push(start..range.start);
+                removed += range.start - start;
+            }
+            mapped.push(TextSelection {
+                anchor: selection.anchor - removed,
+                cursor: selection.cursor - removed,
+            });
+            let limit = self
+                .selections
+                .get(index + 1)
+                .map_or_else(|| self.len_chars(), |next| next.range().start);
+            end = range.end.saturating_add(after_chars).min(limit);
+            if range.end < end {
+                edits.push(range.end..end);
+                removed += end - range.end;
+            }
+        }
+        self.replace_ranges(edits, &[String::new()], Some(mapped));
+    }
+
+    fn replace_ranges(
+        &mut self,
+        edits: Vec<Range<usize>>,
+        replacements: &[String],
+        mapped: Option<Vec<TextSelection>>,
+    ) -> bool {
         if edits.is_empty()
             || (replacements.len() != 1 && replacements.len() != edits.len())
             || (replacements.iter().all(String::is_empty) && edits.iter().all(Range::is_empty))
@@ -664,21 +705,25 @@ impl TextDocumentModel {
             }
         }
 
-        let mut cumulative_delta = 0_isize;
-        let mut after_selections = Vec::with_capacity(edits.len());
-        for (index, range) in edits.into_iter().enumerate() {
-            let replacement = if replacements.len() == 1 {
-                &replacements[0]
-            } else {
-                &replacements[index]
-            };
-            let inserted_chars = replacement.chars().count();
-            let start = range.start.saturating_add_signed(cumulative_delta);
-            let cursor = start + inserted_chars;
-            after_selections.push(TextSelection::caret(cursor));
-            cumulative_delta += inserted_chars as isize - range.len() as isize;
+        if let Some(mapped) = mapped {
+            self.selections = normalize_selections(mapped, self.text.len_chars());
+        } else {
+            let mut cumulative_delta = 0_isize;
+            let mut after_selections = Vec::with_capacity(edits.len());
+            for (index, range) in edits.into_iter().enumerate() {
+                let replacement = if replacements.len() == 1 {
+                    &replacements[0]
+                } else {
+                    &replacements[index]
+                };
+                let inserted_chars = replacement.chars().count();
+                let start = range.start.saturating_add_signed(cumulative_delta);
+                let cursor = start + inserted_chars;
+                after_selections.push(TextSelection::caret(cursor));
+                cumulative_delta += inserted_chars as isize - range.len() as isize;
+            }
+            self.selections = after_selections;
         }
-        self.selections = after_selections;
         let change = DeckTextChange {
             start,
             old_end,

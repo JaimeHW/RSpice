@@ -56,6 +56,71 @@ fn accessible_text_is_whitespace_normalized_and_strictly_bounded() {
 }
 
 #[test]
+fn ime_surrounding_deletion_preserves_selections_and_undo() {
+    let mut session = VirtualEditorSession::default();
+    session.model.insert_at_selections("a界選λ語文b");
+    let original = vec![
+        TextSelection {
+            anchor: 3,
+            cursor: 2,
+        },
+        TextSelection {
+            anchor: 4,
+            cursor: 5,
+        },
+    ];
+    session.model.set_selections(original.clone());
+    handle_ime(
+        &mut session,
+        egui::ImeEvent::DeleteSurrounding {
+            before_chars: 1,
+            after_chars: 1,
+        },
+    );
+    assert_eq!(session.model.to_source(), "a選語b");
+    assert_eq!(
+        session.model.selections(),
+        &[
+            TextSelection {
+                anchor: 2,
+                cursor: 1
+            },
+            TextSelection {
+                anchor: 2,
+                cursor: 3
+            },
+        ]
+    );
+    assert!(session.model.undo());
+    assert_eq!(session.model.to_source(), "a界選λ語文b");
+    assert_eq!(session.model.selections(), original);
+}
+
+#[test]
+fn ime_surrounding_deletion_survives_a_preedit_commit() {
+    let mut session = VirtualEditorSession::default();
+    session.model.insert_at_selections("a界λb");
+    session.model.set_selections(vec![TextSelection::caret(2)]);
+    handle_ime(
+        &mut session,
+        egui::ImeEvent::Preedit {
+            text: "k".to_owned(),
+            active_range_chars: Some(0..1),
+        },
+    );
+    handle_ime(
+        &mut session,
+        egui::ImeEvent::DeleteSurrounding {
+            before_chars: 1,
+            after_chars: 1,
+        },
+    );
+    assert_eq!(session.model.to_source(), "akb");
+    handle_ime(&mut session, egui::ImeEvent::Commit("か".to_owned()));
+    assert_eq!(session.model.to_source(), "aかb");
+}
+
+#[test]
 fn ime_preedit_is_replaced_instead_of_accumulated() {
     let mut session = VirtualEditorSession::default();
     handle_ime(
