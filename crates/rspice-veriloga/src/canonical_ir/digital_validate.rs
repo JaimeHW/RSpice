@@ -902,15 +902,13 @@ impl CanonicalDigitalPlan {
                 for block in &function.blocks {
                     match &block.terminator {
                         CfgTerminator::Wait { wait, .. } => check_wait(wait)?,
-                        CfgTerminator::Branch { condition, .. } => {
+                        CfgTerminator::Branch { condition, .. }
                             if !matches!(
                                 function.value(*condition).value_type,
                                 CfgValueType::FourState { .. }
-                            ) {
-                                return Err(error(
-                                    "digital branch must have a four-state condition",
-                                ));
-                            }
+                            ) =>
+                        {
+                            return Err(error("digital branch must have a four-state condition"));
                         }
                         _ => {}
                     }
@@ -989,17 +987,15 @@ impl CanonicalDigitalPlan {
                             condition,
                             then_value,
                             else_value,
-                        } => {
-                            if value.value_type != CfgValueType::Real
-                                || !matches!(
-                                    function.value(*condition).value_type,
-                                    CfgValueType::FourState { .. }
-                                )
-                                || function.value(*then_value).value_type != CfgValueType::Real
-                                || function.value(*else_value).value_type != CfgValueType::Real
-                            {
-                                return Err(error("real selection has inconsistent value domains"));
-                            }
+                        } if value.value_type != CfgValueType::Real
+                            || !matches!(
+                                function.value(*condition).value_type,
+                                CfgValueType::FourState { .. }
+                            )
+                            || function.value(*then_value).value_type != CfgValueType::Real
+                            || function.value(*else_value).value_type != CfgValueType::Real =>
+                        {
+                            return Err(error("real selection has inconsistent value domains"));
                         }
                         CfgValueKind::DigitalRepeatCount { input, .. } => {
                             let expected = match function.value(*input).value_type {
@@ -1015,19 +1011,18 @@ impl CanonicalDigitalPlan {
                                 return Err(error("repeat count has the wrong output width"));
                             }
                         }
-                        CfgValueKind::DigitalDelayTicks { input, .. } => {
+                        CfgValueKind::DigitalDelayTicks { input, .. }
                             if value.value_type != (CfgValueType::FourState { width: 64 })
                                 || !matches!(
                                     function.value(*input).value_type,
                                     CfgValueType::Integer
                                         | CfgValueType::Real
                                         | CfgValueType::FourState { .. }
-                                )
-                            {
-                                return Err(error(
-                                    "digital delay conversion has the wrong value domain or width",
-                                ));
-                            }
+                                ) =>
+                        {
+                            return Err(error(
+                                "digital delay conversion has the wrong value domain or width",
+                            ));
                         }
                         CfgValueKind::DigitalBitSelect {
                             input,
@@ -1106,37 +1101,36 @@ impl CanonicalDigitalPlan {
                                 ));
                             }
                         }
-                        CfgValueKind::DigitalIntegerToReal { input, .. } => {
+                        CfgValueKind::DigitalIntegerToReal { input, .. }
                             if value.value_type != CfgValueType::Real
                                 || !matches!(
                                     function.value(*input).value_type,
                                     CfgValueType::Integer | CfgValueType::FourState { .. }
-                                )
-                            {
-                                return Err(error(
-                                    "integer-to-real conversion has inconsistent value domains",
-                                ));
-                            }
+                                ) =>
+                        {
+                            return Err(error(
+                                "integer-to-real conversion has inconsistent value domains",
+                            ));
                         }
-                        CfgValueKind::DigitalRealToInteger { input, width } => {
+                        CfgValueKind::DigitalRealToInteger { input, width }
                             if *width == 0
                                 || *width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
-                                || value.value_type != (CfgValueType::FourState { width: *width })
-                                || function.value(*input).value_type != CfgValueType::Real
-                            {
-                                return Err(error(
-                                    "real-to-integer conversion has inconsistent value domains or width",
-                                ));
-                            }
+                                || value.value_type
+                                    != (CfgValueType::FourState { width: *width })
+                                || function.value(*input).value_type != CfgValueType::Real =>
+                        {
+                            return Err(error(
+                                "real-to-integer conversion has inconsistent value domains or width",
+                            ));
                         }
-                        CfgValueKind::DigitalTime { query } => {
-                            if value.value_type != query.value_type() {
-                                return Err(error(
-                                    "digital time query has the wrong value domain or width",
-                                ));
-                            }
+                        CfgValueKind::DigitalTime { query }
+                            if value.value_type != query.value_type() =>
+                        {
+                            return Err(error(
+                                "digital time query has the wrong value domain or width",
+                            ));
                         }
-                        CfgValueKind::DigitalDriverQuery { query, port, index } => {
+                        CfgValueKind::DigitalDriverQuery { query, port, index }
                             if value.value_type
                                 != (CfgValueType::FourState {
                                     width: query.bit_width(),
@@ -1147,38 +1141,35 @@ impl CanonicalDigitalPlan {
                                 )
                                 || self
                                     .signal(*port)
-                                    .is_none_or(|signal| signal.kind.is_real())
-                            {
-                                return Err(error(
-                                    "driver access query has the wrong value domain or names no \
-                                     discrete signal",
-                                ));
-                            }
+                                    .is_none_or(|signal| signal.kind.is_real()) =>
+                        {
+                            return Err(error(
+                                "driver access query has the wrong value domain or names no \
+                                 discrete signal",
+                            ));
                         }
                         CfgValueKind::DigitalArrayOffset {
                             dimensions,
                             indices,
-                        } => {
-                            if dimensions.len() != indices.len()
-                                || crate::array_index::UnpackedArrayLayout::new(
-                                    dimensions,
-                                    crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                        } if dimensions.len() != indices.len()
+                            || crate::array_index::UnpackedArrayLayout::new(
+                                dimensions,
+                                crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                            )
+                            .is_err()
+                            || value.value_type != (CfgValueType::FourState { width: 64 })
+                            || indices.iter().any(|(index, _)| {
+                                !matches!(
+                                    function.value(*index).value_type,
+                                    CfgValueType::Real
+                                        | CfgValueType::Integer
+                                        | CfgValueType::FourState { .. }
                                 )
-                                .is_err()
-                                || value.value_type != (CfgValueType::FourState { width: 64 })
-                                || indices.iter().any(|(index, _)| {
-                                    !matches!(
-                                        function.value(*index).value_type,
-                                        CfgValueType::Real
-                                            | CfgValueType::Integer
-                                            | CfgValueType::FourState { .. }
-                                    )
-                                })
-                            {
-                                return Err(error(
-                                    "digital array coordinates require a bounded shape, one numeric operand per dimension, and a 64-bit result",
-                                ));
-                            }
+                            }) =>
+                        {
+                            return Err(error(
+                                "digital array coordinates require a bounded shape, one numeric operand per dimension, and a 64-bit result",
+                            ));
                         }
                         CfgValueKind::DigitalArrayRead { array, index, .. }
                         | CfgValueKind::DigitalArrayBlockingWrite { array, index, .. }
@@ -1534,44 +1525,39 @@ impl CanonicalDigitalPlan {
                                 ));
                             }
                         }
-                        CfgValueKind::FrameSlotRead { slot, index } => {
-                            if !valid_frame_slots(frame_slots, *slot, *index, value.value_type) {
-                                return Err(error(
-                                    "digital frame slot read names no slot of its type",
-                                ));
-                            }
+                        CfgValueKind::FrameSlotRead { slot, index }
+                            if !valid_frame_slots(frame_slots, *slot, *index, value.value_type) =>
+                        {
+                            return Err(error("digital frame slot read names no slot of its type"));
                         }
                         CfgValueKind::FrameSlotWrite {
                             slot,
                             index,
                             value: rhs,
-                        } => {
-                            if !valid_frame_slots(
-                                frame_slots,
-                                *slot,
-                                *index,
-                                function.value(*rhs).value_type,
-                            ) || value.value_type != CfgValueType::Effect
-                            {
-                                return Err(error(
-                                    "digital frame slot write names no slot of its type",
-                                ));
-                            }
+                        } if !valid_frame_slots(
+                            frame_slots,
+                            *slot,
+                            *index,
+                            function.value(*rhs).value_type,
+                        ) || value.value_type != CfgValueType::Effect =>
+                        {
+                            return Err(error(
+                                "digital frame slot write names no slot of its type",
+                            ));
                         }
-                        CfgValueKind::DigitalRoutineCompleted => {
-                            if value.value_type != (CfgValueType::FourState { width: 1 }) {
-                                return Err(error("task completion must be one bit"));
-                            }
+                        CfgValueKind::DigitalRoutineCompleted
+                            if value.value_type != (CfgValueType::FourState { width: 1 }) =>
+                        {
+                            return Err(error("task completion must be one bit"));
                         }
-                        CfgValueKind::DigitalOverride { site } => {
+                        CfgValueKind::DigitalOverride { site }
                             if value.value_type != CfgValueType::Effect
                                 || self
                                     .overrides
                                     .get(site.index())
-                                    .is_none_or(|entry| entry.id != *site)
-                            {
-                                return Err(error("digital override node names no override site"));
-                            }
+                                    .is_none_or(|entry| entry.id != *site) =>
+                        {
+                            return Err(error("digital override node names no override site"));
                         }
                         CfgValueKind::DigitalUnwinding { scope } => {
                             if value.value_type != (CfgValueType::FourState { width: 1 }) {
@@ -2030,10 +2016,10 @@ impl CanonicalDigitalPlan {
                         return Err(error("digital observer must only read and report"));
                     }
                     CfgValueKind::DigitalSignalRead { signal }
-                    | CfgValueKind::DigitalRealSignalRead { signal } => {
-                        if self.signal(*signal).is_none() {
-                            return Err(error("digital observer reads an undeclared signal"));
-                        }
+                    | CfgValueKind::DigitalRealSignalRead { signal }
+                        if self.signal(*signal).is_none() =>
+                    {
+                        return Err(error("digital observer reads an undeclared signal"));
                     }
                     CfgValueKind::DigitalPure { .. } => {
                         self.check_call_value(function, value, true)?;
@@ -2386,12 +2372,12 @@ impl CanonicalDigitalPlan {
                         }
                         match &entry.kind {
                             CfgValueKind::DigitalSignalRead { signal }
-                            | CfgValueKind::DigitalRealSignalRead { signal } => {
-                                if value.dependencies.binary_search(signal).is_err() {
-                                    return Err(error(
-                                        "digital override reads a signal outside its dependencies",
-                                    ));
-                                }
+                            | CfgValueKind::DigitalRealSignalRead { signal }
+                                if value.dependencies.binary_search(signal).is_err() =>
+                            {
+                                return Err(error(
+                                    "digital override reads a signal outside its dependencies",
+                                ));
                             }
                             CfgValueKind::DigitalPure { .. } => {
                                 self.check_call_value(function, entry, true)?;
