@@ -622,7 +622,7 @@ pub fn format_replacement_parameters(
     parameters: &std::collections::HashMap<String, String>,
 ) -> String {
     let mut parameters = parameters.iter().collect::<Vec<_>>();
-    parameters.sort_by(|(left, _), (right, _)| left.cmp(right));
+    parameters.sort_by_key(|(name, _)| *name);
     parameters
         .into_iter()
         .map(|(name, value)| format!("{name}={value}"))

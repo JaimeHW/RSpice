@@ -1294,10 +1294,9 @@ pub(super) fn append_vector_width_violations(
     result: &mut DrcResult,
     severity_overrides: &BTreeMap<DrcViolationType, DrcSeverity>,
 ) {
-    let mut next_id = result.total_count();
     for mismatch in &connectivity.vector_nets.mismatches {
         let mut violation = DrcViolation::new(
-            next_id,
+            result.total_count(),
             DrcViolationType::VectorWidthMismatch,
             mismatch.message(),
             DrcLocation::Point {
@@ -1309,7 +1308,6 @@ pub(super) fn append_vector_width_violations(
             violation.severity = *severity;
         }
         result.add_violation(violation);
-        next_id += 1;
     }
 }
 

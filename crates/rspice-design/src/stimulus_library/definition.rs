@@ -691,10 +691,8 @@ impl StimulusDefinition {
         }
         let mut value = String::new();
         match (from, family) {
-            (StimulusFamily::Dc, _) => {
-                if !level.is_empty() {
-                    params.insert("dc".to_owned(), level.to_owned());
-                }
+            (StimulusFamily::Dc, _) if !level.is_empty() => {
+                params.insert("dc".to_owned(), level.to_owned());
             }
             (_, StimulusFamily::Dc) => {
                 if let Some(level) = params.remove("dc") {
