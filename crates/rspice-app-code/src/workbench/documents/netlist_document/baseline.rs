@@ -59,7 +59,7 @@ mod tests {
         let last = current_lines.len().checked_sub(1);
         let mut changed = HashSet::new();
         for op in similar::capture_diff_slices(
-            similar::Algorithm::Myers,
+            similar::Algorithm::RawMyers,
             &baseline_middle,
             &current_middle,
         ) {

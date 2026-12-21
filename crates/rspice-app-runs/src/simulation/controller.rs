@@ -2410,9 +2410,13 @@ impl SimulationController {
             (head_lines + current_lines.len() + line_count(&current[current.len() - tail..]))
                 .checked_sub(1);
         let mut changed = HashSet::new();
-        for op in
-            similar::capture_diff_slices(similar::Algorithm::Myers, &baseline_lines, &current_lines)
-        {
+        // Keep the shortest edit script for the gutter. A heuristic split
+        // can mark unchanged lines as edits on large decks.
+        for op in similar::capture_diff_slices(
+            similar::Algorithm::RawMyers,
+            &baseline_lines,
+            &current_lines,
+        ) {
             match op {
                 similar::DiffOp::Equal { .. } => {}
                 similar::DiffOp::Delete { new_index, .. } => {
