@@ -643,7 +643,7 @@ rspice-output = { workspace = true, features = ["test-support"] }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Register the same public-core regressions with the workspace's WASM runner.

@@ -51,9 +51,8 @@ fn load_window_icon() -> Option<egui::IconData> {
 #[cfg(target_os = "macos")]
 fn quit_through_the_window_close(cc: &eframe::CreationContext<'_>) {
     use objc2::runtime::AnyObject;
-    use objc2::sel;
+    use objc2::{MainThreadMarker, sel};
     use objc2_app_kit::{NSApplication, NSView};
-    use objc2_foundation::MainThreadMarker;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Some(main_thread) = MainThreadMarker::new() else {
@@ -70,8 +69,7 @@ fn quit_through_the_window_close(cc: &eframe::CreationContext<'_>) {
     let Some(window) = view.window() else {
         return;
     };
-    // SAFETY: reads AppKit's own menu, on the main thread.
-    let Some(menu) = (unsafe { NSApplication::sharedApplication(main_thread).mainMenu() }) else {
+    let Some(menu) = NSApplication::sharedApplication(main_thread).mainMenu() else {
         return;
     };
     let Some(quit) = menu_item_sending(&menu, sel!(terminate:)) else {
@@ -92,17 +90,13 @@ fn menu_item_sending(
     menu: &objc2_app_kit::NSMenu,
     action: objc2::runtime::Sel,
 ) -> Option<objc2::rc::Retained<objc2_app_kit::NSMenuItem>> {
-    // SAFETY: reads of AppKit's own menu, on the main thread, by index within
-    // each menu's item count.
-    unsafe {
-        (0..menu.numberOfItems())
-            .filter_map(|top| menu.itemAtIndex(top)?.submenu())
-            .find_map(|submenu| {
-                (0..submenu.numberOfItems())
-                    .filter_map(|index| submenu.itemAtIndex(index))
-                    .find(|item| item.action() == Some(action))
-            })
-    }
+    (0..menu.numberOfItems())
+        .filter_map(|top| menu.itemAtIndex(top)?.submenu())
+        .find_map(|submenu| {
+            (0..submenu.numberOfItems())
+                .filter_map(|index| submenu.itemAtIndex(index))
+                .find(|item| item.action() == Some(action))
+        })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -766,7 +766,7 @@ impl ExecutableMemory {
                 memory.ptr.as_ptr() as usize as u64,
             )
         };
-        if !registered {
+        if registered == 0 {
             return Err(JitError::ExecutableMemory {
                 detail: "RtlAddFunctionTable rejected generated Windows x64 unwind metadata".into(),
             });
@@ -813,7 +813,7 @@ impl ExecutableMemory {
         let registered = unsafe {
             RtlAddFunctionTable(table.as_ptr(), entry_count, memory.ptr.as_ptr() as usize)
         };
-        if !registered {
+        if registered == 0 {
             return Err(JitError::ExecutableMemory {
                 detail: "RtlAddFunctionTable rejected generated Windows ARM64 unwind metadata"
                     .into(),

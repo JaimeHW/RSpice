@@ -149,15 +149,14 @@ rspice-core = { path = "../rspice-core", version = "0.1.0", features = ["verilog
 rspice-core = { path = "../rspice-core", version = "0.1.0", features = ["veriloga"] }
 
 # The application menu winit builds on macOS: its Quit item is pointed at the
-# main window's close, so it asks about unsaved work. The versions and
-# features are winit's own, so nothing new is built.
+# main window's close, so it asks about unsaved work. Use the same objc2
+# family as the app's notification service.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.5.2"
-objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = "0.2.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

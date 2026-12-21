@@ -416,7 +416,7 @@ fn delete_through_handle(file: &File) -> io::Result<()> {
     if done != 0 {
         return Ok(());
     }
-    let classic = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let classic = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     let done = unsafe {
         SetFileInformationByHandle(
             handle,
