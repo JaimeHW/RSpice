@@ -2687,11 +2687,9 @@ fn shown_nowhere(blanked: &[char], start: usize) -> bool {
                     return true;
                 }
             }
-            '[' => {
-                if index > 0 && blanked[index - 1] == '#' {
-                    let attribute = blanked[index + 1..].iter().take(6).collect::<String>();
-                    return attribute != "error(";
-                }
+            '[' if index > 0 && blanked[index - 1] == '#' => {
+                let attribute = blanked[index + 1..].iter().take(6).collect::<String>();
+                return attribute != "error(";
             }
             '{' => return false,
             ';' if depth == 0 => return false,

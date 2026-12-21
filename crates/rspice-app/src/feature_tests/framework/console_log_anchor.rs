@@ -20,10 +20,10 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 fn console_row_position(ctx: &egui::Context, state: &mut AppState, needle: &str) -> egui::Pos2 {
     fn scan(shape: &egui::epaint::Shape, needle: &str, found: &mut Option<egui::Pos2>) {
         match shape {
-            egui::epaint::Shape::Text(text) if found.is_none() => {
-                if text.galley.job.text.contains(needle) {
-                    *found = Some(text.pos + text.galley.size() * 0.5);
-                }
+            egui::epaint::Shape::Text(text)
+                if found.is_none() && text.galley.job.text.contains(needle) =>
+            {
+                *found = Some(text.pos + text.galley.size() * 0.5);
             }
             egui::epaint::Shape::Vec(shapes) => {
                 for shape in shapes {
