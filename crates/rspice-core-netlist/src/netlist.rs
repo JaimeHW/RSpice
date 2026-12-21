@@ -1143,6 +1143,7 @@ pub(crate) enum NetlistReplayContext {
     SearchPaths {
         paths: Vec<PathBuf>,
         execution_dir: PathBuf,
+        editor_sources: Vec<(PathBuf, std::sync::Arc<str>)>,
     },
     Sealed(SealedSourceBundle),
 }
@@ -2669,6 +2670,7 @@ impl Netlist {
                 Some(NetlistReplayContext::SearchPaths {
                     paths: search_paths,
                     execution_dir,
+                    editor_sources,
                 }),
                 Some(path),
             ) => Self::parse_with_search_paths_execution_dir_options_and_abort(
@@ -2676,6 +2678,7 @@ impl Netlist {
                 path,
                 search_paths,
                 execution_dir,
+                editor_sources,
                 options,
                 overrides,
                 self.replay_source.clone(),
@@ -2896,6 +2899,7 @@ impl Netlist {
                 path,
                 search_paths,
                 &execution_dir,
+                &[],
                 options,
                 &overrides,
                 None,
@@ -2939,6 +2943,7 @@ impl Netlist {
             path,
             search_paths,
             &execution_dir,
+            &[],
             options,
             &[],
             None,
@@ -2957,11 +2962,35 @@ impl Netlist {
         options: NetlistParseOptions,
         abort: &dyn AbortSignal,
     ) -> Result<Self, ParseWithAbortError> {
+        Self::parse_with_editor_sources_and_abort(
+            input,
+            path,
+            search_paths,
+            execution_dir,
+            &[],
+            options,
+            abort,
+        )
+    }
+
+    /// Resolve includes as for a file-backed deck, reading matching files from
+    /// the open editors. Keep the resolved dependencies and source locations,
+    /// including when the root is replayed with different parameter values.
+    pub fn parse_with_editor_sources_and_abort(
+        input: &str,
+        path: &std::path::Path,
+        search_paths: &[PathBuf],
+        execution_dir: &std::path::Path,
+        editor_sources: &[(PathBuf, std::sync::Arc<str>)],
+        options: NetlistParseOptions,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, ParseWithAbortError> {
         Self::parse_with_search_paths_execution_dir_options_and_abort(
             input,
             path,
             search_paths,
             execution_dir,
+            editor_sources,
             options,
             &[],
             None,
@@ -2976,6 +3005,7 @@ impl Netlist {
         path: &std::path::Path,
         search_paths: &[std::path::PathBuf],
         execution_dir: &std::path::Path,
+        editor_sources: &[(PathBuf, std::sync::Arc<str>)],
         options: NetlistParseOptions,
         overrides: &[parser::ParameterOverride],
         replay_source: Option<std::sync::Arc<replay_source::ReplaySource>>,
@@ -2989,6 +3019,10 @@ impl Netlist {
         for (index, dir) in search_paths.iter().enumerate() {
             poll_parse_abort(abort, index)?;
             processor.add_lib_path(dir.clone());
+        }
+        for (index, (file, text)) in editor_sources.iter().enumerate() {
+            poll_parse_abort(abort, index)?;
+            processor.add_editor_source(file, text.clone());
         }
         let source = replay_source::ReplaySource::read_with_abort(
             &mut processor,
@@ -3021,6 +3055,7 @@ impl Netlist {
         netlist.replay_context = Some(NetlistReplayContext::SearchPaths {
             paths: search_paths.to_vec(),
             execution_dir: execution_dir.to_path_buf(),
+            editor_sources: editor_sources.to_vec(),
         });
         netlist.replay_source = Some(source);
         ensure_parse_not_aborted(abort)?;
@@ -4995,6 +5030,74 @@ mod tests {
     }
 
     #[test]
+    fn editor_sources_keep_nested_include_edges_and_replay_the_unsaved_text() {
+        let root = cancellation_fixture_path("editor-sources");
+        let library = root.join("lib");
+        std::fs::create_dir_all(&library).unwrap();
+        let _cleanup = IncludeFixtureCleanup {
+            root: root.clone(),
+            execution_files: vec![],
+        };
+        let deck = root.join("top.cir");
+        let nested = library.join("load.inc");
+        let outside = root.join("working-dir");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("private.inc"), "RLOCAL out 0 1\n").unwrap();
+        std::fs::write(&nested, "RLOAD out 0 99\n").unwrap();
+        std::fs::write(root.join("load.inc"), "RLOAD out 0 88\n").unwrap();
+        std::fs::write(
+            library.join("corner.lib"),
+            ".lib tt\n.include load.inc\n.endl tt\n",
+        )
+        .unwrap();
+        let input = "* divider\n.lib corner.lib tt\n.end\n";
+        let options = NetlistParseOptions {
+            explicit_search_paths_only: true,
+            ..Default::default()
+        };
+        let parsed = Netlist::parse_with_editor_sources_and_abort(
+            input,
+            &deck,
+            &[library],
+            &outside,
+            &[(root.join("lib/../lib/load.inc"), "RLOAD out 0 7\n".into())],
+            options,
+            &NoAbort,
+        )
+        .unwrap();
+        assert_eq!(resistor_value(&parsed, "RLOAD"), 7.0);
+        let [outer, inner] = parsed.resolved_includes() else {
+            panic!("both include edges")
+        };
+        assert_eq!(outer.selected_section(), Some("tt"));
+        assert_eq!(inner.owner_path(), outer.resolved_path());
+        assert_eq!(inner.directive_line(), 2);
+        assert_eq!(inner.resolved_path(), nested.canonicalize().unwrap());
+        assert_eq!(inner.source(), "RLOAD out 0 7\n");
+        // Changing the root forces a fresh read through the saved resolver.
+        let replayed = parsed
+            .replay_root_source_with_parameter_overrides_and_abort(
+                &input.replace("divider", "replay"),
+                options,
+                &[],
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(resistor_value(&replayed, "RLOAD"), 7.0);
+        assert_eq!(replayed.resolved_includes(), parsed.resolved_includes());
+        assert!(
+            parsed
+                .replay_root_source_with_parameter_overrides_and_abort(
+                    "* isolated\n.include private.inc\n.end\n",
+                    options,
+                    &[],
+                    &NoAbort
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn ordinary_search_path_parse_retains_execution_dir_for_replay() {
         let root = cancellation_fixture_path("xyce-search-path-replay");
         let top_level = root.join("top-level");
@@ -5038,7 +5141,9 @@ mod tests {
             Some(NetlistReplayContext::SearchPaths {
                 paths,
                 execution_dir: captured,
+                editor_sources,
             }) => {
+                assert!(editor_sources.is_empty());
                 assert_eq!(paths, &search_paths);
                 assert_eq!(captured, &execution_dir);
             }
