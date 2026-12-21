@@ -304,53 +304,93 @@ fn render_at_pointer(
             .unwrap_or_default(),
         ..Default::default()
     };
-    let mut run = || ctx.run_ui(input(), |ui| pass(ui, background));
-
-    let mut images = Images::default();
+    let mut run = || ctx.run_headless(input(), |ui| pass(ui, background));
     for _ in 0..2 {
-        images.take(&run());
+        run();
     }
-    let output = run();
-    images.take(&output);
-    rasterize_onto(&ctx, size, background, &output, &images)
+    rasterize(&ctx, size, &run())
 }
 
-/// The images a context's frames uploaded, by texture, so a mesh drawn with
-/// one is filled from it rather than from the font atlas.
-#[derive(Default)]
+/// Run a test frame without a GPU. Keep its texture uploads for software
+/// rendering, even when a test inspects only the frame's controls or shapes.
+pub trait HeadlessContext {
+    fn run_headless(
+        &self,
+        input: egui::RawInput,
+        draw: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput;
+}
+
+impl HeadlessContext for egui::Context {
+    fn run_headless(
+        &self,
+        input: egui::RawInput,
+        draw: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut output = self.run_ui(input, draw);
+        self.data_mut(|data| {
+            data.get_temp_mut_or_default::<Images>(Images::id())
+                .apply(&output.textures_delta);
+        });
+        output.textures_delta.clear();
+        output
+    }
+}
+
+/// The images a context's frames uploaded. A texture freed by this frame
+/// remains available for painting it until the next frame starts.
+#[derive(Clone, Default)]
 struct Images {
-    by_id: std::collections::HashMap<egui::TextureId, egui::ColorImage>,
+    by_id: std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>,
+    free_after_paint: Vec<egui::TextureId>,
 }
 
 impl Images {
-    fn take(&mut self, output: &egui::FullOutput) {
-        for (id, delta) in &output.textures_delta.set {
+    fn id() -> egui::Id {
+        egui::Id::new("rspice_ui_kit.raster.images")
+    }
+
+    fn for_frame(ctx: &egui::Context, output: &egui::FullOutput) -> Self {
+        let mut images = ctx
+            .data(|data| data.get_temp::<Self>(Self::id()))
+            .unwrap_or_default();
+        // An integration driving run_ui directly still owns its deltas.
+        if !output.textures_delta.is_empty() {
+            images.apply(&output.textures_delta);
+        }
+        images
+    }
+
+    fn apply(&mut self, changes: &egui::TexturesDelta) {
+        for id in self.free_after_paint.drain(..) {
+            self.by_id.remove(&id);
+        }
+        for (id, deltas) in &changes.set {
             if *id == egui::TextureId::Managed(0) {
                 continue;
             }
-            let egui::ImageData::Color(image) = &delta.image;
-            match delta.pos {
-                None => {
-                    self.by_id.insert(*id, (**image).clone());
-                }
-                Some([x0, y0]) => {
-                    if let Some(whole) = self.by_id.get_mut(id) {
-                        for y in 0..image.size[1] {
-                            for x in 0..image.size[0] {
-                                let (tx, ty) = (x0 + x, y0 + y);
-                                if tx < whole.size[0] && ty < whole.size[1] {
-                                    whole.pixels[ty * whole.size[0] + tx] =
-                                        image.pixels[y * image.size[0] + x];
-                                }
-                            }
+            for delta in deltas {
+                let egui::ImageData::Color(image) = &delta.image;
+                let Some([x0, y0]) = delta.pos else {
+                    self.by_id.insert(*id, image.clone());
+                    continue;
+                };
+                let Some(whole) = self.by_id.get_mut(id) else {
+                    continue;
+                };
+                let whole = std::sync::Arc::make_mut(whole);
+                for y in 0..image.size[1] {
+                    for x in 0..image.size[0] {
+                        let (tx, ty) = (x0 + x, y0 + y);
+                        if tx < whole.size[0] && ty < whole.size[1] {
+                            whole.pixels[ty * whole.size[0] + tx] =
+                                image.pixels[y * image.size[0] + x];
                         }
                     }
                 }
             }
         }
-        for id in &output.textures_delta.free {
-            self.by_id.remove(id);
-        }
+        self.free_after_paint.extend(changes.free.iter().copied());
     }
 }
 
@@ -367,8 +407,7 @@ impl Images {
 /// shows: twice the pixels, with the glyphs from a 2x atlas.
 pub fn rasterize(ctx: &egui::Context, size: Vec2, output: &egui::FullOutput) -> Canvas {
     let background = super::tokens::Tokens::get(ctx).color.bg_app;
-    let mut images = Images::default();
-    images.take(output);
+    let images = Images::for_frame(ctx, output);
     rasterize_onto(ctx, size, background, output, &images)
 }
 
@@ -424,12 +463,12 @@ pub fn text_contrasts(
         }
     }
     let mut bare = output.clone();
+    bare.textures_delta.clear();
     for clipped in &mut bare.shapes {
         clipped.shape = strip_text(&clipped.shape);
     }
     let background = super::tokens::Tokens::get(ctx).color.bg_app;
-    let mut images = Images::default();
-    images.take(output);
+    let images = Images::for_frame(ctx, output);
     let ground = rasterize_onto(ctx, size, background, &bare, &images);
     let pixels_per_point = ctx.pixels_per_point();
     let mut texts = Vec::new();
@@ -549,7 +588,7 @@ fn rasterize_onto(
         // whose upload this render never saw (a caller-driven context hands
         // over only its last frame) is left unfilled: the font atlas is never
         // the right picture of it.
-        let image = images.by_id.get(&mesh.texture_id);
+        let image = images.by_id.get(&mesh.texture_id).map(AsRef::as_ref);
         if mesh.texture_id != egui::TextureId::Managed(0) && image.is_none() {
             continue;
         }
@@ -915,6 +954,42 @@ fn an_uploaded_image_fills_its_mesh_from_its_own_texels() {
         canvas.pixels_in(lower).all(|pixel| pixel == expected),
         "the image's translucent bottom row is not composited over the ground"
     );
+}
+
+#[test]
+fn partial_uploads_apply_in_order_before_a_texture_is_freed() {
+    let ctx = egui::Context::default();
+    let options = egui::TextureOptions::NEAREST;
+    let mut texture = ctx.load_texture(
+        "two pixels",
+        egui::ColorImage::filled([2, 1], Color32::BLACK),
+        options,
+    );
+    let id = texture.id();
+    let first = ctx.run_headless(egui::RawInput::default(), |_| {});
+    assert!(first.textures_delta.is_empty());
+    texture.set_partial(
+        [0, 0],
+        egui::ColorImage::filled([1, 1], Color32::RED),
+        options,
+    );
+    texture.set_partial(
+        [1, 0],
+        egui::ColorImage::filled([1, 1], Color32::GREEN),
+        options,
+    );
+    texture.set_partial(
+        [0, 0],
+        egui::ColorImage::filled([1, 1], Color32::BLUE),
+        options,
+    );
+    drop(texture);
+    let last = ctx.run_headless(egui::RawInput::default(), |_| {});
+    assert!(last.textures_delta.is_empty());
+    let images = Images::for_frame(&ctx, &last);
+    assert_eq!(images.by_id[&id].pixels, [Color32::BLUE, Color32::GREEN]);
+    let next = ctx.run_headless(egui::RawInput::default(), |_| {});
+    assert!(!Images::for_frame(&ctx, &next).by_id.contains_key(&id));
 }
 
 /// A surface that paints the host's own vocabulary — a shortcut keycap reads
