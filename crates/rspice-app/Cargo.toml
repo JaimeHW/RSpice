@@ -118,7 +118,7 @@ ron = { version = "0.12.2", features = ["integer128"] }
 rustyhdf5 = { version = "1.93", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-lopdf = { version = "0.45", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Native builds expose egui's semantic tree to platform assistive technology

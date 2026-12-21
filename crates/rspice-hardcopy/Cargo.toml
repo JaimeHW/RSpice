@@ -43,7 +43,7 @@ rspice-fonts = { workspace = true, features = ["bidi", "system"] }
 [dev-dependencies]
 rspice-design = { workspace = true, features = ["test-support"] }
 rspice-results = { workspace = true, features = ["engine-evidence", "test-support"] }
-lopdf = { version = "0.45", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rspice-fonts = { workspace = true, features = ["test-support"] }
