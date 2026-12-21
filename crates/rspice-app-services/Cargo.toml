@@ -35,7 +35,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 log = "0.4"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 rfd = { version = "0.17", features = ["file-handle-inner"] }
 # The recovered-work question is asked in the browser as on the desktop.
 rspice-ui-kit = { workspace = true, features = ["plot"] }

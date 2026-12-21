@@ -22,7 +22,7 @@ rspice-app-runs.workspace = true
 rspice-app-workbench.workspace = true
 rspice-publication-contract.workspace = true
 rspice-simulation-contract.workspace = true
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 semver.workspace = true
