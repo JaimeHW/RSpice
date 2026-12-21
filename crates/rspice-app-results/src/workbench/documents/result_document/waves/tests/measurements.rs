@@ -3,7 +3,6 @@
 //! defined in the visible readout.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A trace that repeats has its period and frequency read with its other
 /// readings, as `period()` and `freq()` read them, and each reading of a

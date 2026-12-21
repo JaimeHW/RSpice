@@ -4,7 +4,6 @@
 
 use super::*;
 use rspice_results_ui::waves::stack::log_x_refusal;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn strip_host(kind: AnalysisType, x: Vec<f64>) -> ResultsTestHost {
     let y: Vec<f64> = x.iter().map(|x| x * 2.0).collect();

@@ -9,6 +9,7 @@ use rspice_app_state::state::command_catalog::CommandPlatform;
 use rspice_app_workbench::workbench::chrome::title_bar::application_menus::{
     access_key_index, access_keys_apply,
 };
+#[cfg(target_arch = "wasm32")]
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Rows that go without an access key, each because its menu has no letter

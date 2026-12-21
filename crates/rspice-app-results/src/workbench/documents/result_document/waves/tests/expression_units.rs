@@ -3,7 +3,6 @@
 //! unlabeled pane of its own and never borrows another unit's axis.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 fn power_fixture() -> ResultsTestHost {
     let x = vec![0.0, 1.0e-3, 2.0e-3];

@@ -8,7 +8,6 @@ use super::*;
 use egui::FullOutput;
 use egui::accesskit::Role;
 use rspice_results::visualization_document::BusRadix;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// One frame of the Waves sheet, as the reader's window lays it out.
 fn run(ctx: &egui::Context, state: &mut ResultsTestHost, events: Vec<egui::Event>) -> FullOutput {

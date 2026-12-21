@@ -8,7 +8,6 @@
 //! or "nearest" is measured in a space nobody is looking at.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An AC run whose one analysis projects a magnitude pane over a phase pane —
 /// the two-pane strip every shared-abscissa question needs.

@@ -13,7 +13,6 @@ use rspice_app_state::state::{
     Point, Selection,
 };
 use rspice_app_workbench::workbench::framework::requests::ClipboardImage;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A sheet holding objects of every kind Edit ▸ Select ▸ names, each kind's
 /// expected selection beside it.

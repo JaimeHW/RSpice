@@ -7,7 +7,6 @@
 //! rebuild count is not.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 use rspice_ui_kit::plot::DecimationWork;
 

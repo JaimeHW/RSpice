@@ -6,7 +6,6 @@
 
 use super::lanes::{FRAME, verticals, well};
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Two milliseconds of a core driven through its loop: the field H in A/m,
 /// which runs 0 to 400 between 1 and 1.5 ms and −400 to 400 over the whole

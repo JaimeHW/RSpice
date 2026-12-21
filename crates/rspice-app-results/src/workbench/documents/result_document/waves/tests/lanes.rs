@@ -13,7 +13,6 @@ use rspice_results::events::projection::bus_word;
 use rspice_results::visualization_document::{BusRadix, BusValueName, VisualizationDocument};
 use rspice_results_ui::waves::lanes::{BusView, EventLaneLayout, LaneKey, UserLaneBus, lane_specs};
 use rspice_results_ui::waves::logic::LOGIC_ROW_HEIGHT;
-use rspice_ui_kit::raster::HeadlessContext as _;
 use std::sync::OnceLock;
 
 /// The converter's result bits, MSB first.

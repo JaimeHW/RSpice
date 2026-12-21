@@ -8,6 +8,7 @@ use super::*;
 use egui::os::OperatingSystem;
 use rspice_app_state::state::command_catalog::CommandPlatform;
 use rspice_app_workbench::workbench::framework::requests::WindowFrame;
+#[cfg(target_arch = "wasm32")]
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// `rows` without their key: `label | command id | state`.

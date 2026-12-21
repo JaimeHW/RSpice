@@ -7,7 +7,6 @@
 //! that says nothing at all to a reader who cannot see it.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::state::{ExecutedDeck, ExecutedDeckPoint};
 

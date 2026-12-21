@@ -10,7 +10,6 @@ use super::*;
 use egui::epaint::ClippedShape;
 use rspice_results::visualization_document::Abscissa;
 use rspice_results_ui::session::XyStrip;
-use rspice_ui_kit::raster::HeadlessContext as _;
 use std::f64::consts::PI;
 
 const OMEGA: f64 = 2.0 * PI * 1.0e3;

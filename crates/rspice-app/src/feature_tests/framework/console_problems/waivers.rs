@@ -4,7 +4,6 @@
 
 use super::*;
 use rspice_app_state::workbench::app_state::waivers::WaiverAction;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 const REASON: &str = "the stub is a probe point";
 

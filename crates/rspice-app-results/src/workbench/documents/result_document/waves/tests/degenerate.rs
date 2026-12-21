@@ -7,7 +7,6 @@
 //! becomes a vertex at infinity and takes the whole draw call with it.
 
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A run that failed to converge — or an expression that divided by zero —
 /// retains exactly this: empty vectors, ragged x/y pairs, NaN, ±inf, a lone

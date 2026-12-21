@@ -4,7 +4,6 @@
 
 use super::lanes::{FRAME, review_strip, strip, well};
 use super::*;
-use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A context wearing `theme`, laid out the way the raster harness lays out.
 fn themed_context(theme: crate::ui::Theme) -> egui::Context {

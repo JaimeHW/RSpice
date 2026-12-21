@@ -21,7 +21,7 @@ use crate::state::ComponentType;
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(test)]
 use rspice_app_state::veriloga_library::BUILTIN_VERILOGA_MODELS;
-#[cfg(test)]
+#[cfg(all(test, target_arch = "wasm32"))]
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The shelf's built-in Verilog-A rows read and stand as the Library page
