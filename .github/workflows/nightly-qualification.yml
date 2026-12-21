@@ -1082,7 +1082,7 @@ jobs:
       - name: Verify the raw cross-platform model capture
         run: >-
           python tools/ci/veriloga_capture.py "${{ runner.temp }}/veriloga-golden"
-          206f4fe0dd25a0945c2cf0be313cad6a6ade09ec5e658a2820c116e437ff39e1
+          ed288467655f189b162e43010c9e4104ea065055d27e7053349454e44108117a
       - name: Verify the full SAR sequence and VCD timing with the shipped CLI
         run: python tools/ci/veriloga_audit.py --sar target/release/rspice${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Verify the 43 principal cases with the shipped release CLI

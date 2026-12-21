@@ -29,9 +29,7 @@
 
 #![cfg(feature = "veriloga-builtins-base")]
 
-use rspice_conformance::suites::veriloga::golden::{
-    GoldenError, GoldenHarness, StampAudit, StampAuditEntry,
-};
+use rspice_conformance::suites::veriloga::golden::{GoldenError, GoldenHarness, StampAudit};
 use rspice_core::constants::GMIN;
 use rspice_core::device::veriloga_builtins::{GeneratedSimulationParameters, builtins};
 
@@ -71,8 +69,6 @@ enum Finding {
     Unresolved,
     /// Finite samples disagreed beyond the usable uncertainty.
     Imprecise,
-    /// The numerical slope and stamp disagree at HiSIM's Vds == 0 guard.
-    ZeroVds,
 }
 
 // Probe index, equation row, differentiation column and cause. Probe 0
@@ -80,8 +76,8 @@ enum Finding {
 type Cell = (usize, u32, u32, Finding);
 
 fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) {
-    use Block::{Charge, Conductance};
-    use Finding::{Kink, ZeroVds};
+    use Block::Charge;
+    use Finding::Kink;
     // Mextram 504 and 505 share this epilayer guard. The body and
     // thermal terminals shift b2, c1 and c2 between variants.
     const MEXTRAM_GUARD: &str = "epilayer charge slopes differ at Ic1c2 = 0";
@@ -117,40 +113,8 @@ fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) 
             &[(0, 5, 8, Kink), (0, 9, 7, Kink), (0, 9, 8, Kink)],
             "different one-sided charge slopes at the source/drain reversal",
         ),
-        ("hisimsotb_va", Conductance) => (
-            &[
-                (0, 11, 11, ZeroVds),
-                (0, 11, 12, ZeroVds),
-                (0, 12, 11, ZeroVds),
-                (0, 12, 12, ZeroVds),
-            ],
-            "hisimsotb.va:3639-3640 forces Idd1 and Idd2 to zero at Vds == 0",
-        ),
         _ => (&[], "no exception"),
     }
-}
-
-// At exactly zero Vds the source assigns constants to both carrier
-// currents. Both one-sided slopes still approach the same nonzero value.
-// Pin the zero stamp and the signed limiting conductance in the dp/sp
-// block. Every other cell uses the usual Jacobian threshold.
-fn hisim_zero_vds(harness: &mut GoldenHarness, point: &[f64], entry: &StampAuditEntry) -> bool {
-    const GDS: f64 = 1.803_769_64e-7;
-    let target = if entry.row == entry.col { GDS } else { -GDS };
-    let agrees = |slope: f64| (slope - target).abs() <= GDS * JACOBIAN_TOLERANCE;
-    if entry.stamped != 0.0 || !agrees(entry.numeric) || point.iter().any(|&v| v != 0.0) {
-        return false;
-    }
-    let row = entry.row as usize;
-    let center = harness.device_currents(point).expect("HiSIM equilibrium")[row];
-    [-1e-8, 1e-8].into_iter().all(|step| {
-        let mut moved = point.to_vec();
-        moved[entry.col as usize] += step;
-        let current = harness
-            .device_currents(&moved)
-            .expect("HiSIM one-sided current")[row];
-        agrees((current - center) / step)
-    })
 }
 
 fn matches_cells(audited: usize, actual: &mut [Cell], expected: &[Cell]) -> bool {
@@ -174,7 +138,6 @@ fn an_equal_count_cannot_move_an_exception_to_another_bias_cell_or_cause() {
         (0, 2, 4, Finding::Kink),
         (0, 2, 3, Finding::Unresolved),
         (0, 2, 3, Finding::Imprecise),
-        (0, 2, 3, Finding::ZeroVds),
     ] {
         assert!(!matches_cells(PROBE_POINTS, &mut [changed], &expected));
     }
@@ -526,6 +489,104 @@ fn check_control(audit: &StampAudit, row: u32, col: u32, reference: f64, toleran
 }
 
 #[test]
+fn hisim_sotb_conducts_at_equilibrium_without_a_dc_offset() {
+    use rspice_core::{Engine, Netlist};
+
+    if !builtins::builtin_names().contains(&"hisimsotb_va") {
+        return;
+    }
+    catalog_sweep(|| {
+        // The two one-sided limits of the unmodified vendor I-V curve
+        // coincide. At equal potentials its guard assigns two constants,
+        // so a literal derivative of the executed path would be zero.
+        const GDS: f64 = 1.803_769_64e-7;
+        let mut h = GoldenHarness::new("hisimsotb_va", &[]).unwrap();
+        let mut x = vec![0.0; h.size()];
+        assert!(h.device_currents(&x).unwrap().iter().all(|&i| i == 0.0));
+        let audit = h.jacobian_audit(&x).unwrap();
+        for col in [11, 12] {
+            for step in [-1e-8, 1e-8] {
+                x[col] = step;
+                let currents = h.device_currents(&x).unwrap();
+                for row in [11, 12] {
+                    let target = if row == col { GDS } else { -GDS };
+                    check_control(&audit, row as u32, col as u32, target, JACOBIAN_TOLERANCE);
+                    let slope = currents[row] / step;
+                    assert!(
+                        (slope - target).abs() <= GDS * JACOBIAN_TOLERANCE,
+                        "{slope:e}"
+                    );
+                }
+                assert!((currents[11] + currents[12]).abs() <= 1e-25);
+                x[col] = 0.0;
+            }
+        }
+
+        // Away from the exact guard the vendor AC and DC values must
+        // stay unchanged. Hold each ideal terminal short at zero drop.
+        for (drain, current, gds) in [
+            (-1e-4, -1.80704094e-11, 1.81031595e-7),
+            (-1e-6, -1.80380232e-13, 1.80383499e-7),
+            (-1e-8, -1.80376997e-15, 1.80377030e-7),
+            (1e-8, 1.80376930e-15, 1.80376899e-7),
+            (1e-6, 1.80373697e-13, 1.80370429e-7),
+            (1e-4, 1.80050574e-11, 1.79724554e-7),
+        ] {
+            x[0] = drain;
+            x[11] = drain;
+            let measured = h.device_currents(&x).unwrap()[11];
+            let jacobian = h.evaluate(&x).unwrap().jacobian;
+            let slope = jacobian[11 * x.len() + 11];
+            assert!(
+                (measured / current - 1.0).abs() <= JACOBIAN_TOLERANCE,
+                "{drain:e}: {measured:e}"
+            );
+            assert!(
+                (slope / gds - 1.0).abs() <= JACOBIAN_TOLERANCE,
+                "{drain:e}: {slope:e}"
+            );
+            let q = h.stored_charges(&x).unwrap();
+            let scale = q.iter().map(|v| v.abs()).sum::<f64>();
+            assert!(
+                scale > CHARGE_SIGNIFICANCE && q.iter().sum::<f64>().abs() < 1e-10 * scale,
+                "{q:?}"
+            );
+        }
+
+        // Independent DC differences from the original HiSIM-SOTB 1.3.0
+        // in OpenVAF Reloaded 12955fff / ngspice 46. At equal drain and
+        // source potentials the terminal conductance is reciprocal.
+        for (temp, gate, body, geometry, expected) in [
+            (27, 0.0, 0.0, "", GDS),
+            (27, -0.2, 0.0, "", 3.905_518_04e-10),
+            (-40, 0.5, -0.2, "", 4.794_401_12e-5),
+            (125, 0.5, 0.1, "", 9.375_372_69e-5),
+            (27, 0.5, -0.2, "l=100n w=1u", 6.413_631_57e-4),
+            (27, 0.5, -0.2, "l=500n w=10u nf=2", 1.282_726_31e-3),
+        ] {
+            for (d, s) in [("x", "0"), ("0", "x")] {
+                let r = 1.0 / expected;
+                let deck = Netlist::parse(&format!(
+                    "* HiSIM-SOTB divider\n.options temp={temp}\nVg g 0 {gate}\nVb b 0 {body}\n\
+                     Vin in 0 DC 0 AC 1\nR1 in x {r}\nX1 {d} g {s} b hisimsotb_va {geometry}\n.end\n"
+                )).unwrap();
+                let ac = Engine::default().run_ac(&deck, &[1.0]).unwrap();
+                let index = ac[0]
+                    .node_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case("x"))
+                    .unwrap();
+                let admittance = (1.0 / ac[0].voltages[index] - 1.0) / r;
+                assert!(
+                    (admittance.re - expected).abs() <= expected * JACOBIAN_TOLERANCE,
+                    "T={temp} Vg={gate} Vb={body} {geometry} D={d}: {admittance:e} vs {expected:e}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn epfl_access_currents_are_resolved_inside_the_real_power_domain() {
     if !builtins::builtin_names().contains(&"EPFL_HEMT_10a") {
         return;
@@ -760,15 +821,10 @@ fn audit_matrix(block: Block) {
             }
             for entry in audit.failures(tolerance) {
                 strict += 1;
-                let cell = (index, entry.row, entry.col, Finding::ZeroVds);
-                if expected.contains(&cell) && hisim_zero_vds(&mut harness, &point, &entry) {
-                    actual.push(cell);
-                } else {
-                    failures.push(format!(
+                failures.push(format!(
                         "{model}: point {index}: d(row {})/d(col {}) stamped {:e}, numeric {:e}, relative error {:.3e} (tolerance {:.1e})",
                         entry.row, entry.col, entry.stamped, entry.numeric, entry.relative_error, entry.required_tolerance(tolerance)
                     ));
-                }
             }
         }
         if !matches_cells(audited, &mut actual, expected) {
