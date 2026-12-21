@@ -4255,3 +4255,24 @@ endmodule
 
     assert_eq!(currents, vec![0.5 * f64::from(trips)]);
 }
+
+#[test]
+#[ignore = "compiles the complete HiSIM-SOTB 1.3.0 source"]
+fn shipped_sotb_equilibrium_has_the_limiting_ac_conductance() {
+    let path = support::model_root().join(concat!(
+        "cmc/HiSIM_SOTB_1.3.0_Release_20211116/",
+        "HiSIM_SOTB_1.3.0_VA-Code/hisimsotb_va/hisimsotb.va"
+    ));
+    let compiled = rspice_veriloga::VerilogACompiler::default()
+        .compile_file_runtime_with_metadata_and_control(
+            &path,
+            Some("hisimsotb_va"),
+            &rspice_veriloga::NoPipelineControl,
+        )
+        .unwrap();
+    let fixture = DeviceFixture {
+        model: compiled.model,
+        canonical_ir: compiled.canonical_ir,
+    };
+    support::check_sotb_equilibrium(fixture.device("SOTB", &[1, 2, 3, 4]));
+}

@@ -770,3 +770,35 @@ fn every_shipped_source_reaches_its_pinned_browser_jit_outcome() {
     }
     assert!(moved.is_empty(), "outcomes moved:\n{}", moved.join("\n"));
 }
+
+#[path = "../../rspice-veriloga/tests/support/mod.rs"]
+mod support;
+
+#[wasm_bindgen_test]
+fn shipped_sotb_equilibrium_has_the_limiting_ac_conductance() {
+    let &(name, _, root, _) = SOURCES.iter().find(|row| row.1 == "hisimsotb_va").unwrap();
+    if walk_only().is_some_and(|only| !only.iter().any(|item| item == name)) {
+        return;
+    }
+    let fixture = support::DeviceFixture::compile(&shipped_file(root).unwrap());
+    // A compile-only walk cannot detect a lost derivative. Dispatch the
+    // device's entries through its emitted module in the same memory.
+    let model = rspice_veriloga::wasm_jit::compile_model_value_module(
+        &fixture.model,
+        &fixture.canonical_ir,
+    )
+    .unwrap();
+    let bytes = js_sys::Uint8Array::from(model.module().bytes());
+    let compiled = js_sys::WebAssembly::Module::new(&bytes).unwrap();
+    let instance = js_sys::WebAssembly::Instance::new(&compiled, &capability_imports()).unwrap();
+    let key = model.cache_key().to_owned();
+    rspice_veriloga::wasm_jit::install_browser_dispatcher(move |cache_key, export, offset| {
+        assert_eq!(cache_key, key);
+        let entry = property(&instance.exports(), export)
+            .dyn_into::<js_sys::Function>()
+            .unwrap();
+        let status = entry.call1(&JsValue::UNDEFINED, &offset.into()).unwrap();
+        Ok(status.as_f64().unwrap() as i32)
+    });
+    support::check_sotb_equilibrium(fixture.device("SOTB", &[1, 2, 3, 4]));
+}

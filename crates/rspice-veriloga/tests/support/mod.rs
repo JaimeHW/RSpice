@@ -175,3 +175,47 @@ pub fn collect_stamps(
     );
     (matrix, rhs)
 }
+
+/// HiSIM-SOTB 1.3.0 at equilibrium, through the runtime backend the
+/// caller selected. The source and drain terminals are shorted to dp and
+/// sp respectively. Their four real AC entries follow the two one-sided
+/// DC slopes checked independently in the generated-model tests.
+pub fn check_sotb_equilibrium(mut device: VerilogADevice) {
+    let mut next = 5..;
+    device.set_internal_node_indices(
+        &next
+            .by_ref()
+            .take(device.num_internal_nodes())
+            .collect::<Vec<_>>(),
+    );
+    device.set_branch_current_indices(
+        &next
+            .by_ref()
+            .take(device.num_branch_unknowns())
+            .collect::<Vec<_>>(),
+    );
+    let bias = vec![0.0; next.start - 1];
+    device.try_begin_analysis(1).unwrap();
+    device.try_set_analysis_step(true, false).unwrap();
+    device
+        .try_stamp(&bias, |_, _, _| {}, |_, rhs| assert_eq!(rhs, 0.0))
+        .unwrap();
+    device.try_advance_state().unwrap();
+    device.try_set_analysis_step(false, false).unwrap();
+
+    let mut block = [[0.; 2]; 2];
+    device
+        .try_stamp_small_signal_complex(&bias, 1.0, |row, col, re, im| {
+            assert!(re.is_finite() && im.is_finite());
+            if (11..=12).contains(&row) && (11..=12).contains(&col) {
+                block[row - 11][col - 11] += re;
+            }
+        })
+        .unwrap();
+    const G: f64 = 1.803_769_64e-7;
+    for (row, signs) in block.into_iter().zip([[1., -1.], [-1., 1.]]) {
+        for (value, sign) in row.into_iter().zip(signs) {
+            assert!((value / G - sign).abs() <= 1e-5, "{block:?}");
+        }
+    }
+}
