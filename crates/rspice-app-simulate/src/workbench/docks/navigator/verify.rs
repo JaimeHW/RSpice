@@ -100,7 +100,7 @@ fn plan_runs(model: &Model) -> Vec<(usize, &SimulationRun)> {
         .enumerate()
         .filter(|(_, run)| run.evidence_domain(plan_id).answers_a_plan_limit())
         .collect::<Vec<_>>();
-    runs.sort_by(|(_, left), (_, right)| right.id.cmp(&left.id));
+    runs.sort_by_key(|(_, run)| std::cmp::Reverse(run.id));
     runs
 }
 

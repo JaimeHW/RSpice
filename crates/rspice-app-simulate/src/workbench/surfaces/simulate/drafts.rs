@@ -130,14 +130,11 @@ pub(crate) fn take_focus(ui: &Ui, label: &str) -> bool {
 pub(crate) fn under_field(label: &str, reason: &str) -> String {
     const VERBS: [&str; 6] = ["must ", "is ", "needs ", "cannot ", "has ", "does "];
     let mut rest = reason.trim();
-    loop {
-        let Some(after) = rest
-            .get(..label.len())
-            .filter(|head| head.eq_ignore_ascii_case(label))
-            .map(|_| &rest[label.len()..])
-        else {
-            break;
-        };
+    while let Some(after) = rest
+        .get(..label.len())
+        .filter(|head| head.eq_ignore_ascii_case(label))
+        .map(|_| &rest[label.len()..])
+    {
         let next = if let Some(detail) = after.strip_prefix(':') {
             detail.trim_start()
         } else if let Some(spaced) = after.strip_prefix(' ')

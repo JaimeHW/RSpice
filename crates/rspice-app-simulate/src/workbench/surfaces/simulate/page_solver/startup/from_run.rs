@@ -49,7 +49,7 @@ fn kept_runs(model: &Model) -> Vec<&crate::state::SimulationRun> {
         .iter()
         .filter(|run| run.evidence_domain(plan).answers_a_plan_limit())
         .collect::<Vec<_>>();
-    runs.sort_by(|left, right| right.id.cmp(&left.id));
+    runs.sort_by_key(|run| std::cmp::Reverse(run.id));
     runs
 }
 

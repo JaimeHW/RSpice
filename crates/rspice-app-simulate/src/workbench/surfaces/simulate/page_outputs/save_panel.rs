@@ -1210,7 +1210,7 @@ fn cell_rows(
             None => cells.push((occurrence.cell().to_owned(), 1, signals)),
         }
     }
-    cells.sort_by(|left, right| left.0.to_lowercase().cmp(&right.0.to_lowercase()));
+    cells.sort_by_cached_key(|(cell, ..)| cell.to_lowercase());
     let mut rows: Vec<BlockRow> = cells
         .into_iter()
         .map(|(cell, count, signals)| {

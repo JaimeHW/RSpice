@@ -763,7 +763,7 @@ fn unnamed_measurements(model: &Model) -> Vec<(String, String)> {
             }
         }
     }
-    found.sort_by(|left, right| left.0.to_lowercase().cmp(&right.0.to_lowercase()));
+    found.sort_by_cached_key(|(name, _)| name.to_lowercase());
     found
 }
 
