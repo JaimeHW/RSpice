@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -202,6 +203,10 @@ class WorkbenchBrowser:
             arguments.extend(["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
         if self.software_webgpu:
             arguments.extend(["--enable-gpu", "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"])
+            if sys.platform == "linux":
+                # Keep the compositor on the same Vulkan driver as WebGPU.
+                # Chrome also needs a display (Xvfb in CI) to present frames.
+                arguments.extend(["--enable-features=Vulkan", "--use-vulkan=swiftshader"])
         response = self.command("POST", "/session", {"capabilities": {"alwaysMatch": {
             "browserName": "chrome", "goog:loggingPrefs": {"browser": "ALL"},
             "goog:chromeOptions": {"binary": self.browser, "args": arguments,

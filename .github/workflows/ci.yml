@@ -1129,7 +1129,7 @@ jobs:
       - name: Verify production startup and immutable worker assets
         if: ${{ !cancelled() && steps.ui-js.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_release.py --stage crates/rspice-app/web
+          xvfb-run -a python3 tools/ci/check_browser_release.py --stage crates/rspice-app/web
           --web-root "$RUNNER_TEMP/browser-stage" --software-webgpu
           --output "${{ runner.temp }}/rspice-release-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Build instrumented browser workbench
@@ -1149,28 +1149,28 @@ jobs:
       - name: Qualify browser review and recovery workflow
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_workbench.py --software-webgpu
+          xvfb-run -a python3 tools/ci/check_browser_workbench.py --software-webgpu
           --output "${{ runner.temp }}/rspice-workbench-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Exercise drawing sheet orientation and undo in Chromium
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_workbench.py --drawing-sheet --software-webgpu
+          xvfb-run -a python3 tools/ci/check_browser_workbench.py --drawing-sheet --software-webgpu
           --output "${{ runner.temp }}/rspice-drawing-sheet-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify the browser accessibility mirror
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_accessibility.py --software-webgpu
+          xvfb-run -a python3 tools/ci/check_browser_accessibility.py --software-webgpu
           --output "${{ runner.temp }}/rspice-accessibility-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify browser engine failure and retry
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_engine_recovery.py --software-webgpu
+          xvfb-run -a python3 tools/ci/check_browser_engine_recovery.py --software-webgpu
           --web-root crates/rspice-app/web
           --output "${{ runner.temp }}/rspice-engine-recovery-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify browser cancellation during engine startup
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
-          python3 tools/ci/check_browser_engine_recovery.py --software-webgpu --cancel-startup
+          xvfb-run -a python3 tools/ci/check_browser_engine_recovery.py --software-webgpu --cancel-startup
           --web-root crates/rspice-app/web
           --output "${{ runner.temp }}/rspice-engine-cancel-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Retain browser workbench evidence
