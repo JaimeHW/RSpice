@@ -173,9 +173,13 @@ impl Replay {
 
     fn frame_of(&mut self, mut input: egui::RawInput) -> egui::FullOutput {
         self.time += 0.1;
-        input
-            .events
-            .insert(0, egui::Event::ModifiersChanged(self.held));
+        // egui retains held modifiers across frames. Any event, even a
+        // redundant ModifiersChanged, asks for an immediate repaint.
+        if self.ctx.input(|state| state.modifiers) != self.held {
+            input
+                .events
+                .insert(0, egui::Event::ModifiersChanged(self.held));
+        }
         self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
