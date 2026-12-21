@@ -37,7 +37,7 @@ rspice-model-library.workspace = true
 rspice-simulation.workspace = true
 rspice-simulation-contract.workspace = true
 rspice-project = { workspace = true, optional = true }
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 log = "0.4"

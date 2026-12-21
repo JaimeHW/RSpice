@@ -50,7 +50,7 @@ web-time.workspace = true
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 unicode-normalization.workspace = true
 ropey.workspace = true
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 dirs = "7.0"
 
 [dev-dependencies]

@@ -85,7 +85,7 @@ base64 = "0.23"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 
 # egui - Commercial-grade immediate mode GUI with native wgpu rendering
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 
 # Cross-platform config directories
 dirs = "7.0"
@@ -124,7 +124,7 @@ lopdf = { version = "0.45", default-features = false }
 # Native builds expose egui's semantic tree to platform assistive technology
 # through AccessKit. Keep this target-specific: eframe's browser backend does
 # not currently publish its AccessKit tree to the DOM.
-eframe = { version = "0.35.0", default-features = false, features = ["wgpu", "persistence", "accesskit"] }
+eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "persistence", "accesskit", "links"] }
 
 # No RSpice source names `winit`; this edge exists only to turn on winit's
 # default features, which `eframe` above cannot reach: it is taken with
@@ -178,7 +178,7 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# eframe 0.35 does not bridge AccessKit into the browser DOM. Its
+# eframe 0.36 does not bridge AccessKit into the browser DOM. Its
 # web_screen_reader feature still announces egui interaction events through
 # the Web Speech API, which is the supported fallback for this backend.
 # Browser startup deliberately requires WebGPU (see `WEB_STARTUP_REQUIREMENT`
@@ -186,8 +186,8 @@ winresource = "0.1"
 # defaults, including the WebGL fallback and every native wgpu backend. Select
 # its backend-neutral integration instead and activate only wgpu's WebGPU path
 # below, so unreachable renderers cannot enter either browser image.
-eframe = { version = "0.35.0", default-features = false, features = ["wgpu_no_default_features", "persistence", "web_screen_reader"] }
-wgpu = { version = "29.0", default-features = false, features = ["webgpu"] }
+eframe = { version = "0.36.2", default-features = false, features = ["wgpu_no_default_features", "persistence", "web_screen_reader"] }
+wgpu = { version = "30.0", default-features = false, features = ["webgpu"] }
 
 # No rayon on wasm. The interactive image retains portable Verilog-A
 # artifacts and validation, while secondary-module emission and verification

@@ -28,7 +28,7 @@ rspice-hardcopy-contract.workspace = true
 rspice-hardcopy.workspace = true
 rspice-publication-contract.workspace = true
 thiserror.workspace = true
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 sha2 = "0.10"

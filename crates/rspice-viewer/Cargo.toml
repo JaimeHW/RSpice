@@ -13,13 +13,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 rspice-publication-contract.workspace = true
 rspice-fonts = { workspace = true, features = ["egui"] }
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { version = "0.35.0", default-features = false, features = ["glow"] }
+eframe = { version = "0.36.2", default-features = false, features = ["glow"] }
 wasm-bindgen = "0.2"
 # `#[wasm_bindgen] async fn hydrate_figure` expands to a wasm-bindgen-futures call.
 wasm-bindgen-futures = "0.4"

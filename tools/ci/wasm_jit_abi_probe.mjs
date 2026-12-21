@@ -61,8 +61,8 @@ export async function qualifyAbi(wasm) {
       eval_op_slice_v1: wasm.rspice_ui_wasm_jit_eval_op_slice_v1,
     },
   });
-  // Reserve scratch space through the same stack export used by the pinned
-  // wasm-bindgen 0.2.126 glue. Heap allocator export names are not stable.
+  // Reserve scratch space through the stack export used by the wasm-bindgen
+  // version in Cargo.lock. Heap allocator export names are not stable.
   // All work below is synchronous; restore the stack before yielding again.
   const frame = wasm.__wbindgen_add_to_stack_pointer(-STACK_BYTES) >>> 0;
   let checks = 0;

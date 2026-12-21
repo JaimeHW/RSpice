@@ -88,7 +88,7 @@ dependencies and `cfg(not(target_arch = "wasm32"))` code paths.
 
 Painter-backed controls publish egui widget metadata and visible keyboard focus
 indicators. Native builds enable eframe's AccessKit bridge, so the semantic
-tree reaches supported platform assistive-technology APIs. The eframe 0.35
+tree reaches supported platform assistive-technology APIs. The eframe 0.36
 browser backend does not expose that AccessKit tree through the DOM; browser
 builds therefore offer an opt-in **Speak control changes** preference backed by
 eframe's Web Speech event feedback. That spoken-event fallback is not a

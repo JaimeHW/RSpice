@@ -17,7 +17,7 @@ plot = ["dep:rspice-vocabulary", "dep:rspice-results"]
 test-support = ["dep:sha2"]
 
 [dependencies]
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 rspice-fonts = { workspace = true, features = ["bidi", "egui"] }
 serde.workspace = true
 unicode-segmentation = "1.12"

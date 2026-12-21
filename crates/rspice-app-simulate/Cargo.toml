@@ -30,7 +30,7 @@ rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "nat
 rspice-simulation-contract.workspace = true
 rspice-simulation.workspace = true
 rspice-veriloga = { path = "../rspice-veriloga", version = "0.1.0" }
-egui = { version = "0.35.0", default-features = false }
+egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 sha2 = "0.10"
