@@ -606,12 +606,14 @@ Named branches remain independent even across the same terminals. For an
 unnamed branch, reversing the two terminals reverses the reference sign.
 Use `I(name)` to measure the current of a particular named branch.
 
-**Parallel noise sources.** In DC, `white_noise` returns zero. Writing
-`I(di,d)<+white_noise(power,"Rd");` after `V(d,di)<+0;` replaces the
-short with a zero-current source on the same branch. To keep the short,
+**Parallel noise sources.** In DC and AC, `white_noise` returns zero.
+Writing `I(di,d)<+white_noise(power,"Rd");` after `V(d,di)<+0;` replaces
+the short with a zero-current source. The terminal order does not change
+the identity of the unnamed branch. During a noise analysis the flow
+source injects noise into the now open branch. To preserve the short,
 declare `branch(di,d) rd_noise;` and write `I(rd_noise)<+white_noise(power,"Rd");`.
-See [Verilog-AMS 2.4 §§4.6.4 and 5.6.1.3](https://www.vhdl.org/images/downloads/standards/v-ams/VAMS-LRM-2-4.pdf#page=121)
-and the [DC check](../rspice-core/tests/veriloga/branch_sources.rs).
+See [Verilog-AMS 2023 §§4.6.4, 5.4.1 and 5.6.1.3](https://accellera.org/images/downloads/standards/v-ams/VAMS-LRM-2023.pdf)
+and the [DC, AC and noise checks](../rspice-core/tests/veriloga/branch_sources.rs).
 
 In a runtime loop, each contribution needs a fixed target. For a given
 branch, use only potential contributions or only flow contributions in
@@ -856,6 +858,18 @@ cargo test -p rspice-veriloga --test canonical_device \
 The [BSIM4.8 compilation test](tests/bsim4_frontier.rs) looks for
 `RSPICE_BSIM4_VA` first, then `models/veriloga/bsim4.va`. With neither
 source available, the optional case returns without compiling a model.
+
+One external BSIM4.8 file (SHA-256
+`ee3d51a229d117b5f36af49b030b0053f9b8e89463459a836e7ee11e6d580ded`)
+uses [unnamed noise branches](#switch-branches-and-loops) across ideal
+drain and source shorts. This disconnects both internal terminals. The
+[optional comparison](../rspice-core/tests/veriloga/device_engine_roundtrip.rs)
+correctly fails for that source. At VGS = 0 V, VDS = 1.2 V and 27 °C the
+external file gives zero drain current and the native device gives
+182.638 pA. If your license permits editing a local copy, give each
+parallel noise contribution its own named branch. That control gives
+173.921 pA with its default nominal temperature. The original and the
+control are separate inputs. RSpice does not rewrite either file.
 
 [The audit script](../../tools/ci/veriloga_audit.py) checks the inventory by
 default. Pass `--sar PATH_TO_RSPICE` to run the full ADC deck and check all

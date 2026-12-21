@@ -111,9 +111,9 @@ fn relay_implicit_off_matches_explicit_off() {
 
 #[test]
 fn parallel_noise_current_needs_its_own_branch_to_preserve_a_short() {
-    // VAMS 2.4 §§4.6.4, 5.6.1.3. Reversing terminals still selects the
+    // VAMS 2023 §§4.6.4, 5.4.1, 5.6.1.3. Reversing terminals still selects the
     // same unnamed branch. Even a zero-valued flow replaces the short.
-    for (target, volts) in [("di,d", 0.), ("parallel", 1.2)] {
+    for (target, volts) in [("di,d", 0.), ("d,di", 0.), ("parallel", 1.2)] {
         let source = format!(
             "module dut(d); inout d; electrical d,di; branch(di,d) parallel;
             analog begin
@@ -126,6 +126,27 @@ fn parallel_noise_current_needs_its_own_branch_to_preserve_a_short() {
         let op = Engine::default().run_dc_op(&netlist).unwrap();
         close(op.try_voltage_named("X1.di").unwrap(), volts);
         close(op.branch_current_named("Vd").unwrap(), -1e-3 * volts);
+
+        // The 1 kΩ feed makes the same branch choice visible in AC and
+        // noise. The internal 1 mS contribution has no thermal source.
+        // With the short intact the named noise source is bypassed and
+        // the feed's voltage noise is divided by two.
+        let (_files, loaded) = deck(&source, "X1 p dut", PULLUP);
+        let thermal = 4.0 * rspice_core::constants::K_BOLTZMANN * 300.15 * 1e3;
+        let (gain, density) = if target == "parallel" {
+            (0.5, thermal / 4.0)
+        } else {
+            (1.0, thermal + 1e-22 * 1e6)
+        };
+        ac(&loaded, gain);
+        let engine = Engine::default();
+        let node = engine
+            .build_circuit(&loaded)
+            .unwrap()
+            .get_node_by_name("p")
+            .unwrap();
+        let noise = engine.run_noise(&loaded, node, &[1e3], 300.15).unwrap();
+        close(noise[0].output_noise_density / density, 1.0);
     }
 }
 
