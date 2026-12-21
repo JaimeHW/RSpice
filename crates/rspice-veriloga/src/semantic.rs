@@ -12507,9 +12507,12 @@ impl SemanticAnalyzer {
                 left && right && operands
             }
             Expression::Conditional(conditional) => {
-                conditional.operands().fold(true, |valid, operand| {
-                    validate_child(self, operand) && valid
-                })
+                // Visit every child so a failure does not hide later diagnostics.
+                let mut valid = true;
+                for operand in conditional.operands() {
+                    valid &= validate_child(self, operand);
+                }
+                valid
             }
             Expression::Call(call) => {
                 let expected_arity = match call.name.as_str() {
@@ -12538,9 +12541,11 @@ impl SemanticAnalyzer {
                     );
                     return false;
                 }
-                call.args.iter().fold(true, |valid, argument| {
-                    validate_child(self, argument) && valid
-                })
+                let mut valid = true;
+                for argument in &call.args {
+                    valid &= validate_child(self, argument);
+                }
+                valid
             }
             Expression::StringLit(string) => {
                 self.record_error_at(

@@ -815,7 +815,7 @@ impl DeviceIR {
         // walk of the map would number the slots of one module differently on
         // every process — and hand the bytecode a different program each time.
         let mut layouts: Vec<_> = module.arrays.iter().collect();
-        layouts.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        layouts.sort_unstable_by_key(|(name, _)| *name);
         for (name, layout) in layouts {
             ir.arrays.push(ArrayDef {
                 name: name.clone(),

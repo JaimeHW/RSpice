@@ -1394,7 +1394,7 @@ impl HirModel {
         }
 
         let mut arrays: Vec<_> = module.arrays.iter().collect();
-        arrays.sort_by(|(left_name, _), (right_name, _)| left_name.cmp(right_name));
+        arrays.sort_by_key(|(name, _)| *name);
         let arrays = arrays
             .into_iter()
             .enumerate()

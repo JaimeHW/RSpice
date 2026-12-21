@@ -3991,10 +3991,10 @@ impl SsaBuilder {
         for pred in &preds {
             let block_index = usize::from(*pred);
             match &mut self.blocks[block_index].terminator {
-                CfgTerminator::Jump { target, args } if *target == block => {
-                    if position < args.len() {
-                        args.remove(position);
-                    }
+                CfgTerminator::Jump { target, args }
+                    if *target == block && position < args.len() =>
+                {
+                    args.remove(position);
                 }
                 CfgTerminator::Branch {
                     then_target,

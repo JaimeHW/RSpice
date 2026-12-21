@@ -101,7 +101,7 @@ pub(crate) fn elaborate_executable_module<'a>(
     // Upward and sibling requests must be known before their targets allocate
     // branches and boundary-current identities, regardless of traversal order.
     let mut occurrences: Vec<_> = elaborator.shared_occurrences.iter().collect();
-    occurrences.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    occurrences.sort_unstable_by_key(|(path, _)| *path);
     for (path, occurrence) in occurrences {
         let inventory = super::flow_probes::hierarchy_branches(&occurrence.analyzed);
         elaborator
@@ -1132,7 +1132,7 @@ impl<'a> HierarchyElaborator<'a> {
         // while relocating both the semantic layout and its numeric slots.
         // Sort maps before allocating names to keep artifact identities stable.
         let mut child_arrays: Vec<_> = child.arrays.iter().collect();
-        child_arrays.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        child_arrays.sort_unstable_by_key(|(name, _)| *name);
         let mut array_slots = HashMap::new();
         for (name, array) in child_arrays {
             let (mapped_name, names) = loop {

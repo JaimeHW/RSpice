@@ -640,10 +640,8 @@ pub fn resolve_declared_parameters(
 fn named_parameters(expression: &crate::ast::Expression, names: &mut Vec<smol_str::SmolStr>) {
     use crate::ast::Expression;
     match expression {
-        Expression::Identifier(identifier) => {
-            if !names.contains(&identifier.name) {
-                names.push(identifier.name.clone());
-            }
+        Expression::Identifier(identifier) if !names.contains(&identifier.name) => {
+            names.push(identifier.name.clone());
         }
         Expression::Binary(binary) => {
             named_parameters(&binary.left, names);
