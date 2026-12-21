@@ -45,6 +45,7 @@ use rspice_core::device::veriloga_builtins::{
     GeneratedEvaluationError, GeneratedSimulationParameters, builtins,
 };
 use rspice_core::solver::{ComplexMatrix, StaticMatrix};
+use serde::Serialize;
 
 /// Format version of a captured record set.
 ///
@@ -84,8 +85,9 @@ const PROBE_BRANCH_SCALE: Value = 1.0;
 /// the smallest step that avoids truncation, and both appear in the same
 /// matrix. Each entry is therefore judged on whichever adjacent pair of these
 /// agrees best, which is a cheap stand-in for Ridders' method and costs one
-/// extra sweep.
-const AUDIT_STEP_LADDER: [Value; 3] = [1.0e-3, 5.0e-4, 2.5e-4];
+/// extra sweep. Include the outer point at 2h first. Adjacent rungs
+/// share both of their inner samples with the next outer pair.
+const AUDIT_OFFSETS: [Value; 4] = [2.0e-3, 1.0e-3, 5.0e-4, 2.5e-4];
 
 /// Agreement between adjacent steps, relative to the entry scale, below which
 /// the difference is treated as converged and the stamp is judged tightly.
@@ -390,7 +392,7 @@ pub fn structural_defects(
 /// The same shape serves the conduction Jacobian and the reactive block: both
 /// are a matrix the device stamped, held against a numerical derivative of a
 /// quantity recovered from the device's own residual.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct StampAuditEntry {
     pub row: u32,
     pub col: u32,
@@ -398,6 +400,8 @@ pub struct StampAuditEntry {
     pub stamped: Value,
     /// Best fourth-order central difference found on the step ladder.
     pub numeric: Value,
+    /// Perturbation h of the selected central estimate.
+    pub step: Option<Value>,
     /// How much the best-agreeing pair of steps disagreed, relative.
     ///
     /// This is the oracle's own error bar. Demanding that `stamped` match
@@ -423,7 +427,9 @@ impl StampAuditEntry {
     /// slope discontinuity agree with each other beautifully and converge on the
     /// average of two slopes, neither of which the stamp is obliged to report.
     pub fn converged(&self) -> bool {
-        !self.discontinuous && self.uncertainty <= AUDIT_CONVERGENCE_TOLERANCE
+        self.stamped.is_finite()
+            && !self.discontinuous
+            && self.uncertainty <= AUDIT_CONVERGENCE_TOLERANCE
     }
 
     /// Whether the difference is too imprecise to say anything at all.
@@ -468,9 +474,28 @@ pub struct StampAudit {
     /// model rather than being a universal constant that would be meaningless
     /// across a resistor and a power MOSFET.
     pub significance_floor: Value,
+    probes: ProbeGrid,
 }
 
 impl StampAudit {
+    /// Reuse the actual samples, including refusals, for the requested cell.
+    pub fn diagnostics(&self, entry: &StampAuditEntry) -> CellDiagnostics {
+        let row = entry.row as usize;
+        let [negative, positive] = &self.probes.columns[entry.col as usize];
+        let center = self.probes.center[row];
+        let recovery = self.probes.recovery.get(row).copied();
+        let resolved = recovery.is_none_or(|check| check.resolved);
+        let side = |samples: &[Sample]| {
+            SideDiagnostics::measure(samples, row, center, self.significance_floor, resolved)
+        };
+        CellDiagnostics {
+            center,
+            recovery,
+            negative: side(negative),
+            positive: side(positive),
+        }
+    }
+
     /// Entries the difference resolved tightly.
     pub fn checked(&self) -> impl Iterator<Item = &StampAuditEntry> {
         self.entries.iter().filter(|entry| entry.converged())
@@ -492,7 +517,11 @@ impl StampAudit {
         let mut significant: Vec<StampAuditEntry> = self
             .entries
             .iter()
-            .filter(|entry| entry.unverifiable() && entry.stamped.abs() > self.significance_floor)
+            .filter(|entry| {
+                entry.stamped.is_finite()
+                    && entry.unverifiable()
+                    && entry.stamped.abs() > self.significance_floor
+            })
             .copied()
             .collect();
         significant.sort_by(|left, right| right.stamped.abs().total_cmp(&left.stamped.abs()));
@@ -523,10 +552,15 @@ impl StampAudit {
     /// against the floor they are what the floor exists to describe.
     pub fn failures(&self, base: Value) -> Vec<StampAuditEntry> {
         let mut failures: Vec<StampAuditEntry> = self
-            .comparable()
+            .entries
+            .iter()
             .copied()
-            .filter(|entry| entry.significant(self.significance_floor))
-            .filter(|entry| entry.relative_error > entry.required_tolerance(base))
+            .filter(|entry| {
+                !entry.stamped.is_finite()
+                    || (!entry.unverifiable()
+                        && entry.significant(self.significance_floor)
+                        && entry.relative_error > entry.required_tolerance(base))
+            })
             .collect();
         failures.sort_by(|left, right| right.relative_error.total_cmp(&left.relative_error));
         failures
@@ -813,29 +847,28 @@ impl GoldenHarness {
     pub fn jacobian_audit(&mut self, unknowns: &[Value]) -> Result<StampAudit, GoldenError> {
         let (stamped, _) = self.stamp_dense(unknowns)?;
 
-        let mut ladder = Vec::with_capacity(AUDIT_STEP_LADDER.len());
-        for step in AUDIT_STEP_LADDER {
-            ladder.push(self.difference_jacobian(unknowns, step)?);
-        }
-
-        Ok(self.audit_electrical_columns(stamped, &ladder))
+        let center = self.device_currents(unknowns)?;
+        let probes = ProbeGrid::measure(
+            unknowns,
+            center,
+            self.node_count,
+            &self.private_states.clone(),
+            |point| self.device_currents(point),
+        )?;
+        Ok(self.audit_electrical_columns(stamped, probes))
     }
 
-    /// Hold `stamped` against `ladder` over the electrical columns alone. A
+    /// Hold `stamped` against the probe ladder over the electrical columns alone. A
     /// private state is never perturbed, so its column has no difference to be
     /// held against and takes no part in the block's scale either.
-    fn audit_electrical_columns(
-        &self,
-        mut stamped: Vec<Value>,
-        ladder: &[DifferenceRung],
-    ) -> StampAudit {
+    fn audit_electrical_columns(&self, mut stamped: Vec<Value>, probes: ProbeGrid) -> StampAudit {
         let size = self.size();
         for row in 0..size {
             for &col in &self.private_states {
                 stamped[row * size + col] = 0.0;
             }
         }
-        let mut audit = audit_against_ladder(self.model_name, size, &stamped, ladder);
+        let mut audit = probes.audit(self.model_name, &stamped);
         audit
             .entries
             .retain(|entry| !self.private_states.contains(&(entry.col as usize)));
@@ -887,36 +920,20 @@ impl GoldenHarness {
         // entirely, recovers exactly zero twice, and would hold the stamp
         // against a derivative of nothing. So the coarser recovery's own
         // rounding has to sit inside the same tolerance.
-        let linear: Vec<bool> = (0..size)
+        let mut probes = ProbeGrid::measure(
+            unknowns,
+            fine,
+            self.node_count,
+            &self.private_states.clone(),
+            |point| self.device_charges(point, fine_scale),
+        )?;
+        probes.recovery = (0..size)
             .map(|row| {
-                let (left, right) = (coarse[row], fine[row]);
-                let scale = magnitude_scale(left, right, charge_floor.max(AUDIT_ABSOLUTE_FLOOR));
-                left.is_finite()
-                    && right.is_finite()
-                    && (left - right).abs() / scale <= CHARGE_LINEARITY_TOLERANCE
-                    && rounding[row] / scale <= CHARGE_LINEARITY_TOLERANCE
+                ChargeRecovery::check(coarse[row], probes.center[row], rounding[row], charge_floor)
             })
             .collect();
 
-        let mut ladder = Vec::with_capacity(AUDIT_STEP_LADDER.len());
-        for step in AUDIT_STEP_LADDER {
-            ladder.push(self.difference_charges(unknowns, step, fine_scale)?);
-        }
-
-        let mut audit = self.audit_electrical_columns(stamped, &ladder);
-
-        // A row whose charge could not be recovered has no oracle at all. Its
-        // entries are blanked rather than compared, which reports them through
-        // `unverified_significant` as the coverage gaps they are instead of
-        // manufacturing failures against a meaningless number.
-        for entry in &mut audit.entries {
-            if !linear[entry.row as usize] {
-                entry.numeric = Value::NAN;
-                entry.uncertainty = Value::INFINITY;
-                entry.relative_error = 0.0;
-            }
-        }
-        Ok(audit)
+        Ok(self.audit_electrical_columns(stamped, probes))
     }
 
     /// The charge the device stores at `unknowns`, at the oracle's own scale.
@@ -991,115 +1008,6 @@ impl GoldenHarness {
             None => GeneratedDdtCoefficients::inactive(),
         };
         self.instance.set_timepoint(0.0, 0.0, coefficients);
-    }
-
-    /// Fourth-order central difference of the current vector, dense row-major.
-    ///
-    /// `(-f(x+2h) + 8f(x+h) - 8f(x-h) + f(x-2h)) / (12h)`, with `h` scaled to
-    /// the operand so a millivolt node and a microamp branch get steps of
-    /// comparable relative size.
-    fn difference_jacobian(
-        &mut self,
-        unknowns: &[Value],
-        relative_step: Value,
-    ) -> Result<DifferenceRung, GoldenError> {
-        let size = self.size();
-        let mut jacobian = vec![0.0; size * size];
-        let mut asymmetry = vec![0.0; size * size];
-        let mut perturbed = unknowns.to_vec();
-
-        for col in 0..size {
-            if self.private_states.contains(&col) {
-                continue;
-            }
-            let scale = if col < self.node_count {
-                unknowns[col].abs().max(1.0)
-            } else {
-                unknowns[col].abs().max(PROBE_BRANCH_SCALE)
-            };
-            let step = relative_step * scale;
-
-            let mut sampled = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-            for (slot, multiple) in [-2.0, -1.0, 1.0, 2.0].into_iter().enumerate() {
-                perturbed[col] = unknowns[col] + multiple * step;
-                sampled[slot] = perturbed_sample(self.device_currents(&perturbed), size)?;
-            }
-            perturbed[col] = unknowns[col];
-
-            for row in 0..size {
-                jacobian[row * size + col] = (-sampled[3][row] + 8.0 * sampled[2][row]
-                    - 8.0 * sampled[1][row]
-                    + sampled[0][row])
-                    / (12.0 * step);
-                asymmetry[row * size + col] = one_sided_gap(
-                    [
-                        sampled[0][row],
-                        sampled[1][row],
-                        sampled[2][row],
-                        sampled[3][row],
-                    ],
-                    step,
-                );
-            }
-        }
-
-        Ok(DifferenceRung {
-            derivative: jacobian,
-            asymmetry,
-        })
-    }
-
-    /// The same fourth-order rule applied to the recovered charge vector.
-    fn difference_charges(
-        &mut self,
-        unknowns: &[Value],
-        relative_step: Value,
-        scale: Value,
-    ) -> Result<DifferenceRung, GoldenError> {
-        let size = self.size();
-        let mut derivatives = vec![0.0; size * size];
-        let mut asymmetry = vec![0.0; size * size];
-        let mut perturbed = unknowns.to_vec();
-
-        for col in 0..size {
-            if self.private_states.contains(&col) {
-                continue;
-            }
-            let operand_scale = if col < self.node_count {
-                unknowns[col].abs().max(1.0)
-            } else {
-                unknowns[col].abs().max(PROBE_BRANCH_SCALE)
-            };
-            let step = relative_step * operand_scale;
-
-            let mut sampled = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-            for (slot, multiple) in [-2.0, -1.0, 1.0, 2.0].into_iter().enumerate() {
-                perturbed[col] = unknowns[col] + multiple * step;
-                sampled[slot] = perturbed_sample(self.device_charges(&perturbed, scale), size)?;
-            }
-            perturbed[col] = unknowns[col];
-
-            for row in 0..size {
-                derivatives[row * size + col] = (-sampled[3][row] + 8.0 * sampled[2][row]
-                    - 8.0 * sampled[1][row]
-                    + sampled[0][row])
-                    / (12.0 * step);
-                asymmetry[row * size + col] = one_sided_gap(
-                    [
-                        sampled[0][row],
-                        sampled[1][row],
-                        sampled[2][row],
-                        sampled[3][row],
-                    ],
-                    step,
-                );
-            }
-        }
-
-        Ok(DifferenceRung {
-            derivative: derivatives,
-            asymmetry,
-        })
     }
 
     /// Stamp at `unknowns` with simulation parameters of the caller's choosing.
@@ -1236,7 +1144,6 @@ impl GoldenHarness {
     }
 }
 
-/// Larger of two magnitudes, floored at the block-derived significance level.
 /// Hold a stamped block against a ladder of numerical estimates of it.
 ///
 /// Shared by both oracles because the judgement is the same one in both cases:
@@ -1267,23 +1174,31 @@ fn audit_against_ladder(
             // Best-agreeing adjacent pair on the ladder. The finer member is the
             // estimate, because within a converged pair it carries the smaller
             // truncation error.
-            let mut best: Option<(Value, Value)> = None;
+            let mut best: Option<(Value, Value, Value)> = None;
             for window in ladder.windows(2) {
                 let (coarser, finer) = (window[0].derivative[index], window[1].derivative[index]);
                 if !coarser.is_finite() || !finer.is_finite() {
                     continue;
                 }
                 let disagreement = (coarser - finer).abs() / magnitude_scale(coarser, finer, floor);
-                if best.is_none_or(|(worst, _)| disagreement < worst) {
-                    best = Some((disagreement, finer));
+                if best.is_none_or(|(worst, ..)| disagreement < worst) {
+                    best = Some((disagreement, finer, window[1].steps[col]));
                 }
             }
 
-            let (uncertainty, numeric) = best.unwrap_or((Value::INFINITY, Value::NAN));
+            // Two outer rungs can agree perfectly even if the inner
+            // sample enters a forbidden domain. Never certify that cell.
+            if ladder
+                .last()
+                .is_some_and(|r| !r.derivative[index].is_finite())
+            {
+                best = None;
+            }
+            let (uncertainty, numeric, _) = best.unwrap_or((Value::INFINITY, Value::NAN, 0.0));
             let relative_error = if numeric.is_finite() {
                 (stamped_value - numeric).abs() / magnitude_scale(stamped_value, numeric, floor)
             } else {
-                0.0
+                Value::NAN
             };
 
             // A kink shows up as a one-sided disagreement that is both large
@@ -1305,6 +1220,7 @@ fn audit_against_ladder(
                 row: row as u32,
                 col: col as u32,
                 stamped: stamped_value,
+                step: best.map(|(_, _, step)| step),
                 numeric,
                 uncertainty,
                 relative_error,
@@ -1317,6 +1233,7 @@ fn audit_against_ladder(
         model_name,
         entries,
         significance_floor: floor,
+        probes: ProbeGrid::default(),
     }
 }
 
@@ -1324,21 +1241,239 @@ fn magnitude_scale(left: Value, right: Value, floor: Value) -> Value {
     left.abs().max(right.abs()).max(floor)
 }
 
-/// A sample the difference took at a perturbed point, with a refusal to stamp
-/// a non-finite value there read as a sample that says nothing.
-///
-/// A model may be defined over less than the whole space a step crosses: one
-/// that returns NaN under reverse bias is refused at every step that reaches
-/// it. That leaves the column's derivative unknown, not the stamp wrong, so
-/// its entries come out unverifiable and count as coverage gaps. Any other
-/// failure is still an error.
-fn perturbed_sample(
-    sample: Result<Vec<Value>, GoldenError>,
-    size: usize,
-) -> Result<Vec<Value>, GoldenError> {
-    match sample {
-        Err(GoldenError::NonFinite { .. }) => Ok(vec![Value::NAN; size]),
-        other => other,
+/// What the two companion scales could recover at the reference bias.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ChargeRecovery {
+    pub companion_scales: [Value; 2],
+    pub coarse: Value,
+    pub fine: Value,
+    pub rounding: Value,
+    pub scale: Value,
+    pub resolved: bool,
+}
+
+impl ChargeRecovery {
+    fn check(coarse: Value, fine: Value, rounding: Value, floor: Value) -> Self {
+        let scale = magnitude_scale(coarse, fine, floor.max(AUDIT_ABSOLUTE_FLOOR));
+        let resolved = coarse.is_finite()
+            && fine.is_finite()
+            && (coarse - fine).abs() / scale <= CHARGE_LINEARITY_TOLERANCE
+            && rounding / scale <= CHARGE_LINEARITY_TOLERANCE;
+        Self {
+            companion_scales: CHARGE_RECOVERY_SCALES,
+            coarse,
+            fine,
+            rounding,
+            scale,
+            resolved,
+        }
+    }
+}
+
+/// One perturbation produces all rows. A non-finite model contribution
+/// invalidates this sample only. Other errors must abort the measurement.
+#[derive(Debug, Clone, PartialEq)]
+struct Sample {
+    offset: Value,
+    rows: Vec<Value>,
+    refusal: Option<String>,
+}
+
+impl Sample {
+    fn new(
+        offset: Value,
+        result: Result<Vec<Value>, GoldenError>,
+        size: usize,
+    ) -> Result<Self, GoldenError> {
+        let (rows, refusal) = match result {
+            Err(GoldenError::NonFinite { detail, .. }) => (vec![Value::NAN; size], Some(detail)),
+            other => (other?, None),
+        };
+        Ok(Self {
+            offset,
+            rows,
+            refusal,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ProbeGrid {
+    center: Vec<Value>,
+    columns: Vec<[Vec<Sample>; 2]>,
+    recovery: Vec<ChargeRecovery>,
+}
+
+impl ProbeGrid {
+    fn measure(
+        point: &[Value],
+        center: Vec<Value>,
+        node_count: usize,
+        held: &[usize],
+        mut evaluate: impl FnMut(&[Value]) -> Result<Vec<Value>, GoldenError>,
+    ) -> Result<Self, GoldenError> {
+        let mut moved = point.to_vec();
+        let mut columns = Vec::with_capacity(point.len());
+        for (col, &value) in point.iter().enumerate() {
+            let scale = value.abs().max(if col < node_count {
+                1.0
+            } else {
+                PROBE_BRANCH_SCALE
+            });
+            let mut pair = [Vec::new(), Vec::new()];
+            if !held.contains(&col) {
+                for (sign, samples) in [-1.0, 1.0].into_iter().zip(&mut pair) {
+                    samples.reserve(AUDIT_OFFSETS.len());
+                    for relative in AUDIT_OFFSETS {
+                        let offset = sign * scale * relative;
+                        moved[col] = value + offset;
+                        samples.push(Sample::new(offset, evaluate(&moved), point.len())?);
+                    }
+                }
+                moved[col] = value;
+            }
+            columns.push(pair);
+        }
+        Ok(Self {
+            center,
+            columns,
+            recovery: Vec::new(),
+        })
+    }
+
+    fn audit(self, model_name: &'static str, stamped: &[Value]) -> StampAudit {
+        let mut audit =
+            audit_against_ladder(model_name, self.columns.len(), stamped, &self.ladder());
+        // A row lost to cancellation at both scales has no oracle. A zero
+        // derivative in that row cannot certify even a matching zero stamp.
+        for entry in &mut audit.entries {
+            if self
+                .recovery
+                .get(entry.row as usize)
+                .is_some_and(|check| !check.resolved)
+            {
+                entry.step = None;
+                entry.numeric = Value::NAN;
+                entry.uncertainty = Value::INFINITY;
+                entry.relative_error = Value::NAN;
+            }
+        }
+        audit.probes = self;
+        audit
+    }
+
+    /// The same fourth-order central rule for current and charge, with the
+    /// signed offsets shared between rungs and retained for later inspection.
+    fn ladder(&self) -> Vec<DifferenceRung> {
+        let n = self.columns.len();
+        (1..AUDIT_OFFSETS.len())
+            .map(|k| {
+                let mut rung = DifferenceRung {
+                    steps: vec![0.0; n],
+                    derivative: vec![0.0; n * n],
+                    asymmetry: vec![0.0; n * n],
+                };
+                for (col, [left, right]) in self.columns.iter().enumerate() {
+                    if left.is_empty() {
+                        continue;
+                    }
+                    let h = right[k].offset;
+                    rung.steps[col] = h;
+                    for row in 0..n {
+                        let samples = [
+                            left[k - 1].rows[row],
+                            left[k].rows[row],
+                            right[k].rows[row],
+                            right[k - 1].rows[row],
+                        ];
+                        let i = row * n + col;
+                        // Subtract mirrored samples before scaling. A
+                        // constant offset then cancels exactly, even for a
+                        // small charge beside a large common-mode current.
+                        rung.derivative[i] = (8.0 * (samples[2] - samples[1])
+                            - (samples[3] - samples[0]))
+                            / (12.0 * h);
+                        rung.asymmetry[i] = one_sided_gap(samples, h);
+                    }
+                }
+                rung
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CellDiagnostics {
+    pub center: Value,
+    pub recovery: Option<ChargeRecovery>,
+    pub negative: SideDiagnostics,
+    pub positive: SideDiagnostics,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SideDiagnostics {
+    /// Signed offset and sampled residual or charge. Missing values are null.
+    pub samples: Vec<(Value, Option<Value>)>,
+    pub finite_range: Option<[Value; 2]>,
+    pub first_nonfinite: Option<(Value, String)>,
+    pub slope: Option<Value>,
+    pub relative_uncertainty: Option<Value>,
+    pub converged: bool,
+}
+
+impl SideDiagnostics {
+    fn measure(
+        samples: &[Sample],
+        row: usize,
+        center: Value,
+        floor: Value,
+        resolved: bool,
+    ) -> Self {
+        let mut finite_range: Option<[Value; 2]> = None;
+        let mut first_nonfinite = None;
+        let values = samples
+            .iter()
+            .map(|sample| {
+                let value = sample.rows[row];
+                if value.is_finite() {
+                    let [lo, hi] = finite_range.get_or_insert([value, value]);
+                    *lo = lo.min(value);
+                    *hi = hi.max(value);
+                } else if first_nonfinite.is_none() {
+                    let reason = sample
+                        .refusal
+                        .clone()
+                        .unwrap_or_else(|| format!("row {row}: {value}"));
+                    first_nonfinite = Some((sample.offset, reason));
+                }
+                (sample.offset, value.is_finite().then_some(value))
+            })
+            .collect();
+
+        // Second-order one-sided rule based at the probe itself. Use the
+        // finest adjacent pair: a finite outer region must not certify a side
+        // whose closest samples are undefined. These slopes never change the
+        // central oracle's judgement or turn a coverage gap into a pass.
+        let mut slopes = samples.windows(2).rev().map(|pair| {
+            let [outer, inner] = [&pair[0], &pair[1]];
+            let slope = (4.0 * (inner.rows[row] - center) - (outer.rows[row] - center))
+                / (2.0 * inner.offset);
+            slope.is_finite().then_some(slope)
+        });
+        let slope = slopes.next().flatten();
+        let relative_uncertainty = slope
+            .zip(slopes.next().flatten())
+            .map(|(fine, coarse)| (fine - coarse).abs() / magnitude_scale(fine, coarse, floor));
+        let converged = resolved
+            && relative_uncertainty.is_some_and(|spread| spread <= AUDIT_CONVERGENCE_TOLERANCE);
+        Self {
+            samples: values,
+            finite_range,
+            first_nonfinite,
+            slope,
+            relative_uncertainty,
+            converged,
+        }
     }
 }
 
@@ -1381,6 +1516,7 @@ fn solve_dense(matrix: &mut [Value], mut rhs: Vec<Value>, size: usize) -> Option
 /// One step of the ladder: the derivative it estimates, and how much the two
 /// sides of the probe point disagreed while estimating it.
 struct DifferenceRung {
+    steps: Vec<Value>,
     derivative: Vec<Value>,
     asymmetry: Vec<Value>,
 }
@@ -1586,10 +1722,128 @@ mod tests {
         }
     }
 
+    #[test]
+    fn smooth_matrix_rejects_wrong_sign_scale_and_cell_for_current_and_charge() {
+        let point = [2.0, -0.25];
+        for unit in [1.0, 1e-15] {
+            let evaluate = |x: &[Value]| vec![unit * (x[0] * x[0] + 3.0 * x[1]), unit * x[0]];
+            let mut calls = 0;
+            let grid = ProbeGrid::measure(&point, evaluate(&point), 2, &[], |p| {
+                calls += 1;
+                Ok(evaluate(p))
+            })
+            .unwrap();
+            assert_eq!(calls, 16, "two columns, four offsets, two sides");
+            let stamped = [4.0 * unit, 3.0 * unit, unit, 0.0];
+            let audit = grid.clone().audit("smooth", &stamped);
+            assert!(audit.failures(1e-5).is_empty());
+            assert_eq!(audit.checked().count(), 4);
+            let cell = audit.diagnostics(&audit.entries[0]);
+            for side in [cell.negative, cell.positive] {
+                assert!(side.converged);
+                assert!((side.slope.unwrap() / unit - 4.0).abs() < 1e-9);
+                assert_eq!(side.samples[0].0.abs(), 4e-3);
+            }
+            for wrong in [-unit, 1.01 * unit, Value::NAN, Value::INFINITY] {
+                let mut mutated = stamped;
+                mutated[2] = wrong;
+                let bad = grid.clone().audit("wrong stamp", &mutated).failures(1e-3);
+                assert_eq!(bad.len(), 1);
+                assert_eq!((bad[0].row, bad[0].col), (1, 0));
+            }
+            let mut moved = stamped;
+            moved.swap(1, 3);
+            assert_eq!(grid.audit("wrong cell", &moved).failures(1e-3).len(), 2);
+        }
+    }
+
+    #[test]
+    fn unresolved_samples_preserve_each_sides_domain_and_refusal() {
+        for invalid_both in [false, true] {
+            let grid = ProbeGrid::measure(&[0.0], vec![0.0], 1, &[], |p| {
+                if p[0] < 0.0 {
+                    return Err(GoldenError::NonFinite {
+                        model_name: "restricted".into(),
+                        detail: "sqrt(x)".into(),
+                    });
+                }
+                Ok(vec![if invalid_both { Value::NAN } else { 2.0 * p[0] }])
+            })
+            .unwrap();
+            let audit = grid.audit("restricted", &[2.0]);
+            assert_eq!(audit.unverified_significant().len(), 1);
+            let CellDiagnostics {
+                negative, positive, ..
+            } = audit.diagnostics(&audit.entries[0]);
+            assert_eq!(negative.first_nonfinite, Some((-2e-3, "sqrt(x)".into())));
+            assert!(negative.finite_range.is_none());
+            assert!(!negative.converged);
+            assert_eq!(positive.converged, !invalid_both);
+            if invalid_both {
+                assert!(positive.first_nonfinite.is_some());
+                assert!(positive.slope.is_none());
+            } else {
+                assert_eq!(positive.slope, Some(2.0));
+                assert_eq!(positive.finite_range, Some([5e-4, 4e-3]));
+            }
+        }
+    }
+
+    #[test]
+    fn agreement_farther_out_cannot_hide_an_invalid_inner_sample() {
+        let grid = ProbeGrid::measure(&[0.0], vec![0.0], 1, &[], |p| {
+            Ok(vec![if p[0] > 0.0 && p[0] < 4e-4 {
+                Value::NAN
+            } else {
+                p[0]
+            }])
+        })
+        .unwrap();
+        let audit = grid.audit("invalid inner", &[1.0]);
+        assert_eq!(audit.unverified_significant().len(), 1);
+        let cell = audit.diagnostics(&audit.entries[0]);
+        assert!(!cell.positive.converged && cell.negative.converged);
+    }
+
+    #[test]
+    fn distinct_one_sided_limits_do_not_certify_a_central_derivative() {
+        let grid = ProbeGrid::measure(&[0.0], vec![0.0], 1, &[], |p| Ok(vec![p[0].abs()])).unwrap();
+        let audit = grid.audit("absolute", &[1.0]);
+        assert!(audit.entries[0].discontinuous);
+        let CellDiagnostics {
+            negative, positive, ..
+        } = audit.diagnostics(&audit.entries[0]);
+        assert!(negative.converged && positive.converged);
+        assert_eq!((negative.slope, positive.slope), (Some(-1.0), Some(1.0)));
+    }
+
+    #[test]
+    fn two_masked_zero_charges_are_no_evidence_of_convergence() {
+        let shunt: Value = 1e40;
+        let [a, b] = CHARGE_RECOVERY_SCALES;
+        let charge = |x: Value, k: Value| ((shunt + k * x * 1e-15) - shunt) / k;
+        let mut grid = ProbeGrid::measure(&[1.0], vec![charge(1.0, b)], 1, &[], |p| {
+            Ok(vec![charge(p[0], b)])
+        })
+        .unwrap();
+        grid.recovery.push(ChargeRecovery::check(
+            charge(1.0, a),
+            charge(1.0, b),
+            Value::EPSILON * shunt / a,
+            0.0,
+        ));
+        let audit = grid.audit("masked", &[1e-15]);
+        assert_eq!(audit.unverified_significant().len(), 1);
+        let cell = audit.diagnostics(&audit.entries[0]);
+        assert!(!cell.recovery.unwrap().resolved);
+        assert!(!cell.negative.converged && !cell.positive.converged);
+    }
+
     /// Build a one-entry ladder by hand: the same derivative at every step, with
     /// the one-sided gap shrinking or holding as the caller dictates.
     fn rung(derivative: Value, asymmetry: Value) -> DifferenceRung {
         DifferenceRung {
+            steps: vec![1.0],
             derivative: vec![derivative],
             asymmetry: vec![asymmetry],
         }
@@ -1685,6 +1939,7 @@ mod tests {
             row: 0,
             col: 0,
             stamped,
+            step: None,
             numeric,
             uncertainty,
             relative_error: (stamped - numeric).abs() / stamped.abs().max(numeric.abs()).max(1e-30),
@@ -1697,6 +1952,7 @@ mod tests {
         let audit = StampAudit {
             model_name: "fixture",
             significance_floor: 1.0e-9,
+            probes: ProbeGrid::default(),
             entries: vec![entry(1.0, 1.0, 0.0), entry(1.0, 9.0e9, Value::INFINITY)],
         };
         assert_eq!(audit.checked().count(), 1);
@@ -1711,6 +1967,7 @@ mod tests {
         let audit = StampAudit {
             model_name: "fixture",
             significance_floor: 1.0e-9,
+            probes: ProbeGrid::default(),
             entries: vec![entry(1.0e-18, Value::NAN, Value::INFINITY)],
         };
         assert!(audit.unverified_significant().is_empty());
@@ -1814,13 +2071,14 @@ mod tests {
         let refused = harness.evaluation_error(GeneratedEvaluationError::NonFiniteContribution {
             target: "right-hand side",
         });
-        let sample = perturbed_sample(Err(refused), 3).unwrap();
-        assert_eq!(sample.len(), 3);
-        assert!(sample.iter().all(|value| value.is_nan()));
+        let sample = Sample::new(-1e-3, Err(refused), 3).unwrap();
+        assert_eq!(sample.rows.len(), 3);
+        assert!(sample.rows.iter().all(|value| value.is_nan()));
+        assert!(sample.refusal.unwrap().contains("right-hand side"));
 
         let failed = harness.evaluation_error(GeneratedEvaluationError::DiscontinuityDegree);
         assert!(matches!(
-            perturbed_sample(Err(failed), 3),
+            Sample::new(1e-3, Err(failed), 3),
             Err(GoldenError::Evaluation { .. })
         ));
     }
