@@ -18,7 +18,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -702,7 +701,7 @@ impl GeneratedDeckBuild {
 /// removes, adds or replaces counts its longer side. Made away from the
 /// frame; a diff that would take long is cut short and counted roughly.
 fn changed_lines(before: &str, after: &str) -> usize {
-    let mut config = similar::TextDiff::configure();
+    let config = &mut similar::TextDiff::configure();
     #[cfg(not(target_arch = "wasm32"))]
     config.deadline(std::time::Instant::now() + std::time::Duration::from_millis(250));
     config

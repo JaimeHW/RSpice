@@ -107,18 +107,21 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
 /// Save, Don't save or Cancel first, and the removal follows the answer;
 /// any other is removed at once. Its file stays where it is.
 fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId) {
-    use crate::workbench::documents::deck_files::{
-        self,
-        discard::{AfterDeckChoice, DeckChoice},
-    };
-    let tab =
-        crate::workbench::state::WorkspaceDocumentId::NetlistOwned(deck_files::deck_tab_id(id));
-    if let Some(choice) = DeckChoice::closing(&cx.state.netlist, &tab) {
-        cx.state.deck_choice = Some(Box::new(DeckChoice {
-            then: AfterDeckChoice::RemoveDeck(id),
-            ..choice
-        }));
-        return;
+    use crate::workbench::documents::deck_files;
+    // Browser decks store edits directly in the project. Only files on
+    // disk may need a separate save.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use deck_files::discard::{AfterDeckChoice, DeckChoice};
+        let tab =
+            crate::workbench::state::WorkspaceDocumentId::NetlistOwned(deck_files::deck_tab_id(id));
+        if let Some(choice) = DeckChoice::closing(&cx.state.netlist, &tab) {
+            cx.state.deck_choice = Some(Box::new(DeckChoice {
+                then: AfterDeckChoice::RemoveDeck(id),
+                ..choice
+            }));
+            return;
+        }
     }
     let messages = cx.wb.messages();
     let notice = match deck_files::remove_deck(
