@@ -166,15 +166,15 @@ impl Picker {
     /// the last one.
     fn pass(
         &mut self,
-        events: Vec<Event>,
+        mut events: Vec<Event>,
         modifiers: Modifiers,
         pause: f64,
     ) -> (TableResponse, Geometry, egui::FullOutput) {
         self.time += pause;
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT))),
             events,
-            modifiers,
             time: Some(self.time),
             ..Default::default()
         };

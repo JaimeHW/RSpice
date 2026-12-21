@@ -63,14 +63,14 @@ impl Rail {
     /// reported, where it drew, what it painted, and where it began.
     fn pass(
         &mut self,
-        events: Vec<Event>,
+        mut events: Vec<Event>,
         modifiers: Modifiers,
     ) -> (TableResponse, Geometry, egui::FullOutput, f32) {
         self.time += 0.1;
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
             events,
-            modifiers,
             time: Some(self.time),
             ..Default::default()
         };

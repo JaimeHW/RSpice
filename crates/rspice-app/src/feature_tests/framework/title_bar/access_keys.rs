@@ -68,14 +68,14 @@ impl Bar {
         }
     }
 
-    fn frame(&mut self, events: Vec<egui::Event>, modifiers: Modifiers) -> egui::FullOutput {
+    fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: Modifiers) -> egui::FullOutput {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1_440.0, 900.0),
             )),
             events,
-            modifiers,
             ..Default::default()
         };
         let app = &mut self.app;

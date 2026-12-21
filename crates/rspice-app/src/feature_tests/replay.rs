@@ -175,14 +175,16 @@ impl Replay {
         });
     }
 
-    fn frame_of(&mut self, input: egui::RawInput) -> egui::FullOutput {
+    fn frame_of(&mut self, mut input: egui::RawInput) -> egui::FullOutput {
         self.time += 0.1;
+        input
+            .events
+            .insert(0, egui::Event::ModifiersChanged(self.held));
         self.ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
                 time: Some(self.time),
                 focused: true,
-                modifiers: self.held,
                 ..input
             },
             |ui| eframe::App::ui(&mut self.app, ui, &mut self.frame),

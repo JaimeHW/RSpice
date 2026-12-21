@@ -228,8 +228,10 @@ fn a_shortcut_typed_in_a_second_window_acts_in_that_window() {
     ctx.set_os(egui::os::OperatingSystem::Windows);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let input = egui::RawInput {
-        events: vec![key_press(egui::Key::Num2, egui::Modifiers::ALT)],
-        modifiers: egui::Modifiers::ALT,
+        events: vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+            key_press(egui::Key::Num2, egui::Modifiers::ALT),
+        ],
         ..Default::default()
     };
     let _ = ctx.run_headless(input, |ui| crate::workbench::show_secondary(ui, &mut app));

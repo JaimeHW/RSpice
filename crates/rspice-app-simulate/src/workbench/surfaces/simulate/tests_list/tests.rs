@@ -43,11 +43,11 @@ impl Driver {
     }
 
     /// Draw one frame with `events` while `held` is held down.
-    fn frame_held(&mut self, events: Vec<Event>, held: Modifiers) -> egui::FullOutput {
+    fn frame_held(&mut self, mut events: Vec<Event>, held: Modifiers) -> egui::FullOutput {
+        events.insert(0, egui::Event::ModifiersChanged(held));
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 640.0))),
             events,
-            modifiers: held,
             ..Default::default()
         };
         let harness = &mut self.harness;

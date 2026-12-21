@@ -1115,8 +1115,7 @@ mod tests {
             let _ = ctx.run_headless(
                 egui::RawInput {
                     screen_rect: Some(canvas),
-                    modifiers,
-                    events: vec![event],
+                    events: vec![egui::Event::ModifiersChanged(modifiers), event],
                     time: Some(10.0 + time),
                     ..Default::default()
                 },

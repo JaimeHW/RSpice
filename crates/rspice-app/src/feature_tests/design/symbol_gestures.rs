@@ -90,7 +90,7 @@ impl Desk {
         input.events = events;
         input.time = Some(self.time);
         input.focused = true;
-        input.modifiers = self.mods;
+        input.events.insert(0, Event::ModifiersChanged(self.mods));
         eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut input);
         let app = &mut self.app;
         let output = self.ctx.run_headless(input, |ui| {

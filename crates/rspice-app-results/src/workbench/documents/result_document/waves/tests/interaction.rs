@@ -315,15 +315,15 @@ fn document_frame(
     ctx: &egui::Context,
     state: &mut ResultsTestHost,
     modifiers: egui::Modifiers,
-    events: Vec<egui::Event>,
+    mut events: Vec<egui::Event>,
 ) {
+    events.insert(0, egui::Event::ModifiersChanged(modifiers));
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(1200.0, 760.0),
         )),
         time: Some(ctx.input(|input| input.time) + 1.0 / 60.0),
-        modifiers,
         events,
         ..Default::default()
     };

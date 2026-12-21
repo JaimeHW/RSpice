@@ -491,14 +491,16 @@ fn sized_to(input: egui::RawInput, height: f32) -> egui::RawInput {
 
 fn keyed_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::RawInput {
     sized(egui::RawInput {
-        events: vec![egui::Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }],
-        modifiers,
+        events: vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+        ],
         ..Default::default()
     })
 }

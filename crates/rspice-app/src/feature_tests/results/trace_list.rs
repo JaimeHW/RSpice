@@ -63,13 +63,13 @@ impl Desk {
         desk
     }
 
-    fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+    fn frame(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
         self.time += 0.1;
         let app = &mut self.app;
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let output = self.ctx.run_headless(
             RawInput {
                 events,
-                modifiers,
                 focused: true,
                 time: Some(self.time),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 900.0))),

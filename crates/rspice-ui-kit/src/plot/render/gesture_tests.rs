@@ -78,10 +78,10 @@ impl Host {
     ) -> Frame {
         self.time += seconds;
         crate::input::pinch::guard(&self.ctx, &mut events);
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             time: Some(self.time),
-            modifiers,
             events,
             ..Default::default()
         };

@@ -3542,12 +3542,12 @@ mod tests {
             crate::Theme::default().apply(&ctx);
             let mut cache = DecimationCache::default();
             let mut view = ViewChange::default();
-            for events in drag_frames(shift) {
+            for mut events in drag_frames(shift) {
                 set_interaction_mode(&ctx, mode);
+                events.insert(0, egui::Event::ModifiersChanged(shift));
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
                     events,
-                    modifiers: shift,
                     ..Default::default()
                 };
                 let _ = ctx.run_headless(input, |ui| {
