@@ -439,3 +439,40 @@ fn an_include_open_in_a_tab_is_indexed_once() {
         "the library a tab holds is not indexed again as the check read it"
     );
 }
+
+/// The include row asks by the path the checker resolved. Its definitions
+/// must point back to the editor even when the tab uses another spelling.
+#[test]
+fn definitions_of_an_aliased_include_point_to_its_open_tab() {
+    let folder = Folder::new("alias");
+    folder.write("corners.lib", LIBRARY);
+    let path = folder.write("top.cir", DECK);
+    let mut harness = opened(&path, DECK);
+    let checked = deck(&harness).read_includes[0].key();
+    let sub = folder.0.join("sub");
+    std::fs::create_dir(&sub).expect("the alias folder");
+    let alias = sub.join("..").join("corners.lib");
+    let id = deck(&harness).id;
+    crate::workbench::documents::deck_files::show_include(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.netlist_open_documents,
+        &mut harness.runs,
+        id,
+        &alias,
+        MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+    )
+    .expect("the library opens");
+    let index =
+        super::super::language::project_index_now(&harness.model, &mut harness.state.netlist)
+            .expect("the deck is indexed");
+    let definitions = index.definitions_in(&checked);
+    let nch = definitions
+        .iter()
+        .find(|definition| definition.name == "nch")
+        .expect("the model in the included library");
+    assert_eq!(
+        nch.location.dependency_identity.as_deref(),
+        Some(alias.to_string_lossy().as_ref())
+    );
+}

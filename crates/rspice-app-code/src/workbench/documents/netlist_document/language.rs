@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rspice_core::netlist::{
@@ -18,6 +19,7 @@ use rspice_core::netlist::{
 use super::index_worker::BackgroundIndex;
 use super::{Model, NetlistDocumentState, NetlistRoot, canonical_root_document_in};
 use crate::state::RevisedText;
+use crate::workbench::documents::deck_files::same_file_path;
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -163,6 +165,8 @@ impl Drop for NetlistProjectIndex {
 struct IndexedFile {
     root: NetlistRoot,
     dependency_identity: Option<String>,
+    /// The check's name for the file, only when it differs from the tab's.
+    checked_alias: Option<Arc<Path>>,
     display_name: String,
     kind: SourceKind,
     /// The text indexed, and its revision: a text at it is that text, told
@@ -365,6 +369,7 @@ impl ProjectSymbolKind {
 #[derive(Debug, Clone)]
 struct IndexText {
     dependency_identity: Option<String>,
+    checked_alias: Option<Arc<Path>>,
     display_name: String,
     path: std::path::PathBuf,
     /// The file's text, shared with the editor rather than copied.
@@ -389,6 +394,13 @@ fn index_texts_in(
             let open = &netlist.decks;
             let file = |file: &crate::workbench::documents::deck_files::OpenFile,
                         identity: Option<String>| IndexText {
+                checked_alias: file
+                    .disk
+                    .as_ref()
+                    .filter(|stamp| {
+                        identity.is_some() && !same_file_path(&file.path, &stamp.identity)
+                    })
+                    .map(|stamp| Arc::from(stamp.identity.as_path())),
                 dependency_identity: identity,
                 display_name: file.name(),
                 path: file.path.clone(),
@@ -402,6 +414,7 @@ fn index_texts_in(
                     )
                     .chain(open.unopened_includes(deck.id).map(|read| IndexText {
                         dependency_identity: Some(read.key()),
+                        checked_alias: None,
                         display_name: read.name(),
                         path: read.path.clone(),
                         text: read.text.clone(),
@@ -417,6 +430,7 @@ fn index_texts_in(
 fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
     let mut texts = vec![IndexText {
         dependency_identity: None,
+        checked_alias: None,
         // No file holds it: the page names it, through `file_name`.
         display_name: String::new(),
         path: std::path::PathBuf::new(),
@@ -432,6 +446,7 @@ fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
         let locator = dependency.locator();
         texts.push(IndexText {
             dependency_identity: Some(locator.logical_identity().to_owned()),
+            checked_alias: None,
             display_name: locator.display_name().to_owned(),
             path: std::path::PathBuf::from(
                 locator
@@ -471,6 +486,7 @@ impl NetlistProjectIndex {
             .map(|(position, text)| IndexedFile {
                 root,
                 dependency_identity: text.dependency_identity.clone(),
+                checked_alias: text.checked_alias.clone(),
                 display_name: text.display_name.clone(),
                 kind: SourceKind::of(&text.path, &text.text, position == 0),
                 text: text.text.clone(),
@@ -520,7 +536,9 @@ impl NetlistProjectIndex {
     fn edited(&self, root: NetlistRoot, texts: &[IndexText], wake: Option<TablesWake>) -> Self {
         let same_files = self.files.len() == texts.len()
             && self.files.iter().zip(texts).all(|(file, text)| {
-                file.root == root && file.dependency_identity == text.dependency_identity
+                file.root == root
+                    && file.dependency_identity == text.dependency_identity
+                    && file.checked_alias == text.checked_alias
             });
         if !same_files {
             return Self::build(root, texts);
@@ -649,6 +667,7 @@ impl NetlistProjectIndex {
     pub(crate) fn of_generated_texts(text: &str, includes: &[(&str, &str)]) -> Self {
         let file = |identity: Option<&str>, name: &str, text: &str| IndexText {
             dependency_identity: identity.map(str::to_owned),
+            checked_alias: None,
             display_name: name.to_owned(),
             path: std::path::PathBuf::from(name),
             text: text.into(),
@@ -671,9 +690,11 @@ impl NetlistProjectIndex {
         // include goes by its tab's.
         let Some(file) = self.files.iter().position(|file| {
             file.dependency_identity.as_deref().is_some_and(|identity| {
-                crate::workbench::documents::deck_files::same_file_path(
-                    std::path::Path::new(identity),
-                    std::path::Path::new(dependency_identity),
+                same_file_path(
+                    file.checked_alias
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(identity)),
+                    Path::new(dependency_identity),
                 )
             })
         }) else {
