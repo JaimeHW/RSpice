@@ -2637,12 +2637,10 @@ impl CircuitData {
             current: Value,
         ) {
             match connection {
-                crate::xspice::PortConnection::Analog(node) => {
-                    if *node > 0 {
-                        let row = *node - 1;
-                        add_matrix_if_present(matrix, row, row, conductance);
-                        add_rhs_if_present(rhs, row, current);
-                    }
+                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                    let row = *node - 1;
+                    add_matrix_if_present(matrix, row, row, conductance);
+                    add_rhs_if_present(rhs, row, current);
                 }
                 crate::xspice::PortConnection::Differential(pos, neg)
                 | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
@@ -2676,10 +2674,8 @@ impl CircuitData {
             num_nodes: usize,
         ) {
             match connection {
-                crate::xspice::PortConnection::Analog(node) => {
-                    if *node > 0 {
-                        add_matrix_if_present(matrix, branch_row, *node - 1, -partial);
-                    }
+                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                    add_matrix_if_present(matrix, branch_row, *node - 1, -partial);
                 }
                 crate::xspice::PortConnection::Differential(pos, neg)
                 | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
@@ -2781,10 +2777,8 @@ impl CircuitData {
             num_nodes: usize,
         ) {
             match connection {
-                crate::xspice::PortConnection::Analog(node) => {
-                    if *node > 0 {
-                        stamp_current_control_column(matrix, pos, neg, *node - 1, partial);
-                    }
+                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                    stamp_current_control_column(matrix, pos, neg, *node - 1, partial);
                 }
                 crate::xspice::PortConnection::Differential(ctrl_pos, ctrl_neg)
                 | crate::xspice::PortConnection::VoltageOutput {

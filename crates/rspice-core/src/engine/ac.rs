@@ -805,10 +805,8 @@ impl Engine {
     ) {
         let signed = partial * sign;
         match connection {
-            crate::xspice::PortConnection::Analog(node) => {
-                if *node > 0 {
-                    matrix.add(row, *node - 1, signed);
-                }
+            crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                matrix.add(row, *node - 1, signed);
             }
             crate::xspice::PortConnection::Differential(pos, neg)
             | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
@@ -821,18 +819,12 @@ impl Engine {
             }
             crate::xspice::PortConnection::CurrentProbe { branch_ordinal, .. }
             | crate::xspice::PortConnection::BranchCurrent { branch_ordinal }
-            | crate::xspice::PortConnection::Hybrid { branch_ordinal, .. } => {
-                if *branch_ordinal > 0 {
-                    matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
-                }
-            }
-            crate::xspice::PortConnection::NamedBranchCurrent {
+            | crate::xspice::PortConnection::Hybrid { branch_ordinal, .. }
+            | crate::xspice::PortConnection::NamedBranchCurrent {
                 branch_ordinal: Some(branch_ordinal),
                 ..
-            } => {
-                if *branch_ordinal > 0 {
-                    matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
-                }
+            } if *branch_ordinal > 0 => {
+                matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
             }
             _ => {}
         }
@@ -861,10 +853,8 @@ impl Engine {
                     return;
                 };
                 match element {
-                    crate::xspice::AnalogInputConnection::Node(node) => {
-                        if *node > 0 {
-                            matrix.add(row, *node - 1, signed);
-                        }
+                    crate::xspice::AnalogInputConnection::Node(node) if *node > 0 => {
+                        matrix.add(row, *node - 1, signed);
                     }
                     crate::xspice::AnalogInputConnection::Differential(pos, neg)
                     | crate::xspice::AnalogInputConnection::VoltageOutput { pos, neg } => {
@@ -879,18 +869,12 @@ impl Engine {
                         branch_ordinal, ..
                     }
                     | crate::xspice::AnalogInputConnection::BranchCurrent { branch_ordinal }
-                    | crate::xspice::AnalogInputConnection::Hybrid { branch_ordinal, .. } => {
-                        if *branch_ordinal > 0 {
-                            matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
-                        }
-                    }
-                    crate::xspice::AnalogInputConnection::NamedBranchCurrent {
+                    | crate::xspice::AnalogInputConnection::Hybrid { branch_ordinal, .. }
+                    | crate::xspice::AnalogInputConnection::NamedBranchCurrent {
                         branch_ordinal: Some(branch_ordinal),
                         ..
-                    } => {
-                        if *branch_ordinal > 0 {
-                            matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
-                        }
+                    } if *branch_ordinal > 0 => {
+                        matrix.add(row, num_nodes + *branch_ordinal - 1, signed);
                     }
                     _ => {}
                 }
@@ -1594,17 +1578,15 @@ impl Engine {
                                 continue;
                             };
                             match connection {
-                                crate::xspice::PortConnection::Analog(node) => {
-                                    if *node > 0 {
-                                        Self::stamp_xspice_ac_control_partial(
-                                            ac_matrix,
-                                            *node - 1,
-                                            control_connection,
-                                            partial,
-                                            1.0,
-                                            num_nodes,
-                                        );
-                                    }
+                                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                                    Self::stamp_xspice_ac_control_partial(
+                                        ac_matrix,
+                                        *node - 1,
+                                        control_connection,
+                                        partial,
+                                        1.0,
+                                        num_nodes,
+                                    );
                                 }
                                 crate::xspice::PortConnection::Differential(pos, neg)
                                 | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
@@ -1671,18 +1653,16 @@ impl Engine {
                                 continue;
                             };
                             match connection {
-                                crate::xspice::PortConnection::Analog(node) => {
-                                    if *node > 0 {
-                                        Self::stamp_xspice_ac_vector_control_partial(
-                                            ac_matrix,
-                                            *node - 1,
-                                            control_connection,
-                                            index,
-                                            partial,
-                                            1.0,
-                                            num_nodes,
-                                        );
-                                    }
+                                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                                    Self::stamp_xspice_ac_vector_control_partial(
+                                        ac_matrix,
+                                        *node - 1,
+                                        control_connection,
+                                        index,
+                                        partial,
+                                        1.0,
+                                        num_nodes,
+                                    );
                                 }
                                 crate::xspice::PortConnection::Differential(pos, neg)
                                 | crate::xspice::PortConnection::VoltageOutput { pos, neg }

@@ -1113,11 +1113,9 @@ impl Engine {
             neg: usize,
         ) {
             match control_connection {
-                crate::xspice::PortConnection::Analog(node) => {
-                    if *node > 0 {
-                        push_current_control_column(triplets, pos, neg, *node - 1);
-                        push_current_control_row(triplets, *node, 0, pos, neg);
-                    }
+                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                    push_current_control_column(triplets, pos, neg, *node - 1);
+                    push_current_control_row(triplets, *node, 0, pos, neg);
                 }
                 crate::xspice::PortConnection::Differential(ctrl_pos, ctrl_neg)
                 | crate::xspice::PortConnection::VoltageOutput {
@@ -1251,10 +1249,8 @@ impl Engine {
             br_idx: usize,
         ) {
             match control_connection {
-                crate::xspice::PortConnection::Analog(node) => {
-                    if *node > 0 {
-                        triplets.push((br_idx, *node - 1, 0.0));
-                    }
+                crate::xspice::PortConnection::Analog(node) if *node > 0 => {
+                    triplets.push((br_idx, *node - 1, 0.0));
                 }
                 crate::xspice::PortConnection::Differential(pos, neg)
                 | crate::xspice::PortConnection::VoltageOutput { pos, neg } => {
