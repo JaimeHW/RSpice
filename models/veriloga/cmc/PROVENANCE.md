@@ -38,6 +38,13 @@ License: stated per release, in that release's own license file.
   Where both channels are inactive the slope stays zero. The reference
   test checks both sides of the vendor I-V curve and terminal AC gain.
   This correction leaves the vendor files and nonzero-bias equations intact.
+- The strict release patches `vacode_504.12.1.patch` and
+  `505p5p0_va.patch` apply to the bundled MEXTRAM 504 and 505
+  `evaluate.inc` files. Near collector reversal they rationalize the
+  difference of two square roots, use an equivalent inverse hyperbolic
+  sine for the logarithm and read the collector voltage directly.
+  This avoids cancellation in the epilayer charge derivative while
+  retaining both original branch guards and unmodified vendor files.
 - `vacode_504.12.1`: Mextram 504.12.1 (July 2016), taken from the Mextram
   site at Auburn University,
   https://www.eng.auburn.edu/~niuguof/mextram/codes/index.html, as
