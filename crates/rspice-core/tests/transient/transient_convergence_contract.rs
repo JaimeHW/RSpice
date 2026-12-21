@@ -831,6 +831,9 @@ fn check_pwl_windows(drive: &str, predicate: &str, stop: f64, starts: &[f64]) {
 fn affine_and_differential_pwl_drives_keep_short_pulses() {
     for (drive, input) in [
         ("Vp p 0 PWL(0 0 1m 1.2)\nVn n 0 PWL(0 0 1m 0.2)", "V(p,n)"),
+        // Large common mode makes the interpolated root miss by many
+        // representable times. The source evaluations must still bracket it.
+        ("Vp p 0 PWL(0 0 1m 1001)\nVn n 0 PWL(0 0 1m 1000)", "V(p,n)"),
         ("Vp p 0 PWL(0 1 1m 2)\nVn n 0 1", "V(p) - V(n)"),
         ("Vp p n PWL(0 0 1m 1)\nRn n 0 1k", "V(p,n)"),
         ("Vp n p PWL(0 1 1m 0)\nRn n 0 1k", "1 + V(p,n)"),

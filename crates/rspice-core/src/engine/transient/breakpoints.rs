@@ -1607,6 +1607,20 @@ impl Engine {
                         // retaining both sides as for a TIME comparison.
                         let mut left = t0.to_bits();
                         let mut right = t1.to_bits();
+                        // A linear estimate usually leaves just one or two
+                        // representable times to test. Always check both
+                        // sides against the source, falling back to the
+                        // original bracket if the estimate overflows.
+                        let guess = t0 + (t1 - t0) * ((level - lo) / (hi - lo));
+                        for probe in [guess.next_down(), guess.next_up()] {
+                            if probe > Value::from_bits(left) && probe < Value::from_bits(right) {
+                                if high(voltage(probe, SourceTimeSide::Published)) == high(lo) {
+                                    left = probe.to_bits();
+                                } else {
+                                    right = probe.to_bits();
+                                }
+                            }
+                        }
                         while right - left > 1 {
                             let mid = left + (right - left) / 2;
                             if high(voltage(Value::from_bits(mid), SourceTimeSide::Published))
