@@ -560,7 +560,7 @@ fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<
         serde_json::Value::Object(values) => {
             out.push(b'{');
             let mut entries = values.iter().collect::<Vec<_>>();
-            entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            entries.sort_unstable_by_key(|(key, _)| *key);
             for (index, (key, value)) in entries.into_iter().enumerate() {
                 if index != 0 {
                     out.push(b',');

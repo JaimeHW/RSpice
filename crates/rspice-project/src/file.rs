@@ -671,7 +671,7 @@ impl ProjectFile {
         let mut canonical_cells = HashMap::new();
         let mut first_invalid_name = None;
         let mut libraries = self.libraries.libraries_by_key().collect::<Vec<_>>();
-        libraries.sort_by(|(left, _), (right, _)| left.cmp(right));
+        libraries.sort_by_key(|(key, _)| *key);
 
         for (library_key, library) in libraries {
             if library.name != library_key {
@@ -695,7 +695,7 @@ impl ProjectFile {
             }
 
             let mut cells = library.cells.iter().collect::<Vec<_>>();
-            cells.sort_by(|(left, _), (right, _)| left.cmp(right));
+            cells.sort_by_key(|(key, _)| *key);
             for (cell_key, cell) in cells {
                 if cell.name != *cell_key {
                     return Err(ProjectIoError::InvalidData(format!(
@@ -718,7 +718,7 @@ impl ProjectFile {
                 }
 
                 let mut views = cell.views.iter().collect::<Vec<_>>();
-                views.sort_by(|(left, _), (right, _)| left.cmp(right));
+                views.sort_by_key(|(key, _)| *key);
                 for (view_key, view) in views {
                     if view.name != *view_key {
                         return Err(ProjectIoError::InvalidData(format!(
