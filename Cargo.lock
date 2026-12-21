@@ -6229,7 +6229,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wasm-encoder",
  "wasmi",
- "wasmparser 0.262.0",
+ "wasmparser 0.264.0",
  "web-time",
  "windows-sys 0.61.2",
 ]
@@ -8534,6 +8534,17 @@ name = "wasmparser"
 version = "0.262.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "974d643b125b272607e2fff8012ea14a8328acd7621e4bafa7afb32500052b1b"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap",
+ "semver",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",
