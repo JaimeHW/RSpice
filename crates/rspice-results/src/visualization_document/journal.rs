@@ -961,21 +961,19 @@ impl<T: Clone + PartialEq> SpliceList<T> {
     fn keep_from(&mut self, at: usize) {
         let at = at.min(self.items.len());
         match &mut self.journal {
-            None => {}
             Some(journal @ SpliceJournal::Untouched) => {
                 *journal = SpliceJournal::From {
                     at,
                     tail: self.items[at..].to_vec(),
                 };
             }
-            Some(SpliceJournal::From { at: kept, tail }) => {
-                if at < *kept {
-                    let mut earlier = self.items[at..*kept].to_vec();
-                    earlier.append(tail);
-                    *tail = earlier;
-                    *kept = at;
-                }
+            Some(SpliceJournal::From { at: kept, tail }) if at < *kept => {
+                let mut earlier = self.items[at..*kept].to_vec();
+                earlier.append(tail);
+                *tail = earlier;
+                *kept = at;
             }
+            None | Some(SpliceJournal::From { .. }) => {}
         }
     }
 

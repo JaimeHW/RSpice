@@ -201,8 +201,7 @@ impl Checks {
 
     /// The rows worst first; rows of one status keep their run order.
     pub fn sort_worst_first(&mut self) {
-        self.rows
-            .sort_by(|left, right| right.status.cmp(&left.status));
+        self.rows.sort_by_key(|row| std::cmp::Reverse(row.status));
     }
 
     /// The worst status of any row, `Pass` for a run with none.
