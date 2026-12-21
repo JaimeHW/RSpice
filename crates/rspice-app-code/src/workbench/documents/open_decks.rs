@@ -64,6 +64,14 @@ pub struct SharedFile {
     pub file: OpenFile,
 }
 
+impl SharedFile {
+    /// Only disk files can be shared between decks.
+    fn in_disk_reads(&self, reads: &[ReadInclude]) -> bool {
+        matches!(self.key, FileKey::Disk(_))
+            && reads.iter().any(|read| self.file.matches_read(read))
+    }
+}
+
 /// The decks open on the Netlist page, in the order their tabs show them,
 /// and the include files opened beside them, each held once.
 #[derive(Debug, Clone, Default)]
@@ -240,18 +248,9 @@ impl OpenDecks {
     /// Another open deck than `id` whose last check read `held`, a file on
     /// disk.
     fn reader_besides(&self, id: DeckId, held: &SharedFile) -> Option<DeckId> {
-        if !matches!(held.key, FileKey::Disk(_)) {
-            return None;
-        }
         self.decks
             .iter()
-            .find(|deck| {
-                deck.id != id
-                    && deck
-                        .read_includes
-                        .iter()
-                        .any(|read| super::deck_files::same_file_path(&read.path, &held.file.path))
-            })
+            .find(|deck| deck.id != id && held.in_disk_reads(&deck.read_includes))
             .map(|deck| deck.id)
     }
 
@@ -403,12 +402,7 @@ impl OpenDecks {
         self.decks
             .iter()
             .filter(|deck| {
-                deck.id == held.deck
-                    || deck.id == id
-                    || matches!(held.key, FileKey::Disk(_))
-                        && deck.read_includes.iter().any(|read| {
-                            super::deck_files::same_file_path(&held.file.path, &read.path)
-                        })
+                deck.id == held.deck || deck.id == id || held.in_disk_reads(&deck.read_includes)
             })
             .map(|deck| deck.id)
             .collect()
@@ -525,13 +519,7 @@ impl OpenDecks {
             .unwrap_or_default();
         self.files
             .iter()
-            .filter(move |held| {
-                held.deck == id
-                    || matches!(held.key, FileKey::Disk(_))
-                        && read.iter().any(|read| {
-                            super::deck_files::same_file_path(&held.file.path, &read.path)
-                        })
-            })
+            .filter(move |held| held.deck == id || held.in_disk_reads(read))
             .map(|held| &held.file)
     }
 
@@ -554,10 +542,10 @@ impl OpenDecks {
             .into_iter()
             .flat_map(|deck| deck.read_includes.iter())
             .filter(move |read| {
-                !self.files.iter().any(|held| {
-                    Self::seen_by(held, id)
-                        && super::deck_files::same_file_path(&held.file.path, &read.path)
-                })
+                !self
+                    .files
+                    .iter()
+                    .any(|held| Self::seen_by(held, id) && held.file.matches_read(read))
             })
     }
 }

@@ -78,6 +78,10 @@ fn checked(app: &mut RSpiceApp) {
 /// `models.inc` brought to the front on its tab, as the deck `deck` reads
 /// it.
 fn show_models(app: &mut RSpiceApp, folder: &Folder, deck: DeckId) {
+    show_include(app, &folder.0.join("models.inc"), deck);
+}
+
+fn show_include(app: &mut RSpiceApp, path: &std::path::Path, deck: DeckId) {
     let state = &mut app.state;
     deck_files::show_include(
         &mut state.model,
@@ -85,7 +89,7 @@ fn show_models(app: &mut RSpiceApp, folder: &Folder, deck: DeckId) {
         &mut state.code.netlist_open_documents,
         &mut state.runs,
         deck,
-        &folder.0.join("models.inc"),
+        path,
         state.workbench.messages(),
     )
     .expect("the include opens");
@@ -404,6 +408,44 @@ fn an_include_two_decks_read_has_one_tab_in_either_decks_context() {
     ));
     assert_eq!(app.state.code.netlist.front_deck_id(), Some(a));
     assert_eq!(include_tabs(&app), (1, true));
+}
+
+/// The check names an include by its canonical path. Opening it through
+/// another spelling should connect it to the same readers, without also
+/// picking up a different file of the same name.
+#[test]
+fn a_shared_include_opened_by_an_alias_keeps_its_readers() {
+    let (folder, mut app, a, b) = two_decks();
+    let other = folder.write("other/models.inc", MODELS);
+    show_include(&mut app, &other, b);
+    let netlist = &app.state.code.netlist;
+    let key = netlist.front.include().expect("the other file is open");
+    assert_eq!(netlist.decks.readers(b, key), [b]);
+
+    let alias = folder.0.join("other").join("..").join("models.inc");
+    show_include(&mut app, &alias, b);
+    let netlist = &app.state.code.netlist;
+    let key = netlist.front.include().expect("the shared file is open");
+    assert_eq!(netlist.decks.readers(b, key), [a, b]);
+    assert!(netlist.decks.read_elsewhere(b, key));
+    assert_eq!(netlist.decks.read_by(a).count(), 1);
+    assert_eq!(netlist.decks.unopened_includes(a).count(), 0);
+}
+
+/// The same pathname can lead to a different file between checking the
+/// first deck and opening the include from the second.
+#[cfg(unix)]
+#[test]
+fn an_include_replaced_by_a_link_does_not_inherit_the_previous_readers() {
+    let (folder, mut app, _a, b) = two_decks();
+    let path = fs::canonicalize(folder.0.join("models.inc")).expect("the checked file");
+    let other = folder.write("other/models.inc", MODELS);
+    fs::remove_file(&path).expect("remove the checked file");
+    std::os::unix::fs::symlink(other, &path).expect("link to the other file");
+    show_include(&mut app, &path, b);
+    let netlist = &app.state.code.netlist;
+    let key = netlist.front.include().expect("the replacement is open");
+    assert_eq!(netlist.decks.readers(b, key), [b]);
 }
 
 /// What Run runs on the Netlist page, by the deck's name: `None` for the

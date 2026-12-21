@@ -3,7 +3,7 @@
 //! of. Its findings are listed in Problems, not here.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::Ui;
@@ -701,7 +701,7 @@ fn kept_file_facts(ui: &Ui, reads: &SourceInspector<'_>, file: &OpenFile) -> Arc
         points,
         heading: messages.text(MessageId::SourceFileFile),
         path_text: file.path.display().to_string(),
-        included: include.and_then(|_| included_from(reads.netlist, &file.path, messages)),
+        included: include.and_then(|_| included_from(reads.netlist, file, messages)),
         lines: line_count.map(|count| count.to_string()),
         encoding_text: file.encoding.label().to_owned(),
         line_ending_text: file.line_ending.label(messages),
@@ -766,17 +766,18 @@ fn file_section(
     picked
 }
 
-/// The line of the deck that reads the file at `path`, as the deck's last
+/// The line of the deck that reads `file`, as the deck's last
 /// check found it: "main.cir, line 2", the first if several do.
 fn included_from(
     netlist: &NetlistDocumentState,
-    path: &Path,
+    file: &OpenFile,
     messages: MessageCatalog,
 ) -> Option<String> {
-    let read =
-        netlist.front_deck()?.read_includes.iter().find(|read| {
-            crate::workbench::documents::deck_files::same_file_path(&read.path, path)
-        })?;
+    let read = netlist
+        .front_deck()?
+        .read_includes
+        .iter()
+        .find(|read| file.matches_read(read))?;
     let (owner, line) = &read.included_at;
     let owner = owner.file_name().map_or_else(
         || owner.display().to_string(),

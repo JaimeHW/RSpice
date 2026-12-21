@@ -215,6 +215,18 @@ impl OpenFile {
         self.path.to_string_lossy().into_owned()
     }
 
+    /// A check resolves disk paths through symlinks and Windows short names.
+    /// Match that identity from the last read or save without asking the disk
+    /// during a frame. Use the tab path only when there is no stamp, since
+    /// a link may have changed targets since the deck was checked.
+    pub(crate) fn matches_read(&self, read: &ReadInclude) -> bool {
+        let Some(stamp) = &self.disk else {
+            return same_file_path(&self.path, &read.path);
+        };
+        stamp.identity == read.path
+            || (cfg!(windows) && same_file_path(&stamp.identity, &read.path))
+    }
+
     /// Whether the file holds work not on disk: edits not yet saved, or the
     /// text of a file deleted on disk, which Save writes again.
     #[must_use]
@@ -539,12 +551,9 @@ impl DeckFiles {
     /// The files the deck's include lines read that no tab of it holds, as
     /// the last check of the deck read them.
     pub fn unopened_includes(&self) -> impl Iterator<Item = &ReadInclude> + '_ {
-        self.read_includes.iter().filter(|read| {
-            !self
-                .includes
-                .iter()
-                .any(|open| same_file_path(&open.path, &read.path))
-        })
+        self.read_includes
+            .iter()
+            .filter(|read| !self.includes.iter().any(|open| open.matches_read(read)))
     }
 
     /// The first of the deck's open files holding edits not yet saved.
