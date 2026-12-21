@@ -847,6 +847,14 @@ published, so results and reports cannot replace them even when a run fails. To
 renew a checkpoint in place, pass the same base to both `--resume` and
 `--checkpoint` with a separate result destination.
 
+For XSPICE restarts, keep the same build, circuit, models and simulation
+settings. A supported event network restores the driver and node values,
+pending events and analog history together. Every participating model must
+support restart. For example, a native ADC, digital buffer and DAC can
+resume a delayed edge. A file-backed `d_source` cannot resume because its
+external stimulus rows are outside the checkpoint. The CLI reports this
+before replacing an existing checkpoint.
+
 `--compress` decimates only the published transient waveform and prints the
 worst reconstruction error it accepted beside the compression ratio. `.MEASURE`,
 `.FOUR` and `.FFT` are evaluated on the exact accepted trajectory first, so
