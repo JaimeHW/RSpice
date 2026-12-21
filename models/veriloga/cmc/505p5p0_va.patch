@@ -1,0 +1,13 @@
+Near the reverse epilayer guard the loss of digits in Ec is amplified by
+the derivative of xi_w. Rationalize K0 - Kw via the existing limited
+exponentials. Use ln(a/b) = 2 asinh((a-b)/(2 sqrt(a b))) and the direct
+collector voltage Vc1c2 = Vb2c2 - Vb2c1. Both branch guards stay intact.
+--- a/evaluate.inc
++++ b/evaluate.inc
+@@ -67 +67,2 @@
+-Ec = Vt * (K0 - Kw - ln((K0 + 1.0) / (Kw + 1.0)) );
++Ec = 4.0 * (eVb2c2vdc - eVb2c1vdc) / (K0 + Kw);
++Ec = Vt * (Ec - 2.0 * asinh(0.5 * Ec / sqrt((1.0 + K0) * (1.0 + Kw))));
+@@ -125 +126 @@
+-        xi_w = Ec / (Ec + Vb2c2 - Vb2c1);
++        xi_w = Ec / (Ec + Vc1c2);

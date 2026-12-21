@@ -1139,3 +1139,65 @@ fn soi_reversal_conserves_charge_and_integrates_in_both_directions() {
         }
     });
 }
+
+// Evaluate the default reverse-mode epilayer independently via expm1/log1p.
+// The control card sets TEPI=0 so subtracting it isolates Qepi at c2.
+#[test]
+fn mextram_reverse_epilayer_retains_the_charge_derivative_above_the_guard() {
+    catalog_sweep(|| {
+        let t = rspice_core::constants::TEMP_REFERENCE;
+        let vt = 8.617_086_918_058_125e-5 * t;
+        let ratio = t / 298.15;
+        let udc = -3.0 * vt * ratio.ln() + 0.68 * ratio + 1.18 * (1.0 - ratio);
+        let vdc = udc + vt * ((0.05 - udc) / vt).exp().ln_1p();
+        let qepi0 = 4.0 * 41e-12 * vt / (150.0 * ratio);
+        for &model in builtins::builtin_names() {
+            if !model.starts_with("bjt") {
+                continue;
+            }
+            let desc = builtins::descriptor(model).unwrap();
+            let c1 = desc.terminals.len()
+                + desc
+                    .internal_node_names
+                    .iter()
+                    .position(|&name| name == "c1")
+                    .unwrap();
+            let c2 = c1 + 1;
+            let mut h = GoldenHarness::new(model, &[]).unwrap();
+            let mut control = GoldenHarness::new(model, &[("TEPI".into(), 0.0)]).unwrap();
+            let mut p = vec![0.0; h.size()];
+            for bias in [0.30, 0.42, 0.50] {
+                p[c1 - 1] = bias;
+                for factor in [1.125, 2.0, 4.0] {
+                    let d = -1e-5 * vt * factor;
+                    p[c1] = d;
+                    let e1 = ((bias - d - vdc) / vt).exp();
+                    let e0 = ((bias - vdc) / vt).exp();
+                    let kw = (1.0 + 4.0 * e1).sqrt();
+                    let k0 = (1.0 + 4.0 * e0).sqrt();
+                    let pw = 2.0 * e1 / (kw + 1.0);
+                    let p0 = 2.0 * e0 / (k0 + 1.0);
+                    let dk = 4.0 * e1 * (d / vt).exp_m1() / (kw + k0);
+                    let ec = vt * (dk - (dk / (kw + 1.0)).ln_1p());
+                    let xi = ec / (ec + d);
+                    let c = h.evaluate(&p).unwrap().capacitance;
+                    let off = control.evaluate(&p).unwrap().capacitance;
+                    // dEc/dVc1 = pW and dEc/dVc2 = -p0 on this branch.
+                    for (col, dv, dec, dp) in [
+                        (c1, 1.0, pw, -e1 / (vt * kw)),
+                        (c2, -1.0, -p0, -e0 / (vt * k0)),
+                    ] {
+                        let dxi = (d * dec - ec * dv) / (ec + d).powi(2);
+                        let expected = -0.5 * qepi0 * ((pw + p0 + 2.0) * dxi + xi * dp);
+                        let k = c2 * h.size() + col;
+                        let actual = c[k] - off[k];
+                        assert!(
+                            (actual - expected).abs() <= CAPACITANCE_TOLERANCE * expected.abs(),
+                            "{model} b2={bias}, c1={d:e}, [{c2},{col}]: {actual:e} vs {expected:e}"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}

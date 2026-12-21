@@ -601,7 +601,7 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 11;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([140, 93, 194, 247, 160, 10, 213, 215, 159, 128, 222, 164, 26, 43, 166, 67, 220, 114, 240, 86, 56, 218, 194, 142, 51, 221, 113, 156, 233, 221, 155, 79]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([172, 82, 29, 14, 134, 176, 48, 155, 153, 132, 170, 168, 179, 9, 40, 242, 11, 39, 51, 250, 31, 236, 239, 226, 143, 47, 106, 66, 173, 236, 138, 242]);
 	pub const EVENT_STATE_COUNT: usize = 2;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -609,7 +609,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "cce4aea85ecb3153083b287df0e65c95c66a091c8b0d8764c1fc44577e563938";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "b1830c027045fa6be7dba2ccf94dc06a840ab9dc4ce5f2d3b706ff739318ae61";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {
