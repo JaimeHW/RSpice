@@ -966,11 +966,7 @@ fn emit_program_active_load(body: &mut WasmBody, index: u32) {
     )));
     body.instruction(&WasmInstruction::I32Const(index as i32));
     body.instruction(&WasmInstruction::I32Add);
-    body.instruction(&WasmInstruction::I32Load8U(MemArg {
-        offset: 0,
-        align: 0,
-        memory_index: 0,
-    }));
+    body.instruction(&WasmInstruction::I32Load8U(frame_mem(0, 0)));
     body.instruction(&WasmInstruction::Else);
     body.instruction(&WasmInstruction::I32Const(0));
     body.instruction(&WasmInstruction::End);
@@ -2684,12 +2680,9 @@ fn emit_u8_array_load(
     emit_bounds_guard(body, length_offset, index)?;
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Load(i32_mem(pointer_offset)));
-    body.instruction(&WasmInstruction::I32Load8U(MemArg {
-        offset: u64::try_from(index)
-            .map_err(|_| WasmJitError::Encoding("byte index exceeds u64".into()))?,
-        align: 0,
-        memory_index: 0,
-    }));
+    let offset = u64::try_from(index)
+        .map_err(|_| WasmJitError::Encoding("byte index exceeds u64".into()))?;
+    body.instruction(&WasmInstruction::I32Load8U(frame_mem(offset, 0)));
     body.instruction(&WasmInstruction::F64ConvertI32U);
     Ok(())
 }
@@ -2760,20 +2753,21 @@ fn index_i32(index: usize) -> WasmJitResult<i32> {
         .map_err(|_| WasmJitError::Encoding("model index exceeds wasm32".into()))
 }
 
-fn i32_mem(offset: u64) -> MemArg {
+fn frame_mem(offset: u64, align: u32) -> MemArg {
     MemArg {
         offset,
-        align: 2,
-        memory_index: 0,
+        align,
+        target: wasm_encoder::MemArgTarget::Memory(0),
+        ordering: None,
     }
 }
 
-fn f64_mem(offset: u64) -> MemArg {
-    MemArg {
-        offset,
-        align: 3,
-        memory_index: 0,
-    }
+fn i32_mem(offset: u64) -> MemArg {
+    frame_mem(offset, 2)
+}
+
+pub(super) fn f64_mem(offset: u64) -> MemArg {
+    frame_mem(offset, 3)
 }
 
 /// Bind the shared slice and frame-free transcendental capabilities for an
