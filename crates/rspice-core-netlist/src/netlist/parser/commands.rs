@@ -6690,10 +6690,10 @@ fn collect_param_rhs_expression(
         match &stream.peek().kind {
             TokenKind::Newline | TokenKind::Eof => break,
             TokenKind::Comma if depth == 0 => break,
-            TokenKind::Ident(_) if !expression.is_empty() && depth == 0 => {
-                if looks_like_param_entry_at(stream, 0) {
-                    break;
-                }
+            TokenKind::Ident(_)
+                if !expression.is_empty() && depth == 0 && looks_like_param_entry_at(stream, 0) =>
+            {
+                break;
             }
             _ => {}
         }

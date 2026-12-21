@@ -2573,16 +2573,14 @@ pub(super) fn take_deferrable_value_with_direction(
                     return Some(DeferrableValue::Deferred(expression));
                 }
             }
-            TokenKind::Ident(name) => {
-                // Engineering-suffixed numerics ("1u", "2.5k") resolve below;
-                // anything non-numeric here is a parameter reference that may
-                // be overridden (or only provided) at the instance, so it has
-                // to survive to flattening as text.
-                if crate::netlist::lexer::parse_spice_value(name).is_err() {
-                    let expr = name.clone();
-                    stream.advance();
-                    return Some(DeferrableValue::Deferred(expr));
-                }
+            // Engineering-suffixed numerics ("1u", "2.5k") resolve below;
+            // anything non-numeric here is a parameter reference that may
+            // be overridden (or only provided) at the instance, so it has
+            // to survive to flattening as text.
+            TokenKind::Ident(name) if crate::netlist::lexer::parse_spice_value(name).is_err() => {
+                let expr = name.clone();
+                stream.advance();
+                return Some(DeferrableValue::Deferred(expr));
             }
             _ => {}
         }

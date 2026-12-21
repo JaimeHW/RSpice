@@ -50,29 +50,31 @@ pub(super) fn strip_inline_semicolon_comment_with_non_semicolon_comments(
             ';' if !in_single_quote && !in_double_quote => {
                 return &line[..idx];
             }
-            '$' if allow_non_semicolon_comments && !in_single_quote && !in_double_quote => {
-                // ngspice starts a comment at a `$` that opens the line or
-                // follows a space, comma or tab, whatever comes after it
-                // (inp_stripcomments_line in inpcom.c): `1k $load` is a
-                // comment. Xyce permits `$` inside a DEV/NODE name (for
-                // example `V1$`), so a `$` contiguous with the preceding
-                // field still belongs to it. PSpice reserves `$<letter>_`
-                // names for global and digital nodes (`$G_DPWR`, `$D_HI`,
-                // `$N_0001`); ngspice reads those only in its PSpice mode,
-                // and since the digital primitives that use them parse here
-                // in the same deck, they remain names.
-                if prev_char.is_none_or(|prev| prev.is_whitespace() || prev == ',')
-                    && !is_pspice_reserved_node_name(&line[idx + ch.len_utf8()..])
-                {
-                    return &line[..idx];
-                }
+            // ngspice starts a comment at a `$` that opens the line or
+            // follows a space, comma or tab, whatever comes after it
+            // (inp_stripcomments_line in inpcom.c): `1k $load` is a
+            // comment. Xyce permits `$` inside a DEV/NODE name (for
+            // example `V1$`), so a `$` contiguous with the preceding
+            // field still belongs to it. PSpice reserves `$<letter>_`
+            // names for global and digital nodes (`$G_DPWR`, `$D_HI`,
+            // `$N_0001`); ngspice reads those only in its PSpice mode,
+            // and since the digital primitives that use them parse here
+            // in the same deck, they remain names.
+            '$' if allow_non_semicolon_comments
+                && !in_single_quote
+                && !in_double_quote
+                && prev_char.is_none_or(|prev| prev.is_whitespace() || prev == ',')
+                && !is_pspice_reserved_node_name(&line[idx + ch.len_utf8()..]) =>
+            {
+                return &line[..idx];
             }
-            '/' if allow_non_semicolon_comments && !in_single_quote && !in_double_quote => {
-                if matches!(chars.peek(), Some((_, '/')))
-                    && prev_char.is_none_or(|prev: char| prev.is_whitespace())
-                {
-                    return &line[..idx];
-                }
+            '/' if allow_non_semicolon_comments
+                && !in_single_quote
+                && !in_double_quote
+                && matches!(chars.peek(), Some((_, '/')))
+                && prev_char.is_none_or(|prev: char| prev.is_whitespace()) =>
+            {
+                return &line[..idx];
             }
             _ => {}
         }
