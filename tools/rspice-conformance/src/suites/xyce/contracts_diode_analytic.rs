@@ -119,24 +119,20 @@ impl XyceTestRunner {
         {
             return Err(format!("{} exact numerical options changed", kind.label()));
         }
-        match kind {
-            XyceDiodeAnalyticKind::Reverse => {
-                if netlist.diagnostics.len() != 1
-                    || netlist.diagnostics[0].code != "unknown-option"
-                    || !netlist.diagnostics[0]
-                        .message
-                        .contains("TIMEINT.ABSTOL-1E-6")
-                {
-                    return Err(format!(
-                        "{} must preserve Xyce's ignored fused ABSTOL token",
-                        kind.label()
-                    ));
-                }
+        match (kind, netlist.diagnostics.as_slice()) {
+            (XyceDiodeAnalyticKind::Reverse, [diagnostic])
+                if diagnostic.code == "unknown-option"
+                    && diagnostic.message.contains("TIMEINT.ABSTOL-1E-6") => {}
+            (XyceDiodeAnalyticKind::Reverse, _) => {
+                return Err(format!(
+                    "{} must preserve Xyce's ignored fused ABSTOL token",
+                    kind.label()
+                ));
             }
-            _ if !netlist.diagnostics.is_empty() => {
+            (_, []) => {}
+            _ => {
                 return Err(format!("{} acquired parser diagnostics", kind.label()));
             }
-            _ => {}
         }
         if netlist.models.len() != 1
             || netlist.elements.len()

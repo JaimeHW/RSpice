@@ -1631,15 +1631,14 @@ impl XyceTestRunner {
                         let value = raw_value.trim().trim_matches(['"', '\'']);
                         match raw_key.trim().to_ascii_lowercase().as_str() {
                             "file" => has_file_output = true,
-                            "format" => {
+                            "format"
                                 if !(Self::tran_print_format_is_prn_compatible(value)
                                     || allow_wrapper_probe_primary_prn
-                                        && value.eq_ignore_ascii_case("PROBE"))
-                                {
-                                    return Err(format!(
-                                        "wrapper-origin transient .prn contract does not cover .PRINT TRAN FORMAT={value}"
-                                    ));
-                                }
+                                        && value.eq_ignore_ascii_case("PROBE")) =>
+                            {
+                                return Err(format!(
+                                    "wrapper-origin transient .prn contract does not cover .PRINT TRAN FORMAT={value}"
+                                ));
                             }
                             _ => {}
                         }
