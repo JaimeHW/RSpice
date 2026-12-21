@@ -25,6 +25,16 @@ const DECKS: &[(&str, &str, f64, f64, f64)] = &[
         100.0e-9,
     ),
     (
+        "pwl_comparison",
+        "repeating differential pulse\nvp p 0 pwl(0 0 1m 1.2 2m 0) r=0\n\
+         vn n 0 pwl(0 0 1m .2 2m 0) r=0\n\
+         b1 0 out i=if(v(p,n)>0.5001,if(v(p,n)<0.5005,1,0),0)\n\
+         c1 out 0 1u\nr1 out 0 1meg\n.tran 10u 3m\n.end\n",
+        2.0e-3,
+        3.0e-3,
+        10.0e-6,
+    ),
+    (
         "diode",
         "diode rectifier\nv1 in 0 sin(0 5 1k)\nd1 in out dmod\nr1 out 0 1k\nc1 out 0 10u\n\
          vb b 0 pwl(0 0 0.37m 1 2m 1)\nrb b 0 1k\n.model dmod d(is=1e-14 cjo=2p)\n\

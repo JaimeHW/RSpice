@@ -219,6 +219,116 @@ pub(super) fn fit_model_interval(
     Ok(dt)
 }
 
+/// Only ideal branch equations can fix an input before Newton runs. Looking
+/// these up by *both* terminals also works for an ungrounded V(p,n), without
+/// assuming either terminal's common mode. Series resistance, nonlinear and
+/// dynamic controlled sources do not give such an equation at their outputs.
+#[derive(Clone, Copy)]
+enum VoltageDrive {
+    Independent(usize),
+    Gain(usize, usize, Value),
+}
+
+#[derive(Default)]
+struct VoltageDrives {
+    pairs: std::collections::HashMap<(usize, usize), VoltageDrive>,
+}
+
+impl VoltageDrives {
+    fn new(circuit: &crate::circuit::CircuitData, abort: &dyn AbortSignal) -> Option<Self> {
+        use crate::netlist::SourceSpec;
+        let mut drives = Self::default();
+        let sources = &circuit.voltage_sources;
+        for (i, spec) in sources.source_specs.iter().enumerate() {
+            if i.is_multiple_of(256) && abort.is_aborted() {
+                return None;
+            }
+            let mut spec = spec.as_ref();
+            while let Some(
+                SourceSpec::DcTransient { transient, .. }
+                | SourceSpec::AcTransient { transient, .. }
+                | SourceSpec::DcAcTransient { transient, .. }
+                | SourceSpec::Distortion {
+                    inner: transient, ..
+                },
+            ) = spec
+            {
+                spec = Some(transient);
+            }
+            if spec
+                .is_none_or(|s| matches!(s, SourceSpec::Pwl { .. }) || s.is_constant_in_transient())
+            {
+                drives.pairs.insert(
+                    (sources.node_pos[i], sources.node_neg[i]),
+                    VoltageDrive::Independent(i),
+                );
+            }
+        }
+        let vcvs = &circuit.vcvs;
+        for i in 0..vcvs.len() {
+            if i.is_multiple_of(256) && abort.is_aborted() {
+                return None;
+            }
+            drives.pairs.insert(
+                (vcvs.node_pos[i], vcvs.node_neg[i]),
+                VoltageDrive::Gain(vcvs.ctrl_pos[i], vcvs.ctrl_neg[i], vcvs.gains[i]),
+            );
+        }
+        Some(drives)
+    }
+
+    /// Follow only static E-source gains. Limit work even on a cycle or
+    /// a reconvergent fanout. An unresolved path remains timestep-dependent.
+    fn resolve(
+        &self,
+        pos: usize,
+        neg: usize,
+        weight: Value,
+        remaining: &mut usize,
+        out: &mut Vec<(usize, u64)>,
+    ) -> Option<()> {
+        *remaining = remaining.checked_sub(1)?;
+        if pos == neg || weight == 0.0 {
+            return Some(());
+        }
+        if !weight.is_finite() {
+            return None;
+        }
+        let (drive, weight) = if let Some(&drive) = self.pairs.get(&(pos, neg)) {
+            (drive, weight)
+        } else if let Some(&drive) = self.pairs.get(&(neg, pos)) {
+            (drive, -weight)
+        } else if pos != 0 && neg != 0 {
+            self.resolve(pos, 0, weight, remaining, out)?;
+            return self.resolve(neg, 0, -weight, remaining, out);
+        } else {
+            return None;
+        };
+        match drive {
+            VoltageDrive::Independent(i) => out.push((i, weight.to_bits())),
+            VoltageDrive::Gain(p, n, gain) => {
+                return self.resolve(p, n, weight * gain, remaining, out);
+            }
+        }
+        Some(())
+    }
+
+    fn expression(&self, terms: &[(usize, Value)]) -> Option<Vec<(usize, u64)>> {
+        let mut out = Vec::new();
+        let mut remaining = 64;
+        if let [(p, a), (n, b)] = terms
+            && *a == -*b
+        {
+            self.resolve(p + 1, n + 1, *a, &mut remaining, &mut out)?;
+        } else {
+            for &(node, weight) in terms {
+                self.resolve(node + 1, 0, weight, &mut remaining, &mut out)?;
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
 impl Engine {
     #[inline]
     pub(super) fn max_expected_source_delta(
@@ -1379,112 +1489,139 @@ impl Engine {
         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)
     }
 
-    /// An ideal grounded PWL drive fixes the voltage at its node before
-    /// Newton runs. Locate each comparison on each monotone segment, not
-    /// just a change in the complete Boolean expression. A pulse can be
-    /// wholly inside a proposed step. Other node voltages do not have this
-    /// property and still require a timestep that resolves their motion.
+    /// Locate comparisons separately, including nested predicates false at
+    /// both ends of a trial step. Only voltages fixed by ideal branch
+    /// equations can be predicted without solving the circuit.
     fn collect_pwl_comparison_clocks(
         circuit: &crate::circuit::CircuitData,
-        tstop: Value,
+        window: BreakpointWindow,
         clocks: &mut BreakpointManager,
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
     ) -> Result<(), crate::engine::SimulationError> {
-        use crate::netlist::SourceSpec;
-
-        let mut thresholds = std::collections::HashMap::<usize, Vec<(Value, bool)>>::new();
+        let drives = std::cell::OnceCell::new();
+        // Identical weighted source sums share one knot traversal. Keep the
+        // weights as bits for grouping, in expression order for evaluation.
+        let mut thresholds = std::collections::BTreeMap::<_, Vec<_>>::new();
         circuit
             .behavioral_sources
-            .visit_voltage_thresholds(|node, level, inclusive| {
-                thresholds
-                    .entry(node + 1)
-                    .or_default()
-                    .push((level, inclusive));
+            .visit_affine_voltage_thresholds(|terms, level, inclusive| {
+                if let Some(known) = drives.get_or_init(|| VoltageDrives::new(circuit, abort))
+                    && let Some(key) = known.expression(terms)
+                {
+                    thresholds.entry(key).or_default().push((level, inclusive));
+                }
             });
-        if thresholds.is_empty() {
-            return Ok(());
+        if matches!(drives.into_inner(), Some(None)) {
+            return Err(SimulationError::Aborted);
         }
         let sources = &circuit.voltage_sources;
-        for (index, spec) in sources.source_specs.iter().enumerate() {
-            let (node, sign) = match (sources.node_pos[index], sources.node_neg[index]) {
-                (node, 0) => (node, 1.0),
-                (0, node) => (node, -1.0),
-                _ => continue,
-            };
-            let Some(levels) = thresholds.get_mut(&node) else {
-                continue;
-            };
-            let Some(mut spec) = spec.as_ref() else {
-                continue;
-            };
-            while let SourceSpec::DcTransient { transient, .. }
-            | SourceSpec::AcTransient { transient, .. }
-            | SourceSpec::DcAcTransient { transient, .. }
-            | SourceSpec::Distortion {
-                inner: transient, ..
-            } = spec
-            {
-                spec = transient;
+        for (terms, mut levels) in thresholds {
+            Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
+            let mut knots = clocks.empty_like();
+            let mut single = None;
+            for &(index, _) in &terms {
+                if let Some(spec) = &sources.source_specs[index] {
+                    // Stream a single nonrepeating waveform directly. Even
+                    // a large PWL needs no second copy of its knot schedule.
+                    if terms.len() == 1
+                        && let crate::netlist::SourceSpec::Pwl {
+                            points,
+                            delay,
+                            repeat_from: None,
+                        } = spec
+                    {
+                        single = Some((points, *delay));
+                        break;
+                    }
+                    Self::add_source_spec_breakpoints_with_pwl(
+                        &mut knots,
+                        spec,
+                        crate::circuit::PwlSnapshot::default(),
+                        window,
+                        SourceBreakpointContext::default(),
+                        abort,
+                        max_points,
+                    )?;
+                }
             }
-            let SourceSpec::Pwl {
-                points,
-                delay,
-                repeat_from: None,
-            } = spec
-            else {
-                continue;
-            };
             levels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             levels.dedup();
-            let voltage = |time| sign * sources.transient_value_at(index, time);
-            for (segment, pair) in points.windows(2).enumerate() {
+            let voltage = |time, side| {
+                terms
+                    .iter()
+                    .map(|&(index, bits)| {
+                        Value::from_bits(bits)
+                            * sources.transient_value_at_on_side(index, time, side)
+                    })
+                    .sum::<Value>()
+            };
+            // The sorted union partitions the weighted sum into affine
+            // segments. At a repeated seam or duplicate knot, the value
+            // at the clock itself need not agree with either adjacent side.
+            let mut start = 0.0;
+            let direct = single.into_iter().flat_map(|(points, delay)| {
+                std::iter::once(delay).chain(points.iter().map(move |&(t, _)| t + delay))
+            });
+            let stops = direct
+                .take_while(|t| *t <= window.tstop)
+                .chain(knots.times().iter().copied())
+                .chain([window.tstop]);
+            for (segment, stop) in stops.enumerate() {
                 if segment.is_multiple_of(256) {
                     Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
                 }
-                let start = (pair[0].0 + delay).max(0.0);
-                let stop = (pair[1].0 + delay).min(tstop);
-                if !start.is_finite() || !stop.is_finite() || start >= stop {
+                if !stop.is_finite() || start >= stop {
                     continue;
                 }
-                let from = voltage(start);
-                let to = voltage(stop);
-                if !from.is_finite() || !to.is_finite() || from == to {
-                    continue;
-                }
-                let first = levels.partition_point(|&(v, _)| v < from.min(to));
-                for &(level, inclusive) in &levels[first..] {
-                    if level > from.max(to) {
-                        break;
-                    }
-                    let high = |v| v > level || (inclusive && v == level);
-                    if high(from) == high(to) {
+                let from = voltage(start, SourceTimeSide::RightLimit);
+                let to = voltage(stop, SourceTimeSide::LeftLimit);
+                for (t0, t1, lo, hi) in [
+                    (
+                        start,
+                        start,
+                        voltage(start, SourceTimeSide::Published),
+                        from,
+                    ),
+                    (start, stop, from, to),
+                    (stop, stop, to, voltage(stop, SourceTimeSide::Published)),
+                ] {
+                    if !lo.is_finite() || !hi.is_finite() || lo == hi {
                         continue;
                     }
-                    Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
-                    // A continuous PWL corner can switch a comparator even
-                    // when the next segment immediately switches it back.
-                    // Mark the authored knot as an expression clock so the
-                    // landing step resolves the changed current as well.
-                    if level == from || level == to {
-                        clocks.add(if level == from { start } else { stop });
-                        continue;
-                    }
-                    let mut left = start.abs().to_bits(); // canonicalize negative zero
-                    let mut right = stop.to_bits();
-                    // Use the source's actual interpolation and rounding,
-                    // retaining both sides as for a TIME comparison.
-                    while right - left > 1 {
-                        let mid = left + (right - left) / 2;
-                        if high(voltage(Value::from_bits(mid))) == high(from) {
-                            left = mid;
-                        } else {
-                            right = mid;
+                    let first = levels.partition_point(|&(v, _)| v < lo.min(hi));
+                    for &(level, inclusive) in &levels[first..] {
+                        if level > lo.max(hi) {
+                            break;
                         }
+                        let high = |v| v > level || (inclusive && v == level);
+                        if high(lo) == high(hi) {
+                            continue;
+                        }
+                        Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
+                        if t0 == t1 || level == lo || level == hi {
+                            clocks.add(if level == lo { t0 } else { t1 });
+                            continue;
+                        }
+                        // Bisect the actual source interpolation and rounding,
+                        // retaining both sides as for a TIME comparison.
+                        let mut left = t0.to_bits();
+                        let mut right = t1.to_bits();
+                        while right - left > 1 {
+                            let mid = left + (right - left) / 2;
+                            if high(voltage(Value::from_bits(mid), SourceTimeSide::Published))
+                                == high(lo)
+                            {
+                                left = mid;
+                            } else {
+                                right = mid;
+                            }
+                        }
+                        clocks.add(Value::from_bits(left));
+                        clocks.add(Value::from_bits(right));
                     }
-                    clocks.add(Value::from_bits(left));
-                    clocks.add(Value::from_bits(right));
                 }
+                start = stop;
             }
         }
         Self::check_source_breakpoint_collection(clocks, abort, max_points)
@@ -1523,7 +1660,7 @@ impl Engine {
         let mut expression_clocks = (rules.dialect == crate::engine::SpiceDialect::BestAvailable)
             .then(|| breakpoints.empty_like());
         let clocks = expression_clocks.as_mut().unwrap_or(&mut *breakpoints);
-        Self::collect_pwl_comparison_clocks(circuit, tstop, clocks, abort, max_points)?;
+        Self::collect_pwl_comparison_clocks(circuit, window, clocks, abort, max_points)?;
         for switch in &circuit.generic_switches {
             for &time in switch.time_breakpoints() {
                 Self::add_breakpoint_if_in_range(clocks, time, tstop);
@@ -1896,6 +2033,60 @@ mod tests {
         };
         Engine::add_source_spec_breakpoints(&mut breakpoints, spec, window);
         breakpoints.times().to_vec()
+    }
+
+    #[test]
+    fn pwl_comparison_clocks_require_known_waveforms_and_respect_limits() {
+        let collect = |drive: &str, input: &str, abort: &dyn AbortSignal, limit| {
+            let netlist = crate::netlist::Netlist::parse(&format!(
+                "* comparison clocks\n{drive}\nB1 out 0 V=IF(({input})>0.5,1,0)\nR1 out 0 1k\n.end"
+            ))
+            .unwrap();
+            let circuit = Engine::default().build_circuit(&netlist).unwrap();
+            let mut clocks = BreakpointManager::new();
+            Engine::collect_pwl_comparison_clocks(
+                &circuit,
+                BreakpointWindow {
+                    tstop: 2e-3,
+                    tstep_hint: 10e-6,
+                    rules: SpiceDialect::BestAvailable.into(),
+                },
+                &mut clocks,
+                abort,
+                limit,
+            )?;
+            Ok::<_, SimulationError>(clocks.times().to_vec())
+        };
+        let drive = "V1 p 0 PWL(0 0 1m 1) R=0";
+        assert!(matches!(
+            collect(
+                drive,
+                "V(p)",
+                &crate::abort_signal::ImmediateAbort,
+                usize::MAX
+            ),
+            Err(SimulationError::Aborted)
+        ));
+        assert!(matches!(
+            collect(drive, "V(p)", &NoAbort, 2),
+            Err(SimulationError::ResourceLimit(_))
+        ));
+        for (drive, input) in [
+            (drive, "V(p)*V(p)"),
+            ("V1 p 0 PWL(0 0 1m 1) Rser=10\nR2 p 0 10", "V(p)"),
+            (
+                "V1 x 0 PWL(0 0 1m 1)\nR2 x q 1k\nC2 q 0 1n\nE1 p 0 q 0 2",
+                "V(p)",
+            ),
+            ("V1 x 0 PWL(0 0 1m 1)\nE1 p 0 q 0 2\nE2 q 0 p 0 2", "V(p)"),
+        ] {
+            assert!(
+                collect(drive, input, &NoAbort, usize::MAX)
+                    .unwrap()
+                    .is_empty(),
+                "{input}, {drive}"
+            );
+        }
     }
 
     #[test]

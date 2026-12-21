@@ -406,56 +406,144 @@ impl EventSchedule<'_> {
 }
 
 impl BehavioralSources {
-    /// Identify individual comparisons against a constant, including those
-    /// nested under an inactive IF branch. Each record is a zero-based
-    /// voltage input, a threshold and whether equality is on the high side.
-    /// The caller decides which inputs have a known continuous waveform.
+    /// The single-input view of the affine comparison visitor.
     #[doc(hidden)]
     pub fn visit_voltage_thresholds(&self, mut emit: impl FnMut(usize, Value, bool)) {
-        fn visit(expr: &Expr, context: &Context<'_>, emit: &mut impl FnMut(&str, Value, bool)) {
+        self.visit_affine_voltage_thresholds(|terms, level, inclusive| {
+            if let &[(node, weight)] = terms
+                && weight != 0.0
+                && (level / weight).is_finite()
+            {
+                emit(node, level / weight, inclusive ^ (weight < 0.0));
+            }
+        });
+    }
+
+    /// Visit each affine voltage comparison, including those under an inactive
+    /// IF. The sum of the weighted zero-based voltage inputs is compared to
+    /// the level. The flag says whether equality belongs on the high side.
+    /// The circuit determines which of these voltages are known before Newton.
+    #[doc(hidden)]
+    pub fn visit_affine_voltage_thresholds(
+        &self,
+        mut emit: impl FnMut(&[(usize, Value)], Value, bool),
+    ) {
+        // Accumulate the voltage terms of scale * expr and return the
+        // constant part. Do not linearize a dynamic multiplier or divisor.
+        fn affine(
+            expr: &Expr,
+            context: &Context<'_>,
+            scale: Value,
+            resolve: &impl Fn(&str) -> Option<Option<usize>>,
+            terms: &mut Vec<(usize, Value)>,
+        ) -> Option<Value> {
+            if !scale.is_finite() {
+                return None;
+            }
+            match expr {
+                Expr::NodeVoltage(name) => {
+                    if let Some(node) = resolve(name)? {
+                        terms.push((node, scale));
+                    }
+                    Some(0.0)
+                }
+                Expr::Const(v) => Some(v * scale),
+                Expr::Unary {
+                    op: UnaryOp::Neg,
+                    operand,
+                } => affine(operand, context, -scale, resolve, terms),
+                Expr::Binary { op, left, right } => match op {
+                    BinaryOp::Add | BinaryOp::Sub => {
+                        let sign = if *op == BinaryOp::Sub { -scale } else { scale };
+                        Some(
+                            affine(left, context, scale, resolve, terms)?
+                                + affine(right, context, sign, resolve, terms)?,
+                        )
+                    }
+                    BinaryOp::Mul => {
+                        if let Some(v) = constant_value(left, context) {
+                            affine(right, context, scale * v, resolve, terms)
+                        } else {
+                            affine(
+                                left,
+                                context,
+                                scale * constant_value(right, context)?,
+                                resolve,
+                                terms,
+                            )
+                        }
+                    }
+                    BinaryOp::Div => {
+                        let v = constant_value(right, context)?;
+                        if v == 0.0 {
+                            return None;
+                        }
+                        affine(left, context, scale / v, resolve, terms)
+                    }
+                    _ => Some(scale * constant_value(expr, context)?),
+                },
+                _ => Some(scale * constant_value(expr, context)?),
+            }
+        }
+        fn visit(expr: &Expr, test: &mut impl FnMut(BinaryOp, &Expr, &Expr)) {
             match expr {
                 Expr::Binary { op, left, right } => {
                     if matches!(
                         op,
-                        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                        BinaryOp::Lt
+                            | BinaryOp::Le
+                            | BinaryOp::Gt
+                            | BinaryOp::Ge
+                            | BinaryOp::Eq
+                            | BinaryOp::Ne
                     ) {
-                        let high_at_equal = matches!(op, BinaryOp::Lt | BinaryOp::Ge);
-                        for (operand, bound, inclusive) in
-                            [(left, right, high_at_equal), (right, left, !high_at_equal)]
-                        {
-                            if let Expr::NodeVoltage(name) = &**operand
-                                && let Some(level) = constant_value(bound, context)
-                                && level.is_finite()
-                            {
-                                emit(name, level, inclusive);
-                            }
-                        }
+                        test(*op, left, right);
                     }
-                    visit(left, context, emit);
-                    visit(right, context, emit);
+                    visit(left, test);
+                    visit(right, test);
                 }
-                Expr::Unary { operand, .. } => visit(operand, context, emit),
-                Expr::LookupTable { input, .. } => visit(input, context, emit),
+                Expr::Unary { operand, .. } => visit(operand, test),
+                Expr::LookupTable { input, .. } => visit(input, test),
                 Expr::Function { args, .. } => {
                     for arg in args {
-                        visit(arg, context, emit);
+                        visit(arg, test);
                     }
                 }
                 _ => {}
             }
         }
+        let mut terms = Vec::new();
         let mut inspect = |expr: &Expr,
                            program: &CompiledExpr,
                            bindings: &[Option<usize>],
                            context: Context<'_>| {
-            visit(expr, &context, &mut |name, level, inclusive| {
-                if let Some(&local) = program.node_map.get(name)
-                    && let Some(&Some(node)) = bindings.get(local)
-                {
-                    emit(node, level, inclusive);
+            if program.node_map.is_empty() {
+                return;
+            }
+            let resolve = |name: &str| bindings.get(*program.node_map.get(name)?).copied();
+            visit(expr, &mut |op, left, right| {
+                terms.clear();
+                let Some(a) = affine(left, &context, 1.0, &resolve, &mut terms) else {
+                    return;
+                };
+                let Some(b) = affine(right, &context, -1.0, &resolve, &mut terms) else {
+                    return;
+                };
+                let level = -(a + b);
+                if terms.is_empty() || !level.is_finite() {
+                    return;
+                }
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                    // Landing on an equality plateau and leaving it may
+                    // both change the result, with opposite inclusivity.
+                    emit(&terms, level - EXPR_ZERO_TOLERANCE, false);
+                    emit(&terms, level + EXPR_ZERO_TOLERANCE, true);
+                } else {
+                    emit(&terms, level, matches!(op, BinaryOp::Lt | BinaryOp::Ge));
                 }
             });
         };
+
         for source in &self.voltage_sources {
             inspect(
                 &source.ast,

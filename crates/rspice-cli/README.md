@@ -636,6 +636,14 @@ Solver:
 | `--integration-method METHOD` | `trap` (the default), `gear`, `euler` or `trapgear` (trapezoidal, switching to Gear-2 on ringing) |
 | `--convergence MODE` | DC convergence preset: `fast`, `default` or `robust` |
 
+For short pulses, RSpice schedules both edges of behavioral comparisons
+whose inputs are fixed by ideal inline PWL drives. This includes repeated
+waveforms, differential voltages, affine expressions and static gain stages.
+A nonlinear expression or a voltage determined by the circuit can cross a
+threshold twice inside one step. Set `--max-step` well below the shortest
+pulse, then halve it and check that edge times and delivered charge agree.
+For a 400 ns pulse, start with `--max-step 20n` and compare with `10n`.
+
 Transient state:
 
 | Flag | Effect |

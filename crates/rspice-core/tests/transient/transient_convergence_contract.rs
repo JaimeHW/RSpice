@@ -794,3 +794,107 @@ fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
          attempts), the twin {twin:?}"
     );
 }
+
+// Both conditions can be false during every proposed 10 us step. Within
+// each expected window the current is 1 A, with RC = 1 s.
+fn check_pwl_windows(drive: &str, predicate: &str, stop: f64, starts: &[f64]) {
+    let netlist = Netlist::parse(&format!(
+        "* narrow current pulse\n{drive}\nB1 0 out I={predicate}\n\
+         C1 out 0 1u\nR1 out 0 1meg\n.tran 10u {stop}\n.end"
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let result = engine.run_tran(&netlist, stop, 10e-6).unwrap();
+    let mut expected = 0.0;
+    for &start in starts {
+        for edge in [start, start + 400e-9] {
+            assert!(
+                result.time.iter().any(|time| (time - edge).abs() < 1e-15),
+                "{drive} {predicate}: missing edge {edge}"
+            );
+        }
+        expected += -1e6 * (-400e-9_f64).exp_m1() * (start + 400e-9 - stop).exp();
+    }
+    let measured = result
+        .try_voltage_waveform_named("out")
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(
+        (measured - expected).abs() < 1e-4 * starts.len() as f64,
+        "{drive} {predicate}: {measured} V, expected {expected} V"
+    );
+    assert_eq!(engine.convergence_quality().force_accepted_points, 0);
+}
+
+#[test]
+fn affine_and_differential_pwl_drives_keep_short_pulses() {
+    for (drive, input) in [
+        ("Vp p 0 PWL(0 0 1m 1.2)\nVn n 0 PWL(0 0 1m 0.2)", "V(p,n)"),
+        ("Vp p 0 PWL(0 1 1m 2)\nVn n 0 1", "V(p) - V(n)"),
+        ("Vp p n PWL(0 0 1m 1)\nRn n 0 1k", "V(p,n)"),
+        ("Vp n p PWL(0 1 1m 0)\nRn n 0 1k", "1 + V(p,n)"),
+        ("Vp p 0 PWL(0 0 1m .5)", "2 * V(p)"),
+        ("Vp p 0 PWL(0 0 1m 1)\nE1 q 0 p 0 1", "V(q)"),
+        (
+            "Vp p 0 PWL(0 0 1m 1)\nE1 0 u 0 p 4\nE2 q 0 u 0 -2",
+            "-V(q) / 8",
+        ),
+    ] {
+        let test = format!("IF(({input})>0.5001,IF(0.5005>({input}),1,0),0)");
+        check_pwl_windows(drive, &test, 1e-3, &[500.1e-6]);
+    }
+}
+
+#[test]
+fn only_the_negative_control_has_the_knot_between_two_short_pulses() {
+    // V(p,n) starts and ends below the threshold. Splitting at n's knot
+    // exposes one crossing of the narrow window in each direction.
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 1m 1)\nVn n 0 PWL(0 0 600u 0 1m .8)",
+        "IF(V(p)>V(n)+0.5001,IF(V(p,n)<0.5005,1,0),0)",
+        1e-3,
+        &[500.1e-6, 699.5e-6],
+    );
+}
+
+#[test]
+fn repeated_pwl_drives_keep_both_slopes_and_the_seam() {
+    let test = "IF(V(p)>0.5001,IF(V(p)<0.5005,1,0),0)";
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 1m 1 2m 0) R=0",
+        test,
+        4e-3,
+        &[500.1e-6, 1499.5e-6, 2500.1e-6, 3499.5e-6],
+    );
+    // Repeat begins inside the first segment. Its low portion expires.
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 1m 1 2m 0) R=0.75m",
+        test,
+        3.25e-3,
+        &[500.1e-6, 1499.5e-6, 2749.5e-6],
+    );
+    // The reset discontinuity is the falling edge of the pulse.
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 1m 1) R=0",
+        "IF(V(p)>0.9996,1,0)",
+        2.5e-3,
+        &[999.6e-6, 1999.6e-6],
+    );
+}
+
+#[test]
+fn pwl_thresholds_distinguish_equalities_and_instantaneous_jumps() {
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 500.1u 1 500.5u 1 1m 0)",
+        "IF(2*V(p)==2,1,0)",
+        1e-3,
+        &[500.1e-6],
+    );
+    check_pwl_windows(
+        "Vp p 0 PWL(0 0 500.1u 0 500.1u 1 500.5u 1 500.5u 0 1m 0)",
+        "IF(V(p)>0.5,1,0)",
+        1e-3,
+        &[500.1e-6],
+    );
+}
