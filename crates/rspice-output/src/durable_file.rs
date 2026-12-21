@@ -1361,6 +1361,30 @@ fn publish_new_bytes_impl(path: &Path, bytes: &[u8], owner_only: bool) -> io::Re
     sync_parent_directory(parent_directory(path))
 }
 
+/// Rename a file without replacing another directory entry. This is the
+/// rename step alone, with no staging or directory synchronization.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let from = resolved_destination(from);
+    let to = resolved_destination(to);
+    let source = from.symlink_metadata()?;
+    match to.symlink_metadata() {
+        // A case-preserving disk can resolve both spellings to one entry.
+        // Distinct hard links have distinct canonical names. Check the final
+        // components first because canonicalization follows symlinks.
+        Ok(target)
+            if source.is_file()
+                && target.is_file()
+                && from.canonicalize()? == to.canonicalize()? =>
+        {
+            std::fs::rename(from, to)
+        }
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        // A different writer may still claim a vacant name before the move.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => move_no_replace_raw(&from, &to),
+        Err(error) => Err(error),
+    }
+}
+
 /// Remove a file nothing will be published at again, such as a write-once
 /// file whose unique name is being retired.
 ///

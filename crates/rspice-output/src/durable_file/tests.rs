@@ -8,6 +8,54 @@
 use super::*;
 
 #[test]
+fn rename_changes_case_and_preserves_distinct_directory_entries() {
+    let root = unique_temp_dir("rename");
+    let from = root.join("b.cir");
+    let to = root.join("B.cir");
+    std::fs::write(&from, b"deck").expect("write deck");
+    rename_no_replace(&from, &to).expect("change the case");
+    // On a case-insensitive disk both spellings still read the same bytes.
+    assert_only_target(&root, &to);
+
+    let other = root.join("other.cir");
+    // On a case-sensitive disk even the old spelling can now be a second
+    // directory entry for the same file.
+    let link = if from.exists() {
+        root.join("link.cir")
+    } else {
+        from
+    };
+    std::fs::write(&other, b"another deck").expect("write another deck");
+    std::fs::hard_link(&to, &link).expect("link the deck");
+    for taken in [&other, &link] {
+        let error = rename_no_replace(&to, taken).expect_err("name already taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    }
+    assert_eq!(std::fs::read(&to).unwrap(), b"deck");
+    assert_eq!(std::fs::read(&link).unwrap(), b"deck");
+    assert_eq!(std::fs::read(&other).unwrap(), b"another deck");
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_respects_both_dangling_links_and_links_to_the_source() {
+    let root = unique_temp_dir("rename-links");
+    let from = root.join("deck.cir");
+    std::fs::write(&from, b"deck").expect("write deck");
+    let missing = root.join("missing");
+    for (name, target) in [("link", &from), ("dangling", &missing)] {
+        let to = root.join(name);
+        std::os::unix::fs::symlink(target, &to).expect("link the deck");
+        let error = rename_no_replace(&from, &to).expect_err("name already taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_link(&to).unwrap(), *target);
+        assert_eq!(std::fs::read(&from).unwrap(), b"deck");
+    }
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
 fn failed_staging_preserves_target_and_removes_unique_temp() {
     let root = unique_temp_dir("failed-stage");
     let target = root.join("state.json");
