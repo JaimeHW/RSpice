@@ -60,7 +60,7 @@ use crate::jit::plan_program::PlanProgramRef;
 use thiserror::Error;
 use wasm_encoder::{
     CodeSection, CustomSection, ExportKind, ExportSection, Function, FunctionSection,
-    ImportSection, Instruction, MemArg, MemoryType, Module, TypeSection, ValType,
+    ImportSection, Instruction, MemoryType, Module, TypeSection, ValType,
 };
 use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, TypeRef, Validator};
 
@@ -1250,18 +1250,13 @@ fn encode_architecture_probe() -> Vec<u8> {
         data: Cow::Owned(contract),
     });
 
-    let aligned_f64 = |offset| MemArg {
-        offset,
-        align: 3,
-        memory_index: 0,
-    };
     let mut probe = Function::new([]);
     probe.instruction(&Instruction::LocalGet(0));
     probe.instruction(&Instruction::LocalGet(0));
-    probe.instruction(&Instruction::F64Load(aligned_f64(0)));
+    probe.instruction(&Instruction::F64Load(codegen::f64_mem(0)));
     probe.instruction(&Instruction::F64Const(2.0.into()));
     probe.instruction(&Instruction::F64Mul);
-    probe.instruction(&Instruction::F64Store(aligned_f64(
+    probe.instruction(&Instruction::F64Store(codegen::f64_mem(
         WASM_JIT_PROBE_OUTPUT_OFFSET,
     )));
     probe.instruction(&Instruction::I32Const(WASM_JIT_STATUS_OK));
@@ -1461,6 +1456,12 @@ pub fn verify_architecture_probe(bytes: &[u8]) -> WasmJitResult<()> {
 }
 
 fn verify_probe_body(mut operators: wasmparser::OperatorsReader<'_>) -> WasmJitResult<()> {
+    let aligned_f64 = |arg: wasmparser::MemArg, offset| {
+        arg.target == wasmparser::MemArgTarget::Memory(0)
+            && arg.ordering.is_none()
+            && arg.offset == offset
+            && arg.align == 3
+    };
     match operators.read().map_err(binary_error)? {
         Operator::LocalGet { local_index: 0 } => {}
         _ => return Err(contract_error("probe output address is not frame base")),
@@ -1470,8 +1471,7 @@ fn verify_probe_body(mut operators: wasmparser::OperatorsReader<'_>) -> WasmJitR
         _ => return Err(contract_error("probe input address is not frame base")),
     }
     match operators.read().map_err(binary_error)? {
-        Operator::F64Load { memarg }
-            if memarg.memory == 0 && memarg.offset == 0 && memarg.align == 3 => {}
+        Operator::F64Load { memarg } if aligned_f64(memarg, 0) => {}
         _ => {
             return Err(contract_error(
                 "probe input load is not the approved aligned access",
@@ -1491,10 +1491,7 @@ fn verify_probe_body(mut operators: wasmparser::OperatorsReader<'_>) -> WasmJitR
         _ => return Err(contract_error("probe arithmetic is not f64 multiplication")),
     }
     match operators.read().map_err(binary_error)? {
-        Operator::F64Store { memarg }
-            if memarg.memory == 0
-                && memarg.offset == WASM_JIT_PROBE_OUTPUT_OFFSET
-                && memarg.align == 3 => {}
+        Operator::F64Store { memarg } if aligned_f64(memarg, WASM_JIT_PROBE_OUTPUT_OFFSET) => {}
         _ => {
             return Err(contract_error(
                 "probe output store is not the approved aligned access",
