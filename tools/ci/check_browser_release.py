@@ -108,8 +108,7 @@ def read_startup(browser):
 
 def capture(browser, name, state):
     (browser.output / f"{name}.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
-    image = browser.call("GET", "/screenshot")
-    (browser.output / f"{name}.png").write_bytes(base64.b64decode(image, validate=True))
+    browser.screenshot(name)
 
 
 def open_page(browser, url, width, height):

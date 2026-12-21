@@ -196,16 +196,12 @@ class WorkbenchBrowser:
                      f"--user-data-dir={self.profile.name}"]
         if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0:
             arguments.append("--no-sandbox")
-        if self.software_webgl:
-            # The embedded publication viewer uses WebGL on a GPU-less runner.
+        if self.software_webgl or self.software_webgpu:
+            # Headless Chrome can select a software WebGPU adapter but leave
+            # the canvas out of its software compositor. Use ANGLE for both.
             arguments.extend(["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
         if self.software_webgpu:
-            # Select Dawn's software adapter without changing the compositor.
-            # On a GPU-less runner Chrome 159 starts its GPU process on
-            # SwiftShader only when SwiftShader is allowed; without it WebGPU
-            # has no context provider and offers no adapter at all.
-            arguments.extend(["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
-                              "--enable-unsafe-swiftshader"])
+            arguments.extend(["--enable-gpu", "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"])
         response = self.command("POST", "/session", {"capabilities": {"alwaysMatch": {
             "browserName": "chrome", "goog:loggingPrefs": {"browser": "ALL"},
             "goog:chromeOptions": {"binary": self.browser, "args": arguments,
@@ -336,14 +332,74 @@ class WorkbenchBrowser:
         self.call("POST", "/actions", {"actions": [{"type": "key", "id": "keyboard",
                                                    "actions": key_actions(sequence)}]})
 
+    def _has_pixels(self, png):
+        """Decode the saved PNG in Chrome and reject transparent or flat images."""
+        return self.call("POST", "/execute/async", {"args": [png], "script": """
+            const [png, done] = arguments;
+            const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+            createImageBitmap(new Blob([bytes], {type: "image/png"})).then(bitmap => {
+                const context = new OffscreenCanvas(128, 96).getContext("2d");
+                context.drawImage(bitmap, 0, 0, 128, 96);
+                bitmap.close();
+                const rgba = context.getImageData(0, 0, 128, 96).data;
+                const tones = [];
+                for (let i = 0; i < rgba.length; i += 4) {
+                    if (rgba[i + 3] >= 128) tones.push((rgba[i] + rgba[i + 1] + rgba[i + 2]) / 3);
+                }
+                // Disregard isolated specks. At least half a percent of
+                // samples at either end must differ by eight levels.
+                tones.sort((a, b) => a - b);
+                done(tones.length >= 128 && tones.at(-64) - tones[63] >= 8);
+            }).catch(() => done(false));
+        """})
+
+    def screenshot(self, name):
+        """Wait for a painted frame and retain its source if Chrome omits the canvas."""
+        path = self.output / f"{name}.png"
+
+        def painted():
+            # A control snapshot and worker readiness both precede presentation.
+            self.call("POST", "/execute/async", {"args": [], "script": """
+                const done = arguments[0];
+                requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+            """})
+            viewport = self.call("GET", "/screenshot")
+            path.write_bytes(base64.b64decode(viewport, validate=True))
+            if self._has_pixels(viewport):
+                return True
+            if self.software_webgpu:
+                # A GPU-less Chrome can still return only the page background.
+                # Read the actual WebGPU surface directly, keeping the failed
+                # viewport alongside it so the two kinds of evidence are clear.
+                canvas = self.script("""
+                    const canvas = document.getElementById('rspice_canvas');
+                    if (!canvas?.checkVisibility({opacityProperty: true, visibilityProperty: true})
+                            || document.elementFromPoint(innerWidth / 2, innerHeight / 2) !== canvas) {
+                        return null;
+                    }
+                    return canvas.toDataURL('image/png').split(',')[1];
+                """)
+                if canvas and self._has_pixels(canvas):
+                    diagnostics = self.output / "blank-viewport"
+                    diagnostics.mkdir(exist_ok=True)
+                    path.replace(diagnostics / path.name)
+                    path.write_bytes(base64.b64decode(canvas, validate=True))
+                    print(f"{name}: blank software viewport, captured the WebGPU canvas directly")
+                    return True
+            return False
+
+        wait_for(painted, f"nonblank rendered pixels in {path.name}", timeout=10)
+
     def capture(self, name):
         try:
             snapshot = self.snapshot()
-        finally:
-            # Startup errors can prevent an egui frame; retain the visible page.
+        except BaseException:
+            # Startup errors can prevent an egui frame. Keep the visible page.
             image = self.call("GET", "/screenshot")
             (self.output / f"{name}.png").write_bytes(base64.b64decode(image, validate=True))
+            raise
         (self.output / f"{name}.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        self.screenshot(name)
         return snapshot
 
     def console_entries(self):
