@@ -639,9 +639,14 @@ Solver:
 For short pulses, RSpice schedules both edges of behavioral comparisons
 whose inputs are fixed by ideal inline PWL drives. This includes repeated
 waveforms, differential voltages, affine expressions and static gain stages.
-A nonlinear expression or a voltage determined by the circuit can cross a
-threshold twice inside one step. Set `--max-step` well below the shortest
-pulse, then halve it and check that edge times and delivered charge agree.
+Tracing stops after 64 terminal-pair lookups per comparison. Each gain stage
+adds a lookup for its input pair. Resolving a differential voltage through
+two grounded drives takes three lookups including the original pair.
+
+If tracing exceeds that limit, or the input is nonlinear or depends on the
+circuit solution, a pulse can fall entirely inside one step. Set `--max-step`
+well below the shortest pulse, then halve it and check that edge times
+and delivered charge agree.
 For a 400 ns pulse, start with `--max-step 20n` and compare with `10n`.
 
 Transient state:
