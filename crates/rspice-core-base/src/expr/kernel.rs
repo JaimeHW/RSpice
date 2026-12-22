@@ -77,7 +77,7 @@ pub trait ExpressionKernel: Debug + Send + Sync {
     /// `node_map` order, and one per branch current into `branch_partials`,
     /// in `branch_map` order.
     ///
-    /// Declines, changing nothing, exactly where [`Self::execute_raw`] would.
+    /// Declines where [`Self::execute_raw`] would.
     fn linearize(
         &self,
         program: &CompiledExpr,
@@ -176,9 +176,6 @@ pub enum Partials {
     Computed,
     /// The evaluator abandons every input's derivative here.
     Abandoned,
-    /// A derivative left the ordinary doubles, so none was written; the
-    /// caller takes them from the evaluator.
-    Wide,
 }
 
 /// A shared handle to an installed kernel.
@@ -194,7 +191,8 @@ pub enum KernelDecline {
     Context,
     /// The context holds fewer node or branch values than the program reads.
     Inputs,
-    /// A derivative left the ordinary doubles.
+    /// A derivative left the ordinary doubles, and the kernel of the extended
+    /// range did not compile.
     Wide,
     /// The derivative target is of a family the kernel does not compile.
     Family,

@@ -8,7 +8,7 @@
 
 use super::bound::{Binding, BoundKey};
 use super::instance::{CompiledShape, InstalledKernel};
-use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower, lower_with};
+use super::lower::{Derivatives, Entries, Entry, Layout, Lowered, Unsupported, lower, lower_with};
 use super::{Kernels, compile_kernels};
 use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
@@ -137,7 +137,7 @@ fn install_analysis_kernel(
         cache_bytes,
         Entry::Value,
         "Analysis expression",
-        0,
+        Derivatives::Ordinary,
     ) {
         program.install_kernel(kernel);
     }
@@ -611,6 +611,7 @@ pub(super) fn install(
             dialect: site.dialect,
             domain: site.domain,
             physical: OnceLock::new(),
+            extended: OnceLock::new(),
             rounding: site.entries.has(Entry::Rounding).then(OnceLock::new),
             jets: Default::default(),
             taylor: Default::default(),
@@ -663,7 +664,7 @@ pub(super) fn compile_physical(
         cache_bytes,
         Entry::Physical,
         "Physical event",
-        0,
+        Derivatives::Ordinary,
     )
 }
 
@@ -683,7 +684,7 @@ pub(super) fn compile_rounding(
         cache_bytes,
         Entry::Rounding,
         "Behavioural source",
-        0,
+        Derivatives::Ordinary,
     )
 }
 
@@ -703,7 +704,7 @@ pub(super) fn compile_jets(
         cache_bytes,
         Entry::Jets,
         "Time derivative",
-        0,
+        Derivatives::Ordinary,
     )
 }
 
@@ -725,15 +726,14 @@ pub(super) fn compile_taylor(
         cache_bytes,
         Entry::Taylor,
         "Time derivative",
-        order,
+        Derivatives::Taylor(order),
     )
 }
 
 /// The kernel of `program`'s `entry` alone, an expression of `owner`'s, in
 /// `dialect` and `domain`: from the compiled shapes, or from a compile of the
 /// same shape another worker has under way, or compiled now within
-/// `cache_bytes`. `None` where it has none or it does not compile. A Taylor
-/// kernel computes the derivatives through `taylor_order`.
+/// `cache_bytes`. `None` where it has none or it does not compile.
 fn compile_alone(
     program: &CompiledExpr,
     dialect: ExpressionDialect,
@@ -741,7 +741,7 @@ fn compile_alone(
     cache_bytes: usize,
     entry: Entry,
     owner: &'static str,
-    taylor_order: usize,
+    derivatives: Derivatives,
 ) -> Option<Arc<InstalledKernel>> {
     let kernel = compile_entries(
         program,
@@ -749,7 +749,7 @@ fn compile_alone(
             dialect,
             domain,
             entries: Entries::only(entry),
-            taylor_order,
+            derivatives,
             rounding: false,
             cache_bytes,
         },
@@ -792,12 +792,12 @@ fn bind_entries(
         dialect,
         domain,
         entries,
-        taylor_order,
+        derivatives,
         rounding,
         cache_bytes,
     } = binding;
     let source = program.source()?;
-    let lowered = lower_with(program, source, dialect, domain, entries, taylor_order).ok()?;
+    let lowered = lower_with(program, source, dialect, domain, entries, derivatives).ok()?;
     let picked = Entry::ALL
         .into_iter()
         .filter(|&entry| entries.has(entry))
@@ -863,6 +863,7 @@ fn bind_entries(
         dialect,
         domain,
         physical: OnceLock::new(),
+        extended: OnceLock::new(),
         rounding: rounding.then(OnceLock::new),
         jets: Default::default(),
         taylor: Default::default(),
@@ -880,17 +881,17 @@ pub(super) fn compiles_alone(
     domain: LogarithmDomain,
     entry: Entry,
 ) -> usize {
-    compiles_alone_to(program, dialect, domain, entry, 0)
+    compiles_alone_to(program, dialect, domain, entry, Derivatives::Ordinary)
 }
 
-/// [`compiles_alone`] for a Taylor kernel through `taylor_order`.
+/// [`compiles_alone`] for a kernel of `derivatives`.
 #[cfg(test)]
 pub(super) fn compiles_alone_to(
     program: &CompiledExpr,
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
     entry: Entry,
-    taylor_order: usize,
+    derivatives: Derivatives,
 ) -> usize {
     let source = program.source().expect("a program with its source tree");
     let lowered = lower_with(
@@ -899,7 +900,7 @@ pub(super) fn compiles_alone_to(
         dialect,
         domain,
         Entries::only(entry),
-        taylor_order,
+        derivatives,
     )
     .expect("the entry lowers");
     locked(&COMPILES)

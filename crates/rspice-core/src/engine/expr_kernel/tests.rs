@@ -4,7 +4,7 @@
 //! derivative along a direction.
 
 use super::install::{Refusal, Site, compiles_alone, compiles_alone_to, install};
-use super::lower::{Entries, Entry, lower};
+use super::lower::{Derivatives, Entries, Entry, lower};
 use super::set_behavioral_kernels;
 use crate::abort_signal::NoAbort;
 use crate::config::ExpressionDialect;
@@ -457,15 +457,21 @@ fn same_in(dialect: ExpressionDialect, a: f64, b: f64) -> bool {
     ) && same(a, b)
 }
 
+/// A derivative as the kernel must reproduce it, its exponent included.
+fn same_parts(dialect: ExpressionDialect, a: Derivative, b: Derivative) -> bool {
+    let ([a, a_exponent], [b, b_exponent]) = (a.parts(), b.parts());
+    same_in(dialect, a, b) && (a.is_nan() || a_exponent.to_bits() == b_exponent.to_bits())
+}
+
 /// The derivative evaluator's result as the kernel must reproduce it.
-fn same_derivative(a: Option<(f64, Derivative)>, b: Option<(f64, Derivative)>) -> bool {
+fn same_derivative(
+    dialect: ExpressionDialect,
+    a: Option<(f64, Derivative)>,
+    b: Option<(f64, Derivative)>,
+) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some((a, da)), Some((b, db))) => {
-            same(a, b) && da.regular().is_some() == db.regular().is_some() && {
-                same(da.binary64(), db.binary64())
-            }
-        }
+        (Some((a, da)), Some((b, db))) => same_in(dialect, a, b) && same_parts(dialect, da, db),
         _ => false,
     }
 }
@@ -542,9 +548,10 @@ struct Tally {
     points: usize,
     computed: usize,
     abandoned: usize,
+    /// Partials outside the ordinary doubles.
     wide: usize,
-    /// Derivatives along a direction the kernel computed, found abandoned,
-    /// and declined because they left the ordinary doubles.
+    /// Derivatives along a direction the kernel computed in the ordinary
+    /// doubles, found abandoned, and computed outside them.
     directions: [usize; 3],
     /// Points whose value has a finite rounding bound.
     bounded: usize,
@@ -666,7 +673,6 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
     match linearized.partials {
         Partials::Computed => tally.computed += 1,
         Partials::Abandoned => tally.abandoned += 1,
-        Partials::Wide => tally.wide += 1,
     }
 
     let targets = (0..nodes.len())
@@ -690,7 +696,7 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
         let hooked =
             eval_behavioral_expr_with_derivative(&case.source, &derivative_context(&compiled));
         assert!(
-            same_derivative(hooked, walked),
+            same_derivative(case.dialect, hooked, walked),
             "derivative {hooked:?} != {walked:?} toward lane {lane}: {}",
             describe()
         );
@@ -700,14 +706,10 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
             branch_partials[lane - nodes.len()]
         };
         match (linearized.partials, walked) {
-            (Partials::Abandoned, None) | (Partials::Wide, Some(_)) => {}
+            (Partials::Abandoned, None) => {}
             (Partials::Computed, Some((_, derivative))) => {
-                let expected = derivative.regular().unwrap_or_else(|| {
-                    panic!(
-                        "a wide derivative was computed toward lane {lane}: {}",
-                        describe()
-                    )
-                });
+                tally.wide += usize::from(derivative.regular().is_none());
+                let expected = derivative.binary64();
                 assert!(
                     same_in(case.dialect, partial, expected),
                     "partial {partial} != {expected} toward lane {lane}: {}",
@@ -721,7 +723,8 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
         }
     }
 
-    // Along a direction: unit rates, and random ones with zeros among them.
+    // Along a direction: unit rates, and random ones with zeros and rates
+    // outside the ordinary doubles among them.
     if !plain.branch_map.is_empty() {
         return;
     }
@@ -731,6 +734,10 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
             .map(|index| match unit {
                 Some(lane) => Derivative::from(f64::from(index == lane)),
                 None if rng.chance(1, 4) => Derivative::from(0.0),
+                None if rng.chance(1, 8) => {
+                    let scale = Derivative::from([1.0e300, 1.0e-300][rng.below(2)]);
+                    Derivative::from(rng.input()) * scale * scale
+                }
                 None => Derivative::from(rng.input()),
             })
             .collect();
@@ -748,25 +755,19 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
         };
         let walked =
             eval_behavioral_expr_with_derivative(&case.source, &derivative_context(&plain));
-        match kernel.derivative(&derivative_context(&compiled)) {
-            Some(computed) => {
-                assert!(
-                    same_derivative(computed, walked),
-                    "derivative {computed:?} != {walked:?} along {seeds:?}: {}",
-                    describe()
-                );
-                tally.directions[usize::from(computed.is_none())] += 1;
-            }
-            // Declined only where the derivative left the ordinary doubles.
-            None => {
-                assert!(
-                    walked.is_some(),
-                    "declined along {seeds:?} where the evaluator abandons: {}",
-                    describe()
-                );
-                tally.directions[2] += 1;
-            }
-        }
+        let computed = kernel
+            .derivative(&derivative_context(&compiled))
+            .unwrap_or_else(|| panic!("declined along {seeds:?}: {}", describe()));
+        assert!(
+            same_derivative(case.dialect, computed, walked),
+            "derivative {computed:?} != {walked:?} along {seeds:?}: {}",
+            describe()
+        );
+        let outcome = match computed {
+            Some((_, derivative)) if derivative.regular().is_none() => 2,
+            computed => usize::from(computed.is_none()),
+        };
+        tally.directions[outcome] += 1;
     }
 }
 
@@ -899,9 +900,17 @@ fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
             check_point(case, &mut rng, point % 6 == 5, &mut tally);
         }
     }
-    eprintln!("{tally:?}");
+    let extended = super::instance::EXTENDED_CALLS.take();
+    eprintln!("{tally:?}, {extended} calls of an extended kernel");
     assert!(tally.computed > tally.points / 4, "{tally:?}");
     assert!(tally.directions[0] > tally.points / 4, "{tally:?}");
+    // Few results are outside the ordinary range, but a step on the way to
+    // many of them is.
+    assert!(
+        tally.wide > 0 && extended > tally.points / 200,
+        "{extended}"
+    );
+    assert!(tally.directions[2] > tally.points / 200, "{tally:?}");
     assert!(tally.bounded > tally.points / 4, "{tally:?}");
 }
 
@@ -1238,18 +1247,19 @@ fn time_derivative_steps_compile_once_per_domain() {
         .into_iter()
         .filter(|case| case.dialect == ExpressionDialect::Ngspice)
         .collect::<Vec<_>>();
-    let compiles = |entry, order| {
+    let compiles = |entry, derivatives| {
         DOMAINS.map(|domain| {
             compiles_alone_to(
                 &cases[0].compiled,
                 ExpressionDialect::Ngspice,
                 domain,
                 entry,
-                order,
+                derivatives,
             )
         })
     };
-    assert_eq!(compiles(Entry::Taylor, 4), [0, 0]);
+    let (taylor, steps) = (Derivatives::Taylor(4), Derivatives::Ordinary);
+    assert_eq!(compiles(Entry::Taylor, taylor), [0, 0]);
     for case in &cases {
         for domain in DOMAINS {
             let mut context = Context::transient(&[], &[], 0.25);
@@ -1260,8 +1270,8 @@ fn time_derivative_steps_compile_once_per_domain() {
             plan.evaluate(&context, &NoAbort).unwrap();
         }
     }
-    assert_eq!(compiles(Entry::Taylor, 4), [1, 1]);
-    assert_eq!(compiles(Entry::Jets, 0), [0, 0]);
+    assert_eq!(compiles(Entry::Taylor, taylor), [1, 1]);
+    assert_eq!(compiles(Entry::Jets, steps), [0, 0]);
 }
 
 /// A behavioural source's kernel compiles without its rounding companion:
@@ -1488,13 +1498,15 @@ fn reads_a_waveform(expr: &Expr) -> bool {
 
 /// The derivatives toward each event target as the kernel must reproduce
 /// them.
-fn same_physical(a: &[Option<Derivative>], b: &[Option<Derivative>]) -> bool {
+fn same_physical(
+    dialect: ExpressionDialect,
+    a: &[Option<Derivative>],
+    b: &[Option<Derivative>],
+) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|pair| match pair {
             (None, None) => true,
-            (Some(a), Some(b)) => {
-                a.regular().is_some() == b.regular().is_some() && same(a.binary64(), b.binary64())
-            }
+            (Some(a), Some(b)) => same_parts(dialect, *a, *b),
             _ => false,
         })
 }
@@ -1505,7 +1517,7 @@ struct PhysicalTally {
     /// Derivatives computed, and abandoned, toward one target.
     computed: usize,
     abandoned: usize,
-    /// Calls declined because a derivative left the ordinary doubles.
+    /// Derivatives outside the ordinary doubles.
     wide: usize,
 }
 
@@ -1557,23 +1569,21 @@ fn check_physical_point(case: &Case, rng: &mut Rng, tally: &mut PhysicalTally) {
     let kernel = case.compiled.kernel().expect("installed");
     let mut derivatives = vec![None; expected.len()];
     tally.points += 1;
-    match kernel.physical(
-        &context(&case.compiled, DerivativeTarget::Time),
-        &mut derivatives,
-    ) {
-        Some(()) => {
-            assert!(
-                same_physical(&derivatives, &expected),
-                "kernel {derivatives:?} != evaluator {expected:?}: {}",
-                describe()
-            );
-            tally.computed += derivatives.iter().filter(|d| d.is_some()).count();
-            tally.abandoned += derivatives.iter().filter(|d| d.is_none()).count();
-        }
-        // The kernel compiles (checked below), so it declines only where a
-        // derivative leaves the ordinary doubles.
-        None => tally.wide += 1,
-    }
+    kernel
+        .physical(
+            &context(&case.compiled, DerivativeTarget::Time),
+            &mut derivatives,
+        )
+        .unwrap_or_else(|| panic!("the physical kernel declined: {}", describe()));
+    assert!(
+        same_physical(case.dialect, &derivatives, &expected),
+        "kernel {derivatives:?} != evaluator {expected:?}: {}",
+        describe()
+    );
+    let wide = |derivative: &Derivative| derivative.regular().is_none();
+    tally.computed += derivatives.iter().flatten().count();
+    tally.abandoned += derivatives.iter().filter(|d| d.is_none()).count();
+    tally.wide += derivatives.iter().flatten().filter(|d| wide(d)).count();
     // What the event solve calls gives the same, kernel or evaluator.
     let mut derivatives = vec![None; expected.len()];
     physical_event_derivatives(
@@ -1582,7 +1592,7 @@ fn check_physical_point(case: &Case, rng: &mut Rng, tally: &mut PhysicalTally) {
         &mut derivatives,
     );
     assert!(
-        same_physical(&derivatives, &expected),
+        same_physical(case.dialect, &derivatives, &expected),
         "event derivatives {derivatives:?} != evaluator {expected:?}: {}",
         describe()
     );
@@ -1613,6 +1623,12 @@ fn physical_event_derivatives_match_the_evaluator_bit_for_bit() {
         "min(v(a),v(b),time)+max(v(a)*2,v(b),time)",
         "if(v(a)-v(b),v(a)*time,v(b))+if(time-v(a),1,ln(v(b)))+if(v(a)>v(b),1,2)",
         "(v(a)<v(b))+(time>=v(a))+(v(a)>v(a)*1)+(time<=time)",
+        // Slopes that leave the ordinary doubles, some to come back.
+        "(v(a)*1e200)*(1e200*v(b))*1e-300",
+        "(v(a)*1e-200)*(1e-200*time)*1e300",
+        "exp(v(a)*400)*exp(v(b)*400)*time",
+        "v(a)**3*1e300*(1e300*time)",
+        "(v(a)-v(b))*1e250*(1e250*i(v1))+time",
     ] {
         expressions.push(crate::expr::parse_expression_strict(text).expect("parses"));
     }
@@ -1630,8 +1646,12 @@ fn physical_event_derivatives_match_the_evaluator_bit_for_bit() {
             check_physical_point(case, &mut rng, &mut tally);
         }
     }
-    eprintln!("{tally:?}");
-    assert!(tally.wide < tally.points / 20, "{tally:?}");
+    let extended = super::instance::EXTENDED_CALLS.take();
+    eprintln!("{tally:?}, {extended} calls of an extended kernel");
+    assert!(
+        tally.wide > 0 && extended > tally.points / 200,
+        "{extended}"
+    );
     assert!(tally.computed > tally.abandoned / 4, "{tally:?}");
 }
 

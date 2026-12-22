@@ -943,7 +943,7 @@ impl BehavioralVoltageSource {
                 logarithm_domain: LogarithmDomain::Ieee,
             };
             let compiled = compiled.map(|linearized| linearized.partials);
-            if !matches!(compiled, Some(Partials::Computed | Partials::Abandoned)) {
+            if compiled.is_none() {
                 self.analytic_partials.evaluate(
                     &self.ast,
                     &self.program,
@@ -1536,7 +1536,7 @@ pub(crate) fn expression_depends_on_frequency(expr: &Expr) -> bool {
 
 /// The analytic partial a compiled kernel's `partials` give for an input
 /// whose raw partial is `raw`, as [`analytic_expression_partial`] gives it:
-/// `Some(answer)` when the kernel computed the partials (an abandoned one is
+/// `Some(answer)` when a kernel computed the partials (an abandoned one is
 /// `Some(None)`), `None` when the caller must take the evaluator's.
 #[inline]
 pub(crate) fn compiled_partial(
@@ -1550,7 +1550,6 @@ pub(crate) fn compiled_partial(
             Some(partial.is_finite().then_some(partial))
         }
         Partials::Abandoned => Some(None),
-        Partials::Wide => None,
     }
 }
 
@@ -2352,7 +2351,7 @@ impl BehavioralCurrentSource {
                 logarithm_domain: LogarithmDomain::Ieee,
             };
             let compiled = compiled.map(|linearized| linearized.partials);
-            if !matches!(compiled, Some(Partials::Computed | Partials::Abandoned)) {
+            if compiled.is_none() {
                 self.analytic_partials.evaluate(
                     &self.ast,
                     &self.program,

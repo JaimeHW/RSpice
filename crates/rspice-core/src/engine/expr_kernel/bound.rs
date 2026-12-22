@@ -7,7 +7,7 @@
 //! compiled. The expression itself finds it here instead.
 
 use super::instance::InstalledKernel;
-use super::lower::Entries;
+use super::lower::{Derivatives, Entries};
 use crate::config::ExpressionDialect;
 use crate::expr::{CompiledExpr, Expr, Instruction, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
@@ -20,8 +20,7 @@ pub(super) struct Binding {
     pub(super) dialect: ExpressionDialect,
     pub(super) domain: LogarithmDomain,
     pub(super) entries: Entries,
-    /// The derivatives a Taylor kernel among `entries` computes through.
-    pub(super) taylor_order: usize,
+    pub(super) derivatives: Derivatives,
     /// Whether the kernel compiles its rounding bound when first asked.
     pub(super) rounding: bool,
     /// The shared cache budget the kernel and its companions compile within.

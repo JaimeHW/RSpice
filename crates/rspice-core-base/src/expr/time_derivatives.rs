@@ -934,14 +934,8 @@ impl<'a> TimeDerivatives<'a> {
         context: &Context<'_>,
     ) -> Option<Result<Vec<Value>>> {
         let mut values = vec![0.0; self.order + 1];
-        let raw = match kernel.time_taylor(self.program, context, &mut values)? {
-            Some(raw) => raw,
-            None => {
-                // A step left the ordinary path: the jet steps take it.
-                super::record_kernel_decline(KernelDecline::Wide);
-                return None;
-            }
-        };
+        // Where a step left the ordinary path, the jet steps take it.
+        let raw = kernel.time_taylor(self.program, context, &mut values)??;
         let point = super::normalize_expression_boundary(raw, context.expression_dialect);
         Some(ops.check(0).and_then(|()| {
             if self.order == 0 {

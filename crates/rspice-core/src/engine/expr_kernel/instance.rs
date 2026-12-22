@@ -5,7 +5,7 @@ use super::bound::Binding;
 use super::install::{
     compile_entries, compile_jets, compile_physical, compile_rounding, compile_taylor,
 };
-use super::lower::{Abandon, Entries, Entry, Layout, variable};
+use super::lower::{Abandon, Derivatives, Entries, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{BehavioralDerivativeContext, DerivativeTarget};
@@ -41,6 +41,10 @@ pub(super) struct InstalledKernel {
     /// solve first asks for them: few circuits take one. `None` where the
     /// expression has none.
     pub(super) physical: OnceLock<Compiled>,
+    /// The kernel of this one's derivatives with each carried as a value and
+    /// an exponent, compiled when a call's derivative first leaves the
+    /// ordinary doubles, which few do.
+    pub(super) extended: OnceLock<Compiled>,
     /// The kernel of the value's rounding bound, compiled when the owner's
     /// residual check first asks for it, which it rarely does. `None` where
     /// the owner reads no bound.
@@ -255,27 +259,14 @@ impl InstalledKernel {
         domain: LogarithmDomain,
     ) -> Option<&InstalledKernel> {
         let kernel = self.siblings[sibling_place(dialect, domain)].get_or_init(|| {
-            let entries = Entry::ALL
-                .into_iter()
-                .filter(|&entry| {
-                    self.shape.entries[entry as usize].is_some()
-                        && !matches!(
-                            entry,
-                            Entry::Physical | Entry::Rounding | Entry::Jets | Entry::Taylor
-                        )
-                })
-                .fold(None, |entries: Option<Entries>, entry| {
-                    Some(entries.map_or(Entries::only(entry), |entries| {
-                        entries.with(Entries::only(entry))
-                    }))
-                })?;
+            let entries = self.entries(&[Entry::Value, Entry::Linearize, Entry::Direction])?;
             compile_entries(
                 program,
                 Binding {
                     dialect,
                     domain,
                     entries,
-                    taylor_order: 0,
+                    derivatives: Derivatives::Ordinary,
                     rounding: self.rounding.is_some(),
                     cache_bytes: self.cache_bytes,
                 },
@@ -291,12 +282,52 @@ impl InstalledKernel {
         }
     }
 
+    /// Those of `entries` this kernel has, or `None` where it has none.
+    fn entries(&self, entries: &[Entry]) -> Option<Entries> {
+        entries
+            .iter()
+            .filter(|&&entry| self.shape.entries[entry as usize].is_some())
+            .map(|&entry| Entries::only(entry))
+            .reduce(Entries::with)
+    }
+
+    /// This kernel's derivatives in the extended range, compiled from
+    /// `program` when a call first needs them; `None`, the decline counted,
+    /// where they do not compile.
+    #[cold]
+    fn extended(&self, program: &CompiledExpr) -> Option<&InstalledKernel> {
+        #[cfg(test)]
+        EXTENDED_CALLS.with(|calls| calls.set(calls.get() + 1));
+        let kernel = self.extended.get_or_init(|| {
+            compile_entries(
+                program,
+                Binding {
+                    dialect: self.dialect,
+                    domain: self.domain,
+                    entries: self.entries(&[
+                        Entry::Linearize,
+                        Entry::Direction,
+                        Entry::Physical,
+                    ])?,
+                    derivatives: Derivatives::Extended,
+                    rounding: false,
+                    cache_bytes: self.cache_bytes,
+                },
+                "Behavioural source",
+            )
+        });
+        if kernel.is_none() {
+            record_kernel_decline(KernelDecline::Wide);
+        }
+        kernel.as_deref()
+    }
+
     /// Run entry `entry` at `point` with `sdt`'s accepted history and the
-    /// direction `seeds`, all regular, leave its trial state in `sdt` where
-    /// that takes one, then hand the variables, outputs included, and
-    /// whether a derivative went wide, to `read`. `None`, the decline counted and nothing changed,
-    /// when the point holds fewer node or branch values than the kernel
-    /// reads.
+    /// direction `seeds`, regular unless the kernel is of the extended
+    /// range, leave its trial state in `sdt` where that takes one, then hand
+    /// the variables, outputs included, and whether a derivative went wide,
+    /// to `read`. `None`, the decline counted and nothing changed, when the
+    /// point holds fewer node or branch values than the kernel reads.
     #[allow(clippy::too_many_arguments)]
     fn run<R>(
         &self,
@@ -327,7 +358,13 @@ impl InstalledKernel {
                 buffer[base + 2] = state.accepted_integral;
             }
             for (index, seed) in seeds.iter().enumerate() {
-                buffer[layout.seed(index)] = seed.binary64();
+                if layout.extended {
+                    let [value, exponent] = seed.parts();
+                    buffer[layout.seed(index)] = value;
+                    buffer[layout.seed_exponent(index)] = exponent;
+                } else {
+                    buffer[layout.seed(index)] = seed.binary64();
+                }
             }
             let status = self.shape.kernels.run(
                 entry,
@@ -472,6 +509,28 @@ impl InstalledKernel {
             History::Trial(sdt),
             &[],
             |outputs, wide| linearized(&layout, outputs, wide, node_partials, branch_partials),
+        )?
+        .or_else(|| self.linearize_extended(program, context, sdt, node_partials, branch_partials))
+    }
+
+    /// [`ExpressionKernel::linearize`] where a derivative leaves the ordinary
+    /// doubles, in this kernel's own dialect and domain.
+    #[cold]
+    #[inline(never)]
+    fn linearize_extended(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &mut [SdtState],
+        node_partials: &mut [Value],
+        branch_partials: &mut [Value],
+    ) -> Option<Linearized> {
+        self.extended(program)?.linearize_general(
+            program,
+            context,
+            sdt,
+            node_partials,
+            branch_partials,
         )
     }
 
@@ -488,10 +547,9 @@ impl InstalledKernel {
             record_kernel_decline(KernelDecline::Inputs);
             return None;
         }
-        if !seeds.iter().all(|seed| seed.regular().is_some()) {
+        if !layout.extended && !seeds.iter().all(|seed| seed.regular().is_some()) {
             // A rate outside the ordinary doubles.
-            record_kernel_decline(KernelDecline::Wide);
-            return None;
+            return self.extended(context.program)?.direction(context, seeds);
         }
         if !self.accepts(context.expression_dialect, context.logarithm_domain) {
             return self
@@ -506,7 +564,7 @@ impl InstalledKernel {
         if abandon == Abandon::Always {
             return Some(None);
         }
-        self.run(
+        let walked = self.run(
             entry,
             layout.direction_variables(),
             &Self::derivative_point(context),
@@ -516,16 +574,19 @@ impl InstalledKernel {
                 if abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
                     return Some(None);
                 }
-                if wide {
-                    record_kernel_decline(KernelDecline::Wide);
-                    return None;
-                }
-                Some(Some((
-                    outputs[layout.walked_value()],
-                    Derivative::from(outputs[layout.partials()]),
-                )))
+                let exponent = layout.direction_exponent();
+                (!wide).then(|| {
+                    Some((
+                        outputs[layout.walked_value()],
+                        derivative_at(&layout, outputs, layout.partials(), exponent),
+                    ))
+                })
             },
-        )?
+        )?;
+        match walked {
+            Some(walked) => Some(walked),
+            None => self.extended(context.program)?.direction(context, seeds),
+        }
     }
 
     /// [`ExpressionKernel::physical`] on the kernel that compiles it.
@@ -544,7 +605,7 @@ impl InstalledKernel {
             record_kernel_decline(KernelDecline::Context);
             return None;
         }
-        self.run(
+        let computed = self.run(
             entry,
             layout.physical_variables(),
             &Self::derivative_point(context),
@@ -552,17 +613,21 @@ impl InstalledKernel {
             &[],
             |outputs, wide| {
                 if wide {
-                    record_kernel_decline(KernelDecline::Wide);
-                    return None;
+                    return false;
                 }
                 for (index, derivative) in derivatives.iter_mut().enumerate() {
                     let slot = layout.physical(index);
-                    *derivative =
-                        (outputs[slot] == 0.0).then(|| Derivative::from(outputs[slot + 1]));
+                    *derivative = (outputs[slot] == 0.0)
+                        .then(|| derivative_at(&layout, outputs, slot + 1, slot + 2));
                 }
-                Some(())
+                true
             },
-        )?
+        )?;
+        if computed {
+            return Some(());
+        }
+        self.extended(context.program)?
+            .physical_derivatives(context, derivatives)
     }
 
     fn derivative_point<'a>(context: &'a BehavioralDerivativeContext<'_>) -> Point<'a> {
@@ -650,7 +715,7 @@ impl ExpressionKernel for InstalledKernel {
         if layout.abandon == Abandon::Always {
             return Some(None);
         }
-        self.run(
+        let walked = self.run(
             entry,
             layout.linearize_variables(),
             &Self::derivative_point(context),
@@ -660,16 +725,19 @@ impl ExpressionKernel for InstalledKernel {
                 if layout.abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
                     return Some(None);
                 }
-                if wide {
-                    record_kernel_decline(KernelDecline::Wide);
-                    return None;
-                }
-                Some(Some((
-                    outputs[layout.walked_value()],
-                    Derivative::from(outputs[layout.partials() + lane]),
-                )))
+                let (value, exponent) = (layout.partials() + lane, layout.partial_exponent(lane));
+                (!wide).then(|| {
+                    Some((
+                        outputs[layout.walked_value()],
+                        derivative_at(&layout, outputs, value, exponent),
+                    ))
+                })
             },
-        )?
+        )?;
+        match walked {
+            Some(walked) => Some(walked),
+            None => self.extended(context.program)?.derivative(context),
+        }
     }
 
     fn physical(
@@ -720,13 +788,20 @@ impl ExpressionKernel for InstalledKernel {
                     record_kernel_decline(KernelDecline::Inputs);
                     None
                 }
-                status => Some(linearized(
-                    layout,
-                    variables,
-                    status.is_err(),
-                    node_partials,
-                    branch_partials,
-                )),
+                status => {
+                    let wide = status.is_err();
+                    linearized(layout, variables, wide, node_partials, branch_partials).or_else(
+                        || {
+                            self.linearize_extended(
+                                program,
+                                context,
+                                sdt,
+                                node_partials,
+                                branch_partials,
+                            )
+                        },
+                    )
+                }
             };
         }
         self.linearize_general(program, context, sdt, node_partials, branch_partials)
@@ -883,21 +958,34 @@ impl InstalledKernel {
                 &Self::point(program, context),
                 History::Accepted(&[]),
                 &[],
-                |outputs, wide| {
-                    if wide {
-                        record_kernel_decline(KernelDecline::Wide);
-                        return None;
-                    }
-                    Some((outputs[layout.jet_status()], outputs[layout.value()]))
-                },
-            )?
+                // No step's call checks its result.
+                |outputs, _| (outputs[layout.jet_status()], outputs[layout.value()]),
+            )
         })
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many calls on this thread took their derivatives from a kernel of
+    /// the extended range.
+    pub(super) static EXTENDED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The derivative `outputs` hold at `value`, its exponent at `exponent` in the
+/// extended range.
+#[inline(always)]
+fn derivative_at(layout: &Layout, outputs: &[f64], value: usize, exponent: usize) -> Derivative {
+    if layout.extended {
+        Derivative::from_parts([outputs[value], outputs[exponent]])
+    } else {
+        Derivative::from(outputs[value])
+    }
+}
+
 /// The linearization a call's `outputs` hold: its value, and its partials
-/// copied into `node_partials` and `branch_partials` unless abandoned, or
-/// unless a derivative went `wide`.
+/// copied into `node_partials` and `branch_partials` unless abandoned; `None`
+/// where a derivative went `wide`.
 #[inline(always)]
 fn linearized(
     layout: &Layout,
@@ -905,7 +993,7 @@ fn linearized(
     wide: bool,
     node_partials: &mut [Value],
     branch_partials: &mut [Value],
-) -> Linearized {
+) -> Option<Linearized> {
     let value = outputs[layout.value()];
     let abandoned = match layout.abandon {
         Abandon::Never => false,
@@ -915,15 +1003,21 @@ fn linearized(
     let partials = if abandoned {
         Partials::Abandoned
     } else if wide {
-        record_kernel_decline(KernelDecline::Wide);
-        Partials::Wide
+        return None;
+    } else if layout.extended {
+        let partials = node_partials.iter_mut().chain(branch_partials);
+        for (lane, partial) in partials.enumerate() {
+            let (value, exponent) = (layout.partials() + lane, layout.partial_exponent(lane));
+            *partial = derivative_at(layout, outputs, value, exponent).binary64();
+        }
+        Partials::Computed
     } else {
         let lanes = &outputs[layout.partials()..];
         node_partials.copy_from_slice(&lanes[..layout.nodes]);
         branch_partials.copy_from_slice(&lanes[layout.nodes..layout.nodes + layout.branches]);
         Partials::Computed
     };
-    Linearized { value, partials }
+    Some(Linearized { value, partials })
 }
 
 /// Where [`InstalledKernel::siblings`] keeps the kernel of `dialect` and

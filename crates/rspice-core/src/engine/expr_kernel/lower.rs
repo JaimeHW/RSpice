@@ -23,9 +23,9 @@ use crate::expr::{
     XYCE_ATANH_EPSILON, XYCE_TANH_SATURATION_THRESHOLD, constant_over_time,
 };
 use rspice_veriloga::spice_kernel::{
-    Comparison, Input, JetOp, Kernel, KernelBuilder, KnotTable, Knots, LocalFunction,
-    LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceOp, SpiceRule, SpiceWaveform,
-    TableFunction, Value as Node,
+    Comparison, ExtendedFunction, Input, JetOp, Kernel, KernelBuilder, KnotTable, Knots,
+    LocalFunction, LookupFunction, Part, ScaledOp, SpiceCall, SpiceFunction, SpiceOp, SpiceRule,
+    SpiceWaveform, TableFunction, Value as Node,
 };
 use rspice_veriloga_runtime::spice_expr::DEFAULT_RANDOM_SEED;
 use rustc_hash::FxHashMap;
@@ -144,6 +144,9 @@ pub(super) struct Layout {
     /// The highest Taylor coefficient the Taylor kernel computes; zero for
     /// a shape with no Taylor kernel.
     pub(super) taylor_order: usize,
+    /// Whether every derivative, read or written, is its two parts, a value
+    /// and an exponent, as the extended-range arithmetic keeps it.
+    pub(super) extended: bool,
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -188,9 +191,31 @@ impl Layout {
         self.walked_value() + 1
     }
 
+    /// How many doubles carry one derivative.
+    pub(super) fn parts(&self) -> usize {
+        1 + usize::from(self.extended)
+    }
+
+    /// The exponent of the linearization's partial `index`, in the extended
+    /// range.
+    pub(super) fn partial_exponent(&self, index: usize) -> usize {
+        self.partials() + self.nodes + self.branches + index
+    }
+
+    /// The exponent of the direction kernel's derivative, in the extended
+    /// range.
+    pub(super) fn direction_exponent(&self) -> usize {
+        self.partials() + 1
+    }
+
     /// The direction kernel's rate for node input `index`, which it reads.
     pub(super) fn seed(&self, index: usize) -> usize {
-        self.partials() + 1 + index
+        self.partials() + self.parts() + index
+    }
+
+    /// The exponent of [`Self::seed`], in the extended range.
+    pub(super) fn seed_exponent(&self, index: usize) -> usize {
+        self.seed(self.nodes) + index
     }
 
     /// How many variables the value kernel needs.
@@ -200,19 +225,19 @@ impl Layout {
 
     /// How many variables the linearization kernel needs.
     pub(super) fn linearize_variables(&self) -> usize {
-        self.partials() + self.nodes + self.branches + self.scratch[1]
+        self.partials() + self.parts() * (self.nodes + self.branches) + self.scratch[1]
     }
 
     /// How many variables the direction kernel needs.
     pub(super) fn direction_variables(&self) -> usize {
-        self.seed(self.nodes) + self.scratch[2]
+        self.seed(self.parts() * self.nodes) + self.scratch[2]
     }
 
     /// The physical kernel's abandon flag, 1 or 0, toward input `index`,
     /// the node inputs first, or toward time at the index past the inputs;
-    /// the derivative follows it.
+    /// the derivative follows it, by its parts.
     pub(super) fn physical(&self, index: usize) -> usize {
-        self.partials() + 2 * index
+        self.partials() + (1 + self.parts()) * index
     }
 
     /// How many variables the physical kernel needs.
@@ -299,18 +324,29 @@ pub(super) fn lower(
     domain: LogarithmDomain,
     entries: Entries,
 ) -> Result<Lowered, Unsupported> {
-    lower_with(program, source, dialect, domain, entries, 0)
+    let derivatives = Derivatives::Ordinary;
+    lower_with(program, source, dialect, domain, entries, derivatives)
 }
 
-/// [`lower`], a Taylor kernel among `entries` computing the derivatives
-/// through `taylor_order`.
+/// What a kernel's derivatives are, and what carries them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Derivatives {
+    /// Plain doubles; a derivative that leaves their range fails the call.
+    Ordinary,
+    /// Each a value and an exponent, which hold every derivative.
+    Extended,
+    /// A Taylor kernel's over time, through this order.
+    Taylor(usize),
+}
+
+/// [`lower`], with the kernels' derivatives as `derivatives` says.
 pub(super) fn lower_with(
     program: &CompiledExpr,
     source: &Expr,
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
     entries: Entries,
-    taylor_order: usize,
+    derivatives: Derivatives,
 ) -> Result<Lowered, Unsupported> {
     let tables = table_order(source);
     if tables.len() != program.lookup_tables.len()
@@ -341,11 +377,11 @@ pub(super) fn lower_with(
         direction_abandon: Abandon::Never,
         environment: 0,
         scratch: [0; Entry::ALL.len()],
-        taylor_order: if entries.has(Entry::Taylor) {
-            taylor_order
-        } else {
-            0
+        taylor_order: match derivatives {
+            Derivatives::Taylor(order) if entries.has(Entry::Taylor) => order,
+            _ => 0,
         },
+        extended: derivatives == Derivatives::Extended,
     };
     if entries.has(Entry::Direction) && layout.branches != 0 {
         return Err(Unsupported(
@@ -440,6 +476,15 @@ pub(super) fn lower_with(
                             lowering
                                 .builder
                                 .output(layout.partials() + index, lane.node);
+                            if layout.extended {
+                                let slot = if entry == Entry::Direction {
+                                    layout.direction_exponent()
+                                } else {
+                                    layout.partial_exponent(index)
+                                };
+                                let exponent = lowering.exponent(*lane);
+                                lowering.builder.output(slot, exponent);
+                            }
                         }
                     }
                     abandon
@@ -548,6 +593,9 @@ impl KnotPool {
 #[derive(Clone, Copy, Debug)]
 struct Lane {
     node: Node,
+    /// Its exponent, in a kernel of the extended range; `None` where that is
+    /// certainly zero, as it is throughout the ordinary range.
+    exponent: Option<Node>,
     zero: bool,
 }
 
@@ -1512,6 +1560,7 @@ impl<'a> Lowering<'a> {
     fn dconst(&mut self, value: f64) -> Lane {
         Lane {
             node: self.constant(value),
+            exponent: None,
             zero: value == 0.0 || value.is_nan(),
         }
     }
@@ -1520,6 +1569,7 @@ impl<'a> Lowering<'a> {
     fn dvalue(&self, node: Node) -> Lane {
         Lane {
             node,
+            exponent: None,
             zero: self
                 .builder
                 .constant_value(node)
@@ -1530,13 +1580,56 @@ impl<'a> Lowering<'a> {
     fn dneg(&mut self, a: Lane) -> Lane {
         Lane {
             node: self.builder.negate(a.node),
-            zero: a.zero,
+            ..a
         }
+    }
+
+    /// The exponent `lane` carries.
+    fn exponent(&mut self, lane: Lane) -> Node {
+        match lane.exponent {
+            Some(exponent) => exponent,
+            None => self.constant(0.0),
+        }
+    }
+
+    /// The derivative whose two parts `function` returns at `operands`.
+    fn extended(&mut self, function: impl Fn(Part) -> ExtendedFunction, operands: &[Node]) -> Lane {
+        let [node, exponent] = Part::ALL.map(|part| {
+            let call = SpiceCall::new(SpiceFunction::Extended(function(part)), operands.len())
+                .expect("an extended function takes its operands");
+            self.builder.call(call, operands)
+        });
+        Lane {
+            node,
+            exponent: Some(exponent),
+            zero: false,
+        }
+    }
+
+    /// 1 where `a` and `b` stand in `comparison`, by the derivatives' own
+    /// order, else 0.
+    fn dcompare(&mut self, comparison: Comparison, a: Lane, b: Lane) -> Node {
+        if a.exponent.is_none() && b.exponent.is_none() {
+            return self.compare(comparison, a.node, b.node);
+        }
+        let function = match comparison {
+            Comparison::Less => ExtendedFunction::Less,
+            Comparison::Greater => ExtendedFunction::Greater,
+            Comparison::Equal => ExtendedFunction::Equal,
+            _ => unreachable!("no rule orders derivatives any other way"),
+        };
+        let operands = [a.node, self.exponent(a), b.node, self.exponent(b)];
+        let call = SpiceCall::new(SpiceFunction::Extended(function), operands.len())
+            .expect("an order takes two derivatives");
+        self.builder.call(call, &operands)
     }
 
     /// `a op b` in the derivative's extended-range arithmetic.
     fn scaled(&mut self, op: ScaledOp, a: Lane, b: Lane) -> Lane {
-        if a.zero || b.zero {
+        // A sum with a zero keeps the other's exponent; a product, or a
+        // quotient, of one has none.
+        let plain = op != ScaledOp::Add || a.exponent.is_none() && b.exponent.is_none();
+        if (a.zero || b.zero) && plain {
             // An operand that is ±0 or NaN keeps the arithmetic on its plain
             // path, which never leaves the ordinary doubles.
             let node = match op {
@@ -1549,7 +1642,15 @@ impl<'a> Lowering<'a> {
                 ScaledOp::Mul => true,
                 ScaledOp::Div => a.zero,
             };
-            return Lane { node, zero };
+            return Lane {
+                node,
+                exponent: None,
+                zero,
+            };
+        }
+        if self.layout.extended {
+            let operands = [a.node, self.exponent(a), b.node, self.exponent(b)];
+            return self.extended(|part| ExtendedFunction::Scaled(op, part), &operands);
         }
         let node = self.builder.call(SpiceCall::scaled(op), &[a.node, b.node]);
         self.dvalue(node)
@@ -1581,15 +1682,41 @@ impl<'a> Lowering<'a> {
     }
 
     fn dselect(&mut self, condition: Node, then: Lane, otherwise: Lane) -> Lane {
+        let exponent = match (then.exponent, otherwise.exponent) {
+            (None, None) => None,
+            _ => {
+                let (then, otherwise) = (self.exponent(then), self.exponent(otherwise));
+                Some(self.builder.select(condition, then, otherwise))
+            }
+        };
         Lane {
             node: self.builder.select(condition, then.node, otherwise.node),
+            exponent,
             zero: then.zero && otherwise.zero,
         }
     }
 
-    /// A checked derivative rule.
-    fn rule(&mut self, rule: SpiceRule, operands: &[Node]) -> Lane {
-        let node = self.builder.call(SpiceCall::rule(rule), operands);
+    /// A derivative rule over its operands in order, each a derivative or a
+    /// value: checked in the ordinary range, and in the extended one by its
+    /// parts, each derivative operand by its own.
+    fn rule(&mut self, rule: SpiceRule, operands: &[RuleOperand]) -> Lane {
+        let extended = self.layout.extended;
+        let mut nodes = Vec::with_capacity(2 * operands.len());
+        for operand in operands {
+            match *operand {
+                RuleOperand::Value(value) => nodes.push(value),
+                RuleOperand::Derivative(lane) => {
+                    nodes.push(lane.node);
+                    if extended {
+                        nodes.push(self.exponent(lane));
+                    }
+                }
+            }
+        }
+        if extended {
+            return self.extended(|part| ExtendedFunction::Rule(rule, part), &nodes);
+        }
+        let node = self.builder.call(SpiceCall::rule(rule), &nodes);
         self.dvalue(node)
     }
 
@@ -1606,9 +1733,19 @@ impl<'a> Lowering<'a> {
         g1: Node,
         h1: Node,
     ) -> Lane {
+        use RuleOperand::{Derivative, Value};
         self.rule(
             SpiceRule::ProductRatio,
-            &[d0.node, f0, d1.node, f1, g0, h0, g1, h1],
+            &[
+                Derivative(d0),
+                Value(f0),
+                Derivative(d1),
+                Value(f1),
+                Value(g0),
+                Value(h0),
+                Value(g1),
+                Value(h1),
+            ],
         )
     }
 
@@ -1796,8 +1933,10 @@ impl<'a> Lowering<'a> {
             Family::Newton => lanes[lane] = self.dconst(1.0),
             Family::Direction => {
                 let seed = self.layout.seed(lane);
+                let exponent = self.layout.seed_exponent(lane);
                 lanes[0] = Lane {
                     node: self.variable(seed),
+                    exponent: self.layout.extended.then(|| self.variable(exponent)),
                     zero: false,
                 };
             }
@@ -1942,7 +2081,13 @@ impl<'a> Lowering<'a> {
         };
         let lanes = pairs
             .iter()
-            .map(|(a, b)| self.rule(rule, &[base, a.node, exponent, b.node]))
+            .map(|&(a, b)| {
+                use RuleOperand::{Derivative, Value};
+                self.rule(
+                    rule,
+                    &[Value(base), Derivative(a), Value(exponent), Derivative(b)],
+                )
+            })
             .collect();
         Walked {
             value,
@@ -1993,7 +2138,7 @@ impl<'a> Lowering<'a> {
                     let at_zero = self.compare_constant(Comparison::Equal, x.value, 0.0);
                     let magnitude = Lane {
                         node: self.builder.abs(x.lanes[0].node),
-                        zero: x.lanes[0].zero,
+                        ..x.lanes[0]
                     };
                     vec![self.dselect(at_zero, magnitude, lanes[0])]
                 } else {
@@ -2183,7 +2328,10 @@ impl<'a> Lowering<'a> {
                     let scaled = this.dmul_constant(lane, 4.0);
                     let once = this.ddiv(scaled, denominator);
                     let twice = this.ddiv(once, denominator);
-                    Ok(this.rule(SpiceRule::MultiplyExp, &[twice.node, argument]))
+                    Ok(this.rule(
+                        SpiceRule::MultiplyExp,
+                        &[RuleOperand::Derivative(twice), RuleOperand::Value(argument)],
+                    ))
                 })?;
                 Walked {
                     value,
@@ -2366,8 +2514,7 @@ impl<'a> Lowering<'a> {
                     if self.family == Family::Time {
                         // Over time, a tie goes to the argument that leads.
                         let tie = self.compare(Comparison::Equal, candidate.value, best.value);
-                        let leads =
-                            self.compare(comparison, candidate.lanes[0].node, best.lanes[0].node);
+                        let leads = self.dcompare(comparison, candidate.lanes[0], best.lanes[0]);
                         let zero = self.constant(0.0);
                         let tied = self.builder.select(tie, leads, zero);
                         let one = self.constant(1.0);
@@ -2484,16 +2631,41 @@ impl<'a> Lowering<'a> {
                     knots.push(px.value);
                     knots.push(py.value);
                 }
-                let (walked, derivative) = if func == Function::Table {
-                    (TableFunction::TableWalk, TableFunction::TableDerivative)
+                let (walked, derivative, extended) = if func == Function::Table {
+                    (
+                        TableFunction::TableWalk,
+                        TableFunction::TableDerivative,
+                        [
+                            TableFunction::TableExtended,
+                            TableFunction::TableExtendedExponent,
+                        ],
+                    )
                 } else {
-                    (TableFunction::PwlWalk, TableFunction::PwlDerivative)
+                    (
+                        TableFunction::PwlWalk,
+                        TableFunction::PwlDerivative,
+                        [
+                            TableFunction::PwlExtended,
+                            TableFunction::PwlExtendedExponent,
+                        ],
+                    )
                 };
                 let value = self.table_call(walked, &[x.value], &knots)?;
                 let mut lanes = Vec::with_capacity(x.lanes.len());
-                for lane in &x.lanes {
-                    let node = self.table_call(derivative, &[x.value, lane.node], &knots)?;
-                    lanes.push(self.dvalue(node));
+                for &lane in &x.lanes {
+                    lanes.push(if self.layout.extended {
+                        let leading = [x.value, lane.node, self.exponent(lane)];
+                        let [node, exponent] =
+                            extended.map(|function| self.table_call(function, &leading, &knots));
+                        Lane {
+                            node: node?,
+                            exponent: Some(exponent?),
+                            zero: false,
+                        }
+                    } else {
+                        let node = self.table_call(derivative, &[x.value, lane.node], &knots)?;
+                        self.dvalue(node)
+                    });
                 }
                 Walked {
                     value,
@@ -2652,13 +2824,17 @@ impl<'a> Lowering<'a> {
             let (flag, derivative) = match self.walk(source)? {
                 Ok(walked) => {
                     let flag = walked.abandon.unwrap_or_else(|| self.constant(0.0));
-                    (flag, walked.lanes[0].node)
+                    (flag, walked.lanes[0])
                 }
-                Err(Abandoned) => (self.constant(1.0), self.constant(f64::NAN)),
+                Err(Abandoned) => (self.constant(1.0), self.dconst(f64::NAN)),
             };
             let slot = self.layout.physical(index);
             self.builder.output(slot, flag);
-            self.builder.output(slot + 1, derivative);
+            self.builder.output(slot + 1, derivative.node);
+            if self.layout.extended {
+                let exponent = self.exponent(derivative);
+                self.builder.output(slot + 2, exponent);
+            }
         }
         Ok(())
     }
@@ -2667,13 +2843,13 @@ impl<'a> Lowering<'a> {
     /// moves up wins and the derivative is abandoned if neither does.
     fn timed_comparison(&mut self, op: BinaryOp, left: Walked, right: Walked) -> Walked {
         let (l, r) = (left.value, right.value);
-        let (dl, dr) = (left.lanes[0].node, right.lanes[0].node);
+        let (dl, dr) = (left.lanes[0], right.lanes[0]);
         let plain = self.binary(op, left, right);
         let tie = self.compare(Comparison::Equal, l, r);
-        let level = self.compare(Comparison::Equal, dl, dr);
+        let level = self.dcompare(Comparison::Equal, dl, dr);
         let zero = self.constant(0.0);
         let stalled = self.builder.select(tie, level, zero);
-        let rising = self.compare(Comparison::Greater, dl, dr);
+        let rising = self.dcompare(Comparison::Greater, dl, dr);
         let truth = match op {
             BinaryOp::Gt | BinaryOp::Ge => self.select_constants(rising, 1.0, 0.0),
             _ => self.select_constants(rising, 0.0, 1.0),
@@ -2803,6 +2979,13 @@ fn time_qualified(expr: &Expr) -> bool {
         } => args.iter().all(constant_over_time),
         _ => false,
     }
+}
+
+/// One operand of a derivative rule.
+#[derive(Clone, Copy)]
+enum RuleOperand {
+    Derivative(Lane),
+    Value(Node),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
