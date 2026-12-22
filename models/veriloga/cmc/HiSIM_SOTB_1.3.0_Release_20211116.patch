@@ -7,9 +7,17 @@ source side share one slope (dPhi). The mobile-charge square roots give
 dQ = beta/2 * Q * (Q+2Qdep)/(Q+Qdep) * (dPhi-1). Substitute both into PF1
 and solve for dPhi, then differentiate the two Idd expressions above the
 guard. This avoids second derivatives and requires no extra Newton solve.
+The tangent uses two scratch slopes after the loop. Make their lifetime
+explicit before entry. The fixed lp_sl_max = 200 guarantees a first trip,
+which overwrites both before use on every path.
 --- a/HiSIM_SOTB_1.3.0_VA-Code/hisimsotb_va/hisimsotb.va
 +++ b/HiSIM_SOTB_1.3.0_VA-Code/hisimsotb_va/hisimsotb.va
-@@ -3638,4 +3638,20 @@
+@@ -3297,2 +3297,4 @@
+                 phi_sL_bulk = phi_sL_bulk_ini ;
+                 phi_bL_SOIP = phi_bL_SOIP_ini ;
++                Q_sL_bulk_dPsb = 0.0 ;
++                phi_bL_SOI_dPsb = 1.0 ;
+@@ -3638,4 +3640,20 @@
              // final equation of Idd //
 -            if (Idd1 < 0.0 || Vds == 0.0) Idd1 = 0.0 ;
 -            if (Idd2 < 0.0 || Vds == 0.0) Idd2 = 0.0 ;
