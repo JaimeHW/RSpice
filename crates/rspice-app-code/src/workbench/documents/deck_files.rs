@@ -1992,9 +1992,9 @@ pub fn same_file_path(a: &Path, b: &Path) -> bool {
     // new string for the leading slashes of a verbatim UNC path.
     fn plain(path: &Path) -> (bool, &[u8]) {
         let bytes = path.as_os_str().as_encoded_bytes();
-        if let Some(share) = bytes.strip_prefix(br"\\?\UNC\") {
+        if let Some(share) = bytes.strip_prefix(r"\\?\UNC\".as_bytes()) {
             (true, share)
-        } else if let Some(local) = bytes.strip_prefix(br"\\?\") {
+        } else if let Some(local) = bytes.strip_prefix(r"\\?\".as_bytes()) {
             (false, local)
         } else if let [b'\\' | b'/', b'\\' | b'/', share @ ..] = bytes {
             (true, share)
