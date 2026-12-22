@@ -232,6 +232,9 @@ impl<'a> TransientStateCapture<'a> {
         let Some(&requested) = self.times.get(captured.len()) else {
             return Ok(self.stops_at_last);
         };
+        if self.checkpoint_only && time < requested {
+            return Ok(false);
+        }
         let tolerance = XYCE_BREAKPOINT_TOLERANCE
             .min(landing)
             .max(requested.abs() * Value::EPSILON * 4.0);

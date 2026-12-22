@@ -373,6 +373,16 @@ C1 out 0 1p
 }
 
 #[test]
+fn exact_checkpoint_does_not_use_the_authored_restart_due_tolerance() {
+    // Several points fall inside the 4 fs tolerance for .OPTIONS RESTART.
+    check_adaptive_interruptions(
+        "* fast ramp\nV1 in 0 PWL(0 0 100f 1)\nR1 in out 1k\nC1 out 0 5e-18\n.tran 1f 100f\n.end",
+        (100e-15, 1e-15),
+        &[2e-15, 20e-15, 60e-15],
+    );
+}
+
+#[test]
 fn a_stop_too_close_to_a_source_corner_does_not_publish_the_corner() {
     let deck =
         Netlist::parse("* jump\nV1 a 0 PWL(0 0 1n 0 1n 1 2n 1)\nR1 a 0 1k\n.tran 10p 2n\n.end")

@@ -8394,13 +8394,24 @@ impl Engine {
             final_checkpoint_retention.is_retained(),
             fft_prefix,
         )?;
+        // Authored restart schedules deliberately accept a point up to
+        // 4 fs early. An exact interruption must first reach its stop.
+        // Until then there is no scheduled image to take, even at t=0.
+        let interrupting = checkpoint_stop.is_some();
+        let schedule_at = |stopping: bool| {
+            if interrupting && !stopping {
+                &[][..]
+            } else {
+                scheduled_checkpoint_times
+            }
+        };
         let mut fft_history = fft::HistoryRecorder::accepted(
             &mut fft_recorder,
             &rows,
             &result,
             netlist,
             Self::scheduled_checkpoint_is_due(
-                scheduled_checkpoint_times,
+                schedule_at(false),
                 scheduled_checkpoint_cursor,
                 resume_time,
             ),
@@ -8415,7 +8426,7 @@ impl Engine {
             .map_err(SimulationError::Circuit)?;
         self.capture_scheduled_checkpoint_if_due(
             ScheduledCheckpointPoint {
-                scheduled_times: scheduled_checkpoint_times,
+                scheduled_times: schedule_at(false),
                 cursor: &mut scheduled_checkpoint_cursor,
                 checkpoint_netlist,
                 accepted_time: resume_time,
@@ -13839,6 +13850,7 @@ impl Engine {
                     debug_assert_eq!(xyce_step_failure_count, 0);
                     debug_assert_eq!(stale_accept_count, 0);
                     debug_assert!(!circuit.xyce_core_trial_invalid());
+                    let scheduled_checkpoint_times = schedule_at(stops_at_capture);
                     let checkpoint_due = Self::scheduled_checkpoint_is_due(
                         scheduled_checkpoint_times,
                         scheduled_checkpoint_cursor,
@@ -14974,6 +14986,7 @@ impl Engine {
             debug_assert_eq!(xyce_step_failure_count, 0);
             debug_assert_eq!(stale_accept_count, 0);
             debug_assert!(!circuit.xyce_core_trial_invalid());
+            let scheduled_checkpoint_times = schedule_at(stops_at_capture);
             let checkpoint_due = Self::scheduled_checkpoint_is_due(
                 scheduled_checkpoint_times,
                 scheduled_checkpoint_cursor,
