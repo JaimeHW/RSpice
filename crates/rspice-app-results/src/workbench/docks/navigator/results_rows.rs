@@ -169,7 +169,7 @@ pub fn retained_result_artifacts(
         if !noise.rows.is_empty() {
             push(
                 "noise/contributions",
-                "Integrated noise contributors".to_owned(),
+                "Noise contributors".to_owned(),
                 ResultArtifactKind::Contribution,
                 noise.rows.len(),
                 "V^2",
@@ -179,11 +179,7 @@ pub fn retained_result_artifacts(
         }
         for (canonical, name, value) in [
             ("noise/output-rms", "Output noise RMS", noise.total_rms),
-            (
-                "noise/input-rms",
-                "Input-referred noise RMS",
-                noise.input_rms,
-            ),
+            ("noise/input-rms", "Input noise RMS", noise.input_rms),
         ] {
             if let Some(value) = value {
                 push(
@@ -202,7 +198,7 @@ pub fn retained_result_artifacts(
         let (canonical, name, kind, count, value, viewer) = match payload {
             AnalysisResultPayload::Stb { response } => (
                 "payload/stb",
-                "Loop-gain samples, margins and diagnostics",
+                "Loop gain and margins",
                 ResultArtifactKind::Array,
                 response.bode_points.len(),
                 Some(response.margin_assessment().to_owned()),
@@ -210,7 +206,7 @@ pub fn retained_result_artifacts(
             ),
             AnalysisResultPayload::Qpnoise { response } => (
                 "payload/qpnoise",
-                "QPNOISE spectra, covariance and measurements",
+                "QPNOISE results",
                 ResultArtifactKind::Array,
                 response
                     .points
@@ -229,7 +225,7 @@ pub fn retained_result_artifacts(
             ),
             AnalysisResultPayload::Qpxf { response } => (
                 "payload/qpxf",
-                "QPXF unit transfers and adjoints",
+                "QPXF transfers",
                 ResultArtifactKind::Array,
                 response
                     .solutions
@@ -253,7 +249,7 @@ pub fn retained_result_artifacts(
             ),
             AnalysisResultPayload::Hbxf { response } => (
                 "payload/hbxf",
-                "Every-source periodic transfers",
+                "Periodic transfers",
                 ResultArtifactKind::Array,
                 response.transfers.len(),
                 Some(format!(
@@ -267,7 +263,7 @@ pub fn retained_result_artifacts(
             ),
             AnalysisResultPayload::Qpac { response } => (
                 "payload/qpac",
-                "QPAC complete complex response",
+                "QPAC response",
                 ResultArtifactKind::Array,
                 response
                     .unit_solutions
