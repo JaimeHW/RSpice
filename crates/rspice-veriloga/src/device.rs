@@ -5805,10 +5805,11 @@ impl VerilogADevice {
 
     /// Evaluate `sites` at supplied outputs from now on.
     ///
-    /// While the frame is installed, every stamp of this instance runs its
-    /// bytecode on the interpreter, whatever route compiled it, and each
-    /// listed site pushes the output [`Self::set_periodic_operator_outputs`]
-    /// supplied, records its input, and leaves its own state untouched; see
+    /// While the frame is installed, each listed site of every stamp of this
+    /// instance yields the output [`Self::set_periodic_operator_outputs`]
+    /// supplied, records its input, and leaves its own state untouched. An
+    /// instance with compiled code runs it, and only a build without a
+    /// compiled backend interprets the stamps; see
     /// [`crate::vm::PeriodicOperatorRecord`]. Refuses a site that is neither
     /// one of [`Self::periodic_operator_sites`] nor one the noise depends on.
     pub fn try_install_periodic_operator_frame(
