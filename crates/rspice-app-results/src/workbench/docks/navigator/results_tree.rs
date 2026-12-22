@@ -459,6 +459,9 @@ pub(super) struct InstanceNode {
     pub(super) path: String,
     pub(super) children: Vec<InstanceNode>,
     pub(super) items: Vec<TreeItem>,
+    /// Each bus among the items with the member nets listed under it rather
+    /// than beside it, in the order the level lists them.
+    pub(super) members: Vec<(TreeItem, Vec<TreeItem>)>,
     /// Leaves under this instance, at every depth.
     pub(super) count: usize,
 }
@@ -487,6 +490,49 @@ impl InstanceNode {
         }
     }
 
+    /// List each bus's member nets under the bus rather than beside it, at
+    /// every level: `members_of` names a bus item's member nets, `net_of` the
+    /// net an item reads. A net no bus at its level gathers stays where it is.
+    pub(super) fn nest_bus_members(
+        &mut self,
+        members_of: &impl Fn(TreeItem) -> Option<Vec<String>>,
+        net_of: &impl Fn(TreeItem) -> String,
+    ) {
+        let canonical = |net: &str| net.trim().to_ascii_lowercase().replace(':', ".");
+        let buses = self
+            .items
+            .iter()
+            .filter_map(|item| Some((*item, members_of(*item)?)))
+            .collect::<Vec<_>>();
+        for (bus, members) in buses {
+            let members = members
+                .iter()
+                .map(|member| canonical(member))
+                .collect::<std::collections::HashSet<_>>();
+            let nested = self
+                .items
+                .iter()
+                .copied()
+                .filter(|item| *item != bus && members.contains(&canonical(&net_of(*item))))
+                .collect::<Vec<_>>();
+            if !nested.is_empty() {
+                self.items.retain(|item| !nested.contains(item));
+                self.members.push((bus, nested));
+            }
+        }
+        for child in &mut self.children {
+            child.nest_bus_members(members_of, net_of);
+        }
+    }
+
+    /// The member nets listed under `bus`, when it is a bus that has any.
+    pub(super) fn members_of(&self, bus: TreeItem) -> Option<&[TreeItem]> {
+        self.members
+            .iter()
+            .find(|(item, _)| *item == bus)
+            .map(|(_, members)| members.as_slice())
+    }
+
     /// Every leaf under this node, in the order the tree lists them.
     pub(super) fn leaves(&self) -> Vec<TreeItem> {
         let mut leaves = Vec::with_capacity(self.count);
@@ -498,7 +544,10 @@ impl InstanceNode {
         for child in &self.children {
             child.collect_leaves(into);
         }
-        into.extend(self.items.iter().copied());
+        for item in &self.items {
+            into.push(*item);
+            into.extend(self.members_of(*item).unwrap_or_default());
+        }
     }
 }
 

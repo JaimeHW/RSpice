@@ -329,6 +329,7 @@ pub(in crate::workbench) fn results(
                                         unit: artifact.unit.clone(),
                                         kind_rank: artifact_signal_kind(artifact)
                                             .map_or(u8::MAX, SignalKind::rank),
+                                        members: artifact.members.clone(),
                                     })
                                     .collect()
                             } else {
@@ -2651,6 +2652,9 @@ pub struct ResultArtifact {
     pub meta: String,
     pub value: Option<String>,
     pub viewer: crate::workbench::ResultViewer,
+    /// A bus's member nets, as the run names them, which the tree lists
+    /// under it; empty for every other artifact.
+    pub(super) members: Vec<String>,
 }
 
 #[derive(Clone, Copy)]

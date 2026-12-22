@@ -180,6 +180,8 @@ pub(super) struct ListedArtifact {
     pub(super) unit: String,
     /// Where its kind lists among its siblings.
     pub(super) kind_rank: u8,
+    /// A bus's member nets; empty for every other artifact.
+    pub(super) members: Vec<String>,
 }
 
 /// The signals of one analysis the query and the facets let through, in the
@@ -291,6 +293,28 @@ impl SignalListing {
                     }
                 });
             }
+            // A bus lists its member nets under it, folded until it opens.
+            tree.nest_bus_members(
+                &|item| match item {
+                    TreeItem::Artifact(index) => {
+                        let members = &ask.artifacts[index].members;
+                        (!members.is_empty()).then(|| members.clone())
+                    }
+                    TreeItem::Signal(_) => None,
+                },
+                &|item| {
+                    let name = match item {
+                        TreeItem::Signal(position) => catalogue.name(signals[position]),
+                        TreeItem::Artifact(index) => ask.artifacts[index].path.as_str(),
+                    };
+                    // An event net reads as `D(net)` or `E(net)`.
+                    name.strip_prefix("D(")
+                        .or_else(|| name.strip_prefix("E("))
+                        .and_then(|net| net.strip_suffix(')'))
+                        .unwrap_or(name)
+                        .to_owned()
+                },
+            );
             tree
         });
         Self {

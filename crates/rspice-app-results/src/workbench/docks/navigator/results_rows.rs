@@ -71,6 +71,9 @@ pub fn retained_result_artifacts(
     use crate::workbench::ResultViewer;
 
     let mut artifacts = Vec::new();
+    // Each bus's members, by its row's canonical name, given to the row once
+    // every row is made.
+    let mut bus_members: Vec<(String, Vec<String>)> = Vec::new();
     let mut push = |canonical: &str,
                     name: String,
                     kind: ResultArtifactKind,
@@ -111,6 +114,7 @@ pub fn retained_result_artifacts(
             meta,
             value,
             viewer,
+            members: Vec::new(),
         });
     };
 
@@ -457,6 +461,7 @@ pub fn retained_result_artifacts(
                         None,
                         ResultViewer::Events,
                     );
+                    bus_members.push((format!("{BUS_ROW_PREFIX}{label}"), bus.members.clone()));
                 }
                 // A net with no column of its own is plotted from its row
                 // here, as a column is from its row among the signals. The
@@ -597,6 +602,14 @@ pub fn retained_result_artifacts(
         *counts.entry(artifact.identity.clone()).or_insert(0_usize) += 1;
     }
     artifacts.retain(|artifact| counts.get(&artifact.identity) == Some(&1));
+    for (canonical, members) in bus_members {
+        if let Some(bus) = artifacts
+            .iter_mut()
+            .find(|artifact| artifact.identity.canonical_name() == canonical)
+        {
+            bus.members = members;
+        }
+    }
     artifacts
 }
 
@@ -656,6 +669,9 @@ pub(super) struct SignalRows<'a> {
     pub(super) quantity_rows: usize,
     /// Whether an open analysis's listing is still being made.
     pub(super) pending: bool,
+    /// Each bus row whose member nets the tree lists under it, by run,
+    /// analysis and artifact, and whether it is open.
+    pub(super) buses: std::collections::HashMap<(usize, usize, usize), bool>,
 }
 
 /// Rows in screen order: a head, an instance or a note is one row, a span of
@@ -845,6 +861,7 @@ pub(super) fn signal_rows<'a>(
         instances: Vec::new(),
         quantity_rows: 0,
         pending: false,
+        buses: std::collections::HashMap::new(),
     };
     for (run_position, run) in runs.iter().enumerate() {
         let run_expanded = filtering
@@ -891,7 +908,7 @@ pub(super) fn signal_rows<'a>(
                     ctx,
                     &mut list,
                     (run_position, analysis_position),
-                    analysis.presentation_key,
+                    (analysis.presentation_key, &analysis.artifacts),
                     tree,
                     0,
                     filtering,
@@ -909,12 +926,13 @@ pub(super) fn signal_rows<'a>(
 }
 
 /// One level of an analysis's tree: its instances, each followed by what it
-/// owns while it is open, then the quantities that sit at this level.
+/// owns while it is open, then the quantities that sit at this level, a bus
+/// followed by its member nets while it is open.
 fn push_instance_rows<'a>(
     ctx: &egui::Context,
     list: &mut SignalRows<'a>,
     (run, analysis): (usize, usize),
-    analysis_key: AnalysisPresentationKey,
+    (analysis_key, artifacts): (AnalysisPresentationKey, &[ResultArtifact]),
     node: &'a InstanceNode,
     depth: usize,
     filtering: bool,
@@ -936,17 +954,43 @@ fn push_instance_rows<'a>(
                 ctx,
                 list,
                 (run, analysis),
-                analysis_key,
+                (analysis_key, artifacts),
                 child,
                 depth + 1,
                 filtering,
             );
         }
     }
+    let mut start = 0;
+    for (position, item) in node.items.iter().enumerate() {
+        let (TreeItem::Artifact(artifact), Some(members)) = (*item, node.members_of(*item)) else {
+            continue;
+        };
+        list.push(RowSpan::Items {
+            run,
+            analysis,
+            items: &node.items[start..=position],
+            depth,
+        });
+        start = position + 1;
+        let expanded = filtering
+            || artifacts.get(artifact).is_some_and(|bus| {
+                result_browser_instance_expanded(ctx, analysis_key, bus.identity.canonical_name())
+            });
+        list.buses.insert((run, analysis, artifact), expanded);
+        if expanded {
+            list.push(RowSpan::Items {
+                run,
+                analysis,
+                items: members,
+                depth: depth + 1,
+            });
+        }
+    }
     list.push(RowSpan::Items {
         run,
         analysis,
-        items: &node.items,
+        items: &node.items[start..],
         depth,
     });
 }
@@ -1318,6 +1362,11 @@ pub(super) fn show_virtualized_result_signals(
                                             _ => signal.kind,
                                         },
                                         indent: depth,
+                                        identifier: true,
+                                        // A port's current says the name a
+                                        // deck reads it by.
+                                        meta_identifier: inside
+                                            == Some(super::results_tree::ModuleLeaf::PortCurrent),
                                     },
                                     &meta,
                                     signal.value.as_deref(),
@@ -1388,6 +1437,7 @@ pub(super) fn show_virtualized_result_signals(
                                 artifact,
                                 depth,
                             } => {
+                                let bus = list.buses.get(&(run, analysis, artifact)).copied();
                                 let analysis = &runs[run].analyses[analysis];
                                 let in_tree = analysis.signals.tree().is_some();
                                 let artifact = &analysis.artifacts[artifact];
@@ -1432,9 +1482,18 @@ pub(super) fn show_virtualized_result_signals(
                                         kind: artifact_signal_kind(artifact)
                                             .unwrap_or(SignalKind::Other(artifact.kind.glyph())),
                                         indent: depth,
+                                        // A net, a bus and a measure are named
+                                        // as the design names them; a table or
+                                        // a record in words.
+                                        identifier: measurement
+                                            || is_plottable_artifact(
+                                                artifact.identity.canonical_name(),
+                                            ),
+                                        meta_identifier: false,
                                     },
                                     meta,
                                     value,
+                                    bus,
                                     selected,
                                     // The tick is the one the count above reads: an
                                     // event net's or a bus's row is ticked while its
@@ -1442,6 +1501,16 @@ pub(super) fn show_virtualized_result_signals(
                                     // payload's while its sheet draws it.
                                     ticked.contains(&selection_key),
                                 );
+                                if let Some(fold) = &responses.fold
+                                    && fold.clicked()
+                                {
+                                    set_result_browser_instance_expanded(
+                                        ui.ctx(),
+                                        analysis.presentation_key,
+                                        artifact.identity.canonical_name(),
+                                        !bus.unwrap_or(false),
+                                    );
+                                }
                                 if responses.selection.drag_started()
                                     && is_plottable_artifact(artifact.identity.canonical_name())
                                 {
@@ -1747,9 +1816,9 @@ fn instance_row(
         if response.hovered() {
             ui.painter().rect_filled(rect, 0.0, c.bg_hover);
         }
-        // The caret sits in the kind column of the rows it folds, so an
-        // instance and its own quantities line up one indent apart.
-        let caret_left = rect.left() + LEAF_INSET + 26.0 + depth as f32 * TREE_INDENT;
+        // The caret sits in its level's column, where a quantity beside it
+        // has its tick, and what it folds steps one level further in.
+        let caret_x = level_column(rect, depth);
         if expanded {
             WorkbenchIcon::ChevronDown
         } else {
@@ -1758,7 +1827,7 @@ fn instance_row(
         .paint(
             ui.painter(),
             egui::Rect::from_center_size(
-                egui::pos2(caret_left + 6.0, rect.center().y),
+                egui::pos2(caret_x, rect.center().y),
                 egui::vec2(11.0, 11.0),
             ),
             c.text_faint,
@@ -1778,7 +1847,7 @@ fn instance_row(
             count_galley,
             c.text_faint,
         );
-        let name_left = caret_left + KIND_GLYPH_WIDTH;
+        let name_left = caret_x + 10.0;
         let font = theme::mono(tokens::FS_0, FontWeight::Medium);
         let room = rect.right() - 8.0 - count_width - 8.0 - name_left;
         // The engine names an instance in upper case; the tree names it as
@@ -2237,7 +2306,7 @@ fn result_browser_analysis_head(
         HeadLabel::Analysis { label, spoken } => (
             label,
             spoken,
-            theme::mono(tokens::FS_0, FontWeight::SemiBold),
+            theme::sans(tokens::FS_0, FontWeight::SemiBold),
             None,
         ),
     };
@@ -2521,14 +2590,9 @@ fn result_quantity_row(
     // cannot produce would put plot membership and favouriting out of reach
     // on the tablet composition entirely.
     let hovered = ui.rect_contains_pointer(rect) || t.touch;
-    // The tick column sits two levels in, under its run and analysis.
-    let visibility_rect = egui::Rect::from_min_max(
-        egui::pos2((rect.left() + LEAF_INSET).min(rect.right()), rect.top()),
-        egui::pos2(
-            (rect.left() + LEAF_INSET + 26.0).min(rect.right()),
-            rect.bottom(),
-        ),
-    );
+    // The tick sits in its level's column: two levels in under its run and
+    // analysis, and one more for each instance it is inside.
+    let visibility_rect = tick_column(rect, label.indent);
     let selection_rect = egui::Rect::from_min_max(
         egui::pos2(visibility_rect.right(), rect.top()),
         rect.right_bottom(),
@@ -2634,7 +2698,7 @@ fn result_quantity_row(
         ui,
         rect,
         text_left,
-        label.name,
+        (label.name, label.identifier),
         match (visible, color) {
             (true, Some(color)) => color,
             (true, None) => c.text,
@@ -2648,7 +2712,11 @@ fn result_quantity_row(
                 } else {
                     c.text_faint
                 },
-                value.is_some(),
+                match (value.is_some(), label.meta_identifier) {
+                    (true, _) => RightText::Reading,
+                    (false, true) => RightText::Identifier,
+                    (false, false) => RightText::Words,
+                },
             )
         }),
     );
@@ -2677,12 +2745,15 @@ pub(super) struct RowLabel<'a> {
     pub(super) full_name: &'a str,
     pub(super) kind: SignalKind,
     pub(super) indent: usize,
+    /// Whether the name is one the design gives, set as names are; a name
+    /// in words is set as words.
+    pub(super) identifier: bool,
+    /// Whether the metadata is a name too, as a port current's `I(X1:out)`.
+    pub(super) meta_identifier: bool,
 }
 
-/// How far each level of an instance tree steps in.
-const TREE_INDENT: f32 = 12.0;
-/// How far each level of the browser steps in: a run, its analyses, then
-/// their quantities.
+/// How far each level of the browser steps in: a run, its analyses, their
+/// quantities, then each instance's.
 const LEVEL_STEP: f32 = 16.0;
 /// Where the run's disclosure chevron is centred.
 const LEVEL_ZERO_CHEVRON: f32 = 12.0;
@@ -2692,11 +2763,36 @@ const LEAF_INSET: f32 = 2.0 * LEVEL_STEP;
 /// The kind column: wide enough for a two-character mark such as `dB`.
 const KIND_GLYPH_WIDTH: f32 = 18.0;
 
+/// The tick column of a quantity `depth` instances down: two levels in under
+/// its run and analysis, one more for each instance.
+fn tick_column(rect: egui::Rect, depth: usize) -> egui::Rect {
+    let left = rect.left() + LEAF_INSET + depth as f32 * LEVEL_STEP;
+    egui::Rect::from_min_max(
+        egui::pos2(left.min(rect.right()), rect.top()),
+        egui::pos2((left + 26.0).min(rect.right()), rect.bottom()),
+    )
+}
+
+/// The centre of the column a row `depth` instances down leads with: a
+/// quantity's tick, or an instance's caret.
+fn level_column(rect: egui::Rect, depth: usize) -> f32 {
+    tick_column(rect, depth).center().x
+}
+
+/// What a row's right column holds, which says how it is set: a reading
+/// with its digits aligned, a name in the face names take, or words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RightText {
+    Reading,
+    Identifier,
+    Words,
+}
+
 /// Paint a row's kind mark at its indent and return where its name starts.
 /// The mark is neutral ink: a kind is neither selection nor status.
 fn paint_kind_glyph(ui: &Ui, left: f32, center_y: f32, label: &RowLabel<'_>) -> f32 {
     let t = Tokens::get(ui.ctx());
-    let glyph_left = left + label.indent as f32 * TREE_INDENT;
+    let glyph_left = left;
     let center = egui::pos2(glyph_left + KIND_GLYPH_WIDTH * 0.5 - 2.0, center_y);
     let galley = ui.painter().layout_no_wrap(
         label.kind.glyph().to_owned(),
@@ -2728,20 +2824,31 @@ fn paint_row_line(
     ui: &Ui,
     rect: egui::Rect,
     left: f32,
-    name: &str,
+    (name, identifier): (&str, bool),
     name_color: egui::Color32,
-    right: Option<(&str, egui::Color32, bool)>,
+    right: Option<(&str, egui::Color32, RightText)>,
 ) {
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+    // Names the design gives and readings are set in the mono face; words
+    // in the interface's.
+    let face = |mono: bool| {
+        if mono {
+            theme::mono(tokens::FS_0, FontWeight::Regular)
+        } else {
+            theme::sans(tokens::FS_0, FontWeight::Regular)
+        }
+    };
+    let font = face(identifier);
     let mut name_right = rect.right() - 8.0;
     // A value yields to the name past half the row: a long bus member list
     // must not push the identity out of its own row. A detail is drawn whole
     // in the room the whole name leaves, or not at all: cut short, it reads
     // as a fault rather than a fact.
-    let right = right.and_then(|(text, color, reading)| {
+    let right = right.and_then(|(text, color, kind)| {
+        let reading = kind == RightText::Reading;
+        let right_font = face(kind != RightText::Words);
         let width = ui
             .painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), color)
+            .layout_no_wrap(text.to_owned(), right_font.clone(), color)
             .size()
             .x;
         let room = if reading {
@@ -2754,18 +2861,25 @@ fn paint_row_line(
                 .x;
             name_right - left - name_width - 8.0
         };
-        (reading || width <= room).then_some((text, color, reading, width, room.max(0.0)))
+        (reading || width <= room).then_some((
+            text,
+            color,
+            reading,
+            right_font,
+            width,
+            room.max(0.0),
+        ))
     });
-    if let Some((text, color, reading, width, room)) = right {
+    if let Some((text, color, reading, right_font, width, room)) = right {
         let shown = if width <= room {
             text.to_owned()
         } else {
-            super::super::super::design_system::elide_text(ui, text, &font, room)
+            super::super::super::design_system::elide_text(ui, text, &right_font, room)
         };
         // A reading keeps its unit's blank prefix slot, so the column's
         // digits end at one x: `1.144  V` under `604.8 mV`.
         let slot = if reading && shown == text {
-            rspice_ui_kit::widgets::table::prefix_slot_width(ui, &shown, &font)
+            rspice_ui_kit::widgets::table::prefix_slot_width(ui, &shown, &right_font)
         } else {
             0.0
         };
@@ -2773,7 +2887,7 @@ fn paint_row_line(
             .painter()
             .layout_job(rspice_ui_kit::widgets::table::reading_layout(
                 &shown,
-                font.clone(),
+                right_font,
                 color,
                 slot,
                 f32::INFINITY,
@@ -2831,6 +2945,8 @@ fn elide_row_name(ui: &Ui, name: &str, font: &egui::FontId, room: f32) -> String
 struct ArtifactRowResponses {
     selection: egui::Response,
     check: egui::Response,
+    /// A bus's caret, which folds its member nets.
+    fold: Option<egui::Response>,
 }
 
 fn result_artifact_row(
@@ -2839,6 +2955,7 @@ fn result_artifact_row(
     label: RowLabel<'_>,
     meta: &str,
     value: Option<&str>,
+    bus: Option<bool>,
     selected: bool,
     checked: bool,
 ) -> ArtifactRowResponses {
@@ -2851,13 +2968,7 @@ fn result_artifact_row(
         egui::Sense::hover(),
     );
     let hovered = ui.rect_contains_pointer(rect) || t.touch;
-    let check_rect = egui::Rect::from_min_max(
-        egui::pos2((rect.left() + LEAF_INSET).min(rect.right()), rect.top()),
-        egui::pos2(
-            (rect.left() + LEAF_INSET + 26.0).min(rect.right()),
-            rect.bottom(),
-        ),
-    );
+    let check_rect = tick_column(rect, label.indent);
     let selection_rect = egui::Rect::from_min_max(
         egui::pos2(check_rect.right(), rect.top()),
         rect.right_bottom(),
@@ -2870,6 +2981,27 @@ fn result_artifact_row(
             checked,
             format!("Select {name}"),
         )
+    });
+    // A bus's caret hangs left of its tick with a clear gap, and right of the
+    // column its instance's caret takes, so a bus reads as inside its instance
+    // and its member nets' ticks, one level in, sit right of it.
+    let fold = bus.map(|expanded| {
+        let caret_rect = egui::Rect::from_min_max(
+            egui::pos2(check_rect.center().x - 19.5, rect.top()),
+            egui::pos2(check_rect.center().x - 8.5, rect.bottom()),
+        );
+        let fold = ui.interact(caret_rect, id.with("fold"), egui::Sense::click());
+        fold.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::CollapsingHeader,
+                ui.is_enabled(),
+                format!(
+                    "{name} bits, {}",
+                    if expanded { "expanded" } else { "collapsed" }
+                ),
+            )
+        });
+        (fold, caret_rect, expanded)
     });
     let selection = ui.interact(
         selection_rect,
@@ -2888,7 +3020,11 @@ fn result_artifact_row(
         )
     });
     if !ui.is_rect_visible(rect) {
-        return ArtifactRowResponses { selection, check };
+        return ArtifactRowResponses {
+            selection,
+            check,
+            fold: fold.map(|(fold, _, _)| fold),
+        };
     }
     if selected {
         ui.painter().rect_filled(rect, 0.0, c.accent_dim);
@@ -2915,6 +3051,21 @@ fn result_artifact_row(
         ui.painter()
             .rect_filled(box_rect.shrink(3.0), 1.0, c.accent);
     }
+    if let Some((_, caret_rect, expanded)) = &fold {
+        if *expanded {
+            WorkbenchIcon::ChevronDown
+        } else {
+            WorkbenchIcon::ChevronRight
+        }
+        .paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(caret_rect.right() - 4.5, rect.center().y),
+                egui::vec2(9.0, 9.0),
+            ),
+            c.text_faint,
+        );
+    }
     let name_y = rect.center().y;
     let name_left = paint_kind_glyph(ui, selection_rect.left(), name_y, &label);
     // One register, as on a signal row: the value, or failing one the shape
@@ -2924,7 +3075,7 @@ fn result_artifact_row(
         ui,
         rect,
         name_left,
-        label.name,
+        (label.name, label.identifier),
         c.text,
         right_text.map(|text| {
             (
@@ -2934,13 +3085,22 @@ fn result_artifact_row(
                 } else {
                     c.text_faint
                 },
-                value.is_some(),
+                if value.is_some() {
+                    RightText::Reading
+                } else {
+                    RightText::Words
+                },
             )
         }),
     );
     theme::paint_focus_ring(ui, &check, check_rect);
     theme::paint_focus_ring(ui, &selection, selection_rect);
+    let fold = fold.map(|(fold, caret_rect, _)| {
+        theme::paint_focus_ring(ui, &fold, caret_rect);
+        fold
+    });
     ArtifactRowResponses {
+        fold,
         selection: selection.on_hover_text(format!("Inspect {name}")),
         check: check.on_hover_text(if checked {
             format!("Deselect {name}")
