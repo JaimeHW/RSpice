@@ -100,6 +100,22 @@ pub fn evaluate_from_dc(poles: &[Pole], s: Complex64, out: &mut Vec<Complex64>) 
     }
 }
 
+/// The slope of every real basis function of `poles` with respect to `s` at
+/// DC, appended to `out`; each is real there.
+pub fn slope_at_dc(poles: &[Pole], out: &mut Vec<f64>) {
+    out.clear();
+    for &pole in poles {
+        match pole {
+            Pole::Real(a) => out.push(-1.0 / (a * a)),
+            Pole::Pair(a) => {
+                let slope = -1.0 / (a * a);
+                out.push(2.0 * slope.re);
+                out.push(-2.0 * slope.im);
+            }
+        }
+    }
+}
+
 /// The real-form state matrix and input vector of `poles`: block diagonal,
 /// one block per pole.
 pub fn realisation(poles: &[Pole]) -> (Vec<Vec<f64>>, Vec<f64>) {

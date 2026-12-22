@@ -28,12 +28,12 @@
 //! misses the aim by most among its neighbours, and takes the residues
 //! nearest the fit that keep every cut gathered so far: nearest over the
 //! data's samples, each measured against its own tolerance so a small entry
-//! is not made to carry the change, and where there is no data, above the
-//! band against the bound itself and just under it as at the first sample. That least-squares
-//! problem is solved through its dual, one non-negative multiplier per cut,
-//! by the active-set method of Lawson and Hanson, each round starting from
-//! the last round's multipliers. The rounds close in on the passive model
-//! nearest the fit within its tolerance.
+//! is not made to carry the change, and above the band, where there is no
+//! data, against the bound itself. That least-squares problem is solved
+//! through its dual, one non-negative multiplier per cut, by the active-set
+//! method of Lawson and Hanson, each round starting from the last round's
+//! multipliers. The rounds close in on the passive model nearest the fit
+//! within its tolerance.
 //!
 //! **DC.** A DC value in the data is held exactly, so the operating point,
 //! which reads it, and a transient's start, which the model gives, agree:
@@ -44,7 +44,17 @@
 //! the lowest pole. The margin a cut asks for grows with it, unless the DC
 //! value leaves the margin itself. A cut asks for no more margin than the
 //! fit's own gain, and for less once the tolerance proves to leave no room
-//! for it.
+//! for it: once the rounds stop gaining ground, or once the least change that
+//! keeps every cut is more than two models within the tolerance can differ
+//! by.
+//!
+//! Where two or more directions pass DC whole, the slope `A = dS/ds` there
+//! must be symmetric between them, `uᵢᵀ·A·vⱼ = uⱼᵀ·A·vᵢ`: singular values that
+//! meet at 1 part by the eigenvalues of `jω` times the antisymmetric share,
+//! one of each pair up, so any share gains from DC on. Half-spaces only
+//! close in on an equality, the gain left creeping towards DC round by
+//! round, so it is met exactly: the fit is first moved to the nearest model
+//! that has it, and every change is taken among those that keep it.
 //!
 //! **Finishing.** Without a DC value, what gain is left once it is under the
 //! margin with every sample within the aim is taken off by scaling the whole
@@ -88,13 +98,16 @@ struct Violation {
 
 /// Check `model`'s passivity and, when `options` asks, enforce it in place:
 /// always for passive data, and otherwise only when the change stays within
-/// the tolerance.
+/// the tolerance. The model's largest singular value as it came, or 1 when it
+/// was passive, is returned beside its passivity; `None`, with the model as
+/// it came, when that is `below` or more.
 pub(super) fn settle(
     problem: &Problem,
     model: &mut RationalModel,
     options: &FitOptions,
+    below: f64,
     abort: &dyn AbortSignal,
-) -> Result<ModelPassivity, FitError> {
+) -> Result<Option<(ModelPassivity, f64)>, FitError> {
     // The sampled grid first; the Hamiltonian, which finds every crossing
     // however narrow, only when the grid passes the model.
     let mut violations = find(problem, model, false, abort)?;
@@ -106,25 +119,29 @@ pub(super) fn settle(
         .max_by(|a, b| a.top.value.total_cmp(&b.top.value))
         .cloned()
     else {
-        return Ok(ModelPassivity::Passive);
+        return Ok(Some((ModelPassivity::Passive, 1.0)));
     };
+    let gain = worst.top.value;
+    if gain >= below {
+        return Ok(None);
+    }
     let not_passive = |kept_out| ModelPassivity::NotPassive {
         worst_singular_value: worst.top.value,
         frequency_hz: worst.omega * model.omega_scale / std::f64::consts::TAU,
         kept_out,
     };
     if !options.enforce_passivity {
-        return Ok(not_passive(false));
+        return Ok(Some((not_passive(false), gain)));
     }
     let mut candidate = model.clone();
     let scaled = match enforce(problem, &mut candidate, abort)? {
-        Ending::Failed => return Ok(not_passive(true)),
+        Ending::Failed => return Ok(Some((not_passive(true), gain))),
         Ending::Cut => false,
         Ending::Scaled => true,
     };
     let change = change(problem, model, &candidate);
     if change > 1.0 && !problem.passive_data {
-        return Ok(not_passive(true));
+        return Ok(Some((not_passive(true), gain)));
     }
     let dc_change = problem
         .dc
@@ -132,7 +149,7 @@ pub(super) fn settle(
         .filter(|_| scaled)
         .map(|dc| dc_change(&candidate, dc));
     *model = candidate;
-    Ok(ModelPassivity::Enforced { change, dc_change })
+    Ok(Some((ModelPassivity::Enforced { change, dc_change }, gain)))
 }
 
 /// The most `model`'s response at DC to any incident wave differs from
@@ -451,12 +468,13 @@ fn enforce(
             Ending::Failed
         });
     }
-    let Some(metrics) = metrics(problem, model) else {
+    let Some(metric) = Metric::new(problem, model) else {
         return Ok(Ending::Failed);
     };
+    metric.meet(&mut model.coefficients);
     let mut closing = Closing {
         fitted: model.coefficients.clone(),
-        metrics,
+        metric,
         cuts: Cuts::default(),
         multipliers: Vec::new(),
     };
@@ -465,10 +483,10 @@ fn enforce(
 
 /// The rounds that close in on the passive model nearest a fit.
 struct Closing {
-    /// The fit's residues, entries by rows.
+    /// The fit's residues, entries by rows, moved to keep the metric's
+    /// equalities.
     fitted: Vec<Vec<f64>>,
-    /// Each entry's inverse metric.
-    metrics: Vec<Vec<Vec<f64>>>,
+    metric: Metric,
     cuts: Cuts,
     /// The last round's multipliers, from which the next round's search
     /// starts: its cuts are the last round's and more.
@@ -500,6 +518,8 @@ impl Closing {
         let mut passive: Option<(RationalModel, f64)> = None;
         // The margin the cuts ask for.
         let mut margin = problem.margin;
+        // The most a change worth making costs.
+        let mut most = f64::INFINITY;
         loop {
             poll(abort)?;
             // Rounds search the sampled grid; the Hamiltonian, which finds
@@ -521,8 +541,11 @@ impl Closing {
                 .iter()
                 .map(|peak| peak.miss - accuracy.aim)
                 .fold(0.0_f64, f64::max);
-            if problem.dc.is_some() && passive.is_none() && self.cuts.is_empty() && gain > 0.0 {
-                margin = margin.min(gain);
+            if self.cuts.is_empty() {
+                if problem.dc.is_some() && gain > 0.0 {
+                    margin = margin.min(gain);
+                }
+                most = accuracy.most_worth_making(gain);
             }
             gains.push(gain);
             misses.push(miss);
@@ -547,8 +570,7 @@ impl Closing {
             };
             let stuck = settled(&gains) && settled(&misses);
             if stuck && problem.dc.is_some() {
-                if let Some((within, _)) = passive
-                    .take_if(|(_, miss)| accuracy.aim + *miss <= 1.0)
+                if let Some((within, _)) = passive.take_if(|(_, miss)| accuracy.aim + *miss <= 1.0)
                 {
                     *model = within;
                     return Ok(Ending::Cut);
@@ -565,29 +587,8 @@ impl Closing {
             if (problem.dc.is_none() && gain <= problem.margin && met)
                 || (stuck && !gains.is_empty())
             {
-                let (mut scaled, _, _) = best.expect("a round was kept");
-                let peak = find(problem, &scaled, true, abort)?
-                    .iter()
-                    .map(|v| v.top.value)
-                    .fold(0.0_f64, f64::max);
-                let ending = if peak > 1.0 {
-                    let share = (1.0 - problem.margin) / peak;
-                    scaled
-                        .coefficients
-                        .iter_mut()
-                        .flatten()
-                        .for_each(|c| *c *= share);
-                    scaled.constant.iter_mut().for_each(|d| *d *= share);
-                    Ending::Scaled
-                } else {
-                    Ending::Cut
-                };
-                *model = scaled;
-                return Ok(if find(problem, model, true, abort)?.is_empty() {
-                    ending
-                } else {
-                    Ending::Failed
-                });
+                *model = best.expect("a round was kept").0;
+                return scale(problem, model, abort);
             }
             // Each peak is cut in every direction over the bound, and the
             // samples either side of it in every direction that gains, as a
@@ -603,7 +604,7 @@ impl Closing {
                     model,
                     (violation.omega, 1.0 - margin),
                     margin,
-                    &self.metrics,
+                    &self.metric,
                     &delays,
                 );
             }
@@ -613,27 +614,45 @@ impl Closing {
                     model,
                     (omega, 1.0 + ROUNDING),
                     margin,
-                    &self.metrics,
+                    &self.metric,
                     &delays,
                 );
             }
             for peak in &peaks {
                 let (row, constant) = accuracy.cut(model, peak);
                 self.cuts
-                    .add_row(peak.entry, row, accuracy.aim - constant, &self.metrics);
+                    .add_row(peak.entry, row, accuracy.aim - constant, &self.metric);
             }
             // The least change from the fit, in the metric, that keeps every
             // cut.
-            let limits: Vec<f64> = self
-                .cuts
-                .gradients
-                .iter()
-                .zip(&self.cuts.bounds)
-                .map(|(gradient, bound)| bound - dot(gradient, &self.fitted))
-                .collect();
-            let Some(lambda) = nonnegative_quadratic(&self.cuts.system, &limits, &self.multipliers)
-            else {
-                return Ok(Ending::Failed);
+            let lambda = loop {
+                let limits: Vec<f64> = self
+                    .cuts
+                    .gradients
+                    .iter()
+                    .zip(&self.cuts.bounds)
+                    .map(|(gradient, bound)| bound - dot(gradient, &self.fitted))
+                    .collect();
+                match nonnegative_quadratic(&self.cuts.system, &limits, &self.multipliers, most) {
+                    Some(Least::At(lambda)) => break lambda,
+                    // No model within the tolerance leaves this margin.
+                    Some(Least::CostsMore) => {}
+                    None => return Ok(Ending::Failed),
+                }
+                if let Some((within, _)) = passive.take_if(|(_, miss)| accuracy.aim + *miss <= 1.0)
+                {
+                    *model = within;
+                    return Ok(Ending::Cut);
+                }
+                if problem.dc.is_none() || margin <= LEAST_MARGIN * problem.margin {
+                    *model = best.expect("a round was kept").0;
+                    return scale(problem, model, abort);
+                }
+                margin *= 0.1;
+                self.cuts.ask_for(margin);
+                self.multipliers.clear();
+                gains.clear();
+                misses.clear();
             };
             model.coefficients.clone_from(&self.fitted);
             for (&weight, scaled) in lambda.iter().zip(&self.cuts.scaled) {
@@ -654,6 +673,39 @@ impl Closing {
     }
 }
 
+/// Take what gain `model` has left off by scaling its whole response.
+fn scale(
+    problem: &Problem,
+    model: &mut RationalModel,
+    abort: &dyn AbortSignal,
+) -> Result<Ending, FitError> {
+    let peak = find(problem, model, true, abort)?
+        .iter()
+        .map(|v| v.top.value)
+        .fold(0.0_f64, f64::max);
+    if peak <= 1.0 {
+        return Ok(Ending::Cut);
+    }
+    // A DC value moves with the rest, so no further than the gain asks.
+    let under = if problem.dc.is_some() {
+        LEAST_MARGIN * problem.margin
+    } else {
+        problem.margin
+    };
+    let share = (1.0 - under) / peak;
+    model
+        .coefficients
+        .iter_mut()
+        .flatten()
+        .for_each(|c| *c *= share);
+    model.constant.iter_mut().for_each(|d| *d *= share);
+    Ok(if find(problem, model, true, abort)?.is_empty() {
+        Ending::Scaled
+    } else {
+        Ending::Failed
+    })
+}
+
 /// How far a model being made passive is from the data, as a share of each
 /// sample's tolerance, and the cuts that hold it to the aim. A DC value
 /// needs none: the changes leave it where the fit put it.
@@ -664,7 +716,8 @@ struct Accuracy<'a> {
     /// The share of its tolerance no sample may miss by. The scaling that
     /// takes off a gain under the margin moves a unit response by twice the
     /// margin at most, a fifth of its tolerance, and this leaves room for
-    /// it.
+    /// it. A fit that misses its tolerance, as one of a set order can, is
+    /// held to its own worst miss.
     aim: f64,
 }
 
@@ -678,11 +731,30 @@ struct Miss {
 
 impl<'a> Accuracy<'a> {
     fn new(problem: &'a Problem, model: &RationalModel) -> Self {
-        Self {
+        let mut accuracy = Self {
             problem,
             rows: problem.basis_rows(&model.poles),
             aim: 1.0 - 2.0 * MARGIN,
+        };
+        let worst = accuracy
+            .peaks(model)
+            .iter()
+            .map(|peak| peak.miss)
+            .fold(0.0_f64, f64::max);
+        if worst > 1.0 {
+            accuracy.aim = worst;
         }
+        accuracy
+    }
+
+    /// The most a change worth making can cost in the metric, for a fit that
+    /// gains `gain` over 1: two models within the aim differ by twice the aim
+    /// at each sample, and above the band, where the metric counts as many
+    /// points at a tolerance of 1, the fit and a passive model by no more than
+    /// both their largest values.
+    fn most_worth_making(&self, gain: f64) -> f64 {
+        let points = (self.rows.len() * self.problem.responses.len()) as f64;
+        points * ((2.0 * self.aim.max(1.0)).powi(2) + (2.0 + gain).powi(2))
     }
 
     /// Entry `entry`'s weighted error at sample `i`.
@@ -801,7 +873,7 @@ impl Cuts {
         model: &RationalModel,
         (omega, floor): (f64, f64),
         margin: f64,
-        metrics: &[Vec<Vec<f64>>],
+        metric: &Metric,
         delays: &[f64],
     ) {
         let ports = model.ports;
@@ -851,15 +923,15 @@ impl Cuts {
                 }
             }
             let gain = GainBound { constant, reach };
-            self.push(gradient, gain.asking(margin), Some(gain), metrics);
+            self.push(gradient, gain.asking(margin), Some(gain), metric);
         }
     }
 
     /// Add the cut `row·c ≤ bound` on entry `entry`'s residues `c`.
-    fn add_row(&mut self, entry: usize, row: Vec<f64>, bound: f64, metrics: &[Vec<Vec<f64>>]) {
-        let mut gradient = vec![Vec::new(); metrics.len()];
+    fn add_row(&mut self, entry: usize, row: Vec<f64>, bound: f64, metric: &Metric) {
+        let mut gradient = vec![Vec::new(); metric.inverses.len()];
         gradient[entry] = row;
-        self.push(gradient, bound, None, metrics);
+        self.push(gradient, bound, None, metric);
     }
 
     /// Add the cut `Σ_e gradient_e·c_e ≤ bound`.
@@ -868,9 +940,9 @@ impl Cuts {
         gradient: Vec<Vec<f64>>,
         bound: f64,
         gain: Option<GainBound>,
-        metrics: &[Vec<Vec<f64>>],
+        metric: &Metric,
     ) {
-        let scaled = through(&gradient, metrics);
+        let scaled = metric.through(&gradient);
         let row: Vec<f64> = self
             .gradients
             .iter()
@@ -889,22 +961,173 @@ impl Cuts {
     }
 }
 
-/// Each entry's row of `gradient` through its metric, `P_e·a_e`; an empty
-/// row, which stands for zeros, stays empty.
-fn through(gradient: &[Vec<f64>], metrics: &[Vec<Vec<f64>>]) -> Vec<Vec<f64>> {
-    gradient
-        .iter()
-        .zip(metrics)
-        .map(|(a, metric)| {
-            if a.is_empty() {
-                return Vec::new();
+/// What a residue change costs, and which changes are allowed.
+struct Metric {
+    /// Each entry's inverse metric.
+    inverses: Vec<Vec<Vec<f64>>>,
+    /// The equalities every change keeps.
+    equalities: Vec<Equality>,
+}
+
+/// An equality `eᵀ·c = value` on the residues, scaled so that `eᵀ·P·e = 1`
+/// and taken free of the others under the metric.
+struct Equality {
+    gradient: Vec<Vec<f64>>,
+    /// `P·e`.
+    scaled: Vec<Vec<f64>>,
+    value: f64,
+}
+
+impl Metric {
+    fn new(problem: &Problem, model: &RationalModel) -> Option<Self> {
+        let mut metric = Self {
+            inverses: inverse_metrics(problem, model)?,
+            equalities: Vec::new(),
+        };
+        if let Some(dc) = &problem.dc {
+            for (gradient, value) in lossless_at_dc(problem, model, dc) {
+                metric.hold(gradient, value);
             }
-            metric
-                .iter()
-                .map(|row| row.iter().zip(a).map(|(m, x)| m * x).sum())
-                .collect()
-        })
-        .collect()
+        }
+        Some(metric)
+    }
+
+    /// Keep `gradientᵀ·c = value`, unless the equalities already held imply
+    /// it.
+    fn hold(&mut self, mut gradient: Vec<Vec<f64>>, mut value: f64) {
+        let mut scaled = self.through_inverses(&gradient);
+        let whole = dot(&gradient, &scaled);
+        for held in &self.equalities {
+            let share = dot(&gradient, &held.scaled);
+            for (row, held) in gradient.iter_mut().zip(&held.gradient) {
+                for (x, h) in row.iter_mut().zip(held) {
+                    *x -= share * h;
+                }
+            }
+            value -= share * held.value;
+        }
+        if !self.equalities.is_empty() {
+            scaled = self.through_inverses(&gradient);
+        }
+        let left = dot(&gradient, &scaled);
+        if left.is_nan() || left <= f64::EPSILON.sqrt() * whole {
+            return;
+        }
+        let scale = 1.0 / left.sqrt();
+        for x in gradient.iter_mut().chain(&mut scaled).flatten() {
+            *x *= scale;
+        }
+        self.equalities.push(Equality {
+            gradient,
+            scaled,
+            value: value * scale,
+        });
+    }
+
+    /// Move `coefficients` to the nearest that keep every equality.
+    fn meet(&self, coefficients: &mut [Vec<f64>]) {
+        for held in &self.equalities {
+            let off = dot(&held.gradient, coefficients) - held.value;
+            take(coefficients, off, &held.scaled);
+        }
+    }
+
+    /// `gradient` through the metric: the change that raises it most for its
+    /// cost among those allowed.
+    fn through(&self, gradient: &[Vec<f64>]) -> Vec<Vec<f64>> {
+        let mut scaled = self.through_inverses(gradient);
+        if self.equalities.is_empty() {
+            return scaled;
+        }
+        for (row, inverse) in scaled.iter_mut().zip(&self.inverses) {
+            if row.is_empty() {
+                row.resize(inverse.len(), 0.0);
+            }
+        }
+        for held in &self.equalities {
+            take(&mut scaled, dot(gradient, &held.scaled), &held.scaled);
+        }
+        scaled
+    }
+
+    /// Each entry's row of `gradient` through its inverse metric, `P_e·a_e`;
+    /// an empty row, which stands for zeros, stays empty.
+    fn through_inverses(&self, gradient: &[Vec<f64>]) -> Vec<Vec<f64>> {
+        gradient
+            .iter()
+            .zip(&self.inverses)
+            .map(|(a, inverse)| {
+                if a.is_empty() {
+                    return Vec::new();
+                }
+                inverse
+                    .iter()
+                    .map(|row| row.iter().zip(a).map(|(m, x)| m * x).sum())
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// Take `share` of `other` from `rows`.
+fn take(rows: &mut [Vec<f64>], share: f64, other: &[Vec<f64>]) {
+    for (row, other) in rows.iter_mut().zip(other) {
+        for (x, o) in row.iter_mut().zip(other) {
+            *x -= share * o;
+        }
+    }
+}
+
+/// The equalities on the residues that passivity asks for where `dc`, the DC
+/// value the model holds, passes more than one direction whole: with `uᵢ` and
+/// `vᵢ` their singular vectors and `A` the response's slope at DC,
+/// `uᵢᵀ·A·vⱼ = uⱼᵀ·A·vᵢ`. A direction that loses less than any cut's margin
+/// counts as whole.
+fn lossless_at_dc(
+    problem: &Problem,
+    model: &RationalModel,
+    dc: &[f64],
+) -> Vec<(Vec<Vec<f64>>, f64)> {
+    let ports = model.ports;
+    let matrix: Vec<Complex64> = dc.iter().map(|&d| Complex64::new(d, 0.0)).collect();
+    // The matrix is real, so each pair of singular vectors is real but for a
+    // phase they share.
+    let whole: Vec<(Vec<f64>, Vec<f64>)> =
+        singular_triplets(&matrix, ports, 1.0 - LEAST_MARGIN * problem.margin)
+            .into_iter()
+            .map(|triplet| {
+                let most = triplet
+                    .right
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| a.norm().total_cmp(&b.norm()))
+                    .unwrap_or(Complex64::new(1.0, 0.0));
+                let phase = most.conj() / most.norm();
+                let real = |v: Vec<Complex64>| v.iter().map(|x| (x * phase).re).collect();
+                (real(triplet.left), real(triplet.right))
+            })
+            .collect();
+    let mut slope = Vec::new();
+    basis::slope_at_dc(&model.poles, &mut slope);
+    let mut equalities = Vec::new();
+    for (i, (ui, vi)) in whole.iter().enumerate() {
+        for (uj, vj) in &whole[..i] {
+            let mut gradient = Vec::with_capacity(ports * ports);
+            // A delay turns its entry's DC value too: its share of the slope
+            // is fixed.
+            let mut value = 0.0;
+            for k in 0..ports {
+                for j in 0..ports {
+                    let entry = k * ports + j;
+                    let weight = ui[k] * vj[j] - uj[k] * vi[j];
+                    gradient.push(slope.iter().map(|x| weight * x).collect());
+                    value += weight * model.delays_s[entry] * model.omega_scale * dc[entry];
+                }
+            }
+            equalities.push((gradient, value));
+        }
+    }
+    equalities
 }
 
 /// `Σ_e a_e·b_e` over entries of residue rows, an empty row standing for
@@ -916,137 +1139,234 @@ fn dot(a: &[Vec<f64>], b: &[Vec<f64>]) -> f64 {
         .sum()
 }
 
+/// What the search for the least change that keeps a set of constraints
+/// finds.
+#[derive(Debug, PartialEq)]
+enum Least {
+    /// The multipliers of the constraints it rests on.
+    At(Vec<f64>),
+    /// It costs more than any change worth making, if there is one at all.
+    CostsMore,
+}
+
 /// The `λ ≥ 0` minimising `½λᵀHλ + λᵀt` for a positive semidefinite `H`,
 /// by the active-set method of Lawson and Hanson: the multiplier whose
 /// gradient falls fastest is freed, the free ones solved for, and any that
 /// would turn negative held at zero, until no gradient falls. A multiplier
 /// whose constraint lies, to rounding, in the span of those already free
-/// takes the place of one of them, and is left at zero when it can take none:
-/// the constraints then contradict each other. `None` when a free system is
-/// singular. The search starts from `start`, the solution of the problem
-/// before its last constraints were added, whose multipliers stand as they
-/// were.
-fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64]) -> Option<Vec<f64>> {
+/// takes the place of one of them, and is left at zero when it can take none,
+/// its violation then being rounding. The search starts from
+/// `start`, the solution of the problem before its last constraints were
+/// added, whose multipliers stand as they were.
+///
+/// Every point the search passes is a lower bound on the least change's cost,
+/// `−2·(½λᵀHλ + λᵀt)`, so it ends as soon as one shows the cost to be over
+/// `most`; for constraints that contradict each other the bound grows without
+/// end. `None` when a value is not a number.
+fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) -> Option<Least> {
     let m = t.len();
-    let mut lambda: Vec<f64> = (0..m)
-        .map(|i| start.get(i).copied().unwrap_or(0.0).max(0.0))
+    // Each constraint is taken at unit length: a sample's miss counts a
+    // hundred times what a gain does, and the two are solved for together.
+    let unit: Vec<f64> = (0..m)
+        .map(|i| {
+            if h[i][i] > 0.0 {
+                1.0 / h[i][i].sqrt()
+            } else {
+                0.0
+            }
+        })
         .collect();
-    let mut free: Vec<bool> = lambda.iter().map(|&l| l > 0.0).collect();
-    // Multipliers whose constraint contradicts those already free.
-    let mut dependent = vec![false; m];
-    let largest = (0..m).map(|i| h[i][i]).fold(0.0_f64, f64::max);
-    let objective = |lambda: &[f64]| -> f64 {
-        (0..m)
-            .map(|i| lambda[i] * (0.5 * (0..m).map(|j| h[i][j] * lambda[j]).sum::<f64>() + t[i]))
-            .sum()
-    };
-    let mut value = objective(&lambda);
+    let h = |i: usize, j: usize| unit[i] * h[i][j] * unit[j];
+    let t: Vec<f64> = t.iter().zip(&unit).map(|(t, unit)| t * unit).collect();
+    let mut lambda = vec![0.0; m];
+    // Multipliers whose constraint those already free keep but for rounding,
+    // or that reaches no residue.
+    let mut dependent: Vec<bool> = unit.iter().map(|&unit| unit == 0.0).collect();
+    let mut free = FreeSystem::default();
+    for (i, &value) in start.iter().enumerate().take(m) {
+        if value > 0.0 && !dependent[i] && free.enter(&h, i).is_ok() {
+            lambda[i] = value / unit[i];
+        }
+    }
+    let mut least = f64::INFINITY;
     loop {
         let gradient: Vec<f64> = (0..m)
-            .map(|i| (0..m).map(|j| h[i][j] * lambda[j]).sum::<f64>() + t[i])
+            .map(|i| free.index.iter().map(|&j| h(i, j) * lambda[j]).sum::<f64>() + t[i])
             .collect();
-        let Some(entering) = (0..m)
-            .filter(|&i| !free[i] && !dependent[i] && gradient[i] < 0.0)
-            .min_by(|&a, &b| gradient[a].total_cmp(&gradient[b]))
-        else {
-            return Some(lambda);
+        let value: f64 = free
+            .index
+            .iter()
+            .map(|&i| 0.5 * lambda[i] * (gradient[i] + t[i]))
+            .sum();
+        if value.is_nan() {
+            return None;
+        }
+        if -2.0 * value > most {
+            return Some(Least::CostsMore);
+        }
+        // Each freed multiplier lowers the objective; one that does not has
+        // met rounding.
+        let entering = (value < least)
+            .then(|| {
+                (0..m)
+                    .filter(|&i| !dependent[i] && gradient[i] < 0.0 && !free.index.contains(&i))
+                    .min_by(|&a, &b| gradient[a].total_cmp(&gradient[b]))
+            })
+            .flatten();
+        let Some(entering) = entering else {
+            return Some(Least::At(
+                lambda.iter().zip(&unit).map(|(l, unit)| l * unit).collect(),
+            ));
         };
-        let held: Vec<usize> = (0..m).filter(|&i| free[i]).collect();
-        // The entering constraint as the free ones make it up, and what is
-        // left of it beside them.
-        let shares: Vec<f64> = if held.is_empty() {
-            Vec::new()
-        } else {
-            let system = held
-                .iter()
-                .map(|&i| held.iter().map(|&j| h[i][j]).collect())
-                .collect();
-            let column = held.iter().map(|&i| vec![h[i][entering]]).collect();
-            solve_square(system, column)?
-                .into_iter()
-                .map(|x| x[0])
-                .collect()
-        };
-        let pivot = h[entering][entering]
-            - held
-                .iter()
-                .zip(&shares)
-                .map(|(&i, x)| h[entering][i] * x)
-                .sum::<f64>();
-        let floor = f64::EPSILON.sqrt() * h[entering][entering].max(f64::EPSILON * largest);
-        if pivot.is_nan() || pivot <= floor {
+        least = value;
+        while let Err(shares) = free.enter(&h, entering) {
             // Raising its multiplier while the free ones fall by their
             // shares moves no residue and lowers the objective, until the
             // first of them reaches zero and leaves it its place. Solving
             // for both together would only amplify rounding.
-            let Some((leaving, step)) = held
-                .iter()
-                .zip(&shares)
-                .filter(|&(_, &share)| share > f64::EPSILON)
-                .map(|(&i, share)| (i, lambda[i] / share))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-            else {
-                dependent[entering] = true;
-                continue;
-            };
-            for (&i, share) in held.iter().zip(&shares) {
-                lambda[i] = (lambda[i] - step * share).max(0.0);
-                free[i] = lambda[i] > 0.0;
-            }
-            (lambda[leaving], free[leaving]) = (0.0, false);
-            lambda[entering] = step;
-        }
-        free[entering] = true;
-        loop {
-            let index: Vec<usize> = (0..m).filter(|&i| free[i]).collect();
-            let system: Vec<Vec<f64>> = index
-                .iter()
-                .map(|&i| index.iter().map(|&j| h[i][j]).collect())
-                .collect();
-            let rhs: Vec<Vec<f64>> = index.iter().map(|&i| vec![-t[i]]).collect();
-            let z = solve_square(system, rhs)?;
-            if z.iter().all(|z| z[0] > 0.0) {
-                for (k, &i) in index.iter().enumerate() {
-                    lambda[i] = z[k][0];
-                }
-                break;
-            }
-            // Move toward the solution until the first multiplier reaches
-            // zero, and hold it there. One already at zero whose solution is
-            // zero too is there now.
-            let Some((first, share)) = index
+            let Some((leaving, step)) = shares
                 .iter()
                 .enumerate()
-                .filter(|&(k, _)| z[k][0].is_nan() || z[k][0] <= 0.0)
-                .map(|(k, &i)| {
-                    let fall = lambda[i] - z[k][0];
-                    (i, if fall > 0.0 { lambda[i] / fall } else { 0.0 })
-                })
+                .filter(|&(_, &share)| share > f64::EPSILON.sqrt())
+                .map(|(k, share)| (k, lambda[free.index[k]] / share))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
             else {
-                return None;
+                // None can: the constraint contradicts the free ones. What is
+                // left of its direction once theirs is taken out is under the
+                // share that refused it, so keeping it costs at least its
+                // violation squared over that share.
+                if gradient[entering].powi(2) > most * f64::EPSILON.sqrt() {
+                    return Some(Least::CostsMore);
+                }
+                dependent[entering] = true;
+                break;
             };
-            for (k, &i) in index.iter().enumerate() {
-                lambda[i] += share * (z[k][0] - lambda[i]);
+            for (&i, share) in free.index.iter().zip(&shares) {
+                lambda[i] = (lambda[i] - step * share).max(0.0);
             }
-            lambda[first] = 0.0;
-            for &i in &index {
+            lambda[free.index[leaving]] = 0.0;
+            lambda[entering] += step;
+            free.leave(leaving);
+        }
+        if dependent[entering] {
+            // Nothing has moved unless others left it their places.
+            least = f64::INFINITY;
+        }
+        // Move toward the solution of the free ones until the first
+        // multiplier reaches zero, hold it there, and solve for the rest.
+        loop {
+            let z = free.solve(&t);
+            if z.iter().any(|z| z.is_nan()) {
+                return None;
+            }
+            let first = (0..z.len())
+                .filter(|&k| z[k] <= 0.0)
+                .map(|k| {
+                    let now = lambda[free.index[k]];
+                    // One already at zero whose solution is zero too is
+                    // there now.
+                    let fall = now - z[k];
+                    (k, if fall > 0.0 { now / fall } else { 0.0 })
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((first, share)) = first else {
+                for (&i, z) in free.index.iter().zip(z) {
+                    lambda[i] = z;
+                }
+                break;
+            };
+            for (&i, z) in free.index.iter().zip(z) {
+                lambda[i] += share * (z - lambda[i]);
+            }
+            lambda[free.index[first]] = 0.0;
+            for k in (0..free.index.len()).rev() {
+                let i = free.index[k];
                 if lambda[i] <= 0.0 {
                     lambda[i] = 0.0;
-                    free[i] = false;
+                    free.leave(k);
                 }
             }
-            if !free.iter().any(|&f| f) {
-                break;
+        }
+    }
+}
+
+/// The free constraints of a quadratic problem and the Cholesky factor of
+/// their system, which grows and shrinks with them.
+#[derive(Default)]
+struct FreeSystem {
+    index: Vec<usize>,
+    /// The factor's rows, each up to its diagonal.
+    factor: Vec<Vec<f64>>,
+}
+
+impl FreeSystem {
+    /// Free constraint `i` of the unit-diagonal system `h`. One that lies,
+    /// to rounding, in the span of those already free is refused with the
+    /// share of each that makes it up.
+    fn enter(&mut self, h: &impl Fn(usize, usize) -> f64, i: usize) -> Result<(), Vec<f64>> {
+        let mut row = Vec::with_capacity(self.index.len() + 1);
+        for (&j, factor) in self.index.iter().zip(&self.factor) {
+            let before: f64 = factor
+                .iter()
+                .zip(&row)
+                .map(|(l, y): (&f64, &f64)| l * y)
+                .sum();
+            row.push((h(i, j) - before) / factor[row.len()]);
+        }
+        let left = h(i, i) - row.iter().map(|y| y * y).sum::<f64>();
+        if left.is_nan() || left <= f64::EPSILON.sqrt() {
+            self.back(&mut row);
+            return Err(row);
+        }
+        row.push(left.sqrt());
+        self.factor.push(row);
+        self.index.push(i);
+        Ok(())
+    }
+
+    /// Hold the `k`th free constraint again. The factor's rows below it each
+    /// reach one column too far; rotations of neighbouring columns bring
+    /// them back.
+    fn leave(&mut self, k: usize) {
+        self.index.remove(k);
+        self.factor.remove(k);
+        for column in k..self.factor.len() {
+            let (x, y) = (self.factor[column][column], self.factor[column][column + 1]);
+            let length = x.hypot(y);
+            let (cos, sin) = (x / length, y / length);
+            for row in &mut self.factor[column..] {
+                let (x, y) = (row[column], row[column + 1]);
+                row[column] = cos * x + sin * y;
+                row[column + 1] = cos * y - sin * x;
+            }
+            self.factor[column].truncate(column + 1);
+        }
+    }
+
+    /// The free multipliers that solve `H·z = −t` among themselves.
+    fn solve(&self, t: &[f64]) -> Vec<f64> {
+        let mut z: Vec<f64> = Vec::with_capacity(self.index.len());
+        for (&i, factor) in self.index.iter().zip(&self.factor) {
+            let before: f64 = factor
+                .iter()
+                .zip(&z)
+                .map(|(l, y): (&f64, &f64)| l * y)
+                .sum();
+            z.push((-t[i] - before) / factor[z.len()]);
+        }
+        self.back(&mut z);
+        z
+    }
+
+    /// `y` through the inverse of the factor's transpose.
+    fn back(&self, y: &mut [f64]) {
+        for k in (0..y.len()).rev() {
+            y[k] /= self.factor[k][k];
+            let value = y[k];
+            for (y, l) in y[..k].iter_mut().zip(&self.factor[k]) {
+                *y -= l * value;
             }
         }
-        // Each freed multiplier lowers the objective; one that does not has
-        // met rounding.
-        let next = objective(&lambda);
-        if next.is_nan() || next >= value {
-            return Some(lambda);
-        }
-        value = next;
     }
 }
 
@@ -1113,7 +1433,7 @@ fn high_frequency_bound(constant: &[f64], ports: usize, delayed: bool) -> f64 {
 /// keep it, `φ₀ᵀ·δ = 0`, and the inverse is `G_e`'s on them alone,
 /// `P − Pφ₀(φ₀ᵀPφ₀)⁻¹φ₀ᵀP` for `P = G_e⁻¹`: the least change that keeps a
 /// set of cuts then keeps the DC value too.
-fn metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<Vec<f64>>>> {
+fn inverse_metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<Vec<f64>>>> {
     let order = model.order();
     let basis_rows = problem.basis_rows(&model.poles);
     let mut at_dc = Vec::new();
@@ -1143,30 +1463,13 @@ fn metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<Vec<f64>>
             row
         })
         .collect();
-    // Between a DC value the model holds and the first sample there is no
-    // data either: a change over the decade under the band, where passivity
-    // is searched too, counts as it does at the first sample. Without it the
-    // gain could be pushed down into that gap round after round, by poles
-    // the samples barely see.
-    let first = problem.lowest_omega();
-    let under: Vec<Vec<Complex64>> = (0..count)
-        .filter(|_| problem.dc.is_some())
-        .map(|i| {
-            let omega = first * 0.1_f64.powf((i + 1) as f64 / count as f64);
-            let mut row = Vec::new();
-            basis::evaluate(&model.poles, Complex64::new(0.0, omega), &mut row);
-            row
-        })
-        .collect();
-    let mut metrics = Vec::with_capacity(problem.weights.len());
+    let mut inverses = Vec::with_capacity(problem.weights.len());
     for weights in &problem.weights {
-        let at_first = weights.first().copied().unwrap_or(hold);
         let mut gram = vec![vec![0.0; order]; order];
         let rows = basis_rows
             .iter()
             .zip(weights.iter().copied())
-            .chain(beyond.iter().map(|row| (row, hold)))
-            .chain(under.iter().map(|row| (row, at_first)));
+            .chain(beyond.iter().map(|row| (row, hold)));
         for (row, w) in rows {
             let w2 = w * w;
             for (i, gi) in gram.iter_mut().enumerate() {
@@ -1194,9 +1497,9 @@ fn metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<Vec<f64>>
                 }
             }
         }
-        metrics.push(inverse);
+        inverses.push(inverse);
     }
-    Some(metrics)
+    Some(inverses)
 }
 
 /// The largest change between two models at the data's samples, as a share
@@ -1228,15 +1531,54 @@ pub(super) mod tests_support {
 
 #[cfg(test)]
 mod tests {
-    use super::nonnegative_quadratic;
+    use super::Least;
 
-    /// The multiplier that a step brings to exactly zero is the one held
-    /// there, whichever place it has among the free.
+    /// The multipliers of a problem that has a solution.
+    fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64]) -> Option<Vec<f64>> {
+        match super::nonnegative_quadratic(h, t, start, f64::INFINITY)? {
+            Least::At(lambda) => Some(lambda),
+            Least::CostsMore => None,
+        }
+    }
+
+    /// How far `lambda` is from the solution, by the conditions it meets:
+    /// no multiplier or gradient under zero, and none of both over it.
+    fn miss(h: &[Vec<f64>], t: &[f64], lambda: &[f64]) -> f64 {
+        (0..t.len())
+            .map(|i| {
+                let gradient = h[i].iter().zip(lambda).map(|(h, l)| h * l).sum::<f64>() + t[i];
+                (-lambda[i])
+                    .max(-gradient)
+                    .max((gradient * lambda[i]).abs())
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// A multiplier whose solution is exactly zero is let go, whichever
+    /// place it has among the free.
     #[test]
     fn a_multiplier_that_solves_to_zero_is_the_one_let_go() {
         let h = [vec![2.0, 1.0], vec![1.0, 1.0]];
-        let lambda = nonnegative_quadratic(&h, &[-2.0, -1.0], &[0.0, 1.0]);
-        assert_eq!(lambda, Some(vec![1.0, 0.0]));
+        let t = [-2.0, -1.0];
+        for start in [[0.0, 1.0], [1.0, 0.0], [0.0, 0.0]] {
+            let lambda = nonnegative_quadratic(&h, &t, &start).unwrap();
+            assert!((lambda[0] - 1.0).abs() < 1e-12, "{lambda:?}");
+            assert!(miss(&h, &t, &lambda) < 1e-12, "{lambda:?}");
+        }
+    }
+
+    /// Constraints that leave no room between them: `x ≤ −1` and, a hair off
+    /// its opposite, `−x − εy ≤ −1` meet only at `y = 2/ε`, further than any
+    /// change worth making.
+    #[test]
+    fn constraints_that_leave_no_room_are_given_up_on() {
+        let tilt = 1e-6;
+        let h = [vec![1.0, -1.0], vec![-1.0, 1.0 + tilt * tilt]];
+        let solve = |most| super::nonnegative_quadratic(&h, &[-1.0, -1.0], &[], most);
+        assert_eq!(solve(1e6), Some(Least::CostsMore));
+        // One of them alone costs 1.
+        let alone = super::nonnegative_quadratic(&h[..1], &[-1.0], &[], 1.5);
+        assert_eq!(alone, Some(Least::At(vec![1.0])));
     }
 
     /// Of two constraints in one direction the tighter holds, though the
@@ -1246,5 +1588,69 @@ mod tests {
         let h = [vec![1.0, 1.0], vec![1.0, 1.0]];
         let lambda = nonnegative_quadratic(&h, &[-1.0, -2.0], &[1.0, 0.0]);
         assert_eq!(lambda, Some(vec![0.0, 2.0]));
+    }
+
+    /// Many more constraints than unknowns, of very different lengths, so
+    /// that most of them depend on others and the free ones come and go.
+    #[test]
+    fn more_constraints_than_unknowns_are_solved_from_any_start() {
+        let (unknowns, count) = (9, 60);
+        let mut seed = 7_u64;
+        let mut draw = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f64 / (1_u64 << 31) as f64 * 2.0 - 1.0
+        };
+        // Each keeps the origin's surroundings on its allowed side but for a
+        // shift, so together they leave room.
+        let shift: Vec<f64> = (0..unknowns).map(|_| 3.0 * draw()).collect();
+        let rows: Vec<Vec<f64>> = (0..count)
+            .map(|i| {
+                let length = [1.0, 100.0, 0.01][i % 3];
+                (0..unknowns).map(|_| length * draw()).collect()
+            })
+            .collect();
+        let along = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let h: Vec<Vec<f64>> = rows
+            .iter()
+            .map(|a| rows.iter().map(|b| along(a, b)).collect())
+            .collect();
+        // aᵀ·(−shift) ≤ bound with room of a tenth of the row's length.
+        let t: Vec<f64> = rows
+            .iter()
+            .map(|a| -along(a, &shift) + 0.1 * along(a, a).sqrt())
+            .collect();
+        let unit: Vec<Vec<f64>> = (0..count)
+            .map(|i| {
+                (0..count)
+                    .map(|j| h[i][j] / (h[i][i] * h[j][j]).sqrt())
+                    .collect()
+            })
+            .collect();
+        let unit_t: Vec<f64> = (0..count).map(|i| t[i] / h[i][i].sqrt()).collect();
+        let cold = nonnegative_quadratic(&h, &t, &[]).unwrap();
+        let first = nonnegative_quadratic(
+            &h[..20]
+                .iter()
+                .map(|row| row[..20].to_vec())
+                .collect::<Vec<_>>(),
+            &t[..20],
+            &[],
+        )
+        .unwrap();
+        let warm = nonnegative_quadratic(&h, &t, &first).unwrap();
+        for lambda in [&cold, &warm] {
+            let scaled: Vec<f64> = lambda
+                .iter()
+                .zip(0..)
+                .map(|(l, i): (&f64, usize)| l * h[i][i].sqrt())
+                .collect();
+            assert!(
+                miss(&unit, &unit_t, &scaled) < 1e-9,
+                "{}",
+                miss(&unit, &unit_t, &scaled)
+            );
+        }
     }
 }

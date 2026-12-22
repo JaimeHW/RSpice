@@ -692,7 +692,11 @@ fn networks_lossless_at_dc_are_made_passive_at_their_dc_value() {
         assert!(
             matches!(
                 report.passivity,
-                ModelPassivity::Passive | ModelPassivity::Enforced { dc_change: None, .. }
+                ModelPassivity::Passive
+                    | ModelPassivity::Enforced {
+                        dc_change: None,
+                        ..
+                    }
             ),
             "{label}: {report:?}"
         );
@@ -731,6 +735,28 @@ fn networks_lossless_at_dc_are_made_passive_at_their_dc_value() {
             .collect();
         let (lost, passed) = (ohms / (ohms + 100.0), 100.0 / (ohms + 100.0));
         check("connector", 6e9, &matrices, &[lost, passed, passed, lost]);
+    }
+}
+
+#[test]
+fn the_basis_leaves_dc_at_its_slope() {
+    let poles = [
+        basis::Pole::Real(-0.7),
+        basis::Pole::Pair(c(-0.2, 1.3)),
+        basis::Pole::Pair(c(-2.0, 0.1)),
+    ];
+    let mut slope = Vec::new();
+    basis::slope_at_dc(&poles, &mut slope);
+    let step = 1e-7;
+    let mut moved = Vec::new();
+    basis::evaluate_from_dc(&poles, c(0.0, step), &mut moved);
+    assert_eq!(slope.len(), moved.len());
+    for (slope, moved) in slope.iter().zip(&moved) {
+        // Up the frequency axis a real slope turns imaginary.
+        assert!(
+            (moved / c(0.0, step) - slope).norm() < 1e-6,
+            "{slope} vs {moved}"
+        );
     }
 }
 

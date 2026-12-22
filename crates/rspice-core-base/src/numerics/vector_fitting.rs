@@ -179,10 +179,7 @@ pub enum ModelPassivity {
     /// follows the data within the tolerance. The model keeps the data's DC
     /// value exactly unless `dc_change` is given: the most the model's DC
     /// response to any incident wave moved, as a share of that wave.
-    Enforced {
-        change: f64,
-        dc_change: Option<f64>,
-    },
+    Enforced { change: f64, dc_change: Option<f64> },
     /// The model is not passive: its largest singular value is
     /// `worst_singular_value` at `frequency_hz`. `kept_out` says enforcement
     /// was tried and either failed or, for data that is not passive, would
@@ -314,12 +311,12 @@ pub fn fit(
             .iter()
             .any(|&tau| tau > 0.0);
     let mut trials = [&plain, options].into_iter().filter(|_| has_delay);
-    let served = trials.find_map(|trial| {
-        match attempt(samples, trial, Some(TRIAL_ORDER), abort) {
+    let served = trials.find_map(
+        |trial| match attempt(samples, trial, Some(TRIAL_ORDER), abort) {
             Ok(outcome) => outcome.filter(|outcome| outcome.serves(options)).map(Ok),
             Err(error) => Some(Err(error)),
-        }
-    });
+        },
+    );
     let outcome = match served {
         Some(outcome) => outcome?,
         None => {
@@ -361,6 +358,8 @@ struct Attempt {
     /// Whether the fit, before passivity was settled, met the tolerance it
     /// was asked for.
     fitted: bool,
+    /// The largest singular value of the fit, before passivity was settled.
+    gain: f64,
 }
 
 impl Attempt {
@@ -368,29 +367,38 @@ impl Attempt {
     /// for it.
     fn serves(&self, options: &FitOptions) -> bool {
         self.report.worst_error <= 1.0
-            && (self.sound() || !options.enforce_passivity || !self.passive_data)
+            && (self.within() || !options.enforce_passivity || !self.passive_data)
     }
 
-    /// Passive, or made so, within the tolerance, and at the data's own DC
-    /// value.
-    fn sound(&self) -> bool {
+    /// Passive, or made so, within the tolerance.
+    fn within(&self) -> bool {
         self.report.worst_error <= 1.0
             && matches!(
                 self.report.passivity,
-                ModelPassivity::Passive
-                    | ModelPassivity::Enforced {
-                        dc_change: None,
-                        ..
-                    }
+                ModelPassivity::Passive | ModelPassivity::Enforced { .. }
             )
     }
 
-    /// Whether this attempt's model is the better: sound before not, then
-    /// passive before not, then within the tolerance before not, then the
-    /// fewer poles, then the closer.
+    /// [`Self::within`], at the data's own DC value.
+    fn sound(&self) -> bool {
+        self.within()
+            && !matches!(
+                self.report.passivity,
+                ModelPassivity::Enforced {
+                    dc_change: Some(_),
+                    ..
+                }
+            )
+    }
+
+    /// Whether this attempt's model is the better: passive within the
+    /// tolerance before not, at the data's DC value before not, then passive
+    /// before not, then within the tolerance before not, then the fewer
+    /// poles, then the closer.
     fn better_than(&self, other: &Self) -> bool {
         let rank = |attempt: &Self| {
             (
+                !attempt.within(),
                 !attempt.sound(),
                 matches!(attempt.report.passivity, ModelPassivity::NotPassive { .. }),
                 attempt.report.worst_error > 1.0,
@@ -400,7 +408,7 @@ impl Attempt {
         if mine != theirs {
             return mine < theirs;
         }
-        if self.sound() {
+        if self.within() {
             self.report.order < other.report.order
         } else {
             self.report.worst_error < other.report.worst_error
@@ -409,10 +417,11 @@ impl Attempt {
 }
 
 /// Fit the samples as `options` asks and settle the model's passivity. A
-/// model of passive data that enforcement moves past the tolerance, or off
-/// the data's DC value, is fitted again at half the tolerance, which leaves
-/// enforcement more room and usually less to do, for as long as the data can
-/// be followed more closely.
+/// model of passive data that enforcement moves past the tolerance is fitted
+/// again at half the tolerance, which leaves enforcement more room and
+/// usually less to do, for as long as the data can be followed more closely;
+/// one within it that enforcement moves off the data's DC value, for as long
+/// as the tighter fit gains less to begin with.
 ///
 /// With a `limit` the automatic order stops there as well as at the data's
 /// own, and a fit that misses the tolerance by then is `None`: another model
@@ -423,19 +432,21 @@ fn attempt(
     limit: Option<usize>,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Attempt>, FitError> {
-    let Some(mut best) = attempt_at(samples, options, options, limit, abort)? else {
+    let any = f64::INFINITY;
+    let Some(mut best) = attempt_at(samples, options, options, limit, any, abort)? else {
         return Ok(None);
     };
     if options.order.is_some() || !options.enforce_passivity || !best.passive_data {
         return Ok(Some(best));
     }
-    // A model made passive only beyond the tolerance, or by moving its DC
-    // value, is fitted again more tightly. The data hold more of the network than the looser fit
+    // A model made passive only beyond the tolerance is fitted again more
+    // tightly. The data hold more of the network than the looser fit
     // needed, often resonances just past the band whose poles the looser
     // fit placed by guess, and a model that follows the data more closely
     // is closer to a passive one. The tightening goes on while the data can
     // be followed more closely; once a fit cannot meet its tolerance, a
-    // tighter one cannot either.
+    // tighter one cannot either. For a DC value alone, a tighter fit further
+    // from passive than the one at hand is not worth its enforcement.
     let mut scale = 1.0;
     while !best.sound() {
         scale *= 0.5;
@@ -444,7 +455,8 @@ fn attempt(
             absolute_tolerance: options.absolute_tolerance * scale,
             ..*options
         };
-        let Some(candidate) = attempt_at(samples, &tighter, options, limit, abort)? else {
+        let below = if best.within() { best.gain } else { any };
+        let Some(candidate) = attempt_at(samples, &tighter, options, limit, below, abort)? else {
             break;
         };
         let fitted = candidate.fitted;
@@ -460,12 +472,14 @@ fn attempt(
 
 /// Fit the samples within `fitted`'s tolerance, settle the model's
 /// passivity, and measure the final model against `measured`'s. `None` when
-/// the fit misses its tolerance at an order `limit`.
+/// the fit misses its tolerance at an order `limit`, or gains `below` or more
+/// before it is made passive.
 fn attempt_at(
     samples: &Samples<'_>,
     fitted: &FitOptions,
     measured: &FitOptions,
     limit: Option<usize>,
+    below: f64,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Attempt>, FitError> {
     let options = fitted;
@@ -496,7 +510,10 @@ fn attempt_at(
         Err(FitError::NotReached { model, .. }) => *model,
         Err(error) => return Err(error),
     };
-    let passivity = passivity::settle(&problem, &mut model, options, abort)?;
+    let Some((passivity, gain)) = passivity::settle(&problem, &mut model, options, below, abort)?
+    else {
+        return Ok(None);
+    };
     let report = FitReport {
         passivity,
         ..measure(samples, measured, &model)
@@ -518,6 +535,7 @@ fn attempt_at(
         reached,
         passive_data: problem.passive_data,
         fitted,
+        gain,
     }))
 }
 
