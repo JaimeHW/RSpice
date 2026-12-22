@@ -153,8 +153,15 @@ const DIODE_CMC: bool = cfg!(feature = "veriloga-model-diode-cmc");
 /// clock come from a zero-delay converter, which cannot date an edge before
 /// the instant it decides on, so they move with the 1.65 V landing, now
 /// where `clk` reads past the threshold. Linux x64 measured the same hash.
-const DECK_A_POINTS: usize = 1072;
-const DECK_A_GRID_HASH: u64 = 0xc0f4_164f_8b20_4e03;
+///
+/// After a digital-only landing the controller resumes the step it cut.
+/// On each of 12 clock edges, `d_clk` resolves 3.03 ps after entering X.
+/// The next step is now 100 ps instead of 6.06 ps. Before the inverter
+/// switches, four interior points replace eight on an otherwise flat
+/// interval. All 976 other points and all 70 digital records keep their
+/// exact times. Both the VM and native JIT give 1072 − 12 × 4 = 1024.
+const DECK_A_POINTS: usize = 1024;
+const DECK_A_GRID_HASH: u64 = 0x99a5_f9df_f6ef_fb38;
 
 // Deck A pins its point count and grid hash, not a hash of its node waveforms.
 // Its generated diode and its sources run through the platform's libm, which
