@@ -18,9 +18,10 @@
 //! attenuation is a gain, `capacitoric` and `inductoric` under `.option
 //! ramptime`, whose ramp no native element makes, a `core` in its
 //! hysteresis mode, which has state, a `delay` whose control input sets
-//! its delay, which only a variable-delay code model carries, and a
+//! its delay, which only a variable-delay code model carries, a
 //! `filesource` whose table jumps or whose times do not increase, which the
-//! code model reads at a row's time as no native table does, stay on the
+//! code model reads at a row's time as no native table does, and a `cpline`
+//! with loss, whose operating point ngspice takes without it, stay on the
 //! code-model host.
 
 mod behavioral;
@@ -260,6 +261,7 @@ const TRANSLATED_MODELS: &[&str] = &[
     "hyst",
     "delay",
     "filesource",
+    "cpline",
 ];
 
 fn translate_instance(
@@ -377,6 +379,11 @@ fn translate_instance(
         }
         "filesource" => {
             if !translate_filesource(&mut emitter, &ports, &instance, settings.resource_limits)? {
+                return Ok(None);
+            }
+        }
+        "cpline" => {
+            if !translate_cpline(&mut emitter, &ports, &instance)? {
                 return Ok(None);
             }
         }
@@ -1480,6 +1487,119 @@ fn translate_filesource(
             (emitter.hidden_name("out"), CodeModelTranslationRole::Helper)
         };
         emitter.push(name, vec![pos.clone(), neg.clone()], kind, role);
+    }
+    Ok(true)
+}
+
+/// `cpline` without loss: the symmetric coupled pair as its even and odd
+/// modes, each a native lossless line of delay l·√εr/c0 across the two
+/// near ports (p1 and p4) and the two far ports (p2 and p3). The odd mode's
+/// line sees the difference of an end's two port voltages, twice the mode's
+/// voltage, and its current leaves one port and enters the other, so its
+/// impedance is 2·zo. The even mode's line sees their sum: its other end
+/// is held at the negative of the second port by a controlled source, whose
+/// current, the line's, is drawn from that port too, so its impedance is
+/// 2·ze. That is the impedance matrix ngspice's AC builds, and its
+/// operating point, and it runs the transient that AC implies: ngspice's own
+/// transient delays both modes by l/c0 whatever ere and ero are, couples
+/// the ends instantly before then, and reads its history without
+/// interpolating. A pair with loss stays on the code model (`false`):
+/// ngspice's operating point ignores the loss its AC applies, and no native
+/// line does both. A pair whose voltage-sense ports are not its own
+/// terminals is refused.
+fn translate_cpline(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<bool, SimulationError> {
+    if instance.param("ae") > 0.0 || instance.param("ao") > 0.0 {
+        return Ok(false);
+    }
+    let owner = emitter.owner;
+    let terminal = |port: &str| ports.require(owner, "cpline", port, ports.hybrid(port));
+    let terminals = [
+        terminal("p1")?,
+        terminal("p2")?,
+        terminal("p3")?,
+        terminal("p4")?,
+    ];
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    for (sense, (pos, neg)) in ["p1s", "p2s", "p3s", "p4s"].into_iter().zip(&terminals) {
+        match ports.input(sense) {
+            Some(Signal::Voltage {
+                pos: sense_pos,
+                neg: sense_neg,
+            }) if same(&sense_pos, pos) && same(&sense_neg, neg) => {}
+            _ => {
+                return Err(SimulationError::Circuit(format!(
+                    "XSPICE instance '{owner}' (cpline): its voltage-sense ports p1s to p4s must \
+                     connect to its own p1 to p4 terminals"
+                )));
+            }
+        }
+    }
+    let length = instance.param("l");
+    // Each mode reads an end's two ports, (a, b) and (c, d), as V(a, b)
+    // plus or minus V(c, d).
+    let [p1, p2, p3, p4] = terminals;
+    let ends = [(p1, p4), (p2, p3)];
+    for (mode, sign, impedance, permittivity) in
+        [("even", -1.0, "ze", "ere"), ("odd", 1.0, "zo", "ero")]
+    {
+        let mut nodes = Vec::with_capacity(4);
+        for ((a, b), (c, d)) in &ends {
+            nodes.push(a.clone());
+            if sign > 0.0 && same(b, d) {
+                nodes.push(c.clone());
+                continue;
+            }
+            let image = emitter.hidden_name(mode);
+            let mirror = emitter.hidden_name("mirror");
+            emitter.push(
+                mirror.clone(),
+                vec![image.clone(), b.clone()],
+                ElementKind::Vcvs {
+                    gain: sign,
+                    gain_expr: None,
+                    control_nodes: (c.clone(), d.clone()),
+                },
+                CodeModelTranslationRole::Helper,
+            );
+            let share = emitter.hidden_name("share");
+            emitter.push(
+                share,
+                vec![c.clone(), d.clone()],
+                ElementKind::Cccs {
+                    gain: -sign,
+                    gain_expr: None,
+                    control_element: mirror,
+                },
+                CodeModelTranslationRole::Helper,
+            );
+            nodes.push(image);
+        }
+        // The even mode's line keeps the A-card's name.
+        let (name, role) = if mode == "even" {
+            (owner.to_string(), CodeModelTranslationRole::Principal)
+        } else {
+            (
+                emitter.hidden_name("line"),
+                CodeModelTranslationRole::Helper,
+            )
+        };
+        emitter.push(
+            name,
+            nodes,
+            ElementKind::TransmissionLine {
+                z0: Some(2.0 * instance.param(impedance)),
+                td: Some(length * instance.param(permittivity).sqrt() / SPEED_OF_LIGHT),
+                freq: None,
+                nl: None,
+                model: None,
+                deferred_params: Vec::new(),
+            },
+            role,
+        );
     }
     Ok(true)
 }

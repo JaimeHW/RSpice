@@ -2778,3 +2778,169 @@ r1 o s 1k
         );
     }
 }
+
+/// A coupled pair without loss, its even and odd modes 60 Ω and 40 Ω with
+/// different permittivities: p1 driven by `source` through 50 Ω, and the
+/// other three ports terminated in 50 Ω.
+fn cpline_deck(source: &str) -> String {
+    format!(
+        "\
+* coupled pair
+vin in 0 {source}
+rs in p1 50
+a1 p1 0 p2 0 p3 0 p4 0 p1 0 p2 0 p3 0 p4 0 cpl
+.model cpl cpline (l=0.5 ze=60 zo=40 ere=4 ero=3)
+rl p2 0 50
+rf p3 0 50
+rn p4 0 50
+.end
+"
+    )
+}
+
+/// The pair's modes: impedance and time of flight l·√εr/c0.
+const CPLINE_MODES: [(f64, f64); 2] = [
+    (60.0, 0.5 * 2.0 / 299_792_458.0),
+    (40.0, 0.5 * 1.732_050_807_568_877_2 / 299_792_458.0),
+];
+
+/// The voltages at p1, p2, p3 and p4 per volt of the source at `omega`,
+/// from the impedance matrix ngspice's AC builds. With every end at 50 Ω the
+/// modes part: each is one line of its impedance and delay, driven by half
+/// the source through 50 Ω and loaded by 50 Ω at its far end, and line one's
+/// ports read the sum of the modes, line two's the difference.
+fn cpline_response(omega: f64) -> [Complex64; 4] {
+    let ends = CPLINE_MODES.map(|(impedance, delay)| {
+        let theta = omega * delay;
+        let a = Complex64::new(theta.cos(), 0.0);
+        let b = Complex64::new(0.0, impedance * theta.sin());
+        let c = Complex64::new(0.0, theta.sin() / impedance);
+        let far = 0.5 / (a + b / 50.0 + 50.0 * (c + a / 50.0));
+        (far * (a + b / 50.0), far)
+    });
+    let [(even_near, even_far), (odd_near, odd_far)] = ends;
+    [
+        even_near + odd_near,
+        even_far + odd_far,
+        even_far - odd_far,
+        even_near - odd_near,
+    ]
+}
+
+/// A translated lossless cpline is the coupled pair ngspice's AC builds: at
+/// the operating point each line a short, in AC the pair's impedance matrix,
+/// to the rounding of the native lines' phase ωτ and a few dozen unknowns,
+/// and at the operating point to the drop of the pair's 10 mA, half of it in
+/// each mode, on the lines' DC resistance, 1e-12 of 2·ze and of 2·zo.
+#[test]
+fn a_translated_cpline_is_its_coupled_pair_at_dc_and_in_ac() {
+    let engine = Engine::default();
+    // Line two's returns are line one's, or a node of their own.
+    let shared = cpline_deck("dc 1 ac 1");
+    let split = shared
+        .replace("p3 0 p4 0", "p3 g p4 g")
+        .replace("vin in", "vg g 0 0\nvin in");
+    for deck in [shared, split] {
+        let netlist = parse(&deck);
+        let op = engine.run_dc_op(&netlist).expect("operating point solves");
+        for (name, want) in [("p1", 0.5), ("p2", 0.5), ("p3", 0.0), ("p4", 0.0)] {
+            let got = op.node_voltages[node(&op.node_names, name)];
+            assert!(
+                (got - want).abs() <= TLINE_TOLERANCE + 1e-12 * (120.0 + 80.0) * 5e-3,
+                "V({name}) {got} at the operating point against {want}"
+            );
+        }
+        for frequency in [1e6, 3e7, 1e8, 4e8] {
+            let omega = 2.0 * std::f64::consts::PI * frequency;
+            let longest = CPLINE_MODES[0].1;
+            let point = engine
+                .run_ac(&netlist, &[frequency])
+                .unwrap_or_else(|error| panic!("AC at {frequency:e} Hz solves: {error}"))
+                .remove(0);
+            for (name, want) in ["p1", "p2", "p3", "p4"]
+                .into_iter()
+                .zip(cpline_response(omega))
+            {
+                let got = point.voltages[node(&point.node_names, name)];
+                assert!(
+                    (got - want).norm() <= TLINE_TOLERANCE * (1.0 + omega * longest),
+                    "AC V({name}) {got} at {frequency:e} Hz against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// With its second conductor grounded at both ends a translated cpline's two
+/// modal lines join the same nodes, a loop at DC: line one is still a short,
+/// to the same bound.
+#[test]
+fn a_translated_cpline_with_a_grounded_line_solves_its_operating_point() {
+    let deck = cpline_deck("dc 1")
+        .replace("p3 0 p4 0", "0 0 0 0")
+        .replace("rf p3 0 50\nrn p4 0 50\n", "");
+    let op = Engine::default()
+        .run_dc_op(&parse(&deck))
+        .expect("operating point solves");
+    for name in ["p1", "p2"] {
+        let got = op.node_voltages[node(&op.node_names, name)];
+        assert!(
+            (got - 0.5).abs() <= TLINE_TOLERANCE + 1e-12 * (120.0 + 80.0) * 5e-3,
+            "V({name}) {got} at the operating point"
+        );
+    }
+}
+
+/// A translated lossless cpline runs the periodic analyses its code model
+/// refuses: driven by a 50 MHz sine, harmonic balance gives each port the
+/// AC response times the sine, `A·(-j)·H(ω)`, to its tolerance, and the
+/// shooting PSS the waveform to its certificate, reltol (1e-3) of the
+/// amplitude plus vntol.
+#[test]
+fn a_translated_cpline_runs_a_periodic_steady_state() {
+    let frequency = 5e7;
+    let omega = 2.0 * std::f64::consts::PI * frequency;
+    let netlist = parse(&cpline_deck("sin(0 1 50meg)"));
+    let engine = Engine::default();
+    let response = cpline_response(omega);
+
+    let config = HbConfig::new(frequency);
+    let hb = engine
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance runs: {error}"));
+    assert!(hb.converged);
+    for (name, h) in ["p1", "p2", "p3", "p4"].into_iter().zip(response) {
+        let row = hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|row| row.node_name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("V({name}) solved"));
+        let want = Complex64::new(0.0, -1.0) * h;
+        assert!(
+            row.coefficients[0].norm() <= config.tolerance + config.abstol
+                && (row.coefficients[1] - want).norm() <= config.tolerance + config.abstol,
+            "HB V({name}) DC {} and fundamental {} against {want}",
+            row.coefficients[0],
+            row.coefficients[1]
+        );
+    }
+
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(frequency).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs: {error}"))
+        .result;
+    for (name, h) in ["p1", "p2", "p3", "p4"].into_iter().zip(response) {
+        let wave = pss
+            .waveform(1 + node(&pss.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"));
+        let bound = 1e-3 * h.norm() + 1e-6;
+        for (&time, &got) in pss.time.iter().zip(&wave.values) {
+            let want = (h * Complex64::new(0.0, omega * time).exp()).im;
+            assert!(
+                (got - want).abs() <= bound,
+                "PSS V({name}) {got} at {time:e} against {want}"
+            );
+        }
+    }
+}
