@@ -95,14 +95,16 @@ fn shortcut_help_row(
     )
 }
 
-/// The license this machine holds, in words.
+/// The license RSpice is used under here, in words: the free one it ships
+/// with unless a commercial key is held. It names no holder, so that copied
+/// diagnostics do not either.
 fn license_state(license: Option<&LicenseInfo>) -> String {
     match license {
-        None => "Not activated".to_owned(),
+        None => "Free license".to_owned(),
         Some(info) if info.updates_expired => {
-            format!("{}, updates ended {}", info.tier, info.updates_until)
+            format!("Commercial license, updates ended {}", info.updates_until)
         }
-        Some(info) => format!("{}, updates until {}", info.tier, info.updates_until),
+        Some(info) => format!("Commercial license, updates until {}", info.updates_until),
     }
 }
 
@@ -225,7 +227,7 @@ impl RSpiceApp {
             DialogChoice::Ghost => {
                 // The first thing support asks for, one click to produce.
                 let diagnostics = format!(
-                    "RSpice {VERSION_LINE} \u{b7} {ENGINE_LINE} \u{b7} license {license} \u{b7} {}-{}",
+                    "RSpice {VERSION_LINE} \u{b7} {ENGINE_LINE} \u{b7} {license} \u{b7} {}-{}",
                     std::env::consts::OS,
                     std::env::consts::ARCH,
                 );
