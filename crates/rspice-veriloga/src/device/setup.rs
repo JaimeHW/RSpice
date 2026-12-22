@@ -234,3 +234,47 @@ pub(crate) fn parameter_operands(model: &CompiledModel) -> Vec<BytecodeProgram> 
     });
     programs
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen::state_renumbering::for_each_program_mut;
+
+    /// Two sites on one slot give it a wrap only when they compute the same.
+    #[test]
+    fn a_shared_slot_wraps_only_where_its_sites_agree() {
+        for (modulus, expected) in [("k*5", Some((1.5, 0.3))), ("k*4", None)] {
+            let report = crate::VerilogACompiler::default()
+                .compile_runtime(
+                    &format!(
+                        "module phase(p,n); inout p,n; electrical p,n; parameter real k=0.3;
+                        analog I(p,n)<+idtmod(V(p,n),0,k*5,k)+idtmod(V(p,n),0,{modulus},k);
+                        endmodule"
+                    ),
+                    None,
+                )
+                .unwrap();
+            let mut model = report.model;
+            let mut shared = None;
+            for_each_program_mut(&mut model, &mut |program| {
+                for instruction in &mut program.instructions {
+                    if let Instruction::IdtModState(slot) = instruction {
+                        *slot = *shared.get_or_insert(*slot);
+                    }
+                }
+            });
+            let device = VerilogADevice::try_new_with_canonical_ir(
+                "X",
+                model,
+                &report.canonical_ir,
+                &[1, 0],
+            )
+            .unwrap();
+            assert_eq!(
+                device.idtmod_wraps(),
+                [(shared.unwrap(), expected)],
+                "{modulus}"
+            );
+        }
+    }
+}
