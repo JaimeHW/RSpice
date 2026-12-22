@@ -201,7 +201,7 @@ fn wheeler(w: f64, h: f64, t: f64, er: f64) -> (Medium, f64) {
         0.0
     };
     let wr = w + (1.0 + 1.0 / er) / 2.0 * d_w1;
-    let narrow = (er - 1.0) / (er + 1.0) / 2.0 * (FRAC_PI_2.ln() + (2.0 * FRAC_1_PI).ln() / er);
+    let narrow = (er - 1.0) / (er + 1.0) / 2.0 * (FRAC_PI_2.ln() + (2.0 * FRAC_2_PI).ln() / er);
 
     let impedance = if w / h < 3.3 {
         let c = (4.0 * h / wr + (sqr(4.0 * h / wr) + 2.0).sqrt()).ln();
@@ -369,4 +369,153 @@ pub(super) fn attenuation(
             / wavelength;
     }
     conductor + dielectric
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Impedance, attenuation and phase per metre by scikit-rf 2.3.0, whose
+    /// `MLine` was written apart from the program these formulas came from:
+    /// in its `qucs` mode, with 120π ohms for free space and with 0.267 in
+    /// Jansen and Kirschning's impedance, as published, for its 0.2671.
+    /// Substrate 1 mm thick, loss tangent 0.01, 17 nΩm, roughness 0.5 µm.
+    #[test]
+    fn a_strip_agrees_with_an_independent_program() {
+        use Dispersion::{HammerstadJensen as H, KirschningJansen as K, Kobayashi, Yamashita};
+        use StaticFormulas::{HammerstadJensen, Schneider, Wheeler};
+        let expected = [
+            (
+                HammerstadJensen,
+                K,
+                9.8,
+                0.0006,
+                3.5e-05,
+                1.2e+10,
+                [63.6182483869, 3.74402926833, 656.751395524],
+            ),
+            (
+                HammerstadJensen,
+                K,
+                2.2,
+                0.003,
+                3.5e-05,
+                5.0e+09,
+                [50.4494874719, 0.723809073143, 143.955574854],
+            ),
+            (
+                HammerstadJensen,
+                Kobayashi,
+                9.8,
+                0.0006,
+                3.5e-05,
+                1.2e+10,
+                [60.555865197, 3.74402926833, 657.371316839],
+            ),
+            (
+                HammerstadJensen,
+                Yamashita,
+                4.5,
+                0.0019,
+                3.5e-05,
+                8.0e+09,
+                [49.1033023372, 1.64232070382, 315.142919998],
+            ),
+            (
+                HammerstadJensen,
+                H,
+                4.5,
+                0.0019,
+                3.5e-05,
+                8.0e+09,
+                [50.8481833864, 1.64232070382, 313.283551177],
+            ),
+            (
+                HammerstadJensen,
+                Dispersion::Schneider,
+                4.5,
+                0.0019,
+                3.5e-05,
+                8.0e+09,
+                [48.8474300276, 1.64232070382, 308.955882371],
+            ),
+            (
+                Schneider,
+                K,
+                4.5,
+                0.0001,
+                1.8e-05,
+                2.0e+09,
+                [143.931414795, 0.787093298231, 72.0377914018],
+            ),
+            (
+                Schneider,
+                K,
+                9.8,
+                0.002,
+                3.5e-05,
+                2.0e+09,
+                [32.7573610712, 0.696950329811, 113.418289172],
+            ),
+            (
+                Wheeler,
+                K,
+                9.8,
+                0.0003,
+                0.0,
+                3.0e+09,
+                [79.8228450529, 0.72284443072, 156.187652785],
+            ),
+            (
+                Wheeler,
+                K,
+                4.5,
+                0.001,
+                0.0,
+                3.0e+09,
+                [70.4842350808, 0.500375080332, 113.326384246],
+            ),
+            (
+                Wheeler,
+                K,
+                4.5,
+                0.002,
+                0.0,
+                3.0e+09,
+                [48.1875999804, 0.541258372821, 118.359474863],
+            ),
+            (
+                Wheeler,
+                K,
+                2.2,
+                0.005,
+                0.0,
+                3.0e+09,
+                [35.4743896349, 0.395282744616, 88.2528744725],
+            ),
+        ];
+        for (formulas, dispersion, permittivity, width, metal_thickness, frequency, wave) in
+            expected
+        {
+            let substrate = Substrate {
+                permittivity,
+                height: 1e-3,
+                loss_tangent: 0.01,
+                metal_thickness,
+                resistivity: 1.7e-8,
+                roughness: 0.5e-6,
+            };
+            let got = Microstrip::new(substrate, width, formulas, dispersion).wave(frequency);
+            for (got, wanted) in [got.impedance, got.attenuation, got.phase]
+                .into_iter()
+                .zip(wave)
+            {
+                assert!(
+                    // The table has twelve digits.
+                    (got / wanted - 1.0).abs() < 1e-11,
+                    "{formulas:?} {dispersion:?} {permittivity} {width}: {got} is not {wanted}"
+                );
+            }
+        }
+    }
 }
