@@ -201,11 +201,7 @@ impl Engine {
             Some(circuit) => circuit,
             None => self.build_circuit_with_abort(netlist, abort)?,
         };
-        Self::warn_xspice_mif_analysis_boundary(
-            &circuit,
-            "SP noise",
-            "intrinsic XSPICE device-noise sources are not collected because ngspice MIF code models expose DEVnoise = NULL",
-        );
+        Self::warn_noiseless_code_models(&circuit, "S-parameter noise");
         Self::ensure_device_noise_implemented(&circuit, crate::engine::CapabilityAnalysis::Sp)?;
 
         let crate::engine::small_signal_bias::SmallSignalBias {

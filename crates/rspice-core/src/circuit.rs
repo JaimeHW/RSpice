@@ -742,6 +742,9 @@ pub struct CircuitData {
     /// The translated A-cards whose ports connect node 0, for the ground
     /// census of a deck that names no node 0.
     pub(crate) translated_ground_referents: Vec<String>,
+    /// The placed code models that stand for a part with noise of its own
+    /// and describe none, by instance and code model.
+    pub(crate) noiseless_code_models: Vec<(String, &'static str)>,
     /// The nodes the first operating-point assembly dropped from
     /// [`Self::compact_model_private_nodes`] because nothing reads their
     /// voltage, or `None` before that assembly; a node a later assembly's

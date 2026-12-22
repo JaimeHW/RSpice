@@ -109,7 +109,7 @@ fn converter_noise_is_named_by_the_port_it_serves() {
          module bus(d, q, io);\n  input d; output [7:4] q; inout io;\n  reg [7:4] q;\n  \
          initial q = 4'b0x1z;\n  assign io = 1'b1;\nendmodule\n",
     );
-    let (result, _) = noise(
+    let (result, warnings) = noise(
         &format!(
             "* bus outputs\n.param vcc=2\n.hdl \"{bus}\"\n\
              v0 d 0 0.4 ac 1\nxb d q7 q6 q5 q4 io bus\n\
@@ -128,6 +128,10 @@ fn converter_noise_is_named_by_the_port_it_serves() {
             name("xb.q[6]", "d2a"),
             name("xb.q[7]", "d2a"),
         ]
+    );
+    assert!(
+        !warnings.iter().any(|line| line.contains("noise of")),
+        "nothing is left out: {warnings:?}"
     );
 
     let (result, _) = noise(
@@ -150,4 +154,32 @@ fn converter_noise_is_named_by_the_port_it_serves() {
             name("ALUT.out[1]", "d2a"),
         ]
     );
+}
+
+/// A code model that stands for a noisy part and describes no noise is named
+/// once; an ideal block has no noise to leave out.
+#[test]
+fn a_noise_run_names_the_code_models_whose_noise_it_leaves_out() {
+    let deck = |card: &str| {
+        format!(
+            "* a placed code model\nv1 in 0 dc 1 ac 1\nvc c 0 0.8\nrc c 0 1k\n{card}\n\
+             ra a 0 1k\n.end\n"
+        )
+    };
+    let (_, warnings) = noise(
+        &deck("asw c %gd(in a) sw\n.model sw aswitch(cntl_off=0 cntl_on=1 r_off=1e6 r_on=1e3)"),
+        "a",
+        "v1",
+    );
+    assert_eq!(
+        warnings,
+        [
+            "Noise analysis: the result leaves out the noise of ASW (aswitch), because this code \
+          model describes no noise. The part it stands for makes noise of its own, so the result \
+          is too low. If that noise matters, use a part that describes it instead: a resistor, a \
+          voltage switch, a diode, or an S-parameter block for a line."
+        ]
+    );
+    let (_, warnings) = noise(&deck("ag in a amp\n.model amp gain(gain=2)"), "a", "v1");
+    assert_eq!(warnings, [""; 0]);
 }

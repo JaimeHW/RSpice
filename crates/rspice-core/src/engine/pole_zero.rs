@@ -437,18 +437,6 @@ impl Engine {
         }
     }
 
-    pub(in crate::engine) fn warn_xspice_mif_analysis_boundary(
-        circuit: &CircuitData,
-        analysis: &str,
-        detail: &str,
-    ) {
-        if circuit.has_xspice_devices() {
-            log::warn!(
-                "{analysis} analysis: {detail}; XSPICE code models participate through RSpice's built-in small-signal/runtime adapters, but ngspice-style dynamic MIF analysis hooks are not available"
-            );
-        }
-    }
-
     /// Refuse a circuit whose dynamic state cannot be exported as an explicit
     /// finite state in a rational `G + sC` descriptor.
     ///
@@ -774,11 +762,7 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
-        Self::warn_xspice_mif_analysis_boundary(
-            &circuit,
-            "Pole-zero",
-            "using model-declared descriptor equations; ngspice MIF code models do not provide DEVpzLoad hooks",
-        );
+
         let source = study.bias_source();
         Self::ensure_pz_circuit(&circuit, source)?;
         let num_nodes = circuit.num_nodes();

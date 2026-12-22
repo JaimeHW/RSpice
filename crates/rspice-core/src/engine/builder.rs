@@ -7661,6 +7661,7 @@ impl Engine {
         let translated_switches = translations.switches;
         let mut translated_expressions = translations.expressions;
         circuit.translated_ground_referents = translations.connecting_ground;
+        circuit.noiseless_code_models = translations.noiseless;
         geometry_scale::scale_instance_geometry(
             &mut flat_elements,
             netlist,

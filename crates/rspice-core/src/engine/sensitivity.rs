@@ -386,11 +386,7 @@ impl Engine {
         let abort: &dyn AbortSignal = &setup;
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
-        Self::warn_xspice_mif_analysis_boundary(
-            &circuit,
-            "Sensitivity",
-            "linearized sensitivity reports native element/source derivatives and does not use ngspice MIF DEVsen* hooks",
-        );
+
         Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Sens)?;
         Self::validate_sensitivity_node("output", output_pos, circuit.num_nodes())?;
         if let Some(output_neg) = output_neg {

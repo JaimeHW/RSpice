@@ -2207,6 +2207,47 @@ impl Engine {
         .into())
     }
 
+    /// Say which placed code models leave noise out of `analysis`'s result:
+    /// the ones that stand for a noisy part and describe none. An ideal block
+    /// has no noise to leave out.
+    pub(in crate::engine) fn warn_noiseless_code_models(circuit: &CircuitData, analysis: &str) {
+        const SHOWN: usize = 8;
+        let models = &circuit.noiseless_code_models;
+        if models.is_empty() {
+            return;
+        }
+        let mut names = models
+            .iter()
+            .take(SHOWN)
+            .map(|(instance, model)| format!("{instance} ({model})"))
+            .collect::<Vec<_>>();
+        if models.len() > SHOWN {
+            names.push(format!("{} more", models.len() - SHOWN));
+        }
+        let last = names.pop().expect("a named code model");
+        let (names, why) = if names.is_empty() {
+            (
+                last,
+                "this code model describes no noise. The part it stands for makes noise of its \
+                 own",
+            )
+        } else {
+            (
+                format!("{} and {last}", names.join(", ")),
+                "these code models describe no noise. The parts they stand for make noise of \
+                 their own",
+            )
+        };
+        let line = format!(
+            "{analysis}: the result leaves out the noise of {names}, because {why}, so the \
+             result is too low. If that noise matters, use a part that describes it instead: a \
+             resistor, a voltage switch, a diode, or an S-parameter block for a line."
+        );
+        if crate::log_scope::first_saying(&line) {
+            log::warn!("{line}");
+        }
+    }
+
     /// Every Verilog-A noise process the analysis reports, by identity, and
     /// independently of whether the process is active at the bias: runtime and
     /// generated devices with grouped processes, and every mixed module's
@@ -3598,11 +3639,7 @@ impl Engine {
                 negative.map(resolve_node).transpose()?,
             ),
         };
-        Self::warn_xspice_mif_analysis_boundary(
-            &circuit,
-            "Noise",
-            "intrinsic XSPICE device-noise sources are not collected because ngspice MIF code models expose DEVnoise = NULL",
-        );
+        Self::warn_noiseless_code_models(&circuit, "Noise analysis");
         // Bias-dependent noise is evaluated at the held equilibrium.
         let super::small_signal_bias::SmallSignalBias {
             mut circuit,

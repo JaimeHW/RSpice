@@ -83,6 +83,9 @@ pub(super) struct Translations {
     /// The switches translations hold a state with, by element name: the
     /// model card each would otherwise need.
     pub(super) switches: HashMap<String, TranslatedSwitch>,
+    /// Every A-card, translated or not, whose code model describes no noise
+    /// for a part that has some, with that code model.
+    pub(super) noiseless: Vec<(String, &'static str)>,
 }
 
 /// An ideal switch a translation holds a two-valued state with: on above
@@ -134,6 +137,9 @@ pub(super) fn translate_code_models(
         settings.spice_dialect,
     );
     for (index, element) in elements.iter().enumerate() {
+        translations
+            .noiseless
+            .extend(noiseless_part(netlist, element).map(|model| (element.name.clone(), model)));
         let Some(model_type) = translatable_model_type(netlist, element) else {
             continue;
         };
@@ -192,6 +198,51 @@ struct TranslatedInstance {
     switches: Vec<(String, TranslatedSwitch)>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
+}
+
+/// The code models that stand for a resistive part, a junction or a lossy
+/// line, whose thermal or shot noise neither the code model nor its
+/// translation describes. Every other one is an ideal block or a gate, which
+/// makes no noise.
+const NOISELESS_PARTS: &[&str] = &[
+    "aswitch",
+    "pswitch",
+    "potentiometer",
+    "memristor",
+    "zener",
+    "sidiode",
+    "tline",
+    "cpline",
+    "mlin",
+    "cpmlin",
+];
+
+/// The code model of `element` when it is one of [`NOISELESS_PARTS`]. A
+/// `tline` or `cpline` card that states no attenuation is a line without
+/// loss, which makes no noise either.
+fn noiseless_part(netlist: &ModelResolution<'_>, element: &Element) -> Option<&'static str> {
+    let ElementKind::Xspice { model, .. } = &element.kind else {
+        return None;
+    };
+    let card = find_model_def(netlist, model);
+    let model_type = card.map_or(model.as_str(), |card| card.model_type.as_str());
+    let name = NOISELESS_PARTS
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(model_type))?;
+    let attenuation = |name: &str| {
+        ["a", "ae", "ao"]
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(name))
+    };
+    let lossless = matches!(name, "tline" | "cpline")
+        && !card.is_some_and(|card| {
+            card.params
+                .iter()
+                .any(|(name, value)| attenuation(name) && *value != 0.0)
+                || card.expr_params.iter().any(|(name, _)| attenuation(name))
+        });
+    (!lossless).then_some(name)
 }
 
 /// Whether `element` is an A-card whose code model this module translates.

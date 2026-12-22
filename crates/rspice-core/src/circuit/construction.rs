@@ -94,6 +94,7 @@ impl CircuitData {
             translated_code_model_elements: HashSet::new(),
             translated_transfers: Vec::new(),
             translated_ground_referents: Vec::new(),
+            noiseless_code_models: Vec::new(),
             settled_compact_model_private_nodes: None,
             floating_compact_model_islands: Vec::new(),
             settled_compact_model_terminal_nets: Vec::new(),
