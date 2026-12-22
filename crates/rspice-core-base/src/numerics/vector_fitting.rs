@@ -33,6 +33,7 @@ mod arrivals;
 mod basis;
 mod delay;
 mod dense;
+pub mod line;
 mod passivity;
 #[cfg(test)]
 mod tests;
