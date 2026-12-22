@@ -161,35 +161,79 @@ impl Schedule {
                 }
             })
             .collect();
-        loop {
-            let mut changed = false;
-            for value in &function.values {
-                let index = usize::from(value.id);
-                let operands = match (&value.kind, reading) {
-                    (CfgValueKind::BlockParameter, _) => match incoming.get(&value.id) {
-                        Some(arguments) => arguments.clone(),
-                        None => continue,
+        let mut reads = Vec::new();
+        for value in &function.values {
+            let operands = match (&value.kind, reading) {
+                (CfgValueKind::BlockParameter, _) => match incoming.get(&value.id) {
+                    Some(arguments) => arguments.clone(),
+                    None => continue,
+                },
+                (
+                    CfgValueKind::Select {
+                        then_value,
+                        else_value,
+                        ..
                     },
-                    (
-                        CfgValueKind::Select {
-                            then_value,
-                            else_value,
-                            ..
-                        },
-                        MergeReading::Routing,
-                    ) => vec![*then_value, *else_value],
-                    (kind, _) => kind.operands(),
-                };
-                let class = operands.into_iter().fold(classes[index], |class, operand| {
-                    class.join(classes[usize::from(operand)])
-                });
-                if classes[index] != class {
-                    classes[index] = class;
-                    changed = true;
+                    MergeReading::Routing,
+                ) => vec![*then_value, *else_value],
+                (kind, _) => kind.operands(),
+            };
+            let reader = usize::from(value.id);
+            reads.extend(
+                operands
+                    .into_iter()
+                    .map(|operand| (usize::from(operand), reader)),
+            );
+        }
+        Readers::index(classes.len(), &reads).raise(&mut classes);
+        classes
+    }
+}
+
+/// Who reads each node's class: the nodes that are at least as volatile as it.
+///
+/// A class rises through these from what is read to what reads it, so a node
+/// is looked at again only when something it reads has risen, and a class can
+/// rise only four times. Sweeping every node until nothing changes instead
+/// takes one sweep per link of a dependence that runs against the sweep, and a
+/// long `?:` chain is one such dependence from its last arm to its first.
+struct Readers {
+    /// Where node `n`'s readers begin in `readers`; they end where `n + 1`'s
+    /// begin.
+    starts: Vec<usize>,
+    readers: Vec<usize>,
+}
+
+impl Readers {
+    /// Index `reads`, each a node and a node that reads it, over `count` nodes.
+    fn index(count: usize, reads: &[(usize, usize)]) -> Self {
+        let mut starts = vec![0usize; count + 1];
+        for (read, _) in reads {
+            starts[read + 1] += 1;
+        }
+        for node in 0..count {
+            starts[node + 1] += starts[node];
+        }
+        let mut next = starts.clone();
+        let mut readers = vec![0usize; reads.len()];
+        for (read, reader) in reads {
+            readers[next[*read]] = *reader;
+            next[*read] += 1;
+        }
+        Self { starts, readers }
+    }
+
+    /// Raise `classes` until every node is at least as volatile as everything
+    /// it reads. Only ever raises, from whatever `classes` holds.
+    fn raise(&self, classes: &mut [InvalidationClass]) {
+        let mut pending: Vec<usize> = (0..classes.len()).rev().collect();
+        while let Some(node) = pending.pop() {
+            let class = classes[node];
+            for &reader in &self.readers[self.starts[node]..self.starts[node + 1]] {
+                if classes[reader] < class {
+                    classes[reader] = class;
+                    pending.push(reader);
                 }
-            }
-            if !changed {
-                return classes;
             }
         }
     }
@@ -379,7 +423,8 @@ pub(crate) fn computed_under_varying_condition(
     let direct = control_dependence(function);
     let block_of = block_of_value(function);
     let incoming = incoming_values(function);
-    let classes = classify(function, parameter_scopes, &direct, &block_of, &incoming);
+    let readers = class_readers(function, &direct, &block_of, &incoming);
+    let classes = classify(function, parameter_scopes, &readers);
     let control = transitive_control_dependence(&direct);
     let varying: Vec<bool> = function
         .blocks
@@ -521,7 +566,8 @@ pub fn schedule_with_parameter_scopes(
     let control = control_dependence(function);
     let block_of = block_of_value(function);
     let incoming = incoming_values(function);
-    let mut schedule = classify(function, parameter_scopes, &control, &block_of, &incoming);
+    let readers = class_readers(function, &control, &block_of, &incoming);
+    let mut schedule = classify(function, parameter_scopes, &readers);
     loop {
         let before = schedule.clone();
         raise_loops(function, &mut schedule);
@@ -529,7 +575,7 @@ pub fn schedule_with_parameter_scopes(
         if schedule == before {
             return schedule;
         }
-        propagate(function, &mut schedule, &control, &block_of, &incoming);
+        propagate(&mut schedule, &readers);
     }
 }
 
@@ -586,7 +632,8 @@ fn raise_ambiguous_projections(function: &CfgFunction, schedule: &mut Schedule) 
     // A search per edge is the obvious implementation and is far too slow — on
     // BSIM-CMG's two thousand blocks it is a walk of the region for every edge
     // into it, inside two fixed points. This is the same question asked as a
-    // dataflow over a three-element lattice, which settles in a few sweeps.
+    // dataflow over a three-element lattice: a block is looked at again only
+    // when somewhere it leads has changed, which happens to each at most twice.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Frontier {
         Nothing,
@@ -622,28 +669,32 @@ fn raise_ambiguous_projections(function: &CfgFunction, schedule: &mut Schedule) 
             // Where each dropped block's paths land, as far as this stage can
             // tell them apart.
             let mut lands = vec![Frontier::Nothing; function.blocks.len()];
-            let mut settling = true;
-            while settling {
-                settling = false;
-                for block in function.blocks.iter().rev() {
-                    if kept(block.id) {
-                        continue;
-                    }
-                    let mut now = Frontier::Nothing;
-                    for successor in block.successors() {
-                        now = join(
-                            now,
-                            if kept(successor) {
-                                Frontier::Exactly(successor)
-                            } else {
-                                lands[usize::from(successor)]
-                            },
-                        );
-                    }
-                    if now != lands[usize::from(block.id)] {
-                        lands[usize::from(block.id)] = now;
-                        settling = true;
-                    }
+            let mut settling: Vec<BlockId> = function
+                .blocks
+                .iter()
+                .map(|block| block.id)
+                .filter(|block| !kept(*block))
+                .collect();
+            while let Some(block) = settling.pop() {
+                let mut now = Frontier::Nothing;
+                for successor in function.block(block).successors() {
+                    now = join(
+                        now,
+                        if kept(successor) {
+                            Frontier::Exactly(successor)
+                        } else {
+                            lands[usize::from(successor)]
+                        },
+                    );
+                }
+                if now != lands[usize::from(block)] {
+                    lands[usize::from(block)] = now;
+                    settling.extend(
+                        predecessors[usize::from(block)]
+                            .iter()
+                            .copied()
+                            .filter(|source| !kept(*source)),
+                    );
                 }
             }
 
@@ -653,25 +704,23 @@ fn raise_ambiguous_projections(function: &CfgFunction, schedule: &mut Schedule) 
             // divergence is marked and carried forward across the region rather
             // than read off its immediate successors.
             let mut inside = vec![false; function.blocks.len()];
-            for block in &function.blocks {
-                if !kept(block.id) && lands[usize::from(block.id)] == Frontier::Several {
-                    inside[usize::from(block.id)] = true;
+            let mut spreading: Vec<BlockId> = function
+                .blocks
+                .iter()
+                .map(|block| block.id)
+                .filter(|block| !kept(*block) && lands[usize::from(*block)] == Frontier::Several)
+                .collect();
+            while let Some(block) = spreading.pop() {
+                if std::mem::replace(&mut inside[usize::from(block)], true) {
+                    continue;
                 }
-            }
-            let mut spreading = true;
-            while spreading {
-                spreading = false;
-                for block in &function.blocks {
-                    if !inside[usize::from(block.id)] {
-                        continue;
-                    }
-                    for successor in block.successors() {
-                        if !kept(successor) && !inside[usize::from(successor)] {
-                            inside[usize::from(successor)] = true;
-                            spreading = true;
-                        }
-                    }
-                }
+                spreading.extend(
+                    function
+                        .block(block)
+                        .successors()
+                        .into_iter()
+                        .filter(|successor| !kept(*successor)),
+                );
             }
 
             let mut changed = false;
@@ -759,9 +808,7 @@ fn back_edges(function: &CfgFunction) -> Vec<(BlockId, BlockId)> {
 fn classify(
     function: &CfgFunction,
     parameter_scopes: &[ParameterScope],
-    control: &[Vec<BlockId>],
-    block_of: &[Option<BlockId>],
-    incoming: &[Vec<(BlockId, ValueId)>],
+    readers: &Readers,
 ) -> Schedule {
     let values: Vec<InvalidationClass> = function
         .values
@@ -782,7 +829,7 @@ fn classify(
         .collect();
     let blocks = vec![InvalidationClass::Model; function.blocks.len()];
     let mut schedule = Schedule { values, blocks };
-    propagate(function, &mut schedule, control, block_of, incoming);
+    propagate(&mut schedule, readers);
     schedule
 }
 
@@ -791,67 +838,51 @@ fn classify(
 ///
 /// Only ever raises, and starts from whatever `schedule` already holds, so it
 /// can be re-run after something else has raised part of it.
-fn propagate(
+fn propagate(schedule: &mut Schedule, readers: &Readers) {
+    let Schedule { values, blocks } = schedule;
+    let value_count = values.len();
+    values.append(blocks);
+    readers.raise(values);
+    *blocks = values.split_off(value_count);
+}
+
+/// What the class of each value and block is read by. The nodes are the values,
+/// then the blocks: a branch's condition is a value with a class of its own, so
+/// the two rise together.
+fn class_readers(
     function: &CfgFunction,
-    schedule: &mut Schedule,
     control: &[Vec<BlockId>],
     block_of: &[Option<BlockId>],
     incoming: &[Vec<(BlockId, ValueId)>],
-) {
-    let Schedule { values, blocks } = schedule;
-
-    // A branch's condition is a value with a class of its own, so the two
-    // halves are mutually recursive. Monotone over a five-element lattice, so
-    // it settles.
-    loop {
-        let mut changed = false;
-
-        for (block, sources) in control.iter().enumerate() {
-            let mut class = InvalidationClass::Model;
-            for source in sources {
-                if let CfgTerminator::Branch { condition, .. } = &function.block(*source).terminator
-                {
-                    class = class.join(values[usize::from(*condition)]);
-                }
+) -> Readers {
+    let value_count = function.values.len();
+    let block_node = |block: BlockId| value_count + usize::from(block);
+    let mut reads = Vec::new();
+    for (block, sources) in control.iter().enumerate() {
+        for source in sources {
+            if let CfgTerminator::Branch { condition, .. } = &function.block(*source).terminator {
+                reads.push((usize::from(*condition), value_count + block));
             }
-            // Joined rather than assigned. The two are the same on a first run
-            // — `blocks` starts at Instance and `class` only rises with
-            // `values` — but assignment would undo a loop raising on a re-run.
-            let class = class.join(blocks[block]);
-            if blocks[block] != class {
-                blocks[block] = class;
-                changed = true;
-            }
-        }
-
-        for value in &function.values {
-            let index = usize::from(value.id);
-            let mut class = values[index];
-            for operand in value.kind.operands() {
-                class = class.join(values[usize::from(operand)]);
-            }
-            if matches!(value.kind, CfgValueKind::BlockParameter) {
-                // A merge is as volatile as the most volatile thing merged into
-                // it, and as the branch that chose between them.
-                for (source, argument) in &incoming[index] {
-                    class = class
-                        .join(values[usize::from(*argument)])
-                        .join(blocks[usize::from(*source)]);
-                }
-            }
-            if let Some(block) = block_of[index] {
-                class = class.join(blocks[usize::from(block)]);
-            }
-            if values[index] != class {
-                values[index] = class;
-                changed = true;
-            }
-        }
-
-        if !changed {
-            return;
         }
     }
+    for value in &function.values {
+        let reader = usize::from(value.id);
+        for operand in value.kind.operands() {
+            reads.push((usize::from(operand), reader));
+        }
+        if matches!(value.kind, CfgValueKind::BlockParameter) {
+            // A merge is as volatile as the most volatile thing merged into
+            // it, and as the branch that chose between them.
+            for (source, argument) in &incoming[reader] {
+                reads.push((usize::from(*argument), reader));
+                reads.push((block_node(*source), reader));
+            }
+        }
+        if let Some(block) = block_of[reader] {
+            reads.push((block_node(block), reader));
+        }
+    }
+    Readers::index(value_count + function.blocks.len(), &reads)
 }
 
 /// How much smaller the Newton stage has to be before splitting pays for
@@ -1809,75 +1840,7 @@ fn onward(
 /// question about the loop, and `raise_loops` has already put every loop
 /// entirely inside one stage.
 pub(crate) fn prune_blocks(mut blocks: Vec<CfgBlock>, entry: BlockId) -> (Vec<CfgBlock>, BlockId) {
-    // Spliced-out blocks are recorded rather than deleted in place, so the next
-    // round does not rediscover them: nothing points at one any more, but it is
-    // still in the vector until the unreachable sweep at the end.
-    let mut spliced: HashSet<BlockId> = HashSet::new();
-    loop {
-        let mut redirect: HashMap<BlockId, BlockId> = HashMap::new();
-        let headers = loop_headers(&blocks, entry);
-        for block in &blocks {
-            if block.id == entry || headers.contains(&block.id) || spliced.contains(&block.id) {
-                continue;
-            }
-            if !block.params.is_empty() || !block.instructions.is_empty() {
-                continue;
-            }
-            if let CfgTerminator::Jump { target, args } = &block.terminator
-                && args.is_empty()
-                && *target != block.id
-            {
-                redirect.insert(block.id, *target);
-            }
-        }
-        if redirect.is_empty() {
-            break;
-        }
-        spliced.extend(redirect.keys().copied());
-        // A chain of empty blocks collapses in one pass rather than one per
-        // link, which on a model with thousands of them is the difference
-        // between linear and quadratic.
-        let resolve = |mut block: BlockId| {
-            for _ in 0..redirect.len() + 1 {
-                match redirect.get(&block) {
-                    Some(next) if *next != block => block = *next,
-                    _ => break,
-                }
-            }
-            block
-        };
-        for block in &mut blocks {
-            match &mut block.terminator {
-                CfgTerminator::Jump { target, .. } => *target = resolve(*target),
-                CfgTerminator::Branch {
-                    then_target,
-                    else_target,
-                    ..
-                } => {
-                    *then_target = resolve(*then_target);
-                    *else_target = resolve(*else_target);
-                }
-                CfgTerminator::Return | CfgTerminator::Wait { .. } | CfgTerminator::Unset => {}
-            }
-        }
-        for block in &mut blocks {
-            if let CfgTerminator::Branch {
-                then_target,
-                then_args,
-                else_target,
-                else_args,
-                ..
-            } = &block.terminator
-                && then_target == else_target
-                && then_args == else_args
-            {
-                block.terminator = CfgTerminator::Jump {
-                    target: *then_target,
-                    args: then_args.clone(),
-                };
-            }
-        }
-    }
+    splice_empty_blocks(&mut blocks, entry);
 
     // Whatever is now unreachable goes, and the rest is renumbered so block ids
     // stay dense.
@@ -1922,32 +1885,94 @@ pub(crate) fn prune_blocks(mut blocks: Vec<CfgBlock>, entry: BlockId) -> (Vec<Cf
     (kept, entry)
 }
 
-/// Blocks some edge jumps backwards into.
-fn loop_headers(blocks: &[CfgBlock], entry: BlockId) -> HashSet<BlockId> {
-    let mut headers = HashSet::new();
-    let mut state: HashMap<BlockId, u8> = HashMap::new();
-    let mut stack = vec![(entry, 0usize)];
-    state.insert(entry, 1);
-    while let Some((block, index)) = stack.pop() {
-        let successors = blocks[usize::from(block)].successors();
-        if index < successors.len() {
-            stack.push((block, index + 1));
-            let successor = successors[index];
-            match state.get(&successor) {
-                Some(1) => {
-                    headers.insert(successor);
-                }
-                Some(_) => {}
-                None => {
-                    state.insert(successor, 1);
-                    stack.push((successor, 0));
+/// Point every edge into an empty block at where that block leads, and make a
+/// branch whose arms have become the same block a jump.
+///
+/// One walk does it, every block after the blocks it leads to: a block's exits
+/// are where they will stay by the time the block itself is judged, so an arm
+/// that empties because everything inside it did goes in the same walk. Only an
+/// edge back to a loop header leads to a block not yet judged, and a header
+/// stays where it is.
+fn splice_empty_blocks(blocks: &mut [CfgBlock], entry: BlockId) {
+    let (postorder, headers) = postorder_and_loop_headers(blocks, entry);
+    let only_leads_on = |block: &CfgBlock| {
+        block.id != entry
+            && !headers[usize::from(block.id)]
+            && block.params.is_empty()
+            && block.instructions.is_empty()
+            && matches!(
+                &block.terminator,
+                CfgTerminator::Jump { target, args } if args.is_empty() && *target != block.id
+            )
+    };
+    if !blocks.iter().any(only_leads_on) {
+        return;
+    }
+    // Where an edge into each block leads once the empty blocks are gone.
+    let mut lands: Vec<BlockId> = (0..blocks.len()).map(BlockId::from).collect();
+    for id in postorder {
+        let block = &mut blocks[usize::from(id)];
+        match &mut block.terminator {
+            CfgTerminator::Jump { target, .. } => *target = lands[usize::from(*target)],
+            CfgTerminator::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => {
+                *then_target = lands[usize::from(*then_target)];
+                *else_target = lands[usize::from(*else_target)];
+                if then_target == else_target && then_args == else_args {
+                    block.terminator = CfgTerminator::Jump {
+                        target: *then_target,
+                        args: std::mem::take(then_args),
+                    };
                 }
             }
-        } else {
-            state.insert(block, 2);
+            CfgTerminator::Return | CfgTerminator::Wait { .. } | CfgTerminator::Unset => {}
+        }
+        if only_leads_on(block)
+            && let CfgTerminator::Jump { target, .. } = &block.terminator
+        {
+            lands[usize::from(id)] = *target;
         }
     }
-    headers
+}
+
+/// The blocks reachable from `entry`, each after every block it leads to other
+/// than along a backward edge, and whether some edge jumps backwards into each
+/// block.
+fn postorder_and_loop_headers(blocks: &[CfgBlock], entry: BlockId) -> (Vec<BlockId>, Vec<bool>) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Visit {
+        Not,
+        Open,
+        Done,
+    }
+    let mut postorder = Vec::with_capacity(blocks.len());
+    let mut headers = vec![false; blocks.len()];
+    let mut visits = vec![Visit::Not; blocks.len()];
+    let mut stack = vec![(entry, blocks[usize::from(entry)].successors().into_iter())];
+    visits[usize::from(entry)] = Visit::Open;
+    while let Some((block, successors)) = stack.last_mut() {
+        let Some(successor) = successors.next() else {
+            visits[usize::from(*block)] = Visit::Done;
+            postorder.push(*block);
+            stack.pop();
+            continue;
+        };
+        match visits[usize::from(successor)] {
+            Visit::Open => headers[usize::from(successor)] = true,
+            Visit::Done => {}
+            Visit::Not => {
+                visits[usize::from(successor)] = Visit::Open;
+                let onward = blocks[usize::from(successor)].successors().into_iter();
+                stack.push((successor, onward));
+            }
+        }
+    }
+    (postorder, headers)
 }
 
 /// What a value depends on before anything it reads is considered.

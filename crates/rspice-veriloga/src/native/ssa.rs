@@ -1397,6 +1397,33 @@ impl Program {
     /// branches: start at the furthest successor and extend the watermark
     /// while any block before it reaches further.
     pub(crate) fn branch_join(&self, block: &BasicBlock) -> JitResult<BlockId> {
+        self.branch_join_past(block, &[])
+    }
+
+    /// [`Self::branch_join`] of every branch, by block; `None` for a block
+    /// that does not branch.
+    ///
+    /// The last branch first, so that a branch steps over each branch inside
+    /// its own region to where that one's arms reconverge. Walking the inner
+    /// regions again for every branch around them is quadratic on a long
+    /// `?:` chain, whose every arm but the last is around all that follow.
+    fn branch_joins(&self) -> JitResult<Vec<Option<BlockId>>> {
+        let mut joins = vec![None; self.blocks.len()];
+        for block in self.blocks.iter().rev() {
+            if matches!(block.terminator, Terminator::Branch { .. }) {
+                joins[block.id.index()] = Some(self.branch_join_past(block, &joins)?);
+            }
+        }
+        Ok(joins)
+    }
+
+    /// The reconvergence point of `block`, given the `joins` known of the
+    /// branches after it.
+    fn branch_join_past(
+        &self,
+        block: &BasicBlock,
+        joins: &[Option<BlockId>],
+    ) -> JitResult<BlockId> {
         let furthest = |block: &BasicBlock| {
             block
                 .terminator
@@ -1410,6 +1437,11 @@ impl Program {
         })?;
         let mut cursor = block.id.index() + 1;
         while cursor < watermark {
+            if let Some(join) = joins.get(cursor).copied().flatten() {
+                watermark = watermark.max(join.index());
+                cursor = join.index();
+                continue;
+            }
             if let Some(target) = furthest(&self.blocks[cursor]) {
                 watermark = watermark.max(target);
             } else {
@@ -1440,6 +1472,11 @@ impl Program {
     /// the branch reaches before its join is dominated by the branch: a block
     /// with a predecessor outside the region could not be dominated by the
     /// block the region starts at.
+    ///
+    /// A branch met inside the region is dominated by the outer branch, and by
+    /// this same check dominates its own region, so the walk goes on from
+    /// where that inner region ends. Each block is then walked for the
+    /// innermost branch around it alone.
     fn validate_structured_regions(
         &self,
         dominance: &DominatorTree,
@@ -1452,25 +1489,26 @@ impl Program {
         // conditional's other arm then sits between the inner branch and the
         // join they now share. That arm is not in the inner branch's region,
         // and the structural walk never enters it from there.
+        let joins = self.branch_joins()?;
+        // The loop test dominates the body through the latch. Its validated
+        // back edge starts the *next* evaluation of the condition, which can
+        // contain blocks before that test, so a loop test's region ends at
+        // the header as well. Every other branch's ends only at its join.
+        let mut repeats: Vec<Option<BlockId>> = vec![None; self.blocks.len()];
+        for range in loops {
+            repeats[range.test.index()].get_or_insert(range.header);
+        }
         let mut visited = vec![u32::MAX; self.blocks.len()];
         let mut stack: Vec<BlockId> = Vec::new();
         for (stamp, block) in self.blocks.iter().enumerate() {
-            if !matches!(block.terminator, Terminator::Branch { .. }) {
+            let Some(join) = joins[block.id.index()] else {
                 continue;
-            }
+            };
             let stamp = u32::try_from(stamp).map_err(|_| JitError::Verifier {
                 model: MODEL.into(),
                 detail: "SSA block count exceeds the region-walk stamp space".into(),
             })?;
-            let join = self.branch_join(block)?;
-            // The loop test dominates the body through the latch. Its
-            // validated back edge starts the *next* evaluation of the
-            // condition, which can contain blocks before that test.
-            // All other branches still have only their join as a boundary.
-            let repeat = loops
-                .iter()
-                .find(|range| range.test == block.id)
-                .map(|range| range.header);
+            let repeat = repeats[block.id.index()];
             stack.clear();
             stack.extend(block.terminator.edges().map(|edge| edge.target));
             while let Some(inside) = stack.pop() {
@@ -1489,12 +1527,17 @@ impl Program {
                         .into(),
                     });
                 }
-                stack.extend(
-                    self.blocks[inside.index()]
-                        .terminator
-                        .edges()
-                        .map(|edge| edge.target),
-                );
+                if let Some(inner_join) = joins[inside.index()] {
+                    stack.push(inner_join);
+                    stack.extend(repeats[inside.index()]);
+                } else {
+                    stack.extend(
+                        self.blocks[inside.index()]
+                            .terminator
+                            .edges()
+                            .map(|edge| edge.target),
+                    );
+                }
             }
         }
         Ok(())
@@ -2811,6 +2854,9 @@ pub(crate) struct ProgramBuilder {
     parameter_types: Vec<ValueType>,
     instructions: Vec<BuilderInstruction>,
     open: Option<usize>,
+    /// How many blocks are filled: they fill in layout order, so also the
+    /// index of the next one.
+    filled: usize,
 }
 
 impl ProgramBuilder {
@@ -2843,6 +2889,7 @@ impl ProgramBuilder {
             parameter_types,
             instructions: Vec::new(),
             open: None,
+            filled: 0,
         })
     }
 
@@ -2871,15 +2918,11 @@ impl ProgramBuilder {
                 self.open.unwrap_or_default()
             )));
         }
-        let expected = self
-            .blocks
-            .iter()
-            .position(|candidate| candidate.terminator.is_none())
-            .unwrap_or(self.blocks.len());
-        if block.index() != expected {
+        if block.index() != self.filled {
             return Err(self.verifier(format!(
-                "SSA builder block {} was filled out of layout order; block {expected} is next",
-                block.index()
+                "SSA builder block {} was filled out of layout order; block {} is next",
+                block.index(),
+                self.filled
             )));
         }
         let start = self.instructions.len();
@@ -2919,6 +2962,7 @@ impl ProgramBuilder {
         let block = &mut self.blocks[open];
         block.instruction_end = end;
         block.terminator = Some(terminator);
+        self.filled += 1;
         Ok(())
     }
 

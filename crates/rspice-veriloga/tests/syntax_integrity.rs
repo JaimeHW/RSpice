@@ -481,12 +481,13 @@ fn conditional_chain(branches: usize) -> String {
 /// ivtest's `br_gh330` is a 512-arm chain. Before, any chain past 256 arms was
 /// refused as expression nesting, and one long enough to get past that
 /// overflowed semantic analysis. Arms are selected at the voltage that selects
-/// them, from a caller with a 1 MiB stack: every arm of the 512-arm chain, on
-/// the production route (native where the build has it) and on the bytecode
-/// the interpreter runs; every 97th arm and the last of the 10,000-arm one,
-/// where selecting all of them would walk fifty million conditions, on the
-/// bytecode (the production device of a 10,000-diamond CFG takes minutes to
-/// build unoptimized).
+/// them, from a caller with a 1 MiB stack, on the production route (native
+/// where the build has it) and on the bytecode the interpreter runs: every arm
+/// of the 512-arm chain, and every 97th arm and the last of the 10,000-arm
+/// one, where selecting all of them would walk fifty million conditions.
+///
+/// The long chain also holds the compile to time in proportion to its length:
+/// a pass that walks the chain again for each arm takes minutes here.
 #[test]
 fn conditional_chains_of_any_length_select_each_branch() {
     std::thread::Builder::new()
@@ -498,16 +499,11 @@ fn conditional_chains_of_any_length_select_each_branch() {
                     .try_bytecode_device("B", &[1, 0])
                     .or_else(|_| fixture.try_device("B", &[1, 0]))
                     .expect("bytecode device");
-                let devices = if branches == 512 {
-                    vec![fixture.device("X", &[1, 0]), bytecode]
-                } else {
-                    vec![bytecode]
-                };
                 let selections = (0..branches)
                     .step_by(stride)
                     .chain([branches - 1, branches])
                     .collect::<Vec<_>>();
-                for mut device in devices {
+                for mut device in [fixture.device("X", &[1, 0]), bytecode] {
                     for &selected in &selections {
                         device.update_voltages(&[selected as f64]);
                         let expected = if selected == branches {
