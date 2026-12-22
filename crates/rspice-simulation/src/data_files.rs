@@ -1,9 +1,10 @@
-//! The data files XSPICE code models and `.VEC` cards read, sealed into a
-//! prepared run.
+//! The data files XSPICE code models, `.VEC` cards and N-ports read, sealed
+//! into a prepared run.
 //!
 //! Preparation finds every code-model parameter that names a data file
-//! (`d_source` `input_file`, `d_vcd` `file`, the tables' `file`, ...) and
-//! every `.VEC` card's vector file through the engine's own parameter
+//! (`d_source` `input_file`, `d_vcd` `file`, the tables' `file`, ...), every
+//! `.VEC` card's vector file and every N-port's Touchstone file through the
+//! engine's own parameter
 //! resolution, reads each file once under the run's resource limits and
 //! binds its digest into the run's identity. The bytes
 //! travel with the run, and whatever solves it registers them under the path
@@ -454,9 +455,10 @@ fn describe(named: &CodeModelDataFile) -> String {
     )
 }
 
-/// The words a deck that names a data file spells: `.vec`, and the type of
-/// each code model with a parameter that names a data file, lowercased;
-/// with the bytes, in either case, that one of them starts with.
+/// The words a deck that names a data file spells: `.vec`, an N-port's
+/// keywords, and the type of each code model with a parameter that names a
+/// data file, lowercased; with the bytes, in either case, that one of them
+/// starts with.
 struct DataFileWords {
     words: Vec<String>,
     starts: [bool; 256],
@@ -466,7 +468,9 @@ fn data_file_words() -> &'static DataFileWords {
     static WORDS: OnceLock<DataFileWords> = OnceLock::new();
     WORDS.get_or_init(|| {
         let registry = rspice_core::xspice::CodeModelRegistry::with_builtins();
-        let words: Vec<String> = std::iter::once(".vec".to_owned())
+        let words: Vec<String> = [".vec", "tstonefile", "ylin", "nport"]
+            .into_iter()
+            .map(str::to_owned)
             .chain(
                 registry
                     .model_names()
@@ -513,8 +517,9 @@ fn discover(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<CodeModelDataFile>, PreparationError> {
-    // A code model is named by its type on a `.model` card, and a vector
-    // file by a `.vec` card, so a deck that spells neither needs no parse.
+    // A code model is named by its type on a `.model` card, a vector file by
+    // a `.vec` card and an N-port by its keyword or its card's TSTONEFILE, so
+    // a deck that spells none of them needs no parse.
     if !may_name_data_files(deck) {
         return Ok(Vec::new());
     }

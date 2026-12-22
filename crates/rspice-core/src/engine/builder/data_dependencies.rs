@@ -2,10 +2,11 @@
 use super::*;
 use std::path::PathBuf;
 
-/// One code-model parameter that names a data file, as the model will read it.
+/// One card or code-model parameter that names a data file, as the build
+/// will read it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CodeModelDataFile {
-    /// The flattened instance name.
+    /// The flattened instance name, or the card's.
     pub instance: String,
     /// The parameter, spelled as the model's schema spells it.
     pub parameter: &'static str,
@@ -39,9 +40,9 @@ impl Engine {
         Ok(paths.into_iter().collect())
     }
 
-    /// Every `.VEC` card's vector file, then every XSPICE code-model
-    /// parameter of the flattened deck that names a data file, in hierarchy
-    /// order, with the path exactly as the build asks the data-file loader
+    /// Every `.VEC` card's vector file and every N-port's Touchstone file,
+    /// then every XSPICE code-model parameter of the flattened deck that names
+    /// a data file, in hierarchy order, with the path exactly as the build asks the data-file loader
     /// for it: a host that seals the file registers its bytes under that
     /// path.
     ///
@@ -78,15 +79,20 @@ impl Engine {
                 path: reference.path.clone(),
             })
             .collect();
+        // So is an N-port's Touchstone file.
+        files.extend(
+            netlist
+                .nport_files()
+                .into_iter()
+                .map(|(instance, path)| CodeModelDataFile {
+                    instance,
+                    parameter: "file",
+                    path: path.to_owned(),
+                }),
+        );
 
         // Avoid hierarchy work for decks with no data-consuming element kinds.
         let other_kinds = other_inputs.is_some();
-        // An N-port's Touchstone file is read when the circuit is built.
-        if let Some(paths) = other_inputs.as_deref_mut() {
-            for file in netlist.nport_files() {
-                paths.extend(crate::xspice::data_file_input_candidates(file));
-            }
-        }
         let substituted_lookups = lookups_may_arrive_by_substitution(netlist);
         let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
         let mut elements = netlist.elements.as_slice();

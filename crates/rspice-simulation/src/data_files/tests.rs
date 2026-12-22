@@ -530,3 +530,55 @@ fn a_bridge_templates_missing_file_is_refused() {
         );
     }
 }
+
+/// A 6 dB pad between matched 50 ohm ports, the signal's level through it
+/// `s21`.
+fn pad_file(s21: f64) -> String {
+    format!("# Hz S RI R 50\n0 0 0 {s21} 0 {s21} 0 0 0\n1e9 0 0 {s21} 0 {s21} 0 0 0\n")
+}
+
+fn through_a_pad(card: &str) -> String {
+    format!("A pad\nV1 in 0 1\nRS in p1 50\nS1 p1 p2 0 pad\nRL p2 0 50\n{card}\n.end\n")
+}
+
+fn level_at_the_load(result: &SimulationResult) -> f64 {
+    first_and_last(result, "p2").1
+}
+
+/// An N-port's Touchstone file travels with the run: a run solves the bytes
+/// preparation read, and a deck whose file changed is a different run.
+#[test]
+fn a_touchstone_file_is_sealed_into_the_run() {
+    let fixture = Fixture::new();
+    fixture.write("pad.s2p", &pad_file(0.5));
+    let deck = through_a_pad(".model pad S TSTONEFILE=pad.s2p");
+    let task = transient(1e-9);
+    let first = prepare(&fixture, &deck, &task).unwrap();
+    fixture.write("pad.s2p", &pad_file(0.8));
+    let second = prepare(&fixture, &deck, &task).unwrap();
+    assert_ne!(first.digest(), second.digest());
+    std::fs::remove_file(fixture.0.join("pad.s2p")).unwrap();
+
+    let first = level_at_the_load(&execute(first));
+    assert!((first - 0.25).abs() < 1e-6, "{first}");
+    let second = level_at_the_load(&execute(second));
+    assert!((second - 0.4).abs() < 1e-6, "{second}");
+
+    let refusal = prepare(&fixture, &deck, &task).unwrap_err().to_string();
+    assert!(refusal.contains("pad.s2p"), "{refusal}");
+}
+
+/// A library's Touchstone file is the one beside the library, though the
+/// deck has another of the same name beside it.
+#[test]
+fn a_touchstone_file_beside_an_included_library_is_found() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.0.join("parts")).unwrap();
+    fixture.write("parts/pad.s2p", &pad_file(0.5));
+    fixture.write("pad.s2p", &pad_file(0.1));
+    fixture.write("parts/pads.lib", ".model pad S TSTONEFILE=pad.s2p\n");
+    let deck = through_a_pad(".include parts/pads.lib");
+    let run = prepare(&fixture, &deck, &transient(1e-9)).unwrap();
+    let level = level_at_the_load(&execute(run));
+    assert!((level - 0.25).abs() < 1e-6, "{level}");
+}

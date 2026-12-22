@@ -337,11 +337,15 @@ pub fn expand_manual_dependencies(
         let _ = sealed_sources;
         let mut processor = IncludeProcessor::new(&absolute_origin).with_resource_limits(limits);
         include_search.apply_to(&mut processor);
+        let mut library_files = super::LibraryFiles::of(&absolute_origin);
         let (expanded, lines) = processor
             .expand_content_rewriting_with_line_map_and_abort(
                 source,
                 &absolute_origin,
-                &mut |location, _| rewrite(location),
+                &mut |location, text| {
+                    let named = library_files.line(location, text);
+                    rewrite(location).or(named)
+                },
                 &rspice_core::abort_signal::NoAbort,
             )
             .map_err(|error| unread_dependency(error, &absolute_origin))?;

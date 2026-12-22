@@ -18,6 +18,7 @@ pub mod measurements;
 
 mod external_sources;
 mod hdl_sources;
+mod library_files;
 pub mod wave_files;
 pub(crate) use external_sources::UnreadLines;
 pub use external_sources::{
@@ -31,6 +32,7 @@ pub use hdl_sources::{
     DeckHdlRefusal, SealedDeckHdl, deck_source_key, seal_deck_hdl_sources,
     seal_deck_hdl_sources_with_preprocessing_limits,
 };
+pub(crate) use library_files::LibraryFiles;
 
 mod parsing;
 pub use parsing::ExecutableHierarchy;

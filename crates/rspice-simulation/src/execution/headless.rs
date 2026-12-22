@@ -209,10 +209,17 @@ pub fn prepare_headless_run_with_circuit(
         .with_explicit_search(explicit_search_paths_only)
         .with_resource_limits(limits);
     let included = &input.included_hdl_lines;
+    let mut library_files =
+        reads_files.then(|| crate::netlist_preparation::LibraryFiles::of(&origin));
     let (expanded, source_lines) = processor.expand_content_rewriting_with_line_map_and_abort(
         input.source,
         &origin,
-        &mut |location, _| crate::netlist_preparation::included_hdl_line(included, location),
+        &mut |location, text| {
+            let named = library_files
+                .as_mut()
+                .and_then(|files| files.line(location, text));
+            crate::netlist_preparation::included_hdl_line(included, location).or(named)
+        },
         abort,
     )?;
     // Kept with the text it maps, to read each task's reported locations

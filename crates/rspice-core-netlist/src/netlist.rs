@@ -1651,8 +1651,9 @@ impl Netlist {
     }
 
     /// The Touchstone file of every N-port model card and every N-port that
-    /// names its own, as the parse resolved it along the include chain.
-    pub fn nport_files(&self) -> Vec<&str> {
+    /// names its own, as the parse resolved it along the include chain, each
+    /// after the card or the element that names it.
+    pub fn nport_files(&self) -> Vec<(String, &str)> {
         let mut files = Vec::new();
         for model in &self.models {
             if parser::is_nport_model_type(&model.model_type) {
@@ -1663,7 +1664,7 @@ impl Netlist {
                         .filter(|(name, _)| {
                             matches!(parser::nport_parameter(name), Ok(("file", _)))
                         })
-                        .map(|(_, file)| file.as_str()),
+                        .map(|(_, file)| (format!(".model {}", model.name), file.as_str())),
                 );
             }
         }
@@ -1679,7 +1680,7 @@ impl Netlist {
                     string_params
                         .iter()
                         .filter(|(name, _)| name == "file")
-                        .map(|(_, file)| file.as_str()),
+                        .map(|(_, file)| (element.name.clone(), file.as_str())),
                 );
             }
         }
