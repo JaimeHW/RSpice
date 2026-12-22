@@ -116,7 +116,7 @@ impl CoupledMicrostrip {
 
         let fnorm = frequency * h * 1.0e-6;
 
-        let p1 = 0.27488 * (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * ue
+        let p1 = 0.27488 + (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * ue
             - 0.065683 * (-8.7513 * ue).exp();
         let p2 = 0.33622 * (1.0 - (-0.03442 * er).exp());
         let p3 = 0.0363 * (-4.6 * ue).exp() * (1.0 - (-(fnorm / 38.7).powf(4.97)).exp());
@@ -128,7 +128,7 @@ impl CoupledMicrostrip {
         let fe = p1 * p2 * ((p3 * p4 + 0.1844 * p7) * fnorm).powf(1.5763);
         let er_even = er - (er - even.permittivity) / (1.0 + fe);
 
-        let p1 = 0.27488 * (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * uo
+        let p1 = 0.27488 + (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * uo
             - 0.065683 * (-8.7513 * uo).exp();
         let p3 = 0.0363 * (-4.6 * uo).exp() * (1.0 - (-(fnorm / 38.7).powf(4.97)).exp());
         let p8 = 0.7168 * (1.0 + 1.076 / (1.0 + 0.0576 * (er - 1.0)));
@@ -336,4 +336,99 @@ fn kirschning(w: f64, h: f64, s: f64, t: f64, er: f64) -> [Medium; 2] {
             permittivity: er_odd,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::microstrip::{C0, Microstrip};
+
+    /// Strips without thickness, `width` and `gap` heights of 1 mm.
+    fn pair(permittivity: f64, width: f64, gap: f64) -> CoupledMicrostrip {
+        CoupledMicrostrip::new(
+            substrate(permittivity),
+            1e-3 * width,
+            1e-3 * gap,
+            StaticFormulas::KirschningJansen,
+            Dispersion::KirschningJansen,
+        )
+    }
+
+    fn substrate(permittivity: f64) -> Substrate {
+        Substrate {
+            permittivity,
+            height: 1e-3,
+            loss_tangent: 0.0,
+            metal_thickness: 0.0,
+            resistivity: 0.0,
+            roughness: 0.0,
+        }
+    }
+
+    /// The effective permittivity of a wave at `frequency`.
+    fn permittivity(wave: Wave, frequency: f64) -> f64 {
+        sqr(wave.phase * C0 / (2.0 * PI * frequency))
+    }
+
+    /// Kirschning and Jansen's equations worked out by a program of its own,
+    /// for a permittivity, a width and a gap in substrate heights, and a
+    /// frequency in GHz: the even and the odd mode's effective permittivity.
+    #[test]
+    fn a_pair_disperses_as_published() {
+        let expected = [
+            ([9.8, 1.0, 0.5, 10.0], [7.93121181099, 5.96319388305]),
+            ([9.8, 3.0, 0.2, 20.0], [9.29682642537, 8.06846535796]),
+            ([4.5, 1.9, 0.3, 5.0], [3.75616246374, 2.98519807092]),
+            ([4.5, 6.0, 0.2, 15.0], [4.32366633127, 3.85835251618]),
+            ([3.66, 2.2, 0.6, 10.0], [3.20725163751, 2.64067513222]),
+            ([2.2, 0.4, 2.5, 20.0], [1.80359152721, 1.70314324684]),
+        ];
+        for ([er, width, gap, ghz], wanted) in expected {
+            let waves = pair(er, width, gap).waves(ghz * 1e9);
+            let got = waves.map(|wave| permittivity(wave, ghz * 1e9));
+            for (got, wanted) in got.into_iter().zip(wanted) {
+                // The table has twelve digits.
+                assert!(
+                    (got / wanted - 1.0).abs() < 1e-11,
+                    "{er} {width} {gap} {ghz}: {got} is not {wanted}"
+                );
+            }
+        }
+    }
+
+    /// Two strips far apart are two single strips, so what fills a mode with
+    /// the substrate as the frequency rises is then what fills a single
+    /// strip. For the even mode P7 becomes 1. For the odd mode P15 does,
+    /// whatever P8 to P12 and P14 are, because their product is multiplied
+    /// by exp(-P13·g^1.092).
+    #[test]
+    fn strips_far_apart_disperse_as_single_strips() {
+        // (er - e(0))/(er - e(f)) - 1: the publication's F, and P.
+        let filling = |er: f64, low: f64, at: f64| (er - low) / (er - at) - 1.0;
+        for (er, width) in [(9.8, 0.3), (9.8, 1.0), (4.5, 1.9), (2.2, 5.0)] {
+            let single = Microstrip::new(
+                substrate(er),
+                1e-3 * width,
+                StaticFormulas::HammerstadJensen,
+                Dispersion::KirschningJansen,
+            );
+            let apart = pair(er, width, 100.0);
+            for frequency in [1e9, 5e9, 10e9, 30e9] {
+                let of = |wave: &dyn Fn(f64) -> Wave| {
+                    // What disperses goes as the 1.58th power of the frequency.
+                    let low = permittivity(wave(1.0), 1.0);
+                    filling(er, low, permittivity(wave(frequency), frequency))
+                };
+                let alone = of(&|f| single.wave(f));
+                for mode in [0, 1] {
+                    let ratio = of(&|f| apart.waves(f)[mode]) / alone;
+                    // Rounding of a filling of some thousandths.
+                    assert!(
+                        (ratio - 1.0).abs() < 1e-11,
+                        "{er} {width} {frequency}: mode {mode} fills {ratio} times as much"
+                    );
+                }
+            }
+        }
+    }
 }
