@@ -1315,6 +1315,11 @@ struct DynamicChargeRotation {
     alternations: u8,
     /// Limit unresolved-ringing reports to one per site per analysis.
     warned: bool,
+    /// Whether the last accepted step restarted the slot's rate from its
+    /// charges.
+    restarted: bool,
+    /// Whether an alternating rate is left as it is.
+    held: bool,
 }
 
 /// The history used to estimate the error of one dynamic Laplace output.
@@ -5070,6 +5075,40 @@ impl VerilogADevice {
             });
     }
 
+    /// The `ddt` slots whose rate the last accepted step restarted from their
+    /// charges, because the trapezoid had it alternate.
+    pub fn restarted_ddt_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.dynamic_charge_rotation_scratch
+            .iter()
+            .zip(self.dynamic_charge_slots.iter())
+            .filter(|(rotation, _)| rotation.restarted)
+            .map(|(_, &slot)| slot)
+    }
+
+    /// Leave every alternating `ddt` rate as it is until an analysis begins.
+    /// A test that differences the trapezoid's own map needs this: its moved
+    /// starts can alternate where the start itself does not.
+    #[doc(hidden)]
+    pub fn hold_ddt_restarts(&mut self) {
+        for rotation in &mut self.dynamic_charge_rotation_scratch {
+            rotation.held = true;
+        }
+    }
+
+    /// The companion coefficients the instance integrates on: those of its
+    /// `ddt` operators, and those of its internal integrals and filters.
+    pub fn integration_coefficients(
+        &self,
+    ) -> (
+        crate::vm::IntegrationCoefficients,
+        crate::vm::IntegrationCoefficients,
+    ) {
+        (
+            self.context.integration_coefficients(),
+            self.context.state_integration_coefficients(),
+        )
+    }
+
     /// Checked companion-coefficient update.
     pub fn try_set_integration_coefficients(
         &mut self,
@@ -6175,6 +6214,8 @@ impl VerilogADevice {
             *scratch = DynamicChargeRotation {
                 alternations: scratch.alternations,
                 warned: scratch.warned,
+                restarted: false,
+                held: scratch.held,
                 older: self
                     .context
                     .state_values_older
@@ -6266,7 +6307,10 @@ impl VerilogADevice {
                 )
             {
                 captured.alternations = captured.alternations.saturating_add(1);
-                if captured.alternations >= 4 || (captured.alternations == 3 && quadratic) {
+                if (captured.alternations >= 4 || (captured.alternations == 3 && quadratic))
+                    && !captured.held
+                {
+                    captured.restarted = true;
                     self.context.state_derivatives_prev[slot] = seed;
                 }
                 // Six alternating cycles despite a local restart.
