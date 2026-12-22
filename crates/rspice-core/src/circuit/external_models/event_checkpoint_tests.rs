@@ -261,9 +261,9 @@ fn advance(
 ) -> Vec<crate::xspice::event_trace::EventTracePoint> {
     apply_xspice_events_at_or_before(values, queue, &mut Vec::new(), &mut Vec::new(), time)
         .unwrap();
-    let mut traces = Vec::new();
-    values.make_mut().traces.drain_into(&mut traces);
-    traces
+    let mut changes = crate::xspice::event_trace::EventChanges::default();
+    values.make_mut().traces.drain_into(&mut changes);
+    changes.points
 }
 fn fixture() -> (SharedXspiceEventQueue, SharedXspiceEventValues) {
     let (mut queue, mut values) = template();

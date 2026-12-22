@@ -2022,11 +2022,8 @@ impl DigitalHost {
         self.store.configure_traces(sources, retained);
     }
 
-    pub(crate) fn drain_traces(
-        &mut self,
-        points: &mut Vec<crate::xspice::event_trace::EventTracePoint>,
-    ) {
-        self.store.drain_traces(points);
+    pub(crate) fn drain_traces(&mut self, changes: &mut crate::xspice::event_trace::EventChanges) {
+        self.store.drain_traces(changes);
     }
 
     pub(crate) fn has_traces(&self) -> bool {

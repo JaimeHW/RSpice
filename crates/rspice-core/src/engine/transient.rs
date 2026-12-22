@@ -1435,6 +1435,33 @@ fn fill_digital_event_codes(
     );
 }
 
+/// Bring one net's entry of a published event snapshot, ascending by net, up
+/// to date: its value now, or no entry where it has none to publish.
+fn publish_event_net<T>(
+    snapshot: &mut Vec<(crate::NodeId, T)>,
+    node: crate::NodeId,
+    value: Option<T>,
+) {
+    match (
+        snapshot.binary_search_by_key(&node, |&(other, _)| other),
+        value,
+    ) {
+        (Ok(at), Some(value)) => snapshot[at].1 = value,
+        (Ok(at), None) => drop(snapshot.remove(at)),
+        (Err(at), Some(value)) => snapshot.insert(at, (node, value)),
+        (Err(_), None) => {}
+    }
+}
+
+/// Whether a real event net's value is a number, rather than the state of a
+/// four-state net nothing drives or several disagree on, which has a trace of
+/// its own and no place among the published numbers.
+fn is_numeric_event_value(value: Value) -> bool {
+    rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+        .state()
+        .is_none()
+}
+
 /// Where the scheduled-checkpoint cursor currently stands.
 struct ScheduledCheckpointPoint<'a> {
     scheduled_times: &'a [Value],
@@ -3549,10 +3576,7 @@ impl Engine {
         if record_traces {
             use crate::xspice::EventValue;
             use crate::xspice::event_trace::{EventTracePoint, settle_trace_points};
-            circuit.drain_event_traces(points);
-            circuit.fill_xspice_digital_snapshot(digital_snapshot);
-            fill_digital_event_codes(digital_snapshot, digital_event_codes);
-            circuit.fill_xspice_real_snapshot(real_snapshot);
+            circuit.drain_event_changes(points);
             // The accepted endpoint wins any same-time delta publications.
             // Keep snapshots for live samples as well as complete event traces.
             // An event the queue delivered a hair before its own instant
@@ -3564,26 +3588,50 @@ impl Engine {
                 .filter(|point| point.time > time)
                 .map(|point| (matches!(point.value, EventValue::Real(_)), point.node))
                 .collect();
+            // Only a net something wrote since the last point can differ from
+            // what that point published, so the snapshots and the endpoint
+            // values are brought up to date for those nets alone. One that was
+            // held back above is looked at again at the next point.
+            let mut again: Vec<usize> = ahead.iter().map(|&(_, node)| node).collect();
             let ahead = |real: bool, node: usize| ahead.contains(&(real, node));
-            points.extend(
-                digital_snapshot
-                    .iter()
-                    .filter(|&&(node, _)| !ahead(false, node))
-                    .map(|&(node, value)| EventTracePoint {
-                        time,
-                        node,
-                        value: EventValue::Digital(value),
-                    }),
-            );
-            points.extend(
-                real_snapshot
-                    .iter()
-                    .filter(|&&(node, _)| !ahead(true, node))
-                    .map(|&(node, value)| EventTracePoint {
-                        time,
-                        node,
-                        value: EventValue::Real(value),
-                    }),
+            for &node in circuit.changed_event_nets() {
+                if let Some(value) = circuit.committed_digital_value(node) {
+                    let code = DigitalEventCode(value.event_code());
+                    publish_event_net(digital_snapshot, node, Some(value));
+                    publish_event_net(digital_event_codes, node, Some(code));
+                    if !ahead(false, node) {
+                        points.push(EventTracePoint {
+                            time,
+                            node,
+                            value: EventValue::Digital(value),
+                        });
+                    }
+                }
+                if let Some(value) = circuit.committed_real_value(node) {
+                    let numeric = is_numeric_event_value(value);
+                    publish_event_net(real_snapshot, node, numeric.then_some(value));
+                    if !ahead(true, node) {
+                        points.push(EventTracePoint {
+                            time,
+                            node,
+                            value: EventValue::Real(value),
+                        });
+                    }
+                    // A plain NaN equals nothing, itself included, so a trace
+                    // records it anew at every point the net holds it.
+                    if numeric && value.is_nan() {
+                        again.push(node);
+                    }
+                }
+            }
+            for node in again {
+                circuit.hold_event_net(node);
+            }
+            #[cfg(debug_assertions)]
+            circuit.debug_assert_event_snapshots(
+                digital_snapshot,
+                real_snapshot,
+                is_numeric_event_value,
             );
             settle_trace_points(points);
             for point in points.drain(..) {
@@ -3625,11 +3673,6 @@ impl Engine {
             }
             retained_result_values =
                 retained_result_values.saturating_add(hdl_variables.record(result, circuit, time));
-            real_snapshot.retain(|&(_, value)| {
-                rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
-                    .state()
-                    .is_none()
-            });
         }
         self.ensure_transient_result_limits(retained_result_values)?;
         abort.observe_transient_sample(result.observable_sample(

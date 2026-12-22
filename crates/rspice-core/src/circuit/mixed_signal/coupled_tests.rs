@@ -521,7 +521,7 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
                 solution[index] = value;
             }
             circuit.restore_xspice_acceptance(rollback).unwrap();
-            circuit.drain_event_traces(&mut trace_points);
+            circuit.drain_event_changes(&mut trace_points);
             assert!(
                 trace_points.is_empty(),
                 "rejected events escaped: {trace_points:?}"
@@ -550,7 +550,7 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
         } else {
             result.unwrap();
             rollback.resources().commit();
-            circuit.drain_event_traces(&mut trace_points);
+            circuit.drain_event_changes(&mut trace_points);
             assert!(
                 !trace_points.is_empty(),
                 "accepted trial must retain its events"

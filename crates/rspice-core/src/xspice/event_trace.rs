@@ -39,14 +39,46 @@ pub struct EventTracePoint {
     pub value: EventValue,
 }
 
-/// Disabled until transient initialization has produced its baseline snapshot.
-/// Only retained nodes allocate entries; cloning a trial clones its pending
-/// publications, so rejected events cannot escape into accepted results.
+/// What the event nets did since the last accepted point.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[doc(hidden)]
+pub struct EventChanges {
+    /// The value changes of the nets a trace is kept for, each at its instant.
+    pub points: Vec<EventTracePoint>,
+    /// Every net whose committed value may have moved, traced or not, in no
+    /// order and with repeats. An accepted point publishes the values of
+    /// these nets and of no other, so whatever writes an event net's value
+    /// names the net here.
+    pub nets: Vec<usize>,
+}
+
+impl EventChanges {
+    #[doc(hidden)]
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty() && self.nets.is_empty()
+    }
+
+    fn append(&mut self, later: &mut Self) {
+        self.points.append(&mut later.points);
+        self.nets.append(&mut later.nets);
+    }
+
+    #[doc(hidden)]
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.nets.clear();
+    }
+}
+
+/// Disabled until transient initialization configures it, ahead of its
+/// baseline snapshot, and for a run that publishes no events: an empty
+/// retention list. Cloning a trial clones its pending changes, so rejected
+/// events cannot escape into accepted results.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[doc(hidden)]
 pub struct EventTraceJournal {
     retained: Arc<[bool]>,
-    points: Vec<EventTracePoint>,
+    changes: EventChanges,
 }
 
 impl EventTraceJournal {
@@ -54,7 +86,7 @@ impl EventTraceJournal {
     /// to the result sink and must be delivered before capture or replacement.
     #[doc(hidden)]
     pub fn checkpoint_retention(&self) -> Result<&[bool], String> {
-        if !self.points.is_empty() {
+        if !self.changes.is_empty() {
             return Err("event waveform publications must be drained before checkpointing".into());
         }
         Ok(&self.retained)
@@ -63,29 +95,48 @@ impl EventTraceJournal {
     #[doc(hidden)]
     pub fn configure(&mut self, retained: Arc<[bool]>) {
         self.retained = retained;
-        self.points.clear();
+        self.changes.clear();
     }
 
+    /// Net `node` took `value` at `time`.
     #[doc(hidden)]
     pub fn record(&mut self, time: f64, node: usize, value: EventValue) {
+        self.note(node);
         if node
             .checked_sub(1)
             .and_then(|index| self.retained.get(index))
             .copied()
             .unwrap_or(false)
         {
-            self.points.push(EventTracePoint { time, node, value });
+            self.changes
+                .points
+                .push(EventTracePoint { time, node, value });
+        }
+    }
+
+    /// The committed value of net `node` may have moved, at an instant the
+    /// writer does not know: the next accepted point publishes it at its own.
+    #[doc(hidden)]
+    pub fn note(&mut self, node: usize) {
+        if !self.retained.is_empty() {
+            self.changes.nets.push(node);
         }
     }
 
     #[doc(hidden)]
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty()
+        self.changes.is_empty()
     }
 
     #[doc(hidden)]
-    pub fn drain_into(&mut self, points: &mut Vec<EventTracePoint>) {
-        points.append(&mut self.points);
+    pub fn drain_into(&mut self, changes: &mut EventChanges) {
+        changes.append(&mut self.changes);
+    }
+
+    /// Which nets a trace is kept for, by node less one.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn retention(&self) -> &[bool] {
+        &self.retained
     }
 }
 

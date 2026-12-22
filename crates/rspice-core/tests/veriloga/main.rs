@@ -75,6 +75,8 @@ mod mixed_small_signal_held;
 mod pole_zero_veriloga_rational;
 #[cfg(feature = "veriloga")]
 mod pspice_hdl_devices;
+#[cfg(feature = "veriloga")]
+mod published_event_nets;
 mod sensitivity_source_waveforms;
 mod small_signal_transient_state;
 mod spectre_analog_statements;

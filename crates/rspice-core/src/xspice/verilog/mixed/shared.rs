@@ -1087,7 +1087,14 @@ impl MixedDigitalCoordinator {
         for (net, &node) in self.event_nodes.iter().enumerate() {
             claims.push((node, 0u8, TraceSource::ResolvedBit(net)));
         }
+        let nets: std::collections::BTreeMap<_, _> = self.event_net_nodes().collect();
+        let mut followers = Vec::new();
         for (host, map) in hosts.iter().zip(&self.maps) {
+            host.traced_port_endpoints(|deck, endpoint| {
+                if let Some(&net) = nets.get(&endpoint) {
+                    followers.push((deck, TraceSource::FollowsNet(net)));
+                }
+            });
             host.boundary_trace_bindings(|node, signal, bit, source| {
                 let priority = match source {
                     BoundaryBitSource::Driven => 1,
@@ -1137,15 +1144,55 @@ impl MixedDigitalCoordinator {
             .map(|(node, _, source)| (node, source))
             .collect();
         sources.extend(deck_reals);
+        sources.extend(followers);
         self.lookahead.forget();
         self.digital.make_mut().configure_traces(&sources, retained);
     }
 
     #[doc(hidden)]
-    pub fn drain_traces(&mut self, points: &mut Vec<crate::xspice::event_trace::EventTracePoint>) {
+    pub fn drain_traces(&mut self, changes: &mut crate::xspice::event_trace::EventChanges) {
         if self.digital.has_traces() {
-            self.digital.make_mut().drain_traces(points);
+            self.digital.make_mut().drain_traces(changes);
         }
+    }
+
+    /// Each circuit node carrying an event net, with the net.
+    pub(crate) fn event_net_nodes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.event_nodes
+            .iter()
+            .enumerate()
+            .map(|(net, &node)| (node, net))
+    }
+
+    /// The value event net `net` resolved to, as [`Self::event_value`] reads
+    /// it by node.
+    pub(crate) fn event_net_value(&self, net: usize) -> Option<crate::xspice::DigitalValue> {
+        self.digital.connected_value(net)
+    }
+
+    /// Each circuit node carrying a real event net, with the net's signal.
+    pub(crate) fn real_event_net_nodes(
+        &self,
+    ) -> impl Iterator<Item = (usize, DigitalSignalId)> + '_ {
+        self.real_event_nodes.iter().copied()
+    }
+
+    /// The value the real event net of `signal` holds, as
+    /// [`Self::real_event_values`] reads every one.
+    pub(crate) fn real_event_net_value(&self, signal: DigitalSignalId) -> Option<f64> {
+        self.digital.read_real(signal)
+    }
+
+    /// Bit `bit` of enrolled instance `instance`'s own signal `signal`, which
+    /// its view matches at every accepted point.
+    pub(crate) fn instance_bit(
+        &self,
+        instance: usize,
+        signal: DigitalSignalId,
+        bit: u32,
+    ) -> Option<FourStateBit> {
+        let global = *self.maps.get(instance)?.signals.get(usize::from(signal))?;
+        self.digital.read(global).map(|value| value.bit(bit))
     }
 
     /// Publish HDL variables as traces: each one an instance's own signal,

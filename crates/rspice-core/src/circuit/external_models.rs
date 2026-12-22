@@ -2259,24 +2259,133 @@ impl CircuitData {
         if let Some(coordinator) = &mut self.scheduler.mixed_digital_coordinator {
             coordinator.configure_traces(&self.mixed_signal_hosts, retained);
         }
+        #[cfg(feature = "veriloga")]
+        self.prepare_published_hdl_nets();
+        self.scheduler.event_changes.clear();
+        self.scheduler.held_event_nets.clear();
     }
 
-    pub(crate) fn drain_event_traces(
+    /// Take what the event nets did since the last accepted point: the value
+    /// changes of the traced ones into `points`, and every net that may have
+    /// moved, with the ones held over from the last point, into
+    /// [`Self::changed_event_nets`].
+    pub(crate) fn drain_event_changes(
         &mut self,
         points: &mut Vec<crate::xspice::event_trace::EventTracePoint>,
     ) {
         points.clear();
+        let mut changes = std::mem::take(&mut self.scheduler.event_changes);
+        changes.clear();
+        std::mem::swap(points, &mut changes.points);
+        changes.nets.append(&mut self.scheduler.held_event_nets);
         if !self.scheduler.xspice_event_values.traces.is_empty() {
             self.scheduler
                 .xspice_event_values
                 .make_mut()
                 .traces
-                .drain_into(points);
+                .drain_into(&mut changes);
         }
         #[cfg(feature = "veriloga")]
         if let Some(coordinator) = &mut self.scheduler.mixed_digital_coordinator {
-            coordinator.drain_traces(points);
+            coordinator.drain_traces(&mut changes);
         }
+        changes.nets.sort_unstable();
+        changes.nets.dedup();
+        std::mem::swap(points, &mut changes.points);
+        self.scheduler.event_changes = changes;
+    }
+
+    /// The event nets the accepted point being published may have moved,
+    /// ascending: the only ones whose committed value can differ from the
+    /// last point's.
+    pub(crate) fn changed_event_nets(&self) -> &[NodeId] {
+        &self.scheduler.event_changes.nets
+    }
+
+    /// Publish `node` at the next accepted point too, changed or not.
+    pub(crate) fn hold_event_net(&mut self, node: NodeId) {
+        self.scheduler.held_event_nets.push(node);
+    }
+
+    /// The committed value of digital net `node`: its entry of
+    /// [`Self::fill_xspice_digital_snapshot`].
+    pub(crate) fn committed_digital_value(
+        &self,
+        node: NodeId,
+    ) -> Option<crate::xspice::DigitalValue> {
+        if node == 0 {
+            return None;
+        }
+        #[cfg(feature = "veriloga")]
+        if self
+            .scheduler
+            .mixed_xspice_bindings
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_node(node))
+        {
+            return self.published_hdl_digital_value(node);
+        }
+        let value = self
+            .scheduler
+            .xspice_event_values
+            .digital_values
+            .get(&node)
+            .copied();
+        #[cfg(feature = "veriloga")]
+        let value = value.or_else(|| self.published_hdl_digital_value(node));
+        value
+    }
+
+    /// The committed value of real net `node`: its entry of
+    /// [`Self::fill_xspice_real_snapshot`].
+    pub(crate) fn committed_real_value(&self, node: NodeId) -> Option<Value> {
+        #[cfg(feature = "veriloga")]
+        if self
+            .scheduler
+            .mixed_xspice_bindings
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_real_node(node))
+        {
+            return self.published_hdl_real_value(node);
+        }
+        let value = (node > 0)
+            .then(|| self.scheduler.xspice_event_values.real_values.get(&node))
+            .flatten()
+            .copied();
+        #[cfg(feature = "veriloga")]
+        let value = value.or_else(|| self.published_hdl_real_value(node));
+        value
+    }
+
+    /// Debug-build comparison of snapshots kept up to date net by net with
+    /// ones filled from every net: a difference is a net something wrote
+    /// without naming it to the journals. `real` leaves out what `published`
+    /// rejects.
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_assert_event_snapshots(
+        &self,
+        digital: &[(NodeId, crate::xspice::DigitalValue)],
+        real: &[(NodeId, Value)],
+        published: impl Fn(Value) -> bool,
+    ) {
+        let mut every_digital = Vec::new();
+        self.fill_xspice_digital_snapshot(&mut every_digital);
+        assert_eq!(
+            digital, every_digital,
+            "a digital net changed without being named to the event journals"
+        );
+        let mut every_real = Vec::new();
+        self.fill_xspice_real_snapshot(&mut every_real);
+        every_real.retain(|&(_, value)| published(value));
+        assert!(
+            real.len() == every_real.len()
+                && real
+                    .iter()
+                    .zip(&every_real)
+                    .all(|(kept, now)| kept.0 == now.0 && kept.1.to_bits() == now.1.to_bits()),
+            "a real net changed without being named to the event journals: {real:?} kept, \
+             {every_real:?} committed"
+        );
     }
 
     /// Fill a reusable snapshot of committed event-driven digital node values.
@@ -6114,10 +6223,13 @@ endmodule"#;
             4e-9,
         )
         .unwrap();
-        let mut points = Vec::new();
-        values.make_mut().traces.drain_into(&mut points);
+        let mut changes = crate::xspice::event_trace::EventChanges::default();
+        values.make_mut().traces.drain_into(&mut changes);
+        changes.nets.sort_unstable();
+        changes.nets.dedup();
+        assert_eq!(changes.nets, [1, 2, 3], "an untraced net is named too");
         assert_eq!(
-            points,
+            changes.points,
             vec![
                 EventTracePoint {
                     time: 1e-9,
@@ -6155,6 +6267,30 @@ endmodule"#;
             before.traces.is_empty(),
             "trial capture must not mutate the accepted image"
         );
+    }
+
+    /// A net one point holds back is looked at again at the next, whether or
+    /// not it moves there, and at no point after that.
+    #[test]
+    fn a_held_event_net_is_among_the_changes_of_the_next_point_alone() {
+        use crate::xspice::{DigitalValue, EventValue};
+
+        let mut circuit = CircuitData::new();
+        circuit.configure_event_traces(&[true, true, true]);
+        circuit.hold_event_net(3);
+        circuit
+            .scheduler
+            .xspice_event_values
+            .make_mut()
+            .traces
+            .record(1e-9, 1, EventValue::Digital(DigitalValue::one()));
+        let mut points = Vec::new();
+        circuit.drain_event_changes(&mut points);
+        assert_eq!(circuit.changed_event_nets(), [1, 3]);
+        assert_eq!(points.len(), 1, "holding a net changes no value");
+        circuit.drain_event_changes(&mut points);
+        assert!(circuit.changed_event_nets().is_empty());
+        assert!(points.is_empty());
     }
 
     #[test]

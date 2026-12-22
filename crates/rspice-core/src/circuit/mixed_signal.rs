@@ -25,6 +25,8 @@
 #[cfg(test)]
 #[path = "mixed_signal/coupled_tests.rs"]
 mod coupled_tests;
+mod published_nets;
+pub(super) use published_nets::PublishedHdlNets;
 
 use super::external_models::{XspiceCompanionPolicy, XspiceDigitalBindings};
 use super::scheduler::{Candidate, MAX_BOUNDARY_SETTLE_PASSES, TrialKind, named, shared_error};

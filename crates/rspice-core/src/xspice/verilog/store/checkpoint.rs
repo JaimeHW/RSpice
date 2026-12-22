@@ -414,7 +414,7 @@ mod tests {
     fn drain(store: &mut DigitalSignalStore) {
         store.take_transitions();
         store.external_changes.clear();
-        store.drain_traces(&mut Vec::new());
+        store.drain_traces(&mut Default::default());
     }
 
     #[test]

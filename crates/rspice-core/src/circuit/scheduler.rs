@@ -221,6 +221,14 @@ pub(crate) struct CircuitScheduler {
     #[cfg(feature = "veriloga")]
     pub(super) mixed_xspice_bindings:
         Option<std::sync::Arc<super::external_models::XspiceDigitalBindings>>,
+    /// What the event nets did since the last accepted point, as the point
+    /// being published drained it from both halves' journals.
+    pub(super) event_changes: crate::xspice::event_trace::EventChanges,
+    /// Nets the next accepted point publishes whether or not they change.
+    pub(super) held_event_nets: Vec<super::NodeId>,
+    /// Where each net the HDL half publishes reads its value.
+    #[cfg(feature = "veriloga")]
+    pub(super) published_hdl_nets: super::mixed_signal::PublishedHdlNets,
     /// Smallest interval the analog solver may advance by, or zero when
     /// nothing has declared one. See [`Self::set_analog_step_floor`].
     analog_step_floor: Value,
@@ -266,6 +274,10 @@ impl CircuitScheduler {
             mixed_digital_coordinator: None,
             #[cfg(feature = "veriloga")]
             mixed_xspice_bindings: None,
+            event_changes: Default::default(),
+            held_event_nets: Vec::new(),
+            #[cfg(feature = "veriloga")]
+            published_hdl_nets: Default::default(),
             analog_step_floor: 0.0,
             #[cfg(feature = "veriloga")]
             ledgers: Vec::new(),
