@@ -568,6 +568,25 @@ fn a_touchstone_file_is_sealed_into_the_run() {
     assert!(refusal.contains("pad.s2p"), "{refusal}");
 }
 
+/// The copy of a project's Touchstone file the engine keeps in memory, as it
+/// does in a browser, is what the run seals, whether or not the deck has a
+/// folder. The run solves it once the copy is gone.
+#[test]
+fn a_touchstone_file_kept_in_memory_is_sealed_into_the_run() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    let fixture = Fixture::new();
+    let kept = "sealed-from-memory/pad.s2p";
+    register_table(kept, pad_file(0.5).into_bytes().into());
+    let deck = through_a_pad(&format!(".model pad S TSTONEFILE=\"{kept}\""));
+    let sealed =
+        PreparedDataFiles::capture(&deck, None, ResourceLimits::default(), &NoAbort).unwrap();
+    assert!(!sealed.is_empty());
+    let run = prepare(&fixture, &deck, &transient(1e-9)).unwrap();
+    unregister_table(kept);
+    let level = level_at_the_load(&execute(run));
+    assert!((level - 0.25).abs() < 1e-6, "{level}");
+}
+
 /// A library's Touchstone file is the one beside the library, though the
 /// deck has another of the same name beside it.
 #[test]

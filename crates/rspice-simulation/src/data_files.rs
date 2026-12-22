@@ -137,10 +137,10 @@ impl PreparedDataFiles {
 
     /// Find and read data files named by code models and SDF annotations.
     ///
-    /// A relative path is read from `root`, the root deck's directory. With
-    /// no root, a deck that is not a file of its own or that came sealed
-    /// without a file system, any data file is refused. A file that cannot be
-    /// read is refused, naming the instance, the parameter and the path.
+    /// A relative path is read from `root`, the root deck's directory, and is
+    /// refused with no root: a deck that is not a file of its own, or that
+    /// came sealed without a file system. A file that cannot be read is
+    /// refused, naming the instance, the parameter and the path.
     pub(crate) fn capture_with_hdl<'a>(
         deck: &str,
         root: Option<&Path>,
@@ -179,37 +179,7 @@ impl PreparedDataFiles {
             if files.contains_key(&named.path) {
                 continue;
             }
-            let Some(root) = root else {
-                return Err(PreparationError::new(
-                    PreparationStage::SourceChecks,
-                    format!(
-                        "{}, and this deck has no folder of its own to read it from",
-                        describe(&named)
-                    ),
-                ));
-            };
-            let host = root.join(&named.path);
-            let (contents, _) = rspice_core::resource::read_utf8_file_limited_with_metadata(
-                &host,
-                ResourceKind::ExternalDataBytes,
-                limits.max_external_data_bytes,
-            )
-            .map_err(|error| {
-                let context = format!("{}, read from {}", describe(&named), host.display());
-                match error {
-                    rspice_core::resource::ResourceReadError::ResourceLimit(error) => {
-                        PreparationError::from_parse(
-                            PreparationStage::SourceChecks,
-                            &context,
-                            rspice_core::netlist::ParseError::ResourceLimit(error).into(),
-                        )
-                    }
-                    rspice_core::resource::ResourceReadError::Io(error) => PreparationError::new(
-                        PreparationStage::SourceChecks,
-                        format!("{context}, cannot be read: {error}"),
-                    ),
-                }
-            })?;
+            let (contents, read_from) = read(&named, root, limits)?;
             total = total.saturating_add(contents.len());
             PreparationError::check_limit(
                 ResourceKind::DependencySourceBytes,
@@ -222,7 +192,7 @@ impl PreparedDataFiles {
                     digest: file_digest(&contents),
                     path: named.path,
                     contents,
-                    read_from: Some(host),
+                    read_from,
                 },
             );
         }
@@ -446,6 +416,71 @@ fn file_digest(contents: &str) -> ContentDigest {
         "rspice.code-model-data-file/v1",
         contents.as_bytes(),
     )
+}
+
+/// The text of the file `named` names and the host file it was read from: the
+/// copy the engine keeps in memory under that path, which a project's own
+/// Touchstone file is in the browser, else the file itself, a relative one
+/// from `root`.
+fn read(
+    named: &CodeModelDataFile,
+    root: Option<&Path>,
+    limits: ResourceLimits,
+) -> Result<(String, Option<PathBuf>), PreparationError> {
+    let refuse = |context: &str, error: rspice_core::resource::ResourceReadError| match error {
+        rspice_core::resource::ResourceReadError::ResourceLimit(error) => {
+            PreparationError::from_parse(
+                PreparationStage::SourceChecks,
+                context,
+                rspice_core::netlist::ParseError::ResourceLimit(error).into(),
+            )
+        }
+        rspice_core::resource::ResourceReadError::Io(error) => PreparationError::new(
+            PreparationStage::SourceChecks,
+            format!("{context}, cannot be read: {error}"),
+        ),
+    };
+    if let Some(kept) = rspice_core::device::pwl_file::registered_table(&named.path) {
+        let text = ResourceLimitError::ensure(
+            ResourceKind::ExternalDataBytes,
+            kept.bytes().len(),
+            limits.max_external_data_bytes,
+        )
+        .map_err(rspice_core::resource::ResourceReadError::ResourceLimit)
+        .and_then(|()| {
+            String::from_utf8(kept.bytes().to_vec()).map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error()).into()
+            })
+        })
+        .map_err(|error| refuse(&describe(named), error))?;
+        return Ok((text, None));
+    }
+    let path = Path::new(&named.path);
+    let host = match root {
+        Some(root) => root.join(path),
+        None if path.is_absolute() => path.to_owned(),
+        None => {
+            return Err(PreparationError::new(
+                PreparationStage::SourceChecks,
+                format!(
+                    "{}, and this deck has no folder of its own to read it from",
+                    describe(named)
+                ),
+            ));
+        }
+    };
+    let (text, _) = rspice_core::resource::read_utf8_file_limited_with_metadata(
+        &host,
+        ResourceKind::ExternalDataBytes,
+        limits.max_external_data_bytes,
+    )
+    .map_err(|error| {
+        refuse(
+            &format!("{}, read from {}", describe(named), host.display()),
+            error,
+        )
+    })?;
+    Ok((text, Some(host)))
 }
 
 fn describe(named: &CodeModelDataFile) -> String {
