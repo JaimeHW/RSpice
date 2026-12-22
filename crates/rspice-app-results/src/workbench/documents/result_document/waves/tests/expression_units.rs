@@ -178,7 +178,7 @@ fn each_expression_is_drawn_on_the_axis_of_its_own_unit() {
             (String::new(), true, vec![3]),
         ]
     );
-    // Each pane states its unit on its Y axis' top tick label; the one whose
+    // Each pane states its unit at the head of its Y axis; the one whose
     // unit cannot be stated says so in its caption, with its reason there.
     assert!(
         painted.iter().any(|text| text == "unit unknown")
@@ -186,10 +186,10 @@ fn each_expression_is_drawn_on_the_axis_of_its_own_unit() {
         "the unlabeled pane says its unit is unknown: {painted:?} {labels:?}"
     );
     assert!(
-        painted.iter().any(|text| text
-            .split_once(' ')
-            .is_some_and(|(_, unit)| unit.ends_with('W'))),
-        "the watts pane names its unit on its top tick: {painted:?}"
+        painted
+            .iter()
+            .any(|text| text == "W" || text.ends_with(" W")),
+        "the watts pane names its unit at the head of its axis: {painted:?}"
     );
 }
 

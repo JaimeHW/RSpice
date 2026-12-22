@@ -1081,9 +1081,9 @@ fn top_margin(spec: &PlotSpec<'_>) -> f32 {
 }
 
 /// Whether the Y axis names a plain unit on its top tick label, as ViVA and
-/// EZwave do, rather than at the head of its column: an anchor the ticks are
-/// offsets from, or a caption for an axis without a unit, stands there
-/// instead, and a chart read on its own grid keeps its own labelling.
+/// EZwave do, while one stands at the top of the axis: an anchor the ticks
+/// are offsets from, or a caption for an axis without a unit, heads the
+/// column instead, and a chart read on its own grid keeps its own labelling.
 fn unit_on_tick(spec: &PlotSpec<'_>) -> bool {
     spec.frame && spec.y.offset_anchor.is_none() && !spec.y.unit.is_empty()
 }
@@ -1538,9 +1538,28 @@ pub fn show(
     if matches!(&y_labels[..], [.., below, top] if gives_way(top, below)) {
         y_labels.pop();
     }
-    // The unit rides on the topmost value that stands. One too wide for the
-    // gutter with the unit on it (the gutter is measured for the top tick's)
-    // gives way to the next one down, so the unit is never clipped.
+    // The unit stands at the head of the column. Where the topmost value is
+    // there too it rides on that value; where the next value lies past the
+    // top, as on a logarithmic axis that ends between 2 and 5, it stands
+    // there alone rather than partway down the axis.
+    let unit_alone = unit_on_tick
+        && y_labels
+            .last()
+            .is_some_and(|value| value.top - plot_rect.top() >= pitch);
+    if unit_alone {
+        let galley = painter.layout_no_wrap(
+            caption_with_note(spec.y.unit.clone(), spec.y_caption_note),
+            tick_font.clone(),
+            y_ink,
+        );
+        let at = label_at(plot_rect.top(), &galley);
+        out.y_caption = Some(at);
+        painter.galley(at.min, galley, y_ink);
+    }
+    // A value too wide for the gutter with the unit on it (the gutter is
+    // measured for the top tick's) gives way to the next one down, so the
+    // unit is never clipped.
+    let unit_on_tick = unit_on_tick && !unit_alone;
     if unit_on_tick {
         while let Some(value) = y_labels.last() {
             let carrier = painter.layout_no_wrap(
@@ -3335,7 +3354,8 @@ mod tests {
     /// A Y value stands on its tick, or flush to the frame's edge its tick
     /// lies on, inside the frame, or is not drawn: one whose tick lies just
     /// inside an edge would cross it, centred on its tick, and is dropped.
-    /// The unit rides on the topmost value drawn.
+    /// The unit rides on the topmost value drawn while that one stands at the
+    /// top, and else heads the column alone.
     #[test]
     fn a_y_value_on_the_frame_stands_flush_and_one_near_it_is_dropped() {
         let size = vec2(320.0, 200.0);
@@ -3392,9 +3412,54 @@ mod tests {
                 "{low}..{high}: {drawn:?}"
             );
             let (_, top, with_unit) = drawn.last().expect("values are drawn");
+            let alone = texts
+                .iter()
+                .find(|(text, at)| text == "V" && (at.top() - plot.top()).abs() <= 1.0);
             assert_eq!(
-                top, with_unit,
-                "{low}..{high}: the unit rides on the top value"
+                (top == with_unit, alone.is_some()),
+                (edges_stand, !edges_stand),
+                "{low}..{high}: {top}, the unit alone at {alone:?}"
+            );
+        }
+    }
+
+    /// A logarithmic Y axis that ends between two labelled values, 4.8 with
+    /// its last label at 2, says its unit and scale at its top, not beside
+    /// the 2; one that ends on a labelled value says them on that value.
+    #[test]
+    fn a_log_axis_unit_heads_its_column_wherever_the_last_value_stands() {
+        let size = vec2(320.0, 300.0);
+        for (high, heading, second) in [(4.8, "V \u{b7} log", "2"), (5.0, "5 V \u{b7} log", "2")] {
+            let spec = PlotSpec::new(
+                Axis::linear(0.0, 1.0, "s"),
+                XScale::Linear,
+                Axis::log_decades(0.076, high, "V"),
+            )
+            .with_log_y()
+            .with_y_caption_note(LOG_CAPTION_NOTE);
+            let (shapes, _) = plot_frames(&spec, size, &[Vec::new()]);
+            let plot = inner_rect(
+                Rect::from_min_size(pos2(0.0, 0.0), size),
+                &spec,
+                spec.left_margin,
+            );
+            let mut column: Vec<(f32, String)> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => {
+                        let at = text.galley.rect.translate(text.pos.to_vec2());
+                        (at.right() < plot.left() && at.bottom() <= plot.bottom())
+                            .then(|| (at.top(), text.galley.text().to_owned()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            column.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let words: Vec<&str> = column.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(words[..2], [heading, second], "to {high}: {column:?}");
+            assert!(
+                (column[0].0 - plot.top()).abs() <= 1.0,
+                "to {high}: {column:?}"
             );
         }
     }

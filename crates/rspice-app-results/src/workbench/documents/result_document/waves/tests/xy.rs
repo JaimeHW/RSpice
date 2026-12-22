@@ -571,12 +571,17 @@ fn making_or_closing_a_strip_against_a_signal_leaves_the_time_strip_as_it_was() 
     let ctx = theme_context();
     let before = painted_texts(&ctx, &mut state);
     let before_shapes = frame(&ctx, &mut state, Vec::new());
-    // What reads the time strip, but for the ticks of its value axes, which
-    // follow its height: its header, legend, ruler and time ticks.
+    // What reads the time strip, but for the ticks of its value axes and
+    // the unit at their head, which follow its height: its header, legend,
+    // ruler and time ticks.
+    let on_value_axis = |text: &str| {
+        let number = text.strip_suffix('V').unwrap_or(text).trim_end();
+        number.is_empty() || tick(number).is_some()
+    };
     let time_strip = |painted: &[(String, egui::Rect)], bottom: f32| {
         let mut read: Vec<String> = painted
             .iter()
-            .filter(|(text, rect)| rect.bottom() <= bottom && tick(text).is_none())
+            .filter(|(text, rect)| rect.bottom() <= bottom && !on_value_axis(text))
             .map(|(text, _)| text.clone())
             .collect();
         read.sort();

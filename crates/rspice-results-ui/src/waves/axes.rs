@@ -380,11 +380,17 @@ pub(crate) fn secondary_axes(
                 .collect();
             let mut named = plot::even_labels(&centres, column.label + column.gap).into_iter();
             labels.retain(|_| named.next().unwrap_or(false));
-            // The axis names its unit on its top label, as the first does; a
+            // The axis names its unit on its top label while that one stands
+            // at the top, and else at its head alone, as the first does; a
             // dimensionless axis names none, whose `1` would read as a value.
             let unit = if axis.unit == "1" { "" } else { axis.unit };
-            if let Some((_, top)) = labels.last_mut() {
-                *top = plot::tick_with_unit(top, unit);
+            let head = plot_rect.top() + 0.5 * label_height;
+            if let Some((y, top)) = labels.last_mut() {
+                if !unit.is_empty() && f64::from(*y - head) >= column.label + column.gap {
+                    labels.push((head, unit.to_owned()));
+                } else {
+                    *top = plot::tick_with_unit(top, unit);
+                }
             }
             let (ink, swatches) = match colours.as_slice() {
                 [only] => (*only, Vec::new()),
