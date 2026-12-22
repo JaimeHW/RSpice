@@ -714,6 +714,15 @@ pub(crate) fn converter_groups(records: &[ConverterInsertion]) -> Vec<ConverterG
         let rule = match &record.rules {
             ConverterSource::ConnectRule { block, .. } => format!("connect rule in {block}"),
             ConverterSource::RuleSet(name) => format!("built-in default, rule set {name}"),
+            // The bridge is ngspice's; only a supply nothing stated leaves its
+            // levels ngspice's default too.
+            ConverterSource::AutoBridge => match record.supply.as_ref().map(|at| &at.source) {
+                Some(ConverterSource::Default(_)) | None => record.rules.to_string(),
+                Some(ConverterSource::DrivingPart { .. }) => {
+                    "ngspice auto-bridge at the driving part's levels".into()
+                }
+                Some(_) => "ngspice auto-bridge at the supply's levels".into(),
+            },
             rules => rules.to_string(),
         };
         let levels = record.levels();
@@ -756,10 +765,14 @@ pub(crate) fn converter_groups(records: &[ConverterInsertion]) -> Vec<ConverterG
 }
 
 impl ConverterInsertion {
+    /// The parameter a connect rule calls `name`, whichever of the two names
+    /// this converter gives it: a stock bridge's `out_high` is a rule's `vhi`.
     fn parameter(&self, name: &str) -> Option<f64> {
         self.parameters
             .iter()
-            .find(|parameter| parameter.name == name)
+            .find(|parameter| {
+                parameter.name == name || connect_rule_parameter(&parameter.name) == Some(name)
+            })
             .map(|parameter| parameter.value)
     }
 

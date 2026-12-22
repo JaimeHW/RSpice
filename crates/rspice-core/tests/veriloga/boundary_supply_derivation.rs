@@ -788,6 +788,45 @@ fn a_swing_off_ground_is_read_at_its_midpoint() {
     assert_eq!(parameter_of(&record, "in_high"), 1.0);
 }
 
+/// The run's converter report states the level each stock bridge works at and
+/// what set it: the driving part's swing, or ngspice's default supply where
+/// nothing states one.
+#[test]
+fn the_report_states_the_levels_a_stock_bridge_uses() {
+    let headlines = |deck: &str| {
+        let netlist = Netlist::parse(deck).expect("deck parses");
+        let circuit = Engine::default().build_circuit(&netlist).expect("builds");
+        circuit
+            .converter_report()
+            .iter()
+            .map(|group| group.headline())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        headlines(&driven_deck(1.0, 0.0, "", "")),
+        [
+            "1 analog-to-digital converter, adc_bridge (ngspice auto-bridge at the driving part's \
+          levels: threshold 500 mV)"
+        ]
+    );
+    assert_eq!(
+        headlines(&driven_deck(1.5, 0.5, "", "")),
+        [
+            "1 analog-to-digital converter, adc_bridge (ngspice auto-bridge at the driving part's \
+          levels: threshold 1 V)"
+        ]
+    );
+    let undriven = "* a pull-up driving a net nothing powers\n\
+                    R1 mix 0 1k\n\
+                    APULL [mix] pull\n\
+                    .model pull d_pullup\n\
+                    .end\n";
+    assert_eq!(
+        headlines(undriven),
+        ["1 digital-to-analog converter, dac_bridge (ngspice auto-bridge default: 0 to 3.3 V)"]
+    );
+}
+
 /// A Verilog input reads a functional part through the built-in A/D, whose
 /// thresholds take the part's swing: 0 V to 1 V meets them at 0.5 V, and
 /// 0.5 V to 1.5 V at 1 V.
