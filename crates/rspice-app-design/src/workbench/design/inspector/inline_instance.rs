@@ -139,7 +139,8 @@ pub fn prepare_field_edit(
                 .unwrap_or_default(),
         };
     }
-    let candidate = edited_component(component, field, &authored)?;
+    let mut candidate = edited_component(component, field, &authored)?;
+    model.read_nport_ports(&mut candidate)?;
     if let Some(refusal) =
         source_contract_rejection(registry, &candidate, field, typed_value.as_ref())
     {
@@ -371,7 +372,7 @@ fn edited_component(
     }
     // A gate is redrawn with the input count its parameters now set.
     crate::state::conform_functional_inputs(&mut component)?;
-    rspice_design::schematic::converter_catalog::conform_converter(&mut component)?;
+    rspice_design::schematic::redrawn_pins::conform(&mut component)?;
     Ok(component)
 }
 /// Finish the previous field before opening a draft against the live component.
@@ -1148,10 +1149,14 @@ pub fn part_summary(
 /// A part's value in its unit, to four significant figures, when it is a
 /// number ("100 kΩ", "3.3 V"), and as written otherwise ("nch"). A function
 /// source reads as its function on one line ("PULSE 0 → 5 V"): its value
-/// alone is only the level it starts at.
+/// alone is only the level it starts at. An S-parameter block reads as its
+/// file.
 pub fn part_value(design: &DesignState, component: &Component) -> String {
     if let Some(line) = rspice_design::schematic::value_label::source_function_line(component) {
         return line;
+    }
+    if let Some(file) = rspice_design::schematic::nport_catalog::placed_file_name(component) {
+        return file;
     }
     let value = component.value.trim();
     let unit = design

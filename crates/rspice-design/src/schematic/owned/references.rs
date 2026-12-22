@@ -23,10 +23,7 @@ impl PreparedComponentTransaction<'_> {
         let state = self.schematic.name_current();
         let before = SchematicSnapshot::capture(&self.schematic.document);
         let parts = std::mem::replace(&mut self.schematic.document.components, self.components);
-        crate::schematic::converter_catalog::follow_redrawn_pins(
-            &mut self.schematic.document,
-            &parts,
-        );
+        crate::schematic::redrawn_pins::follow_redrawn_pins(&mut self.schematic.document, &parts);
         self.schematic.invalidate_topology();
         self.schematic
             .begin_named_operation_from(before, state, description);
@@ -35,7 +32,7 @@ impl PreparedComponentTransaction<'_> {
     pub fn into_reference_candidate(self) -> Schematic {
         let mut candidate = self.schematic.clone();
         let parts = std::mem::replace(&mut candidate.document.components, self.components);
-        crate::schematic::converter_catalog::follow_redrawn_pins(&mut candidate.document, &parts);
+        crate::schematic::redrawn_pins::follow_redrawn_pins(&mut candidate.document, &parts);
         candidate.invalidate_topology();
         candidate
     }

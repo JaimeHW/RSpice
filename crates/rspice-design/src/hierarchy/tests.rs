@@ -54,10 +54,10 @@ impl HierarchySourceFiles for ProjectKeysOnly {
     }
 }
 
-/// A converter placed from the Component shelf is a leaf the engine owns:
-/// it resolves without a library master, a view search or a host file.
+/// A converter or an S-parameter block placed from the Component shelf is a
+/// leaf the engine owns: it resolves without a library master, a view search or a host file.
 #[test]
-fn a_placed_converter_resolves_as_a_leaf_without_a_library_master() {
+fn a_placed_converter_or_block_resolves_as_a_leaf_without_a_library_master() {
     use crate::schematic::converter_catalog::{
         conform_converter, converter_library_binding, converter_part,
     };
@@ -77,6 +77,12 @@ fn a_placed_converter_resolves_as_a_leaf_without_a_library_master() {
         conform_converter(&mut component).expect("default settings");
         top.components.push(component);
     }
+    let block = crate::schematic::nport_catalog::nport_library_binding();
+    let block_cell = block.cell.clone();
+    let mut component =
+        Component::new(3, ComponentType::CellInstance, Point::new(0, 0)).with_library_cell(block);
+    component.name = "S1".to_owned();
+    top.components.push(component);
     let documents = Documents(HashMap::from([(root.key(), (top, false))]));
     let sources = ProjectSourceRegistry::default();
     let context = HierarchyContext {
@@ -87,6 +93,12 @@ fn a_placed_converter_resolves_as_a_leaf_without_a_library_master() {
         source_files: &NoSourceFiles,
     };
     let (resolution, _) = resolve_hierarchy(context, root, None);
+    let block = resolution
+        .bindings
+        .iter()
+        .find(|row| row.reference.cell == block_cell)
+        .expect("a row for the block");
+    assert!(block.status.is_resolved(), "{:?}", block.diagnostic);
     for cell in ["adc", "dac"] {
         let row = resolution
             .bindings

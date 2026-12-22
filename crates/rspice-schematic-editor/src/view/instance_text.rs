@@ -130,7 +130,7 @@ pub fn lettered_box(
                 _ => component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
             };
             if symbol.is_some() {
-                boxed(cell_instance_value(component), size)
+                boxed(&cell_instance_value(component), size)
             } else {
                 boxed(&component_value_label_cached(component), size)
             }

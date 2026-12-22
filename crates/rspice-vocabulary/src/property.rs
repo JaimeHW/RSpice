@@ -358,6 +358,10 @@ pub struct PropertyDefinition {
     /// Whether this property is read-only
     pub read_only: bool,
 
+    /// Whether its field takes the form's full width, as a file's path does.
+    #[serde(default)]
+    pub wide: bool,
+
     /// Order in the property sheet (lower = higher in list)
     pub display_order: i32,
 
@@ -407,6 +411,7 @@ impl Default for PropertyDefinition {
             max_length: None,
             required: false,
             read_only: false,
+            wide: false,
             display_order: 0,
             category: "General".to_string(),
             // Commercial-grade UI control defaults
@@ -577,6 +582,12 @@ impl PropertyDefinition {
     /// Set the display mode
     pub fn with_display_mode(mut self, mode: DisplayMode) -> Self {
         self.display_mode = mode;
+        self
+    }
+
+    /// Give the field the form's full width.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 

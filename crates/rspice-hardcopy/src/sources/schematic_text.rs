@@ -95,7 +95,7 @@ pub fn instance_texts(
         Some(document) => (
             label_layout::symbol_name_placement(component, document),
             label_layout::symbol_value_placement(component, document),
-            cell_instance_value(component).to_owned(),
+            cell_instance_value(component).into_owned(),
         ),
         None => {
             let layout = label_layout::instance_label_layout(

@@ -27,7 +27,7 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-vocabulary", "rspice-results", "rspice-model-library",
     },
     "rspice-hardcopy-contract": {"rspice-vocabulary"},
-    "rspice-design": {"rspice-vocabulary", "rspice-model-library"},
+    "rspice-design": {"rspice-vocabulary", "rspice-model-library", "rspice-touchstone"},
     "rspice-project-contract": {"rspice-vocabulary", "rspice-design"},
     "rspice-project": {
         "rspice-project-contract",
@@ -152,13 +152,13 @@ ALLOWED: dict[str, set[str]] = {
     },
     # The project feature: the persisted model, the platform services, the run
     # tier whose run sets its configuration pages read, the workbench framework
-    # it registers with, and the design, design-management, project,
-    # simulation and painting crates its pages, Library browser and dialogs
-    # are built on.
+    # it registers with, and the design, design-management, project, model
+    # library, simulation and painting crates its pages, Library browser and
+    # dialogs are built on.
     "rspice-app-project": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
-        "rspice-design", "rspice-design-model", "rspice-project", "rspice-simulation",
-        "rspice-simulation-contract", "rspice-ui-kit",
+        "rspice-design", "rspice-design-model", "rspice-model-library", "rspice-project",
+        "rspice-simulation", "rspice-simulation-contract", "rspice-ui-kit",
     },
     # The design feature: the persisted model, the platform services, the run
     # tier whose preflight and runs a probe reads, the workbench framework it

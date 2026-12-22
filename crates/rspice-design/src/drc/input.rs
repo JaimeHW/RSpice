@@ -71,7 +71,8 @@ pub struct ComponentInfo {
     pub out_of_range_parameters: Vec<ParameterRangeIssue>,
     /// What the part's own setting contract says about its fields, as its
     /// property sheet shows it under each field: an electronic load's
-    /// resistance at zero is refused, a negative current is warned of.
+    /// resistance at zero is refused, a negative current is warned of; an
+    /// S-parameter block without a file is refused.
     pub setting_findings: Vec<SettingFinding>,
     /// References this instance makes to another instance by name that do
     /// not name exactly one instance of its cellview, so the deck cannot

@@ -803,6 +803,14 @@ impl<'a> NetlistGenerator<'a> {
                         &instance_name,
                     );
                 }
+                if binding.is_builtin_nport() {
+                    return self.generate_nport_instance(
+                        component,
+                        &binding,
+                        &node_names,
+                        &instance_name,
+                    );
+                }
                 if binding.is_builtin_functional() {
                     return self.generate_functional_instance(
                         component,

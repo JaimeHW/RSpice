@@ -1375,6 +1375,13 @@ fn out_of_range_parameters(
 /// field: the sentences its property sheet shows under the fields.
 fn setting_findings(component: &Component, registry: &PropertyCatalog) -> Vec<SettingFinding> {
     use crate::properties::ContractStrength;
+    if component
+        .library_cell
+        .as_ref()
+        .is_some_and(|binding| binding.is_builtin_nport())
+    {
+        return nport_findings(component);
+    }
     if component.kind != ComponentType::ElectronicLoad {
         return Vec::new();
     }
@@ -1395,6 +1402,26 @@ fn setting_findings(component: &Component, registry: &PropertyCatalog) -> Vec<Se
                 message: finding.message,
                 refused,
             })
+        })
+        .collect()
+}
+
+/// Why an S-parameter block writes no card, as far as its settings tell: no
+/// file, or a number it cannot run with. Whether the file is there is the
+/// netlister's to say.
+fn nport_findings(component: &Component) -> Vec<SettingFinding> {
+    use crate::schematic::nport_catalog::{nport_value, setting, validate_nport_settings};
+    let params = crate::parameters::parse_params_string(&component.params);
+    let no_file = nport_value(&params, setting::FILE)
+        .is_empty()
+        .then(|| "No Touchstone file is chosen. Choose one in the part's properties.".to_owned());
+    no_file
+        .into_iter()
+        .chain(validate_nport_settings(&params).err())
+        .map(|message| SettingFinding {
+            field: setting::FILE.to_owned(),
+            message,
+            refused: true,
         })
         .collect()
 }

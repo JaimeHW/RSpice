@@ -684,7 +684,7 @@ pub fn conform_converter(component: &mut Component) -> Result<(), String> {
     validate_converter_settings(descriptor.kind, &params)?;
     if wanted != shape || component.source_symbol().is_none() {
         component.library_cell = Some(converter_binding(descriptor, wanted));
-        draw_converter(component);
+        super::redrawn_pins::draw(component);
     }
     Ok(())
 }
@@ -732,108 +732,6 @@ pub fn validate_converter_settings(
         }
     }
     Ok(())
-}
-
-/// Each pin of a converter by name, where it stands.
-fn named_pins(component: &Component) -> Vec<(String, rspice_design_model::Point)> {
-    let Some(binding) = component
-        .library_cell
-        .as_ref()
-        .filter(|binding| binding.builtin_converter.is_some())
-    else {
-        return Vec::new();
-    };
-    binding
-        .terminal_order
-        .iter()
-        .cloned()
-        .zip(
-            component
-                .terminal_positions()
-                .into_iter()
-                .map(|(_, point)| point),
-        )
-        .collect()
-}
-
-/// Carry the wires on each redrawn converter's pins to where the pins went,
-/// squared as a move squares them. `before` holds the parts as they stood.
-/// A pin the redraw keeps takes its wires with it; a pin it takes away
-/// leaves its wires' ends where they were, for the dangling-wire check to
-/// report. Returns whether any wire moved.
-pub fn follow_redrawn_pins(
-    document: &mut super::document::SchematicDocument,
-    before: &[Component],
-) -> bool {
-    let mut moves: Vec<(rspice_design_model::Point, rspice_design_model::Point)> = Vec::new();
-    for after in &document.components {
-        let Some(old) = before.iter().find(|old| old.id == after.id) else {
-            continue;
-        };
-        if old.library_cell == after.library_cell {
-            continue;
-        }
-        let new_pins = named_pins(after);
-        for (name, from) in named_pins(old) {
-            if let Some((_, to)) = new_pins.iter().find(|(pin, _)| *pin == name)
-                && *to != from
-            {
-                moves.push((from, *to));
-            }
-        }
-    }
-    if moves.is_empty() {
-        return false;
-    }
-    let carried = |point: &rspice_design_model::Point| {
-        moves
-            .iter()
-            .find(|(from, _)| from == point)
-            .map(|(_, to)| *to)
-    };
-    let mut moved_any = false;
-    for index in 0..document.wires.len() {
-        let wire = &document.wires[index];
-        let (Some(first), Some(last)) = (wire.points.first(), wire.points.last()) else {
-            continue;
-        };
-        if carried(first).is_none() && carried(last).is_none() {
-            continue;
-        }
-        let mut moved = wire.points.clone();
-        let end = moved.len() - 1;
-        for point in [0, end] {
-            if let Some(to) = carried(&moved[point]) {
-                moved[point] = to;
-            }
-        }
-        let route = if wire.is_orthogonal() {
-            super::movement::orthogonal_route_for_corresponding_points(
-                document,
-                wire.id,
-                &wire.points,
-                &moved,
-            )
-            .map_or(moved, |(route, _)| route)
-        } else {
-            moved
-        };
-        document.wires[index].points = route;
-        moved_any = true;
-    }
-    moved_any
-}
-
-/// Give a converter placement the symbol its binding draws; leave any other
-/// part alone.
-pub fn draw_converter(component: &mut Component) {
-    if let Some(symbol) = component
-        .library_cell
-        .as_ref()
-        .and_then(converter_block_symbol)
-    {
-        component.set_source_symbol(crate::symbol::SymbolDocument::from_generated(symbol));
-    }
 }
 
 /// The discipline of a converter's pin: the word and its clock, flags and
@@ -945,53 +843,5 @@ mod tests {
             conform_converter(&mut dac),
             Err("Settling time cannot be negative.".to_owned())
         );
-    }
-
-    #[test]
-    fn a_redraw_takes_the_wires_on_the_pins_it_keeps_along() {
-        use crate::schematic::document::SchematicDocument;
-        use crate::schematic::wire::Wire;
-        let adc = placed("rspice.converter.adc");
-        let pin = |component: &Component, name: &str| {
-            named_pins(component)
-                .into_iter()
-                .find(|(pin, _)| pin == name)
-                .map(|(_, point)| point)
-                .expect("the pin")
-        };
-        let ovr = pin(&adc, "OVR");
-        let d7 = pin(&adc, "D7");
-        let d0 = pin(&adc, "D0");
-        let away = |point: rspice_design_model::Point| {
-            rspice_design_model::Point::new(point.x + 100, point.y)
-        };
-        let mut document = SchematicDocument {
-            wires: vec![
-                Wire::new(1, vec![away(ovr), ovr]),
-                Wire::new(2, vec![d7, away(d7)]),
-                Wire::new(3, vec![away(d0), d0]),
-            ],
-            ..SchematicDocument::default()
-        };
-        let before = vec![adc.clone()];
-        let mut redrawn = adc;
-        redrawn.params = "bits=4".to_owned();
-        conform_converter(&mut redrawn).expect("four bits");
-        document.components = vec![redrawn.clone()];
-        assert!(follow_redrawn_pins(&mut document, &before));
-        // OVR and D0 moved, and their wires still end on them, square; D7
-        // went away, so its wire stays where it was.
-        let ends = |id: u64| {
-            let wire = document.wires.iter().find(|wire| wire.id == id).unwrap();
-            (wire.points.clone(), wire.is_orthogonal())
-        };
-        let (ovr_wire, square) = ends(1);
-        assert_eq!(ovr_wire.last(), Some(&pin(&redrawn, "OVR")), "{ovr_wire:?}");
-        assert_eq!(ovr_wire.first(), Some(&away(ovr)));
-        assert!(square, "{ovr_wire:?}");
-        let (d0_wire, square) = ends(3);
-        assert_eq!(d0_wire.last(), Some(&pin(&redrawn, "D0")), "{d0_wire:?}");
-        assert!(square, "{d0_wire:?}");
-        assert_eq!(ends(2).0, vec![d7, away(d7)]);
     }
 }

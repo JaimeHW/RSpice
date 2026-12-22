@@ -35,6 +35,7 @@ mod session_start;
 mod sheet_catalog;
 mod sheet_move;
 mod symbol_context;
+mod touchstone_files;
 mod veriloga_compile;
 mod veriloga_compile_log;
 mod veriloga_interface;
@@ -275,12 +276,14 @@ impl Model {
     }
 
     /// The project's source data, as every netlist generator reads it: the
-    /// stimuli its sources follow and the folder its data files resolve in.
+    /// stimuli its sources follow, the folder its data files resolve in, and
+    /// the model files its S-parameter blocks may name.
     pub fn source_data(&self) -> rspice_simulation::netlist_gen::NetlistSourceData<'_> {
         crate::simulation::table_route::project_source_data(
             self.workspace.content.project.data_root(),
             &self.workspace.content.stimulus_library,
         )
+        .with_model_files(self.model_library_manager.catalog())
     }
 
     /// The chain the project's `.include` and `.lib` files resolve through:

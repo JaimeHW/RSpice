@@ -84,6 +84,10 @@ pub struct NetlistSourceData<'a> {
     /// built-in transistor names a subcircuit. `None` writes every model a
     /// transistor names as a card's.
     pub(crate) model_definitions: Option<&'a ModelDefinitions<'a>>,
+    /// The project's model files, among them the Touchstone files an
+    /// S-parameter block may name. `None` finds a block's file on the disk
+    /// alone.
+    pub(crate) model_files: Option<&'a rspice_model_library::ModelCatalog>,
 }
 
 /// What a test's model files define, as the netlister asks: whether a name
@@ -161,6 +165,17 @@ impl<'a> NetlistSourceData<'a> {
             stimulus_library,
             test: None,
             model_definitions: None,
+            model_files: None,
+        }
+    }
+
+    /// The same project's data with its model files, so an S-parameter block
+    /// finds a Touchstone file the project keeps.
+    #[must_use]
+    pub const fn with_model_files(self, catalog: &'a rspice_model_library::ModelCatalog) -> Self {
+        Self {
+            model_files: Some(catalog),
+            ..self
         }
     }
 

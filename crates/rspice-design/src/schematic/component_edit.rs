@@ -106,8 +106,8 @@ pub fn add_library_cell_component(
     component.rotation = placement.rotation;
     component.mirror_h = placement.mirror_h;
     component.value = super::functional_catalog::placement_value(&library_cell);
-    component.library_cell = Some(library_cell);
-    super::converter_catalog::draw_converter(&mut component);
+    let mut component = component.with_library_cell(library_cell);
+    super::redrawn_pins::draw(&mut component);
 
     document.components.push(component);
     id

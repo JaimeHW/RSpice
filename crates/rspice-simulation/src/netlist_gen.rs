@@ -54,6 +54,9 @@ mod line_map;
 mod magnetics;
 mod master_index;
 mod models;
+#[cfg(test)]
+mod nport_tests;
+mod nports;
 mod part_sweeps;
 mod passives;
 #[cfg(test)]

@@ -27,7 +27,9 @@ pub use rspice_design_model::symbol_geometry::{
 
 use crate::library::View;
 use crate::schematic::label_layout::TextEdge;
-use crate::symbol_generation::{GeneratedSymbol, PinLabel, PinMark, generate_symbol_with_roles};
+use crate::symbol_generation::{
+    GENERATED_LABEL_GUTTER, GeneratedSymbol, PinLabel, PinMark, generate_symbol_with_roles,
+};
 use rspice_design_model::{
     Point,
     bus::{BusDeclaration, declared_vector, declared_width},
@@ -1054,6 +1056,17 @@ impl SymbolDocument {
                 match label {
                     PinLabel::Inside => pin,
                     PinLabel::InsideFrom(reach) => pin.with_name_offset(Some(reach)),
+                    PinLabel::Level => {
+                        let above = Point::new(0, body_box.1.y - GENERATED_LABEL_GUTTER - tip.y);
+                        SymbolPin {
+                            name_at: Some(PinNamePlacement {
+                                offset: above,
+                                reach: Point::new(0, -1),
+                                upward: false,
+                            }),
+                            ..pin
+                        }
+                    }
                     PinLabel::Hidden => pin.with_name_hidden(true),
                 }
             })

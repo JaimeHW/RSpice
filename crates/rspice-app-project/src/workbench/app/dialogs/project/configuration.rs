@@ -532,6 +532,8 @@ struct CheckInput {
     /// every source that follows a stimulus.
     stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
     data_root: Option<std::path::PathBuf>,
+    /// The Touchstone files the project's S-parameter blocks may name.
+    touchstone_files: rspice_model_library::ModelCatalog,
     #[cfg(target_arch = "wasm32")]
     sealed: rspice_simulation::model_sources::SealedModelExecutionSources,
 }
@@ -569,6 +571,7 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
             .project
             .data_root()
             .map(std::path::Path::to_path_buf),
+        touchstone_files: model.model_library_manager.catalog().of_touchstone_files(),
         #[cfg(target_arch = "wasm32")]
         sealed: rspice_simulation::model_sources::seal_catalog_execution_sources(
             model.model_library_manager.catalog(),
@@ -596,7 +599,8 @@ fn check(input: CheckInput) -> Result<(), String> {
         &crate::simulation::table_route::project_source_data(
             input.data_root.as_deref(),
             &input.stimulus_library,
-        ),
+        )
+        .with_model_files(&input.touchstone_files),
     );
     if !generated.errors.is_empty() {
         return Err(format!(

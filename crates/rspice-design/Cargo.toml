@@ -40,6 +40,7 @@ rspice-core-devices.workspace = true
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false }
 rspice-design-model.workspace = true
 rspice-model-library.workspace = true
+rspice-touchstone.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

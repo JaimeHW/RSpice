@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use rspice_core::circuit::{ConverterInsertion, DcBranchVoltageLoop};
 use rspice_core::engine::{ModelBinCoverageGap, MultiToneSources};
+use rspice_core::netlist::{ElementKind, Netlist};
 use rspice_simulation_contract::config::OpNodeInitialization;
 
 use super::each_deck::each_deck;
@@ -54,6 +55,14 @@ pub enum EngineRefusalKind {
         /// Whether the refusing analysis is the quasi-periodic steady state
         /// rather than harmonic balance.
         quasi_periodic: bool,
+    },
+    /// An S-parameter block the engine cannot build from its Touchstone file,
+    /// in the engine's words, such as a file with another number of ports
+    /// than the block has nodes for.
+    NPort {
+        message: String,
+        /// The deck instance of the block.
+        instance: String,
     },
     /// Any other refusal the build raised, in the engine's words.
     Build {
@@ -427,6 +436,14 @@ impl PreparedRunSnapshot {
                 if !stopped_on_a_gap {
                     let instance = error.instance_name().map(str::to_owned);
                     refused.push(match &error {
+                        rspice_core::SimulationError::Circuit(text)
+                            if let Some((block, reason)) = refused_nport(&netlist, text) =>
+                        {
+                            EngineRefusalKind::NPort {
+                                message: reason.to_owned(),
+                                instance: block.to_owned(),
+                            }
+                        }
                         rspice_core::SimulationError::Elaboration(elaboration)
                             if elaboration.kind
                                 == rspice_core::ElaborationErrorKind::ConnectRule =>
@@ -440,6 +457,20 @@ impl PreparedRunSnapshot {
             }
         }
     }
+}
+
+/// The S-parameter block of `netlist` a build refusal opens with, and what
+/// it says of it.
+fn refused_nport<'a>(netlist: &Netlist, text: &'a str) -> Option<(&'a str, &'a str)> {
+    let (name, reason) = text.split_once(": ")?;
+    netlist
+        .elements
+        .iter()
+        .any(|element| {
+            matches!(element.kind, ElementKind::NPort { .. })
+                && element.name.eq_ignore_ascii_case(name)
+        })
+        .then_some((name, reason))
 }
 
 /// What one task refuses of a built deck.

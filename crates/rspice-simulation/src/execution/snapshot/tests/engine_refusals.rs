@@ -320,3 +320,43 @@ fn a_boundary_the_connect_rules_cannot_bridge_is_the_builders_refusal() {
     assert!(message.contains("NotThere"), "{message}");
     assert_eq!(instance, &None, "an unknown block is no instance's");
 }
+
+/// A Touchstone file with another number of ports than its block connects is
+/// the block's own refusal, so it is shown on the block. A file that is not
+/// there refuses the run before a deck is built.
+#[test]
+fn a_block_its_touchstone_file_does_not_fit_is_refused_by_its_name() {
+    let folder = std::env::temp_dir().join(format!("rspice-refused-amp-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder for the test's file");
+    std::fs::write(
+        folder.join("refused-amp.s2p"),
+        "# GHz S RI R 50\n1 0 0 1 0 0 0 0 0\n2 0 0 1 0 0 0 0 0\n",
+    )
+    .expect("the test's file");
+    let deck = "block\nV1 a 0 1\nR1 a 0 1k\nR2 b 0 1k\nR3 c 0 1k\nR4 d 0 1k\n\
+         S1 a b c d 0 amp\n.model amp S TSTONEFILE=refused-amp.s2p\n.op\n.end\n";
+    let mut run = parts();
+    run.executable_netlist = deck.to_owned();
+    run.data_files = crate::data_files::PreparedDataFiles::capture(
+        deck,
+        Some(&folder),
+        run.execution_limits,
+        &rspice_core::NoAbort,
+    )
+    .expect("the file is kept with the run");
+    let refusals = PreparedRunSnapshot::new(run)
+        .expect("the deck prepares")
+        .engine_refusals(&rspice_core::NoAbort);
+    let _ = std::fs::remove_dir_all(&folder);
+
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let EngineRefusalKind::NPort { message, instance } = &refusals[0].kind else {
+        panic!("{refusals:?}");
+    };
+    assert!(instance.eq_ignore_ascii_case("S1"), "{instance}");
+    assert_eq!(
+        message,
+        "'refused-amp.s2p' describes 2 ports, so S1 needs 2 or 3 nodes (ports to ground, or \
+         with a shared return); it has 5"
+    );
+}

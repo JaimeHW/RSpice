@@ -175,8 +175,18 @@ pub enum PinLabel {
     /// Inside the body, starting this far in from the terminal: past a mark
     /// drawn at the lead.
     InsideFrom(i32),
+    /// Inside the body and level, centred over the lead of a pin on the
+    /// bottom edge, where [`Self::Inside`] turns the name along the lead.
+    Level,
     /// Not lettered; the body's drawing names the pin.
     Hidden,
+}
+
+/// A name a body letters, and where it is centred.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedTitle {
+    pub text: String,
+    pub at: Point,
 }
 
 /// The body a generated symbol draws.
@@ -217,8 +227,8 @@ pub struct GeneratedSymbol {
     pub labels: Vec<PinLabel>,
     /// What each pin draws besides its lead, parallel to `pins`.
     pub marks: Vec<PinMark>,
-    /// What the body letters at its centre, as a converter's "ADC".
-    pub title: Option<String>,
+    /// What the body letters, as a converter's "ADC".
+    pub title: Option<GeneratedTitle>,
 }
 
 impl GeneratedSymbol {
@@ -325,15 +335,12 @@ impl GeneratedSymbol {
                 }])
                 .collect(),
         };
-        let title = self.title.iter().map(|title| {
-            let (min, max) = self.body_extent;
-            SymbolShape::Text {
-                anchor: Point::new((min.x + max.x) / 2, (min.y + max.y) / 2),
-                text: title.clone(),
-                size: rspice_design_model::symbol_geometry::SymbolTextSize::Normal,
-                align: rspice_design_model::symbol_geometry::SymbolTextAlign::Center,
-                rotation: Default::default(),
-            }
+        let title = self.title.iter().map(|title| SymbolShape::Text {
+            anchor: title.at,
+            text: title.text.clone(),
+            size: rspice_design_model::symbol_geometry::SymbolTextSize::Normal,
+            align: rspice_design_model::symbol_geometry::SymbolTextAlign::Center,
+            rotation: Default::default(),
         });
         body.into_iter()
             .chain(
@@ -431,7 +438,9 @@ impl GeneratedSymbol {
     }
 
     /// Where the cell name goes: on the body's left edge, its letters
-    /// starting a gutter below the lowest terminal or body edge. An amplifier
+    /// starting a gutter below the lowest terminal or body edge. A block with
+    /// one level pin below letters it right of that pin's lead, just under
+    /// the body, where the wire that leaves the pin runs past it. An amplifier
     /// and a MOSFET letter it beside their bodies instead, as
     /// [`Self::amplifier_label_anchors`] and [`Self::mosfet_label_anchors`]
     /// say.
@@ -442,6 +451,16 @@ impl GeneratedSymbol {
             GeneratedBody::Mosfet(_) => return self.mosfet_label_anchors().1,
         }
         let (min, max) = self.body_extent;
+        if let Some(index) = self
+            .labels
+            .iter()
+            .position(|label| *label == PinLabel::Level)
+        {
+            return Point::new(
+                self.pins[index].offset.x + GENERATED_LABEL_GUTTER,
+                max.y + GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT,
+            );
+        }
         let bottom = self
             .pins
             .iter()
@@ -1199,7 +1218,10 @@ fn generate_interface_block(
         ),
         labels,
         marks,
-        title: title.map(str::to_owned),
+        title: title.map(|title| GeneratedTitle {
+            text: title.to_owned(),
+            at: Point::new(0, (top_edge + bottom_edge) / 2),
+        }),
     }
 }
 

@@ -46,7 +46,7 @@ pub fn apply_properties_to_component(
     let sheet = registry.get(component.kind);
     apply_properties_with_sheet(component, properties, sheet)?;
     crate::state::conform_functional_inputs(component)?;
-    rspice_design::schematic::converter_catalog::conform_converter(component)
+    rspice_design::schematic::redrawn_pins::conform(component)
 }
 
 /// Run the same complete schema, expression, numeric-draft, and PWL checks

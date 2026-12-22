@@ -110,18 +110,21 @@ pub fn value_and_parameters(component: &Component) -> String {
         .join(" ")
 }
 
-/// The value an instance of an authored cell symbol shows: its own, else
-/// the cell it places.
-pub fn cell_instance_value(component: &Component) -> &str {
-    if component.value.is_empty() {
+/// The value an instance of an authored cell symbol shows: the Touchstone
+/// file it runs from, or its own value, else the cell it places.
+pub fn cell_instance_value(component: &Component) -> Cow<'_, str> {
+    if let Some(file) = super::nport_catalog::placed_file_name(component) {
+        return Cow::Owned(file);
+    }
+    if !component.value.is_empty() {
+        return Cow::Borrowed(component.value.as_str());
+    }
+    Cow::Borrowed(
         component
             .library_cell
             .as_ref()
-            .map(|binding| binding.cell.as_str())
-            .unwrap_or("")
-    } else {
-        component.value.as_str()
-    }
+            .map_or("", |binding| binding.cell.as_str()),
+    )
 }
 
 fn format_source_label(component: &Component) -> String {

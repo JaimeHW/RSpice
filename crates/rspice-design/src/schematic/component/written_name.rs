@@ -107,7 +107,19 @@ impl Component {
     /// rename paths keep using the written name.
     pub fn engine_element_name(&self) -> String {
         let written = self.written_element_name();
-        match self.kind.element_keyword() {
+        // An S-parameter block with a return per port is a `YLIN` line; one
+        // whose ports share theirs is an `S` line.
+        let pairs = self
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.builtin_nport.as_ref())
+            .is_some_and(|block| block.shape.separate_returns);
+        let keyword = if pairs {
+            Some(super::super::nport_catalog::PAIRS_KEYWORD)
+        } else {
+            self.kind.element_keyword()
+        };
+        match keyword {
             Some(keyword) => format!("{keyword}!{written}"),
             None => written,
         }

@@ -62,6 +62,7 @@ fn project_netlist_source_data(
         model.workspace.content.project.data_root(),
         &model.workspace.content.stimulus_library,
     )
+    .with_model_files(model.model_library_manager.catalog())
 }
 
 /// The configuration catalog the active plan's runs elaborate under, or the

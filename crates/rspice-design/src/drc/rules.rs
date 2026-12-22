@@ -484,7 +484,7 @@ impl DrcViolationType {
                 title: "Refused setting",
                 explanation: "A part's setting is one the part cannot run with, such as an \
                     electronic load's resistance, knee voltage or current limit at or below \
-                    zero. The netlister writes no card for the part, so the run is refused. \
+                    zero, or an S-parameter block without a Touchstone file. The netlister writes no card for the part, so the run is refused. \
                     The property sheet says the same under the field. Correct the setting.",
                 default_severity: DrcSeverity::Error,
                 floor: ENGINE_REFUSES,

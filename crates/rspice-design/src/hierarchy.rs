@@ -32,6 +32,7 @@ use crate::schematic::converter_catalog::validate_converter_binding;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::functional_catalog::validate_builtin_functional_binding;
 use crate::schematic::generated_veriloga_catalog::validate_generated_veriloga_binding;
+use crate::schematic::nport_catalog::validate_nport_binding;
 use crate::schematic::port::PortSpec;
 use rspice_design_model::cell_view::{CellViewRef, DEFAULT_SCHEMATIC_VIEW};
 use rspice_vocabulary::hierarchy_path::{
@@ -929,12 +930,15 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             return node;
         }
 
-        // Functional parts and converters are executable leaves, not project
+        // Functional parts, converters and S-parameter blocks are executable
+        // leaves, not project
         // library masters. Resolve their frozen catalog contract directly so
         // an active configuration cannot turn a valid placement into an
         // unresolved L/C/V reference or silently substitute another view.
         if let Some(binding) = binding
-            && (binding.is_builtin_functional() || binding.is_builtin_converter())
+            && (binding.is_builtin_functional()
+                || binding.is_builtin_converter()
+                || binding.is_builtin_nport())
         {
             self.resolve_leaf(node, requested, binding, instance_path, depth, is_root);
             return node;
@@ -1301,8 +1305,8 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     }
 
     /// Resolve a placement no view search applies to, a leaf: a functional
-    /// part or a converter, which the engine owns, or a part placed from a
-    /// model file, which the run finds there.
+    /// part, a converter or an S-parameter block, which the engine owns, or a
+    /// part placed from a model file, which the run finds there.
     fn resolve_leaf(
         &mut self,
         node: usize,
@@ -1318,6 +1322,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         } else if binding.is_builtin_converter() {
             let invalid = validate_converter_binding(binding).err();
             ("built-in converter", "converter", invalid)
+        } else if binding.is_builtin_nport() {
+            let invalid = validate_nport_binding(binding).err();
+            ("built-in S-parameter block", "nport", invalid)
         } else {
             ("subcircuit of a model file", "spice", None)
         };

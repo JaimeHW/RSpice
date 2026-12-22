@@ -704,7 +704,7 @@ pub(crate) fn instance_attribute_lettering(
                 run(
                     component.value_label_pos,
                     document.value_anchor,
-                    value.to_owned(),
+                    value.into_owned(),
                     sans(size, FontWeight::Regular),
                 )
             })

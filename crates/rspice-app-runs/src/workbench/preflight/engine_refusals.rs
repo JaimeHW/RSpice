@@ -37,6 +37,7 @@ const LOOP_CHECK: &str = "Voltage-source loops";
 const BIN_CHECK: &str = "Model-bin coverage";
 const BUILD_CHECK: &str = "Netlist";
 const CONNECT_CHECK: &str = "Connect rules";
+const NPORT_CHECK: &str = "S-parameter block";
 const TONE_CHECK: &str = "Harmonic-balance tones";
 const QUASI_PERIODIC_TONE_CHECK: &str = "Quasi-periodic tones";
 
@@ -243,6 +244,17 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 remediation: drawing.element(source).1,
             }]
         }
+        EngineRefusalKind::NPort { message, instance } => vec![PreflightIssue {
+            check: NPORT_CHECK.to_owned(),
+            headline: None,
+            observed: format!(
+                "{}. Refused by {refused_by}.",
+                message.trim_end_matches('.')
+            ),
+            required: "Give the block a Touchstone file with as many ports as it connects"
+                .to_owned(),
+            remediation: drawing.element(instance).1,
+        }],
         EngineRefusalKind::Build { message, instance } => {
             let remediation = instance.as_deref().map_or(
                 PreflightRemediation::NetlistSource { line: None },

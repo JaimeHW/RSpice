@@ -117,6 +117,9 @@ pub struct LibraryCellInstance {
     /// A multi-bit converter: the part and the shape its pins are drawn for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_converter: Option<super::converter_catalog::BuiltinConverterInstance>,
+    /// An S-parameter block: the shape its pins are drawn for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_nport: Option<super::nport_catalog::BuiltinNPortInstance>,
 }
 
 /// Frozen catalog identity for a build-time generated Verilog-A placement.
@@ -203,6 +206,7 @@ impl LibraryCellInstance {
             builtin_functional: None,
             generated_veriloga: None,
             builtin_converter: None,
+            builtin_nport: None,
         }
     }
 
@@ -230,8 +234,15 @@ impl LibraryCellInstance {
         self.builtin_converter.is_some()
     }
 
+    pub fn is_builtin_nport(&self) -> bool {
+        self.builtin_nport.is_some()
+    }
+
     pub fn is_executable_builtin(&self) -> bool {
-        self.is_builtin_functional() || self.is_generated_veriloga() || self.is_builtin_converter()
+        self.is_builtin_functional()
+            || self.is_generated_veriloga()
+            || self.is_builtin_converter()
+            || self.is_builtin_nport()
     }
 
     /// The authored artwork a compiled built-in placement draws with.
@@ -288,6 +299,7 @@ impl LibraryCellInstance {
         ports: &[super::port::PortSpec],
     ) -> Option<crate::symbol_generation::GeneratedSymbol> {
         super::converter_catalog::converter_block_symbol(self)
+            .or_else(|| super::nport_catalog::nport_block_symbol(self))
             .or_else(|| super::functional_catalog::functional_block_symbol(self))
             .or_else(|| {
                 super::generated_veriloga_catalog::compact_model_glyph(self)
@@ -836,6 +848,7 @@ impl Component {
     /// Attach a library/cell/view binding to this instance.
     pub fn with_library_cell(mut self, library_cell: LibraryCellInstance) -> Self {
         self.library_cell = Some(library_cell);
+        super::nport_catalog::take_armed_file(&mut self);
         self
     }
 
