@@ -383,23 +383,34 @@ fn exact_checkpoint_does_not_use_the_authored_restart_due_tolerance() {
 }
 
 #[test]
-fn a_stop_too_close_to_a_source_corner_does_not_publish_the_corner() {
+fn a_checkpoint_at_a_source_corner_allows_only_one_ulp_of_roundoff() {
     let deck =
         Netlist::parse("* jump\nV1 a 0 PWL(0 0 1n 0 1n 1 2n 1)\nR1 a 0 1k\n.tran 10p 2n\n.end")
             .unwrap();
-    let stop = 1.0e-9_f64.next_down();
+    let engine = Engine::default();
+    let run = |stop, sink: &mut VecSink| {
+        engine.run_tran_checkpointed_at_into_sink_with_startup_mode_and_abort(
+            &deck,
+            (2e-9, 10e-12),
+            stop,
+            TransientStartupMode::OperatingPoint,
+            &NoAbort,
+            sink,
+        )
+    };
+    let corner = 1.0e-9_f64;
+    for stop in [corner, corner.next_down()] {
+        let mut sink = VecSink::new();
+        let (_, end) = run(stop, &mut sink).unwrap();
+        assert_eq!(end.into_checkpoint().unwrap().time, corner);
+        assert_eq!(sink.x().last(), Some(&corner));
+    }
+
+    // Two ULPs still fall inside the merge tolerance. Refuse this wider
+    // collision before solving or exposing the later source event.
+    let stop = corner.next_down().next_down();
     let mut sink = VecSink::new();
-    let result = Engine::default().run_tran_checkpointed_at_into_sink_with_startup_mode_and_abort(
-        &deck,
-        (2e-9, 10e-12),
-        stop,
-        TransientStartupMode::OperatingPoint,
-        &NoAbort,
-        &mut sink,
-    );
-    // The two clocks are closer than the breakpoint merge tolerance.
-    // Refuse the stop before solving or exposing the later source event.
-    let error = result.expect_err("the clocks cannot be separated");
+    let error = run(stop, &mut sink).expect_err("the clocks cannot be separated");
     assert!(
         error
             .to_string()

@@ -1647,6 +1647,7 @@ impl Engine {
         breakpoints: &mut BreakpointManager,
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
+        checkpoint_stop: Option<&mut Value>,
     ) -> Result<(), crate::engine::SimulationError> {
         let BreakpointWindow {
             tstop,
@@ -1666,6 +1667,17 @@ impl Engine {
             max_points,
             SourceBreakpointGeometry::Authored,
         )?;
+
+        // A decimal stop and a corner computed by adding intervals can
+        // round to adjacent clocks (e.g. 3 ns and 2 ns + 1 ns). Preserve
+        // the source clock at this seam. Resolve it before collecting
+        // device, expression and user events, which cannot extend the stop.
+        if let Some(stop) = checkpoint_stop {
+            let source = breakpoints.snap_to_breakpoint(*stop);
+            if source == stop.next_up() && source < tstop {
+                *stop = source;
+            }
+        }
 
         // The default dialect solves a landing on a behavioral expression's
         // own clock at order one (`BreakpointLanding::ExpressionClock`), so
@@ -2483,6 +2495,7 @@ mod tests {
             &mut breakpoints,
             &crate::abort_signal::NoAbort,
             usize::MAX,
+            None,
         )
         .expect("bounded source breakpoint collection");
 

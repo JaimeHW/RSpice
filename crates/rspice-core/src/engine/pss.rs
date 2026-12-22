@@ -5645,6 +5645,7 @@ impl Engine {
                 &mut breakpoints,
                 abort,
                 self.config.resource_limits.max_result_values,
+                None,
             )?;
         }
         let mut lte_estimator = LteEstimator::with_tolerances_and_reference(

@@ -6241,12 +6241,15 @@ impl Engine {
             tstep_hint: source_step_hint,
             rules: circuit.independent_source_rules(self.config.spice_dialect),
         };
+        let mut checkpoint_stop =
+            state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
         Self::collect_transient_source_breakpoints(
             &circuit,
             source_window,
             &mut breakpoints,
             abort,
             self.config.resource_limits.max_result_values,
+            checkpoint_stop.as_mut(),
         )?;
         // The sources' own corners, apart from every other stop the run makes
         // (the stop time, user and capture times, model events): an
@@ -6298,8 +6301,6 @@ impl Engine {
         // A live state capture changes the solver grid by design. For a
         // checkpoint interruption first let the controller propose its own
         // step, including any earlier source, device or transport landing.
-        let checkpoint_stop =
-            state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
         if let Some(capture) = state_capture
             && checkpoint_stop.is_none()
         {

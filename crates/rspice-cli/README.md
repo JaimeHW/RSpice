@@ -852,9 +852,10 @@ original step sequence if the adaptive solver lands on `--tran-stop` naturally.
 If a proposed step would pass that time, the solver forces a landing before
 trying the longer step. The grid can then differ even when an uninterrupted
 run would have rejected the longer step and retried at the requested time.
-If a nearby breakpoint prevents a separate landing, the solver refuses the
-checkpoint before stepping past it. Extending past the deck's stop also
-uses a new step sequence.
+When an independent source corner lies one floating-point step above
+`--tran-stop`, both segments use the source's exact time. If a wider gap
+still prevents a separate landing, the solver refuses the checkpoint before
+stepping past it. Extending past the deck's stop also uses a new step sequence.
 
 For XSPICE restarts, keep the same build, circuit, models and simulation
 settings. A supported event network restores the driver and node values,
