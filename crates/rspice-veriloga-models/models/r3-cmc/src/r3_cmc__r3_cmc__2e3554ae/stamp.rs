@@ -1866,12 +1866,16 @@ impl Instance {
         let row_charge_0 = (GF) + (GG);
         let row_current_0 = ddt(0, row_charge_0);
         let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
+        let row_partial_0_1 = (GY) + (HB);
+        let row_partial_0_3 = (GZ) + (HC);
+        let row_partial_0_4 = (HA);
+        let row_partial_0_5 = (HD);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(1),
             None,
             multiplicity * (row_current_0),
             [1, 3, 4, 5],
-            [ddt_scaled(0, row_current_0, row_scale_0, (GY) + (HB)), ddt_scaled(0, row_current_0, row_scale_0, (GZ) + (HC)), ddt_scaled(0, row_current_0, row_scale_0, (HA)), ddt_scaled(0, row_current_0, row_scale_0, (HD))],
+            [ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_1), ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_3), ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_4), ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_5)],
             [],
             [],
             multiplicity,
@@ -1879,12 +1883,13 @@ impl Instance {
         let row_charge_1 = (GH);
         let row_current_1 = ddt(1, row_charge_1);
         let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
+        let row_partial_1_3 = (HE);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(3),
             None,
             multiplicity * (row_current_1),
             [3],
-            [ddt_scaled(1, row_current_1, row_scale_1, (HE))],
+            [ddt_scaled(1, row_current_1, row_scale_1, row_partial_1_3)],
             [],
             [],
             multiplicity,
@@ -1892,12 +1897,15 @@ impl Instance {
         let row_charge_2 = -(GF);
         let row_current_2 = ddt(2, row_charge_2);
         let row_scale_2 = ddt_derivative(2, row_current_2, 1.0);
+        let row_partial_2_1 = -(GY);
+        let row_partial_2_3 = -(GZ);
+        let row_partial_2_4 = -(HA);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(4),
             None,
             multiplicity * (row_current_2),
             [1, 3, 4],
-            [ddt_scaled(2, row_current_2, row_scale_2, -(GY)), ddt_scaled(2, row_current_2, row_scale_2, -(GZ)), ddt_scaled(2, row_current_2, row_scale_2, -(HA))],
+            [ddt_scaled(2, row_current_2, row_scale_2, row_partial_2_1), ddt_scaled(2, row_current_2, row_scale_2, row_partial_2_3), ddt_scaled(2, row_current_2, row_scale_2, row_partial_2_4)],
             [],
             [],
             multiplicity,
@@ -1905,16 +1913,28 @@ impl Instance {
         let row_charge_3 = -(GG);
         let row_current_3 = ddt(3, row_charge_3);
         let row_scale_3 = ddt_derivative(3, row_current_3, 1.0);
+        let row_partial_3_1 = -(HB);
+        let row_partial_3_3 = -(HC);
+        let row_partial_3_5 = -(HD);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(5),
             None,
             multiplicity * (row_current_3),
             [1, 3, 5],
-            [ddt_scaled(3, row_current_3, row_scale_3, -(HB)), ddt_scaled(3, row_current_3, row_scale_3, -(HC)), ddt_scaled(3, row_current_3, row_scale_3, -(HD))],
+            [ddt_scaled(3, row_current_3, row_scale_3, row_partial_3_1), ddt_scaled(3, row_current_3, row_scale_3, row_partial_3_3), ddt_scaled(3, row_current_3, row_scale_3, row_partial_3_5)],
             [],
             [],
             multiplicity,
         );
+        if ctx.integration_operators_enabled() {
+            self.charge_balance.record_load(
+                self.ddt_coefficients.active && !ctx.evaluation_failed(),
+                &self.stamp_state.ddt_current,
+                &self.stamp_state.ddt_candidate_valid,
+                &[row_partial_0_1, row_partial_0_3, row_partial_0_4, row_partial_0_5, row_partial_1_3, row_partial_2_1, row_partial_2_3, row_partial_2_4, row_partial_3_1, row_partial_3_3, row_partial_3_5],
+                &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7])],
+            );
+        }
         self.canonical_reactive[0] = CR;
         self.canonical_reactive[1] = CS;
         self.canonical_reactive[2] = CT;

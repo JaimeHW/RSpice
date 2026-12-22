@@ -373,6 +373,7 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 4]>,
 	pub(crate) event_state_candidate: Box<[f64; 4]>,
 	pub(crate) canonical_reactive: Box<[f64; 39]>,
+	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 12]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
 	pub(crate) canonical_staged: Box<[f64; 93]>,
@@ -401,6 +402,7 @@ impl Clone for Instance {
 			event_state_accepted: self.event_state_accepted.clone(),
 			event_state_candidate: self.event_state_candidate.clone(),
 			canonical_reactive: self.canonical_reactive.clone(),
+			charge_balance: self.charge_balance.clone(),
 			canonical_output_record: self.canonical_output_record.clone(),
 			canonical_model_values: self.canonical_model_values.clone(),
 			canonical_staged: self.canonical_staged.clone(),
@@ -571,6 +573,7 @@ impl Instance {
 			event_state_accepted: boxed_zero_f64_array(),
 			event_state_candidate: boxed_zero_f64_array(),
 			canonical_reactive: boxed_zero_f64_array(),
+			charge_balance: Default::default(),
 			canonical_output_record: boxed_zero_f64_array(),
 			canonical_model_values: None,
 			canonical_staged: boxed_zero_f64_array(),
@@ -1137,6 +1140,23 @@ impl Instance {
 		if ctx.evaluation_failed() { return Err("analysis continuation context has a pending evaluation error".into()); }
 		self.restore_persistent_state(state)?;
 		Ok(())
+	}
+
+	/// What the last loads found of each charge.
+	pub fn charge_balance_mut(&mut self) -> Option<&mut rspice_veriloga_runtime::ChargeBalance> {
+		Some(&mut self.charge_balance)
+	}
+
+	/// Keep the charges the solved balance held in place of those evaluated at the solution.
+	pub fn settle_solved_charges(&mut self) {
+		let scale = self.ddt_coefficients.derivative_scale;
+		let state = &mut *self.stamp_state;
+		self.charge_balance.settle_places(&[(0, 3), (0, 5), (0, 8), (0, 11), (1, 3), (1, 5), (1, 8), (1, 11), (2, 3), (3, 3), (3, 4), (3, 6), (4, 3), (4, 5), (4, 7), (4, 8), (4, 10), (4, 17), (5, 3), (5, 4), (5, 6), (6, 3), (6, 5), (6, 7), (6, 17), (7, 3), (7, 5), (7, 8), (7, 12), (8, 3), (8, 5), (8, 8), (8, 10), (9, 11), (9, 14), (10, 3), (10, 8), (10, 12), (11, 11), (11, 14), (12, 15), (13, 23), (14, 24), (15, 26), (16, 28), (17, 30)], |slot, excess| {
+			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
+				state.ddt_current[slot] += excess;
+				state.ddt_derivative_current[slot] += scale * excess;
+			}
+		});
 	}
 
 }

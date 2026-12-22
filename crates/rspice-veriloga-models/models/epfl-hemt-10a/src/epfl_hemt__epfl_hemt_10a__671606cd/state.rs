@@ -316,6 +316,7 @@ pub struct Instance {
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) canonical_reactive: Box<[f64; 13]>,
+	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 }
 
 impl Clone for Instance {
@@ -335,6 +336,7 @@ impl Clone for Instance {
 			timestep: self.timestep,
 			ddt_coefficients: self.ddt_coefficients,
 			canonical_reactive: self.canonical_reactive.clone(),
+			charge_balance: self.charge_balance.clone(),
 		}
 	}
 }
@@ -443,6 +445,7 @@ impl Instance {
 			timestep: 0.0,
 			ddt_coefficients: GeneratedDdtCoefficients::inactive(),
 			canonical_reactive: boxed_zero_f64_array(),
+			charge_balance: Default::default(),
 		};
 		instance.apply_parameters(assignments)?;
 		Ok(instance)
@@ -962,6 +965,23 @@ impl Instance {
 		if ctx.evaluation_failed() { return Err("analysis continuation context has a pending evaluation error".into()); }
 		self.restore_persistent_state(state)?;
 		Ok(())
+	}
+
+	/// What the last loads found of each charge.
+	pub fn charge_balance_mut(&mut self) -> Option<&mut rspice_veriloga_runtime::ChargeBalance> {
+		Some(&mut self.charge_balance)
+	}
+
+	/// Keep the charges the solved balance held in place of those evaluated at the solution.
+	pub fn settle_solved_charges(&mut self) {
+		let scale = self.ddt_coefficients.derivative_scale;
+		let state = &mut *self.stamp_state;
+		self.charge_balance.settle_places(&[(0, 4)], |slot, excess| {
+			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
+				state.ddt_current[slot] += excess;
+				state.ddt_derivative_current[slot] += scale * excess;
+			}
+		});
 	}
 
 }

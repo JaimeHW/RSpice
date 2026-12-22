@@ -56,6 +56,11 @@ impl Instance {
                 0.0
             }
         };
+        let site_charge_partials: [std::cell::Cell<f64>; 132] = std::array::from_fn(|_| std::cell::Cell::new(0.0));
+        let ddt_recorded_derivative = |slot: usize, place: usize, primal: f64, input: f64| -> f64 {
+            site_charge_partials[place].set(input);
+            ddt_derivative(slot, primal, input)
+        };
 		let C=0f64;let A=1f64;let QM=0.01f64;let OQT=port_connected[4] as u8 as f64;
 		let EST=parameters[31];let BFU=parameters[32];let OQY=0f64;let DIY=parameters[34];
 		let AWF=parameters[149];let HY=node_potentials[7];let GQ=node_potentials[8];
@@ -480,7 +485,7 @@ impl Instance {
 		}
 		let XCT=USY* ESY;let ORT=C+(ESY*(ORR-A));
 		let DJC=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(0, DA, 0.0), None => ddt(0, DA) };
-		let XCU=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, DC, 0.0, 5u32), None => ddt_derivative(0,DJC,DC) };
+		let XCU=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, DC, 0.0, 5u32), None => ddt_recorded_derivative(0,0,DJC,DC) };
 		let AADM=DC* (ctx.checked_derivative_value(DJC, 1f64));let XCV=(XCU* AIV)* M;
 		let AAFZ=(AADM* AIV)* M;let ESZ=0f64+(-(AIV*DJC));
 		let ORV;
@@ -686,7 +691,7 @@ impl Instance {
 		OTI=C;UUG=XCE;
 		}
 		let DJF=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(1, DA, 0.0), None => ddt(1, DA) };
-		let XCF=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(1, DC, 0.0, 5u32), None => ddt_derivative(1,DJF,DC) };
+		let XCF=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(1, DC, 0.0, 5u32), None => ddt_recorded_derivative(1,1,DJF,DC) };
 		let AADF=DC* (ctx.checked_derivative_value(DJF, 1f64));
 		let OTJ=(ctx.checked_derivative_value(ETO, OTI))+(-(DJE*DJF));
 		let AADG=L3([0.0,0.0,((AADF* DJE)* M)]);let LHA=UUG+ L3([0.0,0.0,((XCF* DJE)* M)]);
@@ -709,7 +714,7 @@ impl Instance {
 		OTN=C;UUI=XCI;
 		}
 		let DJH=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(2, EE, 0.0), None => ddt(2, EE) };
-		let XCJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(2, GD, 0.0, 6u32), None => ddt_derivative(2,DJH,GD) };
+		let XCJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(2, GD, 0.0, 6u32), None => ddt_recorded_derivative(2,2,DJH,GD) };
 		let AADH=GD* (ctx.checked_derivative_value(DJH, 1f64));
 		let OTO=(ctx.checked_derivative_value(ETR, OTN))+(-(DJG*DJH));
 		let AADI=L3([0.0,0.0,((AADH* DJG)* M)]);let LHC=UUI+ L3([0.0,0.0,((XCJ* DJG)* M)]);
@@ -808,7 +813,7 @@ impl Instance {
 		OUC=C;LBX=XBV;
 		}
 		let BFZ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(3, DA, 0.0), None => ddt(3, DA) };
-		let XBW=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(3, DC, 0.0, 5u32), None => ddt_derivative(3,BFZ,DC) };
+		let XBW=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(3, DC, 0.0, 5u32), None => ddt_recorded_derivative(3,3,BFZ,DC) };
 		let AADA=DC* (ctx.checked_derivative_value(BFZ, 1f64));let LGV=XBS* BFZ;
 		let AADB=L3([0.0,0.0,(AADA* DJL)]);let AADC=OPU+ AADB;
 		let LGW=(L3([LGV[0],LGV[1],0.0])+ L3([0.0,0.0,(XBW* DJL)]))* M;let OPV=AADC* M;
@@ -882,7 +887,7 @@ impl Instance {
 		let XBF=(LGC).product_sum_div(B,(((((LGC/ EUQ)* EUR)* EUO)).product_div((-DJN),EUS)),(-EUT),DJN);
 		let OUO=C+EUT;
 		let DJO=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(4, AWK, 0.0), None => ddt(4, AWK) };
-		let XBG=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(4, AOL, 0.0, 12u32), None => ddt_derivative(4,DJO,AOL) };
+		let XBG=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(4, AOL, 0.0, 12u32), None => ddt_recorded_derivative(4,4,DJO,AOL) };
 		let AACW=AOL* (ctx.checked_derivative_value(DJO, 1f64));let AACX=(AACW* AIV)+ AIT;
 		let XBH=((XBG* AIV)+ (AOL* BGA))* M;let AAGA=AACX* M;let OUP=0f64+(-((AIV*DJO)+(BGA*AWK)));
 		let EUU=HD-BI;let EUV=EUU.abs();
@@ -892,7 +897,7 @@ impl Instance {
 		let XBI=(LGD).product_sum_div(B,(((((LGD/ EUY)* EUZ)* EUW)).product_div((-DJP),EVA)),(-EVB),DJP);
 		let OUR=C+EVB;
 		let DJR=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(5, AWL, 0.0), None => ddt(5, AWL) };
-		let XBJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(5, AOM, 0.0, 14u32), None => ddt_derivative(5,DJR,AOM) };
+		let XBJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(5, AOM, 0.0, 14u32), None => ddt_recorded_derivative(5,5,DJR,AOM) };
 		let AACY=AOM* (ctx.checked_derivative_value(DJR, 1f64));let AACZ=(AACY* DJQ)+ AIU;
 		let XBK=((XBJ* DJQ)+ (AOM* BGA))* M;let AAGB=AACZ* M;let OUS=0f64+(-((DJQ*DJR)+(BGA*AWL)));
 		let BGB=AWK-EUN;let LGE=L3([0.0,0.0,AOL])- L3([EIC[0],EIC[1],0.0]);let LGF=LGE* BGB;
@@ -978,7 +983,7 @@ impl Instance {
 		OVE=C;UWA=AOU;
 		}
 		let DJU=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(6, DA, 0.0), None => ddt(6, DA) };
-		let XAO=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(6, DC, 0.0, 5u32), None => ddt_derivative(6,DJU,DC) };
+		let XAO=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(6, DC, 0.0, 5u32), None => ddt_recorded_derivative(6,6,DJU,DC) };
 		let AACQ=DC* (ctx.checked_derivative_value(DJU, 1f64));
 		let OVF=(ctx.checked_derivative_value(EWM, OVE))+(-(AIY*DJU));
 		let AACR=L5([0.0,0.0,0.0,0.0,((AACQ* AIY)* M)]);
@@ -1013,7 +1018,7 @@ impl Instance {
 		OVK=C;UWC=BEF;
 		}
 		let DJV=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(7, EE, 0.0), None => ddt(7, EE) };
-		let XAT=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(7, GD, 0.0, 6u32), None => ddt_derivative(7,DJV,GD) };
+		let XAT=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(7, GD, 0.0, 6u32), None => ddt_recorded_derivative(7,7,DJV,GD) };
 		let AACT=GD* (ctx.checked_derivative_value(DJV, 1f64));
 		let OVL=(ctx.checked_derivative_value(EXF, OVK))+(-(AIZ*DJV));
 		let AACU=L5([0.0,0.0,0.0,0.0,((AACT* AIZ)* M)]);
@@ -15529,7 +15534,7 @@ impl Instance {
 		TSZ=C;LEB=BH;
 		}
 		let EEG=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(8, KPP, 0.0), None => ddt(8, KPP) };
-		let ZUA=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(8, (EGA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 15u32][i]), None => ddt_derivative(8,EEG,(EGA)[i]) }));
+		let ZUA=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(8, (EGA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 15u32][i]), None => ddt_recorded_derivative(8,[8, 9, 10, 11, 12, 13, 14][i],EEG,(EGA)[i]) }));
 		let AADP=EGA* (ctx.checked_derivative_value(EEG, 1f64));let NOS=ZUA* AD;let OPW=AADP* AD;
 		let TTA=(ctx.checked_derivative_value(BTL, TSZ))+(AD*EEG);
 		let AADQ=L13([0.0,0.0,OPW[0],OPW[1],OPW[2],0.0,0.0,OPW[3],OPW[4],OPW[5],0.0,0.0,OPW[6]]);
@@ -15671,7 +15676,7 @@ impl Instance {
 		TTV=C;LEC=BH;
 		}
 		let EEJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(9, KPQ, 0.0), None => ddt(9, KPQ) };
-		let ZUK=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(9, (EGG)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_derivative(9,EEJ,(EGG)[i]) }));
+		let ZUK=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(9, (EGG)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_recorded_derivative(9,[15, 16, 17, 18, 19, 20, 21][i],EEJ,(EGG)[i]) }));
 		let AADS=EGG* (ctx.checked_derivative_value(EEJ, 1f64));let NOY=(ZUK* AD)* M;
 		let OPX=(AADS* AD)* M;let BTO=(ctx.checked_derivative_value(BTN, TTV))+(-(AD*EEJ));
 		let AADT=L13([0.0,0.0,OPX[0],OPX[1],OPX[2],0.0,0.0,OPX[3],OPX[4],OPX[5],0.0,0.0,OPX[6]]);
@@ -15695,7 +15700,7 @@ impl Instance {
 		TTY=C;WTY=AQR;AABV=AWE;
 		}
 		let EEK=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(10, AAD, 0.0), None => ddt(10, AAD) };
-		let ZUP=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(10, (QW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_derivative(10,EEK,(QW)[i]) }));
+		let ZUP=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(10, (QW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_recorded_derivative(10,[22, 23, 24, 25, 26, 27, 28][i],EEK,(QW)[i]) }));
 		let AADX=QW* (ctx.checked_derivative_value(EEK, 1f64));let NPB=(ZUP* AD)* QQ;
 		let OPY=(AADX* AD)* QQ;let TTZ=(ctx.checked_derivative_value(BTO, TTY))+((AD*EEK)*QQ);
 		let AADY=L13([0.0,0.0,OPY[0],OPY[1],OPY[2],0.0,0.0,OPY[3],OPY[4],OPY[5],0.0,0.0,OPY[6]]);
@@ -15712,7 +15717,7 @@ impl Instance {
 		TUB=C;WTZ=AQR;AABW=AWE;
 		}
 		let EEL=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(11, AAD, 0.0), None => ddt(11, AAD) };
-		let ZUL=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(11, (QW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_derivative(11,EEL,(QW)[i]) }));
+		let ZUL=L7(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(11, (QW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32][i]), None => ddt_recorded_derivative(11,[29, 30, 31, 32, 33, 34, 35][i],EEL,(QW)[i]) }));
 		let AADU=QW* (ctx.checked_derivative_value(EEL, 1f64));let NPA=ZUL* AD;let OPZ=AADU* AD;
 		let TUC=(ctx.checked_derivative_value(BTO, TUB))+(AD*EEL);
 		let AADV=L13([0.0,0.0,OPZ[0],OPZ[1],OPZ[2],0.0,0.0,OPZ[3],OPZ[4],OPZ[5],0.0,0.0,OPZ[6]]);
@@ -15851,7 +15856,7 @@ impl Instance {
 		TUT=C;LED=APW;OLA=DIX;
 		}
 		let EEO=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(12, KPR, 0.0), None => ddt(12, KPR) };
-		let ZUX=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(12, (EGL)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 15u32, 16u32][i]), None => ddt_derivative(12,EEO,(EGL)[i]) }));
+		let ZUX=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(12, (EGL)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 15u32, 16u32][i]), None => ddt_recorded_derivative(12,[36, 37, 38, 39, 40, 41, 42, 43][i],EEO,(EGL)[i]) }));
 		let AAEB=EGL* (ctx.checked_derivative_value(EEO, 1f64));let NPF=ZUX* AD;let OQA=AAEB* AD;
 		let TUU=(ctx.checked_derivative_value(BTQ, TUT))+(AD*EEO);
 		let AAEC=L14([0.0,0.0,OQA[0],OQA[1],OQA[2],0.0,0.0,OQA[3],OQA[4],OQA[5],0.0,0.0,OQA[6],OQA[7]]);
@@ -15991,7 +15996,7 @@ impl Instance {
 		TVM=C;LEE=AQR;OLB=AWE;
 		}
 		let EER=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(13, KPS, 0.0), None => ddt(13, KPS) };
-		let ZVL=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(13, (EGQ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_derivative(13,EER,(EGQ)[i]) }));
+		let ZVL=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(13, (EGQ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_recorded_derivative(13,[44, 45, 46, 47, 48, 49, 50, 51][i],EER,(EGQ)[i]) }));
 		let AAEG=EGQ* (ctx.checked_derivative_value(EER, 1f64));let NPH=(ZVL* AD)* M;
 		let OQB=(AAEG* AD)* M;let BTT=(ctx.checked_derivative_value(BTS, TVM))+(-(AD*EER));
 		let AAEH=L14([0.0,0.0,OQB[0],OQB[1],OQB[2],0.0,0.0,OQB[3],OQB[4],OQB[5],0.0,0.0,OQB[6],OQB[7]]);
@@ -16016,7 +16021,7 @@ impl Instance {
 		TVP=C;WVT=BEW;AACA=ESR;
 		}
 		let EES=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(14, AAF, 0.0), None => ddt(14, AAF) };
-		let ZVQ=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(14, (QY)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_derivative(14,EES,(QY)[i]) }));
+		let ZVQ=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(14, (QY)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_recorded_derivative(14,[52, 53, 54, 55, 56, 57, 58, 59][i],EES,(QY)[i]) }));
 		let AAEL=QY* (ctx.checked_derivative_value(EES, 1f64));let NPK=(ZVQ* AD)* QS;
 		let OQC=(AAEL* AD)* QS;let TVQ=(ctx.checked_derivative_value(BTT, TVP))+((AD*EES)*QS);
 		let AAEM=L14([0.0,0.0,OQC[0],OQC[1],OQC[2],0.0,0.0,OQC[3],OQC[4],OQC[5],0.0,0.0,OQC[6],OQC[7]]);
@@ -16033,7 +16038,7 @@ impl Instance {
 		TVS=C;WVU=BEW;AACB=ESR;
 		}
 		let EET=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(15, AAF, 0.0), None => ddt(15, AAF) };
-		let ZVM=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(15, (QY)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_derivative(15,EET,(QY)[i]) }));
+		let ZVM=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(15, (QY)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 19u32, 20u32][i]), None => ddt_recorded_derivative(15,[60, 61, 62, 63, 64, 65, 66, 67][i],EET,(QY)[i]) }));
 		let AAEI=QY* (ctx.checked_derivative_value(EET, 1f64));let NPJ=ZVM* AD;let OQD=AAEI* AD;
 		let TVT=(ctx.checked_derivative_value(BTT, TVS))+(AD*EET);
 		let AAEJ=L14([0.0,0.0,OQD[0],OQD[1],OQD[2],0.0,0.0,OQD[3],OQD[4],OQD[5],0.0,0.0,OQD[6],OQD[7]]);
@@ -16173,7 +16178,7 @@ impl Instance {
 		TWK=C;LEF=ARN;OLC=AAGC;
 		}
 		let EEW=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(16, KPT, 0.0), None => ddt(16, KPT) };
-		let ZVY=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(16, (EGW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 16u32, 17u32][i]), None => ddt_derivative(16,EEW,(EGW)[i]) }));
+		let ZVY=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(16, (EGW)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 16u32, 17u32][i]), None => ddt_recorded_derivative(16,[68, 69, 70, 71, 72, 73, 74, 75][i],EEW,(EGW)[i]) }));
 		let AAEQ=EGW* (ctx.checked_derivative_value(EEW, 1f64));let NPO=ZVY* AD;let OQE=AAEQ* AD;
 		let TWL=(ctx.checked_derivative_value(BTV, TWK))+(AD*EEW);
 		let AAER=L15([0.0,0.0,OQE[0],OQE[1],OQE[2],0.0,0.0,OQE[3],OQE[4],OQE[5],0.0,0.0,0.0,OQE[6],OQE[7]]);
@@ -16313,7 +16318,7 @@ impl Instance {
 		TXD=C;LEG=BEW;OLD=ESR;
 		}
 		let EEZ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(17, KPU, 0.0), None => ddt(17, KPU) };
-		let ZWI=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(17, (EHB)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_derivative(17,EEZ,(EHB)[i]) }));
+		let ZWI=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(17, (EHB)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_recorded_derivative(17,[76, 77, 78, 79, 80, 81, 82, 83][i],EEZ,(EHB)[i]) }));
 		let AAEV=EHB* (ctx.checked_derivative_value(EEZ, 1f64));let NPU=(ZWI* AD)* M;
 		let OQF=(AAEV* AD)* M;let BTY=(ctx.checked_derivative_value(BTX, TXD))+(-(AD*EEZ));
 		let AAEW=L15([0.0,0.0,OQF[0],OQF[1],OQF[2],0.0,0.0,OQF[3],OQF[4],OQF[5],0.0,0.0,0.0,OQF[6],OQF[7]]);
@@ -16338,7 +16343,7 @@ impl Instance {
 		TXG=C;WXO=ESH;AACF=ESS;
 		}
 		let EFA=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(18, AAH, 0.0), None => ddt(18, AAH) };
-		let ZWN=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(18, (QZ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_derivative(18,EFA,(QZ)[i]) }));
+		let ZWN=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(18, (QZ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_recorded_derivative(18,[84, 85, 86, 87, 88, 89, 90, 91][i],EFA,(QZ)[i]) }));
 		let AAFA=QZ* (ctx.checked_derivative_value(EFA, 1f64));let NPX=(ZWN* AD)* QT;
 		let OQG=(AAFA* AD)* QT;let TXH=(ctx.checked_derivative_value(BTY, TXG))+((AD*EFA)*QT);
 		let AAFB=L15([0.0,0.0,OQG[0],OQG[1],OQG[2],0.0,0.0,OQG[3],OQG[4],OQG[5],0.0,0.0,0.0,OQG[6],OQG[7]]);
@@ -16355,7 +16360,7 @@ impl Instance {
 		TXJ=C;WXP=ESH;AACG=ESS;
 		}
 		let EFB=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(19, AAH, 0.0), None => ddt(19, AAH) };
-		let ZWJ=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(19, (QZ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_derivative(19,EFB,(QZ)[i]) }));
+		let ZWJ=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(19, (QZ)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 20u32, 21u32][i]), None => ddt_recorded_derivative(19,[92, 93, 94, 95, 96, 97, 98, 99][i],EFB,(QZ)[i]) }));
 		let AAEX=QZ* (ctx.checked_derivative_value(EFB, 1f64));let NPW=ZWJ* AD;let OQH=AAEX* AD;
 		let TXK=(ctx.checked_derivative_value(BTY, TXJ))+(AD*EFB);
 		let AAEY=L15([0.0,0.0,OQH[0],OQH[1],OQH[2],0.0,0.0,OQH[3],OQH[4],OQH[5],0.0,0.0,0.0,OQH[6],OQH[7]]);
@@ -16495,7 +16500,7 @@ impl Instance {
 		TYB=C;LEH=ZWV;OLE=AAGD;
 		}
 		let EFE=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(20, KPV, 0.0), None => ddt(20, KPV) };
-		let ZWW=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(20, (EHH)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 17u32, 18u32][i]), None => ddt_derivative(20,EFE,(EHH)[i]) }));
+		let ZWW=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(20, (EHH)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 17u32, 18u32][i]), None => ddt_recorded_derivative(20,[100, 101, 102, 103, 104, 105, 106, 107][i],EFE,(EHH)[i]) }));
 		let AAFF=EHH* (ctx.checked_derivative_value(EFE, 1f64));let NQB=ZWW* AD;let OQI=AAFF* AD;
 		let TYC=(ctx.checked_derivative_value(BUA, TYB))+(AD*EFE);
 		let AAFG=L16([0.0,0.0,OQI[0],OQI[1],OQI[2],0.0,0.0,OQI[3],OQI[4],OQI[5],0.0,0.0,0.0,0.0,OQI[6],OQI[7]]);
@@ -16665,7 +16670,7 @@ impl Instance {
 		TZE=C;LEI=ESH;OLF=ESS;
 		}
 		let EFH=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(21, KPW, 0.0), None => ddt(21, KPW) };
-		let ZXG=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(21, (EHM)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_derivative(21,EFH,(EHM)[i]) }));
+		let ZXG=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(21, (EHM)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_recorded_derivative(21,[108, 109, 110, 111, 112, 113, 114, 115][i],EFH,(EHM)[i]) }));
 		let AAFK=EHM* (ctx.checked_derivative_value(EFH, 1f64));let NQH=(ZXG* AD)* M;
 		let OQJ=(AAFK* AD)* M;let BUE=(ctx.checked_derivative_value(BUD, TZE))+(-(AD*EFH));
 		let AAFL=L16([0.0,0.0,OQJ[0],OQJ[1],OQJ[2],0.0,0.0,OQJ[3],OQJ[4],OQJ[5],0.0,0.0,0.0,0.0,OQJ[6],OQJ[7]]);
@@ -16690,7 +16695,7 @@ impl Instance {
 		TZH=C;WZP=NQJ;AACK=OQK;
 		}
 		let EFI=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(22, AAJ, 0.0), None => ddt(22, AAJ) };
-		let ZXL=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(22, (RA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_derivative(22,EFI,(RA)[i]) }));
+		let ZXL=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(22, (RA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_recorded_derivative(22,[116, 117, 118, 119, 120, 121, 122, 123][i],EFI,(RA)[i]) }));
 		let AAFP=RA* (ctx.checked_derivative_value(EFI, 1f64));let NQL=(ZXL* AD)* QU;
 		let OQL=(AAFP* AD)* QU;let TZI=(ctx.checked_derivative_value(BUE, TZH))+((AD*EFI)*QU);
 		let AAFQ=L16([0.0,0.0,OQL[0],OQL[1],OQL[2],0.0,0.0,OQL[3],OQL[4],OQL[5],0.0,0.0,0.0,0.0,OQL[6],OQL[7]]);
@@ -16707,7 +16712,7 @@ impl Instance {
 		TZK=C;WZQ=NQJ;AACL=OQK;
 		}
 		let EFJ=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(23, AAJ, 0.0), None => ddt(23, AAJ) };
-		let ZXH=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(23, (RA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_derivative(23,EFJ,(RA)[i]) }));
+		let ZXH=L8(std::array::from_fn(|i| match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(23, (RA)[i], 0.0, [2u32, 3u32, 4u32, 7u32, 8u32, 9u32, 21u32, 22u32][i]), None => ddt_recorded_derivative(23,[124, 125, 126, 127, 128, 129, 130, 131][i],EFJ,(RA)[i]) }));
 		let AAFM=RA* (ctx.checked_derivative_value(EFJ, 1f64));let NQK=ZXH* AD;let OQM=AAFM* AD;
 		let TZL=(ctx.checked_derivative_value(BUE, TZK))+(AD*EFJ);
 		let AAFN=L16([0.0,0.0,OQM[0],OQM[1],OQM[2],0.0,0.0,OQM[3],OQM[4],OQM[5],0.0,0.0,0.0,0.0,OQM[6],OQM[7]]);
@@ -18545,12 +18550,18 @@ impl Instance {
         let row_charge_0 = -(KUV) - (KUX) + (KUY) - (KUZ) - (KZP) - (KZS) - (KZT);
         let row_current_0 = ddt(24, row_charge_0);
         let row_scale_0 = ddt_derivative(24, row_current_0, 1.0);
+        let row_partial_0_0 = -(CGT) - (CHA) + (CHE) - (CHG) - (DCU) - (DDC) - (DDE);
+        let row_partial_0_1 = -(CGU) - (CHB);
+        let row_partial_0_2 = -(CGV) - (CHC) + (CHF) - (DCV) - (DDD) - (DDF);
+        let row_partial_0_3 = -(CHH);
+        let row_partial_0_4 = -(DCW) - (DDG);
+        let row_partial_0_10 = -(CGW) - (CHD);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(0),
             None,
             multiplicity * (row_current_0),
             [0, 1, 2, 3, 4, 10],
-            [ddt_scaled(24, row_current_0, row_scale_0, -(CGT) - (CHA) + (CHE) - (CHG) - (DCU) - (DDC) - (DDE)), ddt_scaled(24, row_current_0, row_scale_0, -(CGU) - (CHB)), ddt_scaled(24, row_current_0, row_scale_0, -(CGV) - (CHC) + (CHF) - (DCV) - (DDD) - (DDF)), ddt_scaled(24, row_current_0, row_scale_0, -(CHH)), ddt_scaled(24, row_current_0, row_scale_0, -(DCW) - (DDG)), ddt_scaled(24, row_current_0, row_scale_0, -(CGW) - (CHD))],
+            [ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_0), ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_1), ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_2), ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_3), ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_4), ddt_scaled(24, row_current_0, row_scale_0, row_partial_0_10)],
             [],
             [],
             multiplicity,
@@ -18558,12 +18569,18 @@ impl Instance {
         let row_charge_1 = (KUW) + (KUX) - (KVB) + (KZP) + (KZQ);
         let row_current_1 = ddt(25, row_charge_1);
         let row_scale_1 = ddt_derivative(25, row_current_1, 1.0);
+        let row_partial_1_0 = (CHA) + (DCU);
+        let row_partial_1_1 = (CGX) + (CHB) - (CHK) + (DCX);
+        let row_partial_1_2 = (CGY) + (CHC) + (DCV) + (DCY);
+        let row_partial_1_3 = -(CHL);
+        let row_partial_1_4 = (DCW);
+        let row_partial_1_10 = (CGZ) + (CHD);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(1),
             None,
             multiplicity * (row_current_1),
             [0, 1, 2, 3, 4, 10],
-            [ddt_scaled(25, row_current_1, row_scale_1, (CHA) + (DCU)), ddt_scaled(25, row_current_1, row_scale_1, (CGX) + (CHB) - (CHK) + (DCX)), ddt_scaled(25, row_current_1, row_scale_1, (CGY) + (CHC) + (DCV) + (DCY)), ddt_scaled(25, row_current_1, row_scale_1, -(CHL)), ddt_scaled(25, row_current_1, row_scale_1, (DCW)), ddt_scaled(25, row_current_1, row_scale_1, (CGZ) + (CHD))],
+            [ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_0), ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_1), ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_2), ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_3), ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_4), ddt_scaled(25, row_current_1, row_scale_1, row_partial_1_10)],
             [],
             [],
             multiplicity,
@@ -18571,12 +18588,29 @@ impl Instance {
         let row_charge_2 = -(KUU) - (KUW) - (KUY) - (KVA) + (KVG) + (KVI) + (KVP) + (KVR) + (KVY) + (KWA) + (KWK) + (KWL) + (KWR) + (KWS) + (KWZ) + (KXB) + (KXM) + (KXO) + (KXV) + (KXX) + (KYE) + (KYG) - (KYK) + (KYR) + (KYT) + (KZA) + (KZC) - (KZL) - (KZQ) - (KZR) + (KZS) + (KZT) - (LAU);
         let row_current_2 = ddt(26, row_charge_2);
         let row_scale_2 = ddt_derivative(26, row_current_2, 1.0);
+        let row_partial_2_0 = -(CHE) + (DDC) + (DDE);
+        let row_partial_2_1 = -(CGQ) - (CGX) - (DCX);
+        let row_partial_2_2 = -(CGR) - (CGY) - (CHF) - (CHI) + (CIF) + (CIM) + (CJO) + (CJV) + (CKX) + (CLE) + (CNC) + (CNK) + (COQ) + (COY) + (CQE) + (CQM) + (CSQ) + (CSY) + (CUE) + (CUM) + (CVS) + (CWA) - (CWY) + (CYE) + (CYM) + (CZS) + (DAA) - (DBW) - (DCY) - (DCZ) + (DDD) + (DDF) - (DHM);
+        let row_partial_2_3 = -(CHJ) + (CIG) + (CIN) + (CJP) + (CJW) + (CKY) + (CLF) + (CND) + (CNL) + (COR) + (COZ) + (CQF) + (CQN) + (CSR) + (CSZ) + (CUF) + (CUN) + (CVT) + (CWB) - (CWZ) + (CYF) + (CYN) + (CZT) + (DAB) - (DBX) - (DHN);
+        let row_partial_2_4 = (CIH) + (CIO) + (CJQ) + (CJX) + (CKZ) + (CLG) + (CNE) + (CNM) + (COS) + (CPA) + (CQG) + (CQO) + (CSS) + (CTA) + (CUG) + (CUO) + (CVU) + (CWC) - (CXA) + (CYG) + (CYO) + (CZU) + (DAC) - (DBY) - (DDA) + (DDG) - (DHO);
+        let row_partial_2_7 = (CII) + (CIP) + (CJR) + (CJY) + (CLA) + (CLH) + (CNF) + (CNN) + (COT) + (CPB) + (CQH) + (CQP) + (CST) + (CTB) + (CUH) + (CUP) + (CVV) + (CWD) - (CXB) + (CYH) + (CYP) + (CZV) + (DAD) - (DBZ) - (DHP);
+        let row_partial_2_8 = (CIJ) + (CIQ) + (CJS) + (CJZ) + (CLB) + (CLI) + (CNG) + (CNO) + (COU) + (CPC) + (CQI) + (CQQ) + (CSU) + (CTC) + (CUI) + (CUQ) + (CVW) + (CWE) - (CXC) + (CYI) + (CYQ) + (CZW) + (DAE) - (DCA) - (DHQ);
+        let row_partial_2_9 = (CIK) + (CIR) + (CJT) + (CKA) + (CLC) + (CLJ) + (CNH) + (CNP) + (COV) + (CPD) + (CQJ) + (CQR) + (CSV) + (CTD) + (CUJ) + (CUR) + (CVX) + (CWF) - (CXD) + (CYJ) + (CYR) + (CZX) + (DAF) - (DCB) - (DDB) - (DHR);
+        let row_partial_2_10 = -(CGS) - (CGZ);
+        let row_partial_2_15 = (CIL) + (CIS) + (CJU) + (CKB) + (CNI) + (CNQ) + (COW) + (CPE);
+        let row_partial_2_16 = (CNJ) + (CNR) + (COX) + (CPF) + (CSW) + (CTE) + (CUK) + (CUS);
+        let row_partial_2_17 = (CSX) + (CTF) + (CUL) + (CUT) + (CYK) + (CYS) + (CZY) + (DAG);
+        let row_partial_2_18 = (CYL) + (CYT) + (CZZ) + (DAH);
+        let row_partial_2_19 = (CLD) + (CLK) + (CQK) + (CQS);
+        let row_partial_2_20 = (CQL) + (CQT) + (CVY) + (CWG) - (CXE);
+        let row_partial_2_21 = (CVZ) + (CWH) - (CXF) - (DCC) - (DHS);
+        let row_partial_2_22 = -(DCD) - (DHT);
         stamper.stamp_current_sparse_local::<17, 0>(
             Some(2),
             None,
             multiplicity * (row_current_2),
             [0, 1, 2, 3, 4, 7, 8, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22],
-            [ddt_scaled(26, row_current_2, row_scale_2, -(CHE) + (DDC) + (DDE)), ddt_scaled(26, row_current_2, row_scale_2, -(CGQ) - (CGX) - (DCX)), ddt_scaled(26, row_current_2, row_scale_2, -(CGR) - (CGY) - (CHF) - (CHI) + (CIF) + (CIM) + (CJO) + (CJV) + (CKX) + (CLE) + (CNC) + (CNK) + (COQ) + (COY) + (CQE) + (CQM) + (CSQ) + (CSY) + (CUE) + (CUM) + (CVS) + (CWA) - (CWY) + (CYE) + (CYM) + (CZS) + (DAA) - (DBW) - (DCY) - (DCZ) + (DDD) + (DDF) - (DHM)), ddt_scaled(26, row_current_2, row_scale_2, -(CHJ) + (CIG) + (CIN) + (CJP) + (CJW) + (CKY) + (CLF) + (CND) + (CNL) + (COR) + (COZ) + (CQF) + (CQN) + (CSR) + (CSZ) + (CUF) + (CUN) + (CVT) + (CWB) - (CWZ) + (CYF) + (CYN) + (CZT) + (DAB) - (DBX) - (DHN)), ddt_scaled(26, row_current_2, row_scale_2, (CIH) + (CIO) + (CJQ) + (CJX) + (CKZ) + (CLG) + (CNE) + (CNM) + (COS) + (CPA) + (CQG) + (CQO) + (CSS) + (CTA) + (CUG) + (CUO) + (CVU) + (CWC) - (CXA) + (CYG) + (CYO) + (CZU) + (DAC) - (DBY) - (DDA) + (DDG) - (DHO)), ddt_scaled(26, row_current_2, row_scale_2, (CII) + (CIP) + (CJR) + (CJY) + (CLA) + (CLH) + (CNF) + (CNN) + (COT) + (CPB) + (CQH) + (CQP) + (CST) + (CTB) + (CUH) + (CUP) + (CVV) + (CWD) - (CXB) + (CYH) + (CYP) + (CZV) + (DAD) - (DBZ) - (DHP)), ddt_scaled(26, row_current_2, row_scale_2, (CIJ) + (CIQ) + (CJS) + (CJZ) + (CLB) + (CLI) + (CNG) + (CNO) + (COU) + (CPC) + (CQI) + (CQQ) + (CSU) + (CTC) + (CUI) + (CUQ) + (CVW) + (CWE) - (CXC) + (CYI) + (CYQ) + (CZW) + (DAE) - (DCA) - (DHQ)), ddt_scaled(26, row_current_2, row_scale_2, (CIK) + (CIR) + (CJT) + (CKA) + (CLC) + (CLJ) + (CNH) + (CNP) + (COV) + (CPD) + (CQJ) + (CQR) + (CSV) + (CTD) + (CUJ) + (CUR) + (CVX) + (CWF) - (CXD) + (CYJ) + (CYR) + (CZX) + (DAF) - (DCB) - (DDB) - (DHR)), ddt_scaled(26, row_current_2, row_scale_2, -(CGS) - (CGZ)), ddt_scaled(26, row_current_2, row_scale_2, (CIL) + (CIS) + (CJU) + (CKB) + (CNI) + (CNQ) + (COW) + (CPE)), ddt_scaled(26, row_current_2, row_scale_2, (CNJ) + (CNR) + (COX) + (CPF) + (CSW) + (CTE) + (CUK) + (CUS)), ddt_scaled(26, row_current_2, row_scale_2, (CSX) + (CTF) + (CUL) + (CUT) + (CYK) + (CYS) + (CZY) + (DAG)), ddt_scaled(26, row_current_2, row_scale_2, (CYL) + (CYT) + (CZZ) + (DAH)), ddt_scaled(26, row_current_2, row_scale_2, (CLD) + (CLK) + (CQK) + (CQS)), ddt_scaled(26, row_current_2, row_scale_2, (CQL) + (CQT) + (CVY) + (CWG) - (CXE)), ddt_scaled(26, row_current_2, row_scale_2, (CVZ) + (CWH) - (CXF) - (DCC) - (DHS)), ddt_scaled(26, row_current_2, row_scale_2, -(DCD) - (DHT))],
+            [ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_0), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_1), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_2), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_3), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_4), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_7), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_8), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_9), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_10), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_15), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_16), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_17), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_18), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_19), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_20), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_21), ddt_scaled(26, row_current_2, row_scale_2, row_partial_2_22)],
             [],
             [],
             multiplicity,
@@ -18584,12 +18618,32 @@ impl Instance {
         let row_charge_3 = (KUZ) + (KVA) + (KVB) + (KVC) + (KVL) + (KVU) + (KWD) + (KWH) + (KWO) + (KWV) + (KXE) + (KXI) + (KXR) + (KYA) + (KYJ) + (KYN) + (KYW) + (KZF) + (KZK) + (KZO);
         let row_current_3 = ddt(27, row_charge_3);
         let row_scale_3 = ddt_derivative(27, row_current_3, 1.0);
+        let row_partial_3_0 = (CHG) + (CHM);
+        let row_partial_3_1 = (CHK) + (CHN);
+        let row_partial_3_2 = (CHI) + (CHO) + (CJA) + (CKJ) + (CLS) + (CMN) + (COA) + (CPO) + (CRC) + (CSA) + (CTO) + (CVC) + (CWQ) + (CXO) + (CZC) + (DAQ) + (DBO) + (DCM);
+        let row_partial_3_3 = (CHH) + (CHJ) + (CHL) + (CHP) + (CJB) + (CKK) + (CLT) + (CMO) + (COB) + (CPP) + (CRD) + (CSB) + (CTP) + (CVD) + (CWR) + (CXP) + (CZD) + (DAR) + (DBP) + (DCN);
+        let row_partial_3_4 = (CHQ) + (CJC) + (CKL) + (CLU) + (CMP) + (COC) + (CPQ) + (CRE) + (CSC) + (CTQ) + (CVE) + (CWS) + (CXQ) + (CZE) + (DAS) + (DBQ) + (DCO);
+        let row_partial_3_5 = (CHR);
+        let row_partial_3_6 = (CHS);
+        let row_partial_3_7 = (CHT) + (CJD) + (CKM) + (CLV) + (CMQ) + (COD) + (CPR) + (CRF) + (CSD) + (CTR) + (CVF) + (CWT) + (CXR) + (CZF) + (DAT) + (DBR) + (DCP);
+        let row_partial_3_8 = (CHU) + (CJE) + (CKN) + (CLW) + (CMR) + (COE) + (CPS) + (CRG) + (CSE) + (CTS) + (CVG) + (CWU) + (CXS) + (CZG) + (DAU) + (DBS) + (DCQ);
+        let row_partial_3_9 = (CHV) + (CJF) + (CKO) + (CLX) + (CMS) + (COF) + (CPT) + (CRH) + (CSF) + (CTT) + (CVH) + (CWV) + (CXT) + (CZH) + (DAV) + (DBT) + (DCR);
+        let row_partial_3_12 = (CHW);
+        let row_partial_3_14 = (CHX);
+        let row_partial_3_15 = (CJG) + (CKP) + (COG) + (CPU);
+        let row_partial_3_16 = (COH) + (CPV) + (CTU) + (CVI);
+        let row_partial_3_17 = (CTV) + (CVJ) + (CZI) + (DAW);
+        let row_partial_3_18 = (CZJ) + (DAX);
+        let row_partial_3_19 = (CLY) + (CMT) + (CRI) + (CSG);
+        let row_partial_3_20 = (CRJ) + (CSH) + (CWW) + (CXU);
+        let row_partial_3_21 = (CWX) + (CXV) + (DBU) + (DCS);
+        let row_partial_3_22 = (DBV) + (DCT);
         stamper.stamp_current_sparse_local::<20, 0>(
             Some(3),
             None,
             multiplicity * (row_current_3),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22],
-            [ddt_scaled(27, row_current_3, row_scale_3, (CHG) + (CHM)), ddt_scaled(27, row_current_3, row_scale_3, (CHK) + (CHN)), ddt_scaled(27, row_current_3, row_scale_3, (CHI) + (CHO) + (CJA) + (CKJ) + (CLS) + (CMN) + (COA) + (CPO) + (CRC) + (CSA) + (CTO) + (CVC) + (CWQ) + (CXO) + (CZC) + (DAQ) + (DBO) + (DCM)), ddt_scaled(27, row_current_3, row_scale_3, (CHH) + (CHJ) + (CHL) + (CHP) + (CJB) + (CKK) + (CLT) + (CMO) + (COB) + (CPP) + (CRD) + (CSB) + (CTP) + (CVD) + (CWR) + (CXP) + (CZD) + (DAR) + (DBP) + (DCN)), ddt_scaled(27, row_current_3, row_scale_3, (CHQ) + (CJC) + (CKL) + (CLU) + (CMP) + (COC) + (CPQ) + (CRE) + (CSC) + (CTQ) + (CVE) + (CWS) + (CXQ) + (CZE) + (DAS) + (DBQ) + (DCO)), ddt_scaled(27, row_current_3, row_scale_3, (CHR)), ddt_scaled(27, row_current_3, row_scale_3, (CHS)), ddt_scaled(27, row_current_3, row_scale_3, (CHT) + (CJD) + (CKM) + (CLV) + (CMQ) + (COD) + (CPR) + (CRF) + (CSD) + (CTR) + (CVF) + (CWT) + (CXR) + (CZF) + (DAT) + (DBR) + (DCP)), ddt_scaled(27, row_current_3, row_scale_3, (CHU) + (CJE) + (CKN) + (CLW) + (CMR) + (COE) + (CPS) + (CRG) + (CSE) + (CTS) + (CVG) + (CWU) + (CXS) + (CZG) + (DAU) + (DBS) + (DCQ)), ddt_scaled(27, row_current_3, row_scale_3, (CHV) + (CJF) + (CKO) + (CLX) + (CMS) + (COF) + (CPT) + (CRH) + (CSF) + (CTT) + (CVH) + (CWV) + (CXT) + (CZH) + (DAV) + (DBT) + (DCR)), ddt_scaled(27, row_current_3, row_scale_3, (CHW)), ddt_scaled(27, row_current_3, row_scale_3, (CHX)), ddt_scaled(27, row_current_3, row_scale_3, (CJG) + (CKP) + (COG) + (CPU)), ddt_scaled(27, row_current_3, row_scale_3, (COH) + (CPV) + (CTU) + (CVI)), ddt_scaled(27, row_current_3, row_scale_3, (CTV) + (CVJ) + (CZI) + (DAW)), ddt_scaled(27, row_current_3, row_scale_3, (CZJ) + (DAX)), ddt_scaled(27, row_current_3, row_scale_3, (CLY) + (CMT) + (CRI) + (CSG)), ddt_scaled(27, row_current_3, row_scale_3, (CRJ) + (CSH) + (CWW) + (CXU)), ddt_scaled(27, row_current_3, row_scale_3, (CWX) + (CXV) + (DBU) + (DCS)), ddt_scaled(27, row_current_3, row_scale_3, (DBV) + (DCT))],
+            [ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_0), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_1), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_2), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_3), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_4), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_5), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_6), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_7), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_8), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_9), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_12), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_14), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_15), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_16), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_17), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_18), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_19), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_20), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_21), ddt_scaled(27, row_current_3, row_scale_3, row_partial_3_22)],
             [],
             [],
             multiplicity,
@@ -18597,12 +18651,13 @@ impl Instance {
         let row_charge_4 = (KZU);
         let row_current_4 = ddt(28, row_charge_4);
         let row_scale_4 = ddt_derivative(28, row_current_4, 1.0);
+        let row_partial_4_4 = (DDH);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(4),
             None,
             multiplicity * (row_current_4),
             [4],
-            [ddt_scaled(28, row_current_4, row_scale_4, (DDH))],
+            [ddt_scaled(28, row_current_4, row_scale_4, row_partial_4_4)],
             [],
             [],
             multiplicity,
@@ -18610,12 +18665,22 @@ impl Instance {
         let row_charge_5 = -(KVE) - (KVG) - (KVI) - (KVK) - (KVL) - (KVN) - (KVP) - (KVR) - (KVT) - (KVU) - (KWP) - (KWR) - (KWS) - (KWU) - (KWV) - (KXT) - (KXV) - (KXX) - (KXZ) - (KYA) - (KYY) - (KZA) - (KZC) - (KZE) - (KZF) + (KZW);
         let row_current_5 = ddt(29, row_charge_5);
         let row_scale_5 = ddt_derivative(29, row_current_5, 1.0);
+        let row_partial_5_2 = -(CHY) - (CIF) - (CIM) - (CIT) - (CJA) - (CJH) - (CJO) - (CJV) - (CKC) - (CKJ) - (COI) - (COQ) - (COY) - (CPG) - (CPO) - (CTW) - (CUE) - (CUM) - (CUU) - (CVC) - (CZK) - (CZS) - (DAA) - (DAI) - (DAQ) + (DDI);
+        let row_partial_5_3 = -(CHZ) - (CIG) - (CIN) - (CIU) - (CJB) - (CJI) - (CJP) - (CJW) - (CKD) - (CKK) - (COJ) - (COR) - (COZ) - (CPH) - (CPP) - (CTX) - (CUF) - (CUN) - (CUV) - (CVD) - (CZL) - (CZT) - (DAB) - (DAJ) - (DAR) + (DDJ);
+        let row_partial_5_4 = -(CIA) - (CIH) - (CIO) - (CIV) - (CJC) - (CJJ) - (CJQ) - (CJX) - (CKE) - (CKL) - (COK) - (COS) - (CPA) - (CPI) - (CPQ) - (CTY) - (CUG) - (CUO) - (CUW) - (CVE) - (CZM) - (CZU) - (DAC) - (DAK) - (DAS) + (DDK);
+        let row_partial_5_7 = -(CIB) - (CII) - (CIP) - (CIW) - (CJD) - (CJK) - (CJR) - (CJY) - (CKF) - (CKM) - (COL) - (COT) - (CPB) - (CPJ) - (CPR) - (CTZ) - (CUH) - (CUP) - (CUX) - (CVF) - (CZN) - (CZV) - (DAD) - (DAL) - (DAT) + (DDL);
+        let row_partial_5_8 = -(CIC) - (CIJ) - (CIQ) - (CIX) - (CJE) - (CJL) - (CJS) - (CJZ) - (CKG) - (CKN) - (COM) - (COU) - (CPC) - (CPK) - (CPS) - (CUA) - (CUI) - (CUQ) - (CUY) - (CVG) - (CZO) - (CZW) - (DAE) - (DAM) - (DAU) + (DDM);
+        let row_partial_5_9 = -(CID) - (CIK) - (CIR) - (CIY) - (CJF) - (CJM) - (CJT) - (CKA) - (CKH) - (CKO) - (CON) - (COV) - (CPD) - (CPL) - (CPT) - (CUB) - (CUJ) - (CUR) - (CUZ) - (CVH) - (CZP) - (CZX) - (DAF) - (DAN) - (DAV) + (DDN);
+        let row_partial_5_15 = -(CIE) - (CIL) - (CIS) - (CIZ) - (CJG) - (CJN) - (CJU) - (CKB) - (CKI) - (CKP) - (COO) - (COW) - (CPE) - (CPM) - (CPU) + (DDO);
+        let row_partial_5_16 = -(COP) - (COX) - (CPF) - (CPN) - (CPV) - (CUC) - (CUK) - (CUS) - (CVA) - (CVI);
+        let row_partial_5_17 = -(CUD) - (CUL) - (CUT) - (CVB) - (CVJ) - (CZQ) - (CZY) - (DAG) - (DAO) - (DAW);
+        let row_partial_5_18 = -(CZR) - (CZZ) - (DAH) - (DAP) - (DAX);
         stamper.stamp_current_sparse_local::<10, 0>(
             Some(7),
             None,
             multiplicity * (row_current_5),
             [2, 3, 4, 7, 8, 9, 15, 16, 17, 18],
-            [ddt_scaled(29, row_current_5, row_scale_5, -(CHY) - (CIF) - (CIM) - (CIT) - (CJA) - (CJH) - (CJO) - (CJV) - (CKC) - (CKJ) - (COI) - (COQ) - (COY) - (CPG) - (CPO) - (CTW) - (CUE) - (CUM) - (CUU) - (CVC) - (CZK) - (CZS) - (DAA) - (DAI) - (DAQ) + (DDI)), ddt_scaled(29, row_current_5, row_scale_5, -(CHZ) - (CIG) - (CIN) - (CIU) - (CJB) - (CJI) - (CJP) - (CJW) - (CKD) - (CKK) - (COJ) - (COR) - (COZ) - (CPH) - (CPP) - (CTX) - (CUF) - (CUN) - (CUV) - (CVD) - (CZL) - (CZT) - (DAB) - (DAJ) - (DAR) + (DDJ)), ddt_scaled(29, row_current_5, row_scale_5, -(CIA) - (CIH) - (CIO) - (CIV) - (CJC) - (CJJ) - (CJQ) - (CJX) - (CKE) - (CKL) - (COK) - (COS) - (CPA) - (CPI) - (CPQ) - (CTY) - (CUG) - (CUO) - (CUW) - (CVE) - (CZM) - (CZU) - (DAC) - (DAK) - (DAS) + (DDK)), ddt_scaled(29, row_current_5, row_scale_5, -(CIB) - (CII) - (CIP) - (CIW) - (CJD) - (CJK) - (CJR) - (CJY) - (CKF) - (CKM) - (COL) - (COT) - (CPB) - (CPJ) - (CPR) - (CTZ) - (CUH) - (CUP) - (CUX) - (CVF) - (CZN) - (CZV) - (DAD) - (DAL) - (DAT) + (DDL)), ddt_scaled(29, row_current_5, row_scale_5, -(CIC) - (CIJ) - (CIQ) - (CIX) - (CJE) - (CJL) - (CJS) - (CJZ) - (CKG) - (CKN) - (COM) - (COU) - (CPC) - (CPK) - (CPS) - (CUA) - (CUI) - (CUQ) - (CUY) - (CVG) - (CZO) - (CZW) - (DAE) - (DAM) - (DAU) + (DDM)), ddt_scaled(29, row_current_5, row_scale_5, -(CID) - (CIK) - (CIR) - (CIY) - (CJF) - (CJM) - (CJT) - (CKA) - (CKH) - (CKO) - (CON) - (COV) - (CPD) - (CPL) - (CPT) - (CUB) - (CUJ) - (CUR) - (CUZ) - (CVH) - (CZP) - (CZX) - (DAF) - (DAN) - (DAV) + (DDN)), ddt_scaled(29, row_current_5, row_scale_5, -(CIE) - (CIL) - (CIS) - (CIZ) - (CJG) - (CJN) - (CJU) - (CKB) - (CKI) - (CKP) - (COO) - (COW) - (CPE) - (CPM) - (CPU) + (DDO)), ddt_scaled(29, row_current_5, row_scale_5, -(COP) - (COX) - (CPF) - (CPN) - (CPV) - (CUC) - (CUK) - (CUS) - (CVA) - (CVI)), ddt_scaled(29, row_current_5, row_scale_5, -(CUD) - (CUL) - (CUT) - (CVB) - (CVJ) - (CZQ) - (CZY) - (DAG) - (DAO) - (DAW)), ddt_scaled(29, row_current_5, row_scale_5, -(CZR) - (CZZ) - (DAH) - (DAP) - (DAX))],
+            [ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_2), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_3), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_4), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_7), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_8), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_9), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_15), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_16), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_17), ddt_scaled(29, row_current_5, row_scale_5, row_partial_5_18)],
             [],
             [],
             multiplicity,
@@ -18623,12 +18688,28 @@ impl Instance {
         let row_charge_6 = -(KUT) - (KVC) - (KWE) - (KWG) - (KWH) - (KXF) - (KXH) - (KXI) - (KYM) - (KYN) - (KZN) - (KZO) - (LAC) - (LAI) - (LAO) - (LAX);
         let row_current_6 = ddt(30, row_charge_6);
         let row_scale_6 = ddt_derivative(30, row_current_6, 1.0);
+        let row_partial_6_0 = -(CGE) - (CHM);
+        let row_partial_6_1 = -(CGF) - (CHN);
+        let row_partial_6_2 = -(CGG) - (CHO) - (CLZ) - (CMG) - (CMN) - (CRK) - (CRS) - (CSA) - (CXG) - (CXO) - (DCE) - (DCM) - (DEM) - (DFQ) - (DGW) - (DIC);
+        let row_partial_6_3 = -(CGH) - (CHP) - (CMA) - (CMH) - (CMO) - (CRL) - (CRT) - (CSB) - (CXH) - (CXP) - (DCF) - (DCN) - (DEN) - (DFR) - (DGX) - (DID);
+        let row_partial_6_4 = -(CGI) - (CHQ) - (CMB) - (CMI) - (CMP) - (CRM) - (CRU) - (CSC) - (CXI) - (CXQ) - (DCG) - (DCO) - (DEO) - (DFS) - (DGY) - (DIE);
+        let row_partial_6_5 = -(CGJ) - (CHR);
+        let row_partial_6_6 = -(CGK) - (CHS);
+        let row_partial_6_7 = -(CGL) - (CHT) - (CMC) - (CMJ) - (CMQ) - (CRN) - (CRV) - (CSD) - (CXJ) - (CXR) - (DCH) - (DCP) - (DEP) - (DFT) - (DGZ) - (DIF);
+        let row_partial_6_8 = -(CGM) - (CHU) - (CMD) - (CMK) - (CMR) - (CRO) - (CRW) - (CSE) - (CXK) - (CXS) - (DCI) - (DCQ) - (DEQ) - (DFU) - (DHA) - (DIG);
+        let row_partial_6_9 = -(CGN) - (CHV) - (CME) - (CML) - (CMS) - (CRP) - (CRX) - (CSF) - (CXL) - (CXT) - (DCJ) - (DCR) - (DER) - (DFV) - (DHB) - (DIH);
+        let row_partial_6_12 = -(CGO) - (CHW);
+        let row_partial_6_14 = -(CGP) - (CHX);
+        let row_partial_6_19 = -(CMF) - (CMM) - (CMT) - (CRQ) - (CRY) - (CSG) - (DES) - (DFW);
+        let row_partial_6_20 = -(CRR) - (CRZ) - (CSH) - (CXM) - (CXU) - (DFX) - (DHC);
+        let row_partial_6_21 = -(CXN) - (CXV) - (DCK) - (DCS) - (DHD) - (DII);
+        let row_partial_6_22 = -(DCL) - (DCT) - (DIJ);
         stamper.stamp_current_sparse_local::<16, 0>(
             Some(8),
             None,
             multiplicity * (row_current_6),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 19, 20, 21, 22],
-            [ddt_scaled(30, row_current_6, row_scale_6, -(CGE) - (CHM)), ddt_scaled(30, row_current_6, row_scale_6, -(CGF) - (CHN)), ddt_scaled(30, row_current_6, row_scale_6, -(CGG) - (CHO) - (CLZ) - (CMG) - (CMN) - (CRK) - (CRS) - (CSA) - (CXG) - (CXO) - (DCE) - (DCM) - (DEM) - (DFQ) - (DGW) - (DIC)), ddt_scaled(30, row_current_6, row_scale_6, -(CGH) - (CHP) - (CMA) - (CMH) - (CMO) - (CRL) - (CRT) - (CSB) - (CXH) - (CXP) - (DCF) - (DCN) - (DEN) - (DFR) - (DGX) - (DID)), ddt_scaled(30, row_current_6, row_scale_6, -(CGI) - (CHQ) - (CMB) - (CMI) - (CMP) - (CRM) - (CRU) - (CSC) - (CXI) - (CXQ) - (DCG) - (DCO) - (DEO) - (DFS) - (DGY) - (DIE)), ddt_scaled(30, row_current_6, row_scale_6, -(CGJ) - (CHR)), ddt_scaled(30, row_current_6, row_scale_6, -(CGK) - (CHS)), ddt_scaled(30, row_current_6, row_scale_6, -(CGL) - (CHT) - (CMC) - (CMJ) - (CMQ) - (CRN) - (CRV) - (CSD) - (CXJ) - (CXR) - (DCH) - (DCP) - (DEP) - (DFT) - (DGZ) - (DIF)), ddt_scaled(30, row_current_6, row_scale_6, -(CGM) - (CHU) - (CMD) - (CMK) - (CMR) - (CRO) - (CRW) - (CSE) - (CXK) - (CXS) - (DCI) - (DCQ) - (DEQ) - (DFU) - (DHA) - (DIG)), ddt_scaled(30, row_current_6, row_scale_6, -(CGN) - (CHV) - (CME) - (CML) - (CMS) - (CRP) - (CRX) - (CSF) - (CXL) - (CXT) - (DCJ) - (DCR) - (DER) - (DFV) - (DHB) - (DIH)), ddt_scaled(30, row_current_6, row_scale_6, -(CGO) - (CHW)), ddt_scaled(30, row_current_6, row_scale_6, -(CGP) - (CHX)), ddt_scaled(30, row_current_6, row_scale_6, -(CMF) - (CMM) - (CMT) - (CRQ) - (CRY) - (CSG) - (DES) - (DFW)), ddt_scaled(30, row_current_6, row_scale_6, -(CRR) - (CRZ) - (CSH) - (CXM) - (CXU) - (DFX) - (DHC)), ddt_scaled(30, row_current_6, row_scale_6, -(CXN) - (CXV) - (DCK) - (DCS) - (DHD) - (DII)), ddt_scaled(30, row_current_6, row_scale_6, -(DCL) - (DCT) - (DIJ))],
+            [ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_0), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_1), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_2), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_3), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_4), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_5), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_6), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_7), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_8), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_9), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_12), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_14), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_19), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_20), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_21), ddt_scaled(30, row_current_6, row_scale_6, row_partial_6_22)],
             [],
             [],
             multiplicity,
@@ -18636,12 +18717,32 @@ impl Instance {
         let row_charge_7 = (KUT) + (KVE) + (KVK) + (KVN) + (KVT) + (KVW) + (KWC) + (KWE) + (KWG) + (KWI) + (KWN) + (KWP) + (KWU) + (KWX) + (KXD) + (KXF) + (KXH) + (KXK) + (KXQ) + (KXT) + (KXZ) + (KYC) + (KYI) + (KYK) + (KYM) + (KYP) + (KYV) + (KYY) + (KZE) + (KZH) + (KZJ) + (KZL) + (KZN) + (KZR);
         let row_current_7 = ddt(31, row_charge_7);
         let row_scale_7 = ddt_derivative(31, row_current_7, 1.0);
+        let row_partial_7_0 = (CGE);
+        let row_partial_7_1 = (CGF);
+        let row_partial_7_2 = (CGG) + (CHY) + (CIT) + (CJH) + (CKC) + (CKQ) + (CLL) + (CLZ) + (CMG) + (CMU) + (CNS) + (COI) + (CPG) + (CPW) + (CQU) + (CRK) + (CRS) + (CSI) + (CTG) + (CTW) + (CUU) + (CVK) + (CWI) + (CWY) + (CXG) + (CXW) + (CYU) + (CZK) + (DAI) + (DAY) + (DBG) + (DBW) + (DCE) + (DCZ);
+        let row_partial_7_3 = (CGH) + (CHZ) + (CIU) + (CJI) + (CKD) + (CKR) + (CLM) + (CMA) + (CMH) + (CMV) + (CNT) + (COJ) + (CPH) + (CPX) + (CQV) + (CRL) + (CRT) + (CSJ) + (CTH) + (CTX) + (CUV) + (CVL) + (CWJ) + (CWZ) + (CXH) + (CXX) + (CYV) + (CZL) + (DAJ) + (DAZ) + (DBH) + (DBX) + (DCF);
+        let row_partial_7_4 = (CGI) + (CIA) + (CIV) + (CJJ) + (CKE) + (CKS) + (CLN) + (CMB) + (CMI) + (CMW) + (CNU) + (COK) + (CPI) + (CPY) + (CQW) + (CRM) + (CRU) + (CSK) + (CTI) + (CTY) + (CUW) + (CVM) + (CWK) + (CXA) + (CXI) + (CXY) + (CYW) + (CZM) + (DAK) + (DBA) + (DBI) + (DBY) + (DCG) + (DDA);
+        let row_partial_7_5 = (CGJ);
+        let row_partial_7_6 = (CGK);
+        let row_partial_7_7 = (CGL) + (CIB) + (CIW) + (CJK) + (CKF) + (CKT) + (CLO) + (CMC) + (CMJ) + (CMX) + (CNV) + (COL) + (CPJ) + (CPZ) + (CQX) + (CRN) + (CRV) + (CSL) + (CTJ) + (CTZ) + (CUX) + (CVN) + (CWL) + (CXB) + (CXJ) + (CXZ) + (CYX) + (CZN) + (DAL) + (DBB) + (DBJ) + (DBZ) + (DCH);
+        let row_partial_7_8 = (CGM) + (CIC) + (CIX) + (CJL) + (CKG) + (CKU) + (CLP) + (CMD) + (CMK) + (CMY) + (CNW) + (COM) + (CPK) + (CQA) + (CQY) + (CRO) + (CRW) + (CSM) + (CTK) + (CUA) + (CUY) + (CVO) + (CWM) + (CXC) + (CXK) + (CYA) + (CYY) + (CZO) + (DAM) + (DBC) + (DBK) + (DCA) + (DCI);
+        let row_partial_7_9 = (CGN) + (CID) + (CIY) + (CJM) + (CKH) + (CKV) + (CLQ) + (CME) + (CML) + (CMZ) + (CNX) + (CON) + (CPL) + (CQB) + (CQZ) + (CRP) + (CRX) + (CSN) + (CTL) + (CUB) + (CUZ) + (CVP) + (CWN) + (CXD) + (CXL) + (CYB) + (CYZ) + (CZP) + (DAN) + (DBD) + (DBL) + (DCB) + (DCJ) + (DDB);
+        let row_partial_7_12 = (CGO);
+        let row_partial_7_14 = (CGP);
+        let row_partial_7_15 = (CIE) + (CIZ) + (CJN) + (CKI) + (CNA) + (CNY) + (COO) + (CPM);
+        let row_partial_7_16 = (CNB) + (CNZ) + (COP) + (CPN) + (CSO) + (CTM) + (CUC) + (CVA);
+        let row_partial_7_17 = (CSP) + (CTN) + (CUD) + (CVB) + (CYC) + (CZA) + (CZQ) + (DAO);
+        let row_partial_7_18 = (CYD) + (CZB) + (CZR) + (DAP);
+        let row_partial_7_19 = (CKW) + (CLR) + (CMF) + (CMM) + (CQC) + (CRA) + (CRQ) + (CRY);
+        let row_partial_7_20 = (CQD) + (CRB) + (CRR) + (CRZ) + (CVQ) + (CWO) + (CXE) + (CXM);
+        let row_partial_7_21 = (CVR) + (CWP) + (CXF) + (CXN) + (DBE) + (DBM) + (DCC) + (DCK);
+        let row_partial_7_22 = (DBF) + (DBN) + (DCD) + (DCL);
         stamper.stamp_current_sparse_local::<20, 0>(
             Some(9),
             None,
             multiplicity * (row_current_7),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22],
-            [ddt_scaled(31, row_current_7, row_scale_7, (CGE)), ddt_scaled(31, row_current_7, row_scale_7, (CGF)), ddt_scaled(31, row_current_7, row_scale_7, (CGG) + (CHY) + (CIT) + (CJH) + (CKC) + (CKQ) + (CLL) + (CLZ) + (CMG) + (CMU) + (CNS) + (COI) + (CPG) + (CPW) + (CQU) + (CRK) + (CRS) + (CSI) + (CTG) + (CTW) + (CUU) + (CVK) + (CWI) + (CWY) + (CXG) + (CXW) + (CYU) + (CZK) + (DAI) + (DAY) + (DBG) + (DBW) + (DCE) + (DCZ)), ddt_scaled(31, row_current_7, row_scale_7, (CGH) + (CHZ) + (CIU) + (CJI) + (CKD) + (CKR) + (CLM) + (CMA) + (CMH) + (CMV) + (CNT) + (COJ) + (CPH) + (CPX) + (CQV) + (CRL) + (CRT) + (CSJ) + (CTH) + (CTX) + (CUV) + (CVL) + (CWJ) + (CWZ) + (CXH) + (CXX) + (CYV) + (CZL) + (DAJ) + (DAZ) + (DBH) + (DBX) + (DCF)), ddt_scaled(31, row_current_7, row_scale_7, (CGI) + (CIA) + (CIV) + (CJJ) + (CKE) + (CKS) + (CLN) + (CMB) + (CMI) + (CMW) + (CNU) + (COK) + (CPI) + (CPY) + (CQW) + (CRM) + (CRU) + (CSK) + (CTI) + (CTY) + (CUW) + (CVM) + (CWK) + (CXA) + (CXI) + (CXY) + (CYW) + (CZM) + (DAK) + (DBA) + (DBI) + (DBY) + (DCG) + (DDA)), ddt_scaled(31, row_current_7, row_scale_7, (CGJ)), ddt_scaled(31, row_current_7, row_scale_7, (CGK)), ddt_scaled(31, row_current_7, row_scale_7, (CGL) + (CIB) + (CIW) + (CJK) + (CKF) + (CKT) + (CLO) + (CMC) + (CMJ) + (CMX) + (CNV) + (COL) + (CPJ) + (CPZ) + (CQX) + (CRN) + (CRV) + (CSL) + (CTJ) + (CTZ) + (CUX) + (CVN) + (CWL) + (CXB) + (CXJ) + (CXZ) + (CYX) + (CZN) + (DAL) + (DBB) + (DBJ) + (DBZ) + (DCH)), ddt_scaled(31, row_current_7, row_scale_7, (CGM) + (CIC) + (CIX) + (CJL) + (CKG) + (CKU) + (CLP) + (CMD) + (CMK) + (CMY) + (CNW) + (COM) + (CPK) + (CQA) + (CQY) + (CRO) + (CRW) + (CSM) + (CTK) + (CUA) + (CUY) + (CVO) + (CWM) + (CXC) + (CXK) + (CYA) + (CYY) + (CZO) + (DAM) + (DBC) + (DBK) + (DCA) + (DCI)), ddt_scaled(31, row_current_7, row_scale_7, (CGN) + (CID) + (CIY) + (CJM) + (CKH) + (CKV) + (CLQ) + (CME) + (CML) + (CMZ) + (CNX) + (CON) + (CPL) + (CQB) + (CQZ) + (CRP) + (CRX) + (CSN) + (CTL) + (CUB) + (CUZ) + (CVP) + (CWN) + (CXD) + (CXL) + (CYB) + (CYZ) + (CZP) + (DAN) + (DBD) + (DBL) + (DCB) + (DCJ) + (DDB)), ddt_scaled(31, row_current_7, row_scale_7, (CGO)), ddt_scaled(31, row_current_7, row_scale_7, (CGP)), ddt_scaled(31, row_current_7, row_scale_7, (CIE) + (CIZ) + (CJN) + (CKI) + (CNA) + (CNY) + (COO) + (CPM)), ddt_scaled(31, row_current_7, row_scale_7, (CNB) + (CNZ) + (COP) + (CPN) + (CSO) + (CTM) + (CUC) + (CVA)), ddt_scaled(31, row_current_7, row_scale_7, (CSP) + (CTN) + (CUD) + (CVB) + (CYC) + (CZA) + (CZQ) + (DAO)), ddt_scaled(31, row_current_7, row_scale_7, (CYD) + (CZB) + (CZR) + (DAP)), ddt_scaled(31, row_current_7, row_scale_7, (CKW) + (CLR) + (CMF) + (CMM) + (CQC) + (CRA) + (CRQ) + (CRY)), ddt_scaled(31, row_current_7, row_scale_7, (CQD) + (CRB) + (CRR) + (CRZ) + (CVQ) + (CWO) + (CXE) + (CXM)), ddt_scaled(31, row_current_7, row_scale_7, (CVR) + (CWP) + (CXF) + (CXN) + (DBE) + (DBM) + (DCC) + (DCK)), ddt_scaled(31, row_current_7, row_scale_7, (DBF) + (DBN) + (DCD) + (DCL))],
+            [ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_0), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_1), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_2), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_3), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_4), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_5), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_6), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_7), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_8), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_9), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_12), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_14), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_15), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_16), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_17), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_18), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_19), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_20), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_21), ddt_scaled(31, row_current_7, row_scale_7, row_partial_7_22)],
             [],
             [],
             multiplicity,
@@ -18649,12 +18750,16 @@ impl Instance {
         let row_charge_8 = (KUU) + (KUV);
         let row_current_8 = ddt(32, row_charge_8);
         let row_scale_8 = ddt_derivative(32, row_current_8, 1.0);
+        let row_partial_8_0 = (CGT);
+        let row_partial_8_1 = (CGQ) + (CGU);
+        let row_partial_8_2 = (CGR) + (CGV);
+        let row_partial_8_10 = (CGS) + (CGW);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(10),
             None,
             multiplicity * (row_current_8),
             [0, 1, 2, 10],
-            [ddt_scaled(32, row_current_8, row_scale_8, (CGT)), ddt_scaled(32, row_current_8, row_scale_8, (CGQ) + (CGU)), ddt_scaled(32, row_current_8, row_scale_8, (CGR) + (CGV)), ddt_scaled(32, row_current_8, row_scale_8, (CGS) + (CGW))],
+            [ddt_scaled(32, row_current_8, row_scale_8, row_partial_8_0), ddt_scaled(32, row_current_8, row_scale_8, row_partial_8_1), ddt_scaled(32, row_current_8, row_scale_8, row_partial_8_2), ddt_scaled(32, row_current_8, row_scale_8, row_partial_8_10)],
             [],
             [],
             multiplicity,
@@ -18662,12 +18767,20 @@ impl Instance {
         let row_charge_9 = -(KWI) - (KWK) - (KWL) - (KWN) - (KWO) - (KZW) + (KZZ);
         let row_current_9 = ddt(33, row_charge_9);
         let row_scale_9 = ddt_derivative(33, row_current_9, 1.0);
+        let row_partial_9_2 = -(CMU) - (CNC) - (CNK) - (CNS) - (COA) - (DDI) + (DDW);
+        let row_partial_9_3 = -(CMV) - (CND) - (CNL) - (CNT) - (COB) - (DDJ) + (DDX);
+        let row_partial_9_4 = -(CMW) - (CNE) - (CNM) - (CNU) - (COC) - (DDK) + (DDY);
+        let row_partial_9_7 = -(CMX) - (CNF) - (CNN) - (CNV) - (COD) - (DDL) + (DDZ);
+        let row_partial_9_8 = -(CMY) - (CNG) - (CNO) - (CNW) - (COE) - (DDM) + (DEA);
+        let row_partial_9_9 = -(CMZ) - (CNH) - (CNP) - (CNX) - (COF) - (DDN) + (DEB);
+        let row_partial_9_15 = -(CNA) - (CNI) - (CNQ) - (CNY) - (COG) - (DDO) + (DEC);
+        let row_partial_9_16 = -(CNB) - (CNJ) - (CNR) - (CNZ) - (COH) + (DED);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(15),
             None,
             multiplicity * (row_current_9),
             [2, 3, 4, 7, 8, 9, 15, 16],
-            [ddt_scaled(33, row_current_9, row_scale_9, -(CMU) - (CNC) - (CNK) - (CNS) - (COA) - (DDI) + (DDW)), ddt_scaled(33, row_current_9, row_scale_9, -(CMV) - (CND) - (CNL) - (CNT) - (COB) - (DDJ) + (DDX)), ddt_scaled(33, row_current_9, row_scale_9, -(CMW) - (CNE) - (CNM) - (CNU) - (COC) - (DDK) + (DDY)), ddt_scaled(33, row_current_9, row_scale_9, -(CMX) - (CNF) - (CNN) - (CNV) - (COD) - (DDL) + (DDZ)), ddt_scaled(33, row_current_9, row_scale_9, -(CMY) - (CNG) - (CNO) - (CNW) - (COE) - (DDM) + (DEA)), ddt_scaled(33, row_current_9, row_scale_9, -(CMZ) - (CNH) - (CNP) - (CNX) - (COF) - (DDN) + (DEB)), ddt_scaled(33, row_current_9, row_scale_9, -(CNA) - (CNI) - (CNQ) - (CNY) - (COG) - (DDO) + (DEC)), ddt_scaled(33, row_current_9, row_scale_9, -(CNB) - (CNJ) - (CNR) - (CNZ) - (COH) + (DED))],
+            [ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_2), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_3), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_4), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_7), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_8), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_9), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_15), ddt_scaled(33, row_current_9, row_scale_9, row_partial_9_16)],
             [],
             [],
             multiplicity,
@@ -18675,12 +18788,21 @@ impl Instance {
         let row_charge_10 = -(KXK) - (KXM) - (KXO) - (KXQ) - (KXR) - (KZZ) + (LAF);
         let row_current_10 = ddt(34, row_charge_10);
         let row_scale_10 = ddt_derivative(34, row_current_10, 1.0);
+        let row_partial_10_2 = -(CSI) - (CSQ) - (CSY) - (CTG) - (CTO) - (DDW) + (DFA);
+        let row_partial_10_3 = -(CSJ) - (CSR) - (CSZ) - (CTH) - (CTP) - (DDX) + (DFB);
+        let row_partial_10_4 = -(CSK) - (CSS) - (CTA) - (CTI) - (CTQ) - (DDY) + (DFC);
+        let row_partial_10_7 = -(CSL) - (CST) - (CTB) - (CTJ) - (CTR) - (DDZ) + (DFD);
+        let row_partial_10_8 = -(CSM) - (CSU) - (CTC) - (CTK) - (CTS) - (DEA) + (DFE);
+        let row_partial_10_9 = -(CSN) - (CSV) - (CTD) - (CTL) - (CTT) - (DEB) + (DFF);
+        let row_partial_10_15 = -(DEC);
+        let row_partial_10_16 = -(CSO) - (CSW) - (CTE) - (CTM) - (CTU) - (DED) + (DFG);
+        let row_partial_10_17 = -(CSP) - (CSX) - (CTF) - (CTN) - (CTV) + (DFH);
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(16),
             None,
             multiplicity * (row_current_10),
             [2, 3, 4, 7, 8, 9, 15, 16, 17],
-            [ddt_scaled(34, row_current_10, row_scale_10, -(CSI) - (CSQ) - (CSY) - (CTG) - (CTO) - (DDW) + (DFA)), ddt_scaled(34, row_current_10, row_scale_10, -(CSJ) - (CSR) - (CSZ) - (CTH) - (CTP) - (DDX) + (DFB)), ddt_scaled(34, row_current_10, row_scale_10, -(CSK) - (CSS) - (CTA) - (CTI) - (CTQ) - (DDY) + (DFC)), ddt_scaled(34, row_current_10, row_scale_10, -(CSL) - (CST) - (CTB) - (CTJ) - (CTR) - (DDZ) + (DFD)), ddt_scaled(34, row_current_10, row_scale_10, -(CSM) - (CSU) - (CTC) - (CTK) - (CTS) - (DEA) + (DFE)), ddt_scaled(34, row_current_10, row_scale_10, -(CSN) - (CSV) - (CTD) - (CTL) - (CTT) - (DEB) + (DFF)), ddt_scaled(34, row_current_10, row_scale_10, -(DEC)), ddt_scaled(34, row_current_10, row_scale_10, -(CSO) - (CSW) - (CTE) - (CTM) - (CTU) - (DED) + (DFG)), ddt_scaled(34, row_current_10, row_scale_10, -(CSP) - (CSX) - (CTF) - (CTN) - (CTV) + (DFH))],
+            [ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_2), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_3), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_4), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_7), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_8), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_9), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_15), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_16), ddt_scaled(34, row_current_10, row_scale_10, row_partial_10_17)],
             [],
             [],
             multiplicity,
@@ -18688,12 +18810,21 @@ impl Instance {
         let row_charge_11 = -(KYP) - (KYR) - (KYT) - (KYV) - (KYW) - (LAF) + (LAL);
         let row_current_11 = ddt(35, row_charge_11);
         let row_scale_11 = ddt_derivative(35, row_current_11, 1.0);
+        let row_partial_11_2 = -(CXW) - (CYE) - (CYM) - (CYU) - (CZC) - (DFA) + (DGG);
+        let row_partial_11_3 = -(CXX) - (CYF) - (CYN) - (CYV) - (CZD) - (DFB) + (DGH);
+        let row_partial_11_4 = -(CXY) - (CYG) - (CYO) - (CYW) - (CZE) - (DFC) + (DGI);
+        let row_partial_11_7 = -(CXZ) - (CYH) - (CYP) - (CYX) - (CZF) - (DFD) + (DGJ);
+        let row_partial_11_8 = -(CYA) - (CYI) - (CYQ) - (CYY) - (CZG) - (DFE) + (DGK);
+        let row_partial_11_9 = -(CYB) - (CYJ) - (CYR) - (CYZ) - (CZH) - (DFF) + (DGL);
+        let row_partial_11_16 = -(DFG);
+        let row_partial_11_17 = -(CYC) - (CYK) - (CYS) - (CZA) - (CZI) - (DFH) + (DGM);
+        let row_partial_11_18 = -(CYD) - (CYL) - (CYT) - (CZB) - (CZJ) + (DGN);
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(17),
             None,
             multiplicity * (row_current_11),
             [2, 3, 4, 7, 8, 9, 16, 17, 18],
-            [ddt_scaled(35, row_current_11, row_scale_11, -(CXW) - (CYE) - (CYM) - (CYU) - (CZC) - (DFA) + (DGG)), ddt_scaled(35, row_current_11, row_scale_11, -(CXX) - (CYF) - (CYN) - (CYV) - (CZD) - (DFB) + (DGH)), ddt_scaled(35, row_current_11, row_scale_11, -(CXY) - (CYG) - (CYO) - (CYW) - (CZE) - (DFC) + (DGI)), ddt_scaled(35, row_current_11, row_scale_11, -(CXZ) - (CYH) - (CYP) - (CYX) - (CZF) - (DFD) + (DGJ)), ddt_scaled(35, row_current_11, row_scale_11, -(CYA) - (CYI) - (CYQ) - (CYY) - (CZG) - (DFE) + (DGK)), ddt_scaled(35, row_current_11, row_scale_11, -(CYB) - (CYJ) - (CYR) - (CYZ) - (CZH) - (DFF) + (DGL)), ddt_scaled(35, row_current_11, row_scale_11, -(DFG)), ddt_scaled(35, row_current_11, row_scale_11, -(CYC) - (CYK) - (CYS) - (CZA) - (CZI) - (DFH) + (DGM)), ddt_scaled(35, row_current_11, row_scale_11, -(CYD) - (CYL) - (CYT) - (CZB) - (CZJ) + (DGN))],
+            [ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_2), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_3), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_4), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_7), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_8), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_9), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_16), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_17), ddt_scaled(35, row_current_11, row_scale_11, row_partial_11_18)],
             [],
             [],
             multiplicity,
@@ -18701,12 +18832,20 @@ impl Instance {
         let row_charge_12 = -(LAL);
         let row_current_12 = ddt(36, row_charge_12);
         let row_scale_12 = ddt_derivative(36, row_current_12, 1.0);
+        let row_partial_12_2 = -(DGG);
+        let row_partial_12_3 = -(DGH);
+        let row_partial_12_4 = -(DGI);
+        let row_partial_12_7 = -(DGJ);
+        let row_partial_12_8 = -(DGK);
+        let row_partial_12_9 = -(DGL);
+        let row_partial_12_17 = -(DGM);
+        let row_partial_12_18 = -(DGN);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(18),
             None,
             multiplicity * (row_current_12),
             [2, 3, 4, 7, 8, 9, 17, 18],
-            [ddt_scaled(36, row_current_12, row_scale_12, -(DGG)), ddt_scaled(36, row_current_12, row_scale_12, -(DGH)), ddt_scaled(36, row_current_12, row_scale_12, -(DGI)), ddt_scaled(36, row_current_12, row_scale_12, -(DGJ)), ddt_scaled(36, row_current_12, row_scale_12, -(DGK)), ddt_scaled(36, row_current_12, row_scale_12, -(DGL)), ddt_scaled(36, row_current_12, row_scale_12, -(DGM)), ddt_scaled(36, row_current_12, row_scale_12, -(DGN))],
+            [ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_2), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_3), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_4), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_7), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_8), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_9), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_17), ddt_scaled(36, row_current_12, row_scale_12, row_partial_12_18)],
             [],
             [],
             multiplicity,
@@ -18714,12 +18853,19 @@ impl Instance {
         let row_charge_13 = -(KVW) - (KVY) - (KWA) - (KWC) - (KWD) + (LAC);
         let row_current_13 = ddt(37, row_charge_13);
         let row_scale_13 = ddt_derivative(37, row_current_13, 1.0);
+        let row_partial_13_2 = -(CKQ) - (CKX) - (CLE) - (CLL) - (CLS) + (DEM);
+        let row_partial_13_3 = -(CKR) - (CKY) - (CLF) - (CLM) - (CLT) + (DEN);
+        let row_partial_13_4 = -(CKS) - (CKZ) - (CLG) - (CLN) - (CLU) + (DEO);
+        let row_partial_13_7 = -(CKT) - (CLA) - (CLH) - (CLO) - (CLV) + (DEP);
+        let row_partial_13_8 = -(CKU) - (CLB) - (CLI) - (CLP) - (CLW) + (DEQ);
+        let row_partial_13_9 = -(CKV) - (CLC) - (CLJ) - (CLQ) - (CLX) + (DER);
+        let row_partial_13_19 = -(CKW) - (CLD) - (CLK) - (CLR) - (CLY) + (DES);
         stamper.stamp_current_sparse_local::<7, 0>(
             Some(19),
             None,
             multiplicity * (row_current_13),
             [2, 3, 4, 7, 8, 9, 19],
-            [ddt_scaled(37, row_current_13, row_scale_13, -(CKQ) - (CKX) - (CLE) - (CLL) - (CLS) + (DEM)), ddt_scaled(37, row_current_13, row_scale_13, -(CKR) - (CKY) - (CLF) - (CLM) - (CLT) + (DEN)), ddt_scaled(37, row_current_13, row_scale_13, -(CKS) - (CKZ) - (CLG) - (CLN) - (CLU) + (DEO)), ddt_scaled(37, row_current_13, row_scale_13, -(CKT) - (CLA) - (CLH) - (CLO) - (CLV) + (DEP)), ddt_scaled(37, row_current_13, row_scale_13, -(CKU) - (CLB) - (CLI) - (CLP) - (CLW) + (DEQ)), ddt_scaled(37, row_current_13, row_scale_13, -(CKV) - (CLC) - (CLJ) - (CLQ) - (CLX) + (DER)), ddt_scaled(37, row_current_13, row_scale_13, -(CKW) - (CLD) - (CLK) - (CLR) - (CLY) + (DES))],
+            [ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_2), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_3), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_4), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_7), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_8), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_9), ddt_scaled(37, row_current_13, row_scale_13, row_partial_13_19)],
             [],
             [],
             multiplicity,
@@ -18727,12 +18873,20 @@ impl Instance {
         let row_charge_14 = -(KWX) - (KWZ) - (KXB) - (KXD) - (KXE) + (LAI);
         let row_current_14 = ddt(38, row_charge_14);
         let row_scale_14 = ddt_derivative(38, row_current_14, 1.0);
+        let row_partial_14_2 = -(CPW) - (CQE) - (CQM) - (CQU) - (CRC) + (DFQ);
+        let row_partial_14_3 = -(CPX) - (CQF) - (CQN) - (CQV) - (CRD) + (DFR);
+        let row_partial_14_4 = -(CPY) - (CQG) - (CQO) - (CQW) - (CRE) + (DFS);
+        let row_partial_14_7 = -(CPZ) - (CQH) - (CQP) - (CQX) - (CRF) + (DFT);
+        let row_partial_14_8 = -(CQA) - (CQI) - (CQQ) - (CQY) - (CRG) + (DFU);
+        let row_partial_14_9 = -(CQB) - (CQJ) - (CQR) - (CQZ) - (CRH) + (DFV);
+        let row_partial_14_19 = -(CQC) - (CQK) - (CQS) - (CRA) - (CRI) + (DFW);
+        let row_partial_14_20 = -(CQD) - (CQL) - (CQT) - (CRB) - (CRJ) + (DFX);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(20),
             None,
             multiplicity * (row_current_14),
             [2, 3, 4, 7, 8, 9, 19, 20],
-            [ddt_scaled(38, row_current_14, row_scale_14, -(CPW) - (CQE) - (CQM) - (CQU) - (CRC) + (DFQ)), ddt_scaled(38, row_current_14, row_scale_14, -(CPX) - (CQF) - (CQN) - (CQV) - (CRD) + (DFR)), ddt_scaled(38, row_current_14, row_scale_14, -(CPY) - (CQG) - (CQO) - (CQW) - (CRE) + (DFS)), ddt_scaled(38, row_current_14, row_scale_14, -(CPZ) - (CQH) - (CQP) - (CQX) - (CRF) + (DFT)), ddt_scaled(38, row_current_14, row_scale_14, -(CQA) - (CQI) - (CQQ) - (CQY) - (CRG) + (DFU)), ddt_scaled(38, row_current_14, row_scale_14, -(CQB) - (CQJ) - (CQR) - (CQZ) - (CRH) + (DFV)), ddt_scaled(38, row_current_14, row_scale_14, -(CQC) - (CQK) - (CQS) - (CRA) - (CRI) + (DFW)), ddt_scaled(38, row_current_14, row_scale_14, -(CQD) - (CQL) - (CQT) - (CRB) - (CRJ) + (DFX))],
+            [ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_2), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_3), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_4), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_7), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_8), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_9), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_19), ddt_scaled(38, row_current_14, row_scale_14, row_partial_14_20)],
             [],
             [],
             multiplicity,
@@ -18740,12 +18894,20 @@ impl Instance {
         let row_charge_15 = -(KYC) - (KYE) - (KYG) - (KYI) - (KYJ) + (LAO);
         let row_current_15 = ddt(39, row_charge_15);
         let row_scale_15 = ddt_derivative(39, row_current_15, 1.0);
+        let row_partial_15_2 = -(CVK) - (CVS) - (CWA) - (CWI) - (CWQ) + (DGW);
+        let row_partial_15_3 = -(CVL) - (CVT) - (CWB) - (CWJ) - (CWR) + (DGX);
+        let row_partial_15_4 = -(CVM) - (CVU) - (CWC) - (CWK) - (CWS) + (DGY);
+        let row_partial_15_7 = -(CVN) - (CVV) - (CWD) - (CWL) - (CWT) + (DGZ);
+        let row_partial_15_8 = -(CVO) - (CVW) - (CWE) - (CWM) - (CWU) + (DHA);
+        let row_partial_15_9 = -(CVP) - (CVX) - (CWF) - (CWN) - (CWV) + (DHB);
+        let row_partial_15_20 = -(CVQ) - (CVY) - (CWG) - (CWO) - (CWW) + (DHC);
+        let row_partial_15_21 = -(CVR) - (CVZ) - (CWH) - (CWP) - (CWX) + (DHD);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(21),
             None,
             multiplicity * (row_current_15),
             [2, 3, 4, 7, 8, 9, 20, 21],
-            [ddt_scaled(39, row_current_15, row_scale_15, -(CVK) - (CVS) - (CWA) - (CWI) - (CWQ) + (DGW)), ddt_scaled(39, row_current_15, row_scale_15, -(CVL) - (CVT) - (CWB) - (CWJ) - (CWR) + (DGX)), ddt_scaled(39, row_current_15, row_scale_15, -(CVM) - (CVU) - (CWC) - (CWK) - (CWS) + (DGY)), ddt_scaled(39, row_current_15, row_scale_15, -(CVN) - (CVV) - (CWD) - (CWL) - (CWT) + (DGZ)), ddt_scaled(39, row_current_15, row_scale_15, -(CVO) - (CVW) - (CWE) - (CWM) - (CWU) + (DHA)), ddt_scaled(39, row_current_15, row_scale_15, -(CVP) - (CVX) - (CWF) - (CWN) - (CWV) + (DHB)), ddt_scaled(39, row_current_15, row_scale_15, -(CVQ) - (CVY) - (CWG) - (CWO) - (CWW) + (DHC)), ddt_scaled(39, row_current_15, row_scale_15, -(CVR) - (CVZ) - (CWH) - (CWP) - (CWX) + (DHD))],
+            [ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_2), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_3), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_4), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_7), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_8), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_9), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_20), ddt_scaled(39, row_current_15, row_scale_15, row_partial_15_21)],
             [],
             [],
             multiplicity,
@@ -18753,12 +18915,20 @@ impl Instance {
         let row_charge_16 = -(KZH) - (KZJ) - (KZK) + (LAU) + (LAX);
         let row_current_16 = ddt(40, row_charge_16);
         let row_scale_16 = ddt_derivative(40, row_current_16, 1.0);
+        let row_partial_16_2 = -(DAY) - (DBG) - (DBO) + (DHM) + (DIC);
+        let row_partial_16_3 = -(DAZ) - (DBH) - (DBP) + (DHN) + (DID);
+        let row_partial_16_4 = -(DBA) - (DBI) - (DBQ) + (DHO) + (DIE);
+        let row_partial_16_7 = -(DBB) - (DBJ) - (DBR) + (DHP) + (DIF);
+        let row_partial_16_8 = -(DBC) - (DBK) - (DBS) + (DHQ) + (DIG);
+        let row_partial_16_9 = -(DBD) - (DBL) - (DBT) + (DHR) + (DIH);
+        let row_partial_16_21 = -(DBE) - (DBM) - (DBU) + (DHS) + (DII);
+        let row_partial_16_22 = -(DBF) - (DBN) - (DBV) + (DHT) + (DIJ);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(22),
             None,
             multiplicity * (row_current_16),
             [2, 3, 4, 7, 8, 9, 21, 22],
-            [ddt_scaled(40, row_current_16, row_scale_16, -(DAY) - (DBG) - (DBO) + (DHM) + (DIC)), ddt_scaled(40, row_current_16, row_scale_16, -(DAZ) - (DBH) - (DBP) + (DHN) + (DID)), ddt_scaled(40, row_current_16, row_scale_16, -(DBA) - (DBI) - (DBQ) + (DHO) + (DIE)), ddt_scaled(40, row_current_16, row_scale_16, -(DBB) - (DBJ) - (DBR) + (DHP) + (DIF)), ddt_scaled(40, row_current_16, row_scale_16, -(DBC) - (DBK) - (DBS) + (DHQ) + (DIG)), ddt_scaled(40, row_current_16, row_scale_16, -(DBD) - (DBL) - (DBT) + (DHR) + (DIH)), ddt_scaled(40, row_current_16, row_scale_16, -(DBE) - (DBM) - (DBU) + (DHS) + (DII)), ddt_scaled(40, row_current_16, row_scale_16, -(DBF) - (DBN) - (DBV) + (DHT) + (DIJ))],
+            [ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_2), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_3), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_4), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_7), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_8), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_9), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_21), ddt_scaled(40, row_current_16, row_scale_16, row_partial_16_22)],
             [],
             [],
             multiplicity,
@@ -18766,12 +18936,19 @@ impl Instance {
         let row_charge_17 = (KZX);
         let row_current_17 = ddt(41, row_charge_17);
         let row_scale_17 = ddt_derivative(41, row_current_17, 1.0);
+        let row_partial_17_2 = (DDP);
+        let row_partial_17_3 = (DDQ);
+        let row_partial_17_4 = (DDR);
+        let row_partial_17_7 = (DDS);
+        let row_partial_17_8 = (DDT);
+        let row_partial_17_9 = (DDU);
+        let row_partial_17_15 = (DDV);
         stamper.stamp_current_sparse_local::<7, 0>(
             Some(29),
             None,
             multiplicity * (row_current_17),
             [2, 3, 4, 7, 8, 9, 15],
-            [ddt_scaled(41, row_current_17, row_scale_17, (DDP)), ddt_scaled(41, row_current_17, row_scale_17, (DDQ)), ddt_scaled(41, row_current_17, row_scale_17, (DDR)), ddt_scaled(41, row_current_17, row_scale_17, (DDS)), ddt_scaled(41, row_current_17, row_scale_17, (DDT)), ddt_scaled(41, row_current_17, row_scale_17, (DDU)), ddt_scaled(41, row_current_17, row_scale_17, (DDV))],
+            [ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_2), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_3), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_4), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_7), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_8), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_9), ddt_scaled(41, row_current_17, row_scale_17, row_partial_17_15)],
             [],
             [],
             multiplicity,
@@ -18779,12 +18956,24 @@ impl Instance {
         let row_charge_18 = (KUS);
         let row_current_18 = ddt(42, row_charge_18);
         let row_scale_18 = ddt_derivative(42, row_current_18, 1.0);
+        let row_partial_18_0 = (CFS);
+        let row_partial_18_1 = (CFT);
+        let row_partial_18_2 = (CFU);
+        let row_partial_18_3 = (CFV);
+        let row_partial_18_4 = (CFW);
+        let row_partial_18_5 = (CFX);
+        let row_partial_18_6 = (CFY);
+        let row_partial_18_7 = (CFZ);
+        let row_partial_18_8 = (CGA);
+        let row_partial_18_9 = (CGB);
+        let row_partial_18_12 = (CGC);
+        let row_partial_18_14 = (CGD);
         stamper.stamp_current_sparse_local::<12, 0>(
             Some(30),
             None,
             multiplicity * (row_current_18),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14],
-            [ddt_scaled(42, row_current_18, row_scale_18, (CFS)), ddt_scaled(42, row_current_18, row_scale_18, (CFT)), ddt_scaled(42, row_current_18, row_scale_18, (CFU)), ddt_scaled(42, row_current_18, row_scale_18, (CFV)), ddt_scaled(42, row_current_18, row_scale_18, (CFW)), ddt_scaled(42, row_current_18, row_scale_18, (CFX)), ddt_scaled(42, row_current_18, row_scale_18, (CFY)), ddt_scaled(42, row_current_18, row_scale_18, (CFZ)), ddt_scaled(42, row_current_18, row_scale_18, (CGA)), ddt_scaled(42, row_current_18, row_scale_18, (CGB)), ddt_scaled(42, row_current_18, row_scale_18, (CGC)), ddt_scaled(42, row_current_18, row_scale_18, (CGD))],
+            [ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_0), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_1), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_2), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_3), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_4), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_5), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_6), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_7), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_8), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_9), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_12), ddt_scaled(42, row_current_18, row_scale_18, row_partial_18_14)],
             [],
             [],
             multiplicity,
@@ -18792,12 +18981,20 @@ impl Instance {
         let row_charge_19 = (LAA);
         let row_current_19 = ddt(43, row_charge_19);
         let row_scale_19 = ddt_derivative(43, row_current_19, 1.0);
+        let row_partial_19_2 = (DEE);
+        let row_partial_19_3 = (DEF);
+        let row_partial_19_4 = (DEG);
+        let row_partial_19_7 = (DEH);
+        let row_partial_19_8 = (DEI);
+        let row_partial_19_9 = (DEJ);
+        let row_partial_19_15 = (DEK);
+        let row_partial_19_16 = (DEL);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(31),
             None,
             multiplicity * (row_current_19),
             [2, 3, 4, 7, 8, 9, 15, 16],
-            [ddt_scaled(43, row_current_19, row_scale_19, (DEE)), ddt_scaled(43, row_current_19, row_scale_19, (DEF)), ddt_scaled(43, row_current_19, row_scale_19, (DEG)), ddt_scaled(43, row_current_19, row_scale_19, (DEH)), ddt_scaled(43, row_current_19, row_scale_19, (DEI)), ddt_scaled(43, row_current_19, row_scale_19, (DEJ)), ddt_scaled(43, row_current_19, row_scale_19, (DEK)), ddt_scaled(43, row_current_19, row_scale_19, (DEL))],
+            [ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_2), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_3), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_4), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_7), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_8), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_9), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_15), ddt_scaled(43, row_current_19, row_scale_19, row_partial_19_16)],
             [],
             [],
             multiplicity,
@@ -18805,12 +19002,19 @@ impl Instance {
         let row_charge_20 = (LAD);
         let row_current_20 = ddt(44, row_charge_20);
         let row_scale_20 = ddt_derivative(44, row_current_20, 1.0);
+        let row_partial_20_2 = (DET);
+        let row_partial_20_3 = (DEU);
+        let row_partial_20_4 = (DEV);
+        let row_partial_20_7 = (DEW);
+        let row_partial_20_8 = (DEX);
+        let row_partial_20_9 = (DEY);
+        let row_partial_20_19 = (DEZ);
         stamper.stamp_current_sparse_local::<7, 0>(
             Some(33),
             None,
             multiplicity * (row_current_20),
             [2, 3, 4, 7, 8, 9, 19],
-            [ddt_scaled(44, row_current_20, row_scale_20, (DET)), ddt_scaled(44, row_current_20, row_scale_20, (DEU)), ddt_scaled(44, row_current_20, row_scale_20, (DEV)), ddt_scaled(44, row_current_20, row_scale_20, (DEW)), ddt_scaled(44, row_current_20, row_scale_20, (DEX)), ddt_scaled(44, row_current_20, row_scale_20, (DEY)), ddt_scaled(44, row_current_20, row_scale_20, (DEZ))],
+            [ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_2), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_3), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_4), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_7), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_8), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_9), ddt_scaled(44, row_current_20, row_scale_20, row_partial_20_19)],
             [],
             [],
             multiplicity,
@@ -18818,12 +19022,20 @@ impl Instance {
         let row_charge_21 = (LAG);
         let row_current_21 = ddt(45, row_charge_21);
         let row_scale_21 = ddt_derivative(45, row_current_21, 1.0);
+        let row_partial_21_2 = (DFI);
+        let row_partial_21_3 = (DFJ);
+        let row_partial_21_4 = (DFK);
+        let row_partial_21_7 = (DFL);
+        let row_partial_21_8 = (DFM);
+        let row_partial_21_9 = (DFN);
+        let row_partial_21_16 = (DFO);
+        let row_partial_21_17 = (DFP);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(34),
             None,
             multiplicity * (row_current_21),
             [2, 3, 4, 7, 8, 9, 16, 17],
-            [ddt_scaled(45, row_current_21, row_scale_21, (DFI)), ddt_scaled(45, row_current_21, row_scale_21, (DFJ)), ddt_scaled(45, row_current_21, row_scale_21, (DFK)), ddt_scaled(45, row_current_21, row_scale_21, (DFL)), ddt_scaled(45, row_current_21, row_scale_21, (DFM)), ddt_scaled(45, row_current_21, row_scale_21, (DFN)), ddt_scaled(45, row_current_21, row_scale_21, (DFO)), ddt_scaled(45, row_current_21, row_scale_21, (DFP))],
+            [ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_2), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_3), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_4), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_7), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_8), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_9), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_16), ddt_scaled(45, row_current_21, row_scale_21, row_partial_21_17)],
             [],
             [],
             multiplicity,
@@ -18831,12 +19043,20 @@ impl Instance {
         let row_charge_22 = (LAJ);
         let row_current_22 = ddt(46, row_charge_22);
         let row_scale_22 = ddt_derivative(46, row_current_22, 1.0);
+        let row_partial_22_2 = (DFY);
+        let row_partial_22_3 = (DFZ);
+        let row_partial_22_4 = (DGA);
+        let row_partial_22_7 = (DGB);
+        let row_partial_22_8 = (DGC);
+        let row_partial_22_9 = (DGD);
+        let row_partial_22_19 = (DGE);
+        let row_partial_22_20 = (DGF);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(36),
             None,
             multiplicity * (row_current_22),
             [2, 3, 4, 7, 8, 9, 19, 20],
-            [ddt_scaled(46, row_current_22, row_scale_22, (DFY)), ddt_scaled(46, row_current_22, row_scale_22, (DFZ)), ddt_scaled(46, row_current_22, row_scale_22, (DGA)), ddt_scaled(46, row_current_22, row_scale_22, (DGB)), ddt_scaled(46, row_current_22, row_scale_22, (DGC)), ddt_scaled(46, row_current_22, row_scale_22, (DGD)), ddt_scaled(46, row_current_22, row_scale_22, (DGE)), ddt_scaled(46, row_current_22, row_scale_22, (DGF))],
+            [ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_2), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_3), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_4), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_7), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_8), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_9), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_19), ddt_scaled(46, row_current_22, row_scale_22, row_partial_22_20)],
             [],
             [],
             multiplicity,
@@ -18844,12 +19064,20 @@ impl Instance {
         let row_charge_23 = (LAM);
         let row_current_23 = ddt(47, row_charge_23);
         let row_scale_23 = ddt_derivative(47, row_current_23, 1.0);
+        let row_partial_23_2 = (DGO);
+        let row_partial_23_3 = (DGP);
+        let row_partial_23_4 = (DGQ);
+        let row_partial_23_7 = (DGR);
+        let row_partial_23_8 = (DGS);
+        let row_partial_23_9 = (DGT);
+        let row_partial_23_17 = (DGU);
+        let row_partial_23_18 = (DGV);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(37),
             None,
             multiplicity * (row_current_23),
             [2, 3, 4, 7, 8, 9, 17, 18],
-            [ddt_scaled(47, row_current_23, row_scale_23, (DGO)), ddt_scaled(47, row_current_23, row_scale_23, (DGP)), ddt_scaled(47, row_current_23, row_scale_23, (DGQ)), ddt_scaled(47, row_current_23, row_scale_23, (DGR)), ddt_scaled(47, row_current_23, row_scale_23, (DGS)), ddt_scaled(47, row_current_23, row_scale_23, (DGT)), ddt_scaled(47, row_current_23, row_scale_23, (DGU)), ddt_scaled(47, row_current_23, row_scale_23, (DGV))],
+            [ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_2), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_3), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_4), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_7), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_8), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_9), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_17), ddt_scaled(47, row_current_23, row_scale_23, row_partial_23_18)],
             [],
             [],
             multiplicity,
@@ -18857,12 +19085,20 @@ impl Instance {
         let row_charge_24 = (LAP);
         let row_current_24 = ddt(48, row_charge_24);
         let row_scale_24 = ddt_derivative(48, row_current_24, 1.0);
+        let row_partial_24_2 = (DHE);
+        let row_partial_24_3 = (DHF);
+        let row_partial_24_4 = (DHG);
+        let row_partial_24_7 = (DHH);
+        let row_partial_24_8 = (DHI);
+        let row_partial_24_9 = (DHJ);
+        let row_partial_24_20 = (DHK);
+        let row_partial_24_21 = (DHL);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(39),
             None,
             multiplicity * (row_current_24),
             [2, 3, 4, 7, 8, 9, 20, 21],
-            [ddt_scaled(48, row_current_24, row_scale_24, (DHE)), ddt_scaled(48, row_current_24, row_scale_24, (DHF)), ddt_scaled(48, row_current_24, row_scale_24, (DHG)), ddt_scaled(48, row_current_24, row_scale_24, (DHH)), ddt_scaled(48, row_current_24, row_scale_24, (DHI)), ddt_scaled(48, row_current_24, row_scale_24, (DHJ)), ddt_scaled(48, row_current_24, row_scale_24, (DHK)), ddt_scaled(48, row_current_24, row_scale_24, (DHL))],
+            [ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_2), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_3), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_4), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_7), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_8), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_9), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_20), ddt_scaled(48, row_current_24, row_scale_24, row_partial_24_21)],
             [],
             [],
             multiplicity,
@@ -18870,12 +19106,20 @@ impl Instance {
         let row_charge_25 = (LAV);
         let row_current_25 = ddt(49, row_charge_25);
         let row_scale_25 = ddt_derivative(49, row_current_25, 1.0);
+        let row_partial_25_2 = (DHU);
+        let row_partial_25_3 = (DHV);
+        let row_partial_25_4 = (DHW);
+        let row_partial_25_7 = (DHX);
+        let row_partial_25_8 = (DHY);
+        let row_partial_25_9 = (DHZ);
+        let row_partial_25_21 = (DIA);
+        let row_partial_25_22 = (DIB);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(40),
             None,
             multiplicity * (row_current_25),
             [2, 3, 4, 7, 8, 9, 21, 22],
-            [ddt_scaled(49, row_current_25, row_scale_25, (DHU)), ddt_scaled(49, row_current_25, row_scale_25, (DHV)), ddt_scaled(49, row_current_25, row_scale_25, (DHW)), ddt_scaled(49, row_current_25, row_scale_25, (DHX)), ddt_scaled(49, row_current_25, row_scale_25, (DHY)), ddt_scaled(49, row_current_25, row_scale_25, (DHZ)), ddt_scaled(49, row_current_25, row_scale_25, (DIA)), ddt_scaled(49, row_current_25, row_scale_25, (DIB))],
+            [ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_2), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_3), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_4), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_7), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_8), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_9), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_21), ddt_scaled(49, row_current_25, row_scale_25, row_partial_25_22)],
             [],
             [],
             multiplicity,
@@ -18883,16 +19127,33 @@ impl Instance {
         let row_charge_26 = (LAY);
         let row_current_26 = ddt(50, row_charge_26);
         let row_scale_26 = ddt_derivative(50, row_current_26, 1.0);
+        let row_partial_26_2 = (DIK);
+        let row_partial_26_3 = (DIL);
+        let row_partial_26_4 = (DIM);
+        let row_partial_26_7 = (DIN);
+        let row_partial_26_8 = (DIO);
+        let row_partial_26_9 = (DIP);
+        let row_partial_26_21 = (DIQ);
+        let row_partial_26_22 = (DIR);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(41),
             None,
             multiplicity * (row_current_26),
             [2, 3, 4, 7, 8, 9, 21, 22],
-            [ddt_scaled(50, row_current_26, row_scale_26, (DIK)), ddt_scaled(50, row_current_26, row_scale_26, (DIL)), ddt_scaled(50, row_current_26, row_scale_26, (DIM)), ddt_scaled(50, row_current_26, row_scale_26, (DIN)), ddt_scaled(50, row_current_26, row_scale_26, (DIO)), ddt_scaled(50, row_current_26, row_scale_26, (DIP)), ddt_scaled(50, row_current_26, row_scale_26, (DIQ)), ddt_scaled(50, row_current_26, row_scale_26, (DIR))],
+            [ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_2), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_3), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_4), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_7), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_8), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_9), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_21), ddt_scaled(50, row_current_26, row_scale_26, row_partial_26_22)],
             [],
             [],
             multiplicity,
         );
+        if ctx.integration_operators_enabled() {
+            self.charge_balance.record_load(
+                self.ddt_coefficients.active && !ctx.evaluation_failed(),
+                &self.stamp_state.ddt_current,
+                &self.stamp_state.ddt_candidate_valid,
+                &[site_charge_partials[0].get(), site_charge_partials[1].get(), site_charge_partials[2].get(), site_charge_partials[3].get(), site_charge_partials[4].get(), site_charge_partials[5].get(), site_charge_partials[6].get(), site_charge_partials[7].get(), site_charge_partials[8].get(), site_charge_partials[9].get(), site_charge_partials[10].get(), site_charge_partials[11].get(), site_charge_partials[12].get(), site_charge_partials[13].get(), site_charge_partials[14].get(), site_charge_partials[15].get(), site_charge_partials[16].get(), site_charge_partials[17].get(), site_charge_partials[18].get(), site_charge_partials[19].get(), site_charge_partials[20].get(), site_charge_partials[21].get(), site_charge_partials[22].get(), site_charge_partials[23].get(), site_charge_partials[24].get(), site_charge_partials[25].get(), site_charge_partials[26].get(), site_charge_partials[27].get(), site_charge_partials[28].get(), site_charge_partials[29].get(), site_charge_partials[30].get(), site_charge_partials[31].get(), site_charge_partials[32].get(), site_charge_partials[33].get(), site_charge_partials[34].get(), site_charge_partials[35].get(), site_charge_partials[36].get(), site_charge_partials[37].get(), site_charge_partials[38].get(), site_charge_partials[39].get(), site_charge_partials[40].get(), site_charge_partials[41].get(), site_charge_partials[42].get(), site_charge_partials[43].get(), site_charge_partials[44].get(), site_charge_partials[45].get(), site_charge_partials[46].get(), site_charge_partials[47].get(), site_charge_partials[48].get(), site_charge_partials[49].get(), site_charge_partials[50].get(), site_charge_partials[51].get(), site_charge_partials[52].get(), site_charge_partials[53].get(), site_charge_partials[54].get(), site_charge_partials[55].get(), site_charge_partials[56].get(), site_charge_partials[57].get(), site_charge_partials[58].get(), site_charge_partials[59].get(), site_charge_partials[60].get(), site_charge_partials[61].get(), site_charge_partials[62].get(), site_charge_partials[63].get(), site_charge_partials[64].get(), site_charge_partials[65].get(), site_charge_partials[66].get(), site_charge_partials[67].get(), site_charge_partials[68].get(), site_charge_partials[69].get(), site_charge_partials[70].get(), site_charge_partials[71].get(), site_charge_partials[72].get(), site_charge_partials[73].get(), site_charge_partials[74].get(), site_charge_partials[75].get(), site_charge_partials[76].get(), site_charge_partials[77].get(), site_charge_partials[78].get(), site_charge_partials[79].get(), site_charge_partials[80].get(), site_charge_partials[81].get(), site_charge_partials[82].get(), site_charge_partials[83].get(), site_charge_partials[84].get(), site_charge_partials[85].get(), site_charge_partials[86].get(), site_charge_partials[87].get(), site_charge_partials[88].get(), site_charge_partials[89].get(), site_charge_partials[90].get(), site_charge_partials[91].get(), site_charge_partials[92].get(), site_charge_partials[93].get(), site_charge_partials[94].get(), site_charge_partials[95].get(), site_charge_partials[96].get(), site_charge_partials[97].get(), site_charge_partials[98].get(), site_charge_partials[99].get(), site_charge_partials[100].get(), site_charge_partials[101].get(), site_charge_partials[102].get(), site_charge_partials[103].get(), site_charge_partials[104].get(), site_charge_partials[105].get(), site_charge_partials[106].get(), site_charge_partials[107].get(), site_charge_partials[108].get(), site_charge_partials[109].get(), site_charge_partials[110].get(), site_charge_partials[111].get(), site_charge_partials[112].get(), site_charge_partials[113].get(), site_charge_partials[114].get(), site_charge_partials[115].get(), site_charge_partials[116].get(), site_charge_partials[117].get(), site_charge_partials[118].get(), site_charge_partials[119].get(), site_charge_partials[120].get(), site_charge_partials[121].get(), site_charge_partials[122].get(), site_charge_partials[123].get(), site_charge_partials[124].get(), site_charge_partials[125].get(), site_charge_partials[126].get(), site_charge_partials[127].get(), site_charge_partials[128].get(), site_charge_partials[129].get(), site_charge_partials[130].get(), site_charge_partials[131].get(), row_partial_0_0, row_partial_0_1, row_partial_0_2, row_partial_0_3, row_partial_0_4, row_partial_0_10, row_partial_1_0, row_partial_1_1, row_partial_1_2, row_partial_1_3, row_partial_1_4, row_partial_1_10, row_partial_2_0, row_partial_2_1, row_partial_2_2, row_partial_2_3, row_partial_2_4, row_partial_2_7, row_partial_2_8, row_partial_2_9, row_partial_2_10, row_partial_2_15, row_partial_2_16, row_partial_2_17, row_partial_2_18, row_partial_2_19, row_partial_2_20, row_partial_2_21, row_partial_2_22, row_partial_3_0, row_partial_3_1, row_partial_3_2, row_partial_3_3, row_partial_3_4, row_partial_3_5, row_partial_3_6, row_partial_3_7, row_partial_3_8, row_partial_3_9, row_partial_3_12, row_partial_3_14, row_partial_3_15, row_partial_3_16, row_partial_3_17, row_partial_3_18, row_partial_3_19, row_partial_3_20, row_partial_3_21, row_partial_3_22, row_partial_4_4, row_partial_5_2, row_partial_5_3, row_partial_5_4, row_partial_5_7, row_partial_5_8, row_partial_5_9, row_partial_5_15, row_partial_5_16, row_partial_5_17, row_partial_5_18, row_partial_6_0, row_partial_6_1, row_partial_6_2, row_partial_6_3, row_partial_6_4, row_partial_6_5, row_partial_6_6, row_partial_6_7, row_partial_6_8, row_partial_6_9, row_partial_6_12, row_partial_6_14, row_partial_6_19, row_partial_6_20, row_partial_6_21, row_partial_6_22, row_partial_7_0, row_partial_7_1, row_partial_7_2, row_partial_7_3, row_partial_7_4, row_partial_7_5, row_partial_7_6, row_partial_7_7, row_partial_7_8, row_partial_7_9, row_partial_7_12, row_partial_7_14, row_partial_7_15, row_partial_7_16, row_partial_7_17, row_partial_7_18, row_partial_7_19, row_partial_7_20, row_partial_7_21, row_partial_7_22, row_partial_8_0, row_partial_8_1, row_partial_8_2, row_partial_8_10, row_partial_9_2, row_partial_9_3, row_partial_9_4, row_partial_9_7, row_partial_9_8, row_partial_9_9, row_partial_9_15, row_partial_9_16, row_partial_10_2, row_partial_10_3, row_partial_10_4, row_partial_10_7, row_partial_10_8, row_partial_10_9, row_partial_10_15, row_partial_10_16, row_partial_10_17, row_partial_11_2, row_partial_11_3, row_partial_11_4, row_partial_11_7, row_partial_11_8, row_partial_11_9, row_partial_11_16, row_partial_11_17, row_partial_11_18, row_partial_12_2, row_partial_12_3, row_partial_12_4, row_partial_12_7, row_partial_12_8, row_partial_12_9, row_partial_12_17, row_partial_12_18, row_partial_13_2, row_partial_13_3, row_partial_13_4, row_partial_13_7, row_partial_13_8, row_partial_13_9, row_partial_13_19, row_partial_14_2, row_partial_14_3, row_partial_14_4, row_partial_14_7, row_partial_14_8, row_partial_14_9, row_partial_14_19, row_partial_14_20, row_partial_15_2, row_partial_15_3, row_partial_15_4, row_partial_15_7, row_partial_15_8, row_partial_15_9, row_partial_15_20, row_partial_15_21, row_partial_16_2, row_partial_16_3, row_partial_16_4, row_partial_16_7, row_partial_16_8, row_partial_16_9, row_partial_16_21, row_partial_16_22, row_partial_17_2, row_partial_17_3, row_partial_17_4, row_partial_17_7, row_partial_17_8, row_partial_17_9, row_partial_17_15, row_partial_18_0, row_partial_18_1, row_partial_18_2, row_partial_18_3, row_partial_18_4, row_partial_18_5, row_partial_18_6, row_partial_18_7, row_partial_18_8, row_partial_18_9, row_partial_18_12, row_partial_18_14, row_partial_19_2, row_partial_19_3, row_partial_19_4, row_partial_19_7, row_partial_19_8, row_partial_19_9, row_partial_19_15, row_partial_19_16, row_partial_20_2, row_partial_20_3, row_partial_20_4, row_partial_20_7, row_partial_20_8, row_partial_20_9, row_partial_20_19, row_partial_21_2, row_partial_21_3, row_partial_21_4, row_partial_21_7, row_partial_21_8, row_partial_21_9, row_partial_21_16, row_partial_21_17, row_partial_22_2, row_partial_22_3, row_partial_22_4, row_partial_22_7, row_partial_22_8, row_partial_22_9, row_partial_22_19, row_partial_22_20, row_partial_23_2, row_partial_23_3, row_partial_23_4, row_partial_23_7, row_partial_23_8, row_partial_23_9, row_partial_23_17, row_partial_23_18, row_partial_24_2, row_partial_24_3, row_partial_24_4, row_partial_24_7, row_partial_24_8, row_partial_24_9, row_partial_24_20, row_partial_24_21, row_partial_25_2, row_partial_25_3, row_partial_25_4, row_partial_25_7, row_partial_25_8, row_partial_25_9, row_partial_25_21, row_partial_25_22, row_partial_26_2, row_partial_26_3, row_partial_26_4, row_partial_26_7, row_partial_26_8, row_partial_26_9, row_partial_26_21, row_partial_26_22],
+                &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19]), ctx.node_voltage(self.nodes[20]), ctx.node_voltage(self.nodes[21]), ctx.node_voltage(self.nodes[22]), ctx.node_voltage(self.nodes[23]), ctx.node_voltage(self.nodes[24]), ctx.node_voltage(self.nodes[25]), ctx.node_voltage(self.nodes[26]), ctx.node_voltage(self.nodes[27]), ctx.node_voltage(self.nodes[28]), ctx.node_voltage(self.nodes[29]), ctx.node_voltage(self.nodes[30]), ctx.node_voltage(self.nodes[31]), ctx.node_voltage(self.nodes[32]), ctx.node_voltage(self.nodes[33]), ctx.node_voltage(self.nodes[34]), ctx.node_voltage(self.nodes[35]), ctx.node_voltage(self.nodes[36]), ctx.node_voltage(self.nodes[37]), ctx.node_voltage(self.nodes[38]), ctx.node_voltage(self.nodes[39]), ctx.node_voltage(self.nodes[40]), ctx.node_voltage(self.nodes[41]), ctx.node_voltage(self.nodes[42]), ctx.node_voltage(self.nodes[43]), ctx.node_voltage(self.nodes[44]), ctx.branch_current(self.branches[0]), ctx.branch_current(self.branches[1]), ctx.branch_current(self.branches[2]), ctx.branch_current(self.branches[3]), ctx.branch_current(self.branches[4]), ctx.branch_current(self.branches[5])],
+            );
+        }
         self.canonical_reactive[0] = OLT;
         self.canonical_reactive[1] = OLU;
         self.canonical_reactive[2] = OLV;

@@ -400,6 +400,7 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 20]>,
 	pub(crate) canonical_limit: Box<CanonicalLimitState<14>>,
 	pub(crate) canonical_reactive: Box<[f64; 74]>,
+	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 }
 
 impl Clone for Instance {
@@ -422,6 +423,7 @@ impl Clone for Instance {
 			event_state_candidate: self.event_state_candidate.clone(),
 			canonical_limit: self.canonical_limit.clone(),
 			canonical_reactive: self.canonical_reactive.clone(),
+			charge_balance: self.charge_balance.clone(),
 		}
 	}
 }
@@ -618,6 +620,7 @@ impl Instance {
 			event_state_candidate: boxed_zero_f64_array(),
 			canonical_limit: CanonicalLimitState::new_box(),
 			canonical_reactive: boxed_zero_f64_array(),
+			charge_balance: Default::default(),
 		};
 		instance.apply_parameters(assignments)?;
 		Ok(instance)
@@ -1175,6 +1178,23 @@ impl Instance {
 		if ctx.evaluation_failed() { return Err("analysis continuation context has a pending evaluation error".into()); }
 		self.restore_persistent_state(state)?;
 		Ok(())
+	}
+
+	/// What the last loads found of each charge.
+	pub fn charge_balance_mut(&mut self) -> Option<&mut rspice_veriloga_runtime::ChargeBalance> {
+		Some(&mut self.charge_balance)
+	}
+
+	/// Keep the charges the solved balance held in place of those evaluated at the solution.
+	pub fn settle_solved_charges(&mut self) {
+		let scale = self.ddt_coefficients.derivative_scale;
+		let state = &mut *self.stamp_state;
+		self.charge_balance.settle_places(&[(0, 0), (0, 1), (1, 0), (1, 1), (1, 2), (1, 14), (2, 1), (2, 2), (2, 14), (3, 4), (3, 14), (4, 4), (4, 5), (4, 8), (4, 14), (5, 4), (5, 6), (5, 8), (5, 14), (6, 4), (6, 6), (6, 7), (6, 8), (6, 9), (6, 10), (6, 14), (7, 4), (7, 5), (7, 6), (7, 8), (7, 9), (7, 14), (8, 4), (8, 6), (8, 7), (8, 8), (8, 9), (8, 14), (9, 4), (9, 6), (9, 7), (9, 8), (9, 10), (9, 11), (9, 14), (10, 4), (10, 10), (10, 11), (10, 14), (11, 12), (12, 13)], |slot, excess| {
+			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
+				state.ddt_current[slot] += excess;
+				state.ddt_derivative_current[slot] += scale * excess;
+			}
+		});
 	}
 
 }

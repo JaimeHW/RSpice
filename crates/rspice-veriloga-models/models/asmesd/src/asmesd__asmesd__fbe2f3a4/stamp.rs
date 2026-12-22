@@ -369,6 +369,11 @@ impl Instance {
                 0.0
             }
         };
+        let site_charge_partials: [std::cell::Cell<f64>; 1] = std::array::from_fn(|_| std::cell::Cell::new(0.0));
+        let ddt_recorded_derivative = |slot: usize, place: usize, primal: f64, input: f64| -> f64 {
+            site_charge_partials[place].set(input);
+            ddt_derivative(slot, primal, input)
+        };
 		let AZ=node_potentials[3];let ACU=173.14999999999998f64;let ACX=1300f64;let L=0f64;let BA=1f64;
 		let ACZ=173.14999999999998f64;let HJ=node_potentials[5];let BB=node_potentials[4];let BC=1f64;
 		let F=parameters[29];let A=0f64;let E=-1f64;let KA=parameters[80];let D=0f64;
@@ -793,7 +798,7 @@ impl Instance {
 		let SS=JG* JJ;let AIV=L6([0.0,0.0,SR[0],SR[1],SR[2],SR[3]])+ L6([SS[0],SS[1],0.0,0.0,0.0,0.0]);
 		let AIW=A+(JJ*AU);let AIX=A+DH;
 		let JK=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(0, DH, 0.0), None => ddt(0, DH) };
-		let AIY=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, ER, 0.0, 8u32), None => ddt_derivative(0,JK,ER) };
+		let AIY=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, ER, 0.0, 8u32), None => ddt_recorded_derivative(0,0,JK,ER) };
 		let ST=JG* JK;let AIZ=L3([ST[0],ST[1],0.0])+ L3([0.0,0.0,(AIY* AU)]);let SU=AU;let AJA=SU*DH;
 		let AJB=ER* SU;let AJC=A+(AU*JK);let JL=(DH.abs())/SV;let SX=C+(JL.va_powf(SW));let SY=RH/SX;
 		let AJD=(L4([EP[0],EP[1],EP[2],0.0])).product_sum_div(B,L4([0.0,0.0,0.0,(((ER* ((K*((DH>=D) as u8 as f64))-B))/ SV)* (SW*((JL+(if (JL==D){staged[35]}else{D})).va_powf(staged[36]))))]),(-SY),SX);
@@ -1556,12 +1561,15 @@ impl Instance {
         let row_charge_0 = (FS);
         let row_current_0 = ddt(1, row_charge_0);
         let row_scale_0 = ddt_derivative(1, row_current_0, 1.0);
+        let row_partial_0_1 = (GO);
+        let row_partial_0_3 = (GP);
+        let row_partial_0_4 = (GQ);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             None,
             multiplicity * (row_current_0),
             [1, 3, 4],
-            [ddt_scaled(1, row_current_0, row_scale_0, (GO)), ddt_scaled(1, row_current_0, row_scale_0, (GP)), ddt_scaled(1, row_current_0, row_scale_0, (GQ))],
+            [ddt_scaled(1, row_current_0, row_scale_0, row_partial_0_1), ddt_scaled(1, row_current_0, row_scale_0, row_partial_0_3), ddt_scaled(1, row_current_0, row_scale_0, row_partial_0_4)],
             [],
             [],
             multiplicity,
@@ -1569,12 +1577,15 @@ impl Instance {
         let row_charge_1 = (FW);
         let row_current_1 = ddt(2, row_charge_1);
         let row_scale_1 = ddt_derivative(2, row_current_1, 1.0);
+        let row_partial_1_2 = (GY);
+        let row_partial_1_3 = (GZ);
+        let row_partial_1_4 = (HA);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             None,
             multiplicity * (row_current_1),
             [2, 3, 4],
-            [ddt_scaled(2, row_current_1, row_scale_1, (GY)), ddt_scaled(2, row_current_1, row_scale_1, (GZ)), ddt_scaled(2, row_current_1, row_scale_1, (HA))],
+            [ddt_scaled(2, row_current_1, row_scale_1, row_partial_1_2), ddt_scaled(2, row_current_1, row_scale_1, row_partial_1_3), ddt_scaled(2, row_current_1, row_scale_1, row_partial_1_4)],
             [],
             [],
             multiplicity,
@@ -1582,12 +1593,13 @@ impl Instance {
         let row_charge_2 = (VS) - (YD);
         let row_current_2 = ddt(3, row_charge_2);
         let row_scale_2 = ddt_derivative(3, row_current_2, 1.0);
+        let row_partial_2_3 = (ACO) - (ACP);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(3),
             None,
             multiplicity * (row_current_2),
             [3],
-            [ddt_scaled(3, row_current_2, row_scale_2, (ACO) - (ACP))],
+            [ddt_scaled(3, row_current_2, row_scale_2, row_partial_2_3)],
             [],
             [],
             multiplicity,
@@ -1595,12 +1607,18 @@ impl Instance {
         let row_charge_3 = -(FS) - (FT) - (FU) - (FW) - (FZ);
         let row_current_3 = ddt(4, row_charge_3);
         let row_scale_3 = ddt_derivative(4, row_current_3, 1.0);
+        let row_partial_3_1 = -(GO);
+        let row_partial_3_2 = -(GY);
+        let row_partial_3_3 = -(GP) - (GR) - (GU) - (GZ) - (HF);
+        let row_partial_3_4 = -(GQ) - (GS) - (GV) - (HA) - (HG);
+        let row_partial_3_5 = -(GT) - (GW) - (HH);
+        let row_partial_3_6 = -(GX) - (HI);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(4),
             None,
             multiplicity * (row_current_3),
             [1, 2, 3, 4, 5, 6],
-            [ddt_scaled(4, row_current_3, row_scale_3, -(GO)), ddt_scaled(4, row_current_3, row_scale_3, -(GY)), ddt_scaled(4, row_current_3, row_scale_3, -(GP) - (GR) - (GU) - (GZ) - (HF)), ddt_scaled(4, row_current_3, row_scale_3, -(GQ) - (GS) - (GV) - (HA) - (HG)), ddt_scaled(4, row_current_3, row_scale_3, -(GT) - (GW) - (HH)), ddt_scaled(4, row_current_3, row_scale_3, -(GX) - (HI))],
+            [ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_1), ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_2), ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_3), ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_4), ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_5), ddt_scaled(4, row_current_3, row_scale_3, row_partial_3_6)],
             [],
             [],
             multiplicity,
@@ -1608,12 +1626,18 @@ impl Instance {
         let row_charge_4 = (FQ) + (FR) + (FT) + (FU) + (FX) + (FZ);
         let row_current_4 = ddt(5, row_charge_4);
         let row_scale_4 = ddt_derivative(5, row_current_4, 1.0);
+        let row_partial_4_1 = (GJ);
+        let row_partial_4_2 = (GK);
+        let row_partial_4_3 = (GG) + (GL) + (GR) + (GU) + (HB) + (HF);
+        let row_partial_4_4 = (GS) + (GV) + (HC) + (HG);
+        let row_partial_4_5 = (GH) + (GM) + (GT) + (GW) + (HD) + (HH);
+        let row_partial_4_6 = (GI) + (GN) + (GX) + (HE) + (HI);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(5),
             None,
             multiplicity * (row_current_4),
             [1, 2, 3, 4, 5, 6],
-            [ddt_scaled(5, row_current_4, row_scale_4, (GJ)), ddt_scaled(5, row_current_4, row_scale_4, (GK)), ddt_scaled(5, row_current_4, row_scale_4, (GG) + (GL) + (GR) + (GU) + (HB) + (HF)), ddt_scaled(5, row_current_4, row_scale_4, (GS) + (GV) + (HC) + (HG)), ddt_scaled(5, row_current_4, row_scale_4, (GH) + (GM) + (GT) + (GW) + (HD) + (HH)), ddt_scaled(5, row_current_4, row_scale_4, (GI) + (GN) + (GX) + (HE) + (HI))],
+            [ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_1), ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_2), ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_3), ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_4), ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_5), ddt_scaled(5, row_current_4, row_scale_4, row_partial_4_6)],
             [],
             [],
             multiplicity,
@@ -1621,12 +1645,18 @@ impl Instance {
         let row_charge_5 = -(FQ) - (FR) - (FX);
         let row_current_5 = ddt(6, row_charge_5);
         let row_scale_5 = ddt_derivative(6, row_current_5, 1.0);
+        let row_partial_5_1 = -(GJ);
+        let row_partial_5_2 = -(GK);
+        let row_partial_5_3 = -(GG) - (GL) - (HB);
+        let row_partial_5_4 = -(HC);
+        let row_partial_5_5 = -(GH) - (GM) - (HD);
+        let row_partial_5_6 = -(GI) - (GN) - (HE);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(6),
             None,
             multiplicity * (row_current_5),
             [1, 2, 3, 4, 5, 6],
-            [ddt_scaled(6, row_current_5, row_scale_5, -(GJ)), ddt_scaled(6, row_current_5, row_scale_5, -(GK)), ddt_scaled(6, row_current_5, row_scale_5, -(GG) - (GL) - (HB)), ddt_scaled(6, row_current_5, row_scale_5, -(HC)), ddt_scaled(6, row_current_5, row_scale_5, -(GH) - (GM) - (HD)), ddt_scaled(6, row_current_5, row_scale_5, -(GI) - (GN) - (HE))],
+            [ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_1), ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_2), ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_3), ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_4), ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_5), ddt_scaled(6, row_current_5, row_scale_5, row_partial_5_6)],
             [],
             [],
             multiplicity,
@@ -1634,12 +1664,13 @@ impl Instance {
         let row_charge_6 = -(YM);
         let row_current_6 = ddt(7, row_charge_6);
         let row_scale_6 = ddt_derivative(7, row_current_6, 1.0);
+        let row_partial_6_7 = -(ACR);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(7),
             None,
             multiplicity * (row_current_6),
             [7],
-            [ddt_scaled(7, row_current_6, row_scale_6, -(ACR))],
+            [ddt_scaled(7, row_current_6, row_scale_6, row_partial_6_7)],
             [],
             [],
             multiplicity,
@@ -1647,12 +1678,13 @@ impl Instance {
         let row_charge_7 = (EM);
         let row_current_7 = ddt(8, row_charge_7);
         let row_scale_7 = ddt_derivative(8, row_current_7, 1.0);
+        let row_partial_7_9 = (GF);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(9),
             None,
             multiplicity * (row_current_7),
             [9],
-            [ddt_scaled(8, row_current_7, row_scale_7, (GF))],
+            [ddt_scaled(8, row_current_7, row_scale_7, row_partial_7_9)],
             [],
             [],
             multiplicity,
@@ -1660,12 +1692,13 @@ impl Instance {
         let row_charge_8 = (YG);
         let row_current_8 = ddt(9, row_charge_8);
         let row_scale_8 = ddt_derivative(9, row_current_8, 1.0);
+        let row_partial_8_3 = (ACQ);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(13),
             None,
             multiplicity * (row_current_8),
             [3],
-            [ddt_scaled(9, row_current_8, row_scale_8, (ACQ))],
+            [ddt_scaled(9, row_current_8, row_scale_8, row_partial_8_3)],
             [],
             [],
             multiplicity,
@@ -1673,16 +1706,26 @@ impl Instance {
         let row_charge_9 = (YQ);
         let row_current_9 = ddt(10, row_charge_9);
         let row_scale_9 = ddt_derivative(10, row_current_9, 1.0);
+        let row_partial_9_7 = (ACS);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(14),
             None,
             multiplicity * (row_current_9),
             [7],
-            [ddt_scaled(10, row_current_9, row_scale_9, (ACS))],
+            [ddt_scaled(10, row_current_9, row_scale_9, row_partial_9_7)],
             [],
             [],
             multiplicity,
         );
+        if ctx.integration_operators_enabled() {
+            self.charge_balance.record_load(
+                self.ddt_coefficients.active && !ctx.evaluation_failed(),
+                &self.stamp_state.ddt_current,
+                &self.stamp_state.ddt_candidate_valid,
+                &[site_charge_partials[0].get(), row_partial_0_1, row_partial_0_3, row_partial_0_4, row_partial_1_2, row_partial_1_3, row_partial_1_4, row_partial_2_3, row_partial_3_1, row_partial_3_2, row_partial_3_3, row_partial_3_4, row_partial_3_5, row_partial_3_6, row_partial_4_1, row_partial_4_2, row_partial_4_3, row_partial_4_4, row_partial_4_5, row_partial_4_6, row_partial_5_1, row_partial_5_2, row_partial_5_3, row_partial_5_4, row_partial_5_5, row_partial_5_6, row_partial_6_7, row_partial_7_9, row_partial_8_3, row_partial_9_7],
+                &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.branch_current(self.branches[0])],
+            );
+        }
         self.canonical_reactive[0] = BW;
         self.canonical_reactive[1] = BX;
         self.canonical_reactive[2] = EM;

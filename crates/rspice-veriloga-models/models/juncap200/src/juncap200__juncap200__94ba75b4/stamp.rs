@@ -5803,12 +5803,14 @@ impl Instance {
         let row_charge_0 = (DX);
         let row_current_0 = ddt(0, row_charge_0);
         let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
+        let row_partial_0_0 = (FA);
+        let row_partial_0_1 = (FB);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(0),
             None,
             multiplicity * (row_current_0),
             [0, 1],
-            [ddt_scaled(0, row_current_0, row_scale_0, (FA)), ddt_scaled(0, row_current_0, row_scale_0, (FB))],
+            [ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_0), ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_1)],
             [],
             [],
             multiplicity,
@@ -5816,16 +5818,27 @@ impl Instance {
         let row_charge_1 = -(DX);
         let row_current_1 = ddt(1, row_charge_1);
         let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
+        let row_partial_1_0 = -(FA);
+        let row_partial_1_1 = -(FB);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(1),
             None,
             multiplicity * (row_current_1),
             [0, 1],
-            [ddt_scaled(1, row_current_1, row_scale_1, -(FA)), ddt_scaled(1, row_current_1, row_scale_1, -(FB))],
+            [ddt_scaled(1, row_current_1, row_scale_1, row_partial_1_0), ddt_scaled(1, row_current_1, row_scale_1, row_partial_1_1)],
             [],
             [],
             multiplicity,
         );
+        if ctx.integration_operators_enabled() {
+            self.charge_balance.record_load(
+                self.ddt_coefficients.active && !ctx.evaluation_failed(),
+                &self.stamp_state.ddt_current,
+                &self.stamp_state.ddt_candidate_valid,
+                &[row_partial_0_0, row_partial_0_1, row_partial_1_0, row_partial_1_1],
+                &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1])],
+            );
+        }
         self.canonical_reactive[0] = BK;
         self.canonical_reactive[1] = DX;
         self.canonical_reactive[2] = FA;

@@ -796,16 +796,26 @@ impl Instance {
         let row_charge_0 = (AL);
         let row_current_0 = ddt(0, row_charge_0);
         let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
+        let row_partial_0_2 = (AM);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(2),
             None,
             multiplicity * (row_current_0),
             [2],
-            [ddt_scaled(0, row_current_0, row_scale_0, (AM))],
+            [ddt_scaled(0, row_current_0, row_scale_0, row_partial_0_2)],
             [],
             [],
             multiplicity,
         );
+        if ctx.integration_operators_enabled() {
+            self.charge_balance.record_load(
+                self.ddt_coefficients.active && !ctx.evaluation_failed(),
+                &self.stamp_state.ddt_current,
+                &self.stamp_state.ddt_candidate_valid,
+                &[row_partial_0_2],
+                &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2])],
+            );
+        }
         self.canonical_reactive[0] = L;
         self.canonical_reactive[1] = M;
         self.canonical_reactive[2] = N;

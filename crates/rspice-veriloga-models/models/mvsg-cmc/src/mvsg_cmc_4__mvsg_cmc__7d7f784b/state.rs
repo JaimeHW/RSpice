@@ -498,6 +498,7 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 22]>,
 	pub(crate) event_state_candidate: Box<[f64; 22]>,
 	pub(crate) canonical_reactive: Box<[f64; 398]>,
+	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 55]>,
 }
 
@@ -520,6 +521,7 @@ impl Clone for Instance {
 			event_state_accepted: self.event_state_accepted.clone(),
 			event_state_candidate: self.event_state_candidate.clone(),
 			canonical_reactive: self.canonical_reactive.clone(),
+			charge_balance: self.charge_balance.clone(),
 			canonical_output_record: self.canonical_output_record.clone(),
 		}
 	}
@@ -939,6 +941,7 @@ impl Instance {
 			event_state_accepted: boxed_zero_f64_array(),
 			event_state_candidate: boxed_zero_f64_array(),
 			canonical_reactive: boxed_zero_f64_array(),
+			charge_balance: Default::default(),
 			canonical_output_record: boxed_zero_f64_array(),
 		};
 		instance.apply_parameters(assignments)?;
@@ -1538,6 +1541,23 @@ impl Instance {
 		if ctx.evaluation_failed() { return Err("analysis continuation context has a pending evaluation error".into()); }
 		self.restore_persistent_state(state)?;
 		Ok(())
+	}
+
+	/// What the last loads found of each charge.
+	pub fn charge_balance_mut(&mut self) -> Option<&mut rspice_veriloga_runtime::ChargeBalance> {
+		Some(&mut self.charge_balance)
+	}
+
+	/// Keep the charges the solved balance held in place of those evaluated at the solution.
+	pub fn settle_solved_charges(&mut self) {
+		let scale = self.ddt_coefficients.derivative_scale;
+		let state = &mut *self.stamp_state;
+		self.charge_balance.settle_places(&[(0, 20), (1, 23), (2, 26), (3, 7), (3, 8), (4, 4), (5, 0), (5, 2), (5, 3), (5, 4), (5, 6), (6, 0), (6, 2), (6, 3), (6, 4), (6, 5), (6, 6), (6, 7), (6, 9), (6, 10), (6, 11), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (7, 0), (7, 2), (7, 3), (7, 4), (7, 5), (7, 6), (7, 10), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8), (8, 9), (8, 14), (8, 22), (8, 23), (8, 25), (8, 26), (9, 0), (9, 2), (9, 3), (9, 4), (9, 6), (10, 2), (10, 4), (10, 5), (10, 7), (10, 9), (10, 10), (10, 11), (10, 12), (10, 13), (10, 14), (10, 15), (10, 16), (10, 17), (11, 4), (11, 5), (11, 8), (11, 9), (11, 22), (11, 23), (11, 25), (11, 26), (12, 2), (12, 4), (12, 5), (12, 7), (12, 8), (12, 9), (12, 10), (12, 11), (12, 12), (12, 13), (12, 14), (12, 15), (12, 16), (12, 22), (12, 23), (12, 25), (12, 26), (13, 2), (13, 3), (13, 4), (13, 7), (13, 9), (13, 10), (13, 11), (14, 2), (14, 3), (14, 4), (14, 7), (14, 10), (14, 11), (14, 12), (15, 2), (15, 3), (15, 4), (15, 7), (15, 11), (15, 12), (15, 13), (16, 2), (16, 3), (16, 4), (16, 7), (16, 12), (16, 13), (17, 2), (17, 3), (17, 4), (17, 5), (17, 7), (17, 14), (17, 15), (18, 2), (18, 3), (18, 4), (18, 7), (18, 14), (18, 15), (18, 16), (19, 2), (19, 3), (19, 4), (19, 7), (19, 15), (19, 16), (19, 17), (20, 2), (20, 4), (20, 7), (20, 16), (20, 17), (21, 20), (21, 21), (22, 20), (22, 21), (23, 28), (24, 29), (25, 28), (26, 29)], |slot, excess| {
+			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
+				state.ddt_current[slot] += excess;
+				state.ddt_derivative_current[slot] += scale * excess;
+			}
+		});
 	}
 
 }

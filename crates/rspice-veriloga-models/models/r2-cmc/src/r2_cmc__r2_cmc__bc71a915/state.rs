@@ -993,5 +993,9 @@ impl Instance {
 		Ok(())
 	}
 
+	pub fn charge_balance_mut(&mut self) -> Option<&mut rspice_veriloga_runtime::ChargeBalance> { None }
+
+	pub fn settle_solved_charges(&mut self) {}
+
 }
 use rspice_veriloga_runtime::integer;
