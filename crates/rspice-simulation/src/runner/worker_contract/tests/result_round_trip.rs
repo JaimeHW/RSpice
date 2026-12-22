@@ -1275,7 +1275,7 @@ fn pss_reporting_schedules_preserve_the_authenticated_orbit() {
         let values = &reported
             .waveforms
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
+            .find(|(name, _, _)| name.eq_ignore_ascii_case("V(out)"))
             .unwrap()
             .1;
         for (&time, &voltage) in reported.time.iter().zip(values) {
@@ -1289,8 +1289,7 @@ fn pss_reporting_schedules_preserve_the_authenticated_orbit() {
         let waveforms: std::collections::HashMap<_, _> = reported
             .waveforms
             .into_iter()
-            .map(|(name, values)| {
-                let unit = if name.starts_with("I(") { "A" } else { "V" };
+            .map(|(name, values, unit)| {
                 let waveform = SampledWaveform::new_time_domain_in_unit(
                     name.clone(),
                     time.clone(),

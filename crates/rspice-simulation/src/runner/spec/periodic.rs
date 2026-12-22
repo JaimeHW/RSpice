@@ -984,10 +984,9 @@ fn project_pss_data(
     let time = data.time;
     let periodic_state = data.operating_point;
     let mut waveforms = HashMap::with_capacity(data.waveforms.len());
-    for (name, values) in data.waveforms {
+    for (name, values, unit) in data.waveforms {
         super::ensure_not_aborted(abort)?;
         let waveform_time = clone_values_with_abort(&time, abort)?;
-        let unit = if name.starts_with("I(") { "A" } else { "V" };
         waveforms.insert(
             name.clone(),
             SampledWaveform::new_time_domain_in_unit(name, waveform_time, values, unit),

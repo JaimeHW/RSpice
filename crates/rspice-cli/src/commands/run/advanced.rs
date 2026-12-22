@@ -511,7 +511,7 @@ pub(super) fn export_pss(
     // The nets' voltages, then the currents the orbit solved, as a periodic
     // AC run's are published: a source's, a Verilog-A port's the deck reads
     // (`X1:d`) and a branch the module names (`X1:br`).
-    let signals: Vec<crate::commands::run_signals::ScalarSignal> = result
+    let mut signals: Vec<crate::commands::run_signals::ScalarSignal> = result
         .listed_waveforms()
         .into_iter()
         .map(|(name, waveform, kind)| {
@@ -532,6 +532,14 @@ pub(super) fn export_pss(
             }
         })
         .collect();
+    let module_variables =
+        crate::commands::run_signals::period_module_variables(ctx.netlist, result).map_err(
+            |source| CliError::CoreSimulationError {
+                source,
+                analysis: Some("PSS output projection".to_string()),
+            },
+        )?;
+    signals.extend(module_variables);
     // What the deck reads inside a Verilog-A instance over the period, by
     // the names a save reads it by: `X1:gm` and `@X1[gm]`.
     let lookup = result

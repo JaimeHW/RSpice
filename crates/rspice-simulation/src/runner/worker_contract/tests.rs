@@ -727,11 +727,13 @@ fn worker_transport_carries_pss_device_values_over_the_period() {
         rspice_core::analysis::pss::PssDeviceTrace {
             device: "X1".to_owned(),
             parameter: "gm".to_owned(),
+            variable_units: Some("S".to_owned()),
             values: samples(1.0e-3),
         },
         rspice_core::analysis::pss::PssDeviceTrace {
             device: "X1".to_owned(),
             parameter: "p".to_owned(),
+            variable_units: None,
             values: samples(-2.0e-6),
         },
     ];

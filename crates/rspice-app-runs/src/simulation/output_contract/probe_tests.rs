@@ -911,6 +911,42 @@ fn an_operating_point_answers_a_module_pin_current_as_typed() {
     assert_close(typed, value("Meter"));
 }
 
+/// A periodic steady state keeps a described module variable at every point
+/// of its period beside the nodes, in the units the module states, when the
+/// deck keeps everything.
+#[test]
+fn a_periodic_steady_state_keeps_a_module_variable_over_the_period() {
+    let (directory, card) = follower_model("pss_variable");
+    let kept = crate::simulation::controller::test_execution::run_manual_batch(&format!(
+        "Periodic variable\nV1 in 0 SIN(0.5 0.25 1meg)\nX1 in out follower\nR1 out 0 1k\n\
+         C1 out 0 1p\n{card}.pss fund=1meg\n.save all\n.end\n"
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let analysis = kept
+        .analyses
+        .iter()
+        .find(|analysis| analysis.analysis_type == rspice_results::analysis_type::AnalysisType::Pss)
+        .expect("the run holds the periodic steady state");
+    assert!(analysis.success, "{:?}", analysis.error_message);
+    let wave = |name: &str| {
+        analysis
+            .waveforms
+            .iter()
+            .find(|wave| wave.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| {
+                let names = analysis.waveforms.iter().map(|wave| &wave.name);
+                panic!("{name} in {:?}", names.collect::<Vec<_>>())
+            })
+    };
+    assert_eq!(wave("X1:vin").unit.as_deref(), Some("V"));
+    let samples = |name: &str| wave(name).y.read_whole().unwrap().to_vec();
+    let (variable, node) = (samples("X1:vin"), samples("V(in)"));
+    assert!(variable.len() > 10);
+    for (variable, node) in variable.iter().zip(&node) {
+        assert_close(*variable, *node);
+    }
+}
+
 /// Save all keeps the transient's own waveforms, whose engine names a node's
 /// voltage by the node alone. It names each `V(<node>)` as the engine spells
 /// the node, an instance's `V(X1.N1)` too, as the plan's outputs and every

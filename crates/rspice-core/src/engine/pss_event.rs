@@ -1060,6 +1060,7 @@ impl Engine {
             config,
             prepared.period,
             discrete_iterations,
+            &self.module_variable_units(),
         )?;
         Self::publish_label_currents(&mut event.analysis.result, &image.circuit, netlist);
         // An analysis on the orbit would stabilize the circuit again just as
@@ -1676,6 +1677,7 @@ impl Certified {
         config: &PssConfig,
         period: Value,
         discrete_iterations: usize,
+        modules: &crate::circuit::module_variable_units::ModuleVariableUnits,
     ) -> Result<EventPss, SimulationError> {
         let solved = self.solved;
         let waveform = &solved.traversal.result;
@@ -1791,8 +1793,9 @@ impl Certified {
                 .iter()
                 .map(|&(_, index)| trace.values.get(index).copied().unwrap_or(Value::NAN))
                 .collect();
+            let units = modules.units_of(&device, &parameter).map(str::to_owned);
             device_traces.push(crate::analysis::PssDeviceTrace::over_period(
-                device, parameter, values,
+                device, parameter, units, values,
             ));
         }
         result.device_traces = device_traces;

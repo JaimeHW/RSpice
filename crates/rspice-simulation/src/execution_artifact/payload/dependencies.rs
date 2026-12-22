@@ -366,6 +366,7 @@ impl ResolvedExecutionDependencies {
                             .map(|trace| PeriodicDeviceTraceTransferMetadata {
                                 device: trace.device.clone(),
                                 parameter: trace.parameter.clone(),
+                                variable_units: trace.variable_units.clone(),
                                 values: push_transfer_slice(&mut buffers, &trace.values),
                             })
                             .collect();
@@ -702,6 +703,7 @@ impl ResolvedExecutionDependencies {
                             device_traces.push(rspice_core::analysis::pss::PssDeviceTrace {
                                 device: trace.device,
                                 parameter: trace.parameter,
+                                variable_units: trace.variable_units,
                                 values,
                             });
                         }

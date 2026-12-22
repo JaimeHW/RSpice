@@ -446,6 +446,13 @@ fn pss_retained_state_identity(
                 &format!("result.device[{index}].parameter"),
                 trace.parameter.as_bytes(),
             );
+            if let Some(units) = &trace.variable_units {
+                pss_identity_field(
+                    &mut hasher,
+                    &format!("result.device[{index}].variable_units"),
+                    units.as_bytes(),
+                );
+            }
             pss_identity_field(
                 &mut hasher,
                 &format!("result.device[{index}].count"),
@@ -6226,6 +6233,7 @@ impl Engine {
                 *wf = PeriodicWaveform::from_values(waveform.voltages[i].clone());
             }
         }
+        let modules = self.module_variable_units();
         result.device_traces = waveform
             .device_op_traces
             .iter()
@@ -6233,6 +6241,9 @@ impl Engine {
                 crate::analysis::PssDeviceTrace::over_period(
                     trace.device_name.clone(),
                     trace.parameter.clone(),
+                    modules
+                        .units_of(&trace.device_name, &trace.parameter)
+                        .map(str::to_owned),
                     trace.values.clone(),
                 )
             })

@@ -91,6 +91,11 @@ pub struct PssDeviceTrace {
     pub device: String,
     /// The value's name on the device, as it was declared or labelled.
     pub parameter: String,
+    /// The units the instance's module states for the variable this reads,
+    /// empty where it states none. `None` for a value that is no module
+    /// variable: a terminal current or a power.
+    #[cfg_attr(feature = "veriloga", serde(default))]
+    pub variable_units: Option<String>,
     /// One value per sample of the period.
     pub values: Vec<Value>,
 }
@@ -99,7 +104,12 @@ impl PssDeviceTrace {
     /// A device value over the period, from one sample per point of it. A
     /// module variable is read at each accepted step, which the period's
     /// first point may not be; on the orbit it is the last point's value.
-    pub fn over_period(device: String, parameter: String, mut values: Vec<Value>) -> Self {
+    pub fn over_period(
+        device: String,
+        parameter: String,
+        variable_units: Option<String>,
+        mut values: Vec<Value>,
+    ) -> Self {
         if values.len() > 1
             && values.first().is_some_and(|first| first.is_nan())
             && let Some(&last) = values.last()
@@ -109,8 +119,14 @@ impl PssDeviceTrace {
         Self {
             device,
             parameter,
+            variable_units,
             values,
         }
+    }
+
+    /// The name a deck reads the value by, `X1:gm`.
+    pub fn name(&self) -> String {
+        format!("{}:{}", self.device, self.parameter)
     }
 }
 
@@ -156,6 +172,17 @@ impl PssResult {
         );
         listed.append(&mut instance_currents);
         listed
+    }
+
+    /// The module variables kept over the period, each with the units its
+    /// module states. One without a value at some sample is no waveform.
+    pub fn module_variables(&self) -> impl Iterator<Item = (&PssDeviceTrace, &str)> {
+        self.device_traces.iter().filter_map(|trace| {
+            let units = trace.variable_units.as_deref()?;
+            (trace.values.len() == self.time.len()
+                && trace.values.iter().all(|value| value.is_finite()))
+            .then_some((trace, units))
+        })
     }
 
     /// The listed waveform `name` reads as `kind`, its case aside.

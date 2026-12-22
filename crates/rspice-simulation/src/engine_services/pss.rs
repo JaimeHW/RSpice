@@ -22,8 +22,8 @@ mod output;
 pub struct PssData {
     /// Time points within one period
     pub time: Vec<Value>,
-    /// Periodic waveforms: (node_name, values)
-    pub waveforms: Vec<(String, Vec<Value>)>,
+    /// Periodic waveforms: (display name, values, unit)
+    pub waveforms: Vec<(String, Vec<Value>, String)>,
     /// Exact converged shooting state for dependent periodic analyses.
     pub operating_point: Arc<rspice_core::engine::PssOperatingPoint>,
 }
@@ -188,14 +188,14 @@ pub(crate) fn run_pss_analysis_on_materialized_with_context(
         time.push(*sample);
     }
 
-    let mut waveforms: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut waveforms: Vec<(String, Vec<Value>, String)> = Vec::new();
     let result = &pss_result.result;
-    for (display_name, waveform, _) in crate::results::pss_display_columns(result) {
+    for (display_name, samples, unit) in crate::results::pss_display_columns(result) {
         ensure_not_aborted(abort)?;
         let values = projection
-            .project(&waveform.values)
+            .project(samples)
             .map_err(ServiceRunError::Failure)?;
-        waveforms.push((display_name, values));
+        waveforms.push((display_name, values, unit.to_owned()));
     }
     if waveforms.is_empty() {
         return Err(ServiceRunError::Failure(
@@ -389,10 +389,10 @@ mod tests {
             result.operating_point.config().tolerance.to_bits(),
             1.0e-2_f64.to_bits()
         );
-        let (_, output) = result
+        let (_, output, _) = result
             .waveforms
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
+            .find(|(name, _, _)| name.eq_ignore_ascii_case("V(out)"))
             .expect("temperature-sensitive divider waveform is retained");
         assert_eq!(output.len(), 65, "one exact period plus its endpoint");
         let period_mean =

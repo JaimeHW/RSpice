@@ -1157,7 +1157,7 @@ pub(super) fn validate_pss_display_contract(
             ))
         })?;
         let expected = projection
-            .project(&periodic.values)
+            .project(periodic)
             .map_err(SimulationError::InvalidConfig)?;
         if display.name != display_name
             || display.x_values != *time
@@ -1192,7 +1192,7 @@ pub(super) fn simulation_result_from_worker_pss(
                 display_name,
                 time.clone(),
                 projection
-                    .project(&periodic.values)
+                    .project(periodic)
                     .expect("retained PSS waveform lengths are authenticated"),
                 unit,
             ),

@@ -375,6 +375,7 @@ pub(crate) struct WorkerPeriodicWaveformTransport {
 pub(crate) struct WorkerPeriodicDeviceTraceTransport {
     device: String,
     parameter: String,
+    variable_units: Option<String>,
     values: WorkerF64Series,
 }
 
@@ -457,6 +458,7 @@ impl WorkerPssOperatingPointTransport {
             .map(|trace| WorkerPeriodicDeviceTraceTransport {
                 device: trace.device.clone(),
                 parameter: trace.parameter.clone(),
+                variable_units: trace.variable_units.clone(),
                 values: WorkerF64Series::from_vec(trace.values.clone(), buffers),
             })
             .collect();
@@ -564,6 +566,7 @@ impl WorkerPssOperatingPointTransport {
                 Ok(rspice_core::analysis::pss::PssDeviceTrace {
                     device: trace.device,
                     parameter: trace.parameter,
+                    variable_units: trace.variable_units,
                     values,
                 })
             })

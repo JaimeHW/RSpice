@@ -1104,6 +1104,10 @@ impl PeriodicStateArtifact {
             for trace in &result.device_traces {
                 writer.string(&trace.device);
                 writer.string(&trace.parameter);
+                writer.bool(trace.variable_units.is_some());
+                if let Some(units) = &trace.variable_units {
+                    writer.string(units);
+                }
                 writer.sequence(trace.values.len());
                 for value in &trace.values {
                     writer.f64(*value);
@@ -1897,6 +1901,7 @@ struct PeriodicWaveformTransferMetadata {
 struct PeriodicDeviceTraceTransferMetadata {
     device: String,
     parameter: String,
+    variable_units: Option<String>,
     values: TransferBufferRef,
 }
 

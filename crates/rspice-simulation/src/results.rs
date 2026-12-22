@@ -68,16 +68,13 @@ pub struct StorageBudgetReached {
 pub const STB_NYQUIST_CONTOUR_WAVEFORM: &str = "Nyquist L(jw)";
 
 /// The waveforms a PSS run displays, as the period lists them, with the
-/// display name and unit of each: every listed net but ground, then every
-/// current. The run's waveform map and the retained orbit it is checked
-/// against read this one list.
+/// display name, samples and unit of each: every listed net but ground, then
+/// every current, then every module variable the run kept (`X1:gm`). The
+/// run's waveform map and the retained orbit it is checked against read this
+/// one list.
 pub(crate) fn pss_display_columns(
     result: &rspice_core::analysis::PssResult,
-) -> Vec<(
-    String,
-    &rspice_core::analysis::PeriodicWaveform,
-    &'static str,
-)> {
+) -> Vec<(String, &[f64], &str)> {
     result
         .listed_waveforms()
         .into_iter()
@@ -88,12 +85,17 @@ pub(crate) fn pss_display_columns(
                 None
             }
             rspice_core::analysis::PssColumnKind::Voltage => {
-                Some((format!("V({name})"), waveform, "V"))
+                Some((format!("V({name})"), waveform.values.as_slice(), "V"))
             }
             rspice_core::analysis::PssColumnKind::Current => {
-                Some((format!("I({name})"), waveform, "A"))
+                Some((format!("I({name})"), waveform.values.as_slice(), "A"))
             }
         })
+        .chain(
+            result
+                .module_variables()
+                .map(|(trace, units)| (trace.name(), trace.values.as_slice(), units)),
+        )
         .collect()
 }
 

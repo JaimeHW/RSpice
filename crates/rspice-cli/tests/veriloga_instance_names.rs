@@ -362,6 +362,42 @@ fn keeping_everything_keeps_the_described_variables() {
     }
 }
 
+/// A deck that keeps everything keeps each instance's described variables
+/// at every point of a periodic steady state, as at every point of a
+/// transient; an undescribed one stays out.
+#[test]
+fn a_periodic_steady_state_keeps_the_described_variables() {
+    let run = run(
+        "va_names_pss_all",
+        VAVIS,
+        "* everything kept\n.hdl \"module.va\"\n\
+         Vd d 0 1\nVg g 0 sin(1 0.75 1meg)\nX1 d g 0 vavis\n\
+         .pss fund=1meg\n.save all\n.end\n",
+    );
+    run.succeeded();
+    let header = run.header();
+    assert!(
+        header.contains(&"X1:ids") && header.contains(&"X1:gm"),
+        "{header:?}"
+    );
+    assert!(
+        !header.iter().any(|column| column.contains("hidden")),
+        "{header:?}"
+    );
+    let vg = run.column("V(G)");
+    let gm = run.column("X1:gm");
+    assert!(vg.len() > 10, "{}", run.csv);
+    assert!(gm.iter().any(|gm| *gm > 1e-4), "{gm:?}");
+    for row in 0..vg.len() {
+        assert!(
+            close(gm[row], 1e-3 * (vg[row] - 0.5).max(0.0)),
+            "row {row}: {} against V(G) {}",
+            gm[row],
+            vg[row]
+        );
+    }
+}
+
 #[test]
 fn a_variable_carries_its_integration_history_in_transient_and_pss() {
     let deck = |analysis: &str| {

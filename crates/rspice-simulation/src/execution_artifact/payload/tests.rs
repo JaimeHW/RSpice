@@ -1015,6 +1015,7 @@ fn periodic_state_transfer_carries_device_values_over_the_period() {
     let traces = vec![rspice_core::analysis::pss::PssDeviceTrace {
         device: "X1".to_owned(),
         parameter: "gm".to_owned(),
+        variable_units: Some("S".to_owned()),
         values: (0..=16).map(|index| 1.0e-3 * index as f64).collect(),
     }];
     let producer = AnalysisInstanceId::new();

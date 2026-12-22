@@ -281,6 +281,35 @@ pub(crate) fn projection(
     SignalProjection::from_netlist(netlist)
 }
 
+/// Whether a table of the deck keeps each module instance's variables with
+/// the instance: a deck that keeps everything, as one that restricts nothing
+/// does.
+fn keeps_module_variables(projection: &SignalProjection) -> bool {
+    projection.keeps_everything() || !projection.is_authored()
+}
+
+/// The module variables a table of the period carries, named as a deck names
+/// them (`X1:vdiff`): every one the orbit kept, when the deck keeps
+/// everything.
+pub(crate) fn period_module_variables(
+    netlist: &rspice_core::Netlist,
+    result: &rspice_core::analysis::PssResult,
+) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
+    if !keeps_module_variables(&projection(netlist)?) {
+        return Ok(Vec::new());
+    }
+    Ok(result
+        .module_variables()
+        .map(|(trace, _)| ScalarSignal {
+            display_name: trace.name(),
+            raw_name: trace.name(),
+            kind: SignalKind::DeviceObservable,
+            values: trace.values.clone(),
+            units: None,
+        })
+        .collect())
+}
+
 /// One real-valued analysis result offered for authored output projection.
 ///
 /// `lookup` carries resolvable-but-not-exported spellings (operating-point
@@ -1034,7 +1063,7 @@ fn project_dc_rows(
     // A deck that keeps everything, as one that restricts nothing does,
     // keeps each module instance's variables with the instance, named as a
     // deck names them (`X1:vdiff`).
-    if projection.keeps_everything() || !projection.authored() {
+    if keeps_module_variables(&projection) {
         for (name, values) in &observables {
             if modules.column_units(name).is_none() {
                 continue;
@@ -1119,7 +1148,7 @@ pub(crate) fn transient_export_signals(
     // keeps each module instance's variables the run recorded with the
     // instance, named as a deck names them (`X1:vdiff`).
     let mut source_signals = source_signals;
-    if projection.keeps_everything() || !projection.authored() {
+    if keeps_module_variables(&projection) {
         for trace in &result.device_op_traces {
             if modules
                 .units_of(&trace.device_name, &trace.parameter)
