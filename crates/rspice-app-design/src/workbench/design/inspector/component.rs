@@ -2532,14 +2532,12 @@ fn module_operating_point_rows(
         .quantities
         .iter()
         .filter_map(|quantity| {
-            let description = quantity.description.as_str();
-            let label = match description
-                .strip_prefix("Current into terminal ")
-                .or_else(|| description.strip_prefix("Flow into terminal "))
-            {
+            let label = match &quantity.port {
                 Some(port) => format!("I({port})"),
                 // A named branch's current is read from the Results browser.
-                None if description.starts_with("Current through branch ") => return None,
+                None if quantity.description.starts_with("Current through branch ") => {
+                    return None;
+                }
                 None => quantity.name.clone(),
             };
             Some((label, compact_readout(quantity.value, &quantity.units)))

@@ -828,6 +828,26 @@ fn a_dc_sweep_keeps_module_variables_and_saved_device_values() {
     }
 }
 
+/// An operating point answers a module pin's current typed as a deck types
+/// it, `I(X1:out)`, as it answers the probe's `@x1[iout]`: the same value.
+#[test]
+fn an_operating_point_answers_a_module_pin_current_as_typed() {
+    let (directory, card) = follower_model("pin_current");
+    let deck =
+        format!("Pin current\nV1 in 0 DC 0.5\nX1 in out follower\nR1 out 0 1k\n{card}.end\n");
+    let point = run(
+        &deck,
+        AnalysisSpec::dc_op(),
+        &[output("Typed", "I(X1:out)"), output("Meter", "@x1[iout]")],
+        OutputSelectionMode::ExplicitOnly,
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+    let value = |name: &str| materialized(&point, name, 1)[0].y.read_whole().unwrap()[0];
+    let typed = value("Typed");
+    assert!(typed.abs() > 1e-6, "the pin conducts: {typed}");
+    assert_close(typed, value("Meter"));
+}
+
 /// Save all keeps the transient's own waveforms, whose engine names a node's
 /// voltage by the node alone. It names each `V(<node>)` as the engine spells
 /// the node, an instance's `V(X1.N1)` too, as the plan's outputs and every

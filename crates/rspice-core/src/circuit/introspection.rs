@@ -56,6 +56,9 @@ pub struct ModuleOpQuantity {
     pub units: String,
     /// Empty when the source gives none.
     pub description: String,
+    /// The port a terminal current enters, as the module names it: `out` for
+    /// the current `I(X1:out)` reads. `None` for a variable or a branch.
+    pub port: Option<String>,
 }
 
 impl ModuleOpReport {
@@ -1198,6 +1201,7 @@ impl CircuitData {
                         value,
                         units: output.units.to_owned(),
                         description: output.description.to_owned(),
+                        port: None,
                     })
                     .collect(),
             });

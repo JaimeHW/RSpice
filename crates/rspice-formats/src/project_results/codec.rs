@@ -431,6 +431,8 @@ pub struct ProjectModuleQuantity {
     pub units: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
 }
 
 impl ProjectModuleOp {
@@ -461,6 +463,7 @@ impl From<ProjectModuleOp> for rspice_core::circuit::ModuleOpReport {
                     value: quantity.value,
                     units: quantity.units,
                     description: quantity.description,
+                    port: quantity.port,
                 })
                 .collect(),
         }
@@ -479,6 +482,7 @@ impl From<&rspice_core::circuit::ModuleOpReport> for ProjectModuleOp {
                     value: quantity.value,
                     units: quantity.units.clone(),
                     description: quantity.description.clone(),
+                    port: quantity.port.clone(),
                 })
                 .collect(),
         }

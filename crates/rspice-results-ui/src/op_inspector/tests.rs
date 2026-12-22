@@ -40,6 +40,7 @@ fn module_device(name: &str, module: &str, quantities: Vec<(&str, f64, &str)>) -
                     value,
                     units: units.to_owned(),
                     description: String::new(),
+                    port: None,
                 })
                 .collect(),
         }),

@@ -81,6 +81,7 @@ impl CircuitData {
                         value,
                         units: TERMINAL_CURRENT_UNITS.to_owned(),
                         description: format!("Current through branch {branch}"),
+                        port: None,
                     });
                 }
             }
@@ -172,6 +173,7 @@ fn module_operating_point(
                 value,
                 units: output.units.to_string(),
                 description: output.description.to_string(),
+                port: None,
             });
         }
         // A variable the source does not describe is listed only when the
@@ -188,6 +190,7 @@ fn module_operating_point(
                 value,
                 units: String::new(),
                 description: "Module variable".to_owned(),
+                port: None,
             });
         }
     }
@@ -235,6 +238,7 @@ fn module_operating_point(
                 value,
                 units,
                 description,
+                port: Some(port.to_string()),
             })
         })
         .collect();

@@ -37,8 +37,9 @@ pub fn annotation_label(annotation: OperatingPointAnnotationEvidence) -> &'stati
 
 /// What an operating point's device report answers beside its node voltages
 /// and branch currents, each with its value and unit: every quantity a device
-/// reports, as `@m1[id]` and `@x1[iout]` read it, and each quantity a module
-/// reports also under the name a deck reads its variable by, `X1:vdiff`.
+/// reports, as `@m1[id]` and `@x1[iout]` read it; a module's variable also
+/// under the name a deck reads it by, `X1:vdiff`; and the current into a
+/// module's port also as a deck types it, `I(X1:out)`, and as `X1:out`.
 pub fn device_report_signals(
     report: &rspice_core::circuit::DeviceOpReport,
 ) -> impl Iterator<Item = (String, f64, String)> + '_ {
@@ -52,11 +53,17 @@ pub fn device_report_signals(
         });
         let module = entry.module.iter().flat_map(move |module| {
             module.quantities.iter().flat_map(move |quantity| {
-                [
-                    format!("@{}[{}]", entry.name, quantity.name),
-                    format!("{}:{}", entry.name, quantity.name),
-                ]
-                .map(|name| (name, quantity.value, quantity.units.clone()))
+                let mut names = vec![format!("@{}[{}]", entry.name, quantity.name)];
+                match &quantity.port {
+                    Some(port) => names.extend([
+                        format!("I({}:{port})", entry.name),
+                        format!("{}:{port}", entry.name),
+                    ]),
+                    None => names.push(format!("{}:{}", entry.name, quantity.name)),
+                }
+                names
+                    .into_iter()
+                    .map(|name| (name, quantity.value, quantity.units.clone()))
             })
         });
         params.chain(module)

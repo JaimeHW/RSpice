@@ -3465,6 +3465,7 @@ fn dc_observables_preserve_module_case_distinctions_and_spice_aliases() {
                 value,
                 units: if name == "gm" { "S" } else { "V" }.into(),
                 description: String::new(),
+                port: None,
             });
         }
         DcSweepPointResult {

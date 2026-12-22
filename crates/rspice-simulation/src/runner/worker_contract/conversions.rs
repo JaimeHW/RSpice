@@ -106,6 +106,8 @@ pub(crate) struct WorkerModuleQuantity {
     pub value: f64,
     pub units: String,
     pub description: String,
+    #[serde(default)]
+    pub port: Option<String>,
 }
 
 impl From<rspice_core::circuit::ModuleOpReport> for WorkerModuleOp {
@@ -120,6 +122,7 @@ impl From<rspice_core::circuit::ModuleOpReport> for WorkerModuleOp {
                     value: quantity.value,
                     units: quantity.units,
                     description: quantity.description,
+                    port: quantity.port,
                 })
                 .collect(),
         }
@@ -138,6 +141,7 @@ impl From<WorkerModuleOp> for rspice_core::circuit::ModuleOpReport {
                     value: quantity.value,
                     units: quantity.units,
                     description: quantity.description,
+                    port: quantity.port,
                 })
                 .collect(),
         }
