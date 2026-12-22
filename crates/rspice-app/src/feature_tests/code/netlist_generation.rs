@@ -659,6 +659,104 @@ fn each_part_the_netlist_cannot_be_built_for_is_one_finding() {
     assert_eq!(stated(&user.app), expected, "Run's check adds no row");
 }
 
+/// A part that names a file by a relative path in a project that was never
+/// saved is refused on that part, in words that say how to give the file a
+/// place. The page and Run say it alike. The netlist builds once there is a
+/// folder that holds the file: the project's, or that of a sheet opened as a
+/// file of its own.
+#[test]
+fn a_file_named_before_the_project_is_saved_is_refused_on_the_part_that_names_it() {
+    use crate::feature_tests::run::preflight::unwritten_parts::place_block_without_its_file;
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+
+    let folder =
+        std::env::temp_dir().join(format!("rspice-files-named-early-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("filters")).expect("a folder for the files");
+    std::fs::write(
+        folder.join("filters/bpf_2g4.s2p"),
+        "# MHz S RI R 50\n0 0 0 0.5 0 0.5 0 0 0\n1000 0 0 0.5 0 0.5 0 0 0\n",
+    )
+    .expect("the block's file");
+    std::fs::write(folder.join("bench.csv"), "0,0\n1,1\n").expect("the source's file");
+
+    let mut app = opamp_app();
+    set_stop(&mut app, "2m");
+    place_block_without_its_file(&mut app.state.model.schematic, "S1", Point::new(600, 600));
+    let source = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::VoltageSourcePwlFile, Point::new(600, 800));
+    let source = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == source)
+        .expect("the source is placed");
+    source.name = "V7".to_owned();
+    source.params = "file=bench.csv".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    assert_eq!(app.state.model.workspace.content.project.path, None);
+
+    let sheet = app.state.model.plan_root_reference().display_path();
+    let stated = |app: &RSpiceApp| {
+        let listed = listing(&app.state);
+        (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .filter(|row| row.current() && row.producer == "rspice.netlist.generator")
+            .map(|row| {
+                (
+                    row.subject.clone(),
+                    row.location.clone(),
+                    row.message.to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        (
+            "S1",
+            "S1: No file 'filters/bpf_2g4.s2p' among the project's model files. Save the project \
+             to use a file next to it.",
+        ),
+        (
+            "V7",
+            "V PWL File 'V7' cannot read data file 'bench.csv'. Save the project to use a file \
+             next to it.",
+        ),
+    ]
+    .map(|(part, message)| (part.to_owned(), sheet.clone(), message.to_owned()));
+
+    assert!(built_page(&mut app).is_empty(), "nothing is built");
+    assert_eq!(stated(&app), expected);
+    let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
+    super::netlist_export::run_refusals(&mut user);
+    built_page(&mut user.app);
+    assert_eq!(stated(&user.app), expected, "Run says the same");
+
+    let mut app = user.app;
+    app.state.model.workspace.content.project.path = Some(folder.join("receiver.rspiceproj"));
+    let saved = built_page(&mut app);
+    assert!(
+        saved.contains("bpf_2g4.s2p") && saved.contains("bench.csv"),
+        "the page builds once the project is saved: {saved}"
+    );
+    assert_eq!(stated(&app), []);
+
+    app.state.model.workspace.content.project.path = None;
+    app.state.model.schematic.session.current_file = Some(folder.join("receiver.rsch"));
+    app.state.sync_active_schematic_to_workspace();
+    built_page(&mut app);
+    assert_eq!(
+        app.state.model.netlist_artifacts.generation_refusal, None,
+        "the files are beside the sheet"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The Generated netlist's tab says when the netlist it shows is the last
 /// one that built: a warning mark in its padlock's place, why when the
 /// pointer rests on it, and to a screen reader in its name. Once the design

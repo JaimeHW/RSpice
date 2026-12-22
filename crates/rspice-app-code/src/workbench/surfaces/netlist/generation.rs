@@ -252,8 +252,9 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
 }
 
 /// What the deck the page shows is built from: the project's generator
-/// inputs, and what binding the deck reads of the model files, the test's
-/// setup and options, and the libraries. Equal keys, equal decks.
+/// inputs, the folder its data files are read from, and what binding the deck
+/// reads of the model files, the test's setup and options, and the libraries.
+/// Equal keys, equal decks.
 fn generated_deck_key(cx: &Cx<'_, SourceFeature>) -> Result<crate::product::ContentDigest, String> {
     let project = crate::workbench::lifecycle::project_lifecycle::generated_netlist_input_digest(
         &crate::workbench::lifecycle::project_lifecycle::LifecycleView {
@@ -268,9 +269,10 @@ fn generated_deck_key(cx: &Cx<'_, SourceFeature>) -> Result<crate::product::Cont
         rspice_app_runs::simulation::controller::prepared_run::design_inspection_input_digest(
             cx.model,
         );
+    let folder = cx.model.workspace.content.project.data_root();
     Ok(rspice_vocabulary::canonical::content_digest(
-        "rspice.generated-netlist-deck/v1",
-        format!("{project}\0{design}").as_bytes(),
+        "rspice.generated-netlist-deck/v2",
+        format!("{project}\0{design}\0{folder:?}").as_bytes(),
     ))
 }
 

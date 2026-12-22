@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use rspice_design::schematic::component::Component;
-use rspice_design::schematic::nport_catalog::{missing_file, nport_value, setting};
+use rspice_design::schematic::nport_catalog::{FileFolder, missing_file, nport_value, setting};
 use rspice_design::schematic::nport_facts::{NPortFacts, nport_facts};
 
 use super::Model;
@@ -12,7 +12,8 @@ use super::Model;
 impl Model {
     /// The bytes of the Touchstone file a block's sheet names `stored`: the
     /// project's model file of that name, else the file itself, a relative
-    /// one from the project's folder.
+    /// one from the project's folder, or from beside a sheet that is a file
+    /// of its own.
     pub fn touchstone_bytes(&self, stored: &str) -> Result<Cow<'_, [u8]>, String> {
         if let Some(bytes) = self
             .model_library_manager
@@ -24,17 +25,29 @@ impl Model {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let path = self.workspace.content.project.data_root().map_or_else(
-                || std::path::PathBuf::from(stored),
-                |root| root.join(stored),
-            );
+            let sheet = self.schematic.session.current_file.as_deref();
+            let folder = self
+                .workspace
+                .content
+                .project
+                .data_root()
+                .or_else(|| sheet.and_then(std::path::Path::parent));
+            let path = match folder {
+                Some(folder) => folder.join(stored),
+                None => std::path::PathBuf::from(stored),
+            };
+            if folder.is_none() && path.is_relative() {
+                return Err(missing_file(stored, FileFolder::NotYetSaved));
+            }
             if path.is_file() {
                 return std::fs::read(&path)
                     .map(Cow::Owned)
                     .map_err(|error| format!("'{stored}' cannot be read: {error}."));
             }
+            Err(missing_file(stored, FileFolder::Saved))
         }
-        Err(missing_file(stored))
+        #[cfg(target_arch = "wasm32")]
+        Err(missing_file(stored, FileFolder::Nowhere))
     }
 
     /// What the Touchstone file `stored` holds, or why a block cannot use it.

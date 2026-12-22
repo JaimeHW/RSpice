@@ -601,9 +601,30 @@ pub fn placed_file_name(component: &Component) -> Option<String> {
     Some(file.rsplit(['/', '\\']).next().unwrap_or("").to_owned())
 }
 
+/// Where a block's Touchstone file may be when it is not one of the project's
+/// model files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileFolder {
+    /// In the design's folder.
+    Saved,
+    /// In the folder the project is saved in, once it is saved.
+    NotYetSaved,
+    /// The browser reads no file by its name.
+    Nowhere,
+}
+
 /// What is said of a Touchstone file that is not there.
-pub fn missing_file(stored: &str) -> String {
-    format!("No file '{stored}' next to the schematic or among the project's model files.")
+pub fn missing_file(stored: &str, folder: FileFolder) -> String {
+    match folder {
+        FileFolder::Saved => {
+            format!("No file '{stored}' next to the schematic or among the project's model files.")
+        }
+        FileFolder::NotYetSaved => format!(
+            "No file '{stored}' among the project's model files. Save the project to use a file \
+             next to it."
+        ),
+        FileFolder::Nowhere => format!("No file '{stored}' among the project's model files."),
+    }
 }
 
 /// Redraw a block for the shape its parameters now ask for, and leave any

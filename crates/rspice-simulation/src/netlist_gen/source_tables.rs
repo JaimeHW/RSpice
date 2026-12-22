@@ -61,6 +61,28 @@ impl TableRoute {
     }
 }
 
+/// Where a file the design names by a relative path is, its project having no
+/// folder.
+#[derive(Clone, Copy)]
+pub(crate) enum LooseFiles<'a> {
+    /// Not this generation's to say: the deck names the file as the design
+    /// does, and whoever reads the deck finds it.
+    AsNamed,
+    /// In this folder, where the root sheet is a file of its own.
+    Beside(&'a Path),
+    /// Nowhere: the design is not saved.
+    Nowhere,
+}
+
+/// Where to look for a file before a deck names it.
+pub(crate) enum FilePlace {
+    At(String),
+    /// Not to be looked for: the deck's reader finds it.
+    AsNamed,
+    /// Nowhere until the project is saved.
+    NotYetSaved,
+}
+
 /// The project's source data for one generation.
 ///
 /// Built only by [`NetlistSourceData::project`], which requires the project's
@@ -75,6 +97,8 @@ pub struct NetlistSourceData<'a> {
     /// Directory against which project-relative data references resolve; an
     /// unsaved project has none.
     pub(crate) data_root: Option<&'a Path>,
+    /// Where relative data references are found without that directory.
+    pub(crate) loose_files: LooseFiles<'a>,
     /// The stimuli the project's sources follow.
     pub(crate) stimulus_library: &'a StimulusLibrary,
     /// The test a run is of: its testbench, and the stimulus it chooses for
@@ -162,6 +186,7 @@ impl<'a> NetlistSourceData<'a> {
         Self {
             files,
             data_root,
+            loose_files: LooseFiles::AsNamed,
             stimulus_library,
             test: None,
             model_definitions: None,
@@ -197,6 +222,40 @@ impl<'a> NetlistSourceData<'a> {
         Self {
             test: Some((testbench, choices)),
             ..self
+        }
+    }
+
+    /// The same project's data for a run of the design whose root sheet is
+    /// the file `sheet`, where it is one. A run of a project with no folder
+    /// reads a relative file from beside that sheet, and from nowhere when
+    /// there is none, so a part naming such a file is refused as it is
+    /// written.
+    #[must_use]
+    pub fn for_run_of_sheet(self, sheet: Option<&'a Path>) -> Self {
+        let loose_files = match (self.data_root, sheet.and_then(Path::parent)) {
+            (Some(_), _) => LooseFiles::AsNamed,
+            (None, Some(folder)) => LooseFiles::Beside(folder),
+            (None, None) => LooseFiles::Nowhere,
+        };
+        Self {
+            loose_files,
+            ..self
+        }
+    }
+
+    /// Where to look for the file a deck names by `path`.
+    pub(crate) fn place_of(&self, path: &str) -> FilePlace {
+        if !Path::new(path).is_relative() {
+            return FilePlace::At(path.to_owned());
+        }
+        match self.loose_files {
+            LooseFiles::AsNamed => FilePlace::AsNamed,
+            // A host that reads no file by its name says so itself.
+            _ if !self.files.reads_named_files() => FilePlace::At(path.to_owned()),
+            LooseFiles::Beside(folder) => {
+                FilePlace::At(folder.join(path).to_string_lossy().into_owned())
+            }
+            LooseFiles::Nowhere => FilePlace::NotYetSaved,
         }
     }
 
@@ -320,17 +379,26 @@ impl<'a> NetlistGenerator<'a> {
             TableRoute::Named(resolved) => resolved,
             TableRoute::Retained(retained) => return unloadable(&retained),
         };
-        // Only a bound data root makes the reference checkable: without one a
-        // relative path is resolved by the engine against its own working
-        // directory, which is not this process's to test.
-        if std::path::Path::new(&resolved).is_relative() {
-            return None;
-        }
         let retained_failure = retained_failure
             .map(|failure| format!("; {failure}"))
             .unwrap_or_default();
-        match self.source_data.files.is_file(&resolved) {
-            Ok(true) => unloadable(&resolved),
+        let named = match self.source_data.place_of(&resolved) {
+            FilePlace::At(path) => path,
+            // The engine resolves it against its own working directory, which
+            // is not this process's to test.
+            FilePlace::AsNamed => return None,
+            FilePlace::NotYetSaved => {
+                return Some(format!(
+                    "{} '{}' cannot read data file '{}'{retained_failure}. Save the project to \
+                     use a file next to it.",
+                    component.kind.display_name(),
+                    component.name,
+                    stored
+                ));
+            }
+        };
+        match self.source_data.files.is_file(&named) {
+            Ok(true) => unloadable(&named),
             Ok(false) => Some(format!(
                 "{} '{}' data file '{}' is a directory{retained_failure}",
                 component.kind.display_name(),

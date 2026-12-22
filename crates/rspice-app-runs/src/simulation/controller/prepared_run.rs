@@ -52,7 +52,7 @@ use rspice_simulation::project_veriloga::preparation::{
 ///
 /// Project-relative references resolve against the project's folder; an
 /// unsaved project has none, so its references stay as written and the netlist
-/// generator reports the ones it cannot check. The stimulus library goes with
+/// generator refuses the ones a run could not read. The stimulus library goes with
 /// it, so a file-backed source whose named table is not reachable runs from the
 /// copy its definition retains instead of being refused.
 fn project_netlist_source_data(
@@ -1093,7 +1093,8 @@ impl SimulationController {
         );
         let source_data = source_data
             .for_test(&root_reference, &payload.stimulus_choices)
-            .with_model_definitions(&model_definitions);
+            .with_model_definitions(&model_definitions)
+            .for_run_of_sheet(root_schematic.current_file());
         let variables = model.sim_setup.variables_of(&payload.design_variables);
         if let Some(reach) = variables.reach() {
             return Err(PreparationError::new(

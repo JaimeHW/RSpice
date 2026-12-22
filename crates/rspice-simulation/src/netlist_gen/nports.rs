@@ -4,10 +4,12 @@
 
 use rspice_design::schematic::component::LibraryCellInstance;
 use rspice_design::schematic::nport_catalog::{
-    NPortForm, PAIRS_KEYWORD, nport_settings, nport_value, setting, validate_nport_binding,
+    FileFolder, NPortForm, PAIRS_KEYWORD, missing_file, nport_settings, nport_value, setting,
+    validate_nport_binding,
 };
 use rspice_design::stimulus_library::definition::StoredDataFile;
 
+use super::source_tables::FilePlace;
 use super::*;
 
 impl NetlistGenerator<'_> {
@@ -107,7 +109,7 @@ impl NetlistGenerator<'_> {
     /// The file a block's stored Touchstone reference is read from: the
     /// project's model file of that name, from its own copy or where it is
     /// linked, else the file the reference names, a relative one from the
-    /// project's folder.
+    /// project's folder, or from beside a sheet that is a file of its own.
     fn touchstone_path(&self, stored: &str) -> Result<String, String> {
         if stored.is_empty() {
             return Err("it has no Touchstone file. Choose one in its properties.".to_owned());
@@ -137,15 +139,17 @@ impl NetlistGenerator<'_> {
         }
         let (route, _) = source.files.route_retaining(stored, source.data_root, None);
         let path = route.path().to_owned();
-        // Without a project folder a relative path is the engine's to find.
-        if std::path::Path::new(&path).is_relative() && source.files.reads_named_files() {
-            return Ok(path);
-        }
-        match source.files.is_file(&path) {
+        let reads_named_files = source.files.reads_named_files();
+        let named = match source.place_of(&path) {
+            FilePlace::At(named) => named,
+            FilePlace::AsNamed if reads_named_files => return Ok(path),
+            FilePlace::AsNamed => path.clone(),
+            FilePlace::NotYetSaved => return Err(missing_file(stored, FileFolder::NotYetSaved)),
+        };
+        match source.files.is_file(&named) {
             Ok(true) => Ok(path),
-            _ => Err(rspice_design::schematic::nport_catalog::missing_file(
-                stored,
-            )),
+            _ if reads_named_files => Err(missing_file(stored, FileFolder::Saved)),
+            _ => Err(missing_file(stored, FileFolder::Nowhere)),
         }
     }
 }

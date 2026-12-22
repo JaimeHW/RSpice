@@ -344,7 +344,8 @@ where
     let source_data = source_data
         .for_test(&root_reference, &plan_payload.stimulus_choices)
         .with_model_definitions(&model_definitions)
-        .with_model_files(inputs.models);
+        .with_model_files(inputs.models)
+        .for_run_of_sheet(root_schematic.current_file());
     // The test's variables as its run reads them: the shared variables
     // under its own. A shared one that uses a variable only this test sets
     // would mean something else in every test, so the run does not start.
