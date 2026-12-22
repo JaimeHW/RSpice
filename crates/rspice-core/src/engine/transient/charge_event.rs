@@ -18,7 +18,8 @@ use flux::FluxConservation;
 mod rows;
 use conservation::{CurrentConservation, EventCurrentControl, with_retained_values};
 pub(super) use rows::EventBranchEquation;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 pub(super) mod circuit;
 mod solve;
 #[cfg(test)]
@@ -136,32 +137,85 @@ pub(super) struct EventOptions {
     pub current_tolerance: Value,
     pub charge_tolerance: Value,
     pub relative_tolerance: Value,
-    /// Event structure compiled once for the run and reused at its events.
+    /// What one event of the run computed and the next can use as it is.
     pub compiled: CompiledEventStructure,
 }
 
-/// The current-conservation basis a run's events last compiled, shared by
-/// every copy of the run's [`EventOptions`].
+/// The current-conservation basis a run's events last compiled and the
+/// systems they last factored, shared by every copy of the run's
+/// [`EventOptions`].
 #[derive(Clone, Default)]
-pub(super) struct CompiledEventStructure(
-    Arc<std::sync::Mutex<Option<circuit::CompiledCurrentStructure>>>,
-);
+pub(super) struct CompiledEventStructure {
+    basis: Arc<Mutex<Option<circuit::CompiledCurrentStructure>>>,
+    factored: Arc<Mutex<VecDeque<FactoredSystem>>>,
+}
+
+/// An event's linear system with its factors.
+struct FactoredSystem {
+    entries: Vec<(usize, usize, Value)>,
+    solver: SolverOptions,
+    matrix: StaticMatrix,
+}
+
+/// An event solves its two sides and their rates.
+const FACTORED_SYSTEMS: usize = 4;
 
 impl CompiledEventStructure {
     fn reused(
         &self,
         matches: impl FnOnce(&circuit::CompiledCurrentStructure) -> bool,
     ) -> Option<Arc<CurrentConservation>> {
-        let last = self.0.lock().ok()?;
+        let last = self.basis.lock().ok()?;
         last.as_ref()
             .filter(|last| matches(last))
             .map(|last| Arc::clone(&last.basis))
     }
 
     fn keep(&self, compiled: circuit::CompiledCurrentStructure) {
-        if let Ok(mut last) = self.0.lock() {
+        if let Ok(mut last) = self.basis.lock() {
             *last = Some(compiled);
         }
+    }
+
+    /// Solves the system of these coefficients, on the factors an earlier
+    /// event made of the very same ones if they are still held. Factors are
+    /// a function of the coefficients, so the answer is a fresh solve's: a
+    /// linear circuit's events differ only in their right-hand sides.
+    fn solve(
+        &self,
+        size: usize,
+        entries: Vec<(usize, usize, Value)>,
+        solver: SolverOptions,
+        rhs: &[Value],
+    ) -> std::result::Result<Vec<Value>, crate::solver::SolverError> {
+        let same = |held: &FactoredSystem| {
+            held.solver == solver
+                && held.matrix.nrows == size
+                && held.entries.len() == entries.len()
+                && held
+                    .entries
+                    .iter()
+                    .zip(&entries)
+                    .all(|(a, b)| (a.0, a.1, a.2.to_bits()) == (b.0, b.1, b.2.to_bits()))
+        };
+        let held = self.factored.lock().ok().and_then(|mut held| {
+            let index = held.iter().position(same)?;
+            held.remove(index)
+        });
+        let mut system = match held {
+            Some(system) => system,
+            None => FactoredSystem {
+                matrix: StaticMatrix::from_triplets_with_options(size, size, &entries, solver)?,
+                entries,
+                solver,
+            },
+        };
+        let solution = system.matrix.solve(rhs)?;
+        if let Ok(mut held) = self.factored.lock() {
+            held.truncate(FACTORED_SYSTEMS - 1);
+            held.push_front(system);
+        }
+        Ok(solution)
     }
 }
 
@@ -761,15 +815,11 @@ impl Equations {
                     .map(move |&(column, value)| (row, column, value))
             })
             .collect();
-        let mut matrix = StaticMatrix::from_triplets_with_options(
-            self.values.len(),
-            self.values.len(),
-            &entries,
-            options.solver,
-        )
-        .map_err(SimulationError::Solver)?;
         let rhs: Vec<_> = self.values.iter().map(|value| -value).collect();
-        let result = matrix.solve(&rhs).map_err(SimulationError::Solver)?;
+        let result = options
+            .compiled
+            .solve(self.values.len(), entries, options.solver, &rhs)
+            .map_err(SimulationError::Solver)?;
         check_abort(abort)?;
         Ok(result)
     }
