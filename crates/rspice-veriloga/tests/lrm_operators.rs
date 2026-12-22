@@ -191,6 +191,22 @@ fn a_block_declares_its_own_parameters() {
     );
 }
 
+/// A block parameter keeps the value its own names had: a declaration in
+/// an inner block does not capture them.
+#[test]
+fn a_block_parameter_does_not_read_an_inner_declaration() {
+    assert_eq!(
+        current(
+            "parameter real g = 1; parameter integer i = 4;",
+            "begin : outer\n localparam real g2 = 2 * g; localparam integer i2 = i + 1;\n \
+             begin : inner real g; g = 5; I(o) <+ g2; end\n \
+             begin : loop integer i; for (i = 0; i < 2; i = i + 1) I(o) <+ 10 * i2; end\nend",
+            0.0,
+        ),
+        102.0
+    );
+}
+
 #[test]
 fn a_block_parameter_that_changes_during_the_run_is_refused() {
     let error = rspice_veriloga::VerilogACompiler::default()
