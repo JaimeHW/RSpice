@@ -1025,6 +1025,19 @@ fn source_function_row(
     }
 }
 
+/// Whether a source of the type `source` keeps its main value as one of the
+/// type `target`: the new function has a property of its name.
+pub fn keeps_main_value(
+    registry: &crate::properties::PropertyEditorSchema,
+    source: ComponentType,
+    target: ComponentType,
+) -> bool {
+    use crate::properties::property_bridge::get_primary_property_name;
+    let primary = get_primary_property_name(source);
+    primary == get_primary_property_name(target)
+        || (registry.get(target)).is_some_and(|sheet| sheet.get(primary).is_some())
+}
+
 /// The part `component` becomes when its function changes to `target`.
 ///
 /// A value carries over where the new function takes a property of the
@@ -1129,17 +1142,8 @@ pub fn change_source_function(
     }
     let spec = source_function_target(&cx.state.property_registry, component, target);
     // The old value goes when the new function has no property of its name.
-    let value_kept = {
-        use crate::properties::property_bridge::get_primary_property_name;
-        let primary = get_primary_property_name(component.kind);
-        component.value.trim().is_empty()
-            || primary == get_primary_property_name(target)
-            || cx
-                .state
-                .property_registry
-                .get(target)
-                .is_some_and(|sheet| sheet.get(primary).is_some())
-    };
+    let value_kept = component.value.trim().is_empty()
+        || keeps_main_value(&cx.state.property_registry, component.kind, target);
     cx.model
         .schematic
         .session

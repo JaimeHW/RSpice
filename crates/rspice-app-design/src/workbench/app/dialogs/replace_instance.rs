@@ -20,6 +20,7 @@ use rspice_design::hierarchy::HierarchySource;
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_design::schematic::component::UnchosenModel;
 use rspice_design::schematic::replacement::SchematicReplacementMappingStatus;
+use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
 use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
 use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, LineHeights, TableState, fitted_standard_width,
@@ -34,6 +35,7 @@ use crate::workbench::app::schematic::instance_catalog::{
     InstanceCatalogEntry, instance_catalog, resolve_instance_catalog_entry,
 };
 use crate::workbench::app_state::Model;
+use crate::workbench::design::inspector::component::{keeps_main_value, source_function_target};
 use crate::workbench::state::WorkbenchSession;
 
 /// A part the instance can be replaced with, as the list shows it.
@@ -164,6 +166,12 @@ struct ResolvedReplacement {
     /// What becomes of the pins and values, with the pin chosen for each
     /// wired one the new part has no pin of that name for.
     review: SchematicReplacementReview,
+    /// Each part to replace, with what takes its place: a source keeps its
+    /// own value in another.
+    parts: Vec<(
+        SchematicReplacementAuthority,
+        SchematicReplacementTargetSpec,
+    )>,
     /// The table the reader confirms against, and how many of the values
     /// they set are not kept.
     rows: Vec<ReplacementRow>,
@@ -261,7 +269,10 @@ impl Outcome {
 fn replacement_rows(
     registry: &PropertyEditorSchema,
     model: &Model,
-    parts: &[SchematicReplacementAuthority],
+    parts: &[(
+        SchematicReplacementAuthority,
+        SchematicReplacementTargetSpec,
+    )],
     review: &SchematicReplacementReview,
 ) -> (Vec<ReplacementRow>, usize) {
     let (mut rows, lost) = value_rows(registry, model, parts, review);
@@ -318,15 +329,18 @@ fn pin_rows(review: &SchematicReplacementReview) -> Vec<ReplacementRow> {
 }
 
 /// Each value set on the old parts, in their property sheet's order, and how
-/// many are not kept. No replacement keeps a part's main value; a cell's is
-/// its name.
+/// many are not kept. Only a source keeps its main value, in another of its
+/// quantity that has the same one; a cell's is its name.
 fn value_rows(
     registry: &PropertyEditorSchema,
     model: &Model,
-    parts: &[SchematicReplacementAuthority],
+    parts: &[(
+        SchematicReplacementAuthority,
+        SchematicReplacementTargetSpec,
+    )],
     review: &SchematicReplacementReview,
 ) -> (Vec<ReplacementRow>, usize) {
-    let Some(source) = parts.first().map(|part| part.source_component()) else {
+    let Some(source) = parts.first().map(|(part, _)| part.source_component()) else {
         return (Vec::new(), 0);
     };
     // Each value's own name, the new part's name for it, and what each part
@@ -334,24 +348,35 @@ fn value_rows(
     let mut set = Vec::<(&str, Option<&str>, Vec<&str>)>::new();
     let main = parts
         .iter()
-        .map(|part| part.source_component().value.trim())
+        .map(|(part, _)| part.source_component().value.trim())
         .collect::<Vec<_>>();
-    let mut lost = main
-        .iter()
-        .filter(|value| source.kind != ComponentType::CellInstance && !value.is_empty())
-        .count();
-    if lost > 0 {
-        set.push((get_primary_property_name(source.kind), None, main));
+    let new = review.target.kind();
+    let own_name = get_primary_property_name(source.kind);
+    let as_source = changes_function(source.kind, new);
+    let kept = as_source && keeps_main_value(registry, source.kind, new);
+    let mut lost = 0;
+    if source.kind != ComponentType::CellInstance && main.iter().any(|value| !value.is_empty()) {
+        if !kept {
+            lost = main.iter().filter(|value| !value.is_empty()).count();
+        }
+        set.push((own_name, kept.then_some(own_name), main));
     }
+    // A source's parameter can be the new one's main value: an AC source's DC
+    // bias is a DC source's level.
+    let new_name = get_primary_property_name(new);
+    let becomes_main =
+        |name: &str| as_source && own_name != new_name && name.eq_ignore_ascii_case(new_name);
     let own = set.len();
     for mapping in (review.parts.iter()).flat_map(|part| &part.parameter_mappings) {
         let Some(value) = mapping.value.as_deref() else {
             continue;
         };
-        lost += usize::from(mapping.target.is_none());
+        let target = (mapping.target.as_deref())
+            .or_else(|| becomes_main(&mapping.source).then_some(mapping.source.as_str()));
+        lost += usize::from(target.is_none());
         match (set[own..].iter_mut()).find(|(name, ..)| *name == mapping.source) {
             Some((.., values)) => values.push(value),
-            None => set.push((&mapping.source, mapping.target.as_deref(), vec![value])),
+            None => set.push((&mapping.source, target, vec![value])),
         }
     }
     let sheet = shared_sheet(registry, model, source);
@@ -533,7 +558,7 @@ pub fn open_replace_instance_dialog(
             return;
         }
     };
-    let mut ranked = ranked_replacements(catalog, model, &replacement_authority);
+    let mut ranked = ranked_replacements(registry, catalog, model, &replacement_authority);
     let best = match best_replacement(model, &replacement_authority, &ranked) {
         Ok(best) => ranked.remove(best),
         // The row is greyed with the kind of refusal; the status line gives
@@ -720,7 +745,7 @@ impl ReplaceInstance<'_> {
             return;
         };
         if self.dialog.every_instance {
-            self.commit_every_instance(&authority, &resolved);
+            self.commit_every_instance(&resolved);
             return;
         }
         let symbols = SymbolResolver::new(
@@ -760,26 +785,16 @@ impl ReplaceInstance<'_> {
 
     /// Replace the source and every other instance of its master as one
     /// undo step, each validated as it stands now.
-    fn commit_every_instance(
-        &mut self,
-        source: &SchematicReplacementAuthority,
-        resolved: &ResolvedReplacement,
-    ) {
-        let master = master_name(source.source_component()).into_owned();
-        let catalog = instance_catalog(self.registry, self.model);
-        let outcome =
-            every_instance_authorities(&catalog, self.model, source).and_then(|authorities| {
-                let symbols = SymbolResolver::new(
-                    &self.model.library_manager,
-                    &self.model.workspace.content.schematic_buffers,
-                );
-                self.model
-                    .schematic
-                    .replace_instances(&authorities, &resolved.review.target, &|cell| {
-                        symbols.resolve_binding(cell)
-                    })
-                    .map_err(|error| error.to_string())
-            });
+    fn commit_every_instance(&mut self, resolved: &ResolvedReplacement) {
+        let master = (resolved.parts.first())
+            .map(|(part, _)| master_name(part.source_component()).into_owned())
+            .unwrap_or_default();
+        let symbols = SymbolResolver::new(
+            &self.model.library_manager,
+            &self.model.workspace.content.schematic_buffers,
+        );
+        let outcome = (self.model.schematic)
+            .replace_instances(&resolved.parts, &|cell| symbols.resolve_binding(cell));
         match outcome {
             Ok(impacts) => {
                 sync_active_schematic(self.model, self.workbench);
@@ -793,7 +808,7 @@ impl ReplaceInstance<'_> {
                 ));
                 self.dialog.close();
             }
-            Err(error) => self.dialog.preview_error = Some(error),
+            Err(error) => self.dialog.preview_error = Some(error.to_string()),
         }
     }
 }
@@ -890,6 +905,28 @@ fn validation_for_repaint(
     validation
 }
 
+/// What `entry` is in the place of `source`. A source in the place of
+/// another of its quantity keeps what the inspector's Function field keeps.
+fn target_for(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    entry: &InstanceCatalogEntry,
+    source: &Component,
+) -> Result<SchematicReplacementTargetSpec, String> {
+    let target = entry.target_spec(model)?;
+    if !changes_function(source.kind, target.kind()) {
+        return Ok(target);
+    }
+    Ok(source_function_target(registry, source, target.kind())
+        .with_terminals(target.terminals().to_vec()))
+}
+
+/// Whether both are independent sources of the same quantity.
+fn changes_function(source: ComponentType, target: ComponentType) -> bool {
+    let quantity = |kind| StimulusFamily::of(kind).and(StimulusKind::of(kind));
+    quantity(source).is_some_and(|source| quantity(target) == Some(source))
+}
+
 fn resolve_replacement(
     registry: &PropertyEditorSchema,
     model: &Model,
@@ -911,17 +948,23 @@ fn resolve_replacement(
     } else {
         Ok(vec![authority.clone()])
     };
+    // The parts differ in what they keep, not in their pins.
     let review = authorities.and_then(|authorities| {
-        let target = entry
-            .target_spec(model)?
-            .with_pin_choices(draft.pins.clone());
+        let own = target_for(registry, model, entry, authority.source_component())?;
         let review = model
             .schematic
-            .review_replacement(&authorities, &target)
+            .review_replacement(&authorities, &own.with_pin_choices(draft.pins.clone()))
             .map_err(|error| error.to_string())?;
-        Ok((authorities, review))
+        let pins = review.target.pin_choices();
+        let parts = (authorities.into_iter())
+            .map(|part| {
+                let target = target_for(registry, model, entry, part.source_component())?;
+                Ok((part, target.with_pin_choices(pins.to_vec())))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((parts, review))
     });
-    let (authorities, review) = match review {
+    let (parts, review) = match review {
         Ok(reviewed) => reviewed,
         Err(error) => return ReplacementValidation::Invalid(error),
     };
@@ -929,9 +972,7 @@ fn resolve_replacement(
     // together, each against what the ones before it left.
     let refusal = validate_downstream(model, |candidate, symbols| {
         if draft.every_instance {
-            candidate
-                .replace_instances(&authorities, &review.target, symbols)
-                .map(drop)
+            candidate.replace_instances(&parts, symbols).map(drop)
         } else {
             candidate
                 .replace_selected_instance(authority, &review.target, symbols)
@@ -940,8 +981,9 @@ fn resolve_replacement(
     })
     .err()
     .map(|refusal| refusal.of(&entry.template));
-    let (rows, lost_values) = replacement_rows(registry, model, &authorities, &review);
+    let (rows, lost_values) = replacement_rows(registry, model, &parts, &review);
     ReplacementValidation::Resolved(Box::new(ResolvedReplacement {
+        parts,
         rows,
         lost_values,
         identity: entry.identity.clone(),
@@ -1191,7 +1233,7 @@ pub fn replace_instance_refusal(
     let refusal = match replacement_authority(&catalog, model) {
         Err(_) => Some(NoReplacement::LosesConnections),
         Ok(authority) => {
-            let ranked = ranked_replacements(catalog, model, &authority);
+            let ranked = ranked_replacements(registry, catalog, model, &authority);
             match best_replacement(model, &authority, &ranked) {
                 Ok(_) => None,
                 Err(Some(refusal)) => Some(refusal.kind),
@@ -1208,6 +1250,7 @@ pub fn replace_instance_refusal(
 /// pins the reader chooses, then same device prefix, same pin count, most pins
 /// kept by name, most parameters, same library. These are the form's choices.
 fn ranked_replacements(
+    registry: &PropertyEditorSchema,
     catalog: Vec<InstanceCatalogEntry>,
     model: &Model,
     authority: &SchematicReplacementAuthority,
@@ -1225,7 +1268,7 @@ fn ranked_replacements(
         // A coupling has no pins, so it stands in for nothing.
         .filter(|entry| !entry.terminal_names.is_empty() && !entry.is_same_master(source))
         .filter_map(|entry| {
-            let target = entry.target_spec(model).ok()?;
+            let target = target_for(registry, model, &entry, source).ok()?;
             let review = model
                 .schematic
                 .review_replacement(std::slice::from_ref(authority), &target)
@@ -1757,7 +1800,12 @@ pub(crate) mod tests {
     fn ranked(state: &DesignTestHost) -> (SchematicReplacementAuthority, Vec<RankedReplacement>) {
         let catalog = instance_catalog(&state.design.property_registry, &state.model);
         let authority = replacement_authority(&catalog, &state.model).expect("a replaceable part");
-        let ranked = ranked_replacements(catalog, &state.model, &authority);
+        let ranked = ranked_replacements(
+            &state.design.property_registry,
+            catalog,
+            &state.model,
+            &authority,
+        );
         (authority, ranked)
     }
 
@@ -2449,6 +2497,63 @@ pub(crate) mod tests {
             assert_eq!(resolved.refusal.as_deref(), Some(missing));
             assert!(!resolved.rows.is_empty());
         }
+    }
+
+    /// A source keeps its level in another of its quantity, as when its
+    /// function is changed in the inspector, each of several its own; one of
+    /// the other quantity does not take it.
+    #[test]
+    fn a_source_keeps_its_value_in_another() {
+        let (mut state, _) = wired_parts(&[
+            (ComponentType::VoltageSource, &["+"]),
+            (ComponentType::VoltageSource, &["+"]),
+        ]);
+        let parts = &mut state.model.schematic.document_mut_for_test().components;
+        parts[0].value = "12".to_owned();
+        parts[1].value = "24".to_owned();
+        open_with(&mut state, "primitive/currentsource");
+        assert_eq!(resolved(&state).lost_values, 1);
+        (state.design.replace_instance).choose_part("primitive/voltagesourceac".to_owned());
+        assert_eq!(
+            row(&state, "DC voltage"),
+            Some(("12".to_owned(), Outcome::Kept(None)))
+        );
+        assert_eq!(resolved(&state).lost_values, 0);
+
+        state.design.replace_instance.every_instance = true;
+        assert_eq!(resolved(&state).lost_values, 0);
+        let replace = |state: &mut DesignTestHost| {
+            ReplaceInstance {
+                dialog: &mut state.design.replace_instance,
+                registry: &state.design.property_registry,
+                model: &mut state.model,
+                workbench: &mut state.workbench,
+            }
+            .commit_instance_replacement();
+        };
+        replace(&mut state);
+        let levels = |state: &DesignTestHost| {
+            (state.model.schematic.document().components.iter())
+                .map(|part| {
+                    let level = crate::state::parse_params_string(&part.params).remove("dc");
+                    (part.kind, part.value.clone(), level)
+                })
+                .collect::<Vec<_>>()
+        };
+        let ac = ["12", "24"].map(|level| {
+            let kind = ComponentType::VoltageSourceAc;
+            (
+                kind,
+                kind.default_value().to_owned(),
+                Some(level.to_owned()),
+            )
+        });
+        assert_eq!(levels(&state), ac);
+
+        // And back: its bias is the level again.
+        open_with(&mut state, "primitive/voltagesource");
+        let bias = (resolved(&state).rows.into_iter()).find(|row| row.now == "12");
+        assert_eq!(bias.map(|row| row.after), Some(Outcome::Kept(None)));
     }
 
     /// With every instance replaced, one row stands for all of them and says

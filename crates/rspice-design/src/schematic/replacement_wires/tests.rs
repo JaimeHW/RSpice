@@ -202,7 +202,10 @@ fn replaced(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let review = review_replacement(document, version, &authorities, target)?;
-    match drawing.replace_instances(&authorities, &review.target, &symbol) {
+    let parts = (authorities.into_iter())
+        .map(|authority| (authority, review.target.clone()))
+        .collect::<Vec<_>>();
+    match drawing.replace_instances(&parts, &symbol) {
         Ok(_) => Ok((drawing.document().clone(), review)),
         Err(why) => {
             assert!(SchematicSnapshot::capture(document).is_equal_document(drawing.document()));

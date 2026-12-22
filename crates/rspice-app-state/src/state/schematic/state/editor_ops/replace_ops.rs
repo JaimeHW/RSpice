@@ -78,21 +78,21 @@ impl SchematicState {
         )
     }
 
-    /// Replace every instance `authorities` names with `target` as one undo
-    /// step, or none of them. `resolve` gives the symbol a cell is drawn
+    /// Replace each instance of `parts` with the part given beside it as one
+    /// undo step, or none of them. `resolve` gives the symbol a cell is drawn
     /// with, whose pins its wires end on.
     pub fn replace_instances(
         &mut self,
-        authorities: &[SchematicReplacementAuthority],
-        target: &SchematicReplacementTargetSpec,
+        parts: &[(
+            SchematicReplacementAuthority,
+            SchematicReplacementTargetSpec,
+        )],
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<Vec<SchematicReplacementImpact>, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        let edit = self
-            .design
-            .replace_instances(authorities, target, resolve)?;
+        let edit = self.design.replace_instances(parts, resolve)?;
         self.finish_document_edit(edit.committed);
         if !edit.committed {
             return Err(SchematicReplacementError::CommitFailed);

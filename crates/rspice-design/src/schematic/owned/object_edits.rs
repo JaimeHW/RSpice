@@ -241,30 +241,32 @@ impl Schematic {
         if selected_component != Some(authority.component_id()) {
             return Err(SchematicReplacementError::StaleAuthority);
         }
-        let edit = self.replace_instances(std::slice::from_ref(authority), target, resolve)?;
+        let edit = self.replace_instances(&[(authority.clone(), target.clone())], resolve)?;
         Ok(DocumentEdit {
             value: edit.value[0],
             committed: edit.committed,
         })
     }
 
-    /// Replace every instance `authorities` names with `target`, as one undo
-    /// step. Each replacement is validated against what the ones before it
+    /// Replace each instance of `parts` with the part given beside it, as one
+    /// undo step. Each replacement is validated against what the ones before it
     /// left, exactly as one replacement is, and the first refusal leaves the
     /// drawing as it was: a set replaced in part would be one no review saw.
     /// One that changes what is connected to what, with each cell's symbol as
     /// `resolve` draws it, is refused as well.
     pub fn replace_instances(
         &mut self,
-        authorities: &[SchematicReplacementAuthority],
-        target: &SchematicReplacementTargetSpec,
+        parts: &[(
+            SchematicReplacementAuthority,
+            SchematicReplacementTargetSpec,
+        )],
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<DocumentEdit<Vec<SchematicReplacementImpact>>, SchematicReplacementError> {
         let mut candidate = self.document.clone();
-        let mut impacts = Vec::with_capacity(authorities.len());
-        let mut replaced = Vec::with_capacity(authorities.len());
+        let mut impacts = Vec::with_capacity(parts.len());
+        let mut replaced = Vec::with_capacity(parts.len());
         let mut counters = Vec::new();
-        for authority in authorities {
+        for (authority, target) in parts {
             let context = ReplacementContext {
                 selected_component: Some(authority.component_id()),
                 topology_version: self.topology_version,
@@ -276,16 +278,14 @@ impl Schematic {
             counters.extend(replacement.reference_counter());
             replacement.commit();
         }
-        let first = authorities
-            .first()
-            .ok_or(SchematicReplacementError::NoChanges)?;
+        let (first, _) = parts.first().ok_or(SchematicReplacementError::NoChanges)?;
         if !nets_are_kept(&self.document, &candidate, &replaced, resolve) {
             return Err(SchematicReplacementError::ChangesConnections {
                 reference: first.source_component().name.clone(),
             });
         }
         let state = self.name_current();
-        let step = if authorities.len() == 1 {
+        let step = if parts.len() == 1 {
             "replace instance"
         } else {
             "replace instances"
