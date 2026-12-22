@@ -629,9 +629,6 @@ fn digital_signals(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Opti
         if let Some(typed) = counted {
             *choice = Some(typed.map_or(SaveChoice::UnreadableLevels, |below| to(Some(below))));
         }
-        if let Some(reason) = greyed {
-            hint(ui, reason);
-        }
     });
     refusal_under_row(ui, &[DIGITAL_LEVELS_FIELD.salt]);
 }

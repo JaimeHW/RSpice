@@ -146,7 +146,8 @@ impl SaveCensus {
     }
 
     /// The signals a run keeps across the design under `policy` and
-    /// `rules`, the plan's outputs aside.
+    /// `rules`, the plan's outputs aside. Neither Keep, Depth nor a rule
+    /// narrows the event-driven nets it records.
     #[must_use]
     pub fn kept_signals(
         &self,
@@ -157,8 +158,11 @@ impl SaveCensus {
         kept_occurrences(policy, rules, occurrences)
             .iter()
             .zip(&self.own)
-            .filter(|((kept, _), _)| *kept)
-            .map(|(_, count)| count.kept(policy))
+            .map(|((kept, _), count)| match kept {
+                true => count.kept(policy),
+                false if policy.digital_events => count.events,
+                false => 0,
+            })
             .sum()
     }
 }

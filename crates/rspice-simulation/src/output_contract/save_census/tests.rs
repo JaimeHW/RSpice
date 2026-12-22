@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::output_contract::selection::OccurrenceDevice;
 use rspice_design::connectivity::summary::{DesignNet, NetTerminal};
+use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::save_blocks::{SaveBlockKeep, SaveBlockTarget};
 use rspice_vocabulary::hierarchy_path::InstancePath;
 
@@ -118,8 +119,20 @@ fn a_rule_takes_its_block_out_of_the_count_and_the_column_counts_everything_insi
     }];
     assert_eq!(
         census.kept_signals(&policy, &skip_inner, &occurrences),
-        2 * one
+        2 * one + 1,
+        "a skipped block's event-driven net is recorded still"
     );
+    let mut selected = SimulationSavePolicy {
+        output_selection_mode: OutputSelectionMode::ExplicitOnly,
+        ..policy
+    };
+    assert_eq!(
+        census.kept_signals(&selected, &[], &occurrences),
+        3,
+        "Selected only keeps each block's event-driven net"
+    );
+    selected.digital_events = false;
+    assert_eq!(census.kept_signals(&selected, &[], &occurrences), 0);
 }
 
 #[test]
