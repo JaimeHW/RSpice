@@ -436,6 +436,51 @@ pub(super) struct ParsedTlineParams {
     pub(super) deferred: Vec<(String, String)>,
 }
 
+/// The fields a transmission-line card may set by name.
+fn is_tline_field(name: &str) -> bool {
+    ["Z0", "ZO", "TD", "F", "FREQ", "NL", "MODEL"]
+        .iter()
+        .any(|field| name.eq_ignore_ascii_case(field))
+}
+
+/// Whether the rest of the card names every field it sets, so that `Z0 100
+/// TD 1n` sets Z0 and TD even where parameters have those names too, and
+/// `Z0 TD` there gives the two parameters' values in order. A card that
+/// names its fields gives an impedance and a delay or a frequency.
+fn tline_card_names_its_fields(stream: &TokenStream, params: &ParamContext) -> bool {
+    let mut probe = stream.clone();
+    let (mut impedance, mut delay) = (false, false);
+    loop {
+        skip_commas(&mut probe);
+        let field = match &probe.peek().kind {
+            TokenKind::Newline | TokenKind::Eof => return impedance && delay,
+            TokenKind::Ident(name) if is_tline_field(name) => name.to_ascii_uppercase(),
+            _ => return false,
+        };
+        probe.advance();
+        probe.consume(&TokenKind::Equals);
+        if take_deferrable_value(&mut probe, params, true).is_none() {
+            return false;
+        }
+        impedance |= matches!(field.as_str(), "Z0" | "ZO");
+        delay |= matches!(field.as_str(), "TD" | "F" | "FREQ");
+    }
+}
+
+/// Whether the next token is a value given by position: a number, an
+/// expression, or a name that a parameter has.
+fn tline_value_by_position(stream: &TokenStream, params: &ParamContext) -> bool {
+    match &stream.peek().kind {
+        TokenKind::Number(_) | TokenKind::Expression(_) => true,
+        TokenKind::Ident(name) => {
+            params.has_any_parameter_binding(name)
+                || parse_boolean_literal(name).is_some()
+                || parse_spice_value(name).is_ok()
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn parse_tline_params(
     stream: &mut TokenStream,
     line_num: usize,
@@ -460,6 +505,7 @@ pub(super) fn parse_tline_params(
         }
         Ok(Some(value))
     };
+    let names_fields = tline_card_names_its_fields(stream, params);
 
     while !stream.is_eof() && !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
         skip_commas(stream);
@@ -467,12 +513,16 @@ pub(super) fn parse_tline_params(
             break;
         }
 
-        if let Some(v) = try_value(stream, params) {
+        let has_equals = matches!(stream.peek_n(1).kind, TokenKind::Equals);
+        let names_field = has_equals
+            || names_fields
+                && matches!(&stream.peek().kind, TokenKind::Ident(name) if is_tline_field(name));
+        if !names_field && tline_value_by_position(stream, params) {
             // Positional values map to Z0 then TD.
             if parsed.z0.is_none() {
-                parsed.z0 = Some(v);
+                parsed.z0 = named_value(stream, "Z0", &mut parsed.deferred)?;
             } else if parsed.td.is_none() {
-                parsed.td = Some(v);
+                parsed.td = named_value(stream, "TD", &mut parsed.deferred)?;
             } else {
                 return Err(ParseError::Syntax {
                     line: line_num,
@@ -495,17 +545,9 @@ pub(super) fn parse_tline_params(
 
         let token = token.clone();
         let token_upper = token.to_ascii_uppercase();
-        let has_equals = matches!(stream.peek_n(1).kind, TokenKind::Equals);
 
         // O/Y/P legacy syntax often uses a bare model token after node list.
-        if allow_bare_model
-            && !has_equals
-            && parsed.model.is_none()
-            && !matches!(
-                token_upper.as_str(),
-                "Z0" | "ZO" | "TD" | "F" | "FREQ" | "NL" | "MODEL"
-            )
-        {
+        if allow_bare_model && !has_equals && parsed.model.is_none() && !is_tline_field(&token) {
             stream.advance();
             parsed.model = Some(token);
             continue;

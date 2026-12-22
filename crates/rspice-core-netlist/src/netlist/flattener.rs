@@ -7295,6 +7295,91 @@ E1 3 0 1 2 5
         );
     }
 
+    /// A subcircuit's parameter may have the name of a field its line sets.
+    /// `Z0={Z0}` was refused: the field's own name was read as the
+    /// parameter's value, given by position.
+    #[test]
+    fn a_transmission_line_field_may_share_its_name_with_a_parameter() {
+        for card in [
+            "T1 a 0 b 0 Z0={Z0} TD={TD}",
+            "T1 a 0 b 0 Z0=Z0 TD=TD",
+            "T1 a 0 b 0 TD={TD}, Z0={Z0}",
+            "T1 a 0 b 0 Z0 {Z0} TD {TD}",
+            "T1 a 0 b 0 Z0 TD",
+            "T1 a 0 b 0 {Z0} {TD}",
+            "T1 a 0 b 0 {Z0} TD={TD}",
+            "O1 a 0 b 0 Z0={Z0} TD={TD}",
+            "Y1 a 0 b 0 Z0 TD",
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "field names\n\
+                 .subckt line a b Z0=75 TD=1n F=1 NL=1\n\
+                 {card}\n\
+                 .ends\n\
+                 X1 a b line Z0=50\n\
+                 X2 c e line TD=2n\n\
+                 .end\n"
+            ))
+            .unwrap_or_else(|error| panic!("{card}: {error}"));
+            let values = transmission_line_fields(&netlist)
+                .into_iter()
+                .map(|(_, z0, td)| (z0, td))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                values,
+                [(Some(50.0), Some(1.0e-9)), (Some(75.0), Some(2.0e-9)),],
+                "{card}"
+            );
+        }
+    }
+
+    /// LTspice reads `Z0 100 TD 1n` as `Z0=100 TD=1n` whatever parameters
+    /// the subcircuit has.
+    #[test]
+    fn a_transmission_line_that_names_its_fields_reads_no_parameter_for_them() {
+        for card in ["T1 a 0 b 0 Z0 100 TD 1n", "T1 a 0 b 0 Z0 ZP TD 1n"] {
+            let netlist = Netlist::parse(&format!(
+                "field names\n\
+                 .subckt line a b Z0=75 TD=5n ZP=100\n\
+                 {card}\n\
+                 .ends\n\
+                 X1 a b line Z0=50\n\
+                 .end\n"
+            ))
+            .unwrap_or_else(|error| panic!("{card}: {error}"));
+            assert_eq!(
+                transmission_line_fields(&netlist),
+                [("X1.T1".to_string(), Some(100.0), Some(1.0e-9))],
+                "{card}"
+            );
+        }
+    }
+
+    /// A quarter-wave line written by frequency takes F and NL from the
+    /// instance too.
+    #[test]
+    fn a_transmission_line_frequency_and_length_follow_the_instance() {
+        let netlist = Netlist::parse(
+            "frequency form\n\
+             .subckt line a b Z0=75 F=1meg NL=0.1\n\
+             T1 a 0 b 0 Z0={Z0} F={F} NL={NL}\n\
+             .ends\n\
+             X1 a b line Z0=100 F=250meg NL=0.25\n\
+             .end\n",
+        )
+        .expect("deck parses");
+        let flattened = flatten_netlist_with_models(&netlist).expect("netlist flattens");
+        assert!(matches!(
+            flattened.elements[0].kind,
+            ElementKind::TransmissionLine {
+                z0: Some(100.0),
+                freq: Some(250.0e6),
+                nl: Some(0.25),
+                ..
+            }
+        ));
+    }
+
     /// A root K card may cite a `.param` declared later in the file, as in
     /// ngspice; it used to fail as an undefined parameter.
     #[test]
