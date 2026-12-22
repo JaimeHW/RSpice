@@ -2475,6 +2475,11 @@ pub(crate) mod tests {
             refusal.starts_with("Pin + of R1 stands directly on a pin of "),
             "{refusal}"
         );
+        // It stays on the list all the same: another of its pins might fit.
+        assert!(
+            (state.design.replace_instance.candidates.iter())
+                .any(|part| part.identity == "primitive/npnbjt")
+        );
     }
 
     /// A part that cannot run as it is placed says in one plain sentence what
