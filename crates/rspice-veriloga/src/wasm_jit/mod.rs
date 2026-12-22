@@ -81,7 +81,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 23 adds the SPICE expression functions: opcodes from
 /// [`codegen::SPICE_OPCODE_BASE`] on the unary, binary and slice imports.
 /// Version 24 adds framed periodic derivative slice helper opcode 485.
-pub const WASM_JIT_ABI_VERSION: u32 = 24;
+/// Version 25 lets helper 485 carry an `idtmod` derivative.
+pub const WASM_JIT_ABI_VERSION: u32 = 25;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing
@@ -200,7 +201,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 24;
 /// 485 with the column a periodic frame records it under.
 /// Version 74 does the same on the CFG route, and records any carried
 /// derivative left without its column.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 74;
+/// Version 75 lowers an `idtmod` derivative through helper 485 too.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 75;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

@@ -256,7 +256,12 @@ fn harmonic_balance_refuses_each_operator_family_by_name() {
             "I(out) <+ 1.0e3 * last_crossing(V(in) - 0.5, 1);",
             false,
         ),
-        ("idtmod", "I(out) <+ 1.0e-3 * idtmod(V(in), 0, 1.0);", true),
+        // A modulus the unknowns move gives the phase no whole turns.
+        (
+            "idtmod",
+            "I(out) <+ 1.0e-3 * idtmod(V(in), 0, 1.0 + V(out) * V(out));",
+            true,
+        ),
         (
             "zi_nd",
             "I(out) <+ 1.0e-3 * zi_nd(V(in), '{1.0}, '{1.0, -0.5}, 1u);",
@@ -2323,4 +2328,5 @@ fn a_carried_non_quasi_static_charge_gives_its_closed_form_in_periodic_small_sig
 }
 
 mod envelope;
+mod idtmod;
 mod quasi_periodic;

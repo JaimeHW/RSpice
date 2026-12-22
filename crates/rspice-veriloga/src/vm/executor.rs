@@ -806,11 +806,24 @@ impl<'a> Vm<'a> {
                 };
                 let ic = self.pop()?;
                 let input = self.pop()?;
-                if !wrapped
-                    && let Some(frame) = self.context.periodic_frame.as_deref_mut()
-                    && let Some(site) = frame.site(PeriodicOperatorKind::Integral, *idx)
+                let kind = if wrapped {
+                    PeriodicOperatorKind::WrappedIntegral
+                } else {
+                    PeriodicOperatorKind::Integral
+                };
+                if let Some(frame) = self.context.periodic_frame.as_deref_mut()
+                    && let Some(site) = frame.site(kind, *idx)
                 {
                     let output = frame.primal(site, input, Some(ic), None);
+                    // An `idtmod` is supplied its integral and pushes it
+                    // wrapped.
+                    let output = if wrapped {
+                        frame.wrapped(output, modulus, offset).map_err(|error| {
+                            VmError::InvalidNumericResult(format!("idtmod state {idx}: {error}"))
+                        })?
+                    } else {
+                        output
+                    };
                     self.stack.push(output);
                     return Ok(());
                 }
@@ -1042,11 +1055,24 @@ impl<'a> Vm<'a> {
                         "integral derivative operands must be finite".into(),
                     ));
                 }
-                if !wrapped
-                    && let Some(frame) = self.context.periodic_frame.as_deref_mut()
-                    && let Some(site) = frame.site(PeriodicOperatorKind::Integral, *idx)
+                let kind = if wrapped {
+                    PeriodicOperatorKind::WrappedIntegral
+                } else {
+                    PeriodicOperatorKind::Integral
+                };
+                if let Some(frame) = self.context.periodic_frame.as_deref_mut()
+                    && let Some(site) = frame.site(kind, *idx)
                 {
-                    let tangent = frame.derivative(site, input_derivative, ic_derivative);
+                    // Between wraps the wrapped value moves with its
+                    // integral. An `idtmod`'s initial condition fixes no
+                    // periodic value, and a modulus that moves marks the
+                    // site as a moving initial condition marks an `idt`.
+                    let parameter = if wrapped {
+                        modulus_derivative
+                    } else {
+                        ic_derivative
+                    };
+                    let tangent = frame.derivative(site, input_derivative, parameter);
                     self.stack.push(tangent);
                     return Ok(());
                 }

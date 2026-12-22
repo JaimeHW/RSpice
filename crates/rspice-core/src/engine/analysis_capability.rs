@@ -1030,6 +1030,17 @@ fn hb_operator_reason(operator: &str, analysis: CapabilityAnalysis) -> Option<&'
             "whose delayed waveform history is not represented by the envelope"
         }
         "ddt" | "idt" | "laplace_*" | "absdelay" => return None,
+        // On one period an `idtmod` is an integral that turns a whole number
+        // of times; a lattice of independent tone phases has no one period
+        // for it to turn in.
+        "idtmod"
+            if !matches!(
+                analysis,
+                CapabilityAnalysis::QuasiPeriodic | CapabilityAnalysis::Envelope
+            ) =>
+        {
+            return None;
+        }
         "transition" | "slew" | "cross" | "last_crossing" | "above" | "timer" => {
             "which schedules events in time that a harmonic-balance spectrum does not carry; \
              transient analysis runs it"
@@ -1153,6 +1164,18 @@ pub(in crate::engine) fn hb_veriloga_operator_refusal(
             format!(
                 "it uses {written}, whose transfer has a pole at the origin, so its DC output \
                  is undefined"
+            )
+        } else if inventory.contains(&"idtmod")
+            && device
+                .idtmod_wraps()
+                .iter()
+                .any(|(_, wrap)| !wrap.is_some_and(|(modulus, _)| modulus > 0.0))
+        {
+            format!(
+                "it uses {}, whose modulus or offset reads more than constants and parameters, \
+                 and harmonic balance carries an idtmod's phase only at a positive modulus and \
+                 an offset fixed for the whole analysis",
+                written_operator(device, "idtmod")
             )
         } else if matches!(analysis, CapabilityAnalysis::Envelope)
             && let Some(site) = device.periodic_operator_sites().into_iter().find(|site| {

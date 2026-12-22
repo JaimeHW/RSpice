@@ -5574,8 +5574,9 @@ impl VerilogADevice {
             .collect()
     }
 
-    /// The `idt`, `laplace_*` and `absdelay` sites of the analog body, and
-    /// its `ddt` sites that are not the derivative of a charge it contributes
+    /// The `idt`, `idtmod`, `laplace_*` and `absdelay` sites of the analog
+    /// body, and its `ddt` sites that are not the derivative of a charge it
+    /// contributes
     /// (see [`crate::codegen::CompiledModel::periodic_derivative_slots`]),
     /// each once, in family and slot order: the operators with state a
     /// periodic solver carries as unknowns of its own (see
@@ -5597,6 +5598,9 @@ impl VerilogADevice {
                 let (kind, slot) = match instruction {
                     Instruction::IdtState(slot) | Instruction::IdtDerivativeState(slot) => {
                         (Kind::Integral, *slot)
+                    }
+                    Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) => {
+                        (Kind::WrappedIntegral, *slot)
                     }
                     Instruction::LaplaceState(filter)
                     | Instruction::LaplaceStateDerivative(filter) => (Kind::Laplace, *filter),
@@ -5756,6 +5760,15 @@ impl VerilogADevice {
     pub fn set_periodic_operator_outputs(&mut self, outputs: &[f64], seed: Option<usize>) {
         if let Some(frame) = self.context.periodic_frame.as_deref_mut() {
             frame.prepare(outputs, seed);
+        }
+    }
+
+    /// Whether the framed `idtmod` sites wrap their supplied integrals (the
+    /// default) or push them as supplied, to read the module on either side
+    /// of a wrap. Does nothing without a frame.
+    pub fn set_periodic_operator_wrapping(&mut self, wraps: bool) {
+        if let Some(frame) = self.context.periodic_frame.as_deref_mut() {
+            frame.set_wrapping(wraps);
         }
     }
 

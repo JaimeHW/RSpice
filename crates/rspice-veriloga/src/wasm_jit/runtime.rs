@@ -541,6 +541,14 @@ fn evaluate_framed_derivative(
         frame.set_column(crate::vm::decode_column(*column));
     }
     let opcode = match operator {
+        // Six operands, past the scalar helpers' five lanes.
+        FramedOperator::IdtMod => {
+            let slot = usize::try_from(slot).map_err(|_| {
+                session.fail("WASM JIT framed derivative has a negative state slot")
+            })?;
+            require_integration_state(session, slot)?;
+            return session.execute_instruction(Instruction::IdtModDerivativeState(slot), own);
+        }
         FramedOperator::Ddt => 482,
         FramedOperator::Idt => 480,
         FramedOperator::Laplace => 432,
@@ -2068,6 +2076,64 @@ mod tests {
             evaluate_slice_helper_with_session(485, 0, 9, 0, &terms, &mut session),
             Err(HelperError::StatefulRuntimeFailed)
         );
+    }
+
+    #[test]
+    fn framed_idtmod_tangent_tracks_its_column_and_delegates_without_a_frame() {
+        use crate::vm::{
+            PeriodicOperatorAxis, PeriodicOperatorFrame, PeriodicOperatorKind, PeriodicOperatorSite,
+        };
+
+        let mut context = VmContext::with_states(0, 1);
+        context
+            .try_set_integration_coefficients(IntegrationCoefficients::backward_euler(0.5).unwrap())
+            .unwrap();
+        let mut session = WasmJitRuntimeSession::new(context);
+        let value = evaluate_helper_with_session(
+            444,
+            0,
+            0,
+            0,
+            [2.0, 0.25, 1.0, 0.0, 0.0],
+            &[],
+            Some(&mut session),
+        )
+        .unwrap();
+        // Six operands, then the column: between wraps the wrapped value
+        // moves with its integral, dIC + dt * dInput on the first step.
+        let terms = [value, 1.0, 0.0, 0.5, 0.25, 0.0, 3.0];
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 7, 0, &terms, &mut session),
+            Ok(0.5)
+        );
+
+        let site = PeriodicOperatorSite {
+            kind: PeriodicOperatorKind::WrappedIntegral,
+            slot: 0,
+        };
+        let mut frame = PeriodicOperatorFrame::new([site].into(), [].into());
+        frame.prepare(&[value], Some(0));
+        session.context_mut().periodic_frame = Some(Box::new(frame));
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 7, 0, &terms, &mut session),
+            Ok(1.0)
+        );
+        let record = &session.context().periodic_frame.as_ref().unwrap().record;
+        let key = (0, PeriodicOperatorAxis::Node(3));
+        assert_eq!(record.input_partials[&key], 0.5);
+        assert!(!record.dependent_parameters[0]);
+        assert!(record.initial_condition_partials.is_empty());
+
+        // A modulus that moves marks the site, as an initial condition that
+        // moves marks an `idt`'s.
+        let moving = [value, 1.0, 0.0, 0.5, 0.25, 0.125, 3.0];
+        assert_eq!(
+            evaluate_slice_helper_with_session(485, 0, 7, 0, &moving, &mut session),
+            Ok(1.0)
+        );
+        let record = &session.context().periodic_frame.as_ref().unwrap().record;
+        assert!(record.dependent_parameters[0]);
+        assert!(record.initial_condition_partials.is_empty());
     }
 
     #[test]

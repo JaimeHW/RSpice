@@ -1470,10 +1470,22 @@ impl Lowerer<'_> {
                     let modulus = operand(*modulus)?;
                     let offset = operand(*offset)?;
                     let derivative = operand(*derivative)?;
-                    push(
-                        NativeOp::IdtModDerivativeState(slot),
-                        &[primal, modulus, offset, input, ic, derivative],
-                    )
+                    match self.periodic_column(value, FramedOperator::IdtMod, slot)? {
+                        Some(column) => {
+                            let column = push(NativeOp::Const(column), &[])?;
+                            push(
+                                NativeOp::FramedDerivative {
+                                    operator: FramedOperator::IdtMod,
+                                    slot,
+                                },
+                                &[primal, modulus, offset, input, ic, derivative, column],
+                            )
+                        }
+                        None => push(
+                            NativeOp::IdtModDerivativeState(slot),
+                            &[primal, modulus, offset, input, ic, derivative],
+                        ),
+                    }
                 } else if let Some(column) =
                     self.periodic_column(value, FramedOperator::Idt, slot)?
                 {

@@ -47,6 +47,15 @@
 //! and its output at that condition only at the DC operating point that
 //! seeds it, as LRM 2.4 section 4.5.4 has it in DC.
 //!
+//! An `idtmod` keeps its unwrapped integral `θ` as such a pair: over a period
+//! `θ` advances `k` whole moduli, so `θ(t) = k·M·t/T + y(t)` with `y`
+//! periodic, and `y` is the output the solver owns. The site's DC row holds
+//! its input's mean at `k·M/T`, its harmonics `y = u/(jω)` as an `idt`'s, and
+//! each sample hands the module `θ` there, which the site wraps (LRM 2.4
+//! section 4.5.5). `k` is fixed from the solve's start, the mean of the input
+//! the module computes there; at the DC operating point the output is the
+//! initial condition, as an `idt`'s is.
+//!
 //! A module that reads `$abstime` is evaluated at each sample's own instant.
 //! Before solving, both probes' stamps at four instants of the period must
 //! equal their stamps one period later, or the module is refused by name.
@@ -91,8 +100,31 @@ struct HbOperatorPorts {
     /// An `idt` whose initial condition depends on the circuit's unknowns:
     /// its DC row holds its input's mean at zero instead.
     mean_free: bool,
+    /// An `idtmod`'s wrap and the rate of its whole turns.
+    wrap: Option<Wrap>,
     /// The operator as a message names it.
     label: String,
+}
+
+/// An `idtmod` site's modulus and offset, fixed by constants and parameters,
+/// and `k·M/T`, the mean rate of the `k` whole turns its integral makes in a
+/// period.
+#[derive(Debug, Clone, Copy)]
+struct Wrap {
+    modulus: Value,
+    offset: Value,
+    rate: Value,
+}
+
+/// An `idtmod` site as the solver closes it: its rows, its wrap, the rate of
+/// its turns, and the instance a message names.
+#[derive(Debug, Clone)]
+pub(super) struct WrappedPhase {
+    pub(super) input: usize,
+    pub(super) output: usize,
+    pub(super) modulus: Value,
+    pub(super) rate: Value,
+    pub(super) instance: String,
 }
 
 /// One operator site the solver registers: its unknowns' rows, as a network
@@ -305,6 +337,14 @@ impl HbVerilogADevice {
         let name = self.name().to_owned();
         Self::probe(&mut self.static_probe, &vec![0.0; unknowns])?;
         let record = self.record()?;
+        let wraps = if sites
+            .iter()
+            .any(|site| site.kind == PeriodicOperatorKind::WrappedIntegral)
+        {
+            self.static_probe.idtmod_wraps()
+        } else {
+            Vec::new()
+        };
         let mut networks = Vec::with_capacity(sites.len());
         for (index, (&site, &(input, output))) in sites.iter().zip(ports).enumerate() {
             let (family, written) = match site.kind {
@@ -312,6 +352,7 @@ impl HbVerilogADevice {
                 PeriodicOperatorKind::Laplace => ("laplace", "laplace_*"),
                 PeriodicOperatorKind::Delay => ("absdelay", "absdelay"),
                 PeriodicOperatorKind::Derivative => ("ddt", "ddt"),
+                PeriodicOperatorKind::WrappedIntegral => ("idtmod", "idtmod"),
             };
             let origin = self.static_probe.analog_operator_origin(family, site.slot);
             let label = match origin {
@@ -336,12 +377,39 @@ impl HbVerilogADevice {
                     PeriodicOperatorKind::Delay => {
                         "its delay depends on the circuit's unknowns, so no fixed e^(-jwt) carries it"
                     }
+                    PeriodicOperatorKind::WrappedIntegral => {
+                        "its modulus depends on the circuit's unknowns, so its phase has no fixed \
+                         number of turns per period"
+                    }
                     _ => {
                         "its initial condition depends on the circuit's unknowns, so it fixes no DC value"
                     }
                 }));
             }
+            let mut wrap = None;
             let (parameter, transfer) = match site.kind {
+                // The DC row holds the input's mean, at the rate of the
+                // turns the solve fixes.
+                PeriodicOperatorKind::WrappedIntegral => {
+                    let (modulus, offset) = wraps
+                        .iter()
+                        .find(|(slot, _)| *slot == site.slot)
+                        .and_then(|(_, wrap)| *wrap)
+                        .filter(|(modulus, _)| *modulus > 0.0)
+                        .ok_or_else(|| {
+                            refuse(
+                                "its modulus or offset reads more than constants and \
+                                 parameters, or its modulus is not positive, so its phase has \
+                                 no fixed number of turns per period",
+                            )
+                        })?;
+                    wrap = Some(Wrap {
+                        modulus,
+                        offset,
+                        rate: 0.0,
+                    });
+                    (None, HbOperatorTransfer::MeanFreeIntegral)
+                }
                 PeriodicOperatorKind::Integral if mean_free => {
                     (None, HbOperatorTransfer::MeanFreeIntegral)
                 }
@@ -384,10 +452,290 @@ impl HbVerilogADevice {
                 output,
                 parameter,
                 mean_free,
+                wrap,
                 label,
             });
         }
         Ok(networks)
+    }
+
+    /// Whether the instance has an `idtmod` site.
+    pub(super) fn has_wrapped_phases(&self) -> bool {
+        self.operators.iter().any(|ports| ports.wrap.is_some())
+    }
+
+    /// Each `idtmod` site, with the rate of its turns.
+    pub(super) fn wrapped_phases(&self) -> impl Iterator<Item = WrappedPhase> + '_ {
+        self.operators.iter().filter_map(|ports| {
+            ports.wrap.map(|wrap| WrappedPhase {
+                input: ports.input,
+                output: ports.output,
+                modulus: wrap.modulus,
+                rate: wrap.rate,
+                instance: self.name().to_owned(),
+            })
+        })
+    }
+
+    /// The integral each operator site is handed at a sample at `time`: its
+    /// output, plus an `idtmod`'s turns in the periodic solve.
+    fn sample_outputs(&self, solution: &[Value], time: Value) -> Vec<Value> {
+        self.operators
+            .iter()
+            .map(|ports| match ports.wrap {
+                Some(wrap) if !self.operating_point => {
+                    wrap.rate.mul_add(time, solution[ports.output])
+                }
+                _ => solution[ports.output],
+            })
+            .collect()
+    }
+
+    /// Set the static probe to a sample at `time`: its digital inputs and,
+    /// when the module reads it, its instant.
+    fn set_static_sample(&mut self, time: Value) -> Result<(), HbError> {
+        if !self.forcing.is_empty() {
+            let phase = (time * self.fundamental_hz).rem_euclid(1.0);
+            let index = self.forcing.partition_point(|step| step.phase <= phase);
+            let step = &self.forcing[index.saturating_sub(1)];
+            Self::set_controls(&mut self.static_probe, step)?;
+        }
+        if self.reads_time {
+            self.static_probe.try_set_time(time).map_err(|error| {
+                HbError::InvalidCircuit(format!(
+                    "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
+                    self.static_probe.name
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Fix each `idtmod` site's whole turns per period, `k`, from `waves`,
+    /// every unknown's samples over `period` where the solve starts: the mean
+    /// of the input the module computes at the samples, with each integral
+    /// handed its output alone, times the period over the modulus, to the
+    /// nearest whole turn. From the DC operating point that is the
+    /// operating point's integrand; from a transient, the turns of its
+    /// period.
+    pub(super) fn fix_turns(&mut self, waves: &[Vec<Value>], period: Value) -> Result<(), HbError> {
+        if !self.has_wrapped_phases() {
+            return Ok(());
+        }
+        for ports in &mut self.operators {
+            if let Some(wrap) = &mut ports.wrap {
+                wrap.rate = 0.0;
+            }
+        }
+        let count = waves.first().map_or(0, Vec::len);
+        let mut sums = vec![0.0; self.operators.len()];
+        let mut solution = vec![0.0; waves.len()];
+        for sample in 0..count {
+            for (value, wave) in solution.iter_mut().zip(waves) {
+                *value = wave[sample];
+            }
+            let time = period * sample as Value / count as Value;
+            self.set_static_sample(time)?;
+            let outputs = self.sample_outputs(&solution, time);
+            self.static_probe
+                .set_periodic_operator_outputs(&outputs, None);
+            Self::probe(&mut self.static_probe, &solution)?;
+            let record = self.record()?;
+            for (index, ports) in self.operators.iter().enumerate() {
+                if ports.wrap.is_some() {
+                    sums[index] += record.inputs[index].ok_or_else(|| {
+                        HbError::InvalidCircuit(format!(
+                            "harmonic balance cannot carry {} of Verilog-A device '{}': its \
+                             input was not evaluated",
+                            ports.label,
+                            self.name()
+                        ))
+                    })?;
+                }
+            }
+        }
+        for (ports, sum) in self.operators.iter_mut().zip(sums) {
+            if let Some(wrap) = &mut ports.wrap {
+                let turns = (sum / count.max(1) as Value * period / wrap.modulus).round();
+                wrap.rate = turns * wrap.modulus / period;
+            }
+        }
+        Ok(())
+    }
+
+    /// Take each `idtmod` site's whole turns per period from a solved orbit
+    /// an analysis linearizes about: its input's mean, the DC coefficient
+    /// `input_mean` reads at the input's row, which the orbit's DC row holds
+    /// at the rate of the turns.
+    pub(super) fn adopt_turns(
+        &mut self,
+        input_mean: impl Fn(usize) -> Option<Value>,
+        period: Value,
+    ) -> Result<(), HbError> {
+        let name = self.name().to_owned();
+        for ports in &mut self.operators {
+            if let Some(wrap) = &mut ports.wrap {
+                let mean = input_mean(ports.input).ok_or_else(|| {
+                    HbError::InvalidCircuit(format!(
+                        "harmonic balance cannot carry {} of Verilog-A device '{name}': the \
+                         orbit holds no value for its input",
+                        ports.label
+                    ))
+                })?;
+                let turns = (mean * period / wrap.modulus).round();
+                wrap.rate = turns * wrap.modulus / period;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse an `idtmod` that drives the module's equations through a jump
+    /// at its wrap. At each instant of the orbit where an integral crosses a
+    /// whole number of moduli past its offset, the module's residual and
+    /// charge with the wrapped value at its offset and at offset + modulus
+    /// must agree within each row's own convergence test: `reltol` of the
+    /// larger, plus the row's absolute tolerance, current on a node row and
+    /// voltage on a branch row, and for a charge the charge whose
+    /// displacement current at the fundamental is that tolerance. `at` gives
+    /// every unknown at an instant of the period.
+    pub(super) fn check_wrap_jumps(
+        &mut self,
+        at: &dyn Fn(Value) -> Vec<Value>,
+        (period, samples): (Value, usize),
+        (reltol, current_abstol, voltage_abstol): (Value, Value, Value),
+        nodes: usize,
+    ) -> Result<(), HbError> {
+        if !self.has_wrapped_phases() {
+            return Ok(());
+        }
+        let integral = |solution: &[Value], wrap: &Wrap, ports: &HbOperatorPorts, time: Value| {
+            wrap.rate.mul_add(time, solution[ports.output])
+        };
+        let mut instants = Vec::new();
+        for (index, ports) in self.operators.iter().enumerate() {
+            let Some(wrap) = ports.wrap else {
+                continue;
+            };
+            let turn = |time: Value| {
+                ((integral(&at(time), &wrap, ports, time) - wrap.offset) / wrap.modulus).floor()
+            };
+            for sample in 0..samples {
+                let (start, end) = (
+                    period * sample as Value / samples as Value,
+                    period * (sample + 1) as Value / samples as Value,
+                );
+                let (first, last) = (turn(start), turn(end));
+                let (low, high) = (first.min(last), first.max(last));
+                let mut level = low + 1.0;
+                while level <= high {
+                    let target = level.mul_add(wrap.modulus, wrap.offset);
+                    let below = |time: Value| {
+                        (integral(&at(time), &wrap, ports, time) < target) == (first < last)
+                    };
+                    let (mut lo, mut hi) = (start, end);
+                    while hi - lo > Value::EPSILON * period {
+                        let mid = 0.5 * (lo + hi);
+                        if below(mid) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    instants.push((index, 0.5 * (lo + hi)));
+                    level += 1.0;
+                }
+            }
+        }
+        if instants.is_empty() {
+            return Ok(());
+        }
+        let h = self.interval;
+        let evaluate = |device: &mut Self,
+                        solution: &[Value],
+                        outputs: &[Value]|
+         -> Result<(Vec<Value>, Vec<Value>), HbError> {
+            for probe in [&mut device.static_probe, &mut device.charge_probe] {
+                probe.set_periodic_operator_wrapping(false);
+                probe.set_periodic_operator_outputs(outputs, None);
+            }
+            let (residual, _) = Self::probe(&mut device.static_probe, solution)?;
+            let (companion, _) = Self::probe(&mut device.charge_probe, solution)?;
+            let charge = companion
+                .iter()
+                .zip(&residual)
+                .map(|(combined, current)| h * (combined - current))
+                .collect();
+            Ok((residual, charge))
+        };
+        let mut refusal = None;
+        for &(site, time) in &instants {
+            let solution = at(time);
+            self.set_static_sample(time)?;
+            if self.reads_time {
+                self.charge_probe.try_set_time(time).map_err(|error| {
+                    HbError::InvalidCircuit(format!(
+                        "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
+                        self.charge_probe.name
+                    ))
+                })?;
+            }
+            // Every other `idtmod` is handed its wrapped value, since the
+            // probes push what they are handed.
+            let mut outputs = self.sample_outputs(&solution, time);
+            for (ports, output) in self.operators.iter().zip(&mut outputs) {
+                if let Some(wrap) = ports.wrap {
+                    *output = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
+                        .wrapped_value(*output, wrap.modulus, wrap.offset)
+                        .map_err(|error| {
+                            HbError::NonFiniteSample(format!(
+                                "{} of Verilog-A device '{}': {error}",
+                                ports.label, self.static_probe.name
+                            ))
+                        })?;
+                }
+            }
+            let Some(wrap) = self.operators[site].wrap else {
+                continue;
+            };
+            outputs[site] = wrap.offset;
+            let below = evaluate(self, &solution, &outputs);
+            outputs[site] = wrap.offset + wrap.modulus;
+            let above = evaluate(self, &solution, &outputs);
+            let ((current_a, charge_a), (current_b, charge_b)) = match (below, above) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(error), _) | (_, Err(error)) => {
+                    refusal = Some(error);
+                    break;
+                }
+            };
+            let jumps = self.equation_rows.iter().any(|&row| {
+                let abstol = if row < nodes {
+                    current_abstol
+                } else {
+                    voltage_abstol
+                };
+                let apart = |a: Value, b: Value, floor: Value| {
+                    (a - b).abs() > reltol * a.abs().max(b.abs()) + floor
+                };
+                apart(current_a[row], current_b[row], abstol)
+                    || apart(charge_a[row], charge_b[row], h * abstol)
+            });
+            if jumps {
+                refusal = Some(HbError::InvalidCircuit(format!(
+                    "harmonic balance cannot carry {} of Verilog-A device '{}': the module's \
+                     equations jump where its phase wraps, a sawtooth no spectrum holds. Feed \
+                     its phase through a function that is continuous across the wrap, such as \
+                     sin(2*pi*phase).",
+                    self.operators[site].label,
+                    self.name()
+                )));
+                break;
+            }
+        }
+        for probe in [&mut self.static_probe, &mut self.charge_probe] {
+            probe.set_periodic_operator_wrapping(true);
+        }
+        refusal.map_or(Ok(()), Err)
     }
 
     /// An elapsed-time observation does not have a unique value on a
@@ -546,11 +894,7 @@ impl HbVerilogADevice {
                 })?;
             }
         }
-        let outputs: Vec<Value> = self
-            .operators
-            .iter()
-            .map(|ports| solution[ports.output])
-            .collect();
+        let outputs = self.sample_outputs(solution, time);
         if !outputs.is_empty() {
             self.static_probe
                 .set_periodic_operator_outputs(&outputs, None);
@@ -628,7 +972,11 @@ impl HbVerilogADevice {
             if record.dependent_parameters[index] && !ports.mean_free {
                 return Err(fail(
                     &ports.label,
-                    "its initial condition or delay changes over the period",
+                    if ports.wrap.is_some() {
+                        "its modulus changes over the period"
+                    } else {
+                        "its initial condition or delay changes over the period"
+                    },
                 ));
             }
             let input = record.inputs[index]
@@ -667,6 +1015,24 @@ impl HbVerilogADevice {
                         return Err(fail(&ports.label, "its delay changes over the period"));
                     }
                 }
+                // At the operating point the output is the initial
+                // condition, as LRM 2.4 section 4.5.5 has it in DC; in the
+                // periodic solve the input's mean is the rate of the turns.
+                PeriodicOperatorKind::WrappedIntegral => {
+                    let wrap = ports
+                        .wrap
+                        .ok_or_else(|| fail(&ports.label, "its wrap was not bound"))?;
+                    if self.operating_point {
+                        let ic = record.initial_conditions[index]
+                            .filter(|ic| ic.is_finite())
+                            .ok_or_else(|| {
+                                fail(&ports.label, "its initial condition was not evaluated")
+                            })?;
+                        f.stamp_rhs(ports.output + 1, ic);
+                    } else {
+                        f.stamp_rhs(ports.output + 1, wrap.rate);
+                    }
+                }
                 PeriodicOperatorKind::Laplace | PeriodicOperatorKind::Derivative => {}
             }
             f.stamp_rhs(ports.input + 1, input - solution[ports.input]);
@@ -679,6 +1045,19 @@ impl HbVerilogADevice {
         let companion_held = summed(companion_jacobian);
         for seed in 0..self.operators.len() {
             let Some(&(_, column, _)) = columns[seed].first() else {
+                // An `idtmod` whose input the model differentiates along no
+                // axis at all reads no unknown: its own rows alone fix its
+                // output, which no step moves after the first, and no
+                // small-signal input moves at any frequency off DC. The
+                // module's partials in that output enter no converged step,
+                // so there are none to read back. Only the solve can then
+                // tell whether its turns close and whether the circuit sees
+                // its wrap, and those refusals name the cause.
+                if self.operators[seed].wrap.is_some()
+                    && !record.input_partials.keys().any(|&(site, _)| site == seed)
+                {
+                    continue;
+                }
                 return Err(fail(
                     &self.operators[seed].label,
                     "its input does not depend on any of the circuit's unknowns",

@@ -34,8 +34,9 @@ use std::sync::OnceLock;
 /// lowers a carried operator derivative without the column a periodic frame
 /// records it under. 11 records the operator derivative, if any, the image
 /// evaluates without its periodic column, and its CFG entries pass their
-/// columns too.
-const STORED_IMAGE_FORMAT: u32 = 11;
+/// columns too. 12 passes an `idtmod` derivative its column as well, where
+/// an 11 calls the `idtmod` helper itself at a site a periodic frame carries.
+const STORED_IMAGE_FORMAT: u32 = 12;
 
 /// A compiled native image another process can install.
 ///

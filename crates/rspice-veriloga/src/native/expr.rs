@@ -131,6 +131,7 @@ pub(crate) enum FramedOperator {
     AbsDelayMax = 4,
     AbsDelayMixed = 5,
     AbsDelayMixedMax = 6,
+    IdtMod = 7,
 }
 
 impl FramedOperator {
@@ -149,6 +150,7 @@ impl FramedOperator {
             Self::Idt => 3,
             Self::AbsDelay | Self::AbsDelayMixed => 4,
             Self::AbsDelayMax | Self::AbsDelayMixedMax => 5,
+            Self::IdtMod => 6,
         }
     }
 
@@ -163,6 +165,7 @@ impl FramedOperator {
             Self::AbsDelayMax => NativeOp::AbsDelayStateDerivativeMax(slot),
             Self::AbsDelayMixed => NativeOp::AbsDelayStateMixedDerivative(slot),
             Self::AbsDelayMixedMax => NativeOp::AbsDelayStateMixedDerivativeMax(slot),
+            Self::IdtMod => NativeOp::IdtModDerivativeState(slot),
         }
     }
 
@@ -172,6 +175,7 @@ impl FramedOperator {
         match self {
             Self::Ddt => "ddt",
             Self::Idt => "idt",
+            Self::IdtMod => "idtmod",
             Self::Laplace => "laplace",
             Self::AbsDelay | Self::AbsDelayMax | Self::AbsDelayMixed | Self::AbsDelayMixedMax => {
                 "absdelay"
@@ -186,6 +190,7 @@ impl FramedOperator {
         match self {
             Self::Ddt => Kind::Derivative,
             Self::Idt => Kind::Integral,
+            Self::IdtMod => Kind::WrappedIntegral,
             Self::Laplace => Kind::Laplace,
             Self::AbsDelay | Self::AbsDelayMax | Self::AbsDelayMixed | Self::AbsDelayMixedMax => {
                 Kind::Delay
@@ -213,6 +218,7 @@ impl FramedOperator {
             4 => Self::AbsDelayMax,
             5 => Self::AbsDelayMixed,
             6 => Self::AbsDelayMixedMax,
+            7 => Self::IdtMod,
             _ => return None,
         };
         Some((operator, packed >> Self::BITS))
@@ -2397,19 +2403,23 @@ impl NativeProgram {
                         arity,
                     )?;
                     depth -= arity - 1;
-                    if wrapped {
-                        ops.push(NativeOp::IdtModDerivativeState(*index));
+                    let (operator, op) = if wrapped {
+                        (
+                            FramedOperator::IdtMod,
+                            NativeOp::IdtModDerivativeState(*index),
+                        )
                     } else {
-                        push_operator_derivative(
-                            &mut ops,
-                            depth,
-                            &mut max_stack_depth,
-                            &limits,
-                            FramedOperator::Idt,
-                            *index,
-                            NativeOp::IdtDerivativeState(*index),
-                        );
-                    }
+                        (FramedOperator::Idt, NativeOp::IdtDerivativeState(*index))
+                    };
+                    push_operator_derivative(
+                        &mut ops,
+                        depth,
+                        &mut max_stack_depth,
+                        &limits,
+                        operator,
+                        *index,
+                        op,
+                    );
                 }
                 Instruction::Gt
                 | Instruction::Lt
@@ -6347,7 +6357,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
         self.depth -= if wrapped { 5 } else { 2 };
         if wrapped {
-            self.ops.push(NativeOp::IdtModDerivativeState(slot));
+            self.push_operator_derivative(
+                FramedOperator::IdtMod,
+                slot,
+                NativeOp::IdtModDerivativeState(slot),
+            );
         } else {
             self.push_operator_derivative(
                 FramedOperator::Idt,

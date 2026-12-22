@@ -203,6 +203,7 @@ impl NativeModelPlan {
                     (FramedOperator::Ddt, slot)
                 }
                 NativeOp::IdtDerivativeState(slot) => (FramedOperator::Idt, slot),
+                NativeOp::IdtModDerivativeState(slot) => (FramedOperator::IdtMod, slot),
                 NativeOp::LaplaceStateDerivative(slot) => (FramedOperator::Laplace, slot),
                 NativeOp::AbsDelayStateDerivative(slot) => (FramedOperator::AbsDelay, slot),
                 NativeOp::AbsDelayStateDerivativeMax(slot) => (FramedOperator::AbsDelayMax, slot),

@@ -2701,18 +2701,31 @@ unsafe fn rspice_integral_state_native(
         );
     }
     let ctx = unsafe { &*ctx };
-    if !wrapped
-        && let Some(output) = unsafe {
-            framed_primal(
-                ctx,
-                crate::vm::PeriodicOperatorKind::Integral,
-                state_id,
-                *operands,
-                Some(*operands.add(1)),
-                None,
-            )
+    if wrapped {
+        // An `idtmod` is supplied its integral and pushes it wrapped, as the
+        // interpreter's frame does.
+        if let Some(frame) = unsafe { ctx.periodic_frame.as_mut() }
+            && let Some(site) =
+                frame.site(crate::vm::PeriodicOperatorKind::WrappedIntegral, state_id)
+        {
+            let operands = unsafe { std::slice::from_raw_parts(operands, 4) };
+            let integral = frame.primal(site, operands[0], Some(operands[1]), None);
+            return frame
+                .wrapped(integral, operands[2], operands[3])
+                .unwrap_or_else(|error| {
+                    nonfinite_native_integration_value(ctx, operator, state_id, error)
+                });
         }
-    {
+    } else if let Some(output) = unsafe {
+        framed_primal(
+            ctx,
+            crate::vm::PeriodicOperatorKind::Integral,
+            state_id,
+            *operands,
+            Some(*operands.add(1)),
+            None,
+        )
+    } {
         return output;
     }
     if !unsafe { native_state_storage_is_valid(ctx, state_id) } {
@@ -4308,6 +4321,20 @@ pub unsafe extern "C" fn rspice_framed_derivative_native(
                 }
                 frame.derivative_on(site, column, operands[1], operands[2])
             }
+            FramedOperator::IdtMod => {
+                if operands[..6].iter().any(|value| !value.is_finite()) {
+                    return nonfinite_native_integration_value(
+                        context,
+                        "idtmod derivative",
+                        slot,
+                        "operands must be finite",
+                    );
+                }
+                // Between wraps the wrapped value moves with its integral,
+                // and a modulus that moves marks the site as a moving
+                // initial condition marks an `idt`'s.
+                frame.derivative_on(site, column, operands[3], operands[5])
+            }
             FramedOperator::Laplace => frame.derivative_on(site, column, operands[0], 0.0),
             FramedOperator::AbsDelay | FramedOperator::AbsDelayMax => {
                 frame.derivative_on(site, column, operands[1], operands[3])
@@ -4320,6 +4347,7 @@ pub unsafe extern "C" fn rspice_framed_derivative_native(
         match operator {
             FramedOperator::Ddt => rspice_ddt_derivative_native(operands, ctx, slot),
             FramedOperator::Idt => rspice_idt_derivative_state_native(operands, ctx, slot),
+            FramedOperator::IdtMod => rspice_idtmod_derivative_state_native(operands, ctx, slot),
             FramedOperator::Laplace => rspice_laplace_derivative_native(
                 operands.as_ref().copied().unwrap_or(f64::NAN),
                 ctx,

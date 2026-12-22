@@ -175,6 +175,7 @@ fn state_slot(op: NativeOp) -> Option<(CanonicalStateFamily, usize)> {
             let operator = match operator {
                 FramedOperator::Ddt => CanonicalStateOperator::Ddt,
                 FramedOperator::Idt => CanonicalStateOperator::Idt,
+                FramedOperator::IdtMod => CanonicalStateOperator::IdtMod,
                 FramedOperator::Laplace => CanonicalStateOperator::Laplace,
                 FramedOperator::AbsDelay
                 | FramedOperator::AbsDelayMax

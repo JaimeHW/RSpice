@@ -1,8 +1,8 @@
 //! Operators with state evaluated at outputs a periodic solver supplies.
 //!
-//! Harmonic balance carries every `idt`, `laplace_*` and `absdelay` site, and
-//! every `ddt` site that is not the derivative of a charge the module
-//! contributes, as unknowns of its own: the site's output is a waveform the solver owns, tied
+//! Harmonic balance carries every `idt`, `idtmod`, `laplace_*` and `absdelay`
+//! site, and every `ddt` site that is not the derivative of a charge the
+//! module contributes, as unknowns of its own: the site's output is a waveform the solver owns, tied
 //! to the site's input by the operator's transfer at each harmonic. To build
 //! that system it needs, at every collocation sample, the module's residual
 //! with each output held at a supplied value, each site's input there, and the
@@ -70,6 +70,10 @@ pub enum PeriodicOperatorKind {
     /// `ddt(expr)` the residual cannot carry as the derivative of a charge it
     /// contributes: `jω` at each harmonic.
     Derivative,
+    /// `idtmod(expr, ic, modulus, offset)`: its unwrapped integral is supplied
+    /// as an `idt`'s output is, and the site pushes it wrapped into
+    /// `[offset, offset + modulus)` (LRM 2.4 section 4.5.5).
+    WrappedIntegral,
 }
 
 /// One operator site, by family and the slot its instructions address: the
@@ -135,6 +139,10 @@ pub(crate) struct PeriodicOperatorFrame {
     /// twin does.
     #[cfg(feature = "frame-oracle")]
     interpreted: bool,
+    /// Whether an `idtmod` site wraps its supplied integral; off, it pushes
+    /// the integral itself, so a caller can read the module on either side
+    /// of a wrap.
+    wraps: bool,
     pub(crate) record: PeriodicOperatorRecord,
 }
 
@@ -152,6 +160,7 @@ impl PeriodicOperatorFrame {
             column: None,
             #[cfg(feature = "frame-oracle")]
             interpreted: false,
+            wraps: true,
             record: PeriodicOperatorRecord::empty(count),
         }
     }
@@ -187,6 +196,25 @@ impl PeriodicOperatorFrame {
     /// The column an assignment to variable `slot` differentiates along.
     pub(crate) fn set_assignment_column(&mut self, slot: usize) {
         self.column = self.columns.get(slot).copied().flatten();
+    }
+
+    /// Whether `idtmod` sites wrap their supplied integrals from now on.
+    pub(crate) fn set_wrapping(&mut self, wraps: bool) {
+        self.wraps = wraps;
+    }
+
+    /// The value an `idtmod` site pushes for the supplied integral `value`.
+    pub(crate) fn wrapped(
+        &self,
+        value: f64,
+        modulus: f64,
+        offset: f64,
+    ) -> Result<f64, &'static str> {
+        if !self.wraps {
+            return Ok(value);
+        }
+        rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
+            .wrapped_value(value, modulus, offset)
     }
 
     pub(crate) fn site(&self, kind: PeriodicOperatorKind, slot: usize) -> Option<usize> {
