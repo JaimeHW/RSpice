@@ -1116,20 +1116,24 @@ fn hierarchy_failures(
 
 /// Netlist one candidate sheet against the configured design.
 ///
-/// The candidate is the subject; the masters it instantiates come from the
-/// design projection. A candidate netlisted against the live editor buffers
-/// would be compared for compatibility with a hierarchy the run does not use.
+/// The design is resolved with the candidate as the open sheet, so every
+/// instance is bound to the master the candidate gives it: the open sheet's
+/// own projection still binds a replaced one to the master it had. The
+/// candidate's is kept apart from the project's.
 fn generate_candidate_netlist(
     model: &Model,
     schematic: &crate::state::SchematicState,
 ) -> Result<rspice_simulation::netlist_gen::NetlistResult, String> {
     let projection = model
         .workspace
-        .design_projection(
+        .inspect_candidate_design_projection(
+            &model.workspace.content.configuration_sets,
             &model.library_manager,
             &model.workspace.content.active_view,
-            &model.schematic,
+            schematic,
+            &model.workspace.candidate_projection_cache(),
         )
+        .and_then(|projection| projection.into_execution())
         .map_err(|error| error.to_string())?;
     let hierarchy =
         HierarchySource::from_design_projection(model.library_manager.catalog(), &projection);
@@ -1557,7 +1561,8 @@ pub(crate) mod tests {
     }
 
     /// Each converter is offered for the other, never for itself at another
-    /// width, and is refused where a wired pin has no counterpart.
+    /// width, and is refused where a wired pin has no counterpart. The other
+    /// converter has a different pin count and is still the opening choice.
     #[test]
     fn a_converter_is_offered_where_it_keeps_the_wired_pins() {
         use crate::state::{Wire, WireConnection};
@@ -1598,15 +1603,21 @@ pub(crate) mod tests {
             let registry = &state.design.property_registry;
             let authority =
                 replacement_authority(registry, &state.model).expect("a replaceable part");
-            ranked_replacements(registry, &state.model, &authority)
+            let ranked = ranked_replacements(registry, &state.model, &authority);
+            let opening = best_replacement(&state.model, &authority, &ranked)
+                .ok()
+                .map(|best| best.identity);
+            let converters = ranked
                 .into_iter()
                 .map(|ranked| ranked.entry.identity)
                 .filter(|identity| identity.starts_with("rspice.converter."))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (converters, opening)
         };
-        assert_eq!(offered(None), ["rspice.converter.dac"]);
-        assert_eq!(offered(Some("D9")), ["rspice.converter.dac"]);
-        assert!(offered(Some("IN")).is_empty(), "a DAC has no IN");
+        let dac = || "rspice.converter.dac".to_owned();
+        assert_eq!(offered(None), (vec![dac()], Some(dac())));
+        assert_eq!(offered(Some("D9")), (vec![dac()], Some(dac())));
+        assert!(offered(Some("IN")).0.is_empty(), "a DAC has no IN");
     }
 
     #[test]
