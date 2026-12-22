@@ -1288,6 +1288,81 @@ fn a_project_verilog_a_device_loads_an_hdl_process_in_the_worker() {
     assert_sealed_clock_runs_in_the_worker(21, &deck, serde_json::to_value(&set).unwrap());
 }
 
+/// The browser JIT hands each step the charge the last one's balance was
+/// solved with, so a node held by two capacitors alone keeps its charge
+/// (rspice-core's `a_node_between_capacitors_keeps_its_charge` on the desktop
+/// routes, which derives the bound).
+#[wasm_bindgen_test]
+fn a_node_between_capacitors_keeps_its_charge_in_the_worker() {
+    const SQUARE: &str = "`include \"disciplines.vams\"\nmodule va_square(p, n);\n  \
+                          inout p, n;\n  electrical p, n;\n  \
+                          analog I(p, n) <+ ddt(300p * V(p, n) * (1.0 + 0.4 * V(p, n)));\n\
+                          endmodule\n";
+    let files = [("va_square.va", SQUARE)];
+    let (key, digest) = deck_key(&files, &["va_square.va"], "va_square");
+    let deck = format!(
+        "Worker floating charge\n.veriloga \"{key}\" va_square\n\
+         Vin in 0 pulse(-1 1 0.1u 5n 5n 0.4u 1u)\nC1 in x 100p\nX1 x 0 va_square\n\
+         .options method=gear\n.end\n"
+    );
+    let netlist = rspice_core::Netlist::parse(&deck).expect("the deck parses");
+    let runtime = sealed_runtime(
+        &netlist,
+        key,
+        digest,
+        &files,
+        &["va_square.va"],
+        "va_square",
+    );
+    let set = rspice_simulation::veriloga::PreparedVerilogARuntimeSet::try_new(vec![runtime])
+        .expect("one runtime is a set");
+    let mut request = worker_request_json(
+        26,
+        serde_json::json!({"Transient": {
+            "stop_time": 20e-6, "step_time": 5e-9, "start_time": 0.0,
+            "max_timestep": 5e-9, "uic": false
+        }}),
+        &deck,
+    );
+    request["request"]["request"]["project_veriloga_runtimes"] =
+        serde_json::to_value(&set).unwrap();
+    let dispatch_token = install_wasm_jit_models(&request);
+    let response = rspice_worker::run_prepared_rspice_ui_wasm_jit_request(dispatch_token)
+        .expect("a prepared request is answered");
+    let response = structured_clone(&response);
+    let buffers = property(&response, "buffers")
+        .dyn_into::<js_sys::Array>()
+        .unwrap();
+    let metadata: serde_json::Value =
+        serde_wasm_bindgen::from_value(property(&response, "response")).unwrap();
+    let voltage = |node: &str| {
+        let trace = metadata["outcome"]["Success"]["Transient"]["waveforms"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{metadata}"))
+            .iter()
+            .find(|trace| {
+                trace["y_unit"] == "V"
+                    && trace["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(node))
+            })
+            .unwrap_or_else(|| panic!("no node voltage {node}: {metadata}"));
+        transferred_series(&buffers, &trace["y_values"]).to_vec()
+    };
+    let (x, vin) = (voltage("x"), voltage("in"));
+    let charge: Vec<f64> = std::iter::zip(&x, &vin)
+        .map(|(x, vin)| 300.0e-12 * x * (1.0 + 0.4 * x) + 100.0e-12 * (x - vin))
+        .collect();
+    let gained = charge
+        .iter()
+        .fold(0.0, |most, now| f64::max(most, (now - charge[0]).abs()));
+    let largest = x.iter().fold(0.0, |most, x| f64::max(most, x.abs()));
+    let last_step = 1.0e-3 * largest + 1.0e-6;
+    let bound = 0.5 * 240.0e-12 * last_step * last_step;
+    assert!(charge.len() > 4000, "{} points", charge.len());
+    assert!(gained <= bound, "{gained:e} C gained, not {bound:e}");
+}
+
 /// An instance whose parameter reshapes its module compiles anew when the
 /// circuit is built, to a JIT model no sealed runtime has. The worker's
 /// preparation builds the circuit once to find each such model, so both
