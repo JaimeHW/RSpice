@@ -7503,9 +7503,9 @@ impl VerilogADevice {
     /// what can reach this pass rather than about analog operators in general.
     /// The assignment pass and CFG prelude already share one evaluation.
     /// Observation reuses that evaluation without beginning another stateful
-    /// pass: time-dependent operators read accepted history, and limiters read
-    /// the pinned previous-Newton snapshot. The CFG route still refuses
-    /// limiters, so their modules currently use the postfix plan below.
+    /// pass: time-dependent operators read accepted history. A limited value is
+    /// read as the value proposed to its limiter (see `cfg_observation`), which
+    /// is what a limiter returns at a converged point.
     ///
     /// A module the CFG route refused keeps the postfix plan, whose assignment
     /// pass is rooted on the observable set as well as on its entries' reads.
@@ -7520,6 +7520,8 @@ impl VerilogADevice {
         if self.native_model.publishes_observable_variables() {
             return Ok(());
         }
+        // A limited value is read as the value proposed to its limiter (see
+        // `cfg_observation`), so the pass cannot move a limiter's history.
         let observation = Self::try_native_observation_compile(&self.model, artifact)?;
         let context = &mut self.context;
         let mut vm = Vm::new(context);
@@ -14420,6 +14422,28 @@ endmodule
             limited,
             "an observation must not advance a named limiter the evaluation owns"
         );
+
+        let unread = postfix_planned.replace("I(p, n) <+ limited", "I(p, n) <+ V(p, n)");
+        let report = compiler
+            .compile_runtime(&unread, None)
+            .expect("compile a limiter no equation reads");
+        let mut device = VerilogADevice::try_new_with_canonical_ir(
+            "OBSCFG2",
+            report.model,
+            &report.canonical_ir,
+            &[1, 0],
+        )
+        .expect("build native device");
+        assert!(
+            !device.native_model.publishes_observable_variables(),
+            "the fixture's limiter must be one only the observation reads"
+        );
+        device.update_voltages(&[10.0]);
+        device.try_evaluate().expect("CFG-plan evaluation");
+        device
+            .observe_variables(&report.canonical_ir)
+            .expect("observation of a limiter no equation reads");
+        assert_eq!(device.variable("limited"), Some(10.0));
     }
 
     /// The stepper's two reads survive a plan that publishes almost nothing.

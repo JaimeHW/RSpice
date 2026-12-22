@@ -6,6 +6,7 @@ use super::cfg_lanes::scalarize_lanes;
 use super::cfg_program::{CfgRuntimeBindings, lower_cfg_function_to_variables};
 use super::current_dependencies::JitCurrentDependencies;
 use super::model_plan::NativeObservationPlan;
+use super::noise_metadata::read_limited_values_as_proposed;
 use super::plan_builder::canonical_branch_unknown_runtime_map;
 use super::plan_program::{BlockProgram, PlanProgram};
 use super::{JitError, JitResult};
@@ -101,8 +102,12 @@ pub(super) fn build(
     let (pruned, outputs) = prune_cfg_to_outputs(&cfg.function, &outputs);
     // ddx resolves its own directional axes. No extra Jacobian lanes are
     // requested for a readback, and no derivative-order ceiling is introduced.
-    let resolved = differentiate(&pruned, &[])
+    let mut resolved = differentiate(&pruned, &[])
         .map_err(|error| refuse(format!("observation differentiation: {error:?}")))?;
+    // A readback is taken at an accepted point, where no limiter has anything
+    // left to damp, and it must not move a limiter's history. Differentiating
+    // first keeps the unit tangent a `ddx` of a limited value has.
+    read_limited_values_as_proposed(&mut resolved.function);
     let scalarized = scalarize_lanes(&resolved.function)
         .map_err(|error| refuse(format!("observation scalarization: {error}")))?;
     let outputs = outputs

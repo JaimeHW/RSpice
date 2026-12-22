@@ -130,6 +130,7 @@ fn lower(
 /// Read every `$limit`ed value as its proposed argument, which is what the
 /// interpreter reads for one in this function (`cfg_eval`): noise is measured
 /// at the converged operating point, where limiting has nothing left to damp.
+/// An observation reads its variables there too, and in the same way.
 /// The limiter body each site carried is then dead and is pruned with the rest.
 pub(crate) fn read_limited_values_as_proposed(function: &mut CfgFunction) {
     for value in &mut function.values {
