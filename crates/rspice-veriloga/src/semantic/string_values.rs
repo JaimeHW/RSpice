@@ -16,7 +16,7 @@ use super::SemanticAnalyzer;
 use super::string_variables::instance_query;
 use crate::ast::{
     ArrayLiteralElement, AssignmentStmt, BinaryExpr, BinaryOp, CallStmt, ConditionalExpr,
-    Expression, Identifier, LValue, NumberLit, StringLit, SystemFunction, STRING_METHOD,
+    Expression, Identifier, LValue, NumberLit, STRING_METHOD, StringLit, SystemFunction,
 };
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
@@ -98,7 +98,9 @@ impl SemanticAnalyzer {
             return Some(identifier.name.clone());
         }
         let resolved = self.resolve_substituted_name(&identifier.name);
-        self.string_texts.contains_key(&resolved).then_some(resolved)
+        self.string_texts
+            .contains_key(&resolved)
+            .then_some(resolved)
     }
 
     /// Whether `expression` is a string, whether or not the module's
@@ -188,7 +190,9 @@ impl SemanticAnalyzer {
                 let mut parts: Vec<BTreeSet<SmolStr>> = Vec::new();
                 for element in &literal.elements {
                     match element {
-                        ArrayLiteralElement::Value(value) => parts.push(self.texts_of(value, texts)?),
+                        ArrayLiteralElement::Value(value) => {
+                            parts.push(self.texts_of(value, texts)?)
+                        }
                         ArrayLiteralElement::Replication(replication) => {
                             let count = self
                                 .eval_const(&replication.count)
@@ -211,18 +215,21 @@ impl SemanticAnalyzer {
                         }
                     }
                 }
-                Ok(parts.into_iter().fold(BTreeSet::from([SmolStr::default()]), |joined, part| {
-                    joined
-                        .iter()
-                        .flat_map(|head| part.iter().map(move |tail| format!("{head}{tail}").into()))
-                        .collect()
-                }))
+                Ok(parts
+                    .into_iter()
+                    .fold(BTreeSet::from([SmolStr::default()]), |joined, part| {
+                        joined
+                            .iter()
+                            .flat_map(|head| {
+                                part.iter().map(move |tail| format!("{head}{tail}").into())
+                            })
+                            .collect()
+                    }))
             }
             Expression::SystemFunction(call) if call.name == STRING_METHOD => {
                 let [target, _, first, last] = call.args.as_slice() else {
                     return Err((
-                        "`substr` takes two arguments: the first and the last position."
-                            .to_owned(),
+                        "`substr` takes two arguments: the first and the last position.".to_owned(),
                         call.span,
                     ));
                 };
@@ -305,7 +312,11 @@ impl SemanticAnalyzer {
                             }
                         }
                         None => {
-                            all.insert(write_text(&values).map_err(|message| (message, call.span))?.into());
+                            all.insert(
+                                write_text(&values)
+                                    .map_err(|message| (message, call.span))?
+                                    .into(),
+                            );
                         }
                     }
                 }
@@ -484,7 +495,10 @@ impl SemanticAnalyzer {
             } else {
                 self.intern_string(text, span)
             };
-            arms.push((compared, self.choose_over_variables(&replaced, authored, leaf)?));
+            arms.push((
+                compared,
+                self.choose_over_variables(&replaced, authored, leaf)?,
+            ));
         }
         let (_, mut chosen) = arms.pop().expect("a variable holds at least one text");
         for (compared, value) in arms.into_iter().rev() {
@@ -511,8 +525,7 @@ fn method_name(call: &SystemFunction) -> Option<&str> {
     }
 }
 
-const INSTANCE_NAME_BUILT: &str =
-    "The instance name is known only when a deck places the device, so it cannot be joined, \
+const INSTANCE_NAME_BUILT: &str = "The instance name is known only when a deck places the device, so it cannot be joined, \
      formatted or measured here; print it with %s in $strobe or $display instead.";
 
 /// The string variables that can hold the instance's name.
@@ -549,7 +562,13 @@ fn reaches(reads: &BTreeMap<SmolStr, Vec<(SmolStr, bool)>>, from: &SmolStr, to: 
             return true;
         }
         if seen.insert(name.clone()) {
-            stack.extend(reads.get(&name).into_iter().flatten().map(|(read, _)| read.clone()));
+            stack.extend(
+                reads
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .map(|(read, _)| read.clone()),
+            );
         }
     }
     false
@@ -557,7 +576,12 @@ fn reaches(reads: &BTreeMap<SmolStr, Vec<(SmolStr, bool)>>, from: &SmolStr, to: 
 
 /// `expression` with string variable `name` replaced by the literal `text`.
 fn replace_variable(expression: &Expression, name: &SmolStr, text: &SmolStr) -> Expression {
-    let literal = |span| Expression::StringLit(StringLit { value: text.clone(), span });
+    let literal = |span| {
+        Expression::StringLit(StringLit {
+            value: text.clone(),
+            span,
+        })
+    };
     match expression {
         Expression::Identifier(identifier) if &identifier.name == name => literal(identifier.span),
         Expression::Conditional(conditional) => Expression::Conditional(ConditionalExpr {
@@ -568,14 +592,20 @@ fn replace_variable(expression: &Expression, name: &SmolStr, text: &SmolStr) -> 
         }),
         Expression::SystemFunction(call) => Expression::SystemFunction(SystemFunction {
             name: call.name.clone(),
-            args: call.args.iter().map(|a| replace_variable(a, name, text)).collect(),
+            args: call
+                .args
+                .iter()
+                .map(|a| replace_variable(a, name, text))
+                .collect(),
             span: call.span,
         }),
         Expression::ArrayLiteral(literal_expr) => {
             let mut literal_expr = literal_expr.clone();
             for element in &mut literal_expr.elements {
                 match element {
-                    ArrayLiteralElement::Value(value) => *value = replace_variable(value, name, text),
+                    ArrayLiteralElement::Value(value) => {
+                        *value = replace_variable(value, name, text)
+                    }
                     ArrayLiteralElement::Replication(replication) => {
                         for element in &mut replication.elements {
                             if let ArrayLiteralElement::Value(value) = element {
@@ -633,15 +663,18 @@ fn format_text(format: &str, values: &[FormatValue]) -> Result<String, String> {
             }
             chars.next();
         }
-        let conversion = chars
-            .next()
-            .ok_or_else(|| format!("The format \"{format}\" ends in the middle of a `%` specification."))?;
+        let conversion = chars.next().ok_or_else(|| {
+            format!("The format \"{format}\" ends in the middle of a `%` specification.")
+        })?;
         if conversion == '%' {
             out.push('%');
             continue;
         }
         if conversion == 'm' || conversion == 'M' {
-            return Err("`%m` names the instance, which $sformatf cannot know when the module compiles.".into());
+            return Err(
+                "`%m` names the instance, which $sformatf cannot know when the module compiles."
+                    .into(),
+            );
         }
         let value = values.next().ok_or_else(|| {
             format!("The format \"{format}\" has more `%` specifications than values.")
@@ -710,21 +743,38 @@ fn specifications(format: &str) -> usize {
 /// One value under conversion `conversion`. `natural` is a `%d` with no
 /// width, which pads an integer to the widest 32-bit value as IEEE 1364-2005
 /// section 17.1.1.3 has it.
-fn render(conversion: char, value: &FormatValue, precision: Option<usize>, natural: bool) -> Option<String> {
+fn render(
+    conversion: char,
+    value: &FormatValue,
+    precision: Option<usize>,
+    natural: bool,
+) -> Option<String> {
     match (conversion.to_ascii_lowercase(), value) {
         ('s', FormatValue::Text(text)) => Some(text.to_string()),
         ('s', FormatValue::Number { value, .. }) => Some(format!("{value}")),
-        ('d', FormatValue::Number { value, integer: true }) => {
+        (
+            'd',
+            FormatValue::Number {
+                value,
+                integer: true,
+            },
+        ) => {
             let text = format!("{}", *value as i64);
             Some(if natural { format!("{text:>11}") } else { text })
         }
         ('d', FormatValue::Number { value, .. }) => Some(format!("{}", value.round() as i64)),
         ('c', FormatValue::Number { value, .. }) => char::from_u32(*value as u32).map(String::from),
-        ('h' | 'x', FormatValue::Number { value, .. }) => Some(format!("{:x}", *value as i64 as u32)),
+        ('h' | 'x', FormatValue::Number { value, .. }) => {
+            Some(format!("{:x}", *value as i64 as u32))
+        }
         ('o', FormatValue::Number { value, .. }) => Some(format!("{:o}", *value as i64 as u32)),
         ('b', FormatValue::Number { value, .. }) => Some(format!("{:b}", *value as i64 as u32)),
-        ('f', FormatValue::Number { value, .. }) => Some(format!("{value:.*}", precision.unwrap_or(6))),
-        ('e', FormatValue::Number { value, .. }) => Some(exponential(*value, precision.unwrap_or(6))),
+        ('f', FormatValue::Number { value, .. }) => {
+            Some(format!("{value:.*}", precision.unwrap_or(6)))
+        }
+        ('e', FormatValue::Number { value, .. }) => {
+            Some(exponential(*value, precision.unwrap_or(6)))
+        }
         ('g', FormatValue::Number { value, .. }) => Some(general(*value, precision.unwrap_or(6))),
         _ => None,
     }
@@ -762,5 +812,8 @@ fn general(value: f64, precision: usize) -> String {
         Some(position) => text.split_at(position),
         None => (text.as_str(), ""),
     };
-    format!("{}{exponent}", mantissa.trim_end_matches('0').trim_end_matches('.'))
+    format!(
+        "{}{exponent}",
+        mantissa.trim_end_matches('0').trim_end_matches('.')
+    )
 }

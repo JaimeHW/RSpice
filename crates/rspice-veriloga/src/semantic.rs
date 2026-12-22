@@ -9585,11 +9585,7 @@ impl SemanticAnalyzer {
             }));
         }
         let mut vector = operand.clone();
-        self.freeze_parameter_vector(
-            &mut vector,
-            "noise_table",
-            max_array_elements(),
-        )?;
+        self.freeze_parameter_vector(&mut vector, "noise_table", max_array_elements())?;
         self.lower_expression(&vector)
     }
 
@@ -11267,13 +11263,15 @@ impl SemanticAnalyzer {
 
     fn infer_non_operator_type(&self, expr: &Expression) -> CompileResult<ValueType> {
         match expr {
-            Expression::Digital(DigitalExpr::CaseEquality(equality)) => Err(CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::UnsupportedFeature(format!(
-                    "{} has no continuous-domain type. Use == or != to compare real operands",
-                    if equality.negate { "!==" } else { "===" }
-                )),
-                equality.span,
-            ))),
+            Expression::Digital(DigitalExpr::CaseEquality(equality)) => {
+                Err(CompileError::Semantic(SemanticError::new(
+                    SemanticErrorKind::UnsupportedFeature(format!(
+                        "{} has no continuous-domain type. Use == or != to compare real operands",
+                        if equality.negate { "!==" } else { "===" }
+                    )),
+                    equality.span,
+                )))
+            }
             Expression::Digital(digital) => Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
                     "{} has no value in analog code; read it in a digital or event context \
@@ -11324,7 +11322,9 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::BranchAccess(_) => Ok(ValueType::NatureAccess),
-            Expression::SystemFunction(f) if matches!(f.name.as_str(), "$rtoi" | "$clog2") => Ok(ValueType::Integer),
+            Expression::SystemFunction(f) if matches!(f.name.as_str(), "$rtoi" | "$clog2") => {
+                Ok(ValueType::Integer)
+            }
             Expression::SystemFunction(_) => Ok(ValueType::Real),
             // `analysis` has variadic string arguments and is validated outside
             // the fixed-arity function registry. Its result is still numeric

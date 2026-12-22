@@ -17,7 +17,10 @@
 
 use super::{AnalyzedModule, AnalyzedRegion, AnalyzedStatement, SemanticAnalyzer, SymbolKind};
 use crate::analog_tasks::{AnalogSystemCall, AnalogTaskCall, AnalogTaskOperand};
-use crate::ast::{AnalogStatement, ConditionalExpr, Expression, Identifier, LValue, Module, NumberLit, VarType, VariableDecl};
+use crate::ast::{
+    AnalogStatement, ConditionalExpr, Expression, Identifier, LValue, Module, NumberLit, VarType,
+    VariableDecl,
+};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
 use crate::types::ValueType;

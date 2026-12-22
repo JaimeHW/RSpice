@@ -4965,7 +4965,10 @@ impl<'a> Parser<'a> {
         Some(Expression::SystemFunction(SystemFunction {
             name: NATURE_ATTRIBUTE_REFERENCE.into(),
             args: vec![
-                Expression::Identifier(Identifier { name: net, span: start }),
+                Expression::Identifier(Identifier {
+                    name: net,
+                    span: start,
+                }),
                 Expression::StringLit(StringLit {
                     value: quantity.into(),
                     span,

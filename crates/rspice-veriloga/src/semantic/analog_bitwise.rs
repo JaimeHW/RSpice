@@ -87,7 +87,12 @@ impl SemanticAnalyzer {
                     [(
                         binary(BinaryOp::Lt, value.clone(), integer(0, span), span),
                         bit_not(
-                            binary(BinaryOp::Shr, bit_not(value.clone(), span), count.clone(), span),
+                            binary(
+                                BinaryOp::Shr,
+                                bit_not(value.clone(), span),
+                                count.clone(),
+                                span,
+                            ),
                             span,
                         ),
                         span,

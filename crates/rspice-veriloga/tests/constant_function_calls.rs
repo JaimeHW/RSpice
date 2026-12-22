@@ -19,7 +19,10 @@ fn a_parameter_value_calls_an_analog_function() {
     );
     let mut device = fixture.device("X", &[1, 2]);
     device.update_voltages(&[0.0, 0.0]);
-    assert_eq!(device.try_evaluate().expect("the module evaluates")[0], 18.0);
+    assert_eq!(
+        device.try_evaluate().expect("the module evaluates")[0],
+        18.0
+    );
 }
 
 #[test]
@@ -36,7 +39,12 @@ fn a_parameter_value_cannot_call_a_function_that_sets_an_output() {
         )
         .map(|_| ())
         .expect_err("an output argument refuses");
-    assert!(error.to_string().contains("sets no output or inout argument"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("sets no output or inout argument"),
+        "{error}"
+    );
 }
 
 /// A localparam calls a digital constant function (IEEE 1364-2005 section

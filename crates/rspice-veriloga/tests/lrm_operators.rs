@@ -44,11 +44,7 @@ fn math_system_functions_read_run_time_values() {
 #[test]
 fn clog2_reads_a_run_time_integer() {
     for (n, expected) in [(1, 0.0), (2, 1.0), (3, 2.0), (8, 3.0), (9, 4.0)] {
-        let value = current(
-            "integer n;",
-            "n = V(a); I(o) <+ $clog2(n);",
-            f64::from(n),
-        );
+        let value = current("integer n;", "n = V(a); I(o) <+ $clog2(n);", f64::from(n));
         assert_eq!(value, expected, "$clog2({n})");
     }
 }
@@ -151,7 +147,10 @@ fn a_block_parameter_that_changes_during_the_run_is_refused() {
         )
         .map(|_| ())
         .expect_err("a run-time block parameter refuses");
-    assert!(error.to_string().contains("changes during the run"), "{error}");
+    assert!(
+        error.to_string().contains("changes during the run"),
+        "{error}"
+    );
 }
 
 /// LRM 2.4 section 6.3.6: a netlist places no instance, so the placement
@@ -217,7 +216,10 @@ fn a_discipline_cannot_override_an_access_function() {
         )
         .map(|_| ())
         .expect_err("an access override refuses");
-    assert!(error.to_string().contains("cannot override the access"), "{error}");
+    assert!(
+        error.to_string().contains("cannot override the access"),
+        "{error}"
+    );
 }
 
 /// A continuous `` `default_discipline `` gives its discipline to every
