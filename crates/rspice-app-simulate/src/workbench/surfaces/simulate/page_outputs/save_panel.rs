@@ -232,17 +232,22 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
             // "about" once a run has measured what a value comes to; "up
             // to" while only the full-width count, an upper bound, stands.
             let qualifier = estimate.basis.qualifier();
+            let noun = if estimate.signals == 1 {
+                " signal, "
+            } else {
+                " signals, "
+            };
             let words = [
                 ("Each run keeps about ", body_font(), c.text_dim),
                 (signals.as_str(), strong_font(), figure),
-                (" signals, ", body_font(), c.text_dim),
+                (noun, body_font(), c.text_dim),
                 (qualifier, body_font(), c.text_dim),
                 (size.as_str(), strong_font(), figure),
                 (".", body_font(), c.text_dim),
             ];
             let end = paint_runs(ui, rect.left() + LABEL_X, y, &words);
             (
-                format!("Each run keeps about {signals} signals, {qualifier}{size}."),
+                format!("Each run keeps about {signals}{noun}{qualifier}{size}."),
                 end,
             )
         }
@@ -476,6 +481,11 @@ fn signals(
         if !all {
             let c = Tokens::get(ui.ctx()).color;
             let outputs = estimate.map_or(0, |estimate| estimate.outputs_saved);
+            let ticked = if outputs == 1 {
+                " output ticked Save and "
+            } else {
+                " outputs ticked Save and "
+            };
             let blocks = if every_level_blocks == 1 {
                 " block"
             } else {
@@ -484,11 +494,7 @@ fn signals(
             let mut job = egui::text::LayoutJob::default();
             for (text, font, color) in [
                 (outputs.to_string(), strong_font(), c.text),
-                (
-                    " outputs ticked Save and ".to_owned(),
-                    body_font(),
-                    c.text_dim,
-                ),
+                (ticked.to_owned(), body_font(), c.text_dim),
                 (every_level_blocks.to_string(), strong_font(), c.text),
                 (blocks.to_owned(), body_font(), c.text_dim),
             ] {
