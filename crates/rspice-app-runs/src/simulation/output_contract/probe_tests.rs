@@ -828,6 +828,82 @@ fn a_dc_sweep_keeps_module_variables_and_saved_device_values() {
     }
 }
 
+/// A module may declare `gm` and `GM`: a DC sweep keeps both, and keeps once a
+/// variable the deck spells in another case. A variable in amperes is an
+/// output of a nested sweep as one in volts is.
+#[test]
+fn a_dc_sweep_keeps_apart_module_variables_that_differ_in_case() {
+    let directory =
+        std::env::temp_dir().join(format!("rspice_app_runs_dc_case_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create the model directory");
+    let model = directory.join("twins.va");
+    std::fs::write(
+        &model,
+        "`include \"disciplines.vams\"\n\
+         module twins(inp);\n\
+         \x20 inout inp;\n\
+         \x20 electrical inp;\n\
+         \x20 (* units=\"V\", desc=\"Input voltage.\" *) real vin;\n\
+         \x20 (* units=\"A\", desc=\"Input current.\" *) real iin;\n\
+         \x20 (* units=\"S\", desc=\"Conductance.\" *) real gm;\n\
+         \x20 (* units=\"S\", desc=\"Doubled conductance.\" *) real GM;\n\
+         \x20 analog begin\n\
+         \x20   vin = V(inp);\n\
+         \x20   gm = 1.0e-3;\n\
+         \x20   GM = 2.0e-3;\n\
+         \x20   iin = gm * vin;\n\
+         \x20   I(inp) <+ iin;\n\
+         \x20 end\n\
+         endmodule\n",
+    )
+    .expect("write the model");
+    let deck = format!(
+        "DC case\nV1 pos 0 DC 0\nV2 neg 0 DC 0\nR1 pos neg 1k\nX1 pos twins\n\
+         .va \"{}\" twins\n.save all @X1[VIN]\n.end\n",
+        model.display().to_string().replace('\\', "/")
+    );
+    let current = [output("Current", "X1:iin")];
+    let runs = [false, true].map(|nested| {
+        (
+            run(&deck, dc(nested, false), &[], OutputSelectionMode::SaveAll),
+            run(
+                &deck,
+                dc(nested, false),
+                &current,
+                OutputSelectionMode::ExplicitOnly,
+            ),
+            if nested { 2 } else { 1 },
+        )
+    });
+    let _ = std::fs::remove_dir_all(&directory);
+    for (everything, asked, members) in &runs {
+        let kept = |variable: &str| {
+            everything.analyses[0]
+                .waveforms
+                .iter()
+                .filter(|wave| wave.name.split(" [").next() == Some(variable))
+                .collect::<Vec<_>>()
+        };
+        for (variable, value) in [("X1:gm", 1e-3), ("X1:GM", 2e-3)] {
+            let waves = kept(variable);
+            assert_eq!(waves.len(), *members, "{variable}");
+            for wave in waves {
+                for sample in wave.y.read_whole().unwrap().iter() {
+                    assert_close(*sample, value);
+                }
+            }
+        }
+        assert_eq!(kept("X1:vin").len(), *members);
+        assert!(kept("X1:VIN").is_empty(), "one variable, kept once");
+        for wave in materialized(asked, "Current", *members) {
+            let x = wave.x.read_whole().unwrap();
+            for (x, current) in x.iter().zip(wave.y.read_whole().unwrap().iter()) {
+                assert_close(*current, x * 1e-3);
+            }
+        }
+    }
+}
+
 /// `X1:vin` names the module's variable and `X2:vin` the subcircuit's own
 /// node of the same name: the instance's module decides, not the spelling.
 /// Save all names the node as a voltage and leaves the variable as it is.

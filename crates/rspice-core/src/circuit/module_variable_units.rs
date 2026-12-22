@@ -40,6 +40,13 @@ impl ModuleVariableUnits {
         }
     }
 
+    /// Whether the module of `instance` declares `variable` spelled so.
+    pub fn declares(&self, instance: &str, variable: &str) -> bool {
+        self.instances
+            .get(&instance.to_ascii_lowercase())
+            .is_some_and(|variables| variables.iter().any(|(name, _)| name == variable))
+    }
+
     /// The units of the module variable a column reads, written `X1:gm`,
     /// `@X1[gm]` or `N(X1:gm)`. `None` when the column names no variable of
     /// a Verilog-A instance.

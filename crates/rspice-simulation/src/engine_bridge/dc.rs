@@ -760,7 +760,12 @@ fn dc_device_values(
         let Some((instance, variable)) = name.rsplit_once(':') else {
             continue;
         };
-        let Some(unit) = modules.units_of(instance, variable) else {
+        // A deck's own spelling of a variable stands beside the declared one
+        // in a point's values: it is the same variable, kept once.
+        let Some(unit) = modules
+            .units_of(instance, variable)
+            .filter(|_| modules.declares(instance, variable))
+        else {
             continue;
         };
         if saves.selects_raw_name(&name) || saves.selects_device_param(instance, variable) {

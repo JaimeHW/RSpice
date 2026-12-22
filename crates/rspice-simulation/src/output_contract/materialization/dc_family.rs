@@ -46,11 +46,15 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
         let mut quantities = HashMap::new();
         let mut device_values = HashMap::new();
         for (index, quantity) in evidence.quantities.iter().enumerate() {
-            let name = quantity.name().to_ascii_lowercase();
+            let name = quantity.name();
             match quantity {
-                DcSweepQuantity::NodeVoltage(_) => quantities.insert((false, name), index),
-                DcSweepQuantity::BranchCurrent(_) => quantities.insert((true, name), index),
-                DcSweepQuantity::DeviceValue { .. } => device_values.insert(name, index),
+                DcSweepQuantity::NodeVoltage(_) => {
+                    quantities.insert((false, name.to_ascii_lowercase()), index)
+                }
+                DcSweepQuantity::BranchCurrent(_) => {
+                    quantities.insert((true, name.to_ascii_lowercase()), index)
+                }
+                DcSweepQuantity::DeviceValue { .. } => device_values.insert(name.to_owned(), index),
             };
         }
         let mut curves = HashMap::new();
@@ -77,11 +81,17 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
             .copied()
     }
 
-    /// The value a device reports under `name`, `X1:vdiff` or `@m1[gm]`.
+    /// The value a device reports under `name`, `X1:vdiff` or `@m1[gm]`:
+    /// the one spelled so first, else the first that matches but for case.
     pub(super) fn device_value(&self, name: &str) -> Option<usize> {
-        self.device_values
-            .get(&name.trim().to_ascii_lowercase())
-            .copied()
+        let name = name.trim();
+        self.device_values.get(name).copied().or_else(|| {
+            self.device_values
+                .iter()
+                .filter(|(known, _)| known.eq_ignore_ascii_case(name))
+                .map(|(_, index)| *index)
+                .min()
+        })
     }
 
     pub(super) fn curve(&self, quantity: usize, member: usize) -> Option<&'a W> {

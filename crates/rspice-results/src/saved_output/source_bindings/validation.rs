@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::analysis_payload::AnalysisResultPayload;
-use crate::dc_sweep::{DcSweepFamily, DcTraceView};
+use crate::dc_sweep::{DcSweepFamily, DcSweepQuantity, DcTraceView};
 use crate::saved_output::validation::SavedOutputValidationRef;
 use crate::saved_output::{
     SavedOutputMaterializationStatus, SavedOutputReceipt, device_current_probe,
@@ -97,7 +97,11 @@ impl SavedOutputSourceBindings {
                     let physical = evidence.quantities.get(*quantity).ok_or_else(|| {
                         "saved-output DC quantity index is out of bounds".to_owned()
                     })?;
-                    if (physical.unit() == "A") != current {
+                    // A value a device reports is in its own units, amperes
+                    // included, however the output names it.
+                    if !matches!(physical, DcSweepQuantity::DeviceValue { .. })
+                        && (physical.unit() == "A") != current
+                    {
                         return Err(
                             "saved-output DC source switches between a voltage and a current"
                                 .to_owned(),

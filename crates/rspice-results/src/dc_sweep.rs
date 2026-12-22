@@ -282,9 +282,15 @@ impl DcSweepEvidence {
         let mut identities = HashSet::with_capacity(self.quantities.len());
         for quantity in &self.quantities {
             let name = quantity.name();
+            // Nets and branches fold case. A module's variables do not: `gm`
+            // and `GM` are two.
+            let identity = match quantity {
+                DcSweepQuantity::DeviceValue { name, .. } => name.clone(),
+                _ => quantity.label().to_ascii_lowercase(),
+            };
             if name.trim().is_empty()
                 || name.trim() != name
-                || !identities.insert(quantity.label().to_ascii_lowercase())
+                || !identities.insert(identity)
                 || (matches!(quantity, DcSweepQuantity::NodeVoltage(_))
                     && (name == "0" || name.eq_ignore_ascii_case("gnd")))
             {
