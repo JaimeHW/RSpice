@@ -1556,6 +1556,59 @@ pub(crate) mod tests {
         );
     }
 
+    /// Each converter is offered for the other, never for itself at another
+    /// width, and is refused where a wired pin has no counterpart.
+    #[test]
+    fn a_converter_is_offered_where_it_keeps_the_wired_pins() {
+        use crate::state::{Wire, WireConnection};
+        use rspice_design::schematic::converter_catalog::{
+            conform_converter, converter_library_binding, converter_part,
+        };
+        let offered = |wired: Option<&str>| {
+            let mut state = DesignTestHost::default();
+            let adc = converter_part("rspice.converter.adc").expect("the ADC");
+            let schematic = &mut state.model.schematic;
+            let id = schematic
+                .add_library_cell_component(Point::new(200, 200), converter_library_binding(adc));
+            let document = schematic.document_mut_for_test();
+            let part = document
+                .components
+                .iter_mut()
+                .find(|part| part.id == id)
+                .expect("the ADC is placed");
+            part.params = "bits=10".to_owned();
+            conform_converter(part).expect("ten bits");
+            if let Some(pin) = wired {
+                let at = part
+                    .terminal_positions_resolved(None)
+                    .into_iter()
+                    .find(|(name, _)| name == pin)
+                    .expect("the pin")
+                    .1;
+                // Away from the block, so the wire meets no other pin.
+                let far = at.x + 400 * (at.x - 200).signum();
+                document
+                    .wires
+                    .push(Wire::segment(900, at, Point::new(far, at.y)));
+                document
+                    .connections
+                    .push(WireConnection::new(900, 0, id, pin));
+            }
+            schematic.session.editor.selection.select_only_component(id);
+            let registry = &state.design.property_registry;
+            let authority =
+                replacement_authority(registry, &state.model).expect("a replaceable part");
+            ranked_replacements(registry, &state.model, &authority)
+                .into_iter()
+                .map(|ranked| ranked.entry.identity)
+                .filter(|identity| identity.starts_with("rspice.converter."))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(None), ["rspice.converter.dac"]);
+        assert_eq!(offered(Some("D9")), ["rspice.converter.dac"]);
+        assert!(offered(Some("IN")).is_empty(), "a DAC has no IN");
+    }
+
     #[test]
     fn ambiguous_authored_master_fails_closed() {
         let mut state = DesignTestHost::default();

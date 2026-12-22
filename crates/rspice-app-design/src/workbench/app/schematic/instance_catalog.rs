@@ -29,6 +29,15 @@ pub(crate) struct InstanceCatalogEntry {
 
 impl InstanceCatalogEntry {
     pub(crate) fn is_same_master(&self, component: &Component) -> bool {
+        // A converter is one master whatever pins its settings draw.
+        let converter = |part: &Component| {
+            let binding = part.library_cell.as_ref()?;
+            let contract = binding.builtin_converter.as_ref()?;
+            Some(contract.stable_id.clone())
+        };
+        if let Some(converted) = converter(&self.template) {
+            return converter(component) == Some(converted);
+        }
         self.template.kind == component.kind
             && self.template.library_cell == component.library_cell
             && self.template.symbol_variant == component.symbol_variant
@@ -118,6 +127,7 @@ pub(crate) fn instance_catalog(
 ) -> Vec<InstanceCatalogEntry> {
     let mut entries = primitive_entries(registry);
     entries.extend(functional_entries());
+    entries.extend(converter_entries());
     entries.extend(generated_veriloga_entries());
     entries.extend(library_entries(model));
     entries.sort_by(|left, right| {
@@ -184,8 +194,10 @@ fn functional_entries() -> Vec<InstanceCatalogEntry> {
         .map(|descriptor| {
             let binding = functional_library_binding(descriptor);
             let terminal_names = binding.terminal_order.clone();
-            let template = Component::new(0, ComponentType::CellInstance, Point::origin())
+            let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
                 .with_library_cell(binding);
+            // What a part placed from the shelf shows.
+            template.value = descriptor.display_name.to_owned();
             InstanceCatalogEntry {
                 identity: descriptor.stable_id.to_owned(),
                 display: format!("{} · {} pin", descriptor.display_name, terminal_names.len()),
@@ -199,6 +211,39 @@ fn functional_entries() -> Vec<InstanceCatalogEntry> {
                 aliases: vec![
                     descriptor.subcircuit.to_owned(),
                     descriptor.display_name.to_owned(),
+                ],
+            }
+        })
+        .collect()
+}
+
+/// The Analog-to-Digital and Digital-to-Analog Converters.
+fn converter_entries() -> Vec<InstanceCatalogEntry> {
+    use rspice_design::schematic::converter_catalog::{
+        converter_library_binding, converter_parts, converter_settings,
+    };
+    converter_parts()
+        .iter()
+        .map(|descriptor| {
+            let binding = converter_library_binding(descriptor);
+            let terminal_names = binding.terminal_order.clone();
+            let value = rspice_design::schematic::functional_catalog::placement_value(&binding);
+            let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
+                .with_library_cell(binding);
+            template.value = value;
+            rspice_design::schematic::redrawn_pins::draw(&mut template);
+            InstanceCatalogEntry {
+                identity: descriptor.stable_id.to_owned(),
+                display: format!("{} · {} pin", descriptor.display_name, terminal_names.len()),
+                template,
+                terminal_names,
+                parameters: converter_settings(descriptor.kind)
+                    .iter()
+                    .map(|setting| SchematicReplacementParameter::new(setting.name))
+                    .collect(),
+                aliases: vec![
+                    descriptor.display_name.to_owned(),
+                    descriptor.label.to_owned(),
                 ],
             }
         })

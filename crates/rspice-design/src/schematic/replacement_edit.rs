@@ -184,6 +184,8 @@ fn build_instance_replacement(
     validate_target_spec(target)?;
 
     let source = &authority.source_component;
+    let shaped = shaped_converter_target(authority, target)?;
+    let target = shaped.as_ref().unwrap_or(target);
     // A follower's type is its stimulus's: another type here would be a
     // drawing the line it writes does not match. The authority says which
     // type that is, since the drawn one can lag a retyped stimulus.
@@ -281,6 +283,21 @@ fn build_instance_replacement(
         target_defaults,
     )?;
     replacement.params = format_replacement_parameters(&parameter_result.values);
+    // A converter draws the block its settings ask for, kept as its artwork,
+    // which another master must not go on drawing.
+    let is_converter = |part: &Component| {
+        part.library_cell
+            .as_ref()
+            .is_some_and(|binding| binding.is_builtin_converter())
+    };
+    if is_converter(source) {
+        replacement.clear_source_symbol();
+    }
+    if is_converter(&replacement) {
+        super::converter_catalog::conform_converter(&mut replacement)
+            .map_err(|reason| SchematicReplacementError::InvalidTargetContract { reason })?;
+        super::redrawn_pins::draw(&mut replacement);
+    }
 
     let wire_result = build_wire_edits(document, source, &source_terminals, &terminal_map)?;
     validate_replacement_geometry(document, source, &replacement)?;
@@ -341,6 +358,56 @@ fn build_instance_replacement(
         compatibility,
         impact,
     })
+}
+
+/// A converter target with the pins the settings it takes over from the
+/// source ask for: a 12-bit ADC becomes a 12-bit DAC, not one of the default
+/// width. None for any other target.
+fn shaped_converter_target(
+    authority: &SchematicReplacementAuthority,
+    target: &SchematicReplacementTargetSpec,
+) -> Result<Option<SchematicReplacementTargetSpec>, SchematicReplacementError> {
+    use super::converter_catalog::{
+        converter_binding, converter_shape, validate_converter_binding,
+    };
+    let Some(binding) = target
+        .library_binding()
+        .filter(|binding| binding.is_builtin_converter())
+    else {
+        return Ok(None);
+    };
+    let refused = |reason| SchematicReplacementError::InvalidTargetContract { reason };
+    let (descriptor, _) = validate_converter_binding(binding).map_err(refused)?;
+    let carried = map_parameters(
+        &authority.source_spec,
+        &parse_replacement_parameters_strict(&authority.source_component.params)?,
+        target.parameters(),
+        parse_replacement_parameters_strict(target.default_params())?,
+    )?;
+    let settings =
+        crate::parameters::parse_params_string(&format_replacement_parameters(&carried.values));
+    let shape = converter_shape(descriptor.kind, &settings).map_err(refused)?;
+    let binding = converter_binding(descriptor, shape);
+    let directions = binding.terminal_dirs.clone();
+    let mut drawn = Component::new(0, ComponentType::CellInstance, Point::origin())
+        .with_library_cell(binding.clone());
+    super::redrawn_pins::draw(&mut drawn);
+    let terminals = drawn
+        .terminal_positions_resolved(None)
+        .into_iter()
+        .zip(directions)
+        .map(|((name, offset), direction)| {
+            SchematicReplacementTerminal::new(name, offset).with_direction(direction)
+        })
+        .collect();
+    Ok(Some(
+        SchematicReplacementTargetSpec::library_cell(binding)
+            .with_value(target.value())
+            .with_default_params(target.default_params())
+            .with_symbol_variant(target.symbol_variant().map(str::to_owned))
+            .with_terminals(terminals)
+            .with_parameters(target.parameters().to_vec()),
+    ))
 }
 
 fn replacement_reference_name(
@@ -1461,5 +1528,84 @@ mod tests {
         let (jfet, impact) = replaced(mosfet, ComponentType::Njfet);
         assert_eq!(jfet.no_connect_pins().collect::<Vec<_>>(), ["G"]);
         assert_eq!(impact.dropped_no_connects, 1, "a JFET has no bulk");
+    }
+
+    /// Replacing one converter with the other keeps the width it was set to
+    /// and draws the new block; a part that is not a converter takes its own
+    /// drawing back.
+    #[test]
+    fn a_converter_replacement_draws_the_pins_its_settings_ask_for() {
+        use super::super::converter_catalog::{
+            conform_converter, converter_library_binding, converter_part, converter_settings,
+        };
+        let replace = |source: Component, target: SchematicReplacementTargetSpec| {
+            let mut document = SchematicDocument::default();
+            document.components.push(source);
+            let context = ReplacementContext {
+                selected_component: Some(1),
+                topology_version: 0,
+            };
+            let part = &document.components[0];
+            let spec = SchematicReplacementSourceSpec::from_component(part)
+                .unwrap()
+                .with_terminals(
+                    part.terminal_positions_resolved(None)
+                        .into_iter()
+                        .map(|(name, offset)| SchematicReplacementTerminal::new(name, offset))
+                        .collect(),
+                );
+            let authority = replacement_authority_with_spec(&document, context, spec).unwrap();
+            InstanceReplacement::prepare(&mut document, context, &authority, &target)
+                .unwrap()
+                .commit();
+            document.components.remove(0)
+        };
+        let adc = converter_part("rspice.converter.adc").unwrap();
+        let dac = converter_part("rspice.converter.dac").unwrap();
+        let mut source = Component::new(1, ComponentType::CellInstance, Point::origin())
+            .with_library_cell(converter_library_binding(adc));
+        source.name = "A1".to_owned();
+        source.params = "bits=12".to_owned();
+        conform_converter(&mut source).unwrap();
+
+        let binding = converter_library_binding(dac);
+        let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
+            .with_library_cell(binding.clone());
+        super::super::redrawn_pins::draw(&mut template);
+        let target = SchematicReplacementTargetSpec::library_cell(binding)
+            .with_terminals(
+                template
+                    .terminal_positions_resolved(None)
+                    .into_iter()
+                    .map(|(name, offset)| SchematicReplacementTerminal::new(name, offset))
+                    .collect(),
+            )
+            .with_parameters(
+                converter_settings(dac.kind)
+                    .iter()
+                    .map(|setting| SchematicReplacementParameter::new(setting.name))
+                    .collect(),
+            );
+        let drawn = replace(source, target);
+        let word = (0..12).rev().map(|bit| format!("D{bit}"));
+        let expected = word.chain(["OUT".to_owned()]).collect::<Vec<_>>();
+        let binding = drawn.library_cell.as_ref().unwrap();
+        assert_eq!(binding.terminal_order, expected);
+        let mut pins = drawn
+            .source_symbol()
+            .unwrap()
+            .connectable_pins()
+            .map(|pin| pin.name.clone())
+            .collect::<Vec<_>>();
+        let mut wanted = expected;
+        pins.sort();
+        wanted.sort();
+        assert_eq!(pins, wanted);
+
+        let resistor = replace(
+            drawn,
+            SchematicReplacementTargetSpec::primitive(ComponentType::Resistor),
+        );
+        assert!(resistor.source_symbol().is_none());
     }
 }
