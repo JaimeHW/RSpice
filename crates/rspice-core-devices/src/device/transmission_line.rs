@@ -48,6 +48,7 @@ pub const DISTRIBUTED_RLC_COMPACT_ABSTOL_DEFAULT: Value = 1e-12;
 
 mod delay;
 mod distributed;
+mod history;
 mod line;
 mod response;
 mod txl;
@@ -57,6 +58,7 @@ use distributed::{
     DistributedRcKernel, DistributedRlcKernel, distributed_rc_coefficients,
     distributed_rlc_coefficients, distributed_rlc_max_safe_step,
 };
+use history::History;
 pub use line::TransmissionLine;
 #[doc(hidden)]
 pub use line::{

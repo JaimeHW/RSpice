@@ -302,9 +302,9 @@ pub struct TransmissionLine {
     /// First accepted port state, retained even if old history samples are trimmed.
     initial_state: Option<TlineStateSample>,
     /// Absolute port state history used by distributed-RLC kernels.
-    state_history: VecDeque<TlineStateSample>,
+    state_history: History<TlineStateSample>,
     /// Incoming limits and slopes anchored to the outgoing state clocks.
-    history_events: VecDeque<HistoryEvent>,
+    history_events: History<HistoryEvent>,
     /// The clock and arrival of each retained event that launches a wave
     /// ([`Self::next_history_event_arrival_after`]), in event order.
     ///
@@ -312,7 +312,7 @@ pub struct TransmissionLine {
     /// the others, almost none of which change its own waves; finding the
     /// next arrival by testing each held event cost every line a pass over
     /// all of them on every step.
-    launching_events: VecDeque<(Value, Value)>,
+    launching_events: History<(Value, Value)>,
     /// Local acceptance revision; restored checkpoints begin a new revision.
     history_revision: u64,
     /// Optional distributed RLC transient kernel configuration.
@@ -879,9 +879,9 @@ impl TransmissionLine {
             launched_backward: 0.0,
             history_initialized: false,
             initial_state: None,
-            state_history: VecDeque::new(),
-            history_events: VecDeque::new(),
-            launching_events: VecDeque::new(),
+            state_history: History::new(),
+            history_events: History::new(),
+            launching_events: History::new(),
             history_revision: 0,
             distributed_rlc: None,
             distributed_rc: None,
@@ -1382,7 +1382,7 @@ impl TransmissionLine {
             return false;
         }
 
-        self.state_history.remove(len - 2);
+        self.state_history.remove_second_last();
         self.distributed_rlc_cache.set(None);
         true
     }
@@ -1804,7 +1804,7 @@ impl TransmissionLine {
 
         let mut prev2: Option<&TlineStateSample> = None;
         let mut prev: Option<&TlineStateSample> = None;
-        for sample in &self.state_history {
+        for sample in self.state_history.iter() {
             if sample.time >= target {
                 if let Some(prev_sample) = prev {
                     if sample.time <= prev_sample.time {

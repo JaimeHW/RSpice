@@ -28,7 +28,7 @@ pub(in crate::device::transmission_line) struct Corner {
 #[derive(Debug, Clone)]
 pub(in crate::device::transmission_line) struct DelayBuffer {
     /// Samples with time, value, and slope
-    data: VecDeque<Sample>,
+    data: History<Sample>,
     /// Maximum storage time
     max_time: Value,
     /// Previous value for slope estimation
@@ -40,7 +40,7 @@ pub(in crate::device::transmission_line) struct DelayBuffer {
 impl DelayBuffer {
     pub(in crate::device::transmission_line) fn new(max_time: Value) -> Self {
         Self {
-            data: VecDeque::new(),
+            data: History::new(),
             max_time,
             prev_value: 0.0,
             prev_time: -1e30, // Very negative so first slope is ~0
