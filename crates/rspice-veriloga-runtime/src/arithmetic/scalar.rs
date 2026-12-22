@@ -507,6 +507,72 @@ pub fn sum_products<I>(terms: I) -> Result<f64, ArithmeticError>
 where
     I: Iterator<Item = (f64, f64)> + Clone,
 {
+    match certified_sum_products(terms.clone()) {
+        Some(sum) => Ok(sum),
+        None => exact_sum_products(terms),
+    }
+}
+
+/// [`sum_products`] in binary64 pairs, when their error bound proves the
+/// rounding: the sum of a product or two, or of terms that don't cancel to
+/// their last digits. `None` leaves the sum to the exact engine.
+fn certified_sum_products(terms: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
+    // Inside these magnitudes a product's rounding error is itself a
+    // binary64 value, and splitting a factor cannot overflow.
+    const PRODUCTS: std::ops::Range<f64> = 1e-250..1e250;
+    const FACTOR: f64 = 1e280;
+    let error_of_product = |a: f64, b: f64, product: f64| {
+        let split = |x: f64| {
+            let scaled = 134_217_729.0 * x;
+            let high = scaled - (scaled - x);
+            (high, x - high)
+        };
+        let ((a1, a0), (b1, b0)) = (split(a), split(b));
+        a0 * b0 - (((product - a1 * b1) - a0 * b1) - a1 * b0)
+    };
+    // The exact sum is `high` plus rounding errors that `low` adds up in
+    // binary64 and `magnitude` in absolute value.
+    let (mut high, mut low, mut magnitude) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut errors = 0_u32;
+    for (a, b) in terms {
+        if (a == 0.0 && b.is_finite()) || (b == 0.0 && a.is_finite()) {
+            continue;
+        }
+        let product = a * b;
+        if !PRODUCTS.contains(&product.abs()) || a.abs() > FACTOR || b.abs() > FACTOR {
+            return None;
+        }
+        let rounded = if a.abs() == 1.0 || b.abs() == 1.0 {
+            0.0
+        } else {
+            error_of_product(a, b, product)
+        };
+        let sum = high + product;
+        let part = sum - high;
+        let lost = (high - (sum - part)) + (product - part);
+        high = sum;
+        low += rounded;
+        low += lost;
+        magnitude += rounded.abs() + lost.abs();
+        errors += 2;
+    }
+    if magnitude == 0.0 {
+        // Exact cancellation is positive zero.
+        return Some(high + 0.0);
+    }
+    // Each of the `errors` additions into `low` rounds by at most half an
+    // epsilon of `magnitude`; the rest of the factor covers the rounding of
+    // `magnitude`, of the bound and of its two ends.
+    let bound = 4.0 * f64::from(errors) * f64::EPSILON * magnitude;
+    let (below, above) = (high + (low - bound), high + (low + bound));
+    (below == above && PRODUCTS.contains(&below.abs())).then_some(below)
+}
+
+/// [`sum_products`] in integers of whatever width the terms need.
+fn exact_sum_products<I>(terms: I) -> Result<f64, ArithmeticError>
+where
+    I: Iterator<Item = (f64, f64)> + Clone,
+{
     if let Some(result) = small_sum_products(terms.clone())?.and_then(|exact| {
         small_exact_ratio_to_f64(
             exact,
@@ -1034,6 +1100,64 @@ mod tests {
     }
 
     use super::*;
+
+    /// A sum certified in binary64 pairs is the exact engine's, bit for bit,
+    /// through cancellation, near-ties and wide exponents.
+    #[test]
+    fn a_certified_sum_is_the_exact_engines() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut certified = 0;
+        for case in 0..60_000 {
+            let spread = [2, 20, 60, 400][case % 4];
+            let mut terms: Vec<(f64, f64)> = (0..1 + next() % 6)
+                .map(|_| {
+                    let mut value = || {
+                        let bits = next();
+                        let exponent = (next() % spread) as i32 - spread as i32 / 2;
+                        // Short significands make exact sums and ties common.
+                        let significand = match bits % 3 {
+                            0 => 1.0 + (bits >> 60) as f64 / 16.0,
+                            _ => 1.0 + (bits >> 12) as f64 * 2.0_f64.powi(-52),
+                        };
+                        let sign = if bits & 2048 == 0 { 1.0 } else { -1.0 };
+                        sign * significand * 2.0_f64.powi(exponent)
+                    };
+                    let (a, b) = (value(), value());
+                    match next() % 5 {
+                        0 => (a, 1.0),
+                        1 => (a, -1.0),
+                        2 => (0.0, b),
+                        _ => (a, b),
+                    }
+                })
+                .collect();
+            if case % 3 == 0 {
+                // Cancel all but the last digits of what came before.
+                let sum = exact_sum_products(terms.iter().copied()).unwrap();
+                terms.push((sum, -1.0));
+            }
+            let exact = exact_sum_products(terms.iter().copied()).unwrap();
+            if let Some(sum) = certified_sum_products(terms.iter().copied()) {
+                certified += 1;
+                assert_eq!(sum.to_bits(), exact.to_bits(), "{terms:?}");
+            }
+        }
+        assert!(certified > 30_000, "{certified} sums certified");
+        for terms in [
+            vec![(f64::NAN, 1.0)],
+            vec![(0.0, f64::INFINITY)],
+            vec![(f64::MAX, 2.0), (f64::MAX, -2.0)],
+            vec![(1e-200, 1e-200)],
+        ] {
+            assert_eq!(certified_sum_products(terms.into_iter()), None);
+        }
+    }
 
     #[test]
     fn leading_quotient_estimates_preserve_carries_and_halfway_rounding() {
