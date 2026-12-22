@@ -1307,7 +1307,10 @@ fn reference_from_element_line(
         'A' => xspice_model_reference(line, tokens, scope),
         'D' => fixed_token_reference(line, tokens, 3, ReferenceKind::Model, scope),
         'J' | 'Z' | 'W' => fixed_token_reference(line, tokens, 4, ReferenceKind::Model, scope),
-        'S' => fixed_token_reference(line, tokens, 5, ReferenceKind::Model, scope),
+        'S' => last_field_model_reference(line, tokens, scope),
+        'Y' if line.text[tokens[0].clone()].eq_ignore_ascii_case("YLIN") => {
+            ylin_model_reference(line, tokens, scope)
+        }
         'O' | 'Y' => tline_model_reference(line, tokens, 5, scope),
         'P' => p_line_model_reference(line, tokens, scope),
         'Q' => tail_reference(line, tokens, 4, ReferenceKind::Model, scope),
@@ -1315,6 +1318,46 @@ fn reference_from_element_line(
         'X' => tail_reference(line, tokens, 1, ReferenceKind::Subcircuit, scope),
         _ => None,
     }
+}
+
+/// The model an `S` card names: the last field before its parameters, after
+/// a switch's four nodes and ahead of its `ON` or `OFF`, or after however
+/// many nodes an N-port has.
+fn last_field_model_reference(
+    line: &MappedLine,
+    fields: &[Range<usize>],
+    scope: Option<String>,
+) -> Option<NetlistReference> {
+    let named = fields
+        .iter()
+        .skip(1)
+        .take_while(|span| !line.text[(*span).clone()].contains('='))
+        .filter(|span| {
+            let field = &line.text[(*span).clone()];
+            !field.eq_ignore_ascii_case("on") && !field.eq_ignore_ascii_case("off")
+        })
+        .last()?;
+    (!looks_numeric(&line.text[named.clone()]))
+        .then(|| reference_from_span(line, named.clone(), ReferenceKind::Model, scope))
+        .flatten()
+}
+
+/// The model a `YLIN` card names last before its parameters. One that names
+/// its file with `file=` runs without a model.
+fn ylin_model_reference(
+    line: &MappedLine,
+    fields: &[Range<usize>],
+    scope: Option<String>,
+) -> Option<NetlistReference> {
+    let names_file = fields.iter().any(|span| {
+        line.text[span.clone()]
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim_end().eq_ignore_ascii_case("file"))
+    });
+    if names_file {
+        return None;
+    }
+    last_field_model_reference(line, fields.get(1..)?, scope)
 }
 
 fn passive_model_reference(
@@ -1638,6 +1681,22 @@ mod editor_tests {
         assert_eq!(&src[reference.span.clone()], "rmod");
         let apart = map.references.iter().find(|r| r.name == "rapart").unwrap();
         assert_eq!(&src[apart.span.clone()], "rapart");
+    }
+
+    #[test]
+    fn source_map_finds_an_n_ports_model_after_any_number_of_nodes() {
+        let src = "deck\nS1 a b 0 two\nS2 a b c d e f g h 0 eight fbase=1k\nS3 a 0 c d sw on\n\
+                   S4 a b 0 0\nYLIN Y1 a 0 b 0 c 0 d r pairs\nYLIN Y2 a 0 b n file=\"x.s2p\"\n.end\n";
+
+        let map = source_map_for_editor(src);
+
+        let names: Vec<_> = map
+            .references
+            .iter()
+            .filter(|reference| reference.kind == ReferenceKind::Model)
+            .map(|reference| &src[reference.span.clone()])
+            .collect();
+        assert_eq!(names, ["two", "eight", "sw", "pairs"]);
     }
 
     #[test]
