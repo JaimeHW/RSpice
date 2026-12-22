@@ -159,8 +159,8 @@ impl SourceDefinitions {
     }
 
     /// The RSpice library: the generic card each bare part runs, and the
-    /// subcircuits of the functional parts, from the one parse the engine
-    /// runs them from.
+    /// functional parts, which are the subcircuits of the one parse the
+    /// engine runs them from and its Verilog-A modules.
     #[must_use]
     pub fn rspice_library() -> Self {
         static LIBRARY: OnceLock<SourceDefinitions> = OnceLock::new();
@@ -173,7 +173,12 @@ impl SourceDefinitions {
                         .map(|family| family.model_name()),
                     rspice_core_netlist::netlist::functional_library()
                         .iter()
-                        .map(|part| part.name.as_str()),
+                        .map(|part| part.name.as_str())
+                        .chain(
+                            rspice_core_base::builtin_lib::LIBRARY_MODULES
+                                .iter()
+                                .map(|module| module.name),
+                        ),
                 )
             })
             .clone()

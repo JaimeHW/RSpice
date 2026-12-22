@@ -1130,12 +1130,14 @@ fn retain_veriloga_model_sized(
     Ok(retained)
 }
 
-/// Compile `module`, which RSpice wrote as `source` for a PSpice CONSTRAINT
-/// or PINDLY device, from memory. Its text is its identity, so every device
-/// and run whose module reads the same shares one compilation while the
-/// memory cache keeps it.
+/// Compile `module` of `source`, the text of the file `path` names, from
+/// memory: a module RSpice wrote for a PSpice CONSTRAINT or PINDLY device, or
+/// one its library ships. Its text is its identity, so every device and run
+/// whose module reads the same shares one compilation while the memory cache
+/// keeps it.
 #[cfg(feature = "veriloga")]
 pub(super) fn compile_generated_veriloga(
+    path: &Path,
     module: &str,
     source: &str,
     deck: &DeckHdl,
@@ -1143,8 +1145,7 @@ pub(super) fn compile_generated_veriloga(
     abort: &dyn AbortSignal,
 ) -> Result<CachedVerilogAModel, SimulationError> {
     check_build_abort(abort)?;
-    let name = format!("{module}.v");
-    let path = Path::new(&name);
+    let name = path.to_string_lossy();
     let mut key = VerilogASourceKey::new(path, Some(module)).under(deck);
     key.configuration = Some(*blake3::hash(source.as_bytes()).as_bytes());
     if let Ok(cache) = veriloga_source_cache().read()
@@ -1157,13 +1158,13 @@ pub(super) fn compile_generated_veriloga(
         cache_refusal(
             path,
             crate::ElaborationErrorKind::CompileRefusal,
-            format!("RSpice could not compile the module it wrote for this device: {error}"),
+            format!("RSpice could not compile its own module '{module}': {error}"),
         )
     };
     let bundle = rspice_veriloga::VirtualSourceBundle::new(
-        name.as_str(),
+        name.as_ref(),
         [rspice_veriloga::VirtualSourceFile::new(
-            name.as_str(),
+            name.as_ref(),
             source,
         )],
     )
@@ -1184,13 +1185,13 @@ pub(super) fn compile_generated_veriloga(
         missing_headers: Default::default(),
         model: std::sync::Arc::new(report.model),
         canonical_ir,
-        // A finding in text RSpice wrote is not the deck's to act on.
+        // A finding in RSpice's own text is not the deck's to act on.
         diagnostics: Default::default(),
         artifact_fingerprint: Default::default(),
     };
     if let Some(started) = started {
         log::debug!(
-            "compiled the module '{module}' RSpice wrote for a PSpice device in {:.3} ms",
+            "compiled RSpice's own module '{module}' in {:.3} ms",
             started.elapsed().as_secs_f64() * 1e3
         );
     }

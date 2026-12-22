@@ -2211,8 +2211,9 @@ pub struct VerilogAInclude {
     /// The file and line that wrote the directive, which is also the directory
     /// a relative source path resolves against.
     pub origin: NetlistSourceLocation,
-    /// The text of a module RSpice wrote for a PSpice CONSTRAINT or PINDLY
-    /// device, compiled from memory; `file_path` is then only its name.
+    /// The text of a module RSpice holds in memory, which it wrote for a
+    /// PSpice CONSTRAINT or PINDLY device or ships in its library; `file_path`
+    /// is then only its name.
     pub generated_source: Option<std::sync::Arc<str>>,
 }
 
@@ -2235,6 +2236,27 @@ impl VerilogAInclude {
             origin,
             generated_source: Some(source),
         }
+    }
+
+    /// The include of `module`, which the deck instantiates by its library
+    /// name and gives no source line of its own.
+    pub fn library(module: &crate::builtin_lib::LibraryModule) -> Self {
+        Self {
+            file_path: PathBuf::from(module.path),
+            model_name: Some(module.name.to_owned()),
+            ..Self::generated(
+                module.module,
+                module.source.into(),
+                NetlistSourceLocation::in_memory(0),
+            )
+        }
+    }
+
+    /// Whether the include is of a module the library ships. The deck knows
+    /// such a module by its library name alone: what its source calls it is
+    /// left for the deck's own modules.
+    pub fn is_library_module(&self) -> bool {
+        self.generated_source.is_some() && self.model_name.is_some()
     }
 
     /// A card with its own compilation settings compiles separately.
@@ -2275,11 +2297,13 @@ impl VerilogAInclude {
     /// Names known before compilation, shared by flattening and diagnostics.
     #[doc(hidden)]
     pub fn declared_model_names(&self) -> impl Iterator<Item = &str> {
-        self.model_name
+        let source_names = self
+            .selected_module
             .as_deref()
             .into_iter()
-            .chain(self.selected_module.as_deref())
             .chain(self.file_path.file_stem().and_then(|stem| stem.to_str()))
+            .filter(|_| !self.is_library_module());
+        self.model_name.as_deref().into_iter().chain(source_names)
     }
 }
 

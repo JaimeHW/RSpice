@@ -72,6 +72,9 @@
 //! checked by review rather than by `cargo test`.
 
 pub mod analysis;
+/// What is compiled into the binary: the functional part library, the
+/// Verilog-A modules shipped beside it and the generic model cards.
+pub use rspice_core_base::builtin_lib;
 /// The typed refusal of a well-formed construct this build does not execute.
 /// Below configuration and XSPICE, which raise one; published through
 /// `analysis::error` and the crate root.

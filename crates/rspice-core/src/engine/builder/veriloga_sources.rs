@@ -320,7 +320,7 @@ fn resolve_include_units(
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (index, include) in includes.iter().enumerate() {
         super::check_build_abort(abort)?;
-        // A module RSpice wrote is compiled from memory, on its own, below.
+        // RSpice's own module is compiled from memory, by itself, below.
         if include.generated_source.is_some() {
             continue;
         }
@@ -383,6 +383,7 @@ fn resolve_include_units(
             continue;
         };
         let entry = super::veriloga_cache::compile_generated_veriloga(
+            &include.file_path,
             module,
             source,
             &deck.with_source(include),

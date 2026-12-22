@@ -1,5 +1,6 @@
-//! What is compiled into the binary: the functional part library, and the
-//! generic cards a device with no chosen model runs.
+//! What is compiled into the binary: the functional part library, the
+//! Verilog-A modules shipped beside it, and the generic cards a device with
+//! no chosen model runs.
 //!
 //! The functional library is the `rspice-functional` pack authored in this
 //! repository, embedded so the same functional parts exist on every platform.
@@ -15,6 +16,56 @@
 #[doc(hidden)]
 pub const FUNCTIONAL_LIB: &str =
     include_str!("../../../models/spice/functional/lib/functional.lib");
+
+/// A Verilog-A module placed from the Component shelf, as the functional
+/// parts are. A deck instantiates it by `name` with no source line, and the
+/// engine compiles `source` when a deck does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LibraryModule {
+    /// The master an X line names.
+    pub name: &'static str,
+    /// The module `source` declares.
+    pub module: &'static str,
+    /// The source's path relative to `models/veriloga`.
+    pub path: &'static str,
+    pub source: &'static str,
+}
+
+/// Every Verilog-A module a deck may instantiate with no source line.
+pub const LIBRARY_MODULES: &[LibraryModule] = &[
+    LibraryModule {
+        name: "RSPICE_FN_ANALOG_MUX",
+        module: "analog_mux",
+        path: "behavioral/analog_mux/analog_mux.va",
+        source: include_str!("../../../models/veriloga/behavioral/analog_mux/analog_mux.va"),
+    },
+    LibraryModule {
+        name: "RSPICE_FN_PHASE_VCO",
+        module: "phase_vco",
+        path: "behavioral/phase_vco/phase_vco.va",
+        source: include_str!("../../../models/veriloga/behavioral/phase_vco/phase_vco.va"),
+    },
+    LibraryModule {
+        name: "RSPICE_FN_ZFILTER",
+        module: "zfilter",
+        path: "behavioral/zfilter/zfilter.va",
+        source: include_str!("../../../models/veriloga/behavioral/zfilter/zfilter.va"),
+    },
+];
+
+/// The shipped module an X line naming `name` instantiates, ignoring case.
+pub fn library_module(name: &str) -> Option<&'static LibraryModule> {
+    LIBRARY_MODULES
+        .iter()
+        .find(|module| module.name.eq_ignore_ascii_case(name))
+}
+
+/// Whether `deck` has a word that is a shipped module's name, so building it
+/// may compile one.
+pub fn names_library_module(deck: &str) -> bool {
+    deck.split_whitespace()
+        .any(|word| library_module(word).is_some())
+}
 
 /// The version of the library above: the application's own. A project
 /// keeps it beside the text of each functional part it places.

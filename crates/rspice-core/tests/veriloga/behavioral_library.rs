@@ -409,3 +409,38 @@ fn a_loop_of_phase_domain_parts_filters_as_a_phase_locked_loop() {
         );
     }
 }
+
+/// A deck places a shipped module by its library name with no source line,
+/// at the top level and inside a subcircuit. The names its source uses stay
+/// the deck's own: a module the deck loads may be called `zfilter` too, and a
+/// subcircuit the deck defines under the library name is the one it runs.
+#[test]
+fn a_deck_places_a_library_module_by_name() {
+    let path = std::env::temp_dir().join(format!("rspice-own-zfilter-{}.va", std::process::id()));
+    std::fs::write(
+        &path,
+        "`include \"disciplines.vams\"\nmodule zfilter(p, q);\ninput p; output q; \
+         electrical p, q;\nanalog V(q) <+ 3 * V(p);\nendmodule\n",
+    )
+    .expect("the module is written");
+    let source = path.display().to_string().replace('\\', "/");
+    let placed = format!(
+        "* placed by name\n.va \"{source}\"\nV1 in 0 2\n\
+         X1 in top RSPICE_FN_ZFILTER b0=0.2\nX2 in inner stage\nX3 in own zfilter\n\
+         .subckt stage a b\nX1 a b rspice_fn_zfilter b0=0.4\n.ends\n\
+         R1 top 0 1k\nR2 inner 0 1k\nR3 own 0 1k\n.end\n"
+    );
+    let netlist = Netlist::parse(&placed).expect("the deck parses");
+    assert_close(op(&netlist, "top"), 4.0, 1e-9, "a gain of 0.2/0.1");
+    assert_close(op(&netlist, "inner"), 8.0, 1e-9, "a gain of 0.4/0.1");
+    assert_close(op(&netlist, "own"), 6.0, 1e-9, "the deck's own module");
+    std::fs::remove_file(&path).ok();
+
+    let redefined = Netlist::parse(
+        "* the deck's own part\nV1 in 0 2\nX1 in q RSPICE_FN_ZFILTER\n\
+         .subckt RSPICE_FN_ZFILTER a b\nE1 b 0 a 0 7\n.ends\nR1 q 0 1k\n.end\n",
+    )
+    .expect("the deck parses");
+    assert!(redefined.veriloga_includes.is_empty());
+    assert_close(op(&redefined, "q"), 14.0, 1e-9, "the deck's subcircuit");
+}

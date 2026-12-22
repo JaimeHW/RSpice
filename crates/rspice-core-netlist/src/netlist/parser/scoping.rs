@@ -947,6 +947,10 @@ pub(super) fn shadowed_instance_master_diagnostics(
     let mut veriloga: Vec<MasterClaim> = Vec::new();
     if cfg!(feature = "veriloga") {
         for include in &netlist.veriloga_includes {
+            // A deck's own definition is why a library module is not loaded.
+            if include.is_library_module() {
+                continue;
+            }
             let path = include.file_path.as_path();
             let spellings = [
                 (

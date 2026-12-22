@@ -8015,12 +8015,15 @@ impl Engine {
                     continue; // Standalone connection library, already registered.
                 };
                 self.record_compiler_diagnostics(&entry.diagnostics);
-                bind_veriloga_model(
-                    &mut veriloga_models,
-                    entry.model.name.as_str(),
-                    VerilogABindingPriority::ModuleName,
-                    &entry,
-                )?;
+                let library = include.is_library_module();
+                if !library {
+                    bind_veriloga_model(
+                        &mut veriloga_models,
+                        entry.model.name.as_str(),
+                        VerilogABindingPriority::ModuleName,
+                        &entry,
+                    )?;
+                }
 
                 if let Some(alias) = include.model_name.as_deref() {
                     bind_veriloga_model(
@@ -8031,7 +8034,9 @@ impl Engine {
                     )?;
                 }
 
-                if let Some(stem) = include.file_path.file_stem().and_then(|s| s.to_str()) {
+                if !library
+                    && let Some(stem) = include.file_path.file_stem().and_then(|s| s.to_str())
+                {
                     bind_veriloga_model(
                         &mut veriloga_models,
                         stem,

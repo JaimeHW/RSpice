@@ -737,13 +737,17 @@ pub(crate) fn parse_netlist_with_parameter_overrides_and_abort(
 
 /// Parse under `options`, then once more reading every `.model` card when a
 /// parse that skipped some finds HDL in the deck: a design may instantiate a
-/// deck model card that no card of the deck names.
+/// deck model card that no card of the deck names. A library module
+/// instantiates none.
 fn parse_reading_reachable_models(
     options: NetlistParseOptions,
     mut parse: impl FnMut(NetlistParseOptions) -> Result<Netlist, ParseWithAbortError>,
 ) -> Result<Netlist, ParseWithAbortError> {
     let mut netlist = parse(options)?;
-    if netlist.skipped_model_cards != 0 && !netlist.veriloga_includes.is_empty() {
+    let deck_hdl = (netlist.veriloga_includes)
+        .iter()
+        .any(|include| !include.is_library_module());
+    if netlist.skipped_model_cards != 0 && deck_hdl {
         drop(netlist);
         netlist = parse(NetlistParseOptions {
             skip_unreferenced_models: false,
@@ -1193,6 +1197,7 @@ fn parse_netlist_impl(
         }
         normalize_pspice_u_timing_aliases_with_abort(&mut state, abort)?;
         load_pspice_generated_hdl(&mut state)?;
+        load_library_modules(&mut state);
         validate_timeint_option_aggregate(&mut state.options, lines.len())?;
         if let Some(error) = state.temperature_options.take_error() {
             return Err(error.into());
@@ -4252,6 +4257,39 @@ fn load_pspice_generated_hdl(state: &mut ParseState) -> Result<(), ParseError> {
     }
     state.veriloga_includes.extend(includes);
     Ok(())
+}
+
+/// Load each Verilog-A module of the shipped library the deck instantiates
+/// and neither defines as a subcircuit nor names a source for.
+fn load_library_modules(state: &mut ParseState) {
+    let mut named: Vec<&'static crate::builtin_lib::LibraryModule> = Vec::new();
+    let mut defined = HashSet::new();
+    let mut name = |elements: &mut dyn Iterator<Item = &Element>| {
+        for element in elements {
+            if let ElementKind::Subcircuit { subckt_name, .. } = &element.kind
+                && let Some(module) = crate::builtin_lib::library_module(subckt_name)
+                && !named.contains(&module)
+            {
+                named.push(module);
+            }
+        }
+    };
+    name(&mut state.elements.iter());
+    let mut subcircuits: Vec<&SubcircuitDef> = state.subcircuits.iter().collect();
+    while let Some(subcircuit) = subcircuits.pop() {
+        name(&mut subcircuit.elements());
+        defined.insert(subcircuit.name.to_ascii_uppercase());
+        subcircuits.extend(&subcircuit.nested_subcircuits);
+    }
+    for include in &state.veriloga_includes {
+        defined.extend(include.declared_model_names().map(str::to_ascii_uppercase));
+    }
+    state.veriloga_includes.extend(
+        named
+            .into_iter()
+            .filter(|module| !defined.contains(module.name))
+            .map(VerilogAInclude::library),
+    );
 }
 
 /// Write the module of a PSpice RAM's write checks from its URAM card:
