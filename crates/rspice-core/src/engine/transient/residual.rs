@@ -4352,11 +4352,7 @@ M1 d g 0 0 NM W=10u L=1u
         let canonical_limit = Engine::mosfet_ngspice_truncation_limit(
             &circuit,
             &limited_solution,
-            TruncationStep {
-                method: IntegrationMethod::BackwardEuler,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::BackwardEuler, 1, dt, dt),
             &limited_history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,

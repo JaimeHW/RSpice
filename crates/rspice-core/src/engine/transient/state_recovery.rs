@@ -43,6 +43,7 @@ impl Engine {
             method: active_method,
             trap_order: active_order,
             dt,
+            ..
         } = step;
         // Native strictly linear steps are solved directly, so they can recover
         // from breakpoint restart steps faster than Newton-limited nonlinear
@@ -359,11 +360,7 @@ mod tests {
             &mut timestep,
             &estimator,
             &[1.0],
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 2,
-                dt: 1.0,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 2, 1.0, 1.0),
             10.0,
             SourceActivityRecovery {
                 is_strictly_linear_transient: true,
@@ -389,15 +386,16 @@ mod tests {
                 &mut timestep,
                 &estimator,
                 &[1.0],
-                TruncationStep {
+                TruncationStep::by_method(
                     method,
-                    trap_order: if method == IntegrationMethod::BackwardEuler {
+                    if method == IntegrationMethod::BackwardEuler {
                         1
                     } else {
                         2
                     },
-                    dt: 1.0,
-                },
+                    1.0,
+                    1.0,
+                ),
                 10.0,
                 SourceActivityRecovery {
                     is_strictly_linear_transient: true,
@@ -420,11 +418,7 @@ mod tests {
             &mut timestep,
             &estimator,
             &[1.0],
-            TruncationStep {
-                method: IntegrationMethod::Gear2,
-                trap_order: 2,
-                dt: 1.0,
-            },
+            TruncationStep::by_method(IntegrationMethod::Gear2, 2, 1.0, 1.0),
             10.0,
             SourceActivityRecovery {
                 is_strictly_linear_transient: true,
@@ -446,11 +440,7 @@ mod tests {
             &mut timestep,
             &estimator,
             &[1.0],
-            TruncationStep {
-                method: IntegrationMethod::Gear2,
-                trap_order: 1,
-                dt: 1.0,
-            },
+            TruncationStep::by_method(IntegrationMethod::Gear2, 1, 1.0, 1.0),
             10.0,
             SourceActivityRecovery {
                 is_strictly_linear_transient: true,

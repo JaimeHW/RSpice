@@ -10026,6 +10026,18 @@ impl Engine {
                     bjt_history.accepted_dt_prev,
                 )
             };
+            // What the truncation walks rate this step by. They rate a damped
+            // trapezoidal step as the plain trapezoid.
+            let truncation_step = TruncationStep {
+                method: current_method,
+                trap_order: step_trap_order,
+                dt,
+                coeff: if effective_companion_method == IntegrationMethod::Trapezoidal {
+                    CompanionCoefficients::trapezoidal()
+                } else {
+                    coeff
+                },
+            };
             // The native BSIM4 transient-NQS state was validated and released
             // with fixed BDF2 coefficients. Keep that compact-model contract
             // isolated from variable-step Gear12; applying the latter to the
@@ -12089,11 +12101,7 @@ impl Engine {
                         &circuit,
                         &new_solution,
                         step_time,
-                        TruncationStep {
-                            method: current_method,
-                            trap_order: step_trap_order,
-                            dt,
-                        },
+                        truncation_step,
                         &bjt_history,
                         &vbic_snapshot_cache,
                         NgspiceTruncationTolerances {
@@ -12128,11 +12136,7 @@ impl Engine {
                         &circuit,
                         &new_solution,
                         interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
-                        TruncationStep {
-                            method: current_method,
-                            trap_order: step_trap_order,
-                            dt,
-                        },
+                        truncation_step,
                         (
                             mosfet_history.accepted_dt_prev,
                             mosfet_history.accepted_dt_prev_prev,
@@ -12151,11 +12155,7 @@ impl Engine {
                         &circuit,
                         &new_solution,
                         interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
-                        TruncationStep {
-                            method: current_method,
-                            trap_order: step_trap_order,
-                            dt,
-                        },
+                        truncation_step,
                         (
                             mosfet_history.accepted_dt_prev,
                             mosfet_history.accepted_dt_prev_prev,
@@ -12174,11 +12174,7 @@ impl Engine {
                     &circuit,
                     &new_solution,
                     interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     (
                         mosfet_history.accepted_dt_prev,
                         mosfet_history.accepted_dt_prev_prev,
@@ -12205,11 +12201,7 @@ impl Engine {
                     &circuit,
                     &new_solution,
                     interpolation_relative.map(|rel| (rel, self.current_abstol())),
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     (
                         mosfet_history.accepted_dt_prev,
                         mosfet_history.accepted_dt_prev_prev,
@@ -12232,11 +12224,7 @@ impl Engine {
                 Self::jfet_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &jfet_history,
                     suppress_gate_charge,
                     NgspiceTruncationTolerances {
@@ -12257,11 +12245,7 @@ impl Engine {
                 Self::diode_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &diode_history,
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
@@ -12297,11 +12281,7 @@ impl Engine {
                     Self::mosfet_ngspice_truncation_limit(
                         &circuit,
                         &new_solution,
-                        TruncationStep {
-                            method: current_method,
-                            trap_order: step_trap_order,
-                            dt,
-                        },
+                        truncation_step,
                         &mosfet_history,
                         NgspiceTruncationTolerances {
                             reltol: transient_lte_reltol,
@@ -12325,11 +12305,7 @@ impl Engine {
                 Self::vdmos_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &vdmos_history,
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
@@ -12349,11 +12325,7 @@ impl Engine {
                 Self::b3soi_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &b3soi_history,
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
@@ -12373,11 +12345,7 @@ impl Engine {
                 Self::bsim3_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &bsim3_history,
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
@@ -12397,11 +12365,7 @@ impl Engine {
                 Self::bsim4_ngspice_truncation_limit(
                     &circuit,
                     &new_solution,
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     &bsim4_history,
                     NgspiceTruncationTolerances {
                         reltol: transient_lte_reltol,
@@ -12437,11 +12401,7 @@ impl Engine {
                             accepted: &solution,
                             candidate: &new_solution,
                         }),
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     mosfet_history.accepted_dt_prev,
                     mosfet_history.accepted_dt_prev_prev,
                     NgspiceTruncationTolerances {
@@ -12757,11 +12717,7 @@ impl Engine {
                     &circuit,
                     &new_solution,
                     lte_predicted_solution.as_deref(),
-                    TruncationStep {
-                        method: current_method,
-                        trap_order: step_trap_order,
-                        dt,
-                    },
+                    truncation_step,
                     is_strictly_linear_transient,
                     VoltageLteConfig {
                         estimator: &lte_estimator,
@@ -13111,16 +13067,27 @@ impl Engine {
                         } else {
                             1
                         };
+                    // The walks rate a step accepted by force at the order the
+                    // next step starts with, whatever this one was taken with.
+                    let forced_step = TruncationStep {
+                        method: current_method,
+                        trap_order: accepted_step_trap_order,
+                        dt,
+                        coeff: CompanionCoefficients::for_method_with_previous_step(
+                            Self::effective_companion_method(
+                                current_method,
+                                accepted_step_trap_order,
+                            ),
+                            dt,
+                            bjt_history.accepted_dt_prev,
+                        ),
+                    };
                     let force_accept_bjt_truncation_limit = if has_bjts {
                         Self::bjt_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
                             step_time,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &bjt_history,
                             &vbic_snapshot_cache,
                             NgspiceTruncationTolerances {
@@ -13139,11 +13106,7 @@ impl Engine {
                         Self::jfet_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &jfet_history,
                             suppress_gate_charge,
                             NgspiceTruncationTolerances {
@@ -13163,11 +13126,7 @@ impl Engine {
                             &circuit,
                             &new_solution,
                             None,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             (
                                 mosfet_history.accepted_dt_prev,
                                 mosfet_history.accepted_dt_prev_prev,
@@ -13189,11 +13148,7 @@ impl Engine {
                             &circuit,
                             &new_solution,
                             None,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             (
                                 mosfet_history.accepted_dt_prev,
                                 mosfet_history.accepted_dt_prev_prev,
@@ -13213,11 +13168,7 @@ impl Engine {
                         Self::diode_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &diode_history,
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
@@ -13235,11 +13186,7 @@ impl Engine {
                             Self::mosfet_ngspice_truncation_limit(
                                 &circuit,
                                 &new_solution,
-                                TruncationStep {
-                                    method: current_method,
-                                    trap_order: accepted_step_trap_order,
-                                    dt,
-                                },
+                                forced_step,
                                 &mosfet_history,
                                 NgspiceTruncationTolerances {
                                     reltol: transient_lte_reltol,
@@ -13257,11 +13204,7 @@ impl Engine {
                         Self::vdmos_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &vdmos_history,
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
@@ -13278,11 +13221,7 @@ impl Engine {
                         Self::b3soi_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &b3soi_history,
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
@@ -13299,11 +13238,7 @@ impl Engine {
                         Self::bsim3_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &bsim3_history,
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
@@ -13320,11 +13255,7 @@ impl Engine {
                         Self::bsim4_ngspice_truncation_limit(
                             &circuit,
                             &new_solution,
-                            TruncationStep {
-                                method: current_method,
-                                trap_order: accepted_step_trap_order,
-                                dt,
-                            },
+                            forced_step,
                             &bsim4_history,
                             NgspiceTruncationTolerances {
                                 reltol: transient_lte_reltol,
@@ -13345,11 +13276,7 @@ impl Engine {
                                 &new_solution,
                                 #[cfg(feature = "veriloga")]
                                 None,
-                                TruncationStep {
-                                    method: current_method,
-                                    trap_order: accepted_step_trap_order,
-                                    dt,
-                                },
+                                forced_step,
                                 mosfet_history.accepted_dt_prev,
                                 mosfet_history.accepted_dt_prev_prev,
                                 NgspiceTruncationTolerances {
@@ -14228,8 +14155,12 @@ impl Engine {
                         &circuit,
                         &new_solution,
                         step_time,
-                        current_method,
-                        dt,
+                        TruncationStep {
+                            method: current_method,
+                            trap_order: 2,
+                            dt,
+                            coeff: CompanionCoefficients::trapezoidal(),
+                        },
                         is_strictly_linear_transient,
                         &bjt_history,
                         &jfet_history,
@@ -14806,11 +14737,7 @@ impl Engine {
                         &mut timestep,
                         &lte_estimator,
                         &new_solution,
-                        TruncationStep {
-                            method: current_method,
-                            trap_order: step_trap_order,
-                            dt,
-                        },
+                        truncation_step,
                         accepted_max_step,
                         SourceActivityRecovery {
                             is_strictly_linear_transient,

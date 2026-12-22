@@ -73,12 +73,34 @@ pub(super) struct NgspiceTruncationTolerances {
 }
 
 /// The integration a candidate step is being taken with: the method, the
-/// trapezoidal sub-order ngspice tracks beside it, and the step size.
+/// trapezoidal sub-order ngspice tracks beside it, the step size, and the
+/// coefficients the step's derivatives are formed with. A walk that needs a
+/// charge's rate at the candidate takes it from these coefficients: the
+/// method's name does not say how a step was taken.
 #[derive(Clone, Copy)]
 pub(super) struct TruncationStep {
     pub method: IntegrationMethod,
     pub trap_order: u8,
     pub dt: Value,
+    pub coeff: CompanionCoefficients,
+}
+
+#[cfg(test)]
+impl TruncationStep {
+    /// The step `method` takes at `trap_order` after an accepted one of
+    /// `prev_dt`.
+    pub fn by_method(method: IntegrationMethod, trap_order: u8, dt: Value, prev_dt: Value) -> Self {
+        Self {
+            method,
+            trap_order,
+            dt,
+            coeff: CompanionCoefficients::for_method_with_previous_step(
+                Engine::effective_companion_method(method, trap_order),
+                dt,
+                prev_dt,
+            ),
+        }
+    }
 }
 
 /// The charge history one branch's truncation bound is formed from: the
@@ -605,6 +627,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -620,14 +643,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff =
-            CompanionCoefficients::for_method_with_previous_step(effective_method, dt, prev_dt);
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             prev_dt,
             prev_prev_dt,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -749,6 +769,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -767,14 +788,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff =
-            CompanionCoefficients::for_method_with_previous_step(effective_method, dt, prev_dt);
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             prev_dt,
             prev_prev_dt,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -895,6 +913,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -909,14 +928,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff =
-            CompanionCoefficients::for_method_with_previous_step(effective_method, dt, prev_dt);
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             prev_dt,
             prev_prev_dt,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1028,11 +1044,7 @@ impl Engine {
                 circuit,
                 candidate_solution,
                 interpolation,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 (prev_dt, prev_prev_dt),
                 NgspiceTruncationTolerances {
                     reltol,
@@ -1057,6 +1069,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1065,17 +1078,11 @@ impl Engine {
             trtol,
         } = tolerances;
         let lte_debug = lte_debug_enabled();
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1161,6 +1168,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1169,17 +1177,11 @@ impl Engine {
             trtol,
         } = tolerances;
         let lte_debug = lte_debug_enabled();
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1315,11 +1317,7 @@ impl Engine {
         tolerances: NgspiceTruncationTolerances,
         phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-        } = step;
+        let dt = step.dt;
         let NgspiceTruncationTolerances {
             reltol,
             current_abstol,
@@ -1332,11 +1330,7 @@ impl Engine {
         if let Some(vbic_limit) = Self::vbic_ngspice_truncation_limit(
             circuit,
             candidate_solution,
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            step,
             history,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1353,11 +1347,7 @@ impl Engine {
             circuit,
             candidate_solution,
             time,
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            step,
             history,
             vbic_snapshot_cache,
             NgspiceTruncationTolerances {
@@ -1388,6 +1378,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1399,17 +1390,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1569,6 +1554,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1580,17 +1566,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1647,6 +1627,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1671,17 +1652,11 @@ impl Engine {
             (cache, reuse)
         });
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -1902,6 +1877,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -1913,17 +1889,11 @@ impl Engine {
             return None;
         }
 
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -2122,6 +2092,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -2132,17 +2103,11 @@ impl Engine {
         if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
             return None;
         }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -2261,6 +2226,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -2271,17 +2237,11 @@ impl Engine {
         if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
             return None;
         }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -2366,6 +2326,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -2376,17 +2337,11 @@ impl Engine {
         if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
             return None;
         }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -2544,6 +2499,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         let NgspiceTruncationTolerances {
             reltol,
@@ -2554,17 +2510,11 @@ impl Engine {
         if accepted_dt_prev <= 0.0 || !accepted_dt_prev.is_finite() {
             return None;
         }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             accepted_dt_prev,
             accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             NgspiceTruncationTolerances {
                 reltol,
@@ -2738,6 +2688,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            coeff,
         } = step;
         if !accepted_dt_prev.is_finite() || accepted_dt_prev <= 0.0 {
             return None;
@@ -2749,17 +2700,11 @@ impl Engine {
         if circuit.veriloga_devices().is_empty() && circuit.mixed_signal_hosts.is_empty() {
             return Some(2.0 * dt);
         }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            accepted_dt_prev,
-        );
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             accepted_dt_prev,
             accepted_dt_prev_prev,
-            effective_method,
+            method,
             trap_order,
             tolerances,
         )?;
@@ -3022,11 +2967,6 @@ impl Engine {
         tolerances: NgspiceTruncationTolerances,
         phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-        } = step;
         let NgspiceTruncationTolerances {
             reltol,
             current_abstol,
@@ -3038,11 +2978,7 @@ impl Engine {
                 circuit,
                 candidate_solution,
                 None,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 (
                     mosfet_history.accepted_dt_prev,
                     mosfet_history.accepted_dt_prev_prev,
@@ -3064,11 +3000,7 @@ impl Engine {
                 circuit,
                 candidate_solution,
                 None,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 (
                     mosfet_history.accepted_dt_prev,
                     mosfet_history.accepted_dt_prev_prev,
@@ -3089,11 +3021,7 @@ impl Engine {
                 circuit,
                 candidate_solution,
                 time,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 bjt_history,
                 vbic_snapshot_cache,
                 NgspiceTruncationTolerances {
@@ -3112,11 +3040,7 @@ impl Engine {
             Self::jfet_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 jfet_history,
                 suppress_gate_charge,
                 NgspiceTruncationTolerances {
@@ -3134,11 +3058,7 @@ impl Engine {
             Self::diode_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 diode_history,
                 NgspiceTruncationTolerances {
                     reltol,
@@ -3155,11 +3075,7 @@ impl Engine {
             Self::mosfet_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 mosfet_history,
                 NgspiceTruncationTolerances {
                     reltol,
@@ -3177,11 +3093,7 @@ impl Engine {
             Self::vdmos_ngspice_truncation_limit(
                 circuit,
                 candidate_solution,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 vdmos_history,
                 NgspiceTruncationTolerances {
                     reltol,
@@ -3214,11 +3126,7 @@ impl Engine {
                 candidate_solution,
                 #[cfg(feature = "veriloga")]
                 None,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
+                step,
                 mosfet_history.accepted_dt_prev,
                 mosfet_history.accepted_dt_prev_prev,
                 NgspiceTruncationTolerances {
@@ -3532,6 +3440,7 @@ impl Engine {
             method,
             trap_order,
             dt,
+            ..
         } = step;
         if is_strictly_linear_transient && !voltage_lte_estimator.uses_accepted_solution_reference()
         {
@@ -3595,8 +3504,7 @@ impl Engine {
         circuit: &crate::circuit::CircuitData,
         accepted_solution: &[Value],
         time: Value,
-        method: IntegrationMethod,
-        dt: Value,
+        order_two: TruncationStep,
         is_strictly_linear_transient: bool,
         history: &BjtTransientHistory,
         jfet_history: &JfetTransientHistory,
@@ -3622,6 +3530,7 @@ impl Engine {
             charge_abstol,
             trtol,
         } = tolerances;
+        let TruncationStep { method, dt, .. } = order_two;
         if !matches!(
             method,
             IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear
@@ -3643,11 +3552,7 @@ impl Engine {
                 circuit,
                 accepted_solution,
                 time,
-                TruncationStep {
-                    method,
-                    trap_order: 2,
-                    dt,
-                },
+                order_two,
                 history,
                 vbic_snapshot_cache,
                 jfet_history,
@@ -3669,11 +3574,7 @@ impl Engine {
                     Self::b3soi_ngspice_truncation_limit(
                         circuit,
                         accepted_solution,
-                        TruncationStep {
-                            method,
-                            trap_order: 2,
-                            dt,
-                        },
+                        order_two,
                         b3soi_history,
                         NgspiceTruncationTolerances {
                             reltol,
@@ -3691,11 +3592,7 @@ impl Engine {
                     Self::bsim3_ngspice_truncation_limit(
                         circuit,
                         accepted_solution,
-                        TruncationStep {
-                            method,
-                            trap_order: 2,
-                            dt,
-                        },
+                        order_two,
                         bsim3_history,
                         NgspiceTruncationTolerances {
                             reltol,
@@ -3713,11 +3610,7 @@ impl Engine {
                     Self::bsim4_ngspice_truncation_limit(
                         circuit,
                         accepted_solution,
-                        TruncationStep {
-                            method,
-                            trap_order: 2,
-                            dt,
-                        },
+                        order_two,
                         bsim4_history,
                         NgspiceTruncationTolerances {
                             reltol,
@@ -3744,11 +3637,7 @@ impl Engine {
             circuit,
             accepted_solution,
             None,
-            TruncationStep {
-                method,
-                trap_order: 2,
-                dt,
-            },
+            order_two,
             is_strictly_linear_transient,
             VoltageLteConfig {
                 estimator: voltage_lte_estimator,
@@ -3985,11 +3874,7 @@ C1 n 0 2p\n\
             &circuit,
             &candidate,
             None,
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            TruncationStep::by_method(method, trap_order, dt, prev_dt),
             (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4032,11 +3917,7 @@ C1 n 0 2p\n\
             &circuit,
             &candidate,
             None,
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            TruncationStep::by_method(method, trap_order, dt, prev_dt),
             (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4081,11 +3962,7 @@ L1 n 0 2.5u\n\
                     &circuit,
                     &candidate,
                     None,
-                    TruncationStep {
-                        method,
-                        trap_order,
-                        dt,
-                    },
+                    TruncationStep::by_method(method, trap_order, dt, prev_dt),
                     (prev_dt, prev_prev_dt),
                     NgspiceTruncationTolerances {
                         reltol: 1.0e-3,
@@ -4176,11 +4053,7 @@ K12 L1 L2 0.9\n\
                 &circuit,
                 &candidate,
                 None,
-                TruncationStep {
-                    method: IntegrationMethod::Trapezoidal,
-                    trap_order: 1,
-                    dt: 1.0e-9
-                },
+                TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, 1.0e-9, 1.0e-9),
                 (1.0e-9, 1.0e-9),
                 NgspiceTruncationTolerances {
                     reltol: 1.0e-3,
@@ -4237,11 +4110,7 @@ D1 n 0 dmod
         let limit = Engine::diode_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4305,11 +4174,7 @@ Q1 n n 0 0 qmod
                 &circuit,
                 &candidate,
                 0.0,
-                TruncationStep {
-                    method: IntegrationMethod::Trapezoidal,
-                    trap_order: 1,
-                    dt,
-                },
+                TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
                 &history,
                 &[],
                 NgspiceTruncationTolerances {
@@ -4363,11 +4228,7 @@ Q1 n n 0 0 qmod
             &circuit,
             &candidate,
             0.0,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             &[],
             NgspiceTruncationTolerances {
@@ -4428,11 +4289,7 @@ J1 n n 0 jmod
         let limit = Engine::jfet_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             false,
             NgspiceTruncationTolerances {
@@ -4496,11 +4353,7 @@ M1 n n 0 0 mmod W=10u L=1u
         let limit = Engine::mosfet_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4565,11 +4418,7 @@ M1 n n 0 0 mmod W=10u L=1u
         let direct = Engine::mosfet_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4717,11 +4566,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
         let limit = Engine::vdmos_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4781,11 +4626,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
             &circuit,
             &candidate,
             Some((0.01, 1e-6)),
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            TruncationStep::by_method(method, trap_order, dt, prev_dt),
             (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4801,11 +4642,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
             &circuit,
             &candidate,
             Some((0.01, 1e-6)),
-            TruncationStep {
-                method,
-                trap_order,
-                dt,
-            },
+            TruncationStep::by_method(method, trap_order, dt, prev_dt),
             (prev_dt, prev_prev_dt),
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -4856,11 +4693,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
                     let limit = Engine::mosfet_ngspice_truncation_limit(
                         &circuit,
                         &candidate,
-                        TruncationStep {
-                            method: IntegrationMethod::Gear2,
-                            trap_order: 2,
-                            dt: 1e-6,
-                        },
+                        TruncationStep::by_method(IntegrationMethod::Gear2, 2, 1e-6, 1e-6),
                         &history,
                         NgspiceTruncationTolerances {
                             reltol: 1e-6,
@@ -5049,11 +4882,7 @@ R2 b 0 1k
         let limit = Engine::runtime_veriloga_ngspice_truncation_limit(
             &circuit,
             None,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             dt,
             dt,
             NgspiceTruncationTolerances {
@@ -5167,11 +4996,7 @@ M2 d g s 0 NM W=17u L=2u
         let direct = Engine::mosfet_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -5187,11 +5012,7 @@ M2 d g s 0 NM W=17u L=2u
         let reused = Engine::mosfet_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -5307,11 +5128,7 @@ M1 d g s e n1 w=4u l=1u
         let limit = Engine::b3soi_ngspice_truncation_limit(
             &circuit,
             &candidate,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &history,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -5400,11 +5217,7 @@ M1 d g s 0 VTRUNC W=1 L=1u
             &circuit,
             &candidate,
             0.0,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &bjt_history,
             &[],
             &jfet_history,
@@ -5487,11 +5300,7 @@ VB b 0 -1
             &circuit,
             &candidate,
             0.0,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &bjt_history,
             &[],
             &jfet_history,
@@ -5566,11 +5375,7 @@ J1 d g s PS area=1
             &circuit,
             &candidate,
             0.0,
-            TruncationStep {
-                method: IntegrationMethod::Trapezoidal,
-                trap_order: 1,
-                dt,
-            },
+            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             &bjt_history,
             &[],
             &jfet_history,
