@@ -160,9 +160,8 @@ fn restarting_on_an_accepted_rc_step_keeps_the_interpolation_control() {
     let (later, _) = engine
         .run_tran_resume_with_abort(&deck, &checkpoint, STOP, max_step, &NoAbort)
         .unwrap();
-    // A checkpoint forces a landing, so the controller restarts its
-    // growth ramp. Check the seam and the same physical query on both
-    // meshes, without requiring identical intermediate step sizes.
+    // Check the seam and the same physical query even if a proposed
+    // step would have crossed the stop and needed a forced landing.
     let resumed = later.try_voltage_waveform_named("a").unwrap();
     assert_eq!(later.time[0], full.time[index]);
     assert_eq!(

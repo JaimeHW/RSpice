@@ -655,7 +655,7 @@ Transient state:
 | :--- | :--- |
 | `--tran-stop TIME` | Override the `.TRAN` stop time without editing the deck |
 | `--checkpoint FILE` | Save the transient integrator state when the run completes, or where `--tran-stop` interrupts it |
-| `--resume FILE` | Continue a transient from a checkpoint; the deck must be byte-identical to the one that wrote it. The resumed run repeats the uninterrupted run's steps exactly when the checkpoint falls on one of its time points. `--tran-stop` stops exactly at the time it is given, which need not be one of them, so the two runs can then differ by the integration error. A resume that runs past the deck's stop continues from the checkpoint with its own steps |
+| `--resume FILE` | Continue a transient from a checkpoint using the byte-identical deck |
 
 The analysis-mode, corner and HDL flags are described above. Command-line
 values override the deck's `.OPTIONS`, which override the configuration file;
@@ -846,6 +846,15 @@ files keep these names too. Resume inputs are reserved before anything is
 published, so results and reports cannot replace them even when a run fails. To
 renew a checkpoint in place, pass the same base to both `--resume` and
 `--checkpoint` with a separate result destination.
+
+When `--checkpoint` interrupts a run before the deck's stop, resuming preserves the
+original step sequence if the adaptive solver lands on `--tran-stop` naturally.
+If a proposed step would pass that time, the solver forces a landing before
+trying the longer step. The grid can then differ even when an uninterrupted
+run would have rejected the longer step and retried at the requested time.
+If a nearby breakpoint prevents a separate landing, the solver refuses the
+checkpoint before stepping past it. Extending past the deck's stop also
+uses a new step sequence.
 
 For XSPICE restarts, keep the same build, circuit, models and simulation
 settings. A supported event network restores the driver and node values,

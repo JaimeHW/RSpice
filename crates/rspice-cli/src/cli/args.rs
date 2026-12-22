@@ -587,13 +587,11 @@ pub struct RunArgs {
     #[arg(help_heading = "Storage and output")]
     pub checkpoint: Option<PathBuf>,
 
-    /// Resume a transient from a checkpoint written by --checkpoint; the
-    /// deck must be byte-identical to the one that wrote it. The resumed run
-    /// repeats the uninterrupted run's steps exactly when the checkpoint falls
-    /// on one of its time points. --tran-stop stops exactly at the time it is
-    /// given, which need not be one of them, so the two runs can then differ
-    /// by the integration error. A resume that runs past the deck's stop
-    /// continues from the checkpoint with its own steps
+    /// Resume a transient from --checkpoint using the byte-identical deck.
+    /// If the adaptive step lands on --tran-stop naturally, the continuation
+    /// keeps the original step sequence. If a trial would pass the stop,
+    /// the solver forces a landing and the following steps can differ.
+    /// Extending past the deck's stop also uses a new step sequence
     #[arg(long, value_name = "FILE")]
     #[arg(help_heading = "Storage and output")]
     pub resume: Option<PathBuf>,
