@@ -2594,7 +2594,7 @@ endmodule
 
     #[test]
     fn guarded_ddt_jacobians_reuse_the_hoisted_primal() {
-        use crate::jit::expr::NativeOp;
+        use crate::jit::expr::{FramedOperator, NativeOp};
         use crate::jit::plan_program::PlanProgram;
 
         for statement in [
@@ -2626,13 +2626,16 @@ endmodule
             assert_eq!(primals.len(), statement.matches("ddt(").count());
             let tangents: Vec<_> = instructions
                 .iter()
-                .filter(|instruction| matches!(instruction.op(), NativeOp::DdtDerivativeState(_)))
+                .filter_map(|instruction| match instruction.op() {
+                    NativeOp::FramedDerivative {
+                        operator: FramedOperator::Ddt,
+                        slot,
+                    } => Some((instruction, slot)),
+                    _ => None,
+                })
                 .collect();
             assert!(!tangents.is_empty());
-            for tangent in tangents {
-                let NativeOp::DdtDerivativeState(slot) = tangent.op() else {
-                    unreachable!()
-                };
+            for (tangent, slot) in tangents {
                 let primal = primals
                     .iter()
                     .find(|instruction| instruction.op() == NativeOp::DdtState(slot))
