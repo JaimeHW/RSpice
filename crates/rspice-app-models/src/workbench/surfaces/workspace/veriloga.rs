@@ -2,13 +2,16 @@
 //! the model is and the terminals it has, every parameter it declares, and
 //! its source. It has no card, so there is nothing to draw curves of until
 //! an instance gives it parameters.
+//!
+//! A compact model's terminals and parameters are its compiled device's; a
+//! behavioral module's are read from its source.
 
 use egui::Ui;
 
 use rspice_app_state::state::{GeneratedVerilogAModelDescriptor, generated_veriloga_devices};
 use rspice_app_state::veriloga_library::{
-    BuiltinVerilogAModel, builtin_parameter_meaning, builtin_parameter_range,
-    read_builtin_veriloga_model,
+    BuiltinVerilogAModel, ModuleInterface, builtin_parameter_meaning, builtin_parameter_range,
+    module_interface, module_parameter_range, read_builtin_veriloga_model,
 };
 
 use crate::ui::tokens::Tokens;
@@ -54,6 +57,81 @@ impl ReadSource {
     }
 }
 
+/// Where a model's terminals and parameters are stated.
+#[derive(Clone, Copy)]
+enum Declared {
+    Device(&'static GeneratedVerilogAModelDescriptor),
+    Module(&'static ModuleInterface),
+}
+
+impl Declared {
+    /// What `model` declares; None in a build made without the compact
+    /// models, for one of them.
+    fn of(model: &BuiltinVerilogAModel) -> Option<Self> {
+        generated_veriloga_devices()
+            .iter()
+            .find(|device| device.model_name == model.registry_name)
+            .map(Self::Device)
+            .or_else(|| module_interface(model).map(Self::Module))
+    }
+
+    fn terminals(self) -> String {
+        match self {
+            Self::Device(device) => {
+                let names = device.terminals.iter().map(|terminal| terminal.name);
+                names.collect::<Vec<_>>().join(", ")
+            }
+            Self::Module(module) => module.terminals.join(", "),
+        }
+    }
+
+    fn parameters(self) -> usize {
+        match self {
+            Self::Device(device) => device.parameters.len(),
+            Self::Module(module) => module.parameters.len(),
+        }
+    }
+
+    /// The table's row of the parameter at `index`.
+    fn row(self, index: usize) -> Option<Vec<Cell>> {
+        let computed =
+            || Cell::faint("worked out").hint("The model works it out from its other parameters.");
+        let said = |text: &str| match text.trim() {
+            "" => Cell::empty(),
+            text => Cell::text(text).secondary(),
+        };
+        Some(match self {
+            Self::Device(device) => {
+                let parameter = device.parameters.get(index)?;
+                vec![
+                    Cell::code(parameter.name),
+                    parameter
+                        .default
+                        .map_or_else(computed, |value| Cell::quantity(card::card_number(value))),
+                    said(&builtin_parameter_range(parameter)),
+                    said(parameter.units),
+                    said(builtin_parameter_meaning(device.model_name, parameter)),
+                ]
+            }
+            Self::Module(module) => {
+                let parameter = module.parameters.get(index)?;
+                let declared = parameter.declaration.as_ref();
+                let range = declared.and_then(|declared| declared.range.as_ref());
+                let text = |text: Option<&String>| said(text.map_or("", String::as_str));
+                vec![
+                    Cell::code(parameter.name.as_str()),
+                    parameter
+                        .default_display()
+                        .map_or_else(computed, Cell::quantity),
+                    said(&range.map(module_parameter_range).unwrap_or_default()),
+                    text(declared.and_then(|declared| declared.units.as_ref())),
+                    text(declared.and_then(|declared| declared.description.as_ref())),
+                ]
+            }
+        })
+    }
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -70,9 +148,7 @@ pub(super) fn show(
         Some(held) if held.model == model.registry_name => held,
         other => ReadSource::of(model, other.map_or(0, |other| other.revision + 1)),
     };
-    let device = generated_veriloga_devices()
-        .iter()
-        .find(|device| device.model_name == model.registry_name);
+    let declared = Declared::of(model);
 
     let placement = super::in_hand::placement(part, catalog, cx.model);
     let (mut place, mut copy) = (false, false);
@@ -92,14 +168,12 @@ pub(super) fn show(
         place = button.unavailable(refusal).show(ui).clicked();
     });
 
-    let terminals = device.map(|device| {
-        let names = device.terminals.iter().map(|terminal| terminal.name);
-        names.collect::<Vec<_>>().join(", ")
-    });
-    let mut facts = vec![
-        Fact::new("Revision", model.version),
-        Fact::new("Module", model.module),
-    ];
+    let terminals = declared.map(Declared::terminals);
+    let mut facts = Vec::new();
+    if let Some(version) = model.version {
+        facts.push(Fact::new("Revision", version));
+    }
+    facts.push(Fact::new("Module", model.module));
     if let Some(terminals) = terminals.as_deref() {
         facts.push(Fact::new("Terminals", terminals));
     }
@@ -114,8 +188,8 @@ pub(super) fn show(
     ui.add_space(10.0);
     cx.state.workspace.source = Some(source);
 
-    let parameters = device.map_or(&[][..], |device| device.parameters);
-    let views: &[DetailTab] = if parameters.is_empty() {
+    let parameters = declared.map_or(0, Declared::parameters);
+    let views: &[DetailTab] = if parameters == 0 {
         &[DetailTab::Text]
     } else {
         &[DetailTab::Parameters, DetailTab::Text]
@@ -123,7 +197,7 @@ pub(super) fn show(
     let tabs = views
         .iter()
         .map(|view| match view {
-            DetailTab::Parameters => StripTab::new("Parameters").count(parameters.len()),
+            DetailTab::Parameters => StripTab::new("Parameters").count(parameters),
             _ => StripTab::new("Text"),
         })
         .collect::<Vec<_>>();
@@ -141,9 +215,9 @@ pub(super) fn show(
         0.0,
         Tokens::get(ui.ctx()).color.bg_app,
     );
-    match (cx.state.workspace.tab, device) {
-        (DetailTab::Parameters, Some(device)) => {
-            parameter_table(ui, device, &mut cx.state.workspace.parameters);
+    match (cx.state.workspace.tab, declared) {
+        (DetailTab::Parameters, Some(declared)) => {
+            parameter_table(ui, declared, &mut cx.state.workspace.parameters);
         }
         _ => {
             if let Some(source) = cx.state.workspace.source.as_mut() {
@@ -173,7 +247,7 @@ pub(super) const COPY: &str = "Copy cell\u{2026}";
 
 /// Every parameter the model declares, in its source's order: its default,
 /// the values it takes, its unit and what it means.
-fn parameter_table(ui: &mut Ui, device: &GeneratedVerilogAModelDescriptor, state: &mut TableState) {
+fn parameter_table(ui: &mut Ui, declared: Declared, state: &mut TableState) {
     let columns = [
         Column::name("Parameter", 96.0),
         Column::number("Default", 76.0),
@@ -184,29 +258,10 @@ fn parameter_table(ui: &mut Ui, device: &GeneratedVerilogAModelDescriptor, state
     DataTable::new(
         "workbench.models.detail.veriloga.parameters",
         &columns,
-        device.parameters.len(),
+        declared.parameters(),
     )
     .state(state)
     .standard_rows()
     .max_height(ui.available_height())
-    .show(ui, |index| {
-        let Some(parameter) = device.parameters.get(index) else {
-            return Vec::new();
-        };
-        let said = |text: &str| match text.trim() {
-            "" => Cell::empty(),
-            text => Cell::text(text).secondary(),
-        };
-        vec![
-            Cell::code(parameter.name),
-            match parameter.default {
-                Some(value) => Cell::quantity(card::card_number(value)),
-                None => Cell::faint("worked out")
-                    .hint("The model works it out from its other parameters."),
-            },
-            said(&builtin_parameter_range(parameter)),
-            said(parameter.units),
-            said(builtin_parameter_meaning(device.model_name, parameter)),
-        ]
-    });
+    .show(ui, |index| declared.row(index).unwrap_or_default());
 }

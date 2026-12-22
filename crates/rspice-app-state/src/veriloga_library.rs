@@ -1,14 +1,23 @@
 //! The built-in Verilog-A model library: which models ship, by device class
-//! and revision, and the source text each is generated from.
+//! and revision, and the source text each is compiled from.
 //!
 //! The Library page shows this as a read-only library. The sources themselves
 //! are embedded by this crate's build script from `models/veriloga`.
+//!
+//! A compact model is an instance of a device compiled into the engine. A
+//! behavioral module is a functional part, which the engine compiles from its
+//! source when a deck places it.
 
 use std::collections::BTreeMap;
 
 use rspice_core::device::veriloga_builtins::GeneratedVerilogAParameterDescriptor;
+use rspice_design::schematic::functional_catalog::{FunctionalPartDescriptor, functional_parts};
 
 use crate::state::workspace::{ImportClosure, resolve_veriloga_import};
+
+mod module_interface;
+
+pub use module_interface::{ModuleInterface, module_interface, module_parameter_range};
 
 include!(concat!(env!("OUT_DIR"), "/veriloga_sources.rs"));
 
@@ -21,25 +30,10 @@ pub fn builtin_parameter_range(parameter: &GeneratedVerilogAParameterDescriptor)
     use crate::workbench::app_state::parts_index::card_number;
     use std::fmt::Write;
     let mut range = if parameter.interval_clauses.is_empty() {
-        let mut text = String::new();
-        if let Some(lower) = parameter.minimum {
-            text.push_str(match (lower.exclusive, parameter.maximum.is_some()) {
-                (true, _) => "above ",
-                (false, false) => "at least ",
-                (false, true) => "",
-            });
-            text.push_str(&card_number(lower.value));
-        }
-        if let Some(upper) = parameter.maximum {
-            text.push_str(match (upper.exclusive, parameter.minimum.is_some()) {
-                (true, true) => " to below ",
-                (false, true) => " to ",
-                (true, false) => "below ",
-                (false, false) => "at most ",
-            });
-            text.push_str(&card_number(upper.value));
-        }
-        text
+        interval_in_words(
+            (parameter.minimum).map(|lower| (card_number(lower.value), lower.exclusive)),
+            (parameter.maximum).map(|upper| (card_number(upper.value), upper.exclusive)),
+        )
     } else {
         parameter.interval_clauses.to_owned()
     };
@@ -50,6 +44,30 @@ pub fn builtin_parameter_range(parameter: &GeneratedVerilogAParameterDescriptor)
         let _ = write!(range, "exclude {}", card_number(value));
     }
     range
+}
+
+/// The values between two bounds in words, each bound its text and whether
+/// the bound itself is refused. Empty with no bound at all.
+fn interval_in_words(lower: Option<(String, bool)>, upper: Option<(String, bool)>) -> String {
+    let mut text = String::new();
+    if let Some((bound, exclusive)) = &lower {
+        text.push_str(match (exclusive, upper.is_some()) {
+            (true, _) => "above ",
+            (false, false) => "at least ",
+            (false, true) => "",
+        });
+        text.push_str(bound);
+    }
+    if let Some((bound, exclusive)) = &upper {
+        text.push_str(match (exclusive, lower.is_some()) {
+            (true, true) => " to below ",
+            (false, true) => " to ",
+            (true, false) => "below ",
+            (false, false) => "at most ",
+        });
+        text.push_str(bound);
+    }
+    text
 }
 
 /// The generated EKV device runs the source equations directly. A MOS card
@@ -76,6 +94,7 @@ pub enum BuiltinVerilogAClass {
     Hemt,
     DiodeEsd,
     Passive,
+    Behavioral,
 }
 
 impl BuiltinVerilogAClass {
@@ -91,6 +110,7 @@ impl BuiltinVerilogAClass {
             Self::Hemt => "HEMT",
             Self::DiodeEsd => "Diode and ESD",
             Self::Passive => "Passive",
+            Self::Behavioral => "Behavioral",
         }
     }
 }
@@ -98,13 +118,15 @@ impl BuiltinVerilogAClass {
 /// One model the library holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinVerilogAModel {
-    /// The engine's registry name, the model's identity.
+    /// The name the engine knows it by, the model's identity: a compact
+    /// model's registry name, or the name a deck places a module by.
     pub registry_name: &'static str,
     /// What the library calls it.
     pub name: &'static str,
     pub class: BuiltinVerilogAClass,
-    /// The released revision of the model code.
-    pub version: &'static str,
+    /// The released revision of the model code; None for a module RSpice
+    /// wrote, which has no release of its own.
+    pub version: Option<&'static str>,
     pub summary: &'static str,
     /// The module the source declares.
     pub module: &'static str,
@@ -129,11 +151,42 @@ const fn entry(
         registry_name,
         name,
         class,
-        version,
+        version: Some(version),
         summary,
         module,
         root,
         ngspice_branch,
+    }
+}
+
+/// A module the engine compiles when a deck places it.
+const fn behavioral(
+    registry_name: &'static str,
+    name: &'static str,
+    summary: &'static str,
+    module: &'static str,
+    root: &'static str,
+) -> BuiltinVerilogAModel {
+    BuiltinVerilogAModel {
+        registry_name,
+        name,
+        class: BuiltinVerilogAClass::Behavioral,
+        version: None,
+        summary,
+        module,
+        root,
+        ngspice_branch: false,
+    }
+}
+
+impl BuiltinVerilogAModel {
+    /// The functional part that places the model; None for a compact model,
+    /// which is placed as its compiled device.
+    #[must_use]
+    pub fn functional_part(&self) -> Option<&'static FunctionalPartDescriptor> {
+        functional_parts()
+            .iter()
+            .find(|part| part.module().is_some() && part.subcircuit == self.registry_name)
     }
 }
 
@@ -739,6 +792,27 @@ pub const BUILTIN_VERILOGA_MODELS: &[BuiltinVerilogAModel] = &[
         "cmc/MOSVAR140/mosvar.va",
         false,
     ),
+    behavioral(
+        "RSPICE_FN_ANALOG_MUX",
+        "Analog Multiplexer",
+        "Four switches onto one line",
+        "analog_mux",
+        "behavioral/analog_mux/analog_mux.va",
+    ),
+    behavioral(
+        "RSPICE_FN_PHASE_VCO",
+        "Phase-Domain VCO",
+        "Oscillator phase and phase noise for loop analysis",
+        "phase_vco",
+        "behavioral/phase_vco/phase_vco.va",
+    ),
+    behavioral(
+        "RSPICE_FN_ZFILTER",
+        "Sampled Filter",
+        "Second-order z-domain filter",
+        "zfilter",
+        "behavioral/zfilter/zfilter.va",
+    ),
 ];
 
 /// The model the engine knows by `registry_name`.
@@ -827,8 +901,16 @@ mod tests {
         .unwrap_or_else(|error| panic!("{relative}: {error}"))
     }
 
-    /// The generated catalog is the census of what the engine ships: every
-    /// model it lists has a row here, and no row names anything else.
+    /// The rows of the compact models, each compiled into the engine.
+    fn compact_models() -> impl Iterator<Item = &'static BuiltinVerilogAModel> {
+        BUILTIN_VERILOGA_MODELS
+            .iter()
+            .filter(|model| model.functional_part().is_none())
+    }
+
+    /// The generated catalog is the census of the compact models the engine
+    /// ships: every model it lists has a row here, and no row names anything
+    /// else.
     #[test]
     fn the_library_holds_exactly_the_models_the_engine_ships() {
         let readme = repository_file("crates/rspice-veriloga-models/README.md");
@@ -837,19 +919,36 @@ mod tests {
             .filter_map(|line| line.strip_prefix("| `")?.split('`').next())
             .filter(|name| !name.starts_with("veriloga-"))
             .collect::<std::collections::BTreeSet<_>>();
-        let listed = BUILTIN_VERILOGA_MODELS
-            .iter()
+        let listed = compact_models()
             .map(|model| model.registry_name)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(shipped, listed);
-        assert_eq!(listed.len(), BUILTIN_VERILOGA_MODELS.len());
+        assert_eq!(listed.len(), compact_models().count());
     }
 
-    /// Every row names a root the profile pairs with its module.
+    /// Every module the engine compiles for a deck that names it has a row,
+    /// which reads the same source and is called what its part is.
+    #[test]
+    fn every_library_module_has_a_row() {
+        for shipped in rspice_core::builtin_lib::LIBRARY_MODULES {
+            let model = builtin_veriloga_model(shipped.name)
+                .unwrap_or_else(|| panic!("{} has no row", shipped.name));
+            assert_eq!((model.module, model.root), (shipped.module, shipped.path));
+            assert_eq!(
+                builtin_veriloga_source(model.root).as_deref(),
+                Some(shipped.source)
+            );
+            let part = model.functional_part().expect("a functional part");
+            assert_eq!(model.name, part.display_name);
+            assert_eq!(model.class, BuiltinVerilogAClass::Behavioral);
+        }
+    }
+
+    /// Every compact model names a root the profile pairs with its module.
     #[test]
     fn every_model_names_the_root_its_generated_code_came_from() {
         let profile = repository_file("models/veriloga/.rspice-veriloga-profile");
-        for model in BUILTIN_VERILOGA_MODELS {
+        for model in compact_models() {
             let pair = format!("namespace {}::{}=", model.root, model.module);
             assert!(
                 profile.lines().any(|line| line.starts_with(&pair)),

@@ -748,7 +748,8 @@ fn a_builtin_model_copied_from_the_library_page_compiles_and_places() {
             .iter()
             .find(|model| model.name == name)
             .expect("a built-in model");
-        format!("{}, {}", model.name, model.version)
+        let version = model.version.expect("a released model");
+        format!("{}, {version}", model.name)
     };
     user.click("Verilog-A models, Read-only");
     assert!(

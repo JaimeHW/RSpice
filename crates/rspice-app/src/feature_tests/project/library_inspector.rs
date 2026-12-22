@@ -84,7 +84,7 @@ fn the_open_built_in_library_is_what_the_inspector_describes() {
         "Module",
         model.module,
         "Version",
-        model.version,
+        model.version.expect("a released model"),
         "Access",
         "read-only",
     ] {

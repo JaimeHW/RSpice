@@ -139,7 +139,7 @@ fn matches_filter(model: &BuiltinVerilogAModel, query: &str) -> bool {
             model.module,
             model.summary,
             model.class.label(),
-            model.version,
+            model.version.unwrap_or_default(),
         ]
         .iter()
         .any(|field| field.to_ascii_lowercase().contains(query))

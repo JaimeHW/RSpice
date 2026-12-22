@@ -30,7 +30,9 @@ fn builtin_model_selection(ui: &mut Ui, model: Option<&BuiltinVerilogAModel>) {
     section_header(ui, "Selection", None);
     if let Some(model) = model {
         property_row(ui, "Module", model.module);
-        property_row(ui, "Version", model.version);
+        if let Some(version) = model.version {
+            property_row(ui, "Version", version);
+        }
         property_row_wrapped(ui, "Summary", model.summary);
     }
     property_row(ui, "Access", "read-only");

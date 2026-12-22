@@ -1,6 +1,7 @@
 //! The Verilog-A models RSpice is built with, as parts of the RSpice
-//! library. A model is placed as an instance of the device compiled from
-//! its source, so no card names it and a run looks it up in no file.
+//! library. A compact model is placed as an instance of the device compiled
+//! from its source, so no card names it and a run looks it up in no file. A
+//! behavioral module is placed as the functional part it is.
 
 use std::collections::BTreeMap;
 
@@ -10,39 +11,54 @@ use crate::veriloga_library::{
     BUILTIN_VERILOGA_MODELS, BuiltinVerilogAClass, BuiltinVerilogAModel, builtin_veriloga_model,
 };
 
-use super::{DeviceClass, PartForm, PartRow, PartUser, RSPICE_LIBRARY, SourceKey};
+use super::users::BuiltInPlacements;
+use super::{DeviceClass, PartForm, PartRow, RSPICE_LIBRARY, SourceKey};
 
 /// Every Verilog-A model RSpice is built with, each with its placements in
-/// `placed`, in the order the models library shows them.
-pub(super) fn parts(placed: &BTreeMap<String, Vec<PartUser>>) -> impl Iterator<Item = PartRow> {
-    BUILTIN_VERILOGA_MODELS.iter().map(|model| PartRow {
-        key: format!("rspice\u{1f}veriloga\u{1f}{}", model.registry_name),
-        name: model.name.to_owned(),
-        card: model.registry_name.to_owned(),
-        bins: 1,
-        library: None,
-        source: SourceKey::RSpiceLibrary,
-        source_name: RSPICE_LIBRARY.to_owned(),
-        form: PartForm::VerilogA,
-        class: DeviceClass::VerilogA,
-        kind: format!("{} (Verilog-A)", model.summary),
-        description: format!("Revision {}, module {}", model.version, model.module),
-        section: None,
-        path: None,
-        site: None,
-        line: None,
-        text: None,
-        also_in: Vec::new(),
-        runs: true,
-        read: true,
-        used_by: placed.get(model.registry_name).cloned().unwrap_or_default(),
-        datasheet: Default::default(),
-        ratings: Vec::new(),
-        keywords: keywords(model.class),
-        functional: None,
-        older: Vec::new(),
-        in_folder: None,
-        helper: false,
+/// `placed`, in the order the models library shows them. A model file whose
+/// definition of a module's name is in `first_source` is run in its place.
+pub(super) fn parts(
+    placed: &BuiltInPlacements,
+    first_source: &BTreeMap<String, String>,
+) -> impl Iterator<Item = PartRow> {
+    BUILTIN_VERILOGA_MODELS.iter().map(|model| {
+        let functional = model.functional_part();
+        let users = match functional {
+            Some(_) => &placed.functional,
+            None => &placed.veriloga,
+        };
+        PartRow {
+            key: format!("rspice\u{1f}veriloga\u{1f}{}", model.registry_name),
+            name: model.name.to_owned(),
+            card: model.registry_name.to_owned(),
+            bins: 1,
+            library: None,
+            source: SourceKey::RSpiceLibrary,
+            source_name: RSPICE_LIBRARY.to_owned(),
+            form: PartForm::VerilogA,
+            class: DeviceClass::VerilogA,
+            kind: format!("{} (Verilog-A)", model.summary),
+            description: match model.version {
+                Some(version) => format!("Revision {version}, module {}", model.module),
+                None => format!("Module {}", model.module),
+            },
+            section: None,
+            path: None,
+            site: None,
+            line: None,
+            text: None,
+            also_in: Vec::new(),
+            runs: functional.is_none() || !first_source.contains_key(model.registry_name),
+            read: true,
+            used_by: users.get(model.registry_name).cloned().unwrap_or_default(),
+            datasheet: Default::default(),
+            ratings: Vec::new(),
+            keywords: functional.map_or_else(|| keywords(model.class), |part| part.keywords),
+            functional,
+            older: Vec::new(),
+            in_folder: None,
+            helper: false,
+        }
     })
 }
 
@@ -63,11 +79,12 @@ const fn keywords(class: BuiltinVerilogAClass) -> &'static [&'static str] {
         BuiltinVerilogAClass::Hemt => &["verilog-a", "compact model", "hemt", "gan", "fet"],
         BuiltinVerilogAClass::DiodeEsd => &["verilog-a", "compact model", "diode", "esd"],
         BuiltinVerilogAClass::Passive => &["verilog-a", "compact model", "passive"],
+        BuiltinVerilogAClass::Behavioral => &["verilog-a", "behavioral"],
     }
 }
 
-/// What placing `model` puts on the sheet, or why this build cannot place
-/// it.
+/// What placing `model`, a compact model, puts on the sheet, or why this
+/// build cannot place it.
 pub(super) fn placement(model: &BuiltinVerilogAModel) -> Result<PartPlacement, String> {
     let device = generated_veriloga_devices()
         .iter()

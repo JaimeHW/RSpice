@@ -992,7 +992,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         })
         .collect::<Vec<_>>();
     library.extend(generic);
-    library.extend(veriloga::parts(&placed.veriloga));
+    library.extend(veriloga::parts(&placed, first_source));
     catalog.sources.push(SourceRow {
         key: SourceKey::RSpiceLibrary,
         name: RSPICE_LIBRARY.to_owned(),
@@ -1008,8 +1008,11 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
             .to_owned(),
         used: library.iter().map(|part| part.used_by.len()).sum(),
     });
-    // No run looks a Verilog-A model up by name, so no file defines it too.
-    for part in (library.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
+    // No run looks a compact Verilog-A model up by name, so no file defines
+    // it too.
+    for part in (library.iter_mut())
+        .filter(|part| part.form != PartForm::VerilogA || part.functional.is_some())
+    {
         part.also_in = also_in(&listing.definitions, part);
     }
     Arc::make_mut(&mut catalog.parts).extend(library);
@@ -1101,9 +1104,9 @@ fn listing(model: &Model) -> Listing {
     }
     // The RSpice library's names: the functional parts, then each bare
     // device.
-    for (part, _) in functional_library_parts() {
+    for part in crate::state::functional_parts() {
         definitions
-            .entry(part.name.to_ascii_uppercase())
+            .entry(part.subcircuit.to_ascii_uppercase())
             .or_default()
             .push(RSPICE_LIBRARY.to_owned());
     }

@@ -932,11 +932,11 @@ fn builtin_cell_column(
             .max_height(body)
             .show(ui, |row| {
                 let model = shown[row];
-                vec![
-                    Entry::text(model.name)
-                        .suffix(model.version)
-                        .hint(format!("{} (module {})", model.summary, model.module)),
-                ]
+                let name = match model.version {
+                    Some(version) => Entry::text(model.name).suffix(version),
+                    None => Entry::text(model.name),
+                };
+                vec![name.hint(format!("{} (module {})", model.summary, model.module))]
             })
     });
     answer_moves(browser, BrowserColumn::Cell, &response);
