@@ -233,6 +233,21 @@ jobs:
             ${{ runner.temp }}/core-engine-history.*
             ${{ runner.temp }}/core-engine-20261220
           if-no-files-found: error
+
+  test-linux-release:
+    name: Test process kits & corpora (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        id: toolchain
+        with:
+          cache: test-linux-release
       - name: Vendored GF180 process kit
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
@@ -1391,6 +1406,7 @@ jobs:
       - format-features
       - clippy
       - test-linux
+      - test-linux-release
       - test-linux-veriloga
       - test-libraries
       - test-ui

@@ -608,7 +608,7 @@ class CiConfigurationTests(unittest.TestCase):
                 self.assertIn("!cancelled()", step["if"])
                 self.assertNotIn("continue-on-error", step)
         for key, prerequisite, labels in (
-            ("test-linux", "toolchain", ["Oracle-free corpora"]),
+            ("test-linux-release", "toolchain", ["Oracle-free corpora"]),
             ("test-ui", "toolchain", ["Test generated Verilog-A GUI"]),
             ("wasm-ui-size", "workbench", ["Qualify browser engine", "Qualify browser cancellation"]),
         ):

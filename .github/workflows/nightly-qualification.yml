@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: test-linux
+          cache: test-linux-release
           save: false
       - name: Core library units (release)
         # The workspace's tests run on every push, in debug (ci.yml). What
@@ -170,7 +170,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: test-linux
+          cache: test-linux-release
           save: false
       - uses: ./.github/actions/corpus
 
@@ -394,7 +394,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: test-linux
+          cache: test-linux-release
           save: false
       - name: Corpus golden gates on every generated model
         # The four correctness gates: finite evaluation at every probe point,
