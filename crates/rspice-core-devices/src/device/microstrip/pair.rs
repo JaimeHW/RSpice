@@ -1,0 +1,339 @@
+//! Two strips side by side, by their even and odd modes.
+
+use super::line::{
+    attenuation, getsinger, hammerstad_ab, hammerstad_er, hammerstad_zl, kirschning_er,
+    kirschning_zl,
+};
+use super::{Dispersion, Medium, StaticFormulas, Substrate, Wave, Z0, cubic, quadr, sqr};
+use std::f64::consts::{E, FRAC_1_PI, PI};
+
+/// Two equal strips on a substrate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoupledMicrostrip {
+    substrate: Substrate,
+    width: f64,
+    gap: f64,
+    dispersion: Dispersion,
+    /// The even and the odd mode at low frequency.
+    low: [Medium; 2],
+}
+
+impl CoupledMicrostrip {
+    pub fn new(
+        substrate: Substrate,
+        width: f64,
+        gap: f64,
+        formulas: StaticFormulas,
+        dispersion: Dispersion,
+    ) -> Self {
+        let (h, t, er) = (
+            substrate.height,
+            substrate.metal_thickness,
+            substrate.permittivity,
+        );
+        let low = match formulas {
+            StaticFormulas::KirschningJansen => kirschning(width, h, gap, t, er),
+            _ => hammerstad(width / h, gap / h, er),
+        };
+        Self {
+            substrate,
+            width,
+            gap,
+            dispersion,
+            low,
+        }
+    }
+
+    /// The even and the odd mode's impedance at low frequency, in ohms.
+    pub fn low_impedances(&self) -> [f64; 2] {
+        self.low.map(|medium| medium.impedance)
+    }
+
+    /// The frequency its formulas reach.
+    pub fn highest_frequency_hz(&self) -> f64 {
+        self.substrate.highest_frequency_hz()
+    }
+
+    /// The even and the odd mode's wave.
+    pub fn waves(&self, frequency: f64) -> [Wave; 2] {
+        let [even, odd] = self.low;
+        let at = match self.dispersion {
+            Dispersion::Getsinger => self.getsinger(frequency),
+            _ => self.kirschning(frequency),
+        };
+        let loss = |medium: Medium, other: Medium| {
+            attenuation(
+                &self.substrate,
+                self.width,
+                [medium.impedance, other.impedance],
+                medium.permittivity,
+                frequency,
+            )
+        };
+        [
+            at[0].or(even).wave(loss(even, odd), frequency),
+            at[1].or(odd).wave(loss(odd, even), frequency),
+        ]
+    }
+
+    /// Getsinger's dispersion of a mode as of a strip carrying all of it.
+    fn getsinger(&self, frequency: f64) -> [Medium; 2] {
+        let (h, er) = (self.substrate.height, self.substrate.permittivity);
+        [(self.low[0], 0.5), (self.low[1], 2.0)].map(|(low, share)| {
+            let whole = Medium {
+                impedance: low.impedance * share,
+                ..low
+            };
+            let at = getsinger(h, er, whole, frequency);
+            Medium {
+                impedance: at.impedance / share,
+                ..at
+            }
+        })
+    }
+
+    // 0.6366 is a published coefficient, not a rounded 2/π.
+    #[allow(clippy::approx_constant)]
+    fn kirschning(&self, frequency: f64) -> [Medium; 2] {
+        let (h, t, er) = (
+            self.substrate.height,
+            self.substrate.metal_thickness,
+            self.substrate.permittivity,
+        );
+        let (w, [even, odd]) = (self.width, self.low);
+        let (u, g) = (w / h, self.gap / h);
+        let (ue, uo) = if t > 0.0 {
+            let b = if u < 0.1592 { 2.0 * PI * w } else { h };
+            let dw = t * (1.0 + (2.0 * b / t).ln()) / PI;
+            let dt = t / (er * g);
+            (
+                (w + dw * (1.0 - 0.5 * (-0.69 * dw / dt).exp())) / h,
+                (w + dw * (1.0 - 0.5 * (-0.69 * dw / dt).exp())) / h + dt / h,
+            )
+        } else {
+            (u, u)
+        };
+
+        let fnorm = frequency * h * 1.0e-6;
+
+        let p1 = 0.27488 * (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * ue
+            - 0.065683 * (-8.7513 * ue).exp();
+        let p2 = 0.33622 * (1.0 - (-0.03442 * er).exp());
+        let p3 = 0.0363 * (-4.6 * ue).exp() * (1.0 - (-(fnorm / 38.7).powf(4.97)).exp());
+        let p4 = 1.0 + 2.751 * (1.0 - (-(er / 15.916).powf(8.0)).exp());
+        let p5 = 0.334 * (-3.3 * cubic(er / 15.0)).exp() + 0.746;
+        let p6 = p5 * (-(fnorm / 18.0).powf(0.368)).exp();
+        let p7 =
+            1.0 + 4.069 * p6 * g.powf(0.479) * (-1.347 * g.powf(0.595) - 0.17 * g.powf(2.5)).exp();
+        let fe = p1 * p2 * ((p3 * p4 + 0.1844 * p7) * fnorm).powf(1.5763);
+        let er_even = er - (er - even.permittivity) / (1.0 + fe);
+
+        let p1 = 0.27488 * (0.6315 + 0.525 / (1.0 + 0.0157 * fnorm).powf(20.0)) * uo
+            - 0.065683 * (-8.7513 * uo).exp();
+        let p3 = 0.0363 * (-4.6 * uo).exp() * (1.0 - (-(fnorm / 38.7).powf(4.97)).exp());
+        let p8 = 0.7168 * (1.0 + 1.076 / (1.0 + 0.0576 * (er - 1.0)));
+        let p9 = p8
+            - 0.7913
+                * (1.0 - (-(fnorm / 20.0).powf(1.424)).exp())
+                * (2.481 * (er / 8.0).powf(0.946)).atan();
+        let p10 = 0.242 * (er - 1.0).powf(0.55);
+        let p11 =
+            0.6366 * ((-0.3401 * fnorm).exp() - 1.0) * (1.263 * (uo / 3.0).powf(1.629)).atan();
+        let p12 = p9 + (1.0 - p9) / (1.0 + 1.183 * uo.powf(1.376));
+        let p13 = 1.695 * p10 / (0.414 + 1.605 * p10);
+        let p14 = 0.8928 + 0.1072 * (1.0 - (-0.42 * (fnorm / 20.0).powf(3.215)).exp());
+        let p15 = (1.0 - 0.8928 * (1.0 + p11) * (-p13 * g.powf(1.092)).exp() * p12 / p14).abs();
+        let fo = p1 * p2 * ((p3 * p4 + 0.1844) * fnorm * p15).powf(1.5763);
+        let er_odd = er - (er - odd.permittivity) / (1.0 + fo);
+
+        let q11 = 0.893 * (1.0 - 0.3 / (1.0 + 0.7 * (er - 1.0)));
+        let mut tn = (fnorm / 20.0).powf(4.91);
+        let q12 = 2.121 * tn / (1.0 + q11 * tn) * (-2.87 * g).exp() * g.powf(0.902);
+        let q13 = 1.0 + 0.038 * (er / 8.0).powf(5.1);
+        tn = quadr(er / 15.0);
+        let q14 = 1.0 + 1.203 * tn / (1.0 + tn);
+        let q15 = 1.887 * (-1.5 * g.powf(0.84)).exp() * g.powf(q14)
+            / (1.0
+                + 0.41 * (fnorm / 15.0).powf(3.0) * u.powf(2.0 / q13)
+                    / (0.125 + u.powf(1.626 / q13)));
+        let q16 = q15 * (1.0 + 9.0 / (1.0 + 0.403 * sqr(er - 1.0)));
+        let q17 = 0.394
+            * (1.0 - (-1.47 * (u / 7.0).powf(0.672)).exp())
+            * (1.0 - (-4.25 * (fnorm / 20.0).powf(1.87)).exp());
+        let q18 =
+            0.61 * (1.0 - (-2.31 * (u / 8.0).powf(1.593)).exp()) / (1.0 + 6.544 * g.powf(4.17));
+        let q19 = 0.21 * quadr(g)
+            / (1.0 + 0.18 * g.powf(4.9))
+            / (1.0 + 0.1 * sqr(u))
+            / (1.0 + (fnorm / 24.0).powf(3.0));
+        let q20 = q19 * (0.09 + 1.0 / (1.0 + 0.1 * (er - 1.0).powf(2.7)));
+        tn = u.powf(2.5);
+        let q21 =
+            (1.0 - 42.54 * g.powf(0.133) * (-0.812 * g).exp() * tn / (1.0 + 0.033 * tn)).abs();
+
+        let er_eff_freq = kirschning_er(u, fnorm, er, even.permittivity);
+        let (q0, _) = kirschning_zl(u, fnorm, er, even, er_eff_freq);
+        let re = (fnorm / 28.843).powf(12.0);
+        let qe = 0.016 + (0.0514 * er * q21).powf(4.524);
+        let pe = 4.766 * (-3.228 * u.powf(0.641)).exp();
+        tn = (er - 1.0).powf(6.0);
+        let de = 5.086 * qe * re / (0.3838 + 0.386 * qe) * (-22.2 * u.powf(1.92)).exp()
+            / (1.0 + 1.2992 * re)
+            * tn
+            / (1.0 + 10.0 * tn);
+        let ce = 1.0
+            + 1.275
+                * (1.0 - (-0.004625 * pe * er.powf(1.674) * (fnorm / 18.365).powf(2.745)).exp())
+            - q12
+            + q16
+            - q17
+            + q18
+            + q20;
+        let ze = even.impedance
+            * ((0.9408 * er_eff_freq.powf(ce) - 0.9603)
+                / ((0.9408 - de) * even.permittivity.powf(ce) - 0.9603))
+                .powf(q0);
+
+        let er_eff_freq = kirschning_er(u, fnorm, er, odd.permittivity);
+        let (_, zl_freq) = kirschning_zl(u, fnorm, er, odd, er_eff_freq);
+        let q29 = 15.16 / (1.0 + 0.196 * sqr(er - 1.0));
+        tn = sqr(er - 1.0);
+        let q25 = 0.3 * sqr(fnorm) / (10.0 + sqr(fnorm)) * (1.0 + 2.333 * tn / (5.0 + tn));
+        tn = ((er - 1.0) / 13.0).powf(12.0);
+        let q26 = 30.0 - 22.2 * tn / (1.0 + 3.0 * tn) - q29;
+        tn = (er - 1.0).powf(1.5);
+        let q27 = 0.4 * g.powf(0.84) * (1.0 + 2.5 * tn / (5.0 + tn));
+        tn = (er - 1.0).powf(3.0);
+        let q28 = 0.149 * tn / (94.5 + 0.038 * tn);
+        let q22 = 0.925 * (fnorm / q26).powf(1.536) / (1.0 + 0.3 * (fnorm / 30.0).powf(1.536));
+        let q23 = 1.0
+            + 0.005 * fnorm * q27
+                / (1.0 + 0.812 * (fnorm / 15.0).powf(1.9))
+                / (1.0 + 0.025 * sqr(u));
+        tn = u.powf(0.894);
+        let q24 = 2.506 * q28 * tn / (3.575 + tn) * (((1.0 + 1.3 * u) * fnorm / 99.25).powf(4.29));
+        let zo = zl_freq
+            + (odd.impedance * (er_odd / odd.permittivity).powf(q22) - zl_freq * q23)
+                / (1.0 + q24 + (0.46 * g).powf(2.2) * q25);
+        [
+            Medium {
+                impedance: ze,
+                permittivity: er_even,
+            },
+            Medium {
+                impedance: zo,
+                permittivity: er_odd,
+            },
+        ]
+    }
+}
+
+fn hammerstad(u: f64, g: f64, er: f64) -> [Medium; 2] {
+    let m = 0.2175
+        + (4.113 + (20.36 / g).powf(6.0)).powf(-0.251)
+        + (g.powf(10.0) / (1.0 + (g / 13.8).powf(10.0))).ln() / 323.0;
+    let alpha = 0.5 * (-g).exp();
+    let psi = 1.0 + g / 1.45 + g.powf(2.09) / 3.95;
+    let phi = 0.8645 * u.powf(0.172);
+    let pe = phi / (psi * (alpha * u.powf(m) + (1.0 - alpha) * u.powf(-m)));
+
+    let n = (1.0 / 17.7 + (-6.424 - 0.76 * g.ln() - (g / 0.23).powf(5.0)).exp())
+        * ((10.0 + 68.3 * sqr(g)) / (1.0 + 32.5 * g.powf(3.093))).ln();
+    let beta = 0.2306
+        + (g.powf(10.0) / (1.0 + (g / 3.73).powf(10.0))).ln() / 301.8
+        + (1.0 + 0.646 * g.powf(1.175)).ln() / 5.3;
+    let theta = 1.729 + 1.175 * (1.0 + 0.627 / (g + 0.327 * g.powf(2.17))).ln();
+    let po = pe - theta / psi * (beta * u.powf(-n) * u.ln()).exp();
+
+    let r = 1.0 + 0.15 * (1.0 - (1.0 - sqr(er - 1.0) / 8.2).exp() / (1.0 + g.powf(-6.0)));
+    let fo1 =
+        1.0 - (-0.179 * g.powf(0.15) - 0.328 * g.powf(r) / (E + (g / 7.0).powf(2.8)).ln()).exp();
+    let q = (-1.366 - g).exp();
+    let p = (-0.745 * g.powf(0.295)).exp() / g.powf(0.68).cosh();
+    let fo = fo1 * (p * u.ln() + q * (PI * u.log10()).sin()).exp();
+
+    let mu = g * (-g).exp() + u * (20.0 + sqr(g)) / (10.0 + sqr(g));
+    let (a_mu, b_mu) = hammerstad_ab(mu, er);
+    let fe = (1.0 + 10.0 / mu).powf(-a_mu * b_mu);
+    let (a_u, b_u) = hammerstad_ab(u, er);
+    let fo = fo * (1.0 + 10.0 / u).powf(-a_u * b_u);
+
+    let er_even = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * fe;
+    let er_odd = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * fo;
+
+    let er_eff = hammerstad_er(u, er, a_u, b_u);
+    let zl1 = hammerstad_zl(u) / er_eff.sqrt();
+    let ze = zl1 / (1.0 - zl1 * pe / Z0);
+    let zo = zl1 / (1.0 - zl1 * po / Z0);
+    [
+        Medium {
+            impedance: ze,
+            permittivity: er_even,
+        },
+        Medium {
+            impedance: zo,
+            permittivity: er_odd,
+        },
+    ]
+}
+
+fn kirschning(w: f64, h: f64, s: f64, t: f64, er: f64) -> [Medium; 2] {
+    let (u, g) = (w / h, s / h);
+    let mut ue = u;
+    let mut uo = u;
+    if t != 0.0 && s > 10.0 * (2.0 * t) {
+        let mut dw = 0.0;
+        if u >= FRAC_1_PI / 2.0 && FRAC_1_PI / 2.0 > 2.0 * t / h {
+            dw = t * (1.0 + (2.0 * h / t).ln()) / PI;
+        } else if w > 2.0 * t {
+            dw = t * (1.0 + (4.0 * PI * w / t).ln()) / PI;
+        }
+        let dt = 2.0 * t * h / s / er;
+        let we = w + dw * (1.0 - 0.5 * (-0.69 * dw / dt).exp());
+        let wo = we + dt;
+        ue = we / h;
+        uo = wo / h;
+    }
+
+    let v = ue * (20.0 + sqr(g)) / (10.0 + sqr(g)) + g * (-g).exp();
+    let (ae, be) = hammerstad_ab(v, er);
+    let er_even = hammerstad_er(v, er, ae, be);
+
+    let (a, b) = hammerstad_ab(uo, er);
+    let er_eff = hammerstad_er(uo, er, a, b);
+    let d = 0.593 + 0.694 * (-0.562 * uo).exp();
+    let bo = 0.747 * er / (0.15 + er);
+    let co = bo - (bo - 0.207) * (-0.414 * uo).exp();
+    let ao = 0.7287 * (er_eff - (er + 1.0) / 2.0) * (1.0 - (-0.179 * uo).exp());
+    let er_odd = ((er + 1.0) / 2.0 + ao - er_eff) * (-co * g.powf(d)).exp() + er_eff;
+
+    let zl1 = hammerstad_zl(u) / er_eff.sqrt();
+
+    let q1 = 0.8695 * ue.powf(0.194);
+    let q2 = 1.0 + 0.7519 * g + 0.189 * g.powf(2.31);
+    let q3 = 0.1975
+        + (16.6 + (8.4 / g).powf(6.0)).powf(-0.387)
+        + (g.powf(10.0) / (1.0 + (g / 3.4).powf(10.0))).ln() / 241.0;
+    let q4 = q1 / q2 * 2.0 / ((-g).exp() * ue.powf(q3) + (2.0 - (-g).exp()) * ue.powf(-q3));
+    let ze = (er_eff / er_even).sqrt() * zl1 / (1.0 - zl1 * er_eff.sqrt() * q4 / Z0);
+
+    let q5 = 1.794 + 1.14 * (1.0 + 0.638 / (g + 0.517 * g.powf(2.43))).ln();
+    let q6 = 0.2305
+        + (g.powf(10.0) / (1.0 + (g / 5.8).powf(10.0))).ln() / 281.3
+        + (1.0 + 0.598 * g.powf(1.154)).ln() / 5.1;
+    let q7 = (10.0 + 190.0 * sqr(g)) / (1.0 + 82.3 * cubic(g));
+    let q8 = (-6.5 - 0.95 * g.ln() - (g / 0.15).powf(5.0)).exp();
+    let q9 = q7.ln() * (q8 + 1.0 / 16.5);
+    let q10 = (q2 * q4 - q5 * (uo.ln() * q6 * uo.powf(-q9)).exp()) / q2;
+    let zo = (er_eff / er_odd).sqrt() * zl1 / (1.0 - zl1 * er_eff.sqrt() * q10 / Z0);
+    [
+        Medium {
+            impedance: ze,
+            permittivity: er_even,
+        },
+        Medium {
+            impedance: zo,
+            permittivity: er_odd,
+        },
+    ]
+}
