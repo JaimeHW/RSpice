@@ -481,6 +481,8 @@ mod tests {
             prelude: None,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
             noise: Default::default(),
+            // A model without parameters or branch sources configures nothing.
+            setup: Default::default(),
             assignments: vec![NativeAssignment::Direct {
                 var_index: 0,
                 program: constant(3.0),
