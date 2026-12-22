@@ -994,6 +994,12 @@ impl SemanticAnalyzer {
         self.warnings.clear();
         self.implicit_discrete_ports =
             interconnect::implicitly_discrete_ports(source, &self.disciplines);
+        let defaulted = default_discipline::declare_default_disciplines(
+            source,
+            &self.disciplines,
+            &self.implicit_discrete_ports,
+        );
+        let source = defaulted.as_ref().unwrap_or(source);
         self.connect_modules = source
             .items
             .iter()
@@ -1007,12 +1013,8 @@ impl SemanticAnalyzer {
         // the file-scoped default-transition and default-discipline settings.
         let mut default_transition = Self::SIMULATOR_DEFAULT_TRANSITION;
         let mut default_discipline: Option<SmolStr> = None;
-        // A continuous default discipline, which the ports that declare none
-        // take (`default_discipline`).
-        let mut continuous_default: Option<SmolStr> = None;
         for item in &source.items {
             if let Item::DefaultDiscipline(directive) = item {
-                continuous_default = None;
                 // The discrete default the mixed-signal ports take: a
                 // continuous directive replaces it with none, so a `reg`
                 // port falls back to `logic`.
@@ -1028,7 +1030,6 @@ impl SemanticAnalyzer {
                         Some(discipline)
                             if discipline.domain != crate::disciplines::Domain::Discrete =>
                         {
-                            continuous_default = Some(name.clone());
                             default_discipline = None;
                         }
                         Some(_) => {}
@@ -1096,11 +1097,7 @@ impl SemanticAnalyzer {
                 self.next_noise_process = 0;
                 self.ac_stimuli.clear();
 
-                let defaulted = continuous_default.as_ref().and_then(|discipline| {
-                    default_discipline::with_default_discipline(module, discipline)
-                });
-                match self.analyze_module(defaulted.as_ref().unwrap_or(module), default_transition)
-                {
+                match self.analyze_module(module, default_transition) {
                     Ok(mut analyzed) => {
                         analyzed.default_discipline = default_discipline.clone();
                         modules.insert(module.name.clone(), analyzed);

@@ -236,6 +236,25 @@ fn a_continuous_default_discipline_types_undeclared_ports() {
     assert_eq!(device.try_evaluate().expect("the module evaluates")[0], 3.0);
 }
 
+/// The directive leaves a port discrete that its module, or one placed
+/// below it, reads or drives as logic.
+#[test]
+fn a_continuous_default_discipline_leaves_digital_ports_discrete() {
+    rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    })
+    .compile_runtime(
+        "`include \"disciplines.vams\"\n`default_discipline electrical\n\
+             module inv(a, y); input a; output y; assign y = ~a; endmodule\n\
+             module two(a, y); input a; output y; wire m; inv u1(a, m); inv u2(m, y); endmodule\n\
+             module top(o); inout o; reg d; wire q; two u(d, q); initial d = 1;\n\
+             analog I(o) <+ q ? 1m : 0;\nendmodule\n",
+        Some("top"),
+    )
+    .expect("the digital modules keep discrete ports");
+}
+
 /// A module declared inside another is SystemVerilog (IEEE 1800 section
 /// 23.4); it is refused once, by name, and the outer module's later items
 /// are not reported as stray text.
