@@ -358,6 +358,17 @@ impl CircuitData {
         self.large_signal_shunt_conductance = 0.0;
     }
 
+    /// Make the small-signal matrix the derivative of the equations a
+    /// transient step solves: a resistor's `AC=` and the absence of
+    /// `.OPTIONS GSHUNT` belong to the frequency-domain analyses alone.
+    pub(crate) fn linearize_as_the_transient_solves(&mut self) {
+        let resistors = &mut self.resistors;
+        (resistors.small_signal_conductances).clone_from(&resistors.conductances);
+        let branches = &mut self.resistor_branches;
+        (branches.small_signal_resistances).clone_from(&branches.resistances);
+        self.large_signal_shunt_conductance = 0.0;
+    }
+
     /// Whether this zero-based matrix row owns an authored RSHUNT resistor.
     pub(crate) fn has_global_shunt_at(&self, index: usize) -> bool {
         self.global_shunt_conductance != 0.0

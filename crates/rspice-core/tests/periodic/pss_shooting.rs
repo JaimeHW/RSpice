@@ -3468,6 +3468,60 @@ fn rc_floquet_multiplier_matches_exp_minus_t_over_rc() {
     );
 }
 
+/// The dominant multiplier of an RC with `elements` around it, beside a diode
+/// that never conducts and keeps the map's derivative the nonlinear route's.
+fn rc_multiplier_beside(elements: &str) -> f64 {
+    let deck = format!(
+        "* an rc on its orbit\nV1 in 0 SIN(0 1 1meg)\n{elements}\nC1 out 0 1n\n\
+         D1 out 0 dm\n.model dm D(IS=1e-30)\n.end\n"
+    );
+    let netlist = Netlist::parse(&deck).expect("deck parses");
+    let analysis = Engine::new(SimulationConfig::default())
+        .run_pss(&netlist, PssConfig::new(F0))
+        .expect("PSS converges");
+    let [multiplier] = analysis.floquet_multipliers[..] else {
+        panic!(
+            "one reactive state has one multiplier: {:?}",
+            analysis.floquet_multipliers
+        );
+    };
+    assert_eq!(multiplier.im, 0.0);
+    multiplier.re
+}
+
+/// A period is integrated at a resistor's own value, so its `AC=` value is no
+/// part of the period map. An `AC=` close to the resistance once moved the
+/// multiplier by less than the map's check against a difference resolves.
+#[test]
+fn an_ac_resistance_is_no_part_of_the_period_map() {
+    let own = rc_multiplier_beside("R1 in out 1k");
+    for ac in ["1001", "1002", "5k"] {
+        let with_ac = rc_multiplier_beside(&format!("R1 in out 1k AC={ac}"));
+        assert_eq!(with_ac.to_bits(), own.to_bits(), "AC={ac}");
+    }
+    // A resistance too small beside its neighbour's is a branch of its own.
+    let own = rc_multiplier_beside("R1 in mid 1k\nR2 mid out 1n");
+    let with_ac = rc_multiplier_beside("R1 in mid 1k\nR2 mid out 1n AC=1");
+    assert_eq!(with_ac.to_bits(), own.to_bits(), "a branch's AC=1");
+}
+
+/// `.OPTIONS GSHUNT` loads every step as a resistor from the node to ground
+/// does, so the two circuits have one period map. Without it the multiplier
+/// is off by `T·GSHUNT/C`, 1e-3 of itself here. The two assemblies add the
+/// conductance in another order, so what they may differ by is rounding: a
+/// step of this circuit is fewer than ten operations, and a period of 256
+/// points refined twice has 1024 steps.
+#[test]
+fn gshunt_loads_the_period_map() {
+    let resistor = rc_multiplier_beside("R1 in out 1k\nR2 out 0 1meg");
+    let option = rc_multiplier_beside("R1 in out 1k\n.options gshunt=1u");
+    let ratio = option / resistor - 1.0;
+    assert!(
+        ratio.abs() < 1024.0 * 10.0 * f64::EPSILON,
+        "{option:e} against {resistor:e}: {ratio:e}"
+    );
+}
+
 /// A square-wave-driven RC has a closed-form periodic steady state: with
 /// a = exp(-T/(2RC)), the capacitor rides exponential segments between
 /// V_min = a/(1+a) and V_max = 1/(1+a). Landing on the PULSE edges requires

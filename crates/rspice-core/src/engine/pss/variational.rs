@@ -10,11 +10,12 @@
 //! - `δQ_k = C_k·δx_k` and `δQ̇_k = g/h·δQ_k − (the right-hand side)`,
 //!
 //! with `G_k` and `C_k` the small-signal operator's two parts at the accepted
-//! point, `G_k` with the GMIN floor every step stamps on a node only GMIN
-//! holds. A period starts as shooting starts it: every charge is taken from
-//! the start's solution with no companion current, `δQ_0 = δQ_{−1} = C_0·δx_0`
-//! and `δQ̇_0 = 0`, where `δx_0` is a coordinate's perturbation through the
-//! spanning forest.
+//! point. `G_k` has every resistor at the resistance the step solved with, not
+//! at its `AC=`, and it has `.OPTIONS GSHUNT` and the GMIN floor on a node
+//! only GMIN holds, which every step stamps. A period starts as shooting
+//! starts it: every charge is taken from the start's solution with no
+//! companion current, `δQ_0 = δQ_{−1} = C_0·δx_0` and `δQ̇_0 = 0`, where
+//! `δx_0` is a coordinate's perturbation through the spanning forest.
 //!
 //! Finite differences of the period map cannot resolve a Floquet multiplier
 //! within the map's noise of 1: a floating body that charges through a
@@ -144,9 +145,9 @@ impl Engine {
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
         // No resistor's conductance is prepared, because none is read here:
         // `admits_variational` takes no behavioural source, and a resistor
-        // whose value is an expression is one. Its `AC=` would make this
-        // operator another circuit's, not the step's derivative.
+        // whose value is an expression is one.
         let mut linearized = circuit.circuit.clone();
+        linearized.linearize_as_the_transient_solves();
         linearized.link_indices(&structure);
         let mut operator = ComplexMatrix::from_real_structure(&structure);
         let mut parts = Vec::with_capacity(trace.solutions.len());
