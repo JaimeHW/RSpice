@@ -68,6 +68,8 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("light emitting diode", &["LED"]),
     ("zener", &["Zener Diode"]),
     ("schottky", &["Schottky Diode"]),
+    ("diode", &["Diode"]),
+    ("ideal diode", &["Ideal Diode"]),
     ("battery", &["Battery"]),
     ("earth", &["Earth Ground"]),
     ("chassis", &["Chassis Ground"]),

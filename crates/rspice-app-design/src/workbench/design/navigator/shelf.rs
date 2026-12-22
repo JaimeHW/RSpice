@@ -103,11 +103,13 @@ fn category_open_by_default(category: ComponentCategory) -> bool {
 
 /// The glyph a functional part's row carries: its group's, except in the
 /// Passives, whose dash says nothing beside the letters of the parts there.
-/// The potentiometer and the crystal take their reference designators.
+/// The potentiometer and the crystal take their reference designators, and
+/// the ideal diode the letter of the diodes it stands with.
 pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> ShelfGlyph {
     match descriptor.stable_id {
         "rspice.functional.potentiometer" => ShelfGlyph::Text("RV"),
         "rspice.functional.crystal" => ShelfGlyph::Text("Y"),
+        "rspice.functional.ideal_diode" => ShelfGlyph::Text("D"),
         _ => category_glyph(descriptor.category),
     }
 }

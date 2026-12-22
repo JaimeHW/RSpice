@@ -508,6 +508,18 @@ BC C E I=V(NP)*tanh(0.549306*uramp(V(C,E))/VCESAT)
 CI K E {CISO}
 .ends RSPICE_FN_OPTO
 
+* Ideal diode. Pins: A K.
+* Three straight lines: below VFWD it leaks through ROFF, above it conducts
+* along RON, and with VREV above 0 it breaks down at that reverse voltage and
+* conducts along RON there too. EPSILON rounds each corner over that many
+* volts. It has no charge and no temperature dependence. RON is held at or
+* above 1 micro-ohm.
+.subckt RSPICE_FN_IDEAL_DIODE A K VFWD=0 RON=1m ROFF=1G VREV=0 EPSILON=0
+D1 A K DI
+.model DI D RON={max(RON, 1u)} ROFF={ROFF} VFWD={VFWD} VREV={if(VREV>0, VREV, 1e30)}
++ EPSILON={EPSILON} REVEPSILON={EPSILON}
+.ends RSPICE_FN_IDEAL_DIODE
+
 * DIAC. Pins: A1 A2.
 * Symmetric: below VBO either way it leaks VBO/IBO's worth, so IBO flows
 * at VBO. Past IBO it breaks over, over TON, to its on state, which sits

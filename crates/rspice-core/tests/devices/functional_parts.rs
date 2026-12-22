@@ -3203,6 +3203,47 @@ IL3 c3 0 -1m
     assert_close("VCESAT at half the photocurrent", saturated, 0.4, 1e-3);
 }
 
+/// The ideal diode's current at each voltage across it, over a DC solve of
+/// one source per diode.
+fn ideal_diode_currents(settings: &str, voltages: &[f64]) -> Vec<f64> {
+    let mut deck = String::from("* ideal diode\n");
+    let names = (0..voltages.len())
+        .map(|at| format!("V{at}"))
+        .collect::<Vec<_>>();
+    for (at, volts) in voltages.iter().enumerate() {
+        deck.push_str(&format!(
+            "V{at} a{at} 0 {volts}\nX{at} a{at} 0 RSPICE_FN_IDEAL_DIODE {settings}\n"
+        ));
+    }
+    deck.push_str(".end\n");
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    op_currents(&deck, &names).into_iter().map(|i| -i).collect()
+}
+
+/// LTspice 26.1.1 and QSPICE give these same currents for the `.model` card
+/// of the same values.
+#[test]
+fn ideal_diode_follows_its_three_straight_lines() {
+    let settings = "VFWD=0.7 RON=0.1 ROFF=1Meg VREV=3";
+    let currents = ideal_diode_currents(settings, &[2.0, 0.5, -2.0, -5.0]);
+    for (current, expected) in
+        currents
+            .iter()
+            .zip([1.3 / 0.1 + 0.7e-6, 0.5e-6, -2.0e-6, -(2.0 / 0.1 + 3.0e-6)])
+    {
+        assert_close("current", *current, expected, 1e-9 * expected.abs());
+    }
+    // The default diode conducts from zero volts and never breaks down.
+    let currents = ideal_diode_currents("", &[1e-3, -1e3]);
+    assert_close("on", currents[0], 1.0, 1e-9);
+    assert_close("off", currents[1], -1e-6, 1e-15);
+    // A rounded knee meets both lines and carries half their slope between.
+    let currents = ideal_diode_currents("VFWD=1 RON=1 EPSILON=0.5", &[1.25, 1.5, 2.0]);
+    for (current, expected) in currents.iter().zip([0.0625, 0.25, 0.75]) {
+        assert_close("knee", *current, expected, 2e-9);
+    }
+}
+
 #[test]
 fn diac_breaks_over_at_plus_and_minus_vbo_and_folds_back_by_dv() {
     // A source ramping to +40 V and then -40 V through 1 kOhm and a 100 Ohm

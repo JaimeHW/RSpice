@@ -62,6 +62,7 @@ const CUSTOMARY_LEADS: &[&str] = &[
     "P-MESFET",
     "N-VDMOS",
     "P-VDMOS",
+    "Ideal Diode",
     "DIAC",
     "SCR",
     "TRIAC",

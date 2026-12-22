@@ -533,6 +533,72 @@ pub(super) const OPTOCOUPLER: FunctionalPartDescriptor = FunctionalPartDescripto
     artwork: None,
 };
 
+/// The library diode's own size, so either stands where the other stood.
+const IDEAL_DIODE_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 40,
+    height: 20,
+    pins: &[(SymbolPinSide::Left, -20, 0), (SymbolPinSide::Right, 20, 0)],
+};
+
+/// A switch that turns on at zero volts and never breaks down.
+const IDEAL_DIODE_PARAMETERS: &[FunctionalParameter] = &[
+    number(
+        "VFWD",
+        "Forward voltage",
+        "V",
+        "0",
+        "Voltage at which the diode starts to conduct.",
+    ),
+    number(
+        "RON",
+        "On resistance",
+        "Ω",
+        "1m",
+        "Resistance while it conducts. Zero is taken as 1 µΩ.",
+    ),
+    number(
+        "ROFF",
+        "Off resistance",
+        "Ω",
+        "1G",
+        "Resistance while it blocks.",
+    ),
+    number(
+        "VREV",
+        "Breakdown voltage",
+        "V",
+        "0",
+        "Reverse voltage at which the diode breaks down and conducts through its on resistance. At 0 it never breaks down.",
+    ),
+    number(
+        "EPSILON",
+        "Knee width",
+        "V",
+        "0",
+        "Voltage over which the diode goes smoothly from blocking to conducting. At 0 it switches at once.",
+    ),
+];
+
+pub(super) const IDEAL_DIODE: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    stable_id: "rspice.functional.ideal_diode",
+    display_name: "Ideal Diode",
+    subcircuit: "RSPICE_FN_IDEAL_DIODE",
+    pins: &[pin("A", InOut), pin("K", InOut)],
+    symbol_asset: "functional_ideal_diode.svg",
+    block: Some(IDEAL_DIODE_BLOCK),
+    keywords: &[
+        "ideal diode",
+        "perfect diode",
+        "piecewise linear diode",
+        "rectifier",
+    ],
+    category: ComponentCategory::Semiconductors,
+    parameters: IDEAL_DIODE_PARAMETERS,
+    preset: None,
+    inputs: None,
+    artwork: None,
+};
+
 const DIAC_PINS: &[FunctionalPin] = &[pin("A1", InOut), pin("A2", InOut)];
 
 /// A 32 V trigger diode.

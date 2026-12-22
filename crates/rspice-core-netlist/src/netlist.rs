@@ -4801,6 +4801,7 @@ mod tests {
                 "RSPICE_FN_FUSE",
                 "RSPICE_FN_RELAY",
                 "RSPICE_FN_OPTO",
+                "RSPICE_FN_IDEAL_DIODE",
                 "RSPICE_FN_DIAC",
                 "RSPICE_FN_SCR",
                 "RSPICE_FN_TRIAC",

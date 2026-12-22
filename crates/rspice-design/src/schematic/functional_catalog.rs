@@ -1182,6 +1182,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     discrete::FUSE,
     discrete::RELAY,
     discrete::OPTOCOUPLER,
+    discrete::IDEAL_DIODE,
     discrete::DIAC,
     discrete::SCR,
     discrete::TRIAC,

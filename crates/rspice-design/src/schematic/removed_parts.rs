@@ -230,7 +230,7 @@ pub const REMOVED_CODE_MODELS: &[RemovedPart] = &[
         "Single-Event Effect Generator",
         "an Exponential Current Source",
     ),
-    removed("sidiode", "Ideal Diode", "a Diode"),
+    removed("sidiode", "Ideal Diode (code model)", "an Ideal Diode"),
     removed(
         "sine",
         "Controlled Sine Oscillator",

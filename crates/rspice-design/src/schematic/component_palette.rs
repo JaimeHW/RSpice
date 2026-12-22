@@ -902,7 +902,8 @@ fn palette_entries() -> impl Iterator<Item = &'static ComponentPaletteEntry> {
 
 /// Every row filed under `category`: its native primitives in palette order,
 /// its converters, S-parameter block and functional parts, then (for the
-/// connectivity group) the supply rails.
+/// connectivity group) the supply rails. The ideal diode stands with the
+/// diodes.
 pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
     let mut rows = PALETTE
         .iter()
@@ -929,6 +930,15 @@ pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
     );
     if category == ComponentCategory::HierarchyConnectivity {
         rows.extend(SUPPLIES.iter().map(PaletteRow::Supply));
+    }
+    let ideal = rows.iter().position(
+        |row| matches!(row, PaletteRow::Functional(part) if part.display_name == "Ideal Diode"),
+    );
+    let diode = rows.iter().rposition(
+        |row| matches!(row, PaletteRow::Primitive(entry) if entry.kind == ComponentType::Diode),
+    );
+    if let (Some(ideal), Some(diode)) = (ideal, diode) {
+        rows[diode + 1..=ideal].rotate_right(1);
     }
     rows
 }

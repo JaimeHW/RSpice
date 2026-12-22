@@ -805,6 +805,32 @@ fn a_placed_optocoupler_sinks_ctr_times_its_led_current() {
 }
 
 #[test]
+fn a_placed_ideal_diode_drops_its_forward_voltage_and_blocks_the_other_way() {
+    // 5 V through 1 kOhm into a 0.6 V, 10 Ohm diode, and -5 V into another.
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "V1", "5", &["in", "0"]);
+    bench.primitive(ComponentType::Resistor, "R1", "1k", &["in", "on"]);
+    let settings = "VFWD=0.6 RON=10";
+    bench.part(
+        "rspice.functional.ideal_diode",
+        "D1",
+        settings,
+        &["on", "0"],
+    );
+    bench.primitive(ComponentType::Resistor, "R2", "1k", &["in", "off"]);
+    bench.part(
+        "rspice.functional.ideal_diode",
+        "D2",
+        settings,
+        &["0", "off"],
+    );
+    let across = bench.operating_points(&["on", "off"]);
+    let expected = 0.6 + 10.0 * (5.0 - 0.6) / 1010.0;
+    assert!((across[0] - expected).abs() < 1e-6, "{across:?}");
+    assert!((across[1] - 5.0).abs() < 1e-5, "{across:?}");
+}
+
+#[test]
 fn a_placed_diac_blocks_below_its_breakover_voltage() {
     // 30 V across the 32 V diac through 1 kOhm: only its leakage flows.
     let mut bench = Bench::default();
