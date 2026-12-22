@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import check_native_census
+import check_no_interpreter
 from checked_tests import stream, verify
 
 
@@ -66,6 +67,19 @@ class Selection(unittest.TestCase):
 
 
 class Census(unittest.TestCase):
+    def test_only_a_runtime_evaluation_is_an_interpreter(self):
+        head = "== vm census: 2 sites, 9 evaluations (/target/debug/deps/{}-1a)\n"
+        fold = "           4  compile: constant fold    a.rs:1:2  [main]\n"
+        run = "           5  expr bytecode: no kernel  src/b.rs:3:4  [main]\n              | trace\n"
+        own = run.replace("src/b.rs", "crates/core/tests/b.rs")
+        interpreted = check_no_interpreter.interpreted
+        self.assertEqual(interpreted(head.format("sources") + fold + own), [])
+        self.assertEqual(interpreted(head.format("rspice_core_base") + run), [])
+        self.assertEqual(interpreted(head.format("sources") + fold + run),
+                         ["sources-1a: 5 expr bytecode: no kernel src/b.rs:3:4 [main]"])
+        with self.assertRaises(ValueError):
+            interpreted("")
+
     def test_exact_device_pairs(self):
         devices = [{"package_name": n, "module_name": n, "folder_name": n} for n in "ab"]
         def check(data):

@@ -499,8 +499,10 @@ jobs:
       # native lane already follows -- the JIT maps executable pages per
       # process -- and it applies to every target in this invocation.
       - name: Test Verilog-A-gated core suites through the native JIT (Linux x64)
+        env:
+          RSPICE_VM_CENSUS: ${{ runner.temp }}/vm-census.txt
         run: >-
-          cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --features veriloga-native --no-fail-fast
+          cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --features veriloga-native,vm-census --no-fail-fast
           --lib
           --test veriloga
           --test hdl_waveform_signals
@@ -512,6 +514,8 @@ jobs:
           --test veriloga_system_tasks
           --test veriloga_transient
           -- --test-threads=1
+      - name: Check that no suite above ran an interpreter
+        run: python3 tools/ci/check_no_interpreter.py "$RUNNER_TEMP/vm-census.txt"
       - name: Check the follow-up inventory and native numerical smoke cases
         run: python3 tools/ci/veriloga_audit.py --followup smoke
       # The generated-model half of the interpreter lane's pair, same reason.
@@ -578,8 +582,10 @@ jobs:
         with:
           cache: test-linux-behavioral-kernels
       - name: Test the behavioural suites through compiled kernels (Linux x64)
+        env:
+          RSPICE_VM_CENSUS: ${{ runner.temp }}/vm-census.txt
         run: >-
-          cargo test --locked -p rspice-core --features veriloga-native --no-fail-fast
+          cargo test --locked -p rspice-core --features veriloga-native,vm-census --no-fail-fast
           --test sources
           --test devices
           --test analyses
@@ -588,6 +594,8 @@ jobs:
           --test transient
           --test xspice
           --test wasm_engine_numerics
+      - name: Check that no suite above ran an interpreter
+        run: python3 tools/ci/check_no_interpreter.py "$RUNNER_TEMP/vm-census.txt"
 
   test-windows:
     name: Build & unit test (Windows)
