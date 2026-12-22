@@ -166,7 +166,6 @@ fn ordinary_y_line_transmission_line_still_parses() {
 #[test]
 fn analog_families_without_a_model_program_name_the_family_and_the_capability() {
     for (line, family) in [
-        ("YLIN L1 1 0 2 0 LINMOD", "linear N-port"),
         (
             "YPDE d1 1 0 DIODE na=1.0e15 nd=1.0e15",
             "TCAD device-equation",
@@ -196,6 +195,22 @@ fn analog_families_without_a_model_program_name_the_family_and_the_capability() 
             "expected the {family} refusal for `{line}`, got: {message}"
         );
     }
+}
+
+/// Xyce's YLIN is the N-port block, two nodes a port.
+#[test]
+fn ylin_reads_as_an_n_port_block() {
+    let netlist = Netlist::parse(&deck(
+        "YLIN L1 1 0 2 0 LINMOD\n.model LINMOD LIN TSTONEFILE=amp.s2p",
+    ))
+    .expect("YLIN parses");
+    let element = netlist
+        .elements
+        .iter()
+        .find(|element| element.name == "YLIN!L1")
+        .expect("the block keeps Xyce's name for it");
+    assert!(matches!(element.kind, ElementKind::NPort { .. }));
+    assert_eq!(element.nodes, ["1", "0", "2", "0"]);
 }
 
 #[test]
