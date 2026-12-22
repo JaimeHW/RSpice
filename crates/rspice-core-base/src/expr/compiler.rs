@@ -38,15 +38,20 @@ pub fn compile_time_expression(expr: &Expr, context: &Context<'_>) -> CompiledEx
         return program;
     };
     // A host that compiles kernels lowers one from the specialized tree,
-    // whose program computes the same bits.
+    // whose program computes the same bits; its constants are folded
+    // already, and the kernel, not this bytecode, evaluates it.
     let specialized = specialize(expr, context);
-    compile_expr(&specialized, &mut program, Some(context));
-    program.set_source(Arc::new(specialized));
-    install(
-        &mut program,
-        context.expression_dialect,
-        context.logarithm_domain,
-    );
+    compile_expr(&specialized, &mut program, None);
+    // Only a function of time alone is evaluated on its own; an analysis
+    // leaves an expression of the circuit's unknowns to the circuit.
+    if program.node_map.is_empty() && program.branch_map.is_empty() && program.sdt_count == 0 {
+        program.set_source(Arc::new(specialized));
+        install(
+            &mut program,
+            context.expression_dialect,
+            context.logarithm_domain,
+        );
+    }
     program
 }
 
