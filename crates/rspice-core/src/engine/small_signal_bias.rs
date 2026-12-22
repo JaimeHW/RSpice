@@ -250,7 +250,7 @@ impl Engine {
             )));
         }
         self.hold_equilibrium(&mut circuit, &bias)?
-            .report(analysis, None);
+            .report(&circuit, analysis, None);
         self.accept_frequency_operating_point(
             netlist,
             &mut circuit,
@@ -352,7 +352,8 @@ impl Engine {
     }
 
     /// The converter inputs the held equilibrium at `bias` holds at a
-    /// decision boundary, under this engine's Newton tolerances.
+    /// decision boundary, under this engine's Newton tolerances, and the nets
+    /// its converters drive at their level for x.
     pub(in crate::engine) fn held_findings(
         &self,
         circuit: &CircuitData,
@@ -369,6 +370,7 @@ impl Engine {
                     self.voltage_reltol(),
                     self.voltage_abstol(),
                 ),
+                unknown: circuit.unknown_sites(),
             }
         }
         #[cfg(not(feature = "veriloga"))]

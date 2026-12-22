@@ -806,6 +806,17 @@ pub struct PortNoiseCurrent {
     pub spectrum: Option<crate::expr::CompiledExpr>,
 }
 
+/// One element of a converter's output that drives its level for x.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[doc(hidden)]
+pub struct UnknownOutput {
+    pub element: usize,
+    /// The level it drives (V).
+    pub level: Value,
+    /// Whether the digital input has been x since time zero.
+    pub from_start: bool,
+}
+
 /// The main trait for XSPICE code models
 ///
 /// All code models (built-in and external) implement this trait.
@@ -1030,6 +1041,15 @@ pub trait CodeModel: Send + Sync {
     /// listed element. An element in high impedance drives nothing and is not
     /// listed. The default is a model with no such output.
     fn converter_noise_conductances(&self, _ctx: &super::CmContext) -> Vec<(usize, Value)> {
+        Vec::new()
+    }
+
+    /// The elements of a digital-to-analog converter's output that drive the
+    /// level for x at its present state. An element in high impedance is
+    /// released, not unknown, and is not listed. The default is a model with
+    /// no such output.
+    #[doc(hidden)]
+    fn unknown_outputs(&self, _ctx: &super::CmContext) -> Vec<UnknownOutput> {
         Vec::new()
     }
 

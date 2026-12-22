@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use rspice_veriloga::canonical_ir::cfg::{CfgTerminator, CfgValueKind, DigitalWait};
+use rspice_veriloga::canonical_ir::cfg::{CfgFunction, CfgTerminator, CfgValueKind, DigitalWait};
 use rspice_veriloga::canonical_ir::digital::{
     CanonicalDigitalPlan, CfgDigitalProcess, DigitalProcessKind,
 };
@@ -102,8 +102,12 @@ pub(crate) fn process_label(process: &CfgDigitalProcess, ordinal: usize) -> Stri
 
 /// Every net or variable a process writes, from its lowered body.
 pub(crate) fn process_writes(process: &CfgDigitalProcess) -> BTreeSet<DigitalSignalId> {
-    process
-        .function
+    function_writes(&process.function)
+}
+
+/// Every net or variable a process's or a routine's lowered body writes.
+pub(crate) fn function_writes(function: &CfgFunction) -> BTreeSet<DigitalSignalId> {
+    function
         .values
         .iter()
         .filter_map(|value| match &value.kind {

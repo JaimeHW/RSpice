@@ -187,6 +187,10 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.converter_noise_conductances(ctx)
     }
 
+    fn unknown_outputs(&self, ctx: &CmContext) -> Vec<super::UnknownOutput> {
+        self.inner.unknown_outputs(ctx)
+    }
+
     fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<super::DigitalWord> {
         self.inner.digital_word(ctx, port)
     }

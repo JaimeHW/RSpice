@@ -78,7 +78,7 @@ use coupled::ExchangeHost;
 use coupled::NoActiveParticipant;
 #[doc(hidden)]
 pub use coupled::{DigitalActiveExchange, DigitalActiveParticipant};
-pub(crate) use oscillation::{process_label, process_reads, process_writes};
+pub(crate) use oscillation::{function_writes, process_label, process_reads, process_writes};
 use repetition::{REPETITION_SUSPICION, RepetitionSearch};
 
 use rspice_veriloga::canonical_ir::digital_value::DigitalEventCount;

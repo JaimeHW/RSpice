@@ -70,7 +70,7 @@ use crate::xspice::verilog::store::BitDrive;
 use crate::xspice::{
     AnalogBandLaw, AnalogInputThreshold, AnalogThresholdBehavior, CmContext, CmError, CmResult,
     CodeModel, DigitalState, DigitalStrength, DigitalValue, EvaluationPhase, ParamSpec,
-    PortDirection, PortSpec, PortType, ThresholdQuiet, XspiceCheckpointSupport,
+    PortDirection, PortSpec, PortType, ThresholdQuiet, UnknownOutput, XspiceCheckpointSupport,
     XspiceSmallSignalDescriptor,
 };
 use rspice_veriloga::canonical_ir::digital::DigitalStrengthLevel;
@@ -1417,6 +1417,35 @@ fn dac_noise_conductances(
         .collect()
 }
 
+/// Every element whose driver is x. One that has lost its supply drives its
+/// unpowered level whatever the driver says.
+fn dac_unknown_outputs(
+    ctx: &CmContext,
+    law: &DacLaw,
+    tracking: bool,
+    slots: DacSlots,
+    width: usize,
+) -> Vec<UnknownOutput> {
+    let supply = tracking.then(|| tracked_supply(ctx));
+    if unpowered(supply, law.supply_min) {
+        return Vec::new();
+    }
+    (0..width)
+        .filter_map(|index| {
+            let (input, event) = driver_input(ctx, slots, index);
+            let (state, _) = match ctx.input_hdl_drive(slots.input, index) {
+                Some(drive) => classify_drive(drive),
+                None => classify(input),
+            };
+            (state == DriveState::Unknown).then(|| UnknownOutput {
+                element: index,
+                level: law.unknown.at(supply),
+                from_start: event.is_none_or(|time| time <= 0.0),
+            })
+        })
+        .collect()
+}
+
 /// The thresholds a D/A declares: only where a tracking one loses power.
 fn dac_thresholds(
     ctx: &CmContext,
@@ -1541,6 +1570,13 @@ impl CodeModel for ConnectDac {
             return Vec::new();
         };
         dac_noise_conductances(ctx, &law, self.tracking, DAC_SLOTS, width)
+    }
+
+    fn unknown_outputs(&self, ctx: &CmContext) -> Vec<UnknownOutput> {
+        let Ok(Reading { width, law }) = Reading::dac(ctx, self.name(), self.tracking) else {
+            return Vec::new();
+        };
+        dac_unknown_outputs(ctx, &law, self.tracking, DAC_SLOTS, width)
     }
 }
 
@@ -1775,5 +1811,17 @@ impl CodeModel for ConnectBidi {
             return Vec::new();
         };
         dac_noise_conductances(ctx, &dac, self.tracking, BIDI_DAC_SLOTS, width)
+    }
+
+    fn unknown_outputs(&self, ctx: &CmContext) -> Vec<UnknownOutput> {
+        let Ok(BidiReading {
+            width,
+            dac: Some(dac),
+            ..
+        }) = BidiReading::of(ctx, self.name(), self.tracking)
+        else {
+            return Vec::new();
+        };
+        dac_unknown_outputs(ctx, &dac, self.tracking, BIDI_DAC_SLOTS, width)
     }
 }

@@ -1858,8 +1858,10 @@ impl Engine {
         // on a decision boundary (S5(c)).
         let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
         match lifecycle.as_mut() {
-            Some(state) => state.held_findings.note(state.sweep_value, findings),
-            None => findings.report(super::CapabilityAnalysis::Op, None),
+            Some(state) => state
+                .held_findings
+                .note(&circuit, state.sweep_value, findings),
+            None => findings.report(&circuit, super::CapabilityAnalysis::Op, None),
         }
 
         // Build result
@@ -2884,7 +2886,7 @@ impl Engine {
                 let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
                 lifecycle
                     .held_findings
-                    .note(lifecycle.sweep_value, findings);
+                    .note(&circuit, lifecycle.sweep_value, findings);
 
                 // Build result
                 let mut result = SimulationResult::new(circuit.num_nodes(), circuit.num_branches());

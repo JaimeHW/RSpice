@@ -1271,7 +1271,7 @@ struct Bridges {
 #[derive(Clone)]
 #[doc(hidden)]
 pub struct EventPort {
-    signal: DigitalSignalId,
+    pub(crate) signal: DigitalSignalId,
     pub bit: Option<u32>,
     pub node: usize,
     pub direction: rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection,
@@ -3456,6 +3456,46 @@ impl MixedSignalHost {
                 .signal(port.signal)
                 .map_or_else(String::new, |signal| signal.name.to_string()),
         }
+    }
+
+    /// Every signal some process, routine or continuous driver of the design
+    /// writes, and every one a net alias joins to such a signal.
+    pub(crate) fn assigned_signals(&self) -> std::collections::HashSet<DigitalSignalId> {
+        let plan = self.state.digital.plan();
+        let mut assigned: std::collections::HashSet<_> =
+            plan.drivers.iter().map(|driver| driver.id.signal).collect();
+        let bodies = plan
+            .processes
+            .iter()
+            .map(|process| &process.function)
+            .chain(plan.routines.iter().map(|routine| &routine.function));
+        for body in bodies {
+            assigned.extend(super::host::function_writes(body));
+        }
+        let mut joined: std::collections::HashMap<_, Vec<_>> = Default::default();
+        for alias in &plan.bit_aliases {
+            let (left, right) = (alias.left.signal, alias.right.signal);
+            joined.entry(left).or_default().push(right);
+            joined.entry(right).or_default().push(left);
+        }
+        let mut reached: Vec<_> = assigned.iter().copied().collect();
+        while let Some(signal) = reached.pop() {
+            for &other in joined.get(&signal).into_iter().flatten() {
+                if assigned.insert(other) {
+                    reached.push(other);
+                }
+            }
+        }
+        assigned
+    }
+
+    /// Whether `signal` is a variable, which an `initial` block can set.
+    pub(crate) fn is_variable(&self, signal: DigitalSignalId) -> bool {
+        self.state
+            .digital
+            .plan()
+            .signal(signal)
+            .is_some_and(|signal| signal.procedurally_assignable)
     }
 
     /// Move only the event endpoint when elaboration inserts an electrical

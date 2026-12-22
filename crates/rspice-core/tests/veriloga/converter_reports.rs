@@ -239,7 +239,65 @@ fn an_input_on_its_threshold_is_reported_by_net_and_port() {
             "Operating point: net A is at 500 mV, between the 400 mV and 600 mV thresholds of \
              converter AADC, and nothing before this point decided its value, so the run read it \
              as x. Drive the net below 400 mV or above 600 mV, or set other thresholds on its \
-             .model line."
+             .model line.",
+            "Operating point: 1 digital output is x, so its converter drives its level for x \
+             instead of a logic 0 or 1. Net Y is driven at 500 mV because AADC outputs x. If this \
+             is not intended, check the inputs and the initial state of AADC.",
         ]
+    );
+}
+
+/// A run says once which nets its converters drive at their level for x, and
+/// why: no statement assigns the port, or none has yet. A transient reports
+/// only the ports that were x throughout, and a released port is not x.
+#[test]
+fn a_run_says_once_which_outputs_are_x() {
+    let directory = TempDirectory::new("unknown");
+    let parts = directory.write(
+        "parts.v",
+        "`timescale 1ns/1ps\n\
+         module parts(d, never, late, stuck, free);\n  input d;\n  \
+         output never, late, stuck, free;\n  reg never, late, stuck;\n  wire free;\n  \
+         assign free = 1'bz;\n  initial begin #5 late = 1'b1; end\n  \
+         initial begin #5 stuck = 1'bx; end\nendmodule\n",
+    );
+    let netlist = parse(&format!(
+        "* outputs without a value\n.param vcc=1\n.hdl \"{parts}\"\nvin in 0 0\n\
+         x1 in never late stuck free parts\n\
+         r1 never 0 1k\nr2 late 0 1k\nr3 stuck 0 1k\nr4 free 0 1k\n.end\n"
+    ));
+    let (solved, warnings) = warnings_of(|| Engine::default().run_dc_op(&netlist));
+    solved.expect("the operating point solves");
+    assert_eq!(
+        warnings,
+        [
+            "Operating point: 3 digital outputs are x, so their converters drive their level for x \
+          instead of a logic 0 or 1. Net NEVER is driven at 500 mV because no statement assigns \
+          port x1.never; net LATE is driven at 500 mV because port x1.late has no 0 or 1 yet; \
+          net STUCK is driven at 500 mV because port x1.stuck has no 0 or 1 yet. If this is not \
+          intended, give each port a value, for example with `initial never = 0;`."
+        ]
+    );
+
+    let (ran, warnings) = warnings_of(|| Engine::default().run_tran(&netlist, 10e-9, 1e-9));
+    ran.expect("the transient runs");
+    assert_eq!(
+        warnings,
+        [
+            "Transient analysis: 2 digital outputs were x for the whole run, so their converters \
+          drove their level for x and never a logic 0 or 1. Net NEVER was driven at 500 mV \
+          because no statement assigns port x1.never; net STUCK was driven at 500 mV because \
+          port x1.stuck never got a 0 or 1. If this is not intended, give each port a value, for example with `initial \
+          never = 0;`."
+        ]
+    );
+
+    let (swept, warnings) =
+        warnings_of(|| Engine::default().run_dc_sweep(&netlist, "vin", 0.0, 0.2, 0.1));
+    swept.expect("the sweep solves");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("DC sweep: 3 digital outputs are x at every point, so"),
+        "{warnings:?}"
     );
 }

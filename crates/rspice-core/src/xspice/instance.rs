@@ -1646,6 +1646,12 @@ impl XspiceInstance {
             })
     }
 
+    /// See [`super::CodeModel::unknown_outputs`].
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn unknown_outputs(&self) -> Vec<super::UnknownOutput> {
+        self.model.unknown_outputs(&self.context)
+    }
+
     /// See [`super::CodeModel::port_noise_currents`].
     #[doc(hidden)]
     pub fn port_noise_currents(&self) -> Vec<super::PortNoiseCurrent> {

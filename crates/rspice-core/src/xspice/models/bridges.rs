@@ -4,8 +4,8 @@ use super::analog::smooth_discontinuity;
 use crate::Value;
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, DigitalState, DigitalStrength, DigitalValue,
-    EvaluationPhase, ParamSpec, PortDirection, PortSpec, PortType, XspiceCheckpointSupport,
-    XspiceSmallSignalDescriptor,
+    EvaluationPhase, ParamSpec, PortDirection, PortSpec, PortType, UnknownOutput,
+    XspiceCheckpointSupport, XspiceSmallSignalDescriptor,
 };
 
 /// A converter's small-signal stamp at a held event state: a static
@@ -1710,6 +1710,10 @@ impl CodeModel for DacBridge {
         }
     }
 
+    fn unknown_outputs(&self, ctx: &CmContext) -> Vec<UnknownOutput> {
+        dac_bridge_unknown_outputs(ctx, None)
+    }
+
     fn excludes_output_from_transient_voltage_lte(&self, output_port: &str) -> bool {
         output_port.eq_ignore_ascii_case("out")
     }
@@ -1812,6 +1816,9 @@ impl CodeModel for TrackingDacBridge {
         let supply = tracked_supply(ctx);
         evaluate_stock_dac_bridge(ctx, Some(supply))
     }
+    fn unknown_outputs(&self, ctx: &CmContext) -> Vec<UnknownOutput> {
+        dac_bridge_unknown_outputs(ctx, Some(tracked_supply(ctx)))
+    }
     /// The supply partial of the output level `fraction·V(sup)`: the fraction
     /// (the level tracks the supply, so a held 1 has gain 1 from it).
     fn output_vector_input_partials(
@@ -1882,6 +1889,54 @@ fn evaluate_stock_dac_bridge(ctx: &mut CmContext, supply: Option<Value>) -> CmRe
         out_undef,
     } = stock_dac_reading(ctx)?;
     evaluate_dac_bridge(ctx, width, ramp, out_undef, supply)
+}
+
+/// The elements of a stock `dac_bridge` whose input is x, each at
+/// `out_undef`; with `supply` the levels are fractions of it. A word with an
+/// x bit has one output, at the level its x bits count for.
+fn dac_bridge_unknown_outputs(ctx: &CmContext, supply: Option<Value>) -> Vec<UnknownOutput> {
+    let unknown = |index: usize| {
+        let input = digital_vector_input_value(ctx, "in", index);
+        !input.state.is_high()
+            && !input.state.is_low()
+            && !matches!(input.strength, DigitalStrength::HighZ)
+    };
+    let from_start = |index: usize| {
+        ctx.input_digital_vector_event_time("in", index)
+            .is_none_or(|time| time <= 0.0)
+    };
+    match stock_bridge_shape(ctx, "dac_bridge", "out", "in") {
+        Ok(BridgeShape::Elementwise(width)) => {
+            let Ok(reading) = stock_dac_reading(ctx) else {
+                return Vec::new();
+            };
+            (0..width)
+                .filter(|&index| unknown(index))
+                .map(|index| UnknownOutput {
+                    element: index,
+                    level: reading.out_undef * supply.unwrap_or(1.0),
+                    from_start: from_start(index),
+                })
+                .collect()
+        }
+        Ok(BridgeShape::MultiBit(bits)) => {
+            let Ok(MultiBitDacReading { ramp, .. }) = multi_bit_dac_reading(ctx, bits) else {
+                return Vec::new();
+            };
+            if !(0..bits).any(unknown) {
+                return Vec::new();
+            }
+            let fraction = multi_bit_dac_fraction(
+                (0..bits).map(|bit| digital_vector_input_value(ctx, "in", bit)),
+            );
+            vec![UnknownOutput {
+                element: 0,
+                level: ramp.out_low + fraction * (ramp.out_high - ramp.out_low),
+                from_start: (0..bits).filter(|&bit| unknown(bit)).all(from_start),
+            }]
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// One D/A element's drive at the present evaluation: the level it outputs

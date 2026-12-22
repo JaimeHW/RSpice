@@ -54,10 +54,12 @@ mod construction;
 #[cfg(feature = "veriloga")]
 mod converter_findings;
 mod converter_insertion;
-#[cfg(feature = "veriloga")]
-pub(crate) use converter_findings::ThresholdFinding;
 #[cfg(all(test, feature = "veriloga"))]
 pub(crate) use converter_findings::{ConverterLabel, ThresholdFindingKind};
+#[cfg(feature = "veriloga")]
+pub(crate) use converter_findings::{
+    ThresholdFinding, UnknownDrive, UnknownSite, UnknownSpan, unknown_drive_text,
+};
 pub(crate) use converter_insertion::record_text;
 #[cfg(feature = "veriloga")]
 pub(crate) use converter_insertion::{BUILTIN_RULE_SET, si};
