@@ -23,6 +23,8 @@ use super::{
     DerivativeTarget, Expr, Function, UnaryOp, Value, eval_behavioral_expr_with_derivative,
     eval_binary_with_derivative, normalize_expression_boundary,
 };
+use crate::config::ExpressionDialect;
+use rspice_veriloga_runtime::spice_expr::first_nan;
 use std::sync::Arc;
 
 /// The expression in postfix, references resolved.
@@ -198,17 +200,17 @@ impl AnalyticPartials {
                 environment,
                 lanes,
             };
-            if !(pass.run(&program.ops, values, derivatives) && values.len() == 1) {
+            if !(pass.run::<false>(&program.ops, values, derivatives) && values.len() == 1) {
                 partials.fill(None);
                 return Some(());
             }
             let dialect = environment.expression_dialect;
-            let top = &derivatives[derivatives.len() - lanes..];
-            for (partial, derivative) in partials.iter_mut().zip(top) {
-                *partial = derivative.and_then(|derivative| {
-                    let derivative = normalize_expression_boundary(derivative.binary64(), dialect);
-                    derivative.is_finite().then_some(derivative)
-                });
+            let top = derivatives.len() - lanes;
+            if publish(partials, &derivatives[top..], dialect) {
+                values.clear();
+                derivatives.clear();
+                pass.run::<true>(&program.ops, values, derivatives);
+                publish(partials, &derivatives[top..], dialect);
             }
             Some(())
         });
@@ -230,6 +232,28 @@ impl AnalyticPartials {
     }
 }
 
+/// Put each lane's derivative in `partials` past `dialect`'s boundary, and
+/// answer whether one is a NaN whose sign the dialect publishes.
+fn publish(
+    partials: &mut [Option<Value>],
+    derivatives: &[Option<Derivative>],
+    dialect: ExpressionDialect,
+) -> bool {
+    let mut signed_nan = false;
+    for (partial, derivative) in partials.iter_mut().zip(derivatives) {
+        *partial = derivative.and_then(|derivative| {
+            let derivative = derivative.binary64();
+            if derivative.is_finite() {
+                return Some(derivative);
+            }
+            signed_nan |= derivative.is_nan() && dialect == ExpressionDialect::Xyce;
+            let derivative = normalize_expression_boundary(derivative, dialect);
+            derivative.is_finite().then_some(derivative)
+        });
+    }
+    signed_nan
+}
+
 /// One pass's inputs.
 struct Pass<'a> {
     compiled: &'a CompiledExpr,
@@ -242,9 +266,10 @@ struct Pass<'a> {
 impl Pass<'_> {
     /// Run `ops` onto the stacks. `false` when every lane was abandoned — or a
     /// reference fell outside the inputs, which the per-input walk also
-    /// abandons.
+    /// abandons. With `FIRST_NAN`, for a pass known to come to a NaN, a sum
+    /// or product of two gives the first; see [`first_nan`].
     #[cfg_attr(feature = "vm-census", track_caller)]
-    fn run(
+    fn run<const FIRST_NAN: bool>(
         &self,
         ops: &[Op],
         values: &mut Vec<Value>,
@@ -329,6 +354,13 @@ impl Pass<'_> {
                         *left_derivative =
                             eval_binary_with_derivative(*op, left, d_left, right, d_right, dialect)
                                 .map(|(result, derivative)| {
+                                    let result = if FIRST_NAN
+                                        && matches!(op, BinaryOp::Add | BinaryOp::Mul)
+                                    {
+                                        first_nan(result, left)
+                                    } else {
+                                        result
+                                    };
                                     debug_assert!(value.is_none_or(|value: Value| {
                                         value.to_bits() == result.to_bits()
                                     }));
@@ -389,7 +421,7 @@ impl Pass<'_> {
                         return false;
                     }
                     let branch = if condition != 0.0 { then } else { otherwise };
-                    if !self.run(branch, values, derivatives) {
+                    if !self.run::<FIRST_NAN>(branch, values, derivatives) {
                         return false;
                     }
                     for (live, derivative) in live.iter().zip(&mut derivatives[start..]) {
@@ -408,7 +440,6 @@ impl Pass<'_> {
 mod tests {
     use super::super::analytic_expression_partial;
     use super::*;
-    use crate::config::ExpressionDialect;
     use crate::expr::{LogarithmDomain, compile, parse_expression_strict};
 
     /// The single pass is only a faster way to ask the per-input walk its

@@ -163,6 +163,21 @@ pub fn add(a: Value, b: Value) -> Value {
     a + b
 }
 
+/// `result`, what a sum or a product of `first` and another operand came to,
+/// or `first` where both are NaN. IEEE 754 leaves open which of two NaN
+/// operands such an operation returns, and the optimizer may swap them; a
+/// compiled kernel's instruction returns the first, as Xyce does, and Xyce
+/// publishes a NaN's sign. For an evaluation that has already come to a NaN.
+#[inline]
+#[doc(hidden)]
+pub fn first_nan(result: Value, first: Value) -> Value {
+    if result.is_nan() && first.is_nan() {
+        first
+    } else {
+        result
+    }
+}
+
 /// `a - b`.
 #[inline]
 pub fn subtract(a: Value, b: Value) -> Value {

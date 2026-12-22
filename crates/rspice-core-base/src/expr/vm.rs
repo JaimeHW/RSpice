@@ -493,24 +493,6 @@ impl Vm {
             node_partials,
             branch_partials,
         )?;
-        if ctx.expression_dialect == ExpressionDialect::Xyce {
-            if linearized.value.is_nan() {
-                linearized.value = self.kernel_nan(program, ctx, linearized.value);
-            }
-            if linearized.partials == super::Partials::Computed
-                && node_partials
-                    .iter()
-                    .chain(branch_partials.iter())
-                    .any(|v| v.is_nan())
-            {
-                super::behavioral_derivative::restore_nan_partial_signs(
-                    program,
-                    ctx,
-                    node_partials,
-                    branch_partials,
-                );
-            }
-        }
         linearized.value =
             super::normalize_expression_boundary(linearized.value, ctx.expression_dialect);
         Some(linearized)
@@ -529,28 +511,23 @@ impl Vm {
                     .resize(program.sdt_count, SdtState::default());
             }
             if let Some(value) = kernel.execute_raw(program, ctx, &mut self.sdt_states) {
-                if ctx.expression_dialect == ExpressionDialect::Xyce && value.is_nan() {
-                    return self.kernel_nan(program, ctx, value);
-                }
                 return value;
             }
         }
-        self.interpret(program, ctx)
+        let value = self.interpret::<false>(program, ctx);
+        if value.is_nan() && ctx.expression_dialect == ExpressionDialect::Xyce {
+            return self.signed_nan(program, ctx);
+        }
+        value
     }
 
-    /// A commutative operation on two NaNs may propagate either sign. Xyce
-    /// exposes the choice as ±1e50, so take only the sign from the bytecode.
-    /// Seeded noise is a pure function. Each `sdt` overwrites its trial from
-    /// accepted history, which only `accept_transient_step` advances.
+    /// The NaN `program` comes to at `ctx`, its sign the one a kernel gives.
+    /// Running the bytecode again changes no more than running it once: each
+    /// `sdt` writes its trial from the accepted history.
     #[cold]
     #[cfg_attr(feature = "vm-census", track_caller)]
-    fn kernel_nan(&mut self, program: &CompiledExpr, ctx: &Context<'_>, value: Value) -> Value {
-        let reference = self.interpret(program, ctx);
-        if reference.is_nan() {
-            value.copysign(reference)
-        } else {
-            value
-        }
+    fn signed_nan(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
+        self.interpret::<true>(program, ctx)
     }
 
     /// The running rounding-error bound of `program`'s raw value at `ctx`:
@@ -740,9 +717,11 @@ impl Vm {
         stack.pop()
     }
 
-    /// Run `program`'s bytecode.
+    /// Run `program`'s bytecode. With `FIRST_NAN`, for a value known to come
+    /// to a NaN, a sum or product of two gives the first; see
+    /// [`spice_expr::first_nan`].
     #[cfg_attr(feature = "vm-census", track_caller)]
-    fn interpret(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
+    fn interpret<const FIRST_NAN: bool>(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         rspice_veriloga_runtime::vm_census!(if program.kernel.is_some() {
             "expr bytecode: kernel declined"
         } else {
@@ -774,6 +753,12 @@ impl Vm {
                 }
 
                 // Binary operations
+                Instruction::Add if FIRST_NAN => {
+                    self.binary_op(|a, b| spice_expr::first_nan(a + b, a));
+                }
+                Instruction::Mul if FIRST_NAN => {
+                    self.binary_op(|a, b| spice_expr::first_nan(a * b, a));
+                }
                 Instruction::Add => self.binary_op(spice_expr::add),
                 Instruction::Sub => self.binary_op(spice_expr::subtract),
                 Instruction::Mul => self.binary_op(spice_expr::multiply),
@@ -1108,6 +1093,16 @@ fn table_op(
 #[doc(hidden)]
 #[cfg_attr(feature = "vm-census", track_caller)]
 pub fn fold_program(program: &CompiledExpr, ctx: &Context) -> Option<Value> {
+    let value = fold::<false>(program, ctx)?;
+    if value.is_nan() && ctx.expression_dialect == ExpressionDialect::Xyce {
+        return fold::<true>(program, ctx);
+    }
+    Some(value)
+}
+
+/// [`fold_program`], with `FIRST_NAN` as [`Vm::interpret`] has it.
+#[cfg_attr(feature = "vm-census", track_caller)]
+fn fold<const FIRST_NAN: bool>(program: &CompiledExpr, ctx: &Context) -> Option<Value> {
     rspice_veriloga_runtime::vm_census!("compile: constant fold");
     let dialect = ctx.expression_dialect;
     let domain = ctx.logarithm_domain;
@@ -1116,6 +1111,11 @@ pub fn fold_program(program: &CompiledExpr, ctx: &Context) -> Option<Value> {
         if let Some(op) = table_op(instruction, dialect, domain) {
             let start = stack.len().checked_sub(op.arity())?;
             let value = op.eval(&stack[start..]);
+            let value = if FIRST_NAN && matches!(op, SpiceOp::Add | SpiceOp::Multiply) {
+                spice_expr::first_nan(value, stack[start])
+            } else {
+                value
+            };
             stack.truncate(start);
             stack.push(value);
             continue;

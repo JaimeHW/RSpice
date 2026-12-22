@@ -1,6 +1,7 @@
 //! Binary64 significands with a retained exponent for frequency-domain arithmetic.
 
 use super::scalar::{ArithmeticError, BigMagnitude, ExactValue, exact_f64_parts, sum_products};
+use crate::spice_expr::first_nan;
 
 /// A binary64 significand with a separate exponent for AC intermediates.
 /// Values in the normal binary64 range retain their ordinary representation.
@@ -249,8 +250,11 @@ impl ScaledValue {
     pub fn plus(self, other: Self) -> Self {
         if self.exponent == 0 && other.exponent == 0 {
             let sum = self.value + other.value;
-            if sum.is_finite() || !self.value.is_finite() || !other.value.is_finite() {
+            if sum.is_finite() {
                 return Self::new(sum);
+            }
+            if !self.value.is_finite() || !other.value.is_finite() {
+                return Self::new(first_nan(sum, self.value));
             }
         }
         Self::product_sum(self, Self::new(1.0), other, Self::new(1.0))
@@ -260,13 +264,11 @@ impl ScaledValue {
     pub fn multiply(self, other: Self) -> Self {
         if self.exponent == 0 && other.exponent == 0 {
             let product = self.value * other.value;
-            if product.is_normal()
-                || self.value == 0.0
-                || other.value == 0.0
-                || !self.value.is_finite()
-                || !other.value.is_finite()
-            {
+            if product.is_normal() || self.value == 0.0 || other.value == 0.0 {
                 return Self::new(product);
+            }
+            if !self.value.is_finite() || !other.value.is_finite() {
+                return Self::new(first_nan(product, self.value));
             }
         }
         let (a, ae) = self.normalized();

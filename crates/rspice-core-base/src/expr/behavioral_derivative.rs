@@ -152,32 +152,42 @@ pub fn eval_behavioral_expr_with_derivative(
         && context.program.is_source(expr)
         && let Some(result) = kernel.derivative(context)
     {
-        if context.expression_dialect == ExpressionDialect::Xyce
-            && let Some((value, partial)) = result
-            && (value.is_nan() || partial.binary64().is_nan())
-            && let Some((reference, slope)) =
-                walk(expr, &Walk::enter("expr derivative walk", expr, context))
-        {
-            let value = if value.is_nan() && reference.is_nan() {
-                value.copysign(reference)
-            } else {
-                value
-            };
-            return Some((value, with_nan_sign(partial, slope)));
-        }
         return result;
     }
-    walk(expr, &Walk::enter("expr derivative walk", expr, context))
+    walk_from("expr derivative walk", expr, context)
+}
+
+/// Walk all of `expr` at `context`, for a caller of `family`. A walk that
+/// comes to a NaN in the dialect that publishes its sign is made again for
+/// the sign a kernel gives.
+#[cfg_attr(feature = "vm-census", track_caller)]
+fn walk_from(
+    family: &'static str,
+    expr: &Expr,
+    context: &BehavioralDerivativeContext<'_>,
+) -> Option<(Value, Derivative)> {
+    let walked = walk(expr, &Walk::<false>::enter(family, expr, context));
+    match walked {
+        Some((value, derivative))
+            if (value.is_nan() || derivative.binary64().is_nan())
+                && context.expression_dialect == ExpressionDialect::Xyce =>
+        {
+            walk(expr, &Walk::<true>::enter(family, expr, context))
+        }
+        _ => walked,
+    }
 }
 
 mod entry {
     use super::{BehavioralDerivativeContext, Expr};
 
     /// One walk of a whole tree at the context it reads. Only [`Self::enter`]
-    /// makes one, and it counts the walk, so none goes uncounted.
-    pub(super) struct Walk<'a, 'c>(&'a BehavioralDerivativeContext<'c>);
+    /// makes one, and it counts the walk, so none goes uncounted. With
+    /// `FIRST_NAN`, a sum or product of two NaNs gives the first; see
+    /// [`first_nan`](rspice_veriloga_runtime::spice_expr::first_nan).
+    pub(super) struct Walk<'a, 'c, const FIRST_NAN: bool>(&'a BehavioralDerivativeContext<'c>);
 
-    impl<'a, 'c> Walk<'a, 'c> {
+    impl<'a, 'c, const FIRST_NAN: bool> Walk<'a, 'c, FIRST_NAN> {
         #[inline]
         #[cfg_attr(feature = "vm-census", track_caller)]
         pub(super) fn enter(
@@ -192,7 +202,7 @@ mod entry {
         }
     }
 
-    impl<'c> std::ops::Deref for Walk<'_, 'c> {
+    impl<'c, const FIRST_NAN: bool> std::ops::Deref for Walk<'_, 'c, FIRST_NAN> {
         type Target = BehavioralDerivativeContext<'c>;
 
         #[inline]
@@ -242,18 +252,15 @@ pub fn physical_event_derivatives(
     context: &BehavioralDerivativeContext<'_>,
     derivatives: &mut [Option<Derivative>],
 ) {
-    let compiled = context.program.kernel().is_some_and(|kernel| {
-        context.program.is_source(expr) && kernel.physical(context, derivatives).is_some()
-    });
-    if compiled && context.expression_dialect != ExpressionDialect::Xyce {
+    if let Some(kernel) = context.program.kernel()
+        && context.program.is_source(expr)
+        && kernel.physical(context, derivatives).is_some()
+    {
         return;
     }
     let nodes = context.program.node_map.len();
     let branches = context.program.branch_map.len();
     for (index, derivative) in derivatives.iter_mut().enumerate() {
-        if compiled && !derivative.is_some_and(|d| d.binary64().is_nan()) {
-            continue;
-        }
         let target = if index < nodes {
             DerivativeTarget::PhysicalNode(index)
         } else if index < nodes + branches {
@@ -262,70 +269,16 @@ pub fn physical_event_derivatives(
             DerivativeTarget::Time
         };
         let context = BehavioralDerivativeContext { target, ..*context };
-        let walk_context = Walk::enter("expr physical derivative walk", expr, &context);
-        let walked = walk(expr, &walk_context).map(|(_, derivative)| derivative);
-        if !compiled {
-            *derivative = walked;
-        } else if let (Some(raw), Some(reference)) = (*derivative, walked) {
-            *derivative = Some(with_nan_sign(raw, reference));
-        }
-    }
-}
-
-// Preserve the original representation of every other derivative, including
-// an extended-range value that cannot be reconstructed from its binary64.
-fn with_nan_sign(raw: Derivative, reference: Derivative) -> Derivative {
-    if raw.binary64().is_nan() && reference.binary64().is_nan() {
-        Derivative::from(raw.binary64().copysign(reference.binary64()))
-    } else {
-        raw
-    }
-}
-
-/// Xyce publishes the sign of each NaN partial. Recover it only for the
-/// affected columns using the same walk as an unfused evaluation.
-#[cold]
-#[cfg_attr(feature = "vm-census", track_caller)]
-pub(super) fn restore_nan_partial_signs(
-    program: &CompiledExpr,
-    ctx: &super::Context<'_>,
-    nodes: &mut [Value],
-    branches: &mut [Value],
-) {
-    let Some(expr) = program.source() else { return };
-    let node_count = nodes.len();
-    for (index, partial) in nodes.iter_mut().chain(branches).enumerate() {
-        if !partial.is_nan() {
-            continue;
-        }
-        let target = if index < node_count {
-            DerivativeTarget::Node(index)
-        } else {
-            DerivativeTarget::Branch(index - node_count)
-        };
-        let context = BehavioralDerivativeContext {
-            program,
-            node_values: ctx.voltages,
-            branch_values: ctx.currents,
-            time: ctx.time,
-            frequency: ctx.frequency,
-            temperature: ctx.temperature,
-            gmin: ctx.gmin,
-            expression_dialect: ctx.expression_dialect,
-            logarithm_domain: ctx.logarithm_domain,
-            target,
-        };
-        let walk_context = Walk::enter("expr derivative walk", expr, &context);
-        if let Some((_, derivative)) = walk(expr, &walk_context)
-            && derivative.binary64().is_nan()
-        {
-            *partial = partial.copysign(derivative.binary64());
-        }
+        *derivative = walk_from("expr physical derivative walk", expr, &context)
+            .map(|(_, derivative)| derivative);
     }
 }
 
 /// The tree walk itself; its recursion stays inside it.
-fn walk(expr: &Expr, context: &Walk<'_, '_>) -> Option<(Value, Derivative)> {
+fn walk<const FIRST_NAN: bool>(
+    expr: &Expr,
+    context: &Walk<'_, '_, FIRST_NAN>,
+) -> Option<(Value, Derivative)> {
     if matches!(context.target, DerivativeTarget::Time) && !crate::expr::constant_over_time(expr) {
         // Newton's regularized slopes and pointwise Boolean/table derivatives
         // are not necessarily outgoing time derivatives. Only use the rules
@@ -500,14 +453,20 @@ fn walk(expr: &Expr, context: &Walk<'_, '_>) -> Option<(Value, Derivative)> {
                     },
                 );
             }
-            eval_binary_with_derivative(
+            let walked = eval_binary_with_derivative(
                 *op,
                 left_value,
                 left_derivative,
                 right_value,
                 right_derivative,
                 context.expression_dialect,
-            )
+            );
+            if FIRST_NAN && matches!(op, BinaryOp::Add | BinaryOp::Mul) {
+                return walked.map(|(value, derivative)| {
+                    (spice_expr::first_nan(value, left_value), derivative)
+                });
+            }
+            walked
         }
         Expr::Function { func, args } => eval_function_with_derivative(*func, args, context),
     }
@@ -559,10 +518,10 @@ pub fn eval_binary_with_derivative(
     }
 }
 
-fn eval_function_with_derivative(
+fn eval_function_with_derivative<const FIRST_NAN: bool>(
     func: Function,
     args: &[Expr],
-    context: &Walk<'_, '_>,
+    context: &Walk<'_, '_, FIRST_NAN>,
 ) -> Option<(Value, Derivative)> {
     let eval_arg = |index: usize| args.get(index).and_then(|arg| walk(arg, context));
 
@@ -930,16 +889,16 @@ fn unary_derivative(
     derivative_pair(value_fn(x), derivative_fn(x) * dx)
 }
 
-fn eval_table_function_with_derivative(
+fn eval_table_function_with_derivative<const FIRST_NAN: bool>(
     args: &[Expr],
-    context: &Walk<'_, '_>,
+    context: &Walk<'_, '_, FIRST_NAN>,
 ) -> Option<(Value, Derivative)> {
     eval_piecewise_function_with_derivative(args, context, table_points_with_derivative)
 }
 
-fn eval_pwl_function_with_derivative(
+fn eval_pwl_function_with_derivative<const FIRST_NAN: bool>(
     args: &[Expr],
-    context: &Walk<'_, '_>,
+    context: &Walk<'_, '_, FIRST_NAN>,
 ) -> Option<(Value, Derivative)> {
     eval_piecewise_function_with_derivative(args, context, pwl_points_with_derivative)
 }
@@ -951,9 +910,9 @@ fn eval_pwl_function_with_derivative(
 type PiecewiseDerivativeEvaluator =
     fn(Value, Derivative, &[(Value, Value)]) -> Option<(Value, Derivative)>;
 
-fn eval_piecewise_function_with_derivative(
+fn eval_piecewise_function_with_derivative<const FIRST_NAN: bool>(
     args: &[Expr],
-    context: &Walk<'_, '_>,
+    context: &Walk<'_, '_, FIRST_NAN>,
     evaluator: PiecewiseDerivativeEvaluator,
 ) -> Option<(Value, Derivative)> {
     if args.len() < 3 {

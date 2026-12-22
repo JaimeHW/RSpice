@@ -449,6 +449,14 @@ fn same_history(a: &[AcceptedSdtState], b: &[AcceptedSdtState]) -> bool {
         })
 }
 
+/// [`same`] in `dialect`, where Xyce also publishes a NaN's sign.
+fn same_in(dialect: ExpressionDialect, a: f64, b: f64) -> bool {
+    same(
+        normalize_expression_boundary(a, dialect),
+        normalize_expression_boundary(b, dialect),
+    ) && same(a, b)
+}
+
 /// The derivative evaluator's result as the kernel must reproduce it.
 fn same_derivative(a: Option<(f64, Derivative)>, b: Option<(f64, Derivative)>) -> bool {
     match (a, b) {
@@ -597,7 +605,7 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
     let actual = vm.execute_raw(&compiled, &context);
     vm.accept_transient_step(time);
     assert!(
-        same(actual, expected),
+        same_in(case.dialect, actual, expected),
         "value {actual} != {expected}: {}",
         describe()
     );
@@ -701,7 +709,7 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
                     )
                 });
                 assert!(
-                    same(partial, expected),
+                    same_in(case.dialect, partial, expected),
                     "partial {partial} != {expected} toward lane {lane}: {}",
                     describe()
                 );
@@ -832,6 +840,47 @@ fn xyce_kernel_nan_signs_match_the_evaluators_without_advancing_history() {
                 assert_eq!(boundary(partial), wanted);
                 assert_eq!(boundary(evaluate(&case.compiled)), wanted);
             }
+        }
+    }
+}
+
+/// A NaN is published with the sign Xyce 7.10 gives it, on the evaluators
+/// and on a kernel alike: a sum, a difference or a product of two is the
+/// first operand's.
+#[test]
+fn a_nan_is_published_with_the_sign_xyce_gives_it() {
+    let expected = [
+        ("v(a)+v(b)", -1e50),
+        ("v(b)+v(a)", 1e50),
+        ("v(a)*v(b)", -1e50),
+        ("v(b)*v(a)", 1e50),
+        ("v(a)-v(b)", -1e50),
+        ("v(b)-v(a)", 1e50),
+        ("-(v(a)+v(b))", 1e50),
+        ("v(b)*v(c)+v(a)*v(c)", 1e50),
+        ("v(c)*(v(a)*v(b))", -1e50),
+    ];
+    let trees = expected.map(|(text, _)| crate::expr::parse_expression_strict(text).unwrap());
+    let cases = cases(trees.into());
+    for (index, case) in cases.iter().enumerate() {
+        let (text, sign) = expected[index / (DIALECTS.len() * DOMAINS.len())];
+        if case.dialect != ExpressionDialect::Xyce {
+            continue;
+        }
+        let mut nodes = vec![0.0; case.plain.node_map.len()];
+        for (name, place) in &case.plain.node_map {
+            nodes[*place] = match name.to_ascii_lowercase().as_str() {
+                "a" => -f64::NAN,
+                "b" => f64::NAN,
+                _ => 2.0,
+            };
+        }
+        let mut context = Context::dc(&nodes, &[]).with_expression_dialect(case.dialect);
+        if case.domain == LogarithmDomain::Ieee {
+            context = context.with_ieee_logarithm();
+        }
+        for program in [&case.plain, &case.compiled] {
+            assert_eq!(Vm::new().execute(program, &context), sign, "{text}");
         }
     }
 }
