@@ -38,41 +38,82 @@ pub enum GenerationRefusal {
         /// The inputs it was refused for, which are not built again; `None`
         /// when the inputs themselves could not be read.
         input: Option<ContentDigest>,
-        /// What is wrong, in a sentence.
-        observed: String,
-        /// What the design needs before the netlist can be built.
-        required: Option<String>,
-        /// Where that is mended, when there is a place to go.
-        remedy: Option<crate::state::PreflightRemediation>,
+        /// Each cause of it, in the order the generator met them. A refused
+        /// build has at least one.
+        causes: Vec<RefusedCause>,
     },
 }
 
+/// One cause the Generated netlist cannot be built for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCause {
+    /// What is wrong, in a sentence.
+    pub observed: String,
+    /// What the design needs before the netlist can be built, where what is
+    /// wrong does not already say it.
+    pub required: Option<String>,
+    /// Where that is mended, when there is a place to go.
+    pub remedy: Option<crate::state::PreflightRemediation>,
+}
+
+impl From<String> for RefusedCause {
+    /// A cause that says all there is to say, and is mended nowhere in
+    /// particular.
+    fn from(observed: String) -> Self {
+        Self {
+            observed,
+            required: None,
+            remedy: None,
+        }
+    }
+}
+
+impl RefusedCause {
+    /// What is wrong, then what the design needs, each as a sentence.
+    fn sentences(&self) -> String {
+        [Some(&self.observed), self.required.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|text| text.trim_end())
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                let stop = if text.ends_with(['.', '!', '?']) {
+                    ""
+                } else {
+                    "."
+                };
+                format!("{text}{stop}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 impl GenerationRefusal {
-    /// A refused build's account in one or two sentences: what is wrong,
+    /// Each cause of a refused build: none for a design with nothing to
+    /// netlist.
+    #[must_use]
+    pub fn causes(&self) -> &[RefusedCause] {
+        match self {
+            Self::NothingToNetlist { .. } => &[],
+            Self::Refused { causes, .. } => causes,
+        }
+    }
+
+    /// A refused build's account in sentences: for each cause, what is wrong,
     /// then what the design needs. `None` for a design with nothing to
     /// netlist, which the page words itself.
     #[must_use]
     pub fn refused_sentence(&self) -> Option<String> {
         match self {
             Self::NothingToNetlist { .. } => None,
-            Self::Refused {
-                observed, required, ..
-            } => {
-                let mut sentence = observed.trim_end().to_owned();
-                if !sentence.ends_with(['.', '!', '?']) {
-                    sentence.push('.');
-                }
-                if let Some(required) = required.as_deref().map(str::trim_end)
-                    && !required.is_empty()
-                {
-                    sentence.push(' ');
-                    sentence.push_str(required);
-                    if !required.ends_with(['.', '!', '?']) {
-                        sentence.push('.');
-                    }
-                }
-                Some(sentence)
-            }
+            Self::Refused { causes, .. } => Some(
+                causes
+                    .iter()
+                    .map(RefusedCause::sentences)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
         }
     }
 }

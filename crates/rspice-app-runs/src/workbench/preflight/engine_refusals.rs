@@ -106,7 +106,7 @@ pub(super) fn no_verdict_issue() -> PreflightIssue {
         check: BUILD_CHECK.to_owned(),
         headline: None,
         observed: "The engine stopped building the decks before it decided.".to_owned(),
-        required: "Correct the deck so the engine builds it at every point".to_owned(),
+        required: None,
         remediation: PreflightRemediation::NetlistSource { line: None },
     }
 }
@@ -128,12 +128,12 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     ),
                     // The setting as the Solver page labels it, so the
                     // reader can find it; the card only says what it writes.
-                    required: format!(
+                    required: Some(format!(
                         "Give the node a conducting path to ground, or set {} on the {} \
                          page, which shunts every node to ground",
                         NumericOverrideOption::Rshunt.label(),
                         crate::state::SimulationPage::Solver.label()
-                    ),
+                    )),
                     remediation,
                 }
             })
@@ -178,7 +178,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 check: LOOP_CHECK.to_owned(),
                 headline: None,
                 observed: format!("{observed} Refused by {refused_by}."),
-                required: required.to_owned(),
+                required: Some(required.to_owned()),
                 remediation: closing,
             }]
         }
@@ -218,7 +218,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')
                 ),
-                required,
+                required: Some(required),
                 remediation,
             }]
         }
@@ -240,7 +240,9 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')
                 ),
-                required: format!("Add the tone to the {analysis}, or remove it from the source"),
+                required: Some(format!(
+                    "Add the tone to the {analysis}, or remove it from the source"
+                )),
                 remediation: drawing.element(source).1,
             }]
         }
@@ -251,8 +253,9 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 "{}. Refused by {refused_by}.",
                 message.trim_end_matches('.')
             ),
-            required: "Give the block a Touchstone file with as many ports as it connects"
-                .to_owned(),
+            required: Some(
+                "Give the block a Touchstone file with as many ports as it connects".to_owned(),
+            ),
             remediation: drawing.element(instance).1,
         }],
         EngineRefusalKind::Build { message, instance } => {
@@ -267,7 +270,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')
                 ),
-                required: "Correct the deck so the engine builds it at every point".to_owned(),
+                required: None,
                 remediation,
             }]
         }
@@ -345,7 +348,7 @@ fn uncovered_bin_issue(
             evaluated.join(", "),
             covered.join(", ")
         ),
-        required: "Size the device inside a bin of its model at every point".to_owned(),
+        required: Some("Size the device inside a bin of its model at every point".to_owned()),
         remediation,
     }
 }

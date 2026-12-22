@@ -209,7 +209,9 @@ fn run_config_chip_copy(
         ChipState::Finding(issue) => (
             ChipLead::Problem(Problem::Failure),
             sentence_words(issue.headline.as_deref().unwrap_or(&issue.observed)),
-            plain(sentence_words(&issue.required)),
+            plain(sentence_words(
+                issue.required.as_deref().unwrap_or_default(),
+            )),
         ),
         ChipState::Running(progress) => (
             ChipLead::Busy,
@@ -269,6 +271,8 @@ fn run_config_chip_copy(
             }
             None => format!("Test {title}: {summary}. {CHOOSE}"),
         },
+        // A finding that says all there is to say has nothing under it.
+        ChipState::Finding(_) if summary.is_empty() => format!("{title}; open what to change"),
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
         ChipState::Failed {
             run,
@@ -712,15 +716,17 @@ pub(in crate::workbench) fn run_config_selector(
         None => (elide_words(ui, &copy.title, &title_font, room), None),
     };
     // What to change stands under a finding only whole; where it does not
-    // fit, the finding stands alone and the hover says what to change.
+    // fit, the finding stands alone and the hover says what to change. It
+    // stands alone too where it says all there is to say.
     let alone = copy.wraps
         && summary.is_none()
-        && ui
-            .painter()
-            .layout_no_wrap(copy.summary.clone(), summary_font.clone(), title_color)
-            .size()
-            .x
-            > room;
+        && (copy.summary.is_empty()
+            || ui
+                .painter()
+                .layout_no_wrap(copy.summary.clone(), summary_font.clone(), title_color)
+                .size()
+                .x
+                > room);
     let title_y = if alone {
         rect.center().y
     } else {
@@ -1753,7 +1759,7 @@ mod tests {
             check: "Analyses".to_owned(),
             headline: Some("stb1 has no probe".to_owned()),
             observed: "stb1 (Stability): This analysis has no probe.".to_owned(),
-            required: "Choose the loop's probe to run".to_owned(),
+            required: Some("Choose the loop's probe to run".to_owned()),
             remediation: PreflightRemediation::SavedOutput { name: None },
         };
         let finding =

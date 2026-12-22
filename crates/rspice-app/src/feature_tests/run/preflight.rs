@@ -42,6 +42,7 @@ mod stimulus_deck;
 mod test_choices_kept;
 mod test_stimuli;
 mod two_sections;
+pub(in crate::feature_tests) mod unwritten_parts;
 mod waivers;
 
 impl RSpiceApp {
@@ -412,7 +413,7 @@ fn an_analysis_missing_what_it_reads_is_headed_by_what_it_needs() {
         blocker.headline.as_deref(),
         Some("Periodic AC needs a periodic steady state")
     );
-    assert_eq!(blocker.required, "Add one above it");
+    assert_eq!(blocker.required.as_deref(), Some("Add one above it"));
 }
 
 /// The run chip heads a field whose value does not read by the analysis
@@ -433,7 +434,10 @@ fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
         blocker.headline.as_deref(),
         Some("Transient stop time does not read")
     );
-    assert_eq!(blocker.required, "Write a number with a unit, like 5m");
+    assert_eq!(
+        blocker.required.as_deref(),
+        Some("Write a number with a unit, like 5m")
+    );
 }
 
 /// A field left empty is headed as empty by the kind of refusal, not by its
@@ -466,7 +470,10 @@ fn an_empty_field_is_headed_as_empty_and_asks_for_a_value() {
         blocker.headline.as_deref(),
         Some("Transient stop time is empty")
     );
-    assert_eq!(blocker.required, "Write a number with a unit, like 5m");
+    assert_eq!(
+        blocker.required.as_deref(),
+        Some("Write a number with a unit, like 5m")
+    );
 }
 
 /// The run chip heads an analysis that names no probe or no source by what
@@ -505,7 +512,7 @@ fn an_analysis_with_no_probe_or_source_is_headed_by_what_it_has_none_of() {
             .blockers
             .iter()
             .find(|issue| issue.headline.as_deref() == Some(headline))
-            .map(|issue| issue.required.as_str())
+            .and_then(|issue| issue.required.as_deref())
     };
     assert_eq!(
         change("Stability has no probe"),
@@ -555,7 +562,10 @@ fn a_loop_gain_around_a_harmonic_balance_with_no_probe_says_to_choose_one() {
         .iter()
         .find(|issue| issue.headline.as_deref() == Some("Harmonic-balance loop gain has no probe"))
         .unwrap_or_else(|| panic!("no refusal for the probe: {:?}", report.blockers));
-    assert_eq!(refusal.required, "Choose the loop's probe to run");
+    assert_eq!(
+        refusal.required.as_deref(),
+        Some("Choose the loop's probe to run")
+    );
 }
 
 /// The model file of the test's choices whose section it has not chosen.
@@ -965,8 +975,9 @@ fn a_node_shunt_set_where_the_solver_options_are_clears_the_refusal() {
         .expect("unshunted, the operating point refuses OUT")
         .clone();
     assert!(
-        island.required.contains("Node shunt to ground · RSHUNT")
-            && island.required.contains("Options"),
+        island.required.as_ref().is_some_and(|required| {
+            required.contains("Node shunt to ground · RSHUNT") && required.contains("Options")
+        }),
         "{island:?}"
     );
 
@@ -1670,7 +1681,7 @@ fn a_sweep_whose_target_is_gone_is_marked_and_refused_with_one_reason() {
     let said = [
         finding.headline.clone().unwrap_or_default(),
         finding.observed.clone(),
-        finding.required.clone(),
+        finding.required.clone().unwrap_or_default(),
     ]
     .join(" ");
     assert!(

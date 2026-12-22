@@ -31,9 +31,7 @@ fn generated_provenance_speaks_only_when_the_deck_cannot_be_built() {
     harness.model.netlist_artifacts.generation_refusal =
         Some(crate::state::GenerationRefusal::Refused {
             input: Some(input),
-            observed: "The model nmos is not in the project.".to_owned(),
-            required: None,
-            remedy: None,
+            causes: vec!["The model nmos is not in the project.".to_owned().into()],
         });
     assert_eq!(
         generated_state(&harness.model),

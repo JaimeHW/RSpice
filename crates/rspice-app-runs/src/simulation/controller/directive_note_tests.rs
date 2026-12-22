@@ -199,7 +199,9 @@ fn refusal_route(state: &mut RunTestHost) -> crate::state::PreflightRemediation 
     let error = SimulationController::new()
         .preflight_run_set(state)
         .expect_err("the run is refused");
-    let issue = crate::workbench::preflight::preparation_issue(state, &error);
+    let mut issues = crate::workbench::preflight::preparation_issues(state, &error).into_iter();
+    let issue = issues.next().expect("the refusal is a finding");
+    assert_eq!(issues.next(), None, "of one cause");
     assert!(issue.observed.contains("SPICE directive on"), "{error:?}");
     issue.remediation
 }

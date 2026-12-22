@@ -328,9 +328,64 @@ pub fn analyses_run_runs(model: &Model) -> Vec<String> {
     }
 }
 
-/// The blocker a preparation failure stands as: a limit the run would go
-/// past said in `state`'s words, never the engine's.
-pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
+/// The blockers a preparation failure stands as: one for each cause of a
+/// netlist that could not be written, else one for the failure.
+pub fn preparation_issues(state: &impl RunHost, error: &PreparationError) -> Vec<PreflightIssue> {
+    match error.generation_errors() {
+        [] => vec![preparation_issue(state, error)],
+        causes => causes.iter().map(generation_issue).collect(),
+    }
+}
+
+/// The blocker one cause of a netlist that could not be written stands as:
+/// on the part or the directive note it was raised about, where the design
+/// draws it, else on the netlist.
+fn generation_issue(cause: &rspice_simulation::netlist_gen::GenerationError) -> PreflightIssue {
+    use rspice_simulation::netlist_gen::{DirectiveNoteLine, DrawnPart, ErrorPlace};
+    let drawn = match cause.place() {
+        Some(ErrorPlace::Part(DrawnPart {
+            cell_view: Some(cell_view),
+            component,
+            name,
+        })) => Some((
+            cell_view,
+            crate::state::DrawnObject::UnwrittenPart {
+                id: *component,
+                name: name.clone(),
+            },
+        )),
+        Some(ErrorPlace::Directive(DirectiveNoteLine {
+            cell_view: Some(cell_view),
+            note,
+            line,
+        })) => Some((
+            cell_view,
+            crate::state::DrawnObject::Note {
+                id: *note,
+                line: *line,
+            },
+        )),
+        _ => None,
+    };
+    let stage = crate::simulation::execution::PreparationStage::Netlist;
+    PreflightIssue {
+        check: preparation_check_label(stage).to_owned(),
+        headline: None,
+        observed: cause.cause().to_owned(),
+        required: preparation_requirement(stage).map(str::to_owned),
+        remediation: match drawn {
+            Some((cell_view, object)) => PreflightRemediation::Drawing {
+                cell_view: cell_view.clone(),
+                object,
+            },
+            None => preparation_remediation(stage, None),
+        },
+    }
+}
+
+/// The blocker a preparation failure of one cause stands as: a limit the run
+/// would go past said in `state`'s words, never the engine's.
+fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
     use rspice_simulation::preparation::PreparationSubject;
     let mode = state.model().sim_setup.run_set.mode;
     let (check, required) = match error.subject() {
@@ -341,7 +396,7 @@ pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> Pref
         {
             (
                 mode.label(),
-                "Change the Monte Carlo setup so it draws trials to run",
+                Some("Change the Monte Carlo setup so it draws trials to run"),
             )
         }
         Some(PreparationSubject::RunSet { dimension_id: None })
@@ -349,16 +404,16 @@ pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> Pref
         {
             (
                 mode.label(),
-                "Change the optimization setup so it has candidates to run",
+                Some("Change the optimization setup so it has candidates to run"),
             )
         }
         Some(PreparationSubject::RunSet { .. }) => (
             "Corners & sweeps",
-            "Give every corner and sweep values that make points to run",
+            Some("Give every corner and sweep values that make points to run"),
         ),
         Some(PreparationSubject::Outputs) => (
             "Outputs",
-            "Name in each output a node or part the design holds",
+            Some("Name in each output a node or part the design holds"),
         ),
         None => (
             preparation_check_label(error.stage()),
@@ -377,7 +432,7 @@ pub fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> Pref
             }
             (None, None) => error.message().to_owned(),
         },
-        required: required.to_owned(),
+        required: required.map(str::to_owned),
         remediation: match (error.directive_note(), error.subject()) {
             // A card a SPICE directive note wrote is repaired on the note.
             (
@@ -520,7 +575,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
                 Vec::new()
             };
             if uncovered.is_empty() {
-                report.blockers.push(preparation_issue(state, &error));
+                report.blockers.extend(preparation_issues(state, &error));
             } else {
                 report.blockers.extend(uncovered);
             }
@@ -890,7 +945,7 @@ fn design_rule_blocker(
             if errors == 1 { "" } else { "s" },
             root.display_path()
         ),
-        required: "Correct every error Check design reports".to_owned(),
+        required: Some("Correct every error Check design reports".to_owned()),
         remediation: PreflightRemediation::DesignRuleErrors,
     })
 }
@@ -926,7 +981,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             check: "Design".to_owned(),
             headline: None,
             observed: error.to_string(),
-            required: "Pick a configuration the project holds, or the one used for runs".to_owned(),
+            required: Some(
+                "Pick a configuration the project holds, or the one used for runs".to_owned(),
+            ),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         });
     }
@@ -937,7 +994,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             check: "Design".to_owned(),
             headline: None,
             observed: error.to_string(),
-            required: "Point the test at a design whose cells all resolve".to_owned(),
+            required: Some("Point the test at a design whose cells all resolve".to_owned()),
             remediation: PreflightRemediation::DesignChecks,
         }),
         Ok(projection)
@@ -952,7 +1009,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                     "The design '{}' the test runs holds no parts.",
                     root_reference.display_path()
                 ),
-                required: "Draw the circuit in the design the test runs".to_owned(),
+                required: Some("Draw the circuit in the design the test runs".to_owned()),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -983,7 +1040,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             check: "Hierarchy".to_owned(),
             headline: None,
             observed: format!("{diagnostic}{instance_scope}"),
-            required: "Bind every placed cell to a view that can run".to_owned(),
+            required: Some("Bind every placed cell to a view that can run".to_owned()),
             remediation: PreflightRemediation::DesignChecks,
         });
     }
@@ -1033,7 +1090,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 check: "Design checks".to_owned(),
                 headline: None,
                 observed: "The design checks did not finish on this design.".to_owned(),
-                required: "Run Check design on the design the test runs".to_owned(),
+                required: Some("Run Check design on the design the test runs".to_owned()),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -1044,7 +1101,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             check: "Analyses".to_owned(),
             headline: None,
             observed: error,
-            required: "Open a test whose analyses load, or make a new one".to_owned(),
+            required: Some("Open a test whose analyses load, or make a new one".to_owned()),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
@@ -1077,7 +1134,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                     observed: rspice_simulation_contract::plan_dependency::issue_sentence(
                         plan, &issue,
                     ),
-                    required,
+                    required: Some(required),
                     remediation,
                 });
             }
@@ -1116,7 +1173,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                         check: "Analyses".to_owned(),
                         headline,
                         observed,
-                        required,
+                        required: Some(required),
                         remediation,
                     });
                 }
@@ -1136,12 +1193,12 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                             stale.label,
                             stale.reason
                         ),
-                        required: format!(
+                        required: Some(format!(
                             "Change {} to name {} in {}, or pick one on the schematic",
                             stale.label,
                             stale.thing,
                             design_names.design()
-                        ),
+                        )),
                         remediation: PreflightRemediation::AnalysisField {
                             analysis: instance.id(),
                             field: stale.label.to_owned(),
@@ -1170,7 +1227,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             check: "Models".to_owned(),
             headline: None,
             observed: error,
-            required: "Choose a section for each model file on the test's Models page".to_owned(),
+            required: Some(
+                "Choose a section for each model file on the test's Models page".to_owned(),
+            ),
             remediation: PreflightRemediation::PlanModels { library: None },
         });
     }
@@ -1261,7 +1320,7 @@ fn model_file_findings(
             check: "Models".to_owned(),
             headline: None,
             observed: format!("{file}: {words}"),
-            required: required.to_owned(),
+            required: Some(required.to_owned()),
             remediation,
         });
     }
@@ -1284,7 +1343,7 @@ fn redefined_cards(model: &Model, blockers: &mut Vec<PreflightIssue>) -> bool {
             check: "Models".to_owned(),
             headline: None,
             observed: clash.sentence(file),
-            required: "Read sections of a model file that define each card once".to_owned(),
+            required: Some("Read sections of a model file that define each card once".to_owned()),
             remediation: match &clash.run_set_row {
                 Some(row) => PreflightRemediation::RunSet {
                     dimension: Some(row.clone()),
@@ -1404,8 +1463,9 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                     check: "Specification measurement".to_owned(),
                     headline: None,
                     observed,
-                    required: "An enabled analysis that gives each limited output a value"
-                        .to_owned(),
+                    required: Some(
+                        "An enabled analysis that gives each limited output a value".to_owned(),
+                    ),
                     remediation: row(),
                 });
             }
@@ -1419,8 +1479,10 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                     check: "Specifications".to_owned(),
                     headline: None,
                     observed: error.message().to_owned(),
-                    required: "Switch on an analysis that takes each specification's measurement"
-                        .to_owned(),
+                    required: Some(
+                        "Switch on an analysis that takes each specification's measurement"
+                            .to_owned(),
+                    ),
                     remediation: row(),
                 });
             }
@@ -1476,15 +1538,21 @@ fn preparation_check_label(stage: crate::simulation::execution::PreparationStage
     }
 }
 
-fn preparation_requirement(stage: crate::simulation::execution::PreparationStage) -> &'static str {
+/// What a failure of `stage` asks for that its message does not say. A
+/// failure to write the netlist or to read the analyses names what is wrong,
+/// and only asking for that to be corrected would tell the reader nothing.
+fn preparation_requirement(
+    stage: crate::simulation::execution::PreparationStage,
+) -> Option<&'static str> {
     use crate::simulation::execution::PreparationStage;
     match stage {
-        PreparationStage::DesignChecks => "Correct what Check design reports",
-        PreparationStage::SourceChecks => "Make every file the design includes exist and read",
-        PreparationStage::AnalysisPlan => "Give every analysis switched on settings it can run",
-        PreparationStage::ModelBindings => "Bind each library to a model file that is found",
-        PreparationStage::Netlist => "Correct the netlist where it fails",
-        PreparationStage::Authorization => "Press Run again",
+        PreparationStage::DesignChecks => Some("Correct what Check design reports"),
+        PreparationStage::SourceChecks => {
+            Some("Make every file the design includes exist and read")
+        }
+        PreparationStage::ModelBindings => Some("Bind each library to a model file that is found"),
+        PreparationStage::AnalysisPlan | PreparationStage::Netlist => None,
+        PreparationStage::Authorization => Some("Press Run again"),
     }
 }
 

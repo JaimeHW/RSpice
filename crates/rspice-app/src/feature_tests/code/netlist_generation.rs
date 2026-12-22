@@ -293,17 +293,16 @@ fn the_generated_netlist_refuses_what_run_refuses() {
     unreadable_stop(&mut app);
     let shown = built_page(&mut app);
     assert!(shown.is_empty(), "nothing is built: {shown}");
-    let Some(rspice_app_state::state::GenerationRefusal::Refused {
-        observed: stated,
-        required,
-        remedy,
-        ..
-    }) = app.state.model.netlist_artifacts.generation_refusal.clone()
+    let refusal = app.state.model.netlist_artifacts.generation_refusal.clone();
+    let [cause] = refusal
+        .as_ref()
+        .expect("the page states the refusal")
+        .causes()
     else {
-        panic!("the page states the refusal")
+        panic!("one stop time is one cause: {refusal:?}")
     };
-    assert!(required.is_some(), "the page says what the design needs");
-    assert!(remedy.is_some(), "the page offers where to mend it");
+    let stated = cause.observed.clone();
+    assert!(cause.remedy.is_some(), "the page offers where to mend it");
 
     let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
     let refusal = super::netlist_export::run_refusals(&mut user)
@@ -311,7 +310,8 @@ fn the_generated_netlist_refuses_what_run_refuses() {
         .find(|blocker| blocker.check == "Analyses")
         .expect("Run refuses the stop time");
     let headline = refusal.headline.expect("Run heads the refusal");
-    let mut required = refusal.required.chars();
+    let required = refusal.required.expect("Run says what to change");
+    let mut required = required.chars();
     let required = required
         .next()
         .map(|first| first.to_lowercase().chain(required).collect::<String>())
@@ -493,7 +493,9 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
 /// it one finding.
 #[test]
 fn a_deck_the_design_has_moved_past_says_why_on_problems() {
-    use rspice_app_state::state::{GenerationRefusal, PreflightIssue, PreflightReport};
+    use rspice_app_state::state::{
+        GenerationRefusal, PreflightIssue, PreflightReport, RefusedCause,
+    };
     use rspice_app_state::workbench::app_state::diagnostic_store::{
         DiagnosticLevel, DiagnosticRoute,
     };
@@ -503,14 +505,18 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
     assert!(!earlier.is_empty(), "the opamp builds");
     unreadable_stop(&mut app);
     assert_eq!(built_page(&mut app), earlier, "the earlier deck is kept");
-    let Some(GenerationRefusal::Refused {
-        observed,
-        required,
-        remedy: Some(remedy),
-        ..
-    }) = app.state.model.netlist_artifacts.generation_refusal.clone()
+    let refusal = app.state.model.netlist_artifacts.generation_refusal.clone();
+    let Some(
+        [
+            RefusedCause {
+                observed,
+                required,
+                remedy: Some(remedy),
+            },
+        ],
+    ) = refusal.as_ref().map(GenerationRefusal::causes)
     else {
-        panic!("the build is refused, with a place it is mended");
+        panic!("the build is refused, with a place it is mended: {refusal:?}");
     };
     let painted = painted_text(&mut app);
     let messages = app.state.workbench.messages();
@@ -536,7 +542,7 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
             .diagnostics
             .batches()
             .flat_map(|batch| &batch.records)
-            .filter(|record| record.message == observed)
+            .filter(|record| record.message == *observed)
             .map(|record| {
                 (
                     record.canonical.diagnostic_id,
@@ -583,8 +589,8 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
         check: "Netlist".to_owned(),
         headline: None,
         observed: observed.clone(),
-        required: required.unwrap_or_default(),
-        remediation: remedy,
+        required: required.clone(),
+        remediation: remedy.clone(),
     });
     app.state.publish_dispatch_diagnostics(&report);
     assert_eq!(stated(&app).len(), 1, "Run's check states it in its place");
@@ -594,6 +600,63 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
         1,
         "and the page does not state it again"
     );
+}
+
+/// A netlist two parts keep from being built is two findings, each on its
+/// part. The page states both causes, and Run's check restates them in their
+/// place rather than beside them.
+#[test]
+fn each_part_the_netlist_cannot_be_built_for_is_one_finding() {
+    use crate::feature_tests::run::preflight::unwritten_parts::{
+        in_an_empty_folder, no_file, place_block_without_its_file,
+    };
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+
+    let mut app = opamp_app();
+    // An analysis the reader has set, so Run checks the design rather than
+    // choosing one first.
+    set_stop(&mut app, "2m");
+    in_an_empty_folder(&mut app);
+    for (name, y) in [("S1", 600), ("S2", 800)] {
+        place_block_without_its_file(&mut app.state.model.schematic, name, Point::new(600, y));
+    }
+    app.state.sync_active_schematic_to_workspace();
+    let sheet = app.state.model.plan_root_reference().display_path();
+    let stated = |app: &RSpiceApp| {
+        let listed = listing(&app.state);
+        (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .filter(|row| row.message.contains("bpf_2g4"))
+            .map(|row| {
+                assert_eq!(row.producer, "rspice.netlist.generator");
+                assert!(row.current(), "{}", row.message);
+                (
+                    row.subject.clone(),
+                    row.location.clone(),
+                    row.message.to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = ["S1", "S2"].map(|name| (name.to_owned(), sheet.clone(), no_file(name)));
+
+    assert!(built_page(&mut app).is_empty(), "nothing is built");
+    assert_eq!(stated(&app), expected);
+    assert_eq!(
+        app.state
+            .model
+            .netlist_artifacts
+            .generation_refusal
+            .as_ref()
+            .and_then(rspice_app_state::state::GenerationRefusal::refused_sentence),
+        Some(format!("{} {}", no_file("S1"), no_file("S2"))),
+        "the page states both"
+    );
+
+    let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
+    super::netlist_export::run_refusals(&mut user);
+    built_page(&mut user.app);
+    assert_eq!(stated(&user.app), expected, "Run's check adds no row");
 }
 
 /// The Generated netlist's tab says when the netlist it shows is the last

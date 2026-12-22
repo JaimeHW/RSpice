@@ -21,7 +21,7 @@ mod drawn_exit_projects;
 mod engine_recovery_path;
 mod measurement;
 mod output_contract;
-mod preflight;
+pub(super) mod preflight;
 mod prepared_run;
 mod transient_post;
 mod veriloga_project;

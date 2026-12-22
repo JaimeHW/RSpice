@@ -1035,7 +1035,10 @@ fn generated_empty_state(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                 },
             );
         }
-        Some(refusal @ crate::state::GenerationRefusal::Refused { remedy, .. }) => {
+        Some(refusal @ crate::state::GenerationRefusal::Refused { causes, .. }) => {
+            // Each cause has its own row in Problems; the page goes to the
+            // first there is a place to mend.
+            let remedy = causes.iter().find_map(|cause| cause.remedy.as_ref());
             empty_state_with_actions(
                 ui,
                 WorkbenchIcon::Netlist,
@@ -1365,9 +1368,7 @@ mod tests {
     fn refused() -> crate::state::GenerationRefusal {
         crate::state::GenerationRefusal::Refused {
             input: None,
-            observed: "The model nmos is not in the project.".to_owned(),
-            required: None,
-            remedy: None,
+            causes: vec!["The model nmos is not in the project.".to_owned().into()],
         }
     }
 

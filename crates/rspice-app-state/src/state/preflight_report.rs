@@ -114,10 +114,11 @@ pub enum PreflightRemediation {
 /// An object on one sheet, named the way the sheet names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawnObject {
-    Component {
-        id: u64,
-        name: String,
-    },
+    /// A part the engine named.
+    Component { id: u64, name: String },
+    /// A part the netlist generator cannot write into the deck: its finding
+    /// is the generator's, as one on a note it writes is.
+    UnwrittenPart { id: u64, name: String },
     /// A net, selected through one wire it runs on, or through a component
     /// on it when it is drawn pin to pin.
     Net {
@@ -126,17 +127,16 @@ pub enum DrawnObject {
         component: Option<u64>,
     },
     /// One line, counted from 1, of a SPICE directive note.
-    Note {
-        id: u64,
-        line: usize,
-    },
+    Note { id: u64, line: usize },
 }
 
 impl DrawnObject {
     /// The name the drawing gives it.
     pub fn name(&self) -> &str {
         match self {
-            Self::Component { name, .. } | Self::Net { name, .. } => name,
+            Self::Component { name, .. }
+            | Self::UnwrittenPart { name, .. }
+            | Self::Net { name, .. } => name,
             Self::Note { .. } => "the SPICE directive note",
         }
     }
@@ -215,7 +215,8 @@ pub struct PreflightIssue {
     /// `None` where the observed sentence is already that.
     pub headline: Option<String>,
     pub observed: String,
-    pub required: String,
+    /// What to change, where the observed sentence does not already say it.
+    pub required: Option<String>,
     pub remediation: PreflightRemediation,
 }
 

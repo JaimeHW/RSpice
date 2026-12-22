@@ -45,7 +45,7 @@ fn a_blocker_becomes_a_record_routed_to_its_own_remediation() {
             check: "Model bindings".to_owned(),
             headline: None,
             observed: "The test reads no section of analog".to_owned(),
-            required: "The test reads a section of every file it reads".to_owned(),
+            required: Some("The test reads a section of every file it reads".to_owned()),
             remediation: PreflightRemediation::PlanModels {
                 library: Some("analog".to_owned()),
             },

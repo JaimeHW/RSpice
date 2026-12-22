@@ -615,7 +615,8 @@ fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
         .find(|blocker| blocker.check == "Analyses")
         .expect("Run refuses the stop time");
     let headline = refusal.headline.expect("Run heads the refusal");
-    let mut required = refusal.required.chars();
+    let required = refusal.required.expect("Run says what to change");
+    let mut required = required.chars();
     let required = required
         .next()
         .map(|first| first.to_lowercase().chain(required).collect::<String>())

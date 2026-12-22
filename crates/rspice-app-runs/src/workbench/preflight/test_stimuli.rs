@@ -43,7 +43,7 @@ pub(super) fn stimulus_findings(model: &Model) -> Vec<PreflightIssue> {
             check: CHECK.to_owned(),
             headline: None,
             observed,
-            required,
+            required: Some(required),
             remediation: PreflightRemediation::TestStimuli,
         };
         match drive {
@@ -56,10 +56,10 @@ pub(super) fn stimulus_findings(model: &Model) -> Vec<PreflightIssue> {
                     "Test '{test}' drives {} with {}, but {} is not drawn on {}.",
                     choice.source_name, choice.stimulus_name, choice.source_name, testbench.cell
                 ),
-                required: format!(
+                required: Some(format!(
                     "Drop the test's choice for {}, so it drives no source with {}",
                     choice.source_name, choice.stimulus_name
-                ),
+                )),
                 remediation: PreflightRemediation::DropTestStimulus {
                     source: choice.source.clone(),
                 },

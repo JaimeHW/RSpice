@@ -508,8 +508,9 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             }
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Models).key());
         }
-        // The object an engine refusal named, in the view that draws it. The
-        // view opens first so the object is looked up in its own drawing, and
+        // The object an engine refusal named, or the part the netlist
+        // generator cannot write, in the view that draws it. The view opens
+        // first so the object is looked up in its own drawing, and
         // one that drawing no longer holds is said rather than selected.
         PreflightRemediation::Drawing {
             cell_view,
@@ -550,6 +551,7 @@ fn drawn_location(object: &DrawnObject) -> Option<rspice_design::drc::DrcLocatio
     Some(match object {
         DrawnObject::Net { wire: Some(id), .. } => DrcLocation::Wire { id: *id },
         DrawnObject::Component { id, name }
+        | DrawnObject::UnwrittenPart { id, name }
         | DrawnObject::Net {
             component: Some(id),
             name,

@@ -47,7 +47,13 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
         Some(crate::state::GenerationRefusal::NothingToNetlist { cell }) => {
             Some(messages.format(MessageId::NetlistExportNothingToNetlist, &[("cell", cell)]))
         }
-        Some(crate::state::GenerationRefusal::Refused { observed, .. }) => Some(observed.clone()),
+        Some(crate::state::GenerationRefusal::Refused { causes, .. }) => Some(
+            causes
+                .iter()
+                .map(|cause| cause.observed.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
         None if cx.state.generated.under_way() => {
             Some(messages.text(MessageId::NetlistExportStillBuilding))
         }

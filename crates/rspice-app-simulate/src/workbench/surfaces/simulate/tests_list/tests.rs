@@ -153,7 +153,7 @@ impl Driver {
                 check: "Outputs".to_owned(),
                 headline: None,
                 observed: "An output names a node the design does not hold.".to_owned(),
-                required: "Name in each output a node or part the design holds".to_owned(),
+                required: Some("Name in each output a node or part the design holds".to_owned()),
                 remediation: crate::state::PreflightRemediation::SavedOutput { name: None },
             }],
             ..crate::state::PreflightReport::retained_for_test(0)

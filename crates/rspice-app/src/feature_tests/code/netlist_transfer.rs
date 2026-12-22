@@ -9,9 +9,7 @@ fn every_refusal_is_one_footer_line() {
     use rspice_app_state::state::GenerationRefusal;
     let refused = |observed: &str| GenerationRefusal::Refused {
         input: None,
-        observed: observed.to_owned(),
-        required: None,
-        remedy: None,
+        causes: vec![observed.to_owned().into()],
     };
     let refusals = [
         (

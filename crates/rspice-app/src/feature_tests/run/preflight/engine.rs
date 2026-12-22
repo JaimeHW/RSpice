@@ -435,7 +435,9 @@ fn a_crossing_the_connect_rules_cannot_bridge_is_shown_on_the_device() {
         "{crossing:?}"
     );
     assert!(
-        crossing.required.contains("Rule set") && crossing.required.contains("Connect rules page"),
+        crossing.required.as_ref().is_some_and(|required| {
+            required.contains("Rule set") && required.contains("Connect rules page")
+        }),
         "{crossing:?}"
     );
     let remediation = crossing.remediation.clone();
@@ -499,7 +501,13 @@ fn two_connect_rule_blocks_are_refused_until_the_plan_names_one() {
             && unnamed.observed.contains("'High'"),
         "{unnamed:?}"
     );
-    assert!(unnamed.required.contains("Rule set"), "{unnamed:?}");
+    assert!(
+        unnamed
+            .required
+            .as_ref()
+            .is_some_and(|required| required.contains("Rule set")),
+        "{unnamed:?}"
+    );
     assert_eq!(unnamed.remediation, PreflightRemediation::ConnectRules);
 
     apply_remediation(&mut app, unnamed.remediation.clone());
@@ -618,7 +626,7 @@ fn a_checked_run_lists_the_converters_its_decks_insert_on_their_drawn_nets() {
 /// A cell `amp` behind one `VSS` port, drawn by `draw` with its return at
 /// (0, 30), placed once as `XAMP` in the configured root with `VSS` on
 /// ground. The root is left open, with an operating point in its plan.
-fn app_with_an_amp_instance(
+pub(super) fn app_with_an_amp_instance(
     draw: impl FnOnce(&mut rspice_app_state::state::SchematicState),
 ) -> (RSpiceApp, rspice_app_state::state::CellViewRef) {
     use rspice_app_state::state::{

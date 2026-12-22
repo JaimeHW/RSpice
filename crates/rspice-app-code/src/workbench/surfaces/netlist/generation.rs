@@ -27,7 +27,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{
     CellViewRef, GeneratedArtifact, GeneratedProvenance, GeneratedSourceMapEntry, GenerationInput,
-    GenerationRefusal, NetlistDocument, NetlistDocumentId, ProjectSourceBundle,
+    GenerationRefusal, NetlistDocument, NetlistDocumentId, ProjectSourceBundle, RefusedCause,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
@@ -157,9 +157,7 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
             cx.model.netlist_artifacts.current_generation_input_digest = None;
             cx.model.netlist_artifacts.generation_refusal = Some(GenerationRefusal::Refused {
                 input: None,
-                observed: error,
-                required: None,
-                remedy: None,
+                causes: vec![error.into()],
             });
             return;
         }
@@ -204,10 +202,14 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
             }
             gone @ crate::state::PlanRootRefusal::Gone { .. } => GenerationRefusal::Refused {
                 input: Some(key),
-                observed: gone.run_sentence(),
-                required: None,
-                // The test's design is chosen again where the test is set up.
-                remedy: Some(crate::state::PreflightRemediation::SimulationPlan { analysis: None }),
+                causes: vec![RefusedCause {
+                    // The test's design is chosen again where the test is set
+                    // up.
+                    remedy: Some(crate::state::PreflightRemediation::SimulationPlan {
+                        analysis: None,
+                    }),
+                    ..gone.run_sentence().into()
+                }],
             },
         });
         return;
@@ -473,19 +475,22 @@ fn refusal_in(
                 code,
                 cx.commands,
             );
-            let issue = rspice_app_runs::workbench::preflight::preparation_issue(&host, &error);
+            let issues = rspice_app_runs::workbench::preflight::preparation_issues(&host, &error);
             GenerationRefusal::Refused {
                 input: Some(key),
-                observed: issue.observed,
-                required: Some(issue.required),
-                remedy: Some(issue.remediation),
+                causes: issues
+                    .into_iter()
+                    .map(|issue| RefusedCause {
+                        observed: issue.observed,
+                        required: issue.required,
+                        remedy: Some(issue.remediation),
+                    })
+                    .collect(),
             }
         }
         GeneratedRefusal::Kept(reason) => GenerationRefusal::Refused {
             input: Some(key),
-            observed: reason,
-            required: None,
-            remedy: None,
+            causes: vec![reason.into()],
         },
     }
 }

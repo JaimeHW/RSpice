@@ -239,37 +239,29 @@ impl Model {
     }
 
     /// State why the Netlist page's Generated netlist cannot be built, as Run
-    /// states it, or withdraw it once it can: one Error finding, whose go-to
-    /// is where the cause is mended.
+    /// states it, or withdraw it once it can: one Error finding for each
+    /// cause, whose go-to is where that cause is mended.
     ///
     /// A cause Run's own check lists as it stands is not listed again: one
     /// cause, one finding. A refusal of inputs the design has moved on from
     /// is left to read stale until the page builds the inputs as they stand.
     pub fn publish_generated_netlist_refusal(&mut self, facts: SlotFacts) {
         let inputs = DiagnosticInputs::GeneratedNetlist;
-        let refused = match &self.netlist_artifacts.generation_refusal {
-            Some(crate::state::GenerationRefusal::Refused {
-                input,
-                observed,
-                required,
-                remedy,
-            }) => {
+        let causes = match &self.netlist_artifacts.generation_refusal {
+            Some(crate::state::GenerationRefusal::Refused { input, causes }) => {
                 if input.is_some()
                     && *input != self.netlist_artifacts.current_generation_input_digest
                 {
                     return;
                 }
-                (observed, required, remedy)
+                causes
+                    .iter()
+                    .filter(|cause| !self.dispatch_states(&cause.observed, facts))
+                    .collect::<Vec<_>>()
             }
-            _ => {
-                if self.diagnostics.batch(&inputs).is_some() {
-                    self.withdraw_diagnostics(&inputs);
-                }
-                return;
-            }
+            _ => Vec::new(),
         };
-        let (observed, required, remedy) = refused;
-        if self.dispatch_states(observed, facts) {
+        if causes.is_empty() {
             if self.diagnostics.batch(&inputs).is_some() {
                 self.withdraw_diagnostics(&inputs);
             }
@@ -279,62 +271,54 @@ impl Model {
             batch
                 .records
                 .iter()
-                .any(|record| record.message == *observed)
+                .map(|record| &record.message)
+                .eq(causes.iter().map(|cause| &cause.observed))
                 && self.diagnostic_batch_standing(batch, facts).is_current()
         }) {
             return;
         }
         let project = self.workspace.content.project.id();
         let revision = self.workspace.content.project.revision().get();
-        let (producer, family) = remedy
-            .as_ref()
-            .map_or((NETLIST_PRODUCER, "NETLIST"), remediation_producer);
-        let key = FindingKey::new(
-            producer,
-            screaming_code(family, "Cannot build"),
-            GENERATED_NETLIST_DOCUMENT,
-            remedy.as_ref().map_or_else(String::new, remediation_key),
-        );
-        let Some(canonical) =
-            mint_canonical(std::slice::from_ref(&key), revision, "generated-netlist")
-                .into_iter()
-                .next()
-        else {
-            return;
-        };
-        let subject = DiagnosticSubject::new(
-            project,
-            remedy
-                .as_ref()
-                .map_or_else(|| "Generated netlist".to_owned(), remediation_subject),
-        );
-        // Located where it points: the drawing that holds the part, net or
-        // note that cannot be netlisted, else the Generated netlist itself.
-        let subject = match remedy {
-            Some(PreflightRemediation::Drawing { cell_view, .. }) => {
-                subject.in_cell_view(cell_view.clone())
-            }
-            _ => subject.on_source_line(Some("Generated netlist".to_owned())),
-        };
-        let mut record =
-            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, observed.clone())
-                .keyed(key)
-                .with_route(remedy.clone().map(DiagnosticRoute::Repair));
-        if let Some(required) = required {
-            record = record.with_rule(required.clone());
-        }
-        self.publish_or_state_refusal(inputs, vec![record], facts);
+        let keys = causes
+            .iter()
+            .map(|cause| {
+                let (producer, family) = cause
+                    .remedy
+                    .as_ref()
+                    .map_or((NETLIST_PRODUCER, "NETLIST"), remediation_producer);
+                FindingKey::new(
+                    producer,
+                    screaming_code(family, "Cannot build"),
+                    GENERATED_NETLIST_DOCUMENT,
+                    cause
+                        .remedy
+                        .as_ref()
+                        .map_or_else(String::new, remediation_key),
+                )
+            })
+            .collect::<Vec<_>>();
+        let canonicals = mint_canonical(&keys, revision, "generated-netlist");
+        let records = causes
+            .into_iter()
+            .zip(keys)
+            .zip(canonicals)
+            .map(|((cause, key), canonical)| refused_record(project, key, canonical, cause))
+            .collect();
+        self.publish_or_state_refusal(inputs, records, facts);
     }
 
     /// The finding that says why the Generated netlist cannot be built: the
-    /// Netlist page's, or Run's own where its check lists the cause.
+    /// Netlist page's, or Run's own where its check lists the cause. The first
+    /// of them, for a build refused for several.
     #[must_use]
     pub fn generated_netlist_refusal_finding(&self) -> Option<uuid::Uuid> {
-        let Some(crate::state::GenerationRefusal::Refused { observed, .. }) =
-            &self.netlist_artifacts.generation_refusal
-        else {
-            return None;
-        };
+        let observed = &self
+            .netlist_artifacts
+            .generation_refusal
+            .as_ref()?
+            .causes()
+            .first()?
+            .observed;
         [
             DiagnosticInputs::GeneratedNetlist,
             DiagnosticInputs::Dispatch,
@@ -534,7 +518,7 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
         // The drawn object, in the view that draws it: two engine refusals
         // about one net are one place, wherever the deck spelled it.
         PreflightRemediation::Drawing { cell_view, object } => match object {
-            DrawnObject::Component { id, .. } => {
+            DrawnObject::Component { id, .. } | DrawnObject::UnwrittenPart { id, .. } => {
                 format!("drawing:{}:component:{id}", cell_view.key())
             }
             DrawnObject::Net { name, .. } => format!(
@@ -547,6 +531,37 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
             }
         },
     }
+}
+
+/// A finding that the Generated netlist cannot be built for `cause`.
+fn refused_record(
+    project: crate::product::ProjectId,
+    key: FindingKey,
+    canonical: CanonicalDiagnosticMetadata,
+    cause: &crate::state::RefusedCause,
+) -> DiagnosticRecord {
+    let remedy = cause.remedy.as_ref();
+    let subject = DiagnosticSubject::new(
+        project,
+        remedy.map_or_else(|| "Generated netlist".to_owned(), remediation_subject),
+    );
+    // Located where it points: the drawing that holds the part, net or
+    // note that cannot be netlisted, else the Generated netlist itself.
+    let subject = match remedy {
+        Some(PreflightRemediation::Drawing { cell_view, .. }) => {
+            subject.in_cell_view(cell_view.clone())
+        }
+        _ => subject.on_source_line(Some("Generated netlist".to_owned())),
+    };
+    DiagnosticRecord::new(
+        canonical,
+        DiagnosticLevel::Error,
+        subject,
+        cause.observed.clone(),
+    )
+    .keyed(key)
+    .with_details(cause.required.clone().unwrap_or_default())
+    .with_route(remedy.cloned().map(DiagnosticRoute::Repair))
 }
 
 fn blocker_record(
@@ -567,11 +582,7 @@ fn blocker_record(
         issue.observed.clone(),
     )
     .keyed(key)
-    .with_details(format!("{} · required: {}", issue.check, issue.required))
-    // A dispatch check states what it requires of every run, which is the
-    // nearest thing it has to rule prose and is not the same sentence as what
-    // it observed about this one.
-    .with_rule(issue.required.clone())
+    .with_details(issue.required.clone().unwrap_or_default())
     .with_route(Some(DiagnosticRoute::Repair(issue.remediation.clone())))
 }
 
@@ -606,7 +617,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         PreflightRemediation::PlanModels { .. } => (MODEL_BINDING_PRODUCER, "MODEL"),
         PreflightRemediation::NetlistSource { .. }
         | PreflightRemediation::Drawing {
-            object: DrawnObject::Note { .. },
+            object: DrawnObject::Note { .. } | DrawnObject::UnwrittenPart { .. },
             ..
         } => (NETLIST_PRODUCER, "NETLIST"),
         // The engine's refusal, whose remedy is one of the plan's options.

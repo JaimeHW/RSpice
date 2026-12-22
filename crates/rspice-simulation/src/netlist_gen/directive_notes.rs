@@ -373,15 +373,7 @@ pub fn refusal_of(
         .filter(|text| said.insert(*text))
         .collect::<Vec<_>>()
         .join("; ");
-    let note = causes.iter().find_map(|error| match error.place() {
-        Some(ErrorPlace::Directive(line)) => Some(line.clone()),
-        _ => None,
-    });
-    let refusal = PreparationError::new(PreparationStage::Netlist, message).caused_by(causes);
-    Some(match note {
-        Some(line) => refusal.on_directive_note(line),
-        None => refusal,
-    })
+    Some(PreparationError::new(PreparationStage::Netlist, message).caused_by(causes))
 }
 
 /// The directive note line `line` (counted from 1) of `deck` stands on, if
