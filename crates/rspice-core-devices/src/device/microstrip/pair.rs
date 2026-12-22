@@ -171,8 +171,17 @@ impl CoupledMicrostrip {
         let q21 =
             (1.0 - 42.54 * g.powf(0.133) * (-0.812 * g).exp() * tn / (1.0 + 0.033 * tn)).abs();
 
-        let er_eff_freq = kirschning_er(u, fnorm, er, even.permittivity);
-        let (q0, _) = kirschning_zl(u, fnorm, er, even, er_eff_freq);
+        // Both impedances disperse from those of a single strip as wide.
+        let single = {
+            let (a, b) = hammerstad_ab(u, er);
+            let permittivity = hammerstad_er(u, er, a, b);
+            Medium {
+                impedance: hammerstad_zl(u) / permittivity.sqrt(),
+                permittivity,
+            }
+        };
+        let er_eff_freq = kirschning_er(u, fnorm, er, single.permittivity);
+        let (q0, zl_freq) = kirschning_zl(u, fnorm, er, single, er_eff_freq);
         let re = (fnorm / 28.843).powf(12.0);
         let qe = 0.016 + (0.0514 * er * q21).powf(4.524);
         let pe = 4.766 * (-3.228 * u.powf(0.641)).exp();
@@ -191,11 +200,9 @@ impl CoupledMicrostrip {
             + q20;
         let ze = even.impedance
             * ((0.9408 * er_eff_freq.powf(ce) - 0.9603)
-                / ((0.9408 - de) * even.permittivity.powf(ce) - 0.9603))
+                / ((0.9408 - de) * single.permittivity.powf(ce) - 0.9603))
                 .powf(q0);
 
-        let er_eff_freq = kirschning_er(u, fnorm, er, odd.permittivity);
-        let (_, zl_freq) = kirschning_zl(u, fnorm, er, odd, er_eff_freq);
         let q29 = 15.16 / (1.0 + 0.196 * sqr(er - 1.0));
         tn = sqr(er - 1.0);
         let q25 = 0.3 * sqr(fnorm) / (10.0 + sqr(fnorm)) * (1.0 + 2.333 * tn / (5.0 + tn));
@@ -372,21 +379,40 @@ mod tests {
 
     /// Kirschning and Jansen's equations worked out by a program of its own,
     /// for a permittivity, a width and a gap in substrate heights, and a
-    /// frequency in GHz: the even and the odd mode's effective permittivity.
+    /// frequency in GHz: the even mode's impedance and effective permittivity,
+    /// and the odd mode's.
     #[test]
     fn a_pair_disperses_as_published() {
         let expected = [
-            ([9.8, 1.0, 0.5, 10.0], [7.93121181099, 5.96319388305]),
-            ([9.8, 3.0, 0.2, 20.0], [9.29682642537, 8.06846535796]),
-            ([4.5, 1.9, 0.3, 5.0], [3.75616246374, 2.98519807092]),
-            ([4.5, 6.0, 0.2, 15.0], [4.32366633127, 3.85835251618]),
-            ([3.66, 2.2, 0.6, 10.0], [3.20725163751, 2.64067513222]),
-            ([2.2, 0.4, 2.5, 20.0], [1.80359152721, 1.70314324684]),
+            (
+                [9.8, 1.0, 0.5, 10.0],
+                [62.1336417058, 7.93121181099, 36.8431455704, 5.96319388305],
+            ),
+            (
+                [9.8, 3.0, 0.2, 20.0],
+                [34.0388895056, 9.29682642537, 24.9026274802, 8.06846535796],
+            ),
+            (
+                [4.5, 1.9, 0.3, 5.0],
+                [60.0861254824, 3.75616246374, 35.7547303203, 2.98519807092],
+            ),
+            (
+                [4.5, 6.0, 0.2, 15.0],
+                [26.3819032973, 4.32366633127, 19.9383404822, 3.85835251618],
+            ),
+            (
+                [3.66, 2.2, 0.6, 10.0],
+                [58.8269956324, 3.20725163751, 40.4195455824, 2.64067513222],
+            ),
+            (
+                [2.2, 0.4, 2.5, 20.0],
+                [151.699883535, 1.80359152721, 131.397479907, 1.70314324684],
+            ),
         ];
         for ([er, width, gap, ghz], wanted) in expected {
             let waves = pair(er, width, gap).waves(ghz * 1e9);
-            let got = waves.map(|wave| permittivity(wave, ghz * 1e9));
-            for (got, wanted) in got.into_iter().zip(wanted) {
+            let got = waves.map(|wave| [wave.impedance, permittivity(wave, ghz * 1e9)]);
+            for (got, wanted) in got.into_iter().flatten().zip(wanted) {
                 // The table has twelve digits.
                 assert!(
                     (got / wanted - 1.0).abs() < 1e-11,
