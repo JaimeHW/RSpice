@@ -301,7 +301,7 @@ pub(crate) fn build_nport(
     if data.has_dc_point() {
         if data.dc_imaginary_part() > 1e-6 {
             log::warn!(
-                "{name}: '{shown}' gives an imaginary part at 0 Hz, which a real network does not have; its real part is used"
+                "{name}: '{shown}' gives an imaginary part at 0 Hz, which a real network does not have; its real part is used."
             );
         }
     } else {
@@ -325,7 +325,7 @@ pub(crate) fn build_nport(
         if settings.enforce_data_passivity {
             data.enforce_passivity(interpolation, settings.dcextrap);
             log::warn!(
-                "{name}: '{shown}' is not passive at {} frequenc{}; the worst is {:.4} at {}. Its values there were brought down to 1.",
+                "{name}: '{shown}' is not passive at {} frequenc{}: its largest gain is {:.4}, at {}. Its values there were brought down to 1.",
                 found.points,
                 if found.points == 1 { "y" } else { "ies" },
                 found.worst,
@@ -333,7 +333,7 @@ pub(crate) fn build_nport(
             );
         } else {
             log::warn!(
-                "{name}: '{shown}' is not passive at {} frequenc{}; the worst is {:.4} at {}.",
+                "{name}: '{shown}' is not passive at {} frequenc{}: its largest gain is {:.4}, at {}.",
                 found.points,
                 if found.points == 1 { "y" } else { "ies" },
                 found.worst,
