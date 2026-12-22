@@ -5738,27 +5738,41 @@ fn add_template_xspice_auto_bridge(
         _ => (&node_list, &event_list),
     };
 
-    let mut setup_card = format_xspice_auto_bridge_template_card(
-        &template.key,
-        &template.setup_card,
-        &[
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-        ],
-    )?;
-    let device_card = format_xspice_auto_bridge_template_card(
-        &template.key,
-        &template.device_card,
-        &[
-            XspiceAutoBridgeFormatArg::Int(first_bridge.event_node.unwrap_or(first_bridge.node)),
-            XspiceAutoBridgeFormatArg::Str(inputs),
-            XspiceAutoBridgeFormatArg::Str(outputs),
-            XspiceAutoBridgeFormatArg::Float(first_bridge.vcc),
-        ],
-    )?;
+    // One supply above ground is all ngspice gives a template: `find_bridge`
+    // writes `vcc` into every `%g` of the setup card and `flush_card` into the
+    // device card's, a family's `vcc=%g` included (`evtcheck_nodes.c`).
+    let cards = |vcc: crate::Value| -> Result<(String, String), SimulationError> {
+        let setup = format_xspice_auto_bridge_template_card(
+            &template.key,
+            &template.setup_card,
+            &std::array::from_fn::<_, 5, _>(|_| XspiceAutoBridgeFormatArg::Float(vcc)),
+        )?;
+        let device = format_xspice_auto_bridge_template_card(
+            &template.key,
+            &template.device_card,
+            &[
+                XspiceAutoBridgeFormatArg::Int(
+                    first_bridge.event_node.unwrap_or(first_bridge.node),
+                ),
+                XspiceAutoBridgeFormatArg::Str(inputs),
+                XspiceAutoBridgeFormatArg::Str(outputs),
+                XspiceAutoBridgeFormatArg::Float(vcc),
+            ],
+        )?;
+        Ok((setup, device))
+    };
+    let (mut setup_card, device_card) = cards(first_bridge.vcc)?;
+    // A template that writes its own levels takes nothing from the supply, so
+    // a swing off ground is no surprise to it.
+    if bridges
+        .iter()
+        .any(|bridge| boundary_supply::driven_low(bridge).is_some())
+        && cards(first_bridge.vcc + 1.0)? != (setup_card.clone(), device_card.clone())
+    {
+        for (bridge, label) in bridges.iter().zip(&node_labels) {
+            boundary_supply::warn_template_reads_from_ground(label, bridge, &template.key);
+        }
+    }
 
     let setup_trimmed = setup_card.trim_start();
     let mut setup_is_include = setup_trimmed

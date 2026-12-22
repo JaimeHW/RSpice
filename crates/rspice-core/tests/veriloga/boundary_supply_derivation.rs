@@ -827,6 +827,75 @@ fn the_report_states_the_levels_a_stock_bridge_uses() {
     );
 }
 
+/// ngspice gives an auto-bridge template one number, the supply above ground,
+/// in every `%g`, whether the template is the general one or a family's. So
+/// `'%g/2'` under a part driving 0.5 V to 1.5 V is 0.75 V, as it is in ngspice
+/// under `.param vcc=1.5`, and not the swing's 1 V midpoint: a net resting at
+/// 0.9 V, between the two, reads high through the template and low through the
+/// bridge RSpice inserts itself. The run says so, except of a template that
+/// takes nothing from the supply.
+#[test]
+fn a_template_is_given_one_supply_above_ground_as_ngspice_gives_it() {
+    use rspice_core::netlist::XspiceAutoBridgeTemplate;
+
+    let (high, low): (f64, f64) = (1.5, 0.5);
+    let resting = 0.9;
+    let (from_ground, midpoint) = (high / 2.0, (high + low) / 2.0);
+    assert!(from_ground < resting && resting < midpoint);
+    // The divider the load makes with the part's output holds the net between
+    // the two thresholds while the part drives high.
+    let output = |template: Option<&str>, low: f64| {
+        let deck = driven_deck(
+            high,
+            low,
+            &format!("ROUT={}", high - resting),
+            "IL y 0 DC 1\n",
+        );
+        let mut netlist = Netlist::parse(&deck).expect("deck parses");
+        if let Some(levels) = template {
+            netlist
+                .options
+                .auto_bridge_templates
+                .push(XspiceAutoBridgeTemplate {
+                    key: "auto_bridge_d_in".into(),
+                    setup_card: format!(".model auto_adc adc_bridge({levels})"),
+                    device_card: "auto_adc%d [ %s ] [ %s ] auto_adc".into(),
+                    max_nodes: None,
+                });
+        }
+        let (result, warnings) = supply_warnings_of(|| {
+            Engine::default()
+                .run_tran(&netlist, 60e-9, 1e-9)
+                .unwrap_or_else(|error| panic!("{error}\n--- deck ---\n{deck}"))
+        });
+        assert_near("the resting level", value_at(&result, "y", 50e-9), resting);
+        (value_at(&result, "out", 50e-9), warnings)
+    };
+    let supplied = "in_low='%g/2' in_high='%g/2'";
+
+    let (native, warnings) = output(None, low);
+    assert_near("RSpice's own bridge", native, 0.0);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let (templated, warnings) = output(Some(supplied), low);
+    assert_near("a template given the supply", templated, 0.5);
+    let warning = the_only_warning(&warnings);
+    assert!(
+        warning
+            .to_ascii_lowercase()
+            .contains("driven by x1 between 0.5 v and 1.5 v")
+            && warning.contains("vcc = 1.5 V"),
+        "{warning}"
+    );
+
+    let (own, warnings) = output(Some("in_low=1 in_high=1"), low);
+    assert_near("a template with its own levels", own, 0.0);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let (_, warnings) = output(Some(supplied), 0.0);
+    assert!(warnings.is_empty(), "a swing from ground: {warnings:?}");
+}
+
 /// A Verilog input reads a functional part through the built-in A/D, whose
 /// thresholds take the part's swing: 0 V to 1 V meets them at 0.5 V, and
 /// 0.5 V to 1.5 V at 1 V.

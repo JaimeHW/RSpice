@@ -711,6 +711,31 @@ pub(super) fn driven_low(bridge: &super::PlannedXspiceAutoBridge) -> Option<crat
     }
 }
 
+/// Say that a template's card was given only the high level of a part that
+/// does not drive low at ground, so a level the card works out from it is
+/// not one of the part's swing. Said of a net once per run.
+pub(super) fn warn_template_reads_from_ground(
+    node_label: &str,
+    bridge: &super::PlannedXspiceAutoBridge,
+    key: &str,
+) {
+    let Some(SupplyDerivation::Driven { part, high, low }) = &bridge.supply else {
+        return;
+    };
+    if *low == 0.0 {
+        return;
+    }
+    let warning = format!(
+        "boundary net '{node_label}' is driven by {part} between {low} V and {high} V, but bridge \
+         template '{key}' is given one supply above ground, vcc = {high} V, as ngspice gives it. \
+         A threshold the template works out from vcc is not the midpoint of that swing. Write \
+         the levels into the template, or set VLOW of {part} to 0 V"
+    );
+    if crate::log_scope::first_saying(&warning) {
+        log::warn!("{warning}");
+    }
+}
+
 /// The circuit node a planned converter's live supply binds to.
 ///
 /// A connect statement may name a net the deck does not have, which is a
