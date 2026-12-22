@@ -565,7 +565,9 @@ fn a_touchstone_file_is_sealed_into_the_run() {
     assert!((second - 0.4).abs() < 1e-6, "{second}");
 
     let refusal = prepare(&fixture, &deck, &task).unwrap_err().to_string();
-    assert!(refusal.contains("pad.s2p"), "{refusal}");
+    for named in ["model 'PAD' reads", "pad.s2p", "which cannot be read from"] {
+        assert!(refusal.contains(named), "{named}: {refusal}");
+    }
 }
 
 /// The copy of a project's Touchstone file the engine keeps in memory, as it

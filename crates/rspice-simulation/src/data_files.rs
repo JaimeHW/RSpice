@@ -427,18 +427,25 @@ fn read(
     root: Option<&Path>,
     limits: ResourceLimits,
 ) -> Result<(String, Option<PathBuf>), PreparationError> {
-    let refuse = |context: &str, error: rspice_core::resource::ResourceReadError| match error {
+    let refuse = |host: Option<&Path>, error: rspice_core::resource::ResourceReadError| match error
+    {
         rspice_core::resource::ResourceReadError::ResourceLimit(error) => {
             PreparationError::from_parse(
                 PreparationStage::SourceChecks,
-                context,
+                &describe(named),
                 rspice_core::netlist::ParseError::ResourceLimit(error).into(),
             )
         }
-        rspice_core::resource::ResourceReadError::Io(error) => PreparationError::new(
-            PreparationStage::SourceChecks,
-            format!("{context}, cannot be read: {error}"),
-        ),
+        rspice_core::resource::ResourceReadError::Io(error) => {
+            let place = host.map_or_else(String::new, |host| {
+                // Collected again, so the path has one kind of separator.
+                format!(" from {}", host.components().collect::<PathBuf>().display())
+            });
+            PreparationError::new(
+                PreparationStage::SourceChecks,
+                format!("{}, which cannot be read{place}: {error}", describe(named)),
+            )
+        }
     };
     if let Some(kept) = rspice_core::device::pwl_file::registered_table(&named.path) {
         let text = ResourceLimitError::ensure(
@@ -452,7 +459,7 @@ fn read(
                 std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error()).into()
             })
         })
-        .map_err(|error| refuse(&describe(named), error))?;
+        .map_err(|error| refuse(None, error))?;
         return Ok((text, None));
     }
     let path = Path::new(&named.path);
@@ -474,19 +481,20 @@ fn read(
         ResourceKind::ExternalDataBytes,
         limits.max_external_data_bytes,
     )
-    .map_err(|error| {
-        refuse(
-            &format!("{}, read from {}", describe(named), host.display()),
-            error,
-        )
-    })?;
+    .map_err(|error| refuse(Some(&host), error))?;
     Ok((text, Some(host)))
 }
 
+/// What reads the file, a model card or an instance, and the file as the deck
+/// names it.
 fn describe(named: &CodeModelDataFile) -> String {
+    let (kind, name) = match named.instance.strip_prefix(".model ") {
+        Some(model) => ("model", model),
+        None => ("instance", named.instance.as_str()),
+    };
     format!(
-        "instance '{}' reads {}=\"{}\"",
-        named.instance, named.parameter, named.path
+        "{kind} '{name}' reads {}=\"{}\"",
+        named.parameter, named.path
     )
 }
 
