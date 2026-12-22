@@ -1883,6 +1883,18 @@ fn read_cache_file_with_limits_and_abort(
     Ok(bytes)
 }
 
+/// An indexer may briefly open either file without sharing deletion.
+/// Windows reports a sharing violation separately from permission denied.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn retry_cache_rename(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+    {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
 /// Publish a cache file whole or not at all.
 ///
 /// The bytes go to a temporary file of this writer's own, which is then
@@ -1917,16 +1929,11 @@ pub(super) fn write_cache_file_atomically(path: &Path, parts: &[&[u8]]) -> Resul
         return Err(format!("failed to write Verilog-A cache file: {error}"));
     }
 
-    // Another program (a virus scanner, an indexer) may hold the destination
-    // open without sharing deletion for a moment; that passes.
     let mut attempt = 0;
     loop {
         match std::fs::rename(&temporary, path) {
             Ok(()) => return Ok(()),
-            Err(error)
-                if attempt < VERILOGA_CACHE_RENAME_RETRIES
-                    && error.kind() == std::io::ErrorKind::PermissionDenied =>
-            {
+            Err(error) if attempt < VERILOGA_CACHE_RENAME_RETRIES && retry_cache_rename(&error) => {
                 attempt += 1;
                 std::thread::sleep(VERILOGA_CACHE_RENAME_BACKOFF);
             }
@@ -5103,6 +5110,32 @@ endmodule"#,
         assert!(!path.exists(), "a module is never read as an image");
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cache_publication_can_retry_a_temporary_held_without_delete_sharing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let root = unique_test_root("sharing");
+        std::fs::create_dir_all(&root).unwrap();
+        let temporary = root.join("pending.tmp");
+        let target = root.join("model.module");
+        std::fs::write(&temporary, b"record").unwrap();
+        let reader = std::fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&temporary)
+            .unwrap();
+        let blocked = std::fs::rename(&temporary, &target).unwrap_err();
+        assert!(retry_cache_rename(&blocked), "{blocked}");
+        drop(reader);
+        std::fs::rename(&temporary, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"record");
+        let missing = std::fs::rename(&temporary, &target).unwrap_err();
+        assert!(!retry_cache_rename(&missing), "{missing}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Any byte of a stored module changed on disk, by a crash, a full disk
