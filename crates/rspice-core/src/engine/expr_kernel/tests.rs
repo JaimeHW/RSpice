@@ -1586,6 +1586,133 @@ fn physical_event_derivatives_match_the_evaluator_bit_for_bit() {
     assert!(tally.computed > tally.abandoned / 4, "{tally:?}");
 }
 
+/// An expression keeps its kernel between analyses, and only that
+/// expression: a literal's sign and `smallsig()`'s value tell two apart.
+#[test]
+fn an_expression_binds_its_kernel_once() {
+    let kernel = |text: &str, small_signal: bool, cache_bytes: usize| {
+        let tree = crate::expr::parse_expression_strict(text).expect("parses");
+        let mut program = compile_shared(&Arc::new(tree));
+        if small_signal {
+            program.enter_small_signal_analysis();
+        }
+        super::install::compile_jets(
+            &program,
+            ExpressionDialect::Ngspice,
+            LogarithmDomain::Guarded,
+            cache_bytes,
+        )
+        .expect("the steps compile")
+    };
+    let keep = 1 << 24;
+    let text = "3.25e-7*sin(time*1.75e8)+smallsig()";
+    let first = kernel(text, false, keep);
+    assert!(Arc::ptr_eq(&first, &kernel(text, false, keep)));
+    for (other, small_signal) in [
+        ("3.25e-7*sin(time*1.75e8)+smallsig()", true),
+        ("3.5e-7*sin(time*1.75e8)+smallsig()", false),
+        ("3.25e-7*cos(time*1.75e8)+smallsig()", false),
+    ] {
+        assert!(!Arc::ptr_eq(&first, &kernel(other, small_signal, keep)));
+    }
+    let signed = |zero: f64| {
+        let tree = Expr::Binary {
+            op: BinaryOp::Mul,
+            left: Box::new(Expr::Const(zero)),
+            right: Box::new(Expr::Time),
+        };
+        super::install::compile_jets(
+            &compile_shared(&Arc::new(tree)),
+            ExpressionDialect::Ngspice,
+            LogarithmDomain::Guarded,
+            keep,
+        )
+        .expect("the steps compile")
+    };
+    assert!(Arc::ptr_eq(&signed(-0.0), &signed(-0.0)));
+    assert!(!Arc::ptr_eq(&signed(0.0), &signed(-0.0)));
+    assert!(
+        !Arc::ptr_eq(&kernel(text, false, 0), &kernel(text, false, 0)),
+        "a cache budget of nothing keeps nothing"
+    );
+    let mut kept: Vec<Arc<super::instance::InstalledKernel>> = Vec::new();
+    for dialect in DIALECTS {
+        for domain in DOMAINS {
+            let tree = crate::expr::parse_expression_strict(text).expect("parses");
+            let program = compile_shared(&Arc::new(tree));
+            let jets = super::install::compile_jets(&program, dialect, domain, keep);
+            kept.push(jets.expect("the steps compile"));
+            for order in [2, 3] {
+                let taylor = super::install::compile_taylor(&program, dialect, domain, order, keep);
+                kept.push(taylor.expect("the derivatives compile"));
+            }
+        }
+    }
+    for (index, kernel) in kept.iter().enumerate() {
+        assert!(
+            kept[..index]
+                .iter()
+                .all(|other| !Arc::ptr_eq(kernel, other))
+        );
+    }
+}
+
+/// A deck run again with another parameter, temperature, `gmin` or dialect,
+/// the kernels of the runs before it still kept, answers as it does on the
+/// interpreter, bit for bit.
+#[test]
+fn a_kept_kernel_never_answers_for_another_parameter_temperature_or_option() {
+    let run = |(level, celsius, gmin, dialect): (f64, f64, f64, ExpressionDialect)| {
+        let deck = format!(
+            "line with loads of time
+.param level={level}
+.temp {celsius}
+.options gmin={gmin}
+V1 s 0 PWL(0 0 1n 1 4n 1 5n 0.5)
+R1 s near 50
+T1 near 0 far 0 Z0=50 TD=2n
+R2 far 0 1k
+BT t 0 V={{level*sin(2*pi*1.1e8*time)+temper*1e-3*cos(time*1e8)+gmin*1e9*time*1e8+0.1*log(2+time*1e8)}}
+RT t m 101
+CT m 0 C={{1p*(1+level*sin(2*pi*1e8*time)+temper*1e-3)}}
+RM m far 10k
+.end
+"
+        );
+        let mut netlist = crate::netlist::Netlist::parse(&deck).expect("deck parses");
+        netlist.params.set_expression_dialect(dialect);
+        let result = crate::engine::Engine::default()
+            .run_tran(&netlist, 12e-9, 0.1e-9)
+            .expect("transient runs");
+        let mut waves = vec![result.time.clone()];
+        waves.extend(result.voltages.iter().cloned());
+        waves.extend(result.branch_currents.iter().cloned());
+        bits(&waves)
+    };
+    let [ngspice, xyce] = DIALECTS;
+    let first = (0.3, 27.0, 1e-12, ngspice);
+    let runs = [
+        first,
+        (0.35, 27.0, 1e-12, ngspice),
+        (0.3, 85.0, 1e-12, ngspice),
+        (0.3, 27.0, 1e-10, ngspice),
+        (0.3, 27.0, 1e-12, xyce),
+        first,
+    ];
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| runs.map(&run).to_vec());
+    assert!(
+        installed.contains(&("Time derivative", Entries::only(Entry::Jets))),
+        "{installed:?}"
+    );
+    for (index, (compiled, interpreted)) in compiled.iter().zip(&interpreted).enumerate() {
+        assert_eq!(compiled, interpreted, "{:?}", runs[index]);
+    }
+    for index in 1..runs.len() - 1 {
+        assert_ne!(interpreted[index], interpreted[0], "{:?}", runs[index]);
+    }
+    assert_eq!(compiled[0], compiled[runs.len() - 1]);
+}
+
 /// Programs the compiler never emits, run through the bytecode lowering:
 /// instructions short of operands, counts out of range, and stray values.
 #[test]

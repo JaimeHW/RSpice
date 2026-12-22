@@ -1,6 +1,7 @@
 //! The kernel installed on one behavioural expression's program.
 
 use super::Kernels;
+use super::bound::Binding;
 use super::install::{
     compile_entries, compile_jets, compile_physical, compile_rounding, compile_taylor,
 };
@@ -39,17 +40,17 @@ pub(super) struct InstalledKernel {
     /// The kernel of the physical event derivatives, compiled when an event
     /// solve first asks for them: few circuits take one. `None` where the
     /// expression has none.
-    pub(super) physical: OnceLock<Option<Box<InstalledKernel>>>,
+    pub(super) physical: OnceLock<Compiled>,
     /// The kernel of the value's rounding bound, compiled when the owner's
     /// residual check first asks for it, which it rarely does. `None` where
     /// the owner reads no bound.
-    pub(super) rounding: Option<OnceLock<Option<Box<InstalledKernel>>>>,
+    pub(super) rounding: Option<OnceLock<Compiled>>,
     /// The kernels of the time-derivative steps, by the logarithm domain of
     /// the context they run in, each compiled when a solve first asks in
     /// that domain: a periodic or event solve of a time expression, which
     /// may differ from the expression's own domain. `None` where the
     /// expression has none.
-    pub(super) jets: [OnceLock<Option<Box<InstalledKernel>>>; 2],
+    pub(super) jets: [OnceLock<Compiled>; 2],
     /// The kernels of the time derivatives with their arithmetic inline,
     /// each compiled when a solve first asks for its order in a logarithm
     /// domain.
@@ -57,7 +58,7 @@ pub(super) struct InstalledKernel {
     /// This expression's kernel in each other dialect and logarithm domain,
     /// by [`sibling_place`], each compiled when a call first asks in them:
     /// a periodic solve's context may differ from the circuit's own.
-    pub(super) siblings: [OnceLock<Option<Box<InstalledKernel>>>; 4],
+    pub(super) siblings: [OnceLock<Compiled>; 4],
     /// The shared cache budget those kernels compile within.
     pub(super) cache_bytes: usize,
 }
@@ -78,7 +79,7 @@ impl std::fmt::Debug for InstalledKernel {
 }
 
 /// A kernel compiled on first use, or `None` where it does not compile.
-type Compiled = Option<Arc<InstalledKernel>>;
+pub(super) type Compiled = Option<Arc<InstalledKernel>>;
 
 /// The Taylor kernels of one expression, by logarithm domain and order.
 #[derive(Default)]
@@ -97,7 +98,7 @@ impl TaylorKernels {
         &self,
         domain: LogarithmDomain,
         order: usize,
-        compile: impl FnOnce() -> Option<InstalledKernel>,
+        compile: impl FnOnce() -> Compiled,
         run: impl FnOnce(&InstalledKernel) -> Option<R>,
     ) -> Option<R> {
         let place = match domain {
@@ -105,12 +106,8 @@ impl TaylorKernels {
             LogarithmDomain::Ieee => 1,
         };
         let mut compile = Some(compile);
-        let (first, kernel) = self.first[place].get_or_init(|| {
-            (
-                order,
-                compile.take().and_then(|compile| compile()).map(Arc::new),
-            )
-        });
+        let (first, kernel) =
+            self.first[place].get_or_init(|| (order, compile.take().and_then(|compile| compile())));
         if *first == order {
             return run(kernel.as_deref()?);
         }
@@ -124,7 +121,7 @@ impl TaylorKernels {
             }) {
                 Some((_, _, kernel)) => kernel.clone(),
                 None => {
-                    let kernel = compile.take().and_then(|compile| compile()).map(Arc::new);
+                    let kernel = compile.take().and_then(|compile| compile());
                     others.push((place, order, kernel.clone()));
                     kernel
                 }
@@ -272,17 +269,18 @@ impl InstalledKernel {
                         entries.with(Entries::only(entry))
                     }))
                 })?;
-            let mut kernel = compile_entries(
+            compile_entries(
                 program,
-                dialect,
-                domain,
-                self.cache_bytes,
-                entries,
+                Binding {
+                    dialect,
+                    domain,
+                    entries,
+                    taylor_order: 0,
+                    rounding: self.rounding.is_some(),
+                    cache_bytes: self.cache_bytes,
+                },
                 "Behavioural source",
-                0,
-            )?;
-            kernel.rounding = self.rounding.as_ref().map(|_| OnceLock::new());
-            Some(Box::new(kernel))
+            )
         });
         match kernel {
             Some(kernel) => Some(kernel),
@@ -690,7 +688,6 @@ impl ExpressionKernel for InstalledKernel {
         }
         let kernel = self.physical.get_or_init(|| {
             compile_physical(context.program, self.dialect, self.domain, self.cache_bytes)
-                .map(Box::new)
         });
         let Some(kernel) = kernel else {
             record_kernel_decline(KernelDecline::Family);
@@ -754,9 +751,8 @@ impl ExpressionKernel for InstalledKernel {
                 )?
                 .rounding_bound(program, context, sdt);
         }
-        let kernel = rounding.get_or_init(|| {
-            compile_rounding(program, self.dialect, self.domain, self.cache_bytes).map(Box::new)
-        });
+        let kernel = rounding
+            .get_or_init(|| compile_rounding(program, self.dialect, self.domain, self.cache_bytes));
         let Some(kernel) = kernel else {
             record_kernel_decline(KernelDecline::Family);
             return None;
@@ -780,9 +776,8 @@ impl ExpressionKernel for InstalledKernel {
             LogarithmDomain::Guarded => 0,
             LogarithmDomain::Ieee => 1,
         };
-        let kernel = self.jets[place].get_or_init(|| {
-            compile_jets(program, self.dialect, domain, self.cache_bytes).map(Box::new)
-        });
+        let kernel = self.jets[place]
+            .get_or_init(|| compile_jets(program, self.dialect, domain, self.cache_bytes));
         let Some(kernel) = kernel else {
             record_kernel_decline(KernelDecline::Family);
             return None;

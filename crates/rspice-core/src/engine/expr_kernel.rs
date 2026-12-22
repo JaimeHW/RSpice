@@ -6,6 +6,7 @@
 //! same call. The kernels answer bit for bit as the evaluators they stand in
 //! for, which stay as the reference the tests hold them to.
 
+mod bound;
 mod install;
 mod instance;
 mod lower;

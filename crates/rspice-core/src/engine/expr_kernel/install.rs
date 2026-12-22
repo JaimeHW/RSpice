@@ -6,6 +6,7 @@
 //! cache within the shared cache budget, so a `.step` point, a Monte Carlo
 //! trial or a rerun of the same deck compiles nothing.
 
+use super::bound::{Binding, BoundKey};
 use super::instance::{CompiledShape, InstalledKernel};
 use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower, lower_with};
 use super::{Kernels, compile_kernels};
@@ -138,7 +139,7 @@ fn install_analysis_kernel(
         "Analysis expression",
         0,
     ) {
-        program.install_kernel(Arc::new(kernel));
+        program.install_kernel(kernel);
     }
 }
 
@@ -654,7 +655,7 @@ pub(super) fn compile_physical(
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
     cache_bytes: usize,
-) -> Option<InstalledKernel> {
+) -> Option<Arc<InstalledKernel>> {
     compile_alone(
         program,
         dialect,
@@ -674,7 +675,7 @@ pub(super) fn compile_rounding(
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
     cache_bytes: usize,
-) -> Option<InstalledKernel> {
+) -> Option<Arc<InstalledKernel>> {
     compile_alone(
         program,
         dialect,
@@ -694,7 +695,7 @@ pub(super) fn compile_jets(
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
     cache_bytes: usize,
-) -> Option<InstalledKernel> {
+) -> Option<Arc<InstalledKernel>> {
     compile_alone(
         program,
         dialect,
@@ -716,7 +717,7 @@ pub(super) fn compile_taylor(
     domain: LogarithmDomain,
     order: usize,
     cache_bytes: usize,
-) -> Option<InstalledKernel> {
+) -> Option<Arc<InstalledKernel>> {
     compile_alone(
         program,
         dialect,
@@ -741,15 +742,18 @@ fn compile_alone(
     entry: Entry,
     owner: &'static str,
     taylor_order: usize,
-) -> Option<InstalledKernel> {
+) -> Option<Arc<InstalledKernel>> {
     let kernel = compile_entries(
         program,
-        dialect,
-        domain,
-        cache_bytes,
-        Entries::only(entry),
+        Binding {
+            dialect,
+            domain,
+            entries: Entries::only(entry),
+            taylor_order,
+            rounding: false,
+            cache_bytes,
+        },
         owner,
-        taylor_order,
     );
     #[cfg(test)]
     if kernel.is_some() {
@@ -758,17 +762,40 @@ fn compile_alone(
     kernel
 }
 
-/// The kernel of `program`'s `entries`, an expression of `owner`'s, in
-/// `dialect` and `domain`, as [`compile_alone`] gives one entry's.
+/// The kernel `binding` asks of `program`, an expression of `owner`'s, as
+/// [`compile_alone`] gives one entry's. The same expression keeps one kernel
+/// between analyses.
 pub(super) fn compile_entries(
     program: &CompiledExpr,
-    dialect: ExpressionDialect,
-    domain: LogarithmDomain,
-    cache_bytes: usize,
-    entries: Entries,
+    binding: Binding,
     owner: &'static str,
-    taylor_order: usize,
+) -> Option<Arc<InstalledKernel>> {
+    let key = BoundKey::of(program, binding);
+    if let Some(kernel) = key.as_ref().and_then(BoundKey::find) {
+        return Some(kernel);
+    }
+    let kernel = bind_entries(program, binding, owner)?;
+    Some(match key {
+        Some(key) => key.keep(kernel),
+        None => Arc::new(kernel),
+    })
+}
+
+/// Lower the kernel `binding` asks of `program` and bind it to its compiled
+/// shape.
+fn bind_entries(
+    program: &CompiledExpr,
+    binding: Binding,
+    owner: &'static str,
 ) -> Option<InstalledKernel> {
+    let Binding {
+        dialect,
+        domain,
+        entries,
+        taylor_order,
+        rounding,
+        cache_bytes,
+    } = binding;
     let source = program.source()?;
     let lowered = lower_with(program, source, dialect, domain, entries, taylor_order).ok()?;
     let picked = Entry::ALL
@@ -836,7 +863,7 @@ pub(super) fn compile_entries(
         dialect,
         domain,
         physical: OnceLock::new(),
-        rounding: None,
+        rounding: rounding.then(OnceLock::new),
         jets: Default::default(),
         taylor: Default::default(),
         siblings: Default::default(),
