@@ -767,6 +767,87 @@ endmodule
     }
 }
 
+/// A conditional inside a loop condition puts a diamond between the loop's
+/// header and the block that tests whether to stay. The emitter once took the
+/// diamond's arms for the body and the exit, and walked the loop again from
+/// that exit until memory ran out. A `$simparam` with a fallback is such a
+/// conditional, whether the simulator answers the name or not.
+#[test]
+fn a_conditional_inside_a_loop_condition_emits_one_loop_that_agrees() {
+    for (name, tolerance) in [
+        ("ternary", "(V(a) > 0.5 ? 1.0e-5 : 2.0e-5)"),
+        ("answered_simparam", "$simparam(\"gmin\", 1.0e-5)"),
+        ("fallback_simparam", "$simparam(\"reltol\", 1.0e-5)"),
+    ] {
+        let artifact = artifact(&format!(
+            r#"`include "disciplines.vams"
+module condition_loop(a, c);
+    inout a, c;
+    electrical a, c;
+    parameter real q0 = 1.0;
+    real q, d;
+    integer it;
+    analog begin
+        q = q0 + V(a, c);
+        d = 1.0;
+        it = 0;
+        while (abs(d) >= {tolerance} * abs(q) && it <= 100) begin
+            d = 0.5 * d;
+            q = q + d * V(a, c);
+            it = it + 1;
+        end
+        I(a, c) <+ q * 1e-3 + it;
+    end
+endmodule"#
+        ));
+        let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir)
+            .unwrap_or_else(|diagnostics| panic!("{name}: {diagnostics:?}"));
+        let lanes: Vec<AdSeed> = (0..artifact.mir.nodes.len())
+            .map(|index| AdSeed::NodePotential(index.into()))
+            .collect();
+        let mut differentiated =
+            differentiate(&cfg.function, &lanes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut wanted = cfg.residuals.clone();
+        for residual in &cfg.residuals {
+            for lane in 0..lanes.len() {
+                wanted.push(
+                    differentiated
+                        .derivative(*residual, lane)
+                        .unwrap_or(*residual),
+                );
+            }
+        }
+        let (optimized, wanted) = optimize_cfg(&differentiated.function, &wanted);
+        let (body, names) =
+            emit_body(&optimized, &wanted, &EmitBindings::default()).expect("emits");
+        assert_eq!(body.matches("loop{").count(), 1, "{name}:\n{body}");
+
+        let mut bias = bias(&artifact);
+        bias.node_potentials[0] = 0.7;
+        let mut inputs = inputs(&bias);
+        inputs.simparams.set_gmin(1e-12);
+        let interpreted = evaluate_cfg(&optimized, &inputs)
+            .unwrap_or_else(|error| panic!("{name}: interpreter failed: {error}"));
+        let expected: Vec<f64> = wanted
+            .iter()
+            .map(|value| interpreted.value(*value).expect("defined on every path"))
+            .collect();
+        let actual = compile_and_run(
+            &scratch("condition-loop"),
+            name,
+            &program(&body, &names, &bias),
+        );
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        for (index, (emitted, interpreted)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                bit_identical(*emitted, *interpreted),
+                "{name}: output {index} is {emitted} from the emitted code and \
+                 {interpreted} from the interpreter"
+            );
+        }
+    }
+}
+
 #[test]
 fn projected_array_indexed_read_scales_and_preserves_executed_path() {
     use rspice_veriloga::CompilerOptions;
