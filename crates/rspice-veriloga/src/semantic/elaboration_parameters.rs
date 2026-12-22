@@ -258,13 +258,13 @@ impl ParameterHierarchy {
         let local_dependencies = SourceParameters::new(source);
         let parent_dependencies = parent.map(|(source, _, _)| SourceParameters::new(source));
         for (index, parameter) in analyzed.parameters.iter().enumerate() {
-            // The private instance binding has no source declaration and
-            // never participates in specialization.
-            if parameter.instance_string.is_some() {
+            // The private parameters after the declared ones, an instance
+            // binding or an array element's range check, have no source
+            // declaration and never participate in specialization.
+            let Some(declaration) = source.parameters.get(index) else {
                 continue;
-            }
+            };
             let name = &scope.parameters[&parameter.name];
-            let declaration = &source.parameters[index];
             let (dependencies, dependency_scope) = if let Some((_, parent_scope, overrides)) =
                 parent
                 && let Some(expression) = overrides.get(&index)

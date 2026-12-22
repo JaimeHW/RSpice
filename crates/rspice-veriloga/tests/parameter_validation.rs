@@ -1,5 +1,6 @@
 mod support;
 
+use rspice_veriloga::VerilogACompiler;
 use rspice_veriloga::device::ParameterValueError;
 use support::DeviceFixture;
 
@@ -681,5 +682,44 @@ endmodule
             (current - expected).abs() <= 1e-12 * expected,
             "{name}: lsp + 1000*twice = {current}, expected {expected}"
         );
+    }
+}
+
+/// An array element that reads a parameter is held to the array's range
+/// with the value the instance gives.
+#[test]
+fn a_parameter_array_element_meets_its_range_for_each_instance() {
+    let leaf = "module leaf(o); inout o; electrical o;\n\
+                parameter real g = 1; parameter real taps[0:1] = '{g, 2.0} from [0:2];\n\
+                analog I(o) <+ taps[0]; endmodule\n";
+    let parent = "module parent(o); inout o; electrical o;\n\
+                  parameter real g = 1; leaf #(.g(g)) u(o); endmodule\n";
+    for (top, modules) in [
+        ("leaf", leaf.to_owned()),
+        ("parent", format!("{parent}{leaf}")),
+    ] {
+        let report = VerilogACompiler::default()
+            .compile_runtime(
+                &format!("`include \"disciplines.vams\"\n{modules}"),
+                Some(top),
+            )
+            .expect("the module compiles");
+        let fixture = DeviceFixture {
+            model: report.model,
+            canonical_ir: report.canonical_ir,
+        };
+        let evaluate = |g: f64| {
+            let mut device = fixture.device("X", &[1]);
+            device.try_set_parameter("g", g).expect("g is declared");
+            device.try_resolve_parameter_defaults()?;
+            device.update_voltages(&[0.0]);
+            // A child's equation may be written from its other terminal.
+            device.try_evaluate().map(|currents| currents[0].abs())
+        };
+        assert_eq!(evaluate(1.5).expect("1.5 is inside the range"), 1.5);
+        let error = evaluate(5.0)
+            .expect_err("5 is outside the range")
+            .to_string();
+        assert!(error.contains("taps[0]"), "{error}");
     }
 }

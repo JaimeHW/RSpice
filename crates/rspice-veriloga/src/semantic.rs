@@ -2242,6 +2242,8 @@ impl SemanticAnalyzer {
         };
         let mut local_arrays = Vec::new();
         let mut refused_parameter_array = false;
+        // Array elements whose range only an instance can check.
+        let mut array_element_checks = Vec::new();
         for (local, parameter_index) in declarations {
             if local {
                 let mut localparam = module.localparams[parameter_index].clone();
@@ -2354,6 +2356,18 @@ impl SemanticAnalyzer {
                     materialized_array_default = materialized_array_default
                         .map(|expression| self.coerce_integer_parameter_array_default(expression))
                         .transpose()?;
+                }
+                if self.errors.len() == errors_before
+                    && let Some(range) = &param.range
+                {
+                    self.check_parameter_array_range(
+                        param,
+                        range,
+                        materialized_array_default.as_ref(),
+                        &param_names,
+                        &mut array_element_checks,
+                    )?;
+                    refused_parameter_array |= self.errors.len() > errors_before;
                 }
                 if self.errors.len() == errors_before
                     && array_reads.contains(&param.name)
@@ -3283,6 +3297,7 @@ impl SemanticAnalyzer {
         self.close_output_strings(&mut analyzed);
         self.protect_physical_parameters(original_source, &mut analyzed)?;
         self.promote_node_aliases(&mut analyzed)?;
+        analyzed.parameters.append(&mut array_element_checks);
         // The final table includes texts first seen in later comparisons.
         // No executable backend needs string operations or a model per name.
         if let Some((name, true)) = self.instance_string_slot.take() {
@@ -12334,28 +12349,26 @@ impl SemanticAnalyzer {
 
     /// Check every element of a parameter array against the array's range
     /// (LRM 2.4 section 3.4.2 lets an array declaration carry one, and each
-    /// element must satisfy it). The value is the one this elaboration
-    /// gives the array, so an instance's override is checked as well.
+    /// element must satisfy it). `value` is the value this elaboration gives
+    /// the array, so an instance's override is checked as well. An element
+    /// that reads another parameter has its value only once an instance sets
+    /// that one, so it becomes a hidden scalar parameter in `computed`,
+    /// checked with the instance's own.
     fn check_parameter_array_range(
         &mut self,
         parameter: &ParameterDecl,
         range: &ParameterRange,
-        initializer: Option<&ArrayLiteralExpr>,
-        parameters: &[ParameterDecl],
-    ) {
-        let names: std::collections::HashSet<SmolStr> = parameters
-            .iter()
-            .map(|parameter| parameter.name.clone())
-            .collect();
+        value: Option<&Expression>,
+        names: &HashSet<SmolStr>,
+        computed: &mut Vec<AnalyzedParameter>,
+    ) -> CompileResult<()> {
         let ends_are_constant = range
             .bounds
             .iter()
             .flat_map(|bound| [bound.lower.as_ref(), bound.upper.as_ref()])
             .flatten()
             .chain(&range.exclude)
-            .all(|end| {
-                !Self::references_identifiers(end, &names) && self.eval_const(end).is_some()
-            });
+            .all(|end| !Self::references_identifiers(end, names) && self.eval_const(end).is_some());
         if !ends_are_constant {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
@@ -12365,29 +12378,75 @@ impl SemanticAnalyzer {
                 )),
                 range.span,
             );
-            return;
+            return Ok(());
         }
-        let typed = self.parse_range(range, &names);
-        let Some(initializer) = initializer else {
-            return;
+        let typed = self.parse_range(range, names);
+        let Some(Expression::ArrayLiteral(value)) = value else {
+            return Ok(());
         };
-        for (position, element) in initializer.elements.iter().enumerate() {
-            let ArrayLiteralElement::Value(value) = element else {
-                continue;
-            };
-            if let Some(number) = self.eval_const(value)
-                && !typed.contains(number)
-            {
-                self.record_error_at(
-                    SemanticErrorKind::InvalidExpression(format!(
-                        "Element {position} of parameter array '{}' is {number}, which is \
-                         outside its range {typed}.",
-                        parameter.name
-                    )),
-                    value.span(),
-                );
+        let bounds: Vec<Option<(f64, f64)>> = parameter
+            .dimensions
+            .iter()
+            .map(|dimension| {
+                self.eval_const(&dimension.start)
+                    .zip(self.eval_const(&dimension.end))
+            })
+            .collect();
+        let mut pending = vec![(parameter.name.to_string(), 0, value)];
+        while let Some((path, depth, literal)) = pending.pop() {
+            for (position, element) in literal.elements.iter().enumerate() {
+                let ArrayLiteralElement::Value(element) = element else {
+                    continue;
+                };
+                let offset = position as f64;
+                let index = match bounds.get(depth).copied().flatten() {
+                    Some((start, end)) if end < start => start - offset,
+                    Some((start, _)) => start + offset,
+                    None => offset,
+                };
+                let name = format!("{path}[{index}]");
+                if let Expression::ArrayLiteral(nested) = element {
+                    pending.push((name, depth + 1, nested));
+                } else if Self::references_identifiers(element, names) {
+                    let value_type = match parameter.param_type {
+                        ParamType::Integer => ValueType::Integer,
+                        _ => ValueType::Real,
+                    };
+                    let (element, _) =
+                        self.coerce_assignment_expression(element.clone(), value_type)?;
+                    computed.push(AnalyzedParameter {
+                        instance_string: None,
+                        is_given: false,
+                        name: name.into(),
+                        is_public: false,
+                        scope: ParameterScope::Instance,
+                        also_model: false,
+                        param_type: parameter.param_type,
+                        value_type,
+                        elaboration_value: None,
+                        elaboration_given: None,
+                        packed_bounds: None,
+                        dimensions: Vec::new(),
+                        default: None,
+                        default_expr: Some(element),
+                        range: Some(typed.clone()),
+                        units: None,
+                        description: None,
+                    });
+                } else if let Some(number) = self.eval_const(element)
+                    && !typed.contains(number)
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "Element '{name}' is {number}, which is outside the array's range \
+                             {typed}."
+                        )),
+                        element.span(),
+                    );
+                }
             }
         }
+        Ok(())
     }
 
     fn validate_parameter_array_declaration(
@@ -12468,9 +12527,6 @@ impl SemanticAnalyzer {
             }
             None => None,
         };
-        if let Some(range) = &parameter.range {
-            self.check_parameter_array_range(parameter, range, initializer, parameters);
-        }
 
         for (dimension_index, dimension) in parameter.dimensions.iter().enumerate() {
             for (side, bound) in [("left", &dimension.start), ("right", &dimension.end)] {

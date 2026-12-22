@@ -1685,7 +1685,7 @@ fn every_element_of_a_parameter_array_meets_its_range() {
     .expect_err("elements outside the range are refused")
     .to_string();
     assert!(
-        error.contains("Element 1 of parameter array 'taps' is 1.5"),
+        error.contains("Element 'taps[1]' is 1.5"),
         "unexpected diagnostic: {error}"
     );
 }
