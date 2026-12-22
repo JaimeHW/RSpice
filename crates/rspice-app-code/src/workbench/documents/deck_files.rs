@@ -1985,24 +1985,33 @@ fn dependencies_with(
 /// Whether `a` and `b` name one file as a tab and the check write it: the
 /// check names a file by its canonical path, which on Windows starts with
 /// the verbatim prefix `\\?\` a tab's path does not, and Windows paths
-/// ignore case. Told without reading the disk, so a frame may ask.
+/// ignore ASCII case and accept either slash. Called when drawing a frame,
+/// so compare borrowed paths without querying the disk.
 pub fn same_file_path(a: &Path, b: &Path) -> bool {
-    fn plain(path: &Path) -> std::borrow::Cow<'_, str> {
-        let path = path.to_string_lossy();
-        if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-            std::borrow::Cow::Owned(format!(r"\\{share}"))
-        } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-            std::borrow::Cow::Owned(rest.to_owned())
+    // Keep UNC paths distinct from relative paths without constructing a
+    // new string for the leading slashes of a verbatim UNC path.
+    fn plain(path: &Path) -> (bool, &[u8]) {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if let Some(share) = bytes.strip_prefix(br"\\?\UNC\") {
+            (true, share)
+        } else if let Some(local) = bytes.strip_prefix(br"\\?\") {
+            (false, local)
+        } else if let [b'\\' | b'/', b'\\' | b'/', share @ ..] = bytes {
+            (true, share)
         } else {
-            path
+            (false, bytes)
         }
     }
-    let (a, b) = (plain(a), plain(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        a == b
+    if !cfg!(windows) {
+        return a.as_os_str() == b.as_os_str();
     }
+    let (unc_a, a) = plain(a);
+    let (unc_b, b) = plain(b);
+    unc_a == unc_b
+        && a.len() == b.len()
+        && a.iter().zip(b).all(|(&x, &y)| {
+            x.eq_ignore_ascii_case(&y) || matches!((x, y), (b'\\', b'/') | (b'/', b'\\'))
+        })
 }
 
 /// Physical identity used for dirty buffers as well as include edges.

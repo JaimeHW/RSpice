@@ -16,6 +16,23 @@ const GB: u64 = 1024 * MB;
 
 const DECK: &str = "* weighed\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n";
 
+#[test]
+fn an_include_check_matches_the_open_tab_with_native_path_rules() {
+    let same = |a: &str, b: &str| same_file_path(Path::new(a), Path::new(b));
+    assert_eq!(same("models/r.inc", r"models\r.inc"), cfg!(windows));
+    assert_eq!(same("models/r.inc", "Models/R.INC"), cfg!(windows));
+    assert!(!same("models/r.inc", "models/x.inc"));
+    if cfg!(windows) {
+        assert!(same("C:/project/models/r.inc", r"C:/project\models/r.inc"));
+        assert!(same(
+            "C:/project/models/r.inc",
+            r"\\?\C:\PROJECT\models\r.inc"
+        ));
+        assert!(same("//host/models/r.inc", r"\\?\UNC\host\models\r.inc"));
+        assert!(!same("host/models/r.inc", r"\\?\UNC\host\models\r.inc"));
+    }
+}
+
 /// A folder of its own for one test's deck files, gone when it ends.
 struct Folder(PathBuf);
 
