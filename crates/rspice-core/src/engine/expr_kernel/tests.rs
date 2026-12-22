@@ -2144,10 +2144,9 @@ Rout out 0 1k
 ";
     let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
     let (compiled, interpreted, installed) = with_and_without_kernels(|| {
-        let mut config = crate::analysis::pss::PssConfig::default();
-        config.fundamental_freq = 1e3;
-        config.num_harmonics = 8;
-        config.tstab = 0.0;
+        let config = crate::analysis::pss::PssConfig::new(1e3)
+            .with_harmonics(8)
+            .with_tstab(0.0);
         crate::engine::Engine::default()
             .run_pss(&netlist, config)
             .expect("steady state solves")
