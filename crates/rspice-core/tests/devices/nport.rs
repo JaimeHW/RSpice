@@ -378,6 +378,92 @@ fn a_transient_through_the_block_of_a_line_is_the_lines() {
     }
 }
 
+/// A cable of 10 ns between two connectors, each an inductor in series and a
+/// capacitor to ground. Its waves reflect at both ends, and each port's echoes
+/// arrive 20 ns apart. What it loses is an ohm at each end of the line.
+fn long_cable(f: f64) -> [Complex64; 4] {
+    let s = c(0.0, std::f64::consts::TAU * f);
+    let turn = std::f64::consts::TAU * f * 10e-9;
+    let one = c(1.0, 0.0);
+    let near = [
+        one + s * s * (0.5e-9 * 0.3e-12),
+        s * 0.5e-9,
+        s * 0.3e-12,
+        one,
+    ];
+    let line = [
+        c(turn.cos(), 0.0),
+        c(0.0, 55.0 * turn.sin()),
+        c(0.0, turn.sin() / 55.0),
+        c(turn.cos(), 0.0),
+    ];
+    let ohm = [one, one, c(0.0, 0.0), one];
+    let far = [
+        one,
+        s * 0.6e-9,
+        s * 0.2e-12,
+        one + s * s * (0.6e-9 * 0.2e-12),
+    ];
+    let cascade = |p: [Complex64; 4], q: [Complex64; 4]| {
+        [
+            p[0] * q[0] + p[1] * q[2],
+            p[0] * q[1] + p[1] * q[3],
+            p[2] * q[0] + p[3] * q[2],
+            p[2] * q[1] + p[3] * q[3],
+        ]
+    };
+    let line = cascade(cascade(ohm, line), ohm);
+    let [a, b, cc, d] = cascade(cascade(near, line), far);
+    from_chain(a, b, cc, d)
+}
+
+/// The block of a long cable's file sends a pulse back and forth as the cable
+/// itself does: every echo arrives when it should and as high as it should.
+/// A few poles behind each arrival's own delay follow it, where one delay to
+/// an entry would need a pole for nearly every ripple of the file.
+#[test]
+fn a_transient_through_the_block_of_a_long_cable_has_every_echo() {
+    let frequencies: Vec<f64> = (0..=800).map(|k| k as f64 * 5e6).collect();
+    let file = DataFile::new(
+        "nport-long-cable.s2p",
+        &touchstone(&frequencies, long_cable, ""),
+    );
+    // Neither the source nor the load is matched, so the pulse keeps
+    // reflecting.
+    let deck = |network: &str| {
+        Netlist::parse(&format!(
+            "cable\nV1 src 0 PULSE(0 1 1n 0.5n 0.5n 3n 1u)\nRs src p1 20\n{network}\
+             RL p2 0 150\n.end\n"
+        ))
+        .expect("deck parses")
+    };
+    let cable = deck(
+        "L1 p1 a 0.5n\nC1 a 0 0.3p\nR1 a b 1\nT1 b 0 c 0 Z0=55 TD=10n\nR2 c d 1\n\
+         C2 d 0 0.2p\nL2 d p2 0.6n\n",
+    );
+    let block = deck(&format!(
+        "S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n",
+        file.0
+    ));
+    // Each pass through the block is within 1 % of the wave, the fit
+    // tolerance. A wave comes back from the source by 30/70 and from the load
+    // by 1/2 of itself, and what those keep adding up to is 1/(1 - 3/14).
+    let share = 0.01 * 2.0 / (1.0 - 3.0 / 14.0);
+    for (node, echo) in [("p1", 41.0e-9), ("p2", 51.0e-9)] {
+        let (times, want) = waveform(&cable, node, 70e-9, 0.05e-9);
+        let (block_times, got) = waveform(&block, node, 70e-9, 0.05e-9);
+        for (&time, &want) in times.iter().zip(&want) {
+            let got = at(&block_times, &got, time);
+            assert!(
+                (got - want).abs() < share,
+                "v({node}) at {time:e} s: block {got}, cable {want}"
+            );
+        }
+        // A block without the second echo would be further off than that.
+        assert!(at(&times, &want, echo + 2e-9).abs() > share, "{node}");
+    }
+}
+
 /// The operating point of a transient, which the block's rational model
 /// gives, is the one `.op` takes from its file.
 #[test]
