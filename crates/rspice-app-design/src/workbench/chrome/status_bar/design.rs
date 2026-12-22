@@ -365,6 +365,14 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
     ));
     let armed = match kind {
         ComponentType::CellInstance => editor.pending_library_cell.as_ref().map(|pending| {
+            if let Some(block) = &pending.binding.builtin_nport {
+                let part =
+                    in_running_text(rspice_design::schematic::nport_catalog::NPORT_DISPLAY_NAME);
+                return match &block.armed_file {
+                    Some(file) => format!("{part} {file}"),
+                    None => part,
+                };
+            }
             // A converter reads by its part, as its shelf row and its
             // inspector title do, not by the code model it binds.
             rspice_design::schematic::converter_catalog::validate_converter_binding(
@@ -387,9 +395,10 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
 
 /// `name` as it reads mid-sentence: a capitalised word reads in lower case
 /// ("Voltage Source" becomes "voltage source"), an acronym or a single
-/// letter keeps its case ("NPN BJT", "K coupling", "AND gate").
+/// letter keeps its case ("NPN BJT", "K coupling", "AND gate"), and so does
+/// one before a hyphen ("S-Parameter Block" becomes "S-parameter block").
 pub fn in_running_text(name: &str) -> String {
-    name.split(' ')
+    name.split_inclusive([' ', '-'])
         .map(|word| {
             let mut characters = word.chars();
             let capitalised = characters.next().is_some_and(char::is_uppercase)
@@ -400,8 +409,7 @@ pub fn in_running_text(name: &str) -> String {
                 word.to_owned()
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect()
 }
 
 #[cfg(test)]
@@ -516,6 +524,33 @@ mod tests {
                 "Place analog-to-digital converter: click to place, R rotate, M mirror, Esc to stop"
             )
         );
+    }
+
+    /// An S-parameter block reads by its part, with the file it is armed with
+    /// where the row it was armed from names one.
+    #[test]
+    fn an_armed_s_parameter_block_reads_by_its_part_and_file() {
+        use rspice_design::schematic::nport_catalog::{nport_file_binding, nport_library_binding};
+        let mut host = crate::workbench::design::test_host::DesignTestHost::default();
+        for (binding, expected) in [
+            (nport_library_binding(), "Place S-parameter block: "),
+            (
+                nport_file_binding("bpf_2g4.s2p", 2),
+                "Place S-parameter block bpf_2g4.s2p: ",
+            ),
+        ] {
+            rspice_app_state::workbench::app::schematic::placement::arm_cell_instance(
+                &mut host.model,
+                binding,
+            );
+            let hint = tool_hint(
+                &host.model.schematic.session.editor,
+                &DesignState::default(),
+                false,
+            )
+            .expect("a hint");
+            assert!(hint.starts_with(expected), "{hint}");
+        }
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub enum PaletteRow {
     Functional(&'static FunctionalPartDescriptor),
     Supply(&'static SupplyPaletteEntry),
     Converter(&'static super::converter_catalog::ConverterDescriptor),
+    /// The S-parameter block.
+    NPort,
 }
 
 impl PaletteRow {
@@ -71,6 +73,7 @@ impl PaletteRow {
             Self::Functional(descriptor) => descriptor.display_name,
             Self::Supply(entry) => entry.name,
             Self::Converter(descriptor) => descriptor.display_name,
+            Self::NPort => super::nport_catalog::NPORT_DISPLAY_NAME,
         }
     }
 }
@@ -898,7 +901,7 @@ fn palette_entries() -> impl Iterator<Item = &'static ComponentPaletteEntry> {
 }
 
 /// Every row filed under `category`: its native primitives in palette order,
-/// its converters and functional parts in catalog order, then (for the
+/// its converters, S-parameter block and functional parts, then (for the
 /// connectivity group) the supply rails.
 pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
     let mut rows = PALETTE
@@ -913,6 +916,10 @@ pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
                 .iter()
                 .map(PaletteRow::Converter),
         );
+    }
+    // The S-parameter block follows the RF port.
+    if category == ComponentCategory::LinesRf {
+        rows.push(PaletteRow::NPort);
     }
     rows.extend(
         functional_parts()

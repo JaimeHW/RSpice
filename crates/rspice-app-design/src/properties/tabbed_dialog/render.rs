@@ -170,7 +170,17 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
     fn browse(&mut self, request: PropertyBrowseRequest<'_>, draft: &mut ComponentPropertyDraft) {
         match request {
             PropertyBrowseRequest::DataFile(property) => {
-                match attach_data_file(self.preview.data_root) {
+                let kind = if self.preview.baseline.is_some_and(|component| {
+                    component
+                        .library_cell
+                        .as_ref()
+                        .is_some_and(|binding| binding.is_builtin_nport())
+                }) {
+                    AttachedFile::Touchstone
+                } else {
+                    AttachedFile::Waveform
+                };
+                match attach_data_file(kind, self.preview.data_root) {
                     Ok(Some(reference)) => {
                         draft.set_value(property, PropertyValue::String(reference));
                         *self.browse_error = None;
@@ -311,10 +321,33 @@ fn preview_component(
     Some(component)
 }
 
-/// Folder inside a project that attached waveform data is copied into.
+/// What a part's data file holds, which is what its picker offers first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachedFile {
+    Waveform,
+    Touchstone,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AttachedFile {
+    fn filter(self) -> (&'static str, Vec<String>) {
+        match self {
+            Self::Waveform => ("Waveform data", vec!["csv".to_owned(), "wav".to_owned()]),
+            Self::Touchstone => (
+                "Touchstone data",
+                (1..=99)
+                    .map(|ports| format!("s{ports}p"))
+                    .chain(["ts".to_owned()])
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// Folder inside a project that attached data is copied into.
 const PROJECT_DATA_DIR: &str = "data";
 
-/// Ask for a waveform data file and return the reference to store for it.
+/// Ask for a data file and return the reference to store for it.
 ///
 /// A saved project takes a copy: the file is brought inside the project folder
 /// and referenced relative to it, so the design keeps working when the folder is
@@ -328,9 +361,14 @@ const PROJECT_DATA_DIR: &str = "data";
 /// The Stimulus Library's imports land by the same rule through
 /// [`keep_data_file`].
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_data_file(data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
+fn attach_data_file(
+    kind: AttachedFile,
+    data_root: Option<&std::path::Path>,
+) -> Result<Option<String>, String> {
+    let (label, extensions) = kind.filter();
+    let extensions = extensions.iter().map(String::as_str).collect::<Vec<_>>();
     let Some(source) = crate::io::native_window::FileDialog::new()
-        .add_filter("Waveform data", &["csv", "wav"])
+        .add_filter(label, &extensions)
         .add_filter("All files", &["*"])
         .pick_file()
     else {
@@ -487,12 +525,21 @@ pub(crate) fn keep_data_file(
 /// file only through a stimulus that stores it. The sentence fits the
 /// footer's one line beside its actions at the smallest window.
 #[cfg(target_arch = "wasm32")]
-fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
-    Err(
-        "In the browser, import the file into a stimulus in the Stimulus Library, then make \
-         this source follow it."
-            .to_owned(),
-    )
+fn attach_data_file(
+    kind: AttachedFile,
+    _data_root: Option<&std::path::Path>,
+) -> Result<Option<String>, String> {
+    Err(match kind {
+        AttachedFile::Waveform => {
+            "In the browser, import the file into a stimulus in the Stimulus Library, then make \
+             this source follow it."
+        }
+        AttachedFile::Touchstone => {
+            "In the browser, add the file to the project with Add model file\u{2026} in Models, \
+             then type its name here."
+        }
+    }
+    .to_owned())
 }
 
 fn render_choose_model(

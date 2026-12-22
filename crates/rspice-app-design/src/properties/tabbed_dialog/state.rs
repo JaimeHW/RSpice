@@ -34,6 +34,10 @@ pub struct TabbedPropertyDialogState {
     /// recomputes every frame, and lasts until the next Browse or close.
     pub browse_error: Option<String>,
 
+    /// The Touchstone file an S-parameter block's draft named when it was
+    /// last read for the line under its field.
+    pub touchstone_read: Option<String>,
+
     /// Complete durable baseline and document authority captured at open.
     pub component_baseline: Option<Component>,
     pub source: Option<EditorRequestSource>,
@@ -227,6 +231,7 @@ impl TabbedPropertyDialogState {
         self.draft.reset(component_type, sheet, current_values);
         self.session_error = None;
         self.browse_error = None;
+        self.touchstone_read = None;
         self.component_baseline = Some(component_baseline);
         self.source = source;
         self.view_path = view_path;
@@ -241,6 +246,7 @@ impl TabbedPropertyDialogState {
         self.draft.clear();
         self.session_error = None;
         self.browse_error = None;
+        self.touchstone_read = None;
         self.component_baseline = None;
         self.source = None;
         self.view_path.clear();

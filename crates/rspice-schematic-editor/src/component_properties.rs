@@ -92,6 +92,18 @@ pub struct ComponentPropertyDraft {
     /// it and the sheet does not, by field name: what a device with no model
     /// runs, for one. The host sets them as it opens the draft.
     pub empty_readings: HashMap<String, String>,
+
+    /// What the host knows of a field's value, by field name: what the file
+    /// it names holds, for one. The host keeps them current.
+    pub field_notes: HashMap<String, FieldNote>,
+}
+
+/// A line under a field that is no error: the value is kept as typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldNote {
+    pub text: String,
+    /// The value cannot be run as it stands, so the field is marked.
+    pub marks: bool,
 }
 
 impl ComponentPropertyDraft {
@@ -114,6 +126,7 @@ impl ComponentPropertyDraft {
         self.global_error = None;
         self.commit_error = None;
         self.prepared_commit.clear();
+        self.field_notes.clear();
         self.show_advanced = false;
 
         self.pwl_editor = if component_type.is_pwl_source() {
@@ -188,6 +201,7 @@ impl ComponentPropertyDraft {
         self.prepared_commit.clear();
         self.pwl_editor = PwlEditorState::default();
         self.empty_readings.clear();
+        self.field_notes.clear();
     }
 
     /// Mark only the fields from a partial commit as the new baseline. Draft

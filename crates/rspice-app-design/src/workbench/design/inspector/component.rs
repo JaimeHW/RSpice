@@ -117,6 +117,9 @@ pub fn component_title_kind(component: &Component) -> String {
     {
         return descriptor.display_name.to_owned();
     }
+    if binding.is_some_and(|binding| binding.is_builtin_nport()) {
+        return rspice_design::schematic::nport_catalog::NPORT_DISPLAY_NAME.to_owned();
+    }
     if let Some(descriptor) = binding
         .filter(|binding| binding.is_builtin_functional())
         .and_then(|binding| crate::state::validate_builtin_functional_binding(binding).ok())
@@ -2136,6 +2139,9 @@ const LOAD_OP_SET: OpQuantitySet = &[
     ("g", "Conductance", "S"),
 ];
 
+/// An S-parameter block: the power it takes in at all its ports.
+const NPORT_OP_SET: OpQuantitySet = &[("power", "Power", "W")];
+
 /// The designer set for a reported device family, or `None` for a family
 /// without one, whose currents, terminal voltages and power are shown as the
 /// report gives them.
@@ -2146,6 +2152,7 @@ fn op_quantity_set(device_kind: &str) -> Option<OpQuantitySet> {
         "BJT" => Some(BJT_OP_SET),
         "DIODE" => Some(DIODE_OP_SET),
         "ELECTRONIC_LOAD" => Some(LOAD_OP_SET),
+        "NPORT" => Some(NPORT_OP_SET),
         _ => None,
     }
 }

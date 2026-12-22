@@ -44,6 +44,7 @@ impl PropertyDialog<'_> {
         if self.dialog.open {
             self.dialog.session_error = component_property_session_error(self.dialog, self.model);
             refresh_source_contract_advisories(self.dialog, self.registry, self.model);
+            refresh_nport_notes(self.dialog, self.model);
         }
         let quantity_policy = self.model.preferences.quantity_presentation_policy();
         let number_locale = self.workbench.number_locale;
@@ -148,9 +149,9 @@ impl PropertyDialog<'_> {
                 candidate.params.clear();
                 candidate.symbol_variant = None;
             }
-            // A converter's settings are refused in its own words, before
-            // the redraw they would ask for.
-            if let Some(refusal) = converter_commit_refusal(&candidate, &values) {
+            // A converter's or an S-parameter block's settings are refused in
+            // its own words, before the redraw they would ask for.
+            if let Some(refusal) = redrawn_part_refusal(&candidate, &values) {
                 self.dialog.open = true;
                 self.dialog.draft.commit_error =
                     Some(format!("The component was not changed: {refusal}"));
@@ -165,6 +166,12 @@ impl PropertyDialog<'_> {
                 self.dialog.draft.commit_error = Some(format!(
                     "The component was not changed: {error} Correct its Parameters text in the inspector."
                 ));
+                return ComponentPropertyDialogResult::None;
+            }
+            if let Err(refusal) = self.model.read_nport_ports(&mut candidate) {
+                self.dialog.open = true;
+                self.dialog.draft.commit_error =
+                    Some(format!("The component was not changed: {refusal}"));
                 return ComponentPropertyDialogResult::None;
             }
             if let Err(error) = validate_component_identity(self.model, comp_id, &candidate) {
@@ -371,6 +378,102 @@ fn validate_component_identity(
     Ok(())
 }
 
+/// Say under an S-parameter block's file what it holds, or mark it where it
+/// cannot be used, and under the model's tolerance what the last run fitted.
+/// The file is read when its name changes, never on a frame.
+fn refresh_nport_notes(dialog: &mut TabbedPropertyDialogState, model: &Model) {
+    use rspice_design::schematic::nport_catalog::setting;
+    use rspice_schematic_editor::component_properties::FieldNote;
+    let Some(component) = dialog.component_baseline.as_ref().filter(|component| {
+        component
+            .library_cell
+            .as_ref()
+            .is_some_and(|binding| binding.is_builtin_nport())
+    }) else {
+        return;
+    };
+    let stored = dialog
+        .draft
+        .get_value(setting::FILE)
+        .map(|value| value.display_string().trim().to_owned())
+        .unwrap_or_default();
+    if dialog
+        .touchstone_read
+        .as_ref()
+        .is_none_or(|read| *read != stored)
+    {
+        let note = (!stored.is_empty()).then(|| match model.touchstone_facts(&stored) {
+            Ok(facts) => FieldNote {
+                text: facts.line,
+                marks: false,
+            },
+            Err(text) => FieldNote { text, marks: true },
+        });
+        match note {
+            Some(note) => {
+                dialog
+                    .draft
+                    .field_notes
+                    .insert(setting::FILE.to_owned(), note);
+            }
+            None => {
+                dialog.draft.field_notes.remove(setting::FILE);
+            }
+        }
+        dialog.touchstone_read = Some(stored);
+    }
+    if let Some((poles, difference, frequency)) = model.last_nport_fit(component) {
+        dialog.draft.field_notes.insert(
+            setting::FIT_TOLERANCE.to_owned(),
+            FieldNote {
+                text: rspice_core::notice::nport_fitted_message(poles, difference, frequency),
+                marks: false,
+            },
+        );
+    }
+}
+
+/// Why the draft of a part that redraws its pins cannot be committed, if it
+/// cannot.
+fn redrawn_part_refusal(
+    component: &Component,
+    values: &HashMap<String, PropertyValue>,
+) -> Option<String> {
+    converter_commit_refusal(component, values).or_else(|| nport_commit_refusal(component, values))
+}
+
+/// Why an S-parameter block's draft cannot be committed, if it cannot: more
+/// ports than a symbol draws, or a number the block cannot run with.
+fn nport_commit_refusal(
+    component: &Component,
+    values: &HashMap<String, PropertyValue>,
+) -> Option<String> {
+    use rspice_design::schematic::nport_catalog::{nport_shape, validate_nport_settings};
+    let block = component
+        .library_cell
+        .as_ref()
+        .and_then(|binding| binding.builtin_nport.as_ref())?;
+    let params = drafted_params(component, values);
+    nport_shape(&params, block.shape.ports)
+        .and_then(|_| validate_nport_settings(&params))
+        .err()
+}
+
+/// `component`'s parameters with the draft's `values` in place of its own.
+fn drafted_params(
+    component: &Component,
+    values: &HashMap<String, PropertyValue>,
+) -> HashMap<String, String> {
+    let mut params = crate::state::parse_params_string(&component.params);
+    for (name, value) in values {
+        params.insert(
+            name.to_ascii_lowercase(),
+            crate::properties::property_bridge::property_value_to_string(value),
+        );
+    }
+    params
+}
+
 /// Why a converter's draft cannot be committed, if it cannot: Bits outside
 /// what the part draws, a range upside down, or a negative time.
 fn converter_commit_refusal(
@@ -385,13 +488,7 @@ fn converter_commit_refusal(
         .as_ref()
         .filter(|binding| binding.builtin_converter.is_some())
         .and_then(|binding| validate_converter_binding(binding).ok())?;
-    let mut params = crate::state::parse_params_string(&component.params);
-    for (name, value) in values {
-        params.insert(
-            name.to_ascii_lowercase(),
-            crate::properties::property_bridge::property_value_to_string(value),
-        );
-    }
+    let params = drafted_params(component, values);
     converter_shape(descriptor.kind, &params)
         .and_then(|_| validate_converter_settings(descriptor.kind, &params))
         .err()
@@ -539,20 +636,23 @@ fn component_editor_context(
     // The master an instance stands for, and nothing for a primitive: the
     // engine is not a library, and `R / Resistor` beside `R1` said the word
     // the subtitle under it already says.
-    let library_cell = component
+    let master = component
         .library_cell
         .as_ref()
+        .filter(|binding| !binding.is_builtin_nport());
+    let library_cell = master
         .map(|binding| format!("{}/{}/{}", binding.library, binding.cell, binding.view))
         .unwrap_or_default();
 
     let mut editor = ComponentEditorContext {
         // One word for what this part is: the device for a primitive, the
         // cell and the view it is opened through for an instance.
-        subtitle: component
-            .library_cell
-            .as_ref()
+        subtitle: master
             .map(|binding| format!("{} ({})", binding.cell, binding.view))
-            .unwrap_or_else(|| component.kind_name().into_owned()),
+            .unwrap_or_else(|| match component.library_cell {
+                Some(_) => "S-parameter block".to_owned(),
+                None => component.kind_name().into_owned(),
+            }),
         library_cell,
         stimulus: None,
     };

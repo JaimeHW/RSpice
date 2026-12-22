@@ -2,7 +2,7 @@
 
 use rspice_design::properties::PropertyCatalog;
 use rspice_design::schematic::component_type::ComponentType;
-use rspice_vocabulary::property::{PropertySheet, PropertyType};
+use rspice_vocabulary::property::{PropertyDefinition, PropertySheet, PropertyType, PropertyValue};
 
 /// Built-in schemas and the checked parameter form of the cell being edited.
 #[derive(Debug, Clone)]
@@ -61,7 +61,16 @@ impl PropertyEditorSchema {
         if identity.prop_type != PropertyType::String || identity.read_only {
             return Err("cell-instance reference designator must be an editable string".to_owned());
         }
-        for definition in sheet.iter().filter(|definition| definition.name != "name") {
+        // A field that must be filled in starts empty, and is asked for when
+        // the form is applied.
+        let to_fill_in = |definition: &PropertyDefinition| {
+            definition.required
+                && matches!(&definition.default_value, PropertyValue::String(text) if text.is_empty())
+        };
+        for definition in sheet
+            .iter()
+            .filter(|definition| definition.name != "name" && !to_fill_in(definition))
+        {
             definition
                 .validate(&definition.default_value)
                 .map_err(|error| format!("invalid `{}` default: {error}", definition.name))?;

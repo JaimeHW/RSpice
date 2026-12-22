@@ -9,6 +9,9 @@ use crate::schematic::component_palette::{PaletteRow, palette_rows};
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::converter_catalog::{converter_block_symbol, converter_library_binding};
 use crate::schematic::functional_catalog::{conform_functional_inputs, functional_library_binding};
+use crate::schematic::nport_catalog::{
+    NPORT_DISPLAY_NAME, nport_block_symbol, nport_library_binding,
+};
 use crate::symbol::SYMBOL_PIN_LENGTH;
 use crate::symbol_generation::lead_inner;
 use rspice_design_model::Point;
@@ -104,8 +107,9 @@ struct Drawing {
 }
 
 /// Every part the shelf offers and keeps: each primitive, functional part
-/// at each input count it takes, and converter. The other code models are
-/// leaving the shelf, and a supply is a net flag, not a part.
+/// at each input count it takes, converter, and the S-parameter block. The
+/// other code models are leaving the shelf, and a supply is a net flag, not
+/// a part.
 fn shelf_parts() -> Vec<(String, Component)> {
     let mut parts = Vec::new();
     for category in ComponentCategory::ALL {
@@ -138,6 +142,11 @@ fn shelf_parts() -> Vec<(String, Component)> {
                     Component::new(1, ComponentType::CellInstance, at)
                         .with_library_cell(converter_library_binding(descriptor)),
                 )),
+                PaletteRow::NPort => parts.push((
+                    NPORT_DISPLAY_NAME.to_owned(),
+                    Component::new(1, ComponentType::CellInstance, at)
+                        .with_library_cell(nport_library_binding()),
+                )),
                 _ => {}
             }
         }
@@ -164,7 +173,8 @@ fn xy(point: Point) -> Xy {
 }
 
 /// What the canvas draws for `component`: its own artwork with any lead it
-/// carries out to a terminal, a primitive's symbol, or a converter's block.
+/// carries out to a terminal, a primitive's symbol, or the block a converter
+/// or an S-parameter block draws.
 fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawing {
     let terminals = component
         .terminal_positions()
@@ -194,7 +204,7 @@ fn drawing(name: &str, component: &Component, library: &SymbolLibrary) -> Drawin
     } else if let Some(block) = component
         .library_cell
         .as_ref()
-        .and_then(converter_block_symbol)
+        .and_then(|binding| converter_block_symbol(binding).or_else(|| nport_block_symbol(binding)))
     {
         for (points, closed) in block.body_outline() {
             let mut run = points.into_iter().map(xy).collect::<Vec<_>>();

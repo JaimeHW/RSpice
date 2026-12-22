@@ -56,6 +56,8 @@ mod stage;
 mod statement;
 mod studio;
 mod tests_rail;
+#[cfg(not(target_arch = "wasm32"))]
+mod touchstone_block;
 mod transient_checkpoint_exchange;
 mod variable_import;
 mod variables_page;

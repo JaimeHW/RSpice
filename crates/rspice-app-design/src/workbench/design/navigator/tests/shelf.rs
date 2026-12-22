@@ -273,6 +273,8 @@ fn every_shelf_entry_kind_round_trips_through_its_stored_key() {
         },
         ShelfEntry::Functional("rspice.functional.potentiometer".to_owned()),
         ShelfEntry::Converter("rspice.converter.adc".to_owned()),
+        ShelfEntry::NPort,
+        ShelfEntry::TouchstoneFile("bpf 2.4 GHz".to_owned()),
         ShelfEntry::GeneratedVerilogA("bsimcmg".to_owned()),
         ShelfEntry::Supply("VDD".to_owned()),
         ShelfEntry::Cell {

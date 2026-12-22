@@ -38,6 +38,9 @@ fn authoritative_cell_instance_sheet(
     if binding.is_builtin_converter() {
         return converter_property_sheet(binding).map(Some);
     }
+    if binding.is_builtin_nport() {
+        return Ok(Some(nport_property_sheet()));
+    }
     if binding.is_generated_veriloga() {
         return generated_veriloga_property_sheet(binding).map(Some);
     }
@@ -379,6 +382,63 @@ fn converter_property_sheet(
         sheet.add(definition);
     }
     Ok(sheet)
+}
+
+/// An S-parameter block's sheet, in the order and groups its catalog gives
+/// its settings.
+fn nport_property_sheet() -> PropertySheet {
+    use rspice_design::schematic::nport_catalog::{NPortForm, nport_settings};
+    let mut sheet = cell_instance_identity_sheet();
+    for (index, setting) in nport_settings().iter().enumerate() {
+        let mut definition = PropertyDefinition::new(setting.name)
+            .with_display_name(setting.label)
+            .with_description(setting.description)
+            .with_order(index as i32)
+            .with_category(setting.category);
+        definition =
+            match setting.form {
+                NPortForm::File => definition
+                    .with_type(PropertyType::String)
+                    .with_default(PropertyValue::String(String::new()))
+                    .required()
+                    .wide(),
+                NPortForm::Choice(labels) => definition.with_type(PropertyType::Enum).with_default(
+                    PropertyValue::enumeration(
+                        labels[0].0,
+                        labels
+                            .iter()
+                            .map(|(label, _)| (*label).to_owned())
+                            .collect(),
+                    ),
+                ),
+                NPortForm::Switch => definition
+                    .with_type(PropertyType::Boolean)
+                    .with_default(PropertyValue::Boolean(true)),
+                NPortForm::Number {
+                    unit,
+                    default,
+                    blank,
+                    ..
+                } => {
+                    let mut definition = definition
+                        .with_type(PropertyType::Expression)
+                        .with_default(PropertyValue::expression(default))
+                        .with_max_length(512);
+                    if !unit.is_empty() {
+                        definition = definition.with_unit(unit);
+                    }
+                    if let Some(blank) = blank {
+                        definition = definition.with_default_hint(blank);
+                    }
+                    definition
+                }
+            };
+        if setting.advanced {
+            definition = definition.advanced();
+        }
+        sheet.add(definition);
+    }
+    sheet
 }
 
 fn generated_veriloga_property_sheet(

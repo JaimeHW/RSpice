@@ -1061,7 +1061,7 @@ fn pack_rows(definitions: &[PropertyDefinition], columns: usize) -> Vec<Vec<Prop
 /// full grid width. The span is derived from the schema rather than the live
 /// draft so typing can never reflow the grid under the cursor.
 fn property_span(definition: &PropertyDefinition) -> usize {
-    if definition.name == "model" {
+    if definition.name == "model" || definition.wide {
         return 2;
     }
     let composite_default = matches!(
@@ -1123,7 +1123,8 @@ fn field_block_height(
 }
 
 /// The micro-copy under one field: its validation error when it has one, and
-/// otherwise what the engine will do with the value it currently holds.
+/// otherwise what the engine will do with the value it currently holds and
+/// what the host knows of it.
 ///
 /// The schema description is not among them. It states what the field is for,
 /// which does not change and which the label already carries, and a permanent
@@ -1144,6 +1145,12 @@ fn field_hint(
         .iter()
         .filter(|finding| finding.field == definition.name)
         .map(|finding| finding.message.as_str())
+        .chain(
+            draft
+                .field_notes
+                .get(&definition.name)
+                .map(|note| note.text.as_str()),
+        )
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
 }
@@ -1234,6 +1241,11 @@ fn render_property_field(
     let width = ui.available_width();
     let is_modified = draft.is_modified(&def.name);
     let error = draft.validation_errors.get(&def.name).cloned();
+    let marked = error.is_some()
+        || draft
+            .field_notes
+            .get(&def.name)
+            .is_some_and(|note| note.marks);
     // A typed field the instance does not set is empty, its default faint in
     // its place, as the inspector's row shows it; a choice or a switch shows
     // its default as its state.
@@ -1255,14 +1267,15 @@ fn render_property_field(
     };
     let numeric_text_draft = draft.numeric_text_draft(&def.name).map(str::to_owned);
     let picks_data_file = def.name == "file"
-        && draft
-            .component_type
-            .is_some_and(|kind| kind.is_pwl_file_source() || kind == ComponentType::ElectronicLoad);
+        && (def.wide
+            || draft.component_type.is_some_and(|kind| {
+                kind.is_pwl_file_source() || kind == ComponentType::ElectronicLoad
+            }));
     let has_browser = def.name == "model" || picks_data_file;
     let part = drafted_part(draft);
 
     ui.set_width(width);
-    field_caption(ui, def, is_modified, error.is_some(), width);
+    field_caption(ui, def, is_modified, marked, width);
 
     let mut changed_value = None;
     let mut numeric_text = None;
@@ -1313,15 +1326,13 @@ fn render_property_field(
             if !def.description.is_empty() {
                 node.set_description(def.description.clone());
             }
-            if error.is_some() {
+            if marked {
                 node.set_invalid(egui::accesskit::Invalid::True);
             } else {
                 node.clear_invalid();
             }
         });
-        if error.is_some()
-            && let Some(response) = ui.ctx().read_response(control_id)
-        {
+        if marked && let Some(response) = ui.ctx().read_response(control_id) {
             ui.painter().rect_stroke(
                 response.rect,
                 3.0,

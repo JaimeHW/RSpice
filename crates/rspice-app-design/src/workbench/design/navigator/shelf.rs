@@ -31,6 +31,9 @@ use egui::{Response, ScrollArea, Ui};
 use rspice_design::schematic::converter_catalog::{
     ConverterDescriptor, converter_library_binding, converter_part,
 };
+use rspice_design::schematic::nport_catalog::{
+    NPORT_DISPLAY_NAME, NPORT_KEYWORDS, nport_file_binding, nport_library_binding,
+};
 
 use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
@@ -436,6 +439,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let mut generated = None;
     let mut cell = None;
     let mut requested_part = None;
+    let mut files = None;
     ScrollArea::vertical()
         .id_salt("workbench.design.component_shelf")
         .auto_shrink([false, true])
@@ -446,6 +450,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
             requested_part = library_parts_section(ui, cx.model, "Library parts", library_parts);
+            files = touchstone_section(ui, cx.model);
             let in_folders =
                 library_parts_section(ui, cx.model, "Library folders", parts.folder_rows());
             requested_part = requested_part.take().or(in_folders);
@@ -461,7 +466,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 "the shelf keeps every fold position under its own row"
             );
         });
-    if let Some(arm) = band.or(catalog) {
+    if let Some(arm) = band.or(catalog).or(files) {
         apply_shelf_arm(cx, arm, ui.ctx());
     } else if let Some(name) = stimulus {
         arm_stimulus_definition(cx.model, cx.wb, &name, ui.ctx());
@@ -550,6 +555,11 @@ pub enum ShelfEntry {
     Functional(String),
     /// A multi-bit converter, by its catalog stable id.
     Converter(String),
+    /// The S-parameter block, which names no file until it is given one.
+    NPort,
+    /// An S-parameter block of one of the project's Touchstone files, by the
+    /// name the project keeps the file by.
+    TouchstoneFile(String),
     /// A build-time generated Verilog-A model, by its model name.
     GeneratedVerilogA(String),
     /// A project-library cell view.
@@ -574,6 +584,16 @@ impl ShelfEntry {
         }
         if let Some(converter) = binding.builtin_converter.as_ref() {
             return Self::Converter(converter.stable_id.clone());
+        }
+        if let Some(nport) = binding.builtin_nport.as_ref() {
+            return match nport
+                .armed_file
+                .as_deref()
+                .and_then(|file| file.rsplit_once('.'))
+            {
+                Some((name, _)) => Self::TouchstoneFile(name.to_owned()),
+                None => Self::NPort,
+            };
         }
         if let Some(veriloga) = binding.generated_veriloga.as_ref() {
             return Self::GeneratedVerilogA(veriloga.model_name.clone());
@@ -605,6 +625,8 @@ impl ShelfEntry {
             }
             Self::Functional(id) => format!("functional{SHELF_ENTRY_FIELD}{id}"),
             Self::Converter(id) => format!("converter{SHELF_ENTRY_FIELD}{id}"),
+            Self::NPort => "s-parameter-block".to_owned(),
+            Self::TouchstoneFile(name) => format!("touchstone{SHELF_ENTRY_FIELD}{name}"),
             Self::GeneratedVerilogA(model) => format!("veriloga{SHELF_ENTRY_FIELD}{model}"),
             Self::Supply(name) => format!("supply{SHELF_ENTRY_FIELD}{name}"),
             Self::Cell {
@@ -633,6 +655,8 @@ impl ShelfEntry {
             },
             "functional" => Self::Functional(fields.next()?.to_owned()),
             "converter" => Self::Converter(fields.next()?.to_owned()),
+            "s-parameter-block" => Self::NPort,
+            "touchstone" => Self::TouchstoneFile(fields.next()?.to_owned()),
             "veriloga" => Self::GeneratedVerilogA(fields.next()?.to_owned()),
             "supply" => Self::Supply(fields.next()?.to_owned()),
             "cell" => Self::Cell {
@@ -954,6 +978,27 @@ fn resolve_shelf_entry(
                 arm: ShelfArm::Cell(Box::new(converter_library_binding(descriptor))),
             })
         }
+        ShelfEntry::NPort => Some(ShelfEntryRow {
+            entry: entry.clone(),
+            glyph: ShelfGlyph::Text("S"),
+            label: NPORT_DISPLAY_NAME.to_owned(),
+            meta: None,
+            selected: placing_cell && nport_armed(pending, None),
+            arm: ShelfArm::Cell(Box::new(nport_library_binding())),
+        }),
+        ShelfEntry::TouchstoneFile(name) => {
+            let library = model.model_library_manager.get_library(name)?;
+            let file = library.touchstone_name()?;
+            let facts = library.touchstone()?;
+            Some(ShelfEntryRow {
+                entry: entry.clone(),
+                glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                label: name.clone(),
+                meta: Some(format!("{}-port \u{b7} {} data", facts.ports, facts.kind)),
+                selected: placing_cell && nport_armed(pending, Some(&file)),
+                arm: ShelfArm::Cell(Box::new(nport_file_binding(&file, facts.ports))),
+            })
+        }
         ShelfEntry::GeneratedVerilogA(model) => {
             let descriptor = generated_veriloga_devices()
                 .iter()
@@ -1195,6 +1240,7 @@ pub fn component_catalog(
                     PaletteRow::Primitive(entry) => primitive_row(ui, model, entry, 2, symbols),
                     PaletteRow::Functional(descriptor) => functional_row(ui, model, descriptor, 2),
                     PaletteRow::Converter(descriptor) => converter_row(ui, model, descriptor, 2),
+                    PaletteRow::NPort => nport_row(ui, model, &ShelfEntry::NPort, 2),
                     PaletteRow::Supply(entry) => supply_row(ui, model, entry, 2),
                 };
                 armed = clicked.or(armed);
@@ -1736,6 +1782,68 @@ fn converter_armed(
     pending
         .and_then(|binding| binding.builtin_converter.as_ref())
         .is_some_and(|binding| binding.stable_id == descriptor.stable_id)
+}
+
+/// Whether the place tool holds the S-parameter block armed with `file`, or
+/// with none.
+fn nport_armed(pending: Option<&LibraryCellInstance>, file: Option<&str>) -> bool {
+    pending
+        .and_then(|binding| binding.builtin_nport.as_ref())
+        .is_some_and(|nport| nport.armed_file.as_deref() == file)
+}
+
+/// The row of the S-parameter block, or of one of the project's Touchstone
+/// files, which places the block that names it.
+fn nport_row(ui: &mut Ui, model: &mut Model, entry: &ShelfEntry, level: usize) -> Option<ShelfArm> {
+    let row = resolve_shelf_entry(model, &[], &[], entry)?;
+    let response = shelf_part_row(
+        ui,
+        row.glyph,
+        &row.label,
+        row.selected,
+        row.meta.as_deref(),
+        level,
+    );
+    if let ShelfArm::Cell(binding) = &row.arm {
+        carry_to_canvas(
+            &response,
+            SchematicShelfDragPayload::library_cell((**binding).clone()),
+        );
+    }
+    shelf_pin_context_menu(&response, model, entry);
+    response.clicked().then_some(row.arm)
+}
+
+/// The project's Touchstone files, each a row that places the block that
+/// names it. Nothing when the project has none.
+fn touchstone_section(ui: &mut Ui, model: &mut Model) -> Option<ShelfArm> {
+    let entries = touchstone_entries(model);
+    if entries.is_empty()
+        || !catalog_group_row(
+            ui,
+            ("component-shelf-touchstone", "files"),
+            ShelfGlyph::Icon(WorkbenchIcon::Models),
+            "S-parameter files",
+            entries.len(),
+            false,
+        )
+    {
+        return None;
+    }
+    let mut armed = None;
+    for entry in &entries {
+        armed = nport_row(ui, model, entry, 2).or(armed);
+    }
+    armed
+}
+
+fn touchstone_entries(model: &Model) -> Vec<ShelfEntry> {
+    model
+        .model_library_manager
+        .catalog()
+        .touchstone_files()
+        .map(|library| ShelfEntry::TouchstoneFile(library.name.clone()))
+        .collect()
 }
 
 fn converter_row(
@@ -2308,6 +2416,14 @@ fn answers(
             }
             // Found in the parts index, as every list of parts finds it.
             PaletteRow::Functional(_) => {}
+            PaletteRow::NPort => {
+                let rank = query.rank(&SearchTerms {
+                    label: NPORT_DISPLAY_NAME,
+                    keywords: NPORT_KEYWORDS,
+                    part_numbers: &[],
+                });
+                offer(&mut devices, rank, ShelfEntry::NPort);
+            }
             PaletteRow::Converter(descriptor) => {
                 let rank = query.rank(&SearchTerms {
                     label: descriptor.display_name,
@@ -2321,6 +2437,19 @@ fn answers(
                 );
             }
         }
+    }
+    for library in model.model_library_manager.catalog().touchstone_files() {
+        let file = library.touchstone_name().unwrap_or_default();
+        let rank = query.rank(&SearchTerms {
+            label: &library.name,
+            keywords: NPORT_KEYWORDS,
+            part_numbers: &[&file],
+        });
+        offer(
+            &mut others,
+            rank,
+            ShelfEntry::TouchstoneFile(library.name.clone()),
+        );
     }
     let pending_stimulus = model
         .schematic

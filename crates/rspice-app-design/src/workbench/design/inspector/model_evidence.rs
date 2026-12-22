@@ -125,6 +125,26 @@ fn uncompiled_module_problem(
     }
 }
 
+/// What is wrong with the file an S-parameter block runs from: that it names
+/// none. Its Touchstone file row says which it names, so no model is stated.
+/// Whether the file is on disk the run and the block's sheet look for; the
+/// inspector does not on every frame.
+fn nport_evidence(component: &Component) -> ComponentModelEvidence {
+    use rspice_design::schematic::nport_catalog::{nport_value, setting};
+    let params = rspice_design::parameters::parse_params_string(&component.params);
+    let stored = nport_value(&params, setting::FILE);
+    if stored.is_empty() {
+        return ComponentModelEvidence {
+            model: None,
+            problem: Some((Problem::Failure, "No Touchstone file is chosen.".to_owned())),
+        };
+    }
+    ComponentModelEvidence {
+        model: None,
+        problem: None,
+    }
+}
+
 pub fn component_model_evidence(model: &Model, component: &Component) -> ComponentModelEvidence {
     if let Some(binding) = component.library_cell.as_ref() {
         if binding.is_builtin_converter() {
@@ -138,6 +158,9 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
                     format!("Model invalid: {error}"),
                 ),
             };
+        }
+        if binding.is_builtin_nport() {
+            return nport_evidence(component);
         }
         if binding.is_builtin_functional() {
             return match crate::state::validate_builtin_functional_binding(binding) {
