@@ -245,6 +245,28 @@ impl LibraryCellInstance {
             || self.is_builtin_nport()
     }
 
+    /// The name of the built-in part this places (`AND Gate`,
+    /// `Analog-to-Digital Converter`, `S-Parameter Block`); None for a binding
+    /// of any other cell.
+    pub fn part_name(&self) -> Option<&'static str> {
+        if let Some(contract) = &self.builtin_functional {
+            return super::functional_catalog::functional_part(&contract.stable_id)
+                .map(|part| part.display_name);
+        }
+        if self.is_builtin_nport() {
+            return Some(super::nport_catalog::NPORT_DISPLAY_NAME);
+        }
+        let contract = self.builtin_converter.as_ref()?;
+        super::converter_catalog::converter_part(&contract.stable_id).map(|part| part.display_name)
+    }
+
+    /// The name a reader knows this binding's master by: a built-in part's
+    /// own, since its cell is the subcircuit or code model the deck calls,
+    /// else the cell's.
+    pub fn master_name(&self) -> &str {
+        self.part_name().unwrap_or(&self.cell)
+    }
+
     /// The authored artwork a compiled built-in placement draws with.
     pub fn builtin_symbol_asset(&self) -> Option<&str> {
         self.builtin_functional

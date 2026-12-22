@@ -1145,12 +1145,12 @@ fn current_display(component: &Component) -> String {
     format!("{} \u{00b7} {}", component.name, master_name(component))
 }
 
-/// The name a placed part's master is read by: its cell, or its kind as
-/// the palette names it.
+/// The name a placed part's master is read by: a built-in part's name, a
+/// cell's, or its kind as the palette names it.
 fn master_name(component: &Component) -> std::borrow::Cow<'static, str> {
     component.library_cell.as_ref().map_or_else(
         || component.kind_name(),
-        |binding| std::borrow::Cow::Owned(binding.cell.clone()),
+        |binding| std::borrow::Cow::Owned(binding.master_name().to_owned()),
     )
 }
 
@@ -1488,6 +1488,33 @@ pub(crate) mod tests {
         let component = Component::new(9, ComponentType::VoltageSource, Point::origin())
             .with_name_value("VREF", "1.2");
         assert_eq!(current_display(&component), "VREF \u{00b7} Voltage Source");
+    }
+
+    /// A built-in part is named as the shelf names it, not by the subcircuit
+    /// or code model its card calls.
+    #[test]
+    fn a_built_in_part_is_named_as_the_shelf_names_it() {
+        use rspice_design::schematic::converter_catalog::{
+            converter_library_binding, converter_parts,
+        };
+        let named = |binding| {
+            let mut component = Component::new(9, ComponentType::CellInstance, Point::origin())
+                .with_library_cell(binding);
+            component.name = "U1".to_owned();
+            current_display(&component)
+        };
+        for part in crate::state::functional_parts() {
+            assert_eq!(
+                named(crate::state::functional_library_binding(part)),
+                format!("U1 \u{00b7} {}", part.display_name)
+            );
+        }
+        for part in converter_parts() {
+            assert_eq!(
+                named(converter_library_binding(part)),
+                format!("U1 \u{00b7} {}", part.display_name)
+            );
+        }
     }
 
     #[test]

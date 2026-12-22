@@ -373,15 +373,13 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
                     None => part,
                 };
             }
-            // A converter reads by its part, as its shelf row and its
-            // inspector title do, not by the code model it binds.
-            rspice_design::schematic::converter_catalog::validate_converter_binding(
-                &pending.binding,
-            )
-            .map_or_else(
-                |_| pending.binding.cell.clone(),
-                |(descriptor, _)| in_running_text(descriptor.display_name),
-            )
+            // A built-in part reads by its name, as its shelf row and its
+            // inspector title do, not by the subcircuit or code model it
+            // binds.
+            pending
+                .binding
+                .part_name()
+                .map_or_else(|| pending.binding.cell.clone(), in_running_text)
         }),
         ComponentType::Port => editor
             .pending_port_sequence

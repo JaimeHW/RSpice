@@ -169,8 +169,8 @@ pub fn selection_accessibility_status(view: &CanvasAccessibilityView<'_>) -> Str
                 || kind.as_ref(),
                 |binding| {
                     binding
-                        .module_name
-                        .as_deref()
+                        .part_name()
+                        .or(binding.module_name.as_deref())
                         .unwrap_or(binding.cell.as_str())
                 },
             )

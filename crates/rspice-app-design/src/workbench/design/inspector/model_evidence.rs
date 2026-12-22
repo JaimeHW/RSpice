@@ -153,7 +153,7 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
             ) {
                 Ok((descriptor, _)) => ComponentModelEvidence::resolved(descriptor.model_type),
                 Err(error) => ComponentModelEvidence::failed(
-                    binding.cell.clone(),
+                    binding.master_name(),
                     Problem::Failure,
                     format!("Model invalid: {error}"),
                 ),
@@ -164,9 +164,9 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         }
         if binding.is_builtin_functional() {
             return match crate::state::validate_builtin_functional_binding(binding) {
-                Ok(descriptor) => ComponentModelEvidence::resolved(descriptor.subcircuit),
+                Ok(descriptor) => ComponentModelEvidence::resolved(descriptor.display_name),
                 Err(error) => ComponentModelEvidence::failed(
-                    binding.cell.clone(),
+                    binding.master_name(),
                     Problem::Failure,
                     format!("Model invalid: {error}"),
                 ),

@@ -211,7 +211,7 @@ fn identity_section_with(
         property_row(
             ui,
             "Library cell",
-            &format!("{}/{}", binding.library, binding.cell),
+            &format!("{}/{}", binding.library, binding.master_name()),
         );
     }
     if let Some(view) = instance_view(component) {

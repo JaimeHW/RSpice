@@ -641,14 +641,21 @@ fn component_editor_context(
         .as_ref()
         .filter(|binding| !binding.is_builtin_nport());
     let library_cell = master
-        .map(|binding| format!("{}/{}/{}", binding.library, binding.cell, binding.view))
+        .map(|binding| {
+            format!(
+                "{}/{}/{}",
+                binding.library,
+                binding.master_name(),
+                binding.view
+            )
+        })
         .unwrap_or_default();
 
     let mut editor = ComponentEditorContext {
         // One word for what this part is: the device for a primitive, the
         // cell and the view it is opened through for an instance.
         subtitle: master
-            .map(|binding| format!("{} ({})", binding.cell, binding.view))
+            .map(|binding| format!("{} ({})", binding.master_name(), binding.view))
             .unwrap_or_else(|| match component.library_cell {
                 Some(_) => "S-parameter block".to_owned(),
                 None => component.kind_name().into_owned(),
