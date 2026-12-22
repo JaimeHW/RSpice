@@ -73,9 +73,10 @@ impl Switch {
 
 /// Every control of the strip, what it says, and how wide it stands.
 ///
-/// Both choices stand at the width of the longest thing either can say. A
-/// choice is measured in the face it prints in, so none prints a cut word and
-/// picking one never moves the controls beside it.
+/// Both choices stand at the width of the longest thing they can say, the
+/// producers whether or not they have reported. A choice is measured in the
+/// face it prints in, so none prints a cut word, and neither picking one nor a
+/// new finding moves the controls beside it.
 struct Controls {
     /// The toggles, each with what pressing it switches.
     toggles: Vec<GroupToggle>,
@@ -85,8 +86,9 @@ struct Controls {
     producers: Vec<String>,
     /// The producer choice standing, spelled the way the list spells it.
     producer: String,
+    producer_width: f32,
     groupings: Vec<String>,
-    choice_width: f32,
+    grouping_width: f32,
     /// The hint whole, inside the field's margins, with a character to spare
     /// for the caret.
     field_width: f32,
@@ -166,12 +168,13 @@ impl Controls {
             .iter()
             .map(|grouping| grouping.label().to_owned())
             .collect();
-        let choice_width = compact_select_mono_width(ui, &producers)
-            .max(compact_select_mono_width(ui, &groupings))
-            .max(compact_select_mono_width(
-                ui,
-                std::slice::from_ref(&producer),
-            ));
+        let mut widest = (super::PRODUCERS.iter())
+            .map(|(_, name)| format!("{name} 00"))
+            .collect::<Vec<_>>();
+        widest.extend(producers.iter().cloned());
+        widest.push(producer.clone());
+        let producer_width = compact_select_mono_width(ui, &widest);
+        let grouping_width = compact_select_mono_width(ui, &groupings);
 
         let hint = ui
             .painter()
@@ -188,15 +191,20 @@ impl Controls {
             toggles_width,
             producers,
             producer,
+            producer_width,
             groupings,
-            choice_width,
+            grouping_width,
             field_width: hint.ceil() + FILTER_MARGIN.sum().x,
         }
     }
 
     /// How wide the strip's line is with every control standing on it.
     fn line_width(&self) -> f32 {
-        self.toggles_width + 2.0 * self.choice_width + self.field_width + CONTROL_GAP * 3.0
+        self.toggles_width
+            + self.producer_width
+            + self.field_width
+            + self.grouping_width
+            + CONTROL_GAP * 3.0
     }
 }
 
@@ -238,7 +246,7 @@ fn producer_select(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally, controls
         "Producer",
         &controls.producer,
         &controls.producers,
-        controls.choice_width,
+        controls.producer_width,
     )
     .picked;
     if let Some(picked) = picked {
@@ -253,7 +261,7 @@ fn grouping_select(ui: &mut Ui, view: &mut ProblemsView, controls: &Controls) {
         "Grouping",
         view.grouping.label(),
         &controls.groupings,
-        controls.choice_width,
+        controls.grouping_width,
     )
     .picked;
     if let Some(picked) = picked

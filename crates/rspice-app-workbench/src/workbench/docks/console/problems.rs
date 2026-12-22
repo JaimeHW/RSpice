@@ -1078,44 +1078,53 @@ pub fn waiver_text(waiver: &rspice_vocabulary::diagnostics::DiagnosticSuppressio
     )
 }
 
+/// Each producer the product has, with what the reader knows it by.
+const PRODUCERS: &[(&str, &str)] = &[
+    ("rspice.veriloga.compiler", "Verilog-A compiler"),
+    ("rspice.veriloga.compiler-worker", "Verilog-A compiler"),
+    ("rspice.veriloga.browser-worker", "Verilog-A compiler"),
+    ("rspice.veriloga.bundle", "Verilog-A source"),
+    ("rspice.veriloga.build-profile", "Build settings"),
+    ("rspice.veriloga.interface", "Verilog-A interface"),
+    ("rspice.veriloga.specialist", "Verilog-A checks"),
+    ("rspice.netlist.parser", "Netlist"),
+    ("rspice.netlist.semantic", "Netlist"),
+    ("rspice.netlist.generator", "Netlist generator"),
+    ("rspice.design.rules", "Design rules"),
+    ("rspice.design.drc", "Design rules"),
+    ("rspice.design.rule-deck", "Rule deck"),
+    ("rspice.design.waivers", "Waivers"),
+    ("rspice.design.symbol.pins", "Symbol pins"),
+    ("rspice.text.lettering", "Lettering"),
+    ("rspice.design.drawing-sheet", "Drawing sheet"),
+    ("rspice.diagnostics", "Diagnostics"),
+    ("rspice.simulation.run", "Simulation"),
+    ("rspice.simulation.preflight", "Run check"),
+    ("rspice.models.binding", "Model binding"),
+    ("rspice.engine.convergence", "Convergence"),
+    ("rspice.engine.elaboration", "Circuit setup"),
+    ("rspice.engine.model", "Circuit setup"),
+    ("rspice.engine.timestep", "Time step"),
+    ("rspice.engine.measure", "Measurements"),
+    ("rspice.engine.boundary", "Simulator"),
+    ("rspice.engine.hdl", "HDL"),
+    ("rspice.engine.assert", "Assertions"),
+];
+
 /// What a producer is called in the table: its dotted identity stays the
 /// filter key and travels with the finding, and the reader sees the part of
 /// the product that spoke. An identity outside this table reads as its own
 /// words, without the product prefix.
 pub(crate) fn producer_name(producer: &str) -> Cow<'_, str> {
-    let known = match producer {
-        "rspice.veriloga.compiler"
-        | "rspice.veriloga.compiler-worker"
-        | "rspice.veriloga.browser-worker" => "Verilog-A compiler",
-        "rspice.veriloga.bundle" => "Verilog-A source",
-        "rspice.veriloga.build-profile" => "Build settings",
-        "rspice.veriloga.interface" => "Verilog-A interface",
-        "rspice.veriloga.specialist" => "Verilog-A checks",
-        "rspice.netlist.parser" | "rspice.netlist.semantic" => "Netlist",
-        "rspice.netlist.generator" => "Netlist generator",
-        "rspice.design.rules" | "rspice.design.drc" => "Design rules",
-        "rspice.design.rule-deck" => "Rule deck",
-        "rspice.design.waivers" => "Waivers",
-        "rspice.design.symbol.pins" => "Symbol pins",
-        "rspice.text.lettering" => "Lettering",
-        "rspice.design.drawing-sheet" => "Drawing sheet",
-        "rspice.diagnostics" => "Diagnostics",
-        "rspice.simulation.run" => "Simulation",
-        "rspice.simulation.preflight" => "Run check",
-        "rspice.models.binding" => "Model binding",
-        "rspice.engine.convergence" => "Convergence",
-        "rspice.engine.elaboration" | "rspice.engine.model" => "Circuit setup",
-        "rspice.engine.timestep" => "Time step",
-        "rspice.engine.measure" => "Measurements",
-        "rspice.engine.boundary" => "Simulator",
-        "rspice.engine.hdl" => "HDL",
-        "rspice.engine.assert" => "Assertions",
-        _ => {
-            let words = producer.strip_prefix("rspice.").unwrap_or(producer);
-            return Cow::Owned(words.replace(['.', '-', '_'], " "));
-        }
-    };
-    Cow::Borrowed(known)
+    (PRODUCERS.iter())
+        .find(|(identity, _)| *identity == producer)
+        .map_or_else(
+            || {
+                let words = producer.strip_prefix("rspice.").unwrap_or(producer);
+                Cow::Owned(words.replace(['.', '-', '_'], " "))
+            },
+            |(_, name)| Cow::Borrowed(*name),
+        )
 }
 
 /// The heading of the copied waiver column.
