@@ -35,6 +35,8 @@ pub use rspice_veriloga::{
     vm::{VerilogAEvaluationMode, VmContext},
 };
 
+pub(crate) mod framed;
+
 use crate::device::StampError;
 use crate::{Complex64, Value};
 

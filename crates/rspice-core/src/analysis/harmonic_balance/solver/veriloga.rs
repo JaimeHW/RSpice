@@ -5,25 +5,12 @@
 //! module stores (the weighted F/Q split), and the operators with state
 //! outside that form are refused before the solver is built. Harmonic
 //! balance needs `F`, `Q` and their partials at each collocation sample, and
-//! the module's own evaluation entry points supply all four:
-//!
-//! * a static stamp, on a copy whose integration rule is inactive so every
-//!   `ddt` evaluates to zero, is `F(x)` and `dF/dx`;
-//! * a Backward Euler stamp over an interval `h`, on a second copy whose
-//!   accepted history was primed once at a fixed reference state `x_ref`, is
-//!   `F(x) + (Q(x) - Q(x_ref))/h` and `dF/dx + (dQ/dx)/h`.
-//!
-//! The two are separate copies because a copy whose rule turns active
-//! promotes its current candidate into its history, as a transient does when
-//! it starts from its operating point.
-//!
-//! The difference of the two, times `h`, is the charge relative to the
-//! reference and its exact Jacobian. The companion is algebraic, not a
+//! [`FramedInstance`] reads all four off the module's own evaluation entry
+//! points, the charge as its difference from the charge at the zero state.
+//! The companion it reads the charge through is algebraic, not a
 //! discretization: no truncation error enters, and the reference charge is a
 //! constant that only the zeroth harmonic sees, where `jkω` multiplies it by
-//! zero. Evaluation only writes candidate state, so the primed history is
-//! never disturbed and every sample is independent of the order in which the
-//! solver asks. `h = 1/ω₀` keeps `(Q - Q_ref)/h` on the scale of the
+//! zero. Its interval `h = 1/ω₀` keeps `(Q - Q_ref)/h` on the scale of the
 //! fundamental's displacement current, so the subtraction loses nothing the
 //! residual tolerance can see.
 //!
@@ -60,30 +47,18 @@
 //! Before solving, both probes' stamps at four instants of the period must
 //! equal their stamps one period later, or the module is refused by name.
 //!
-//! The Jacobian stays exact. One evaluation with every output tangent zero
-//! gives the partials with the outputs held, and the difference of an
-//! evaluation seeding one output's tangent from it gives the partials with
-//! respect to that output, on the residual and on every site's input; the
-//! derivative programs are linear in their tangents, so the difference is
-//! algebraically exact.
+//! The Jacobian stays exact: the partials with respect to each output are
+//! [`FramedInstance::output_partials`].
 
 use super::native_bjt::NativeStamp;
 use crate::Value;
 use crate::analysis::harmonic_balance::{HbError, HbForcingStep};
 use crate::device::MatrixStamper;
-use crate::device::veriloga::{VerilogADevice, VerilogAEvaluationMode};
-use rspice_veriloga::vm::{
-    IntegrationCoefficients, PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite,
+use crate::device::veriloga::VerilogADevice;
+use crate::device::veriloga::framed::{
+    FramedError, FramedInstance, InputPartial, OutputPartials, Probe, RowTolerances, wrapped,
 };
-use std::collections::BTreeMap;
-
-/// The transient analysis code: `analysis("tran")` reads the same in both
-/// probes, so the charge difference never sees an analysis predicate change.
-const TRANSIENT_ANALYSIS: u8 = 2;
-
-/// One stamp's residual `F` over the augmented unknowns, and its Jacobian
-/// entries `(row, column, dF/dx)`.
-type Probe = (Vec<Value>, Vec<(usize, usize, Value)>);
+use rspice_veriloga::vm::{PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite};
 
 use super::HbOperatorTransfer;
 
@@ -152,17 +127,11 @@ pub(super) struct HbVerilogADevice {
     /// analog devices. Currents here have already been integrated exactly.
     forcing: Vec<HbForcingStep>,
     fundamental_hz: Value,
-    /// HB-private copy with an inactive integration rule: `F` and `dF/dx`.
-    static_probe: VerilogADevice,
-    /// HB-private copy integrating by Backward Euler over `interval` from
-    /// accepted history that holds `Q(x_ref)`.
-    charge_probe: VerilogADevice,
-    /// The charge probe's companion interval, `1/ω₀`.
-    interval: Value,
+    /// The instance as a memoryless network of the unknowns and its
+    /// operators' outputs, its charge read over `1/ω₀`.
+    framed: FramedInstance,
     /// Zero-based augmented MNA rows the instance stamps.
     rows: Vec<usize>,
-    /// The rows of the module's own equations, without its operator rows.
-    equation_rows: Vec<usize>,
     /// Operator sites carried as unknowns of their own, in frame order.
     operators: Vec<HbOperatorPorts>,
     /// Whether the module reads `$abstime`, which each sample then sets to
@@ -174,22 +143,29 @@ pub(super) struct HbVerilogADevice {
     operating_point: bool,
 }
 
-/// A probe's Jacobian entries: zero-based row, column and value.
-type ProbeJacobian = [(usize, usize, Value)];
-
-/// Sum a probe's Jacobian entries by location.
-fn summed(entries: &ProbeJacobian) -> BTreeMap<(usize, usize), Value> {
-    let mut sums = BTreeMap::new();
-    for &(row, col, value) in entries {
-        *sums.entry((row, col)).or_insert(0.0) += value;
-    }
-    sums
+/// `error` of evaluating the Verilog-A device `name`.
+fn framed_error(name: &str, error: FramedError) -> HbError {
+    HbError::InvalidCircuit(match error {
+        FramedError::Setup(phase, error) => {
+            format!("Verilog-A device '{name}' HB {phase} failed: {error}")
+        }
+        FramedError::Control(error) => {
+            format!("Verilog-A device '{name}' HB digital input failed: {error}")
+        }
+        FramedError::Stamp(error) => {
+            format!("Verilog-A device '{name}' HB sample failed: {error}")
+        }
+        FramedError::Time(time, error) => {
+            format!("Verilog-A device '{name}' cannot be evaluated at t = {time:e} s: {error}")
+        }
+        FramedError::LostFrame => {
+            format!("Verilog-A device '{name}' lost its operator-state frame")
+        }
+    })
 }
 
 impl HbVerilogADevice {
-    /// Take an instance into the sampler: begin a transient analysis on two
-    /// private copies and accept one point of the charge probe at the zero
-    /// state, which becomes the reference charge.
+    /// Take an instance into the sampler (see [`FramedInstance::try_new`]).
     /// `ports` gives each of `device.periodic_operator_sites()`, in order, the
     /// zero-based rows of its input and output unknowns. Returns the device
     /// and the network each site needs.
@@ -202,13 +178,7 @@ impl HbVerilogADevice {
     ) -> Result<(Self, Vec<HbOperatorNetwork>), HbError> {
         let interval = (std::f64::consts::TAU * fundamental_hz).recip();
         let name = device.name.to_string();
-        let failure = |phase: &str, error: &dyn std::fmt::Display| {
-            HbError::InvalidCircuit(format!(
-                "Verilog-A device '{name}' HB {phase} failed: {error}"
-            ))
-        };
-        let companion = IntegrationCoefficients::backward_euler(interval)
-            .map_err(|error| failure("charge-probe setup", &error))?;
+        let failed = |error| framed_error(&name, error);
         let sites = device.periodic_operator_sites();
         let reads_time = device.analog_operator_inventory().contains(&"$abstime");
         if sites.len() != ports.len() {
@@ -218,50 +188,20 @@ impl HbVerilogADevice {
                 ports.len()
             )));
         }
-        let mut device = device;
-        if !sites.is_empty() {
-            device
-                .try_install_periodic_operator_frame(&sites)
-                .map_err(|error| failure("operator-state setup", &error))?;
-            device.set_periodic_operator_outputs(&vec![0.0; sites.len()], None);
-        }
-        let mut static_probe = device.clone();
-        static_probe
-            .try_begin_analysis(TRANSIENT_ANALYSIS)
-            .and_then(|()| {
-                static_probe.try_set_integration_coefficients(IntegrationCoefficients::inactive())
-            })
-            .map_err(|error| failure("static-probe setup", &error))?;
-        let mut charge_probe = device;
-        charge_probe
-            .try_begin_analysis(TRANSIENT_ANALYSIS)
-            .and_then(|()| charge_probe.try_set_integration_coefficients(companion))
-            .map_err(|error| failure("charge-probe setup", &error))?;
-        let mut rows = Vec::new();
-        let mut rhs_rows = Vec::new();
+        let controls = forcing
+            .first()
+            .map_or(&[][..], |first| first.controls.as_slice());
+        let mut framed =
+            FramedInstance::try_new(device, interval, unknowns, controls).map_err(failed)?;
         let reference = vec![0.0; unknowns];
-        if let Some(first) = forcing.first() {
-            Self::set_controls(&mut static_probe, first)?;
-            Self::set_controls(&mut charge_probe, first)?;
-        }
-        charge_probe
-            .try_stamp_with_mode(
-                &reference,
-                |row, _, _| rows.push(row),
-                |row, _| rhs_rows.push(row),
-                VerilogAEvaluationMode::StaticProbe,
-            )
-            .and_then(|()| charge_probe.try_advance_state())
-            .map_err(|error| failure("reference charge", &error))?;
         // Separate the independent parts F(0, u) and Q(0, u) for exact
         // Fourier integration. All charge samples use the same accepted
         // reference above. Its constant offset vanishes under d/dt.
         // Finish on the phase-zero controls for operator setup.
         for step in forcing.iter_mut().rev() {
-            Self::set_controls(&mut static_probe, step)?;
-            Self::set_controls(&mut charge_probe, step)?;
-            let (offset, _) = Self::probe(&mut static_probe, &reference)?;
-            let (companion, _) = Self::probe(&mut charge_probe, &reference)?;
+            framed.set_controls(&step.controls).map_err(failed)?;
+            let offset = framed.current(&reference).map_err(failed)?.residual;
+            let companion = framed.companion(&reference).map_err(failed)?.residual;
             for (row, (current, combined)) in offset.into_iter().zip(companion).enumerate() {
                 let charge = interval * (combined - current);
                 if current != 0.0 || charge != 0.0 {
@@ -269,25 +209,7 @@ impl HbVerilogADevice {
                 }
             }
         }
-        rows.extend(rhs_rows);
-        rows.extend(
-            charge_probe
-                .mapped_jacobian_locations()
-                .into_iter()
-                .flatten()
-                .chain(charge_probe.mapped_branch_incidence())
-                .filter_map(|(row, _)| row),
-        );
-        rows.extend(
-            charge_probe
-                .mapped_rhs_rows()
-                .into_iter()
-                .flatten()
-                .map(|(row, _)| row),
-        );
-        rows.sort_unstable();
-        rows.dedup();
-        let equation_rows = rows.clone();
+        let mut rows = framed.equation_rows().to_vec();
         rows.extend(ports.iter().flat_map(|&(input, output)| [input, output]));
         rows.sort_unstable();
         rows.dedup();
@@ -301,11 +223,8 @@ impl HbVerilogADevice {
         let mut device = Self {
             forcing,
             fundamental_hz,
-            static_probe,
-            charge_probe,
-            interval,
+            framed,
             rows,
-            equation_rows,
             operators: Vec::new(),
             reads_time,
             operating_point: false,
@@ -321,16 +240,9 @@ impl HbVerilogADevice {
         &self.forcing
     }
 
-    fn set_controls(device: &mut VerilogADevice, step: &HbForcingStep) -> Result<(), HbError> {
-        for &(slot, value) in &step.controls {
-            device.sample_discrete_state(slot, value).map_err(|error| {
-                HbError::InvalidCircuit(format!(
-                    "Verilog-A device '{}' HB digital input failed: {error}",
-                    device.name
-                ))
-            })?;
-        }
-        Ok(())
+    /// `result`, its error as harmonic balance reports it.
+    fn sampled<T>(&self, result: Result<T, FramedError>) -> Result<T, HbError> {
+        result.map_err(|error| framed_error(self.name(), error))
     }
 
     /// Read each operator site's parameters off one evaluation at the zero
@@ -345,13 +257,14 @@ impl HbVerilogADevice {
             return Ok(Vec::new());
         }
         let name = self.name().to_owned();
-        Self::probe(&mut self.static_probe, &vec![0.0; unknowns])?;
-        let record = self.record()?;
+        let zero = self.framed.current(&vec![0.0; unknowns]);
+        self.sampled(zero)?;
+        let record = self.sampled(self.framed.record())?;
         let wraps = if sites
             .iter()
             .any(|site| site.kind == PeriodicOperatorKind::WrappedIntegral)
         {
-            self.static_probe.idtmod_wraps()
+            self.framed.device().idtmod_wraps()
         } else {
             Vec::new()
         };
@@ -364,7 +277,10 @@ impl HbVerilogADevice {
                 PeriodicOperatorKind::Derivative => ("ddt", "ddt"),
                 PeriodicOperatorKind::WrappedIntegral => ("idtmod", "idtmod"),
             };
-            let origin = self.static_probe.analog_operator_origin(family, site.slot);
+            let origin = self
+                .framed
+                .device()
+                .analog_operator_origin(family, site.slot);
             let label = match origin {
                 Some(origin) => match origin.location() {
                     Some(location) => format!("`{}` at {location}", origin.operator),
@@ -431,7 +347,8 @@ impl HbVerilogADevice {
                 }
                 PeriodicOperatorKind::Laplace => {
                     let filter = self
-                        .static_probe
+                        .framed
+                        .device()
                         .laplace_filter(site.slot)
                         .cloned()
                         .ok_or_else(|| refuse("its filter is missing"))?;
@@ -510,24 +427,26 @@ impl HbVerilogADevice {
             .collect()
     }
 
-    /// Set the static probe to a sample at `time`: its digital inputs and,
-    /// when the module reads it, its instant.
-    fn set_static_sample(&mut self, time: Value) -> Result<(), HbError> {
+    /// Evaluate at the sample at `time` from now on: the digital inputs it
+    /// holds and, when the module reads it, its instant. Returns the forcing
+    /// step whose inputs it holds.
+    fn set_sample(&mut self, time: Value) -> Result<Option<usize>, HbError> {
+        let mut held = None;
         if !self.forcing.is_empty() {
             let phase = (time * self.fundamental_hz).rem_euclid(1.0);
-            let index = self.forcing.partition_point(|step| step.phase <= phase);
-            let step = &self.forcing[index.saturating_sub(1)];
-            Self::set_controls(&mut self.static_probe, step)?;
+            let index = self
+                .forcing
+                .partition_point(|step| step.phase <= phase)
+                .saturating_sub(1);
+            let set = self.framed.set_controls(&self.forcing[index].controls);
+            self.sampled(set)?;
+            held = Some(index);
         }
         if self.reads_time {
-            self.static_probe.try_set_time(time).map_err(|error| {
-                HbError::InvalidCircuit(format!(
-                    "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
-                    self.static_probe.name
-                ))
-            })?;
+            let set = self.framed.set_time(time);
+            self.sampled(set)?;
         }
-        Ok(())
+        Ok(held)
     }
 
     /// Fix each `idtmod` site's whole turns per period, `k`, from `waves`,
@@ -554,12 +473,12 @@ impl HbVerilogADevice {
                 *value = wave[sample];
             }
             let time = period * sample as Value / count as Value;
-            self.set_static_sample(time)?;
+            self.set_sample(time)?;
             let outputs = self.sample_outputs(&solution, time);
-            self.static_probe
-                .set_periodic_operator_outputs(&outputs, None);
-            Self::probe(&mut self.static_probe, &solution)?;
-            let record = self.record()?;
+            self.framed.set_outputs(&outputs, None);
+            let sample = self.framed.current(&solution);
+            self.sampled(sample)?;
+            let record = self.sampled(self.framed.record())?;
             for (index, ports) in self.operators.iter().enumerate() {
                 if ports.wrap.is_some() {
                     sums[index] += record.inputs[index].ok_or_else(|| {
@@ -665,82 +584,40 @@ impl HbVerilogADevice {
                 }
             }
         }
-        if instants.is_empty() {
-            return Ok(());
-        }
-        let h = self.interval;
-        let evaluate = |device: &mut Self,
-                        solution: &[Value],
-                        outputs: &[Value]|
-         -> Result<(Vec<Value>, Vec<Value>), HbError> {
-            for probe in [&mut device.static_probe, &mut device.charge_probe] {
-                probe.set_periodic_operator_wrapping(false);
-                probe.set_periodic_operator_outputs(outputs, None);
-            }
-            let (residual, _) = Self::probe(&mut device.static_probe, solution)?;
-            let (companion, _) = Self::probe(&mut device.charge_probe, solution)?;
-            let charge = companion
-                .iter()
-                .zip(&residual)
-                .map(|(combined, current)| h * (combined - current))
-                .collect();
-            Ok((residual, charge))
+        let tolerances = RowTolerances {
+            reltol,
+            current: current_abstol,
+            voltage: voltage_abstol,
+            nodes,
         };
-        let mut refusal = None;
         for &(site, time) in &instants {
             let solution = at(time);
-            self.set_static_sample(time)?;
-            if self.reads_time {
-                self.charge_probe.try_set_time(time).map_err(|error| {
-                    HbError::InvalidCircuit(format!(
-                        "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
-                        self.charge_probe.name
-                    ))
-                })?;
-            }
+            self.set_sample(time)?;
             // Every other `idtmod` is handed its wrapped value, since the
-            // probes push what they are handed.
+            // instance reads what it is handed here.
             let mut outputs = self.sample_outputs(&solution, time);
             for (ports, output) in self.operators.iter().zip(&mut outputs) {
                 if let Some(wrap) = ports.wrap {
-                    *output = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
-                        .wrapped_value(*output, wrap.modulus, wrap.offset)
-                        .map_err(|error| {
-                            HbError::NonFiniteSample(format!(
-                                "{} of Verilog-A device '{}': {error}",
-                                ports.label, self.static_probe.name
-                            ))
-                        })?;
+                    *output = wrapped(*output, (wrap.modulus, wrap.offset)).map_err(|error| {
+                        HbError::NonFiniteSample(format!(
+                            "{} of Verilog-A device '{}': {error}",
+                            ports.label,
+                            self.name()
+                        ))
+                    })?;
                 }
             }
             let Some(wrap) = self.operators[site].wrap else {
                 continue;
             };
             outputs[site] = wrap.offset;
-            let below = evaluate(self, &solution, &outputs);
+            let below = outputs.clone();
             outputs[site] = wrap.offset + wrap.modulus;
-            let above = evaluate(self, &solution, &outputs);
-            let ((current_a, charge_a), (current_b, charge_b)) = match (below, above) {
-                (Ok(a), Ok(b)) => (a, b),
-                (Err(error), _) | (_, Err(error)) => {
-                    refusal = Some(error);
-                    break;
-                }
-            };
-            let jumps = self.equation_rows.iter().any(|&row| {
-                let abstol = if row < nodes {
-                    current_abstol
-                } else {
-                    voltage_abstol
-                };
-                let apart = |a: Value, b: Value, floor: Value| {
-                    (a - b).abs() > reltol * a.abs().max(b.abs()) + floor
-                };
-                apart(current_a[row], current_b[row], abstol)
-                    || apart(charge_a[row], charge_b[row], h * abstol)
-            });
-            if jumps {
-                refusal = Some(HbError::InvalidCircuit(format!(
+            let jumps = self
+                .framed
+                .tells_apart(&solution, (&below, &outputs), tolerances);
+            if self.sampled(jumps)? {
+                return Err(HbError::InvalidCircuit(format!(
                     "harmonic balance cannot carry {} of Verilog-A device '{}': the module's \
                      equations jump where its phase wraps, a sawtooth no spectrum holds. Feed \
                      its phase through a function that is continuous across the wrap, such as \
@@ -748,13 +625,9 @@ impl HbVerilogADevice {
                     self.operators[site].label,
                     self.name()
                 )));
-                break;
             }
         }
-        for probe in [&mut self.static_probe, &mut self.charge_probe] {
-            probe.set_periodic_operator_wrapping(true);
-        }
-        refusal.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// An elapsed-time observation does not have a unique value on a
@@ -770,21 +643,8 @@ impl HbVerilogADevice {
             .map(|ports| (ports.input, ports.label.as_str()))
     }
 
-    /// What the static probe's last evaluation saw.
-    fn record(&self) -> Result<PeriodicOperatorRecord, HbError> {
-        self.static_probe
-            .periodic_operator_record()
-            .cloned()
-            .ok_or_else(|| {
-                HbError::InvalidCircuit(format!(
-                    "Verilog-A device '{}' lost its operator-state frame",
-                    self.name()
-                ))
-            })
-    }
-
     pub(super) fn name(&self) -> &str {
-        &self.static_probe.name
+        &self.framed.device().name
     }
 
     /// Stamp the DC operating point that seeds the periodic solve, or the
@@ -802,35 +662,6 @@ impl HbVerilogADevice {
         &self.rows
     }
 
-    /// One stamp of `device` at `solution`: `A·x - z`, which is the residual
-    /// `F` of the companion `A·x_new = z` the stamp linearizes, and its
-    /// Jacobian `A`.
-    fn probe(device: &mut VerilogADevice, solution: &[Value]) -> Result<Probe, HbError> {
-        let mut matrix = Vec::new();
-        let mut rhs = Vec::new();
-        device
-            .try_stamp_with_mode(
-                solution,
-                |row, col, value| matrix.push((row, col, value)),
-                |row, value| rhs.push((row, value)),
-                VerilogAEvaluationMode::StaticProbe,
-            )
-            .map_err(|error| {
-                HbError::InvalidCircuit(format!(
-                    "Verilog-A device '{}' HB sample failed: {error}",
-                    device.name
-                ))
-            })?;
-        let mut residual = vec![0.0; solution.len()];
-        for &(row, col, value) in &matrix {
-            residual[row] += value * solution[col];
-        }
-        for &(row, value) in &rhs {
-            residual[row] -= value;
-        }
-        Ok((residual, matrix))
-    }
-
     /// Refuse a module whose equations read `$abstime` other than
     /// periodically over `period`: at each quarter of the period, both
     /// probes' stamps at the zero state must be the same one period later.
@@ -839,16 +670,12 @@ impl HbVerilogADevice {
         let zero = vec![0.0; unknowns];
         let mut stamps = |time: Value| -> Result<Vec<Value>, HbError> {
             let mut values = Vec::new();
-            for probe in [&mut self.static_probe, &mut self.charge_probe] {
-                probe.try_set_time(time).map_err(|error| {
-                    HbError::InvalidCircuit(format!(
-                        "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
-                        probe.name
-                    ))
-                })?;
-                let (residual, jacobian) = Self::probe(probe, &zero)?;
-                values.extend(residual);
-                values.extend(summed(&jacobian).into_values());
+            let set = self.framed.set_time(time);
+            self.sampled(set)?;
+            for probe in [self.framed.current(&zero), self.framed.companion(&zero)] {
+                let probe = self.sampled(probe)?;
+                values.extend(&probe.residual);
+                values.extend(probe.summed().into_values());
             }
             Ok(values)
         };
@@ -877,7 +704,7 @@ impl HbVerilogADevice {
                      the analysis later differ, so they are not periodic over the analysis \
                      period",
                     self.name(),
-                    self.static_probe.model_name()
+                    self.framed.device().model_name()
                 )));
             }
         }
@@ -893,39 +720,17 @@ impl HbVerilogADevice {
         f: &mut NativeStamp,
         q: &mut NativeStamp,
     ) -> Result<(), HbError> {
-        let correction = if !self.forcing.is_empty() {
-            let phase = (time * self.fundamental_hz).rem_euclid(1.0);
-            let index = self.forcing.partition_point(|step| step.phase <= phase);
-            let step = &self.forcing[index.saturating_sub(1)];
-            Self::set_controls(&mut self.static_probe, step)?;
-            Self::set_controls(&mut self.charge_probe, step)?;
-            step.rhs.as_slice()
-        } else {
-            &[]
-        };
-        if self.reads_time {
-            for probe in [&mut self.static_probe, &mut self.charge_probe] {
-                probe.try_set_time(time).map_err(|error| {
-                    HbError::InvalidCircuit(format!(
-                        "Verilog-A device '{}' cannot be evaluated at t = {time:e} s: {error}",
-                        probe.name
-                    ))
-                })?;
-            }
-        }
+        let held = self.set_sample(time)?;
         let outputs = self.sample_outputs(solution, time);
-        if !outputs.is_empty() {
-            self.static_probe
-                .set_periodic_operator_outputs(&outputs, None);
-            self.charge_probe
-                .set_periodic_operator_outputs(&outputs, None);
-        }
-        let (static_residual, static_jacobian) = Self::probe(&mut self.static_probe, solution)?;
-        let (companion_residual, companion_jacobian) =
-            Self::probe(&mut self.charge_probe, solution)?;
-        let h = self.interval;
+        self.framed.set_outputs(&outputs, None);
+        let current = self.framed.current(solution);
+        let current = self.sampled(current)?;
+        let companion = self.framed.companion(solution);
+        let companion = self.sampled(companion)?;
+        let correction = held.map_or(&[][..], |index| self.forcing[index].rhs.as_slice());
+        let h = self.framed.interval();
         for &row in &self.rows {
-            let charge = h * (companion_residual[row] - static_residual[row]);
+            let charge = h * (companion.residual[row] - current.residual[row]);
             // Apply the independent correction to this same physical
             // term. Adding a separate term only when its value is nonzero
             // would change the sampler's term layout across digital edges.
@@ -935,28 +740,21 @@ impl HbVerilogADevice {
                     let (_, current, charge) = correction[index];
                     (current, charge)
                 });
-            f.stamp_rhs(row + 1, -static_residual[row] - source);
+            f.stamp_rhs(row + 1, -current.residual[row] - source);
             q.stamp_rhs(row + 1, -charge - held_charge);
         }
-        for &(row, col, value) in &static_jacobian {
+        for &(row, col, value) in &current.jacobian {
             f.stamp(row + 1, col + 1, value);
             q.stamp(row + 1, col + 1, -h * value);
         }
-        for &(row, col, value) in &companion_jacobian {
+        for &(row, col, value) in &companion.jacobian {
             q.stamp(row + 1, col + 1, h * value);
         }
         if self.operators.is_empty() {
             return Ok(());
         }
-        let record = self.record()?;
-        self.stamp_operator_rows(
-            solution,
-            &outputs,
-            &record,
-            (&static_jacobian, &companion_jacobian),
-            f,
-            q,
-        )
+        let record = self.sampled(self.framed.record())?;
+        self.stamp_operator_rows(solution, &outputs, &record, (&current, &companion), f, q)
     }
 
     /// Stamp each operator's input row `u - x(v, y)`, an `idt`'s output row's
@@ -967,26 +765,18 @@ impl HbVerilogADevice {
         solution: &[Value],
         outputs: &[Value],
         record: &PeriodicOperatorRecord,
-        (static_jacobian, companion_jacobian): (&ProbeJacobian, &ProbeJacobian),
+        held: (&Probe, &Probe),
         f: &mut NativeStamp,
         q: &mut NativeStamp,
     ) -> Result<(), HbError> {
         let name = self.name().to_owned();
-        let h = self.interval;
+        let h = self.framed.interval();
         let fail = |label: &str, reason: &str| {
             HbError::InvalidCircuit(format!(
                 "harmonic balance cannot carry {label} of Verilog-A device '{name}': {reason}"
             ))
         };
-        // Each site's input partials along circuit columns, and the first
-        // column a seeded tangent can be read back at.
-        let mut columns: Vec<Vec<(rspice_veriloga::vm::PeriodicOperatorAxis, usize, Value)>> =
-            vec![Vec::new(); self.operators.len()];
-        for (&(site, axis), &value) in &record.input_partials {
-            if let Some(column) = self.static_probe.periodic_operator_axis_index(axis) {
-                columns[site].push((axis, column, value));
-            }
-        }
+        let inputs = self.framed.input_partials(record);
         for (index, ports) in self.operators.iter().enumerate() {
             if record.dependent_parameters[index] && !ports.mean_free {
                 return Err(fail(
@@ -1011,8 +801,7 @@ impl HbVerilogADevice {
                         f.stamp_rhs(ports.output + 1, ic);
                         for (&(site, axis), &value) in &record.initial_condition_partials {
                             if site == index
-                                && let Some(column) =
-                                    self.static_probe.periodic_operator_axis_index(axis)
+                                && let Some(column) = self.framed.column(axis)
                             {
                                 f.stamp(ports.output + 1, column + 1, -value);
                             }
@@ -1056,14 +845,16 @@ impl HbVerilogADevice {
             }
             f.stamp_rhs(ports.input + 1, input - solution[ports.input]);
             f.stamp(ports.input + 1, ports.input + 1, 1.0);
-            for &(_, column, value) in &columns[index] {
+            for &InputPartial { column, value, .. } in &inputs[index] {
                 f.stamp(ports.input + 1, column + 1, -value);
             }
         }
-        let static_held = summed(static_jacobian);
-        let companion_held = summed(companion_jacobian);
-        for seed in 0..self.operators.len() {
-            let Some(&(_, column, _)) = columns[seed].first() else {
+        let partials = self
+            .framed
+            .output_partials(solution, outputs, held, &inputs);
+        let partials = self.sampled(partials)?;
+        for (seed, partials) in partials.into_iter().enumerate() {
+            let Some(OutputPartials { equations, inputs }) = partials else {
                 // An `idtmod` whose input the model differentiates along no
                 // axis at all reads no unknown: its own rows alone fix its
                 // output, which no step moves after the first, and no
@@ -1079,7 +870,8 @@ impl HbVerilogADevice {
                 }
                 let site = Some(self.operators[seed].site);
                 let only_noise_reads_it = self
-                    .static_probe
+                    .framed
+                    .device()
                     .noise_operators()
                     .iter()
                     .any(|operator| operator.periodic_site() == site && !operator.equations);
@@ -1093,53 +885,16 @@ impl HbVerilogADevice {
                     },
                 ));
             };
-            // Every model column the seeded site's derivative ran along adds
-            // its tangent to the solver column it maps to.
-            let multiplicity = columns[seed]
-                .iter()
-                .filter(|&&(_, other, _)| other == column)
-                .count() as Value;
-            self.static_probe
-                .set_periodic_operator_outputs(outputs, Some(seed));
-            self.charge_probe
-                .set_periodic_operator_outputs(outputs, Some(seed));
-            let (_, static_seeded) = Self::probe(&mut self.static_probe, solution)?;
-            let (_, companion_seeded) = Self::probe(&mut self.charge_probe, solution)?;
-            let seeded_record = self.record()?;
-            let static_seeded = summed(&static_seeded);
-            let companion_seeded = summed(&companion_seeded);
             let output = self.operators[seed].output;
-            let difference = |seeded: &BTreeMap<(usize, usize), Value>,
-                              held: &BTreeMap<(usize, usize), Value>,
-                              row: usize| {
-                (seeded.get(&(row, column)).copied().unwrap_or(0.0)
-                    - held.get(&(row, column)).copied().unwrap_or(0.0))
-                    / multiplicity
-            };
-            for &row in &self.equation_rows {
-                let conduction = difference(&static_seeded, &static_held, row);
-                let companion = difference(&companion_seeded, &companion_held, row);
+            for (&row, (conduction, companion)) in self.framed.equation_rows().iter().zip(equations)
+            {
                 f.stamp(row + 1, output + 1, conduction);
                 q.stamp(row + 1, output + 1, h * (companion - conduction));
             }
-            // A site's input reads this output along a model column both
-            // inputs' derivatives ran along.
-            for (index, ports) in self.operators.iter().enumerate() {
-                let along = columns[index]
-                    .iter()
-                    .find(|(axis, _, _)| columns[seed].iter().any(|(other, _, _)| other == axis))
-                    .map(|&(axis, _, held)| (axis, held));
-                if let Some((axis, held)) = along
-                    && let Some(&seeded) = seeded_record.input_partials.get(&(index, axis))
-                {
-                    f.stamp(ports.input + 1, output + 1, -(seeded - held));
-                }
+            for (site, partial) in inputs {
+                f.stamp(self.operators[site].input + 1, output + 1, -partial);
             }
         }
-        self.static_probe
-            .set_periodic_operator_outputs(outputs, None);
-        self.charge_probe
-            .set_periodic_operator_outputs(outputs, None);
         Ok(())
     }
 }
