@@ -181,6 +181,10 @@ pub fn collect_stamps(
 /// sp respectively. Their four real AC entries follow the two one-sided
 /// DC slopes checked independently in the generated-model tests.
 pub fn check_sotb_equilibrium(mut device: VerilogADevice) {
+    // The Newton slopes used by the equilibrium tangent must be local to
+    // this evaluation. Retaining them blocks harmonic balance and shooting.
+    let retained = device.retained_variables();
+    assert!(retained.is_empty(), "unexpected SOTB history {retained:?}");
     let mut next = 5..;
     device.set_internal_node_indices(
         &next
