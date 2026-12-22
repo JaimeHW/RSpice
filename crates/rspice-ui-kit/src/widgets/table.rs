@@ -1357,6 +1357,7 @@ pub struct DataTable<'a> {
     /// The room before the first column's words that the selection marks
     /// take under a coarse pointer; none elsewhere.
     lead_gutter: f32,
+    edge: f32,
     /// The room after the last column's words: the edge inset, or the
     /// scroll bar's reach and its margin for a table whose rows scroll.
     trailing: f32,
@@ -1826,6 +1827,7 @@ impl<'a> DataTable<'a> {
             cell_selection: false,
             multi: false,
             lead_gutter: 0.0,
+            edge: TABLE_EDGE_INSET,
             trailing: TABLE_EDGE_INSET,
             kind: Kind::Grid,
             plain_rows: false,
@@ -1915,6 +1917,16 @@ impl<'a> DataTable<'a> {
     /// rows read as one table: a corner table's axes, then its points.
     pub fn continues(mut self, first: &'a str) -> Self {
         self.continues = Some(first);
+        self
+    }
+
+    /// Start the first column's words and end the last column's `inset` from
+    /// the table's sides, where the rows over it keep one of their own, as a
+    /// form's fields do. The page adds `inset - CELL_PAD` to the outer
+    /// columns' widths.
+    pub fn edge_inset(mut self, inset: f32) -> Self {
+        self.edge = inset;
+        self.trailing = inset;
         self
     }
 
@@ -2254,7 +2266,7 @@ impl<'a> DataTable<'a> {
         // its words keep theirs.
         if self.multi && state.is_some() && t.touch && !self.columns.is_empty() {
             self.lead_gutter = row_h;
-            self.columns.to_mut()[0].width += self.lead_gutter - TABLE_EDGE_INSET;
+            self.columns.to_mut()[0].width += self.lead_gutter - self.edge;
         }
         let order = self.order.clone();
         let mut shown_row = move |row: usize| {
@@ -2306,7 +2318,7 @@ impl<'a> DataTable<'a> {
         // room the columns left. A table in a pane that scrolls shows every
         // row and its words keep the pane's inset.
         if self.panel != PanelFit::EveryRow && !self.columns.is_empty() {
-            let wanted = scroll_room(ui);
+            let wanted = (scroll_room(ui) + TABLE_EDGE_INSET - self.edge).max(0.0);
             let (_, trail) = column_widths(&self.columns, available);
             let columns = self.columns.to_mut();
             let least = columns.iter().map(|column| column.width).sum::<f32>();
@@ -2319,7 +2331,7 @@ impl<'a> DataTable<'a> {
             } else {
                 wanted
             };
-            self.trailing = TABLE_EDGE_INSET + grant;
+            self.trailing = self.edge + grant;
             if let Some(last) = columns.last_mut() {
                 last.width += grant;
                 last.fit = last.fit.map(|fit| fit + grant);
@@ -3435,6 +3447,7 @@ impl<'a> DataTable<'a> {
         (self.kind == Kind::Grid, self.kind == Kind::Tree).hash(&mut hasher);
         (self.plain_rows, self.standard, self.wrap_heads).hash(&mut hasher);
         self.lead_gutter.to_bits().hash(&mut hasher);
+        self.edge.to_bits().hash(&mut hasher);
         self.revision.hash(&mut hasher);
         ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
         hasher.finish()
@@ -3479,9 +3492,9 @@ impl<'a> DataTable<'a> {
     /// selection marks.
     fn edge_room(&self, column: usize) -> f32 {
         if column == 0 {
-            (TABLE_EDGE_INSET.max(self.lead_gutter) - CELL_PAD).max(0.0)
+            (self.edge.max(self.lead_gutter) - CELL_PAD).max(0.0)
         } else if column + 1 == self.columns.len() {
-            (TABLE_EDGE_INSET - CELL_PAD).max(0.0)
+            (self.edge - CELL_PAD).max(0.0)
         } else {
             0.0
         }
@@ -3534,7 +3547,7 @@ impl<'a> DataTable<'a> {
 
     fn text_span(&self, column: usize, cell: Rect) -> egui::Rangef {
         let left = if column == 0 {
-            TABLE_EDGE_INSET.max(self.lead_gutter)
+            self.edge.max(self.lead_gutter)
         } else {
             CELL_PAD
         };
