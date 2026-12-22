@@ -2005,6 +2005,8 @@ impl CfgValueKind {
         }
     }
 
+    /// Rewrite the values this one reads, in the order [`Self::operands`]
+    /// reports them: a pass may hand the new ones over by position.
     pub(crate) fn map_operands(&mut self, mut map: impl FnMut(ValueId) -> ValueId) {
         match self {
             Self::DigitalAnalogVariable {
@@ -2225,12 +2227,12 @@ impl CfgValueKind {
                 first_transition,
                 ..
             } => {
-                *input = map(*input);
                 numerator.map_operands(&mut map);
                 denominator.map_operands(&mut map);
                 *period = map(*period);
                 *transition = map(*transition);
                 *first_transition = map(*first_transition);
+                *input = map(*input);
             }
             Self::ZiDerivative {
                 input_derivative,
@@ -2241,12 +2243,12 @@ impl CfgValueKind {
                 first_transition,
                 ..
             } => {
-                *input_derivative = map(*input_derivative);
                 numerator.map_operands(&mut map);
                 denominator.map_operands(&mut map);
                 *period = map(*period);
                 *transition = map(*transition);
                 *first_transition = map(*first_transition);
+                *input_derivative = map(*input_derivative);
             }
             Self::Cross {
                 input,
@@ -4639,6 +4641,46 @@ mod tests {
 
     fn constant(builder: &mut SsaBuilder, value: f64) -> ValueId {
         builder.push_leaf(CfgValueType::Real, CfgValueKind::RealConstant(value))
+    }
+
+    /// A pass that hands new operands over by position gives each one to the
+    /// operand it replaces.
+    #[test]
+    fn a_sampled_filter_maps_its_operands_in_the_order_it_lists_them() {
+        let id = |index: usize| ValueId::from(index);
+        let operator = ExprId::from(0usize);
+        let numerator = CfgZiPolynomial::Coefficients(vec![id(1), id(2)]);
+        let denominator = CfgZiPolynomial::Roots(vec![(id(3), id(4))]);
+        for mut kind in [
+            CfgValueKind::Zi {
+                operator,
+                input: id(8),
+                numerator: numerator.clone(),
+                denominator: denominator.clone(),
+                period: id(5),
+                transition: id(6),
+                first_transition: id(7),
+                direct_assignment: false,
+            },
+            CfgValueKind::ZiDerivative {
+                operator,
+                input_derivative: id(8),
+                numerator,
+                denominator,
+                period: id(5),
+                transition: id(6),
+                first_transition: id(7),
+                direct_assignment: false,
+            },
+        ] {
+            let listed = kind.operands();
+            let mut mapped = Vec::new();
+            kind.map_operands(|value| {
+                mapped.push(value);
+                value
+            });
+            assert_eq!(mapped, listed);
+        }
     }
 
     /// `x = 1; x = x + 1;` in one block needs no merges at all.
