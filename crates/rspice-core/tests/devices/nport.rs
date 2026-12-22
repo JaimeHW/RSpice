@@ -7,6 +7,7 @@
 //! switch-event orbit run that model too.
 
 use rspice_core::abort_signal::NoAbort;
+use rspice_core::engine::PssOperatingPoint;
 use rspice_core::netlist::AnalysisCommand;
 use rspice_core::{Complex64, Engine, Netlist, SimulationConfig};
 
@@ -780,35 +781,31 @@ struct OrbitSmallSignal {
 /// probe.
 fn clipped(network: &str) -> Netlist {
     Netlist::parse(&format!(
-        "clipped sine\nV1 in 0 SIN(0 5 1meg) AC 1\nRs in p1 50\nD1 p1 0 dclip\n\
+        "clipped sine\nV1 in 0 SIN(0 2 1meg) AC 1\nRs in p1 50\nD1 p1 0 dclip\n\
          D2 0 p1 dclip\n{network}Vprobe p2 out 0\nRL out 0 50\n\
          .model dclip D IS=1e-14 N=1\n.options reltol=1e-6\n.end\n"
     ))
     .expect("deck parses")
 }
 
-fn orbit_small_signal(netlist: &Netlist) -> OrbitSmallSignal {
-    use rspice_core::analysis::{PacConfig, PacSweepType, PssConfig};
-    use rspice_core::netlist::{
-        FreqVariation, PeriodicSourceSelector, PeriodicSweep, PstbCard, PxfCard, StbLoopGain,
-    };
-    let engine = engine();
-    let point = engine
+/// The 1 MHz orbit of `netlist`, shot to a period map residual of 1e-9.
+fn orbit(netlist: &Netlist) -> PssOperatingPoint {
+    engine()
         .run_pss_operating_point_with_abort(
             netlist,
-            PssConfig::new(1e6)
+            rspice_core::analysis::PssConfig::new(1e6)
                 .with_tstab_periods(20)
                 .with_tolerance(1e-9),
             &NoAbort,
         )
-        .expect("the orbit certifies");
-    let sweep = || PeriodicSweep {
-        variation: FreqVariation::Lin,
-        points: 2,
-        start_freq: 0.5e6,
-        stop_freq: 1.5e6,
-    };
-    let pac = engine
+        .expect("the orbit certifies")
+}
+
+/// PAC's transfers from V1 to `out` on `orbit`, at sidebands -2 to 2 of
+/// 0.5 MHz and then of 1.5 MHz.
+fn orbit_transfers(netlist: &Netlist, orbit: &PssOperatingPoint) -> Vec<Complex64> {
+    use rspice_core::analysis::{PacConfig, PacSweepType};
+    let pac = engine()
         .run_pac_from_pss_with_abort(
             netlist,
             PacConfig::new()
@@ -817,12 +814,12 @@ fn orbit_small_signal(netlist: &Netlist) -> OrbitSmallSignal {
                 .with_sidebands(-2, 2)
                 .with_input_source("V1")
                 .with_output_node("out"),
-            &point,
+            orbit,
             &NoAbort,
         )
         .expect("PAC runs on the orbit");
     let out = pac.result.node_index("out").expect("v(out) is solved");
-    let transfers = (0..2)
+    (0..2)
         .flat_map(|index| (-2..=2).map(move |sideband| (index, sideband)))
         .map(|(index, sideband)| {
             pac.result
@@ -830,7 +827,22 @@ fn orbit_small_signal(netlist: &Netlist) -> OrbitSmallSignal {
                 .expect("the sideband is published")
                 .node_voltages[out]
         })
-        .collect();
+        .collect()
+}
+
+fn orbit_small_signal(netlist: &Netlist) -> OrbitSmallSignal {
+    use rspice_core::netlist::{
+        FreqVariation, PeriodicSourceSelector, PeriodicSweep, PstbCard, PxfCard, StbLoopGain,
+    };
+    let engine = engine();
+    let point = orbit(netlist);
+    let transfers = orbit_transfers(netlist, &point);
+    let sweep = || PeriodicSweep {
+        variation: FreqVariation::Lin,
+        points: 2,
+        start_freq: 0.5e6,
+        stop_freq: 1.5e6,
+    };
     let paths = engine
         .run_pxf_card_from_pss_with_abort(
             netlist,
@@ -937,41 +949,69 @@ fn periodic_small_signal_on_a_shooting_orbit_reads_the_file_at_every_sideband() 
     same_small_signal("pad", &got, &want, 1e-9);
 }
 
-/// The orbit of a block with states, or with a delay, holds unknowns of its
-/// rational model that the small-signal circuit, which reads the file, does
-/// not have; the analyses leave exactly those out and answer as the network
-/// does. The file gives the network at every frequency the analyses read, so
-/// what is left is the orbit's own difference, a part in 10⁴ of the
-/// amplitude (see the steady state above): on a diode's 0.7 V that moves its
-/// small-signal conductance, and with it a transfer, by 0.07 mV over the
-/// thermal voltage, 26 mV, three parts in a thousand.
+/// The orbit of a block with states holds unknowns of its rational model
+/// that the small-signal circuit, which reads the file, does not have; the
+/// analyses leave exactly those out and answer as the network does. The file
+/// gives the network at every frequency the analyses read, so what is left is
+/// the orbit's own difference, a part in 10⁴ of the amplitude (see the steady
+/// state above): on a diode's 0.7 V that moves its small-signal conductance,
+/// and with it a transfer, by 0.07 mV over the thermal voltage, 26 mV, three
+/// parts in a thousand.
+///
+/// The low-pass meets its ports with inductors, whose currents are smooth: a
+/// port capacitor's jumps with the diodes, and an orbit that reports it takes
+/// eight times the points.
 #[test]
-fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_unknowns() {
-    let low_pass = DataFile::new(
+fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_states() {
+    let low_pass = |f: f64| {
+        let w = std::f64::consts::TAU * f;
+        let (series, shunt) = (c(0.0, w * 2.6525825e-6), c(0.0, w * 2.1220659e-9));
+        let a = 1.0 + series * shunt;
+        from_chain(a, series * (1.0 + a), shunt, a)
+    };
+    let file = DataFile::new(
         "nport-shooting-filter.s2p",
         &touchstone(
             &(0..=200).map(|k| k as f64 * 0.5e6).collect::<Vec<_>>(),
-            butterworth,
+            low_pass,
             "",
         ),
     );
-    // A matched line of 100 ns, fifty turns by 500 MHz: too long for poles
-    // alone, so its model keeps the delay.
+    let want = orbit_small_signal(&clipped(
+        "L1 p1 mid 2.6525825e-6\nC1 mid 0 2.1220659e-9\nL2 mid p2 2.6525825e-6\n",
+    ));
+    let got = orbit_small_signal(&clipped(&format!(
+        "S1 p1 p2 0 net relerr=1e-6 abserr=1e-9\n.model net S TSTONEFILE={}\n",
+        file.0
+    )));
+    same_small_signal("low-pass", &got, &want, 3e-3);
+}
+
+/// A block whose model keeps a delay adds its delayed waves to the orbit, and
+/// they are left out too. The line's far end is matched, so the source sees
+/// its 50 Ω and the load a copy of p1 that is 100 ns late: the reference is a
+/// 50 Ω load and a buffer, each of its transfers turned by the delay at the
+/// frequency it comes out at. The bound is the low-pass's.
+#[test]
+fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_delays() {
     let line = DataFile::new("nport-shooting-line.s2p", &long_line_file());
-    for (label, network, file) in [
-        (
-            "low-pass",
-            BUTTERWORTH.replace(" a ", " p1 ").replace(" b ", " p2 "),
-            &low_pass,
-        ),
-        ("line", "T1 p1 0 p2 0 Z0=50 TD=100n\n".to_owned(), &line),
-    ] {
-        let want = orbit_small_signal(&clipped(&network));
-        let got = orbit_small_signal(&clipped(&format!(
-            "S1 p1 p2 0 net relerr=1e-6 abserr=1e-9\n.model net S TSTONEFILE={}\n",
-            file.0
-        )));
-        same_small_signal(label, &got, &want, 3e-3);
+    let buffer = clipped("Rm p1 0 50\nE1 far 0 p1 0 2\nRo far p2 50\n");
+    let block = clipped(&format!(
+        "S1 p1 p2 0 net relerr=1e-6 abserr=1e-9\n.model net S TSTONEFILE={}\n",
+        line.0
+    ));
+    let want = orbit_transfers(&buffer, &orbit(&buffer));
+    let got = orbit_transfers(&block, &orbit(&block));
+    let scale = want.iter().fold(0.0_f64, |m, v| m.max(v.norm()));
+    let outputs = [0.5e6, 1.5e6]
+        .into_iter()
+        .flat_map(|offset| (-2..=2).map(move |sideband| offset + f64::from(sideband) * 1e6));
+    for ((got, want), f) in got.iter().zip(&want).zip(outputs) {
+        let want = want * Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 100e-9);
+        assert!(
+            (got - want).norm() <= 3e-3 * scale,
+            "PAC transfer to {f} Hz: block {got}, buffer {want}"
+        );
     }
 }
 
