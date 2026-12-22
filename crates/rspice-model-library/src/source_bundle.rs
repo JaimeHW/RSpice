@@ -768,6 +768,7 @@ impl SourceBundlePreparation<'_> {
             .parse_authenticated_closure(root.clone(), sources.clone(), dependencies)
             .map_err(|error| format!("The files chosen could not be read together: {error}"))?;
         crate::catalog::refuse_unimportable_parse(&result, "The model file")?;
+        crate::read_touchstone(&root, root_bytes)?;
         let mut contents = ModelFileContents::of(&root, &result);
         let handed_name = |path: &mut PathBuf| {
             if let Ok(name) = path.strip_prefix(base) {

@@ -22,7 +22,7 @@ ALLOWED: dict[str, set[str]] = {
     "rspice-fonts": set(),
     "rspice-vocabulary": set(),
     "rspice-results": {"rspice-vocabulary", "rspice-units"},
-    "rspice-model-library": {"rspice-vocabulary"},
+    "rspice-model-library": {"rspice-vocabulary", "rspice-touchstone"},
     "rspice-simulation-contract": {
         "rspice-vocabulary", "rspice-results", "rspice-model-library",
     },
@@ -56,7 +56,7 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-vocabulary", "rspice-ui-kit", "rspice-schematic-editor", "rspice-results-ui",
         "rspice-design", "rspice-project", "rspice-results", "rspice-hardcopy-contract",
         "rspice-model-library", "rspice-formats", "rspice-simulation-contract",
-        "rspice-simulation",
+        "rspice-simulation", "rspice-touchstone",
     },
     # The platform services: the persisted model and the lower crates they read
     # and write it with, and no feature, window or shell crate.

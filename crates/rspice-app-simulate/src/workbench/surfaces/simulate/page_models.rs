@@ -275,7 +275,7 @@ fn file_name(path: &str) -> &str {
 fn rows(model: &Model) -> Vec<Row> {
     model
         .model_library_manager
-        .lookup_order()
+        .card_files()
         .into_iter()
         .map(|library| Row::of(model, library))
         .collect()
@@ -394,7 +394,7 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
 /// not found. Returns what was pressed, which [`hold_presses`] keeps for the
 /// page to apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
-    let listed = cx.model.model_library_manager.lookup_order();
+    let listed = cx.model.model_library_manager.card_files();
     let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
     let locked = files_locked(cx.model);
@@ -495,7 +495,7 @@ fn unmoved(rows: &[usize], count: usize, step: Step, end: &str) -> Option<String
 /// Why the rows `rows` cannot leave the project, if one of them cannot: a
 /// model written in Models is deleted there.
 fn removal_refusal(model: &Model, rows: &[usize]) -> Option<String> {
-    let listed = model.model_library_manager.lookup_order();
+    let listed = model.model_library_manager.card_files();
     rows.iter()
         .filter_map(|row| listed.get(*row))
         .find(|library| library.source_authority.is_project_owned())
@@ -907,7 +907,7 @@ pub fn apply_model_file_action(cx: &mut Cx<'_, SimulateFeature>, action: ModelFi
     let listed = cx
         .model
         .model_library_manager
-        .lookup_order()
+        .card_files()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();

@@ -521,10 +521,12 @@ impl ModelLibrary {
 
     /// Whether a run reads anything from this library: a file it links, or
     /// the bytes the project keeps for it. A library made in memory with no
-    /// file holds only what was parsed into it.
+    /// file holds only what was parsed into it, and a Touchstone file holds
+    /// no cards: the block that names it reads it.
     #[must_use]
-    pub const fn has_execution_source(&self) -> bool {
-        self.root_path.is_some() || self.source_authority.uses_retained_bytes()
+    pub fn has_execution_source(&self) -> bool {
+        (self.root_path.is_some() || self.source_authority.uses_retained_bytes())
+            && !self.is_touchstone()
     }
 
     /// Set technology

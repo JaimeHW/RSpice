@@ -441,8 +441,12 @@ impl ModelFileReading {
     }
 }
 
-/// Whether `path` is written under a model file's extension, or Verilog-A's.
+/// Whether `path` is written under a model file's extension, or that of
+/// Verilog-A or Touchstone data.
 fn is_model_file(path: &Path) -> bool {
+    if rspice_touchstone::is_touchstone_name(&path.to_string_lossy()) {
+        return true;
+    }
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

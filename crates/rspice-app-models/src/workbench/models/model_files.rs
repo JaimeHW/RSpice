@@ -89,10 +89,12 @@ const LIBRARY_LABEL: &str = "Library";
 const ALL_FILES: &str = "All files";
 
 /// The extensions a model file is written under, for the picker: SPICE and
-/// Spectre model sources, and Verilog-A. The picker offers every file too.
+/// Spectre model sources, Verilog-A, and Touchstone data. The picker offers
+/// every file too.
 const MODEL_FILE_EXTENSIONS: &[&str] = &[
     "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir", "ckt",
-    "txt", "va", "vams",
+    "txt", "va", "vams", "s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "s9p", "s10p",
+    "s11p", "s12p", "s13p", "s14p", "s15p", "s16p", "ts",
 ];
 
 /// The files the picker offers.
@@ -678,6 +680,9 @@ fn sentence(text: &str) -> String {
 /// count too: a run reads a foundry's switches file for nothing else.
 fn holds(read: &ReadModelFile) -> String {
     let contents = &read.contents;
+    if let Some(touchstone) = &contents.touchstone {
+        return touchstone.phrase();
+    }
     if read.veriloga.is_some() {
         return match contents.veriloga_modules.as_slice() {
             [] => "Nothing a run reads".to_owned(),

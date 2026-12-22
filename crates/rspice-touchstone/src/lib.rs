@@ -269,6 +269,21 @@ pub fn read_with(source_name: &str, bytes: &[u8], options: &ReadOptions) -> Resu
     parse::read(source_name, bytes, options)
 }
 
+/// Whether a file is named as Touchstone data is: `.snp` with the port count
+/// for `n`, the same for Y, Z, H and G data, or the `.ts` of version 2.
+pub fn is_touchstone_name(source_name: &str) -> bool {
+    matches!(ports_from_file_name(source_name), Ok(Some(_)))
+        || std::path::Path::new(source_name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ts"))
+}
+
+/// The port count and the kind of data a file's header states, without the
+/// data being read: `None` where the header does not say.
+pub fn header(source_name: &str, bytes: &[u8]) -> Option<(usize, ParameterKind)> {
+    parse::header(source_name, bytes)
+}
+
 /// The port count a file name states: `n` for `.snp`, `.ynp`, `.znp`,
 /// `.hnp` or `.gnp`, in either case.
 pub fn ports_from_file_name(source_name: &str) -> Result<Option<usize>, Error> {

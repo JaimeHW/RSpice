@@ -333,6 +333,7 @@ impl ModelLibrary {
             && self.subcircuits.is_empty()
             && !sets_parameters(result)
             && !has_authenticated_veriloga_sources(result)?
+            && !self.is_touchstone()
         {
             return Err(format!(
                 "'{}' holds no model, parameter, subcircuit or Verilog-A module RSpice can use",

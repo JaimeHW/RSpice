@@ -24,6 +24,7 @@ rspice-design-model.workspace = true
 # vocabulary below them: a deck reader that never waits for the engine.
 rspice-core-netlist.workspace = true
 rspice-core-base.workspace = true
+rspice-touchstone.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

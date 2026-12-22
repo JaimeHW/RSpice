@@ -681,6 +681,37 @@ pub(crate) fn ports_from_extension(source_name: &str) -> Result<Option<usize>, E
         })
 }
 
+/// The port count and the kind of data stated before the first data line. A
+/// `[Number of Ports]` counts over the file name's extension, as in
+/// [`read`].
+pub(crate) fn header(source_name: &str, bytes: &[u8]) -> Option<(usize, ParameterKind)> {
+    let mut ports = ports_from_extension(source_name).ok().flatten();
+    let mut kind = None;
+    for (index, raw) in bytes
+        .split(|byte| matches!(byte, b'\n' | b'\r'))
+        .enumerate()
+    {
+        let raw = String::from_utf8_lossy(raw);
+        let line = raw.split('!').next().unwrap_or_default().trim();
+        if line.starts_with('#') {
+            if kind.is_none() {
+                kind = Some(parse_option_line(line, index + 1, true).ok()?.kind);
+            }
+        } else if let Some((keyword, value)) =
+            line.strip_prefix('[').and_then(|line| line.split_once(']'))
+        {
+            if keyword.trim().eq_ignore_ascii_case("Number of Ports") {
+                ports = value.trim().parse().ok();
+            } else if keyword.trim().eq_ignore_ascii_case("Network Data") {
+                break;
+            }
+        } else if !line.is_empty() && kind.is_some() && ports.is_some() {
+            break;
+        }
+    }
+    Some((ports?, kind?))
+}
+
 fn parse_positive_usize(value: &str, line: usize, field: &str) -> Result<usize, Error> {
     let parsed = value
         .parse::<usize>()

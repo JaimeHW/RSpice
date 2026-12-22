@@ -112,6 +112,15 @@ impl ModelLibraryManager {
         self.catalog.lookup_order()
     }
 
+    /// The files of [`Self::lookup_order`] a run reads cards from: all but
+    /// the Touchstone files, which an S-parameter block reads by name.
+    #[must_use]
+    pub fn card_files(&self) -> Vec<&ModelLibrary> {
+        let mut listed = self.lookup_order();
+        listed.retain(|library| !library.is_touchstone());
+        listed
+    }
+
     /// Get a library
     pub fn get_library(&self, name: &str) -> Option<&ModelLibrary> {
         self.catalog.get_library(name)

@@ -44,6 +44,9 @@ pub struct ModelFileContents {
     /// Every other file it reads, depth first from the file itself, each
     /// with its depth below the file: its include tree.
     pub includes: Vec<(usize, PathBuf)>,
+    /// What a Touchstone file describes; it holds none of the rest.
+    #[serde(default)]
+    pub touchstone: Option<crate::TouchstoneFile>,
 }
 
 impl ModelFileContents {
@@ -132,6 +135,11 @@ impl ModelFileContents {
             veriloga_modules,
             skipped,
             includes: include_tree(root, result),
+            touchstone: result
+                .resolved_sources
+                .iter()
+                .find(|source| source.path == root)
+                .and_then(|source| crate::read_touchstone(root, &source.bytes).ok().flatten()),
         }
     }
 }

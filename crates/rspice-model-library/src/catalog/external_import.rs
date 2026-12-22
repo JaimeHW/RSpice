@@ -42,6 +42,13 @@ impl ModelCatalog {
             .to_string();
 
         refuse_unimportable_parse(&result, &format!("'{}'", display_source_path(path)))?;
+        if let Some(source) = result
+            .resolved_sources
+            .iter()
+            .find(|source| source.path == path)
+        {
+            crate::read_touchstone(path, &source.bytes)?;
+        }
         extend_hdl_closure(&mut result, &mut capture_hdl)?;
         result
             .resolved_sources
