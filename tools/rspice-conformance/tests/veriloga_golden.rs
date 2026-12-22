@@ -466,6 +466,20 @@ fn bsimimg_back_gate_slope_is_resolved_beside_the_series_conductance() {
         assert!(slope.stamped > audit.significance_floor, "{slope:?}");
         assert!(slope.converged(), "{slope:?}");
         assert!(slope.relative_error <= JACOBIAN_TOLERANCE, "{slope:?}");
+
+        // The source row itself carries about -561 A. Remove just the
+        // external source resistor drop as an independent control. Its
+        // constant contribution cannot change the back-gate derivative.
+        let mut control = points[4].clone();
+        control[2] = control[6];
+        let mut current = |delta: f64| {
+            control[3] = points[4][3] + delta;
+            harness.device_currents(&control).unwrap()[6]
+        };
+        let h = 2.5e-4;
+        let reference = (8.0 * (current(h) - current(-h)) - (current(2.0 * h) - current(-2.0 * h)))
+            / (12.0 * h);
+        check_control(&audit, 6, 3, reference, JACOBIAN_TOLERANCE);
     });
 }
 

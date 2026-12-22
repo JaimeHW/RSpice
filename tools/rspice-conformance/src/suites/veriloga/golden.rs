@@ -18,7 +18,8 @@
 //! ## The derivative oracle
 //!
 //! [`GoldenHarness::jacobian_audit`] compares the stamped `J` against a
-//! fourth-order central difference of the model's physical residual. The
+//! fourth-order central difference of the model's physical residual. A
+//! quantization-limited plateau gets a wider sixth-order cross-check. The
 //! probe accumulates the primal contributions directly. Reconstructing them
 //! as `J*V - rhs` would let rounding in a large series conductance obscure a
 //! small channel current before the difference even divides by the step.
@@ -398,17 +399,20 @@ pub struct StampAuditEntry {
     pub col: u32,
     /// What the device stamped.
     pub stamped: Value,
-    /// Best fourth-order central difference found on the step ladder.
+    /// Best central difference found on the step ladder or its wider recheck.
     pub numeric: Value,
     /// Perturbation h of the selected central estimate.
     pub step: Option<Value>,
-    /// How much the best-agreeing pair of steps disagreed, relative.
+    /// Relative disagreement, including a rounding floor on quantized plateaus.
     ///
     /// This is the oracle's own error bar. Demanding that `stamped` match
     /// `numeric` more closely than this would be asking the difference to be
     /// more precise than it is, and every "failure" so produced would be an
     /// artifact.
     pub uncertainty: Value,
+    /// Identical stencils whose spacing in binary64 is too coarse to trust.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quantized: bool,
     /// `|stamped - numeric|` relative to the larger magnitude, floored.
     pub relative_error: Value,
     /// Whether the probe point sits on a kink in this entry's own dependence.
@@ -460,7 +464,13 @@ impl StampAuditEntry {
     /// oracle's own spread where it did not, because an entry cannot be held to
     /// a precision the measurement never had.
     pub fn required_tolerance(&self, base: Value) -> Value {
-        base.max(self.uncertainty * AUDIT_UNCERTAINTY_SLACK)
+        if self.quantized {
+            // A resolution bound prompts a new measurement. It must not
+            // give a defective stamp any more room to pass.
+            base
+        } else {
+            base.max(self.uncertainty * AUDIT_UNCERTAINTY_SLACK)
+        }
     }
 }
 
@@ -478,6 +488,96 @@ pub struct StampAudit {
 }
 
 impl StampAudit {
+    /// A tiny slope beside a large constant can move the residual by
+    /// exactly N, 2N and 4N ulps. Both adjacent stencils then give the
+    /// *same* rounded answer, with no evidence of actual convergence.
+    fn recheck_quantized_currents(
+        &mut self,
+        point: &[Value],
+        mut evaluate: impl FnMut(&[Value]) -> Result<Vec<Value>, GoldenError>,
+    ) -> Result<(), GoldenError> {
+        let mut moved = point.to_vec();
+        let numeric_floor = self
+            .entries
+            .iter()
+            .filter(|e| e.numeric.is_finite())
+            .fold(0.0, |m: Value, e| m.max(e.numeric.abs()))
+            * AUDIT_BLOCK_RELATIVE_FLOOR;
+        for entry in &mut self.entries {
+            let Some(step) = entry.step else { continue };
+            if entry.uncertainty != 0.0
+                || entry.discontinuous
+                || entry.numeric.abs() <= numeric_floor
+            {
+                continue;
+            }
+            let (row, col) = (entry.row as usize, entry.col as usize);
+            let center = self.probes.center[row].abs();
+            let ulp = center.next_up() - center;
+            // Each mirrored difference carries up to one ulp of input
+            // rounding. The fourth-order rule weights them by 8 and -1.
+            // Both original estimates were identical, so take the tighter
+            // resolution of the coarser member of the pair (step 2h).
+            let rounding = (9.0 / 12.0) * ulp / (2.0 * step);
+            let target = AUDIT_CONVERGENCE_TOLERANCE * entry.numeric.abs();
+            if rounding <= target {
+                continue;
+            }
+            let scale = entry.numeric.abs().max(self.significance_floor);
+            entry.quantized = true;
+            entry.uncertainty = rounding / scale;
+
+            if self.probes.columns[col]
+                .iter()
+                .flatten()
+                .any(|s| !s.rows[row].is_finite())
+            {
+                continue;
+            }
+            // Choose h from the residual alone, never the stamp. Spread
+            // the signal across about 1/tolerance ulps. Both independent
+            // sixth-order stencils stay outside the original 0.002 span
+            // (0.003 / sqrt(2) > 0.002) and within 0.15 of the input scale.
+            let unit = point[col].abs().max(1.0);
+            let h = (ulp / target).clamp(0.003 * unit, 0.05 * unit);
+            let mut slope = |h: Value| -> Result<Value, GoldenError> {
+                let mut sum = 0.0;
+                for (distance, weight) in [(1.0, 45.0), (2.0, -9.0), (3.0, 1.0)] {
+                    let mut delta = 0.0;
+                    for (sign, side) in [-1.0, 1.0].into_iter().zip(&mut self.probes.columns[col]) {
+                        let offset = sign * distance * h;
+                        moved[col] = point[col] + offset;
+                        let sample = Sample::new(offset, evaluate(&moved), point.len())?;
+                        delta += sign * sample.rows[row];
+                        // Leave the closest original samples last for the
+                        // independent one-sided and discontinuity checks.
+                        side.insert(0, sample);
+                    }
+                    sum += weight * delta;
+                }
+                Ok(sum / (60.0 * h))
+            };
+            let coarse = slope(h)?;
+            let fine = slope(h * std::f64::consts::FRAC_1_SQRT_2)?;
+            moved[col] = point[col];
+            // A wider probe can meet another branch. Only replace the
+            // narrow estimate inside its rounding envelope, with finite
+            // measurements that improve on the original resolution.
+            let error = (coarse - fine).abs().max((55.0 / 60.0) * ulp / h);
+            if (coarse - entry.numeric).abs() <= rounding
+                && (fine - entry.numeric).abs() <= rounding
+                && error <= target
+            {
+                entry.step = Some(h);
+                entry.numeric = coarse;
+                entry.uncertainty = error / coarse.abs().max(self.significance_floor);
+                entry.relative_error = (entry.stamped - coarse).abs()
+                    / magnitude_scale(entry.stamped, coarse, self.significance_floor);
+            }
+        }
+        Ok(())
+    }
+
     /// Reuse the actual samples, including refusals, for the requested cell.
     pub fn diagnostics(&self, entry: &StampAuditEntry) -> CellDiagnostics {
         let row = entry.row as usize;
@@ -855,7 +955,9 @@ impl GoldenHarness {
             &self.private_states.clone(),
             |point| self.device_currents(point),
         )?;
-        Ok(self.audit_electrical_columns(stamped, probes))
+        let mut audit = self.audit_electrical_columns(stamped, probes);
+        audit.recheck_quantized_currents(unknowns, |point| self.device_currents(point))?;
+        Ok(audit)
     }
 
     /// Hold `stamped` against the probe ladder over the electrical columns alone. A
@@ -1246,6 +1348,7 @@ fn audit_against_ladder(
                 step: best.map(|(_, _, step)| step),
                 numeric,
                 uncertainty,
+                quantized: false,
                 relative_error,
                 discontinuous,
             });
@@ -1808,6 +1911,38 @@ mod tests {
     }
 
     #[test]
+    fn quantized_currents_require_independent_steps_and_keep_the_strict_tolerance() {
+        let center: Value = 1025.0;
+        // At the three smallest offsets the fractional 0.1, 0.2 and
+        // 0.4 ulps all round away. Both estimates miss 16 ppm.
+        let slope = (center.next_up() - center) * 6250.1 / 2.5e-4;
+        let sample = |p: &[Value]| Ok(vec![center + slope * p[0]]);
+        let grid = ProbeGrid::measure(&[0.0], vec![center], 1, &[], sample).unwrap();
+        for scale in [1.0, 1.0 - 1.01e-5, 1.0 + 1.01e-5, -1.0] {
+            let mut audit = grid.clone().audit("quantized", &[scale * slope]);
+            assert_eq!(audit.entries[0].uncertainty, 0.0);
+            assert!(audit.entries[0].numeric < slope * (1.0 - 1e-5));
+            audit.recheck_quantized_currents(&[0.0], sample).unwrap();
+            let entry = audit.entries[0];
+            assert!(entry.quantized && entry.converged() && entry.uncertainty > 0.0);
+            assert!((entry.numeric / slope - 1.0).abs() < 1.0e-8);
+            assert_eq!(entry.required_tolerance(1.0e-7), 1.0e-7);
+            assert_eq!(audit.failures(1.0e-5).is_empty(), scale == 1.0);
+        }
+
+        // A change of branch beyond the local ladder must not substitute
+        // a different slope even when the two wider estimates agree.
+        let mut audit = grid.audit("near a switch", &[2.0 * slope]);
+        let local = audit.entries[0].numeric;
+        audit
+            .recheck_quantized_currents(&[0.0], |p| Ok(vec![center + 2.0 * slope * p[0]]))
+            .unwrap();
+        assert_eq!(audit.entries[0].numeric, local);
+        assert_eq!(audit.failures(1.0e-5).len(), 1);
+        assert_eq!(audit.entries[0].required_tolerance(1.0e-5), 1.0e-5);
+    }
+
+    #[test]
     fn unresolved_samples_preserve_each_sides_domain_and_refusal() {
         for invalid_both in [false, true] {
             let grid = ProbeGrid::measure(&[0.0], vec![0.0], 1, &[], |p| {
@@ -2014,6 +2149,7 @@ mod tests {
             step: None,
             numeric,
             uncertainty,
+            quantized: false,
             relative_error: (stamped - numeric).abs() / stamped.abs().max(numeric.abs()).max(1e-30),
             discontinuous: false,
         }
