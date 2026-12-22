@@ -1,8 +1,9 @@
 //! Parser policy for Xyce-style Y-device keywords.
 //!
 //! RSpice uses `Y` for legacy lossy transmission lines. Xyce also has
-//! keyword-style Y devices such as `YDELAY` and `YLIN`; unsupported families
-//! must fail explicitly instead of parsing as shifted-node transmission lines.
+//! keyword-style Y devices such as `YDELAY` and `YLIN`: one RSpice has reads as
+//! that device, and any other must fail explicitly instead of parsing as a
+//! shifted-node transmission line.
 //!
 //! Uses the Xyce harness for deck fixtures, so it is gated behind
 //! `circuit-suites` alongside it.
@@ -10,35 +11,43 @@
 use rspice_conformance::suites::xyce::{XyceRunnerConfig, XyceTestRunner};
 use rspice_core::SpiceDialect;
 use rspice_core::engine::{ConvergenceConfig, Engine, SimulationConfig};
-use rspice_core::netlist::{ElementKind, Netlist, flatten_netlist_with_models};
+use rspice_core::netlist::{ElementKind, NPortTerminals, Netlist, flatten_netlist_with_models};
 use rspice_core::numerics::integration::IntegrationMethod;
 use rspice_core::xspice::{register_data_file, unregister_data_file};
 use std::path::PathBuf;
 
 #[test]
-fn xyce_ydevice_keywords_fail_closed_instead_of_yline_parse() {
-    let decks = [
-        (
-            "YDELAY",
-            "* Xyce delay Y-device\nYDELAY delay1 2 0 1 0 TD=10N\n.op\n.end\n",
-        ),
-        (
-            "YLIN",
-            "* Xyce linear Y-device\nYLIN YLIN1 1 0 2 0 YLIN_MOD1\n.op\n.end\n",
-        ),
-    ];
-
-    for (keyword, deck) in decks {
-        let message = Netlist::parse(deck)
-            .expect_err("Xyce Y-device keyword must fail before Y-line parsing")
+fn an_unsupported_xyce_ydevice_keyword_fails_instead_of_parsing_as_a_line() {
+    let message =
+        Netlist::parse("* Xyce delay Y-device\nYDELAY delay1 2 0 1 0 TD=10N\n.op\n.end\n")
+            .expect_err("YDELAY must fail before Y-line parsing")
             .to_string();
-        assert!(
-            message.contains(keyword)
-                && message.contains("unsupported")
-                && message.contains("native"),
-            "{keyword} error should identify unsupported native Y-device, got: {message}"
-        );
-    }
+    assert!(
+        message.contains("YDELAY") && message.contains("unsupported") && message.contains("native"),
+        "the error should identify the unsupported native Y-device, got: {message}"
+    );
+}
+
+/// Xyce's linear device is an N-port: its nodes are pairs, one for each port,
+/// and the last word is its model, none of them a transmission line's.
+#[test]
+fn a_xyce_ylin_line_reads_as_an_n_port() {
+    let netlist =
+        Netlist::parse("* Xyce linear Y-device\nYLIN YLIN1 1 0 2 0 YLIN_MOD1\n.op\n.end\n")
+            .expect("a YLIN line parses");
+    let [element] = netlist.elements.as_slice() else {
+        panic!("one element, got {:?}", netlist.elements);
+    };
+    assert_eq!(element.name, "YLIN!YLIN1");
+    assert_eq!(element.nodes, ["1", "0", "2", "0"]);
+    let ElementKind::NPort {
+        model, terminals, ..
+    } = &element.kind
+    else {
+        panic!("expected an N-port, got {:?}", element.kind);
+    };
+    assert_eq!(model.as_deref(), Some("YLIN_MOD1"));
+    assert_eq!(*terminals, NPortTerminals::Pairs);
 }
 
 #[test]
