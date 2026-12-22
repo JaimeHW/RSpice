@@ -1,6 +1,6 @@
-//! The N-port block in harmonic balance, periodic AC and periodic noise: its
-//! file at every harmonic and sideband, against the network the file
-//! describes.
+//! The N-port block in harmonic balance, periodic AC, periodic noise and the
+//! quasi-periodic analyses: its file at every harmonic, mix and sideband,
+//! against the network the file describes.
 
 use num_complex::Complex64;
 use rspice_core::analysis::HbConfig;
@@ -57,9 +57,13 @@ fn pad(f: f64) -> [Complex64; 4] {
 /// A Touchstone 1.0 file of the pad at 0 to 10 MHz in 1 MHz steps, so every
 /// harmonic of 1 MHz up to the tenth is one of its points.
 fn pad_file() -> String {
+    pad_file_at((0..=10).map(|k| k as f64 * F0))
+}
+
+/// A Touchstone 1.0 file of the pad at `frequencies`, which rise.
+fn pad_file_at(frequencies: impl IntoIterator<Item = f64>) -> String {
     let mut text = String::from("! generated\n# Hz S RI R 50\n");
-    for k in 0..=10 {
-        let f = k as f64 * F0;
+    for f in frequencies {
         let [s11, s12, s21, s22] = pad(f);
         text += &format!(
             "{f:.17e} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e} {:.17e}\n",
@@ -240,4 +244,85 @@ fn periodic_noise_reads_the_files_noise_at_every_sideband() {
         file.0
     )));
     assert!(share(&quiet, &["s1"]).iter().all(|&psd| psd == 0.0));
+}
+
+/// Two tones with no common period through the pad into the diode: the file
+/// is read at every mix of them, those that fold from negative frequencies
+/// among them, and at every sideband of the quasi-periodic small signal.
+#[test]
+fn quasi_periodic_analyses_read_the_file_at_every_mix() {
+    use rspice_core::abort_signal::NoAbort;
+    use rspice_core::engine::{QpacOutput, QpacRequest, QpssConfig};
+    const HARMONICS: i32 = 3;
+    let tones = [F0, F0 * std::f64::consts::SQRT_2];
+    let mut mixes = Vec::new();
+    for first in 0..=HARMONICS {
+        for second in -HARMONICS..=HARMONICS {
+            mixes.push((f64::from(first) * tones[0] + f64::from(second) * tones[1]).abs());
+        }
+    }
+    mixes.push(1.0e7);
+    mixes.sort_by(f64::total_cmp);
+    mixes.dedup_by(|next, held| *next - *held < 1.0);
+    let file = DataFile::new("nport-qpss-pad.s2p", &pad_file_at(mixes));
+    let deck = |network: &str| {
+        let deck = format!(
+            "two tones\nV1 1 2 SIN(0 2 {:e})\nV2 2 0 SIN(0 1.5 {:.17e})\nRs 1 a 50\n{network}\
+             D1 b 0 diod\nRL b 0 75\n.model diod d\n.end\n",
+            tones[0], tones[1]
+        );
+        Netlist::parse(&deck).expect("deck parses")
+    };
+    let engine = Engine::new(SimulationConfig::default());
+    let solve = |netlist: &Netlist| {
+        let order = HARMONICS as usize;
+        let mut config = QpssConfig::new(tones.to_vec(), vec![order, order]);
+        config.solver.relative_tolerance = 1e-9;
+        let point = engine.run_qpss(netlist, config).expect("QPSS runs");
+        let row = point
+            .node_names()
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("b"))
+            .expect("node b");
+        let request = QpacRequest {
+            offsets_hz: vec![10.0],
+            input_source: "V1".into(),
+            input_lattice: vec![0, 0],
+            output: QpacOutput::Named {
+                node: "b".into(),
+                reference: "0".into(),
+                lattice: vec![1, -1],
+            },
+            magnitude: 1.0,
+            phase_degrees: 0.0,
+            solver: Default::default(),
+        };
+        let pac = engine
+            .run_qpac_from_qpss_with_abort(netlist, request, &point, &NoAbort)
+            .expect("QPAC runs");
+        (point.spectra()[row].clone(), pac.output_transfer[0])
+    };
+    let (want, want_transfer) = solve(&deck(PAD));
+    let (got, got_transfer) = solve(&deck(&format!(
+        "S1 a b 0 pad\n.model pad S TSTONEFILE={}\n",
+        file.0
+    )));
+    // Each point is solved to a billionth, so the two differ by a few of
+    // those besides the file.
+    let scale = want.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    assert_eq!(want.len(), got.len());
+    for (mix, (want, got)) in want.iter().zip(&got).enumerate() {
+        assert!(
+            (got - want).norm() < 1e-8 * scale,
+            "v(b) mix {mix}: block {got}, network {want}"
+        );
+    }
+    // A sideband stands 10 Hz from a point of the file, where a straight
+    // line between two points is the pad's to rounding. The two bias points
+    // differ by nanovolts, which change a diode's conductance by 4e-8 of it
+    // each.
+    assert!(
+        (got_transfer - want_transfer).norm() < 1e-6 * want_transfer.norm(),
+        "conversion: block {got_transfer}, network {want_transfer}"
+    );
 }
