@@ -1146,6 +1146,10 @@ pub fn change_source_function(
         .editor
         .selection
         .select_only_component(component.id);
+    let symbols = crate::state::SymbolResolver::new(
+        &cx.model.library_manager,
+        &cx.model.workspace.content.schematic_buffers,
+    );
     let changed = cx
         .model
         .schematic
@@ -1153,7 +1157,7 @@ pub fn change_source_function(
         .and_then(|authority| {
             cx.model
                 .schematic
-                .replace_selected_instance(&authority, &spec)
+                .replace_selected_instance(&authority, &spec, &|cell| symbols.resolve_binding(cell))
         });
     match changed {
         Ok(impact) => {

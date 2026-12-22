@@ -6,6 +6,8 @@
 //! when the new master cannot carry the existing connections.
 
 use super::super::*;
+use rspice_design::resolved_symbol::ResolvedCellSymbol;
+use rspice_design::schematic::component::LibraryCellInstance;
 use rspice_design::schematic::replacement::*;
 use rspice_design::schematic::replacement_edit::{self, ReplacementContext};
 
@@ -77,16 +79,18 @@ impl SchematicState {
     }
 
     /// Replace every instance `authorities` names with `target` as one undo
-    /// step, or none of them.
+    /// step, or none of them. `resolve` gives the symbol a cell is drawn
+    /// with, whose pins its wires end on.
     pub fn replace_instances(
         &mut self,
         authorities: &[SchematicReplacementAuthority],
         target: &SchematicReplacementTargetSpec,
+        resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<Vec<SchematicReplacementImpact>, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        let edit = self.design.replace_instances(authorities, target)?;
+        let edit = self.design.replace_instances(authorities, target, resolve)?;
         self.finish_document_edit(edit.committed);
         if !edit.committed {
             return Err(SchematicReplacementError::CommitFailed);
@@ -174,11 +178,12 @@ impl SchematicState {
         edit.value
     }
 
-    /// Validate before opening history, then commit to the same borrowed document.
+    /// [`Self::replace_instances`] for the selected part.
     pub fn replace_selected_instance(
         &mut self,
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
+        resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<SchematicReplacementImpact, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
@@ -187,6 +192,7 @@ impl SchematicState {
             self.session.editor.selection.single_component(),
             authority,
             target,
+            resolve,
         )?;
         self.session
             .editor
@@ -261,6 +267,7 @@ mod tests {
             .replace_selected_instance(
                 &authority,
                 &SchematicReplacementTargetSpec::primitive(ComponentType::VoltageSource),
+                &|_| None,
             )
             .expect("the source takes the resistor's wires");
         let document = state.design.document();
@@ -407,7 +414,7 @@ mod tests {
         let topology = state.topology_version();
 
         let impact = state
-            .replace_selected_instance(&authority, &opa188_target())
+            .replace_selected_instance(&authority, &opa188_target(), &|_| None)
             .unwrap();
 
         let after = &state.design.document().components[0];
@@ -450,6 +457,7 @@ mod tests {
             .replace_selected_instance(
                 &authority,
                 &SchematicReplacementTargetSpec::primitive(ComponentType::Capacitor),
+                &|_| None,
             )
             .unwrap();
         assert_eq!(state.design.document().components[0].id, resistor_id);
@@ -518,7 +526,7 @@ mod tests {
         );
         assert_eq!(preview.connections[0].terminal_name, "P");
         state
-            .replace_selected_instance(&authority, &target)
+            .replace_selected_instance(&authority, &target, &|_| None)
             .unwrap();
         assert_eq!(
             state.design.document().wires[0].points[0],
@@ -563,7 +571,7 @@ mod tests {
         assert_eq!(preview.impact.relocated_wire_points, 1);
         assert!(preview.wire_edits[0].replacement_points.len() >= 3);
         state
-            .replace_selected_instance(&authority, &target)
+            .replace_selected_instance(&authority, &target, &|_| None)
             .unwrap();
         assert!(state.design.document().wires[0].is_orthogonal());
         assert_eq!(

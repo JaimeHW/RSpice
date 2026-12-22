@@ -465,6 +465,10 @@ pub enum SchematicReplacementError {
     OrthogonalRouteUnavailable {
         terminal: String,
     },
+    /// It would join wires that were apart, or part ones that were joined.
+    ChangesConnections {
+        reference: String,
+    },
     CoordinateOverflow,
     GeometryCollision {
         other: String,
@@ -564,6 +568,11 @@ impl fmt::Display for SchematicReplacementError {
                 formatter,
                 "The wire on pin {terminal} cannot be laid square to where the pin moves to. \
                  Move the wire, then try again."
+            ),
+            Self::ChangesConnections { reference } => write!(
+                formatter,
+                "The wires of {reference} cannot reach the new part's pins without joining or \
+                 parting other wires. Move the wires apart, then try again."
             ),
             Self::CoordinateOverflow => formatter.write_str(
                 "The replacement symbol exceeds the supported schematic coordinate range.",

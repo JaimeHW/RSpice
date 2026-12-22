@@ -1829,7 +1829,11 @@ fn switch_source(
         .replacement_authority()
         .expect("the source can change its function");
     schematic
-        .replace_selected_instance(&authority, &SchematicReplacementTargetSpec::primitive(to))
+        .replace_selected_instance(
+            &authority,
+            &SchematicReplacementTargetSpec::primitive(to),
+            &|_| None,
+        )
         .expect("the function changes in place");
     let placed = user.component(id);
     let mut set = placed.clone();

@@ -6,12 +6,13 @@ use std::collections::HashSet;
 use egui::Context;
 
 use crate::state::{
-    Component, ComponentType, Point, Rotation, SchematicReplacementAuthority,
+    Component, ComponentType, LibraryCellInstance, Point, Rotation, SchematicReplacementAuthority,
     SchematicReplacementError, SchematicReplacementReview, SchematicReplacementSourceSpec,
     SchematicReplacementTargetSpec, SchematicReplacementTerminal, SymbolResolver,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice, SelectGroup, TableColumn};
 use rspice_design::hierarchy::HierarchySource;
+use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
 
 use crate::properties::PropertyEditorSchema;
@@ -506,11 +507,15 @@ impl ReplaceInstance<'_> {
             self.commit_every_instance(&authority, &resolved);
             return;
         }
-        match self
-            .model
-            .schematic
-            .replace_selected_instance(&authority, &resolved.review.target)
-        {
+        let symbols = SymbolResolver::new(
+            &self.model.library_manager,
+            &self.model.workspace.content.schematic_buffers,
+        );
+        match self.model.schematic.replace_selected_instance(
+            &authority,
+            &resolved.review.target,
+            &|cell| symbols.resolve_binding(cell),
+        ) {
             Ok(impact) => {
                 sync_active_schematic(self.model, self.workbench);
                 let replaced = self
@@ -548,9 +553,15 @@ impl ReplaceInstance<'_> {
         let catalog = instance_catalog(self.registry, self.model);
         let outcome =
             every_instance_authorities(&catalog, self.model, source).and_then(|authorities| {
+                let symbols = SymbolResolver::new(
+                    &self.model.library_manager,
+                    &self.model.workspace.content.schematic_buffers,
+                );
                 self.model
                     .schematic
-                    .replace_instances(&authorities, &resolved.review.target)
+                    .replace_instances(&authorities, &resolved.review.target, &|cell| {
+                        symbols.resolve_binding(cell)
+                    })
                     .map_err(|error| error.to_string())
             });
         match outcome {
@@ -704,14 +715,14 @@ fn resolve_replacement(
     };
     // Every part is checked as the commit will make it: all of them replaced
     // together, each against what the ones before it left.
-    let refusal = validate_downstream(model, |candidate| {
+    let refusal = validate_downstream(model, |candidate, symbols| {
         if every_instance {
             candidate
-                .replace_instances(&authorities, &review.target)
+                .replace_instances(&authorities, &review.target, symbols)
                 .map(drop)
         } else {
             candidate
-                .replace_selected_instance(authority, &review.target)
+                .replace_selected_instance(authority, &review.target, symbols)
                 .map(drop)
         }
     })
@@ -839,9 +850,9 @@ fn best_replacement(
 ) -> Result<usize, Option<DownstreamRefusal>> {
     let mut first_refusal = None;
     for (index, candidate) in ranked.iter().enumerate() {
-        let checked = validate_downstream(model, |drawing| {
+        let checked = validate_downstream(model, |drawing, symbols| {
             drawing
-                .replace_selected_instance(authority, &candidate.review.target)
+                .replace_selected_instance(authority, &candidate.review.target, symbols)
                 .map(drop)
         });
         match checked {
@@ -986,9 +997,6 @@ fn ranked_replacements(
                 .review_replacement(std::slice::from_ref(authority), &target)
                 .ok()?;
             let choices = review.target.pin_choices().len();
-            if let Err(error) = model.schematic.preview_instance_replacement(authority, &review.target) {
-                println!("WHY {:?} {} -> {}: {choices} {error}", source.kind, entry.identity, another_pin_may_fit(&error));
-            }
             if let Err(error) = model
                 .schematic
                 .preview_instance_replacement(authority, &review.target)
@@ -1039,11 +1047,18 @@ fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
 /// resolves and netlists, beyond what the open one already fails.
 fn validate_downstream(
     model: &Model,
-    replace: impl FnOnce(&mut crate::state::SchematicState) -> Result<(), SchematicReplacementError>,
+    replace: impl FnOnce(
+        &mut crate::state::SchematicState,
+        &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
+    ) -> Result<(), SchematicReplacementError>,
 ) -> Result<(), DownstreamRefusal> {
     let refused = |kind, message: String| DownstreamRefusal { kind, message };
     let mut candidate = model.schematic.clone();
-    replace(&mut candidate)
+    let symbols = SymbolResolver::new(
+        &model.library_manager,
+        &model.workspace.content.schematic_buffers,
+    );
+    replace(&mut candidate, &|cell| symbols.resolve_binding(cell))
         .map_err(|error| refused(NoReplacement::LosesConnections, error.to_string()))?;
 
     let baseline_hierarchy = model.workspace.resolve_hierarchy_with_active(
@@ -1326,9 +1341,9 @@ pub(crate) mod tests {
             let (authority, ranked) = ranked(&state);
             for candidate in ranked {
                 assert_ne!(candidate.entry.identity, "primitive/coupledinductor");
-                let checked = validate_downstream(&state.model, |drawing| {
+                let checked = validate_downstream(&state.model, |drawing, symbols| {
                     drawing
-                        .replace_selected_instance(&authority, &candidate.review.target)
+                        .replace_selected_instance(&authority, &candidate.review.target, symbols)
                         .map(drop)
                 });
                 if let Err(refusal) = checked {
@@ -1578,6 +1593,7 @@ pub(crate) mod tests {
             named("primitive/nmos"),
             Some(pairs(&[("C", "D"), ("B", "G"), ("E", "S")]))
         );
+        assert_eq!(named("primitive/pnpbjt"), Some(Vec::new()));
         assert_eq!(
             named("primitive/resistor"),
             None,

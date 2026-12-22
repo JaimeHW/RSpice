@@ -123,7 +123,7 @@ struct MovementState<'document, 'selection> {
     impact: MovementImpact,
 }
 
-const MAX_SHOVE_LANES: i32 = 8;
+pub(super) const MAX_SHOVE_LANES: i32 = 8;
 
 pub fn has_live_movable_selection(
     document: &SchematicDocument,
@@ -2689,7 +2689,11 @@ fn remap_taps_for_shoved_wire(
     Ok(())
 }
 
-fn orthogonal_route_candidates(start: Point, end: Point, lane_step: i32) -> Vec<Vec<Point>> {
+pub(super) fn orthogonal_route_candidates(
+    start: Point,
+    end: Point,
+    lane_step: i32,
+) -> Vec<Vec<Point>> {
     let mut candidates = Vec::new();
     push_route_candidate(&mut candidates, vec![start, end]);
     push_route_candidate(
@@ -2744,7 +2748,7 @@ fn push_route_candidate(candidates: &mut Vec<Vec<Point>>, points: Vec<Point>) {
     }
 }
 
-fn simplify_orthogonal_route(points: Vec<Point>) -> Vec<Point> {
+pub(super) fn simplify_orthogonal_route(points: Vec<Point>) -> Vec<Point> {
     let mut deduplicated = Vec::with_capacity(points.len());
     for point in points {
         if deduplicated.last() != Some(&point) {
@@ -2880,7 +2884,7 @@ fn route_collides(
     false
 }
 
-fn segment_enters_component_body(
+pub(super) fn segment_enters_component_body(
     segment: WireSegment,
     component: &Component,
     terminals: &[Point],

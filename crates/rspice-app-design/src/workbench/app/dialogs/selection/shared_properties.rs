@@ -657,9 +657,13 @@ fn swap_op_amps(
         .map_err(|error| format!("{}: {error}", part.name))?;
         authorities.push(authority);
     }
+    let symbols = crate::state::SymbolResolver::new(
+        &model.library_manager,
+        &model.workspace.content.schematic_buffers,
+    );
     let swapped = model
         .schematic
-        .replace_instances(&authorities, &target)
+        .replace_instances(&authorities, &target, &|cell| symbols.resolve_binding(cell))
         .map_err(|error| error.to_string())?;
     sync_active_schematic(model, workbench);
     Ok(swapped.len())

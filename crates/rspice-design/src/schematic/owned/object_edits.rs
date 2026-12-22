@@ -13,6 +13,7 @@ use super::super::{
         SchematicReplacementTargetSpec,
     },
     replacement_edit::{InstanceReplacement, ReplacementContext},
+    replacement_wires::nets_are_kept,
 };
 use super::{DocumentEdit, Schematic};
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -228,31 +229,22 @@ impl Schematic {
         }
     }
 
+    /// [`Self::replace_instances`] for the one part `authority` names, which
+    /// has to be the one selected.
     pub fn replace_instance(
         &mut self,
         selected_component: Option<u64>,
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
+        resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<DocumentEdit<SchematicReplacementImpact>, SchematicReplacementError> {
-        let context = ReplacementContext {
-            selected_component,
-            topology_version: self.topology_version,
-        };
-        let state = self.name_current();
-        let replacement =
-            InstanceReplacement::prepare(&mut self.document, context, authority, target)?;
-        let impact = replacement.impact();
-        let reference_counter = replacement.reference_counter();
-        self.history
-            .begin(replacement.document(), Some(state), "replace instance");
-        replacement.commit();
-        if let Some((prefix, number)) = reference_counter {
-            self.identity.record_component_number(prefix, number);
+        if selected_component != Some(authority.component_id()) {
+            return Err(SchematicReplacementError::StaleAuthority);
         }
-        self.invalidate_topology();
+        let edit = self.replace_instances(std::slice::from_ref(authority), target, resolve)?;
         Ok(DocumentEdit {
-            value: impact,
-            committed: self.end_operation(),
+            value: edit.value[0],
+            committed: edit.committed,
         })
     }
 
@@ -260,13 +252,17 @@ impl Schematic {
     /// step. Each replacement is validated against what the ones before it
     /// left, exactly as one replacement is, and the first refusal leaves the
     /// drawing as it was: a set replaced in part would be one no review saw.
+    /// One that changes what is connected to what, with each cell's symbol as
+    /// `resolve` draws it, is refused as well.
     pub fn replace_instances(
         &mut self,
         authorities: &[SchematicReplacementAuthority],
         target: &SchematicReplacementTargetSpec,
+        resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<DocumentEdit<Vec<SchematicReplacementImpact>>, SchematicReplacementError> {
         let mut candidate = self.document.clone();
         let mut impacts = Vec::with_capacity(authorities.len());
+        let mut replaced = Vec::with_capacity(authorities.len());
         let mut counters = Vec::new();
         for authority in authorities {
             let context = ReplacementContext {
@@ -276,15 +272,25 @@ impl Schematic {
             let replacement =
                 InstanceReplacement::prepare(&mut candidate, context, authority, target)?;
             impacts.push(replacement.impact());
+            replaced.push(replacement.moved_pins());
             counters.extend(replacement.reference_counter());
             replacement.commit();
         }
-        if impacts.is_empty() {
-            return Err(SchematicReplacementError::NoChanges);
+        let first = authorities
+            .first()
+            .ok_or(SchematicReplacementError::NoChanges)?;
+        if !nets_are_kept(&self.document, &candidate, &replaced, resolve) {
+            return Err(SchematicReplacementError::ChangesConnections {
+                reference: first.source_component().name.clone(),
+            });
         }
         let state = self.name_current();
-        self.history
-            .begin(&self.document, Some(state), "replace instances");
+        let step = if authorities.len() == 1 {
+            "replace instance"
+        } else {
+            "replace instances"
+        };
+        self.history.begin(&self.document, Some(state), step);
         self.document = candidate;
         for (prefix, number) in counters {
             self.identity.record_component_number(prefix, number);

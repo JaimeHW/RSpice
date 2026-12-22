@@ -7,6 +7,7 @@ use super::replacement::{
     parse_replacement_parameters_strict, valid_replacement_parameter_name,
 };
 use super::replacement_pins::{OpenPins, PartPins, match_pins};
+use super::replacement_wires::{MovedPin, lay_wires};
 use super::{
     component::Component, component_type::ComponentType, rotation::Rotation, wire::WireConnection,
 };
@@ -108,7 +109,7 @@ pub fn preview_instance_replacement(
     authority: &SchematicReplacementAuthority,
     target: &SchematicReplacementTargetSpec,
 ) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
-    build_instance_replacement(document, context, authority, target)
+    build_instance_replacement(document, context, authority, target).map(|(preview, _)| preview)
 }
 
 /// A validated replacement bound to the exclusively borrowed target document.
@@ -121,6 +122,7 @@ pub struct InstanceReplacement<'a> {
     wire_edits: Vec<SchematicReplacementWireEdit>,
     label_moves: Vec<(u64, Point)>,
     affected_connections: Vec<WireConnection>,
+    pins: Vec<MovedPin>,
 }
 
 impl<'a> InstanceReplacement<'a> {
@@ -130,7 +132,7 @@ impl<'a> InstanceReplacement<'a> {
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
     ) -> Result<Self, SchematicReplacementError> {
-        let preview = build_instance_replacement(document, context, authority, target)?;
+        let (preview, pins) = build_instance_replacement(document, context, authority, target)?;
         let impact = preview.impact;
         if !impact.topology_changed {
             return Err(SchematicReplacementError::NoChanges);
@@ -153,7 +155,13 @@ impl<'a> InstanceReplacement<'a> {
             wire_edits,
             label_moves,
             affected_connections,
+            pins,
         })
+    }
+
+    /// The part, with where each of the new one's pins takes over from.
+    pub(super) fn moved_pins(&self) -> (u64, Vec<MovedPin>) {
+        (self.impact.component_id, self.pins.clone())
     }
 
     pub fn document(&self) -> &SchematicDocument {
@@ -343,7 +351,7 @@ fn build_instance_replacement(
     context: ReplacementContext,
     authority: &SchematicReplacementAuthority,
     target: &SchematicReplacementTargetSpec,
-) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
+) -> Result<(SchematicReplacementPreview, Vec<MovedPin>), SchematicReplacementError> {
     let part = ReplacedPart::read(document, context, authority, target)?;
     let source = part.source;
     let target = part.target.as_ref();
@@ -378,13 +386,22 @@ fn build_instance_replacement(
             None => {}
         }
     }
-    validate_target_terminal_contacts(
-        document,
-        source,
-        source_terminals,
-        &target_terminals,
-        &terminal_map,
-    )?;
+    let pins = target_terminals
+        .iter()
+        .map(|target| MovedPin {
+            name: target.terminal.name().to_owned(),
+            from: source_terminals
+                .iter()
+                .find(|source| {
+                    terminal_map
+                        .get(&normalized(source.terminal.name()))
+                        .is_some_and(|mapped| mapped.terminal.name() == target.terminal.name())
+                })
+                .map(|source| source.world),
+            to: target.world,
+        })
+        .collect::<Vec<_>>();
+    validate_pins_apart(document, source, &pins)?;
     // A no-connect mark stays on its pin under the name the new master gives
     // it, and goes with a pin the new master does not have.
     let dropped_no_connects = replacement
@@ -411,10 +428,17 @@ fn build_instance_replacement(
         super::redrawn_pins::draw(&mut replacement);
     }
 
-    let wire_result = build_wire_edits(document, source, source_terminals, &terminal_map)?;
+    let mut wire_result = build_wire_edits(document, source, source_terminals, &terminal_map)?;
     validate_replacement_geometry(document, source, &replacement)?;
 
     let label_moves = label_moves(document, source_terminals, &terminal_map);
+    lay_wires(
+        document,
+        &replacement,
+        &pins,
+        &label_moves,
+        &mut wire_result.edits,
+    )?;
     let connections_changed = wire_result.connections.iter().any(|candidate| {
         document.connections.iter().find(|connection| {
             connection.component_id == source.id
@@ -434,14 +458,15 @@ fn build_instance_replacement(
             || !label_moves.is_empty()
             || connections_changed,
     };
-    Ok(SchematicReplacementPreview {
+    let preview = SchematicReplacementPreview {
         component: replacement,
         connections: wire_result.connections,
         wire_edits: wire_result.edits,
         label_moves,
         compatibility,
         impact,
-    })
+    };
+    Ok((preview, pins))
 }
 
 /// A converter target with the pins that `settings`, those it takes over from
@@ -865,92 +890,25 @@ pub(super) fn build_wire_edits(
     })
 }
 
-fn validate_target_terminal_contacts(
+/// No pin of the new part may stand on another part's pin, which would join
+/// the two without a wire.
+fn validate_pins_apart(
     state: &SchematicDocument,
     source: &Component,
-    source_terminals: &[TerminalPlacement<'_>],
-    target_terminals: &[TerminalPlacement<'_>],
-    terminal_map: &HashMap<String, &TerminalPlacement<'_>>,
+    pins: &[MovedPin],
 ) -> Result<(), SchematicReplacementError> {
-    let retained_contacts: HashSet<Point> = source_terminals
+    for other in state
+        .components
         .iter()
-        .filter_map(|source_terminal| {
-            terminal_map
-                .get(&normalized(source_terminal.terminal.name()))
-                .filter(|target| target.world == source_terminal.world)
-                .map(|target| target.world)
-        })
-        .collect();
-    for target in target_terminals {
-        if retained_contacts.contains(&target.world) {
-            continue;
-        }
-        let mapped_source = source_terminals.iter().find(|source_terminal| {
-            terminal_map
-                .get(&normalized(source_terminal.terminal.name()))
-                .is_some_and(|mapped| mapped.terminal.name() == target.terminal.name())
-        });
-        let unsafe_wire_contact = state
-            .wires
-            .iter()
-            .filter(|wire| wire.contains_point(target.world))
-            .any(|wire| {
-                !mapped_source.is_some_and(|mapped_source| {
-                    state.connections.iter().any(|connection| {
-                        if connection.component_id != source.id
-                            || connection.wire_id != wire.id
-                            || !connection
-                                .terminal_name
-                                .eq_ignore_ascii_case(mapped_source.terminal.name())
-                            || !connection.is_endpoint(wire.points.len())
-                            || wire.points.get(connection.point_index) != Some(&mapped_source.world)
-                        {
-                            return false;
-                        }
-                        let adjacent_index = if connection.point_index == 0 {
-                            1
-                        } else {
-                            wire.points.len().saturating_sub(2)
-                        };
-                        wire.points.get(adjacent_index).is_some_and(|adjacent| {
-                            super::wire::WireSegment::new(mapped_source.world, *adjacent)
-                                .contains_point(target.world)
-                        })
-                    })
-                })
+        .filter(|component| component.id != source.id)
+    {
+        if other.terminal_positions().into_iter().any(|(_, point)| {
+            pins.iter()
+                .any(|pin| pin.to == point && pin.from != Some(point))
+        }) {
+            return Err(SchematicReplacementError::GeometryCollision {
+                other: part_name(other),
             });
-        if unsafe_wire_contact
-            || state
-                .junctions
-                .iter()
-                .any(|junction| junction.pos == target.world)
-            || state
-                .net_labels
-                .iter()
-                .any(|label| label.pos == target.world)
-            || state
-                .bus_taps
-                .iter()
-                .any(|tap| tap.connection_point == target.world || tap.bus_point == target.world)
-        {
-            return Err(SchematicReplacementError::FixedElectricalAnchor {
-                terminal: target.terminal.name().to_owned(),
-            });
-        }
-        for other in state
-            .components
-            .iter()
-            .filter(|component| component.id != source.id)
-        {
-            if other
-                .terminal_positions()
-                .into_iter()
-                .any(|(_, point)| point == target.world)
-            {
-                return Err(SchematicReplacementError::GeometryCollision {
-                    other: part_name(other),
-                });
-            }
         }
     }
     Ok(())
