@@ -255,6 +255,11 @@ impl Columns {
             .max(0.0)
     }
 
+    /// Whether one of a monospace column's cells prints `text` whole.
+    pub(super) fn holds(&self, column: ProblemColumn, text: &str) -> bool {
+        self.shown(column) && text.chars().count() as f32 * self.advance <= self.text_room(column)
+    }
+
     /// The table's right edge: the dock's.
     pub(super) const fn right(&self) -> f32 {
         self.right
@@ -1036,5 +1041,26 @@ mod tests {
         let end = measured.columns.offset(ProblemColumn::Message)
             + measured.columns.width(ProblemColumn::Message);
         assert!((end - measured.end).abs() < 0.5);
+    }
+
+    /// A cell prints its text whole where its column is as wide as the text,
+    /// and not where a reader narrowed the column or the table has no room
+    /// for it.
+    #[test]
+    fn a_cell_holds_its_text_only_where_it_prints_it_whole() {
+        let (rule, producer) = ("NETLIST-NETLIST", "Netlist generator");
+        let widest = [5, rule.len(), 10, producer.len(), 18];
+        let held = |width, resized| {
+            let columns = measured(width, widest, resized).columns;
+            (
+                columns.holds(ProblemColumn::Code, rule),
+                columns.holds(ProblemColumn::Producer, producer),
+            )
+        };
+        assert_eq!(held(1400.0, Resized::default()), (true, true));
+        let mut narrowed = Resized::default();
+        narrowed.0[1] = Some(60.0);
+        assert_eq!(held(1400.0, narrowed), (false, true));
+        assert_eq!(held(420.0, Resized::default()).1, false);
     }
 }

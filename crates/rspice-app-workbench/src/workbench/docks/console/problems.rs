@@ -65,7 +65,7 @@ use crate::workbench::app_state::session::shortcuts::{
 };
 use crate::workbench::app_state::waivers::{WaiverAction, WaiverTarget};
 use crate::workbench::framework::workbench_host::ConsoleHost;
-use crate::workbench::state::problems_view::{ProblemsView, WaiverDraft};
+use crate::workbench::state::problems_view::{ProblemColumn, ProblemsView, WaiverDraft};
 
 use crate::ui::widgets::{Problem, StatusMark};
 use arrange::{Arrangement, Line};
@@ -672,7 +672,13 @@ fn finding_row(
     // and shown at the pointer: a row runs the width of the dock, and a
     // tooltip under its left end covered the columns the reader came from.
     response.on_hover_ui_at_pointer(|ui| {
-        ui.label(row_actions::tooltip(&row, refusal.as_deref()));
+        let printed = row_actions::Printed {
+            code: table.columns.holds(ProblemColumn::Code, row.code),
+            producer: table
+                .columns
+                .holds(ProblemColumn::Producer, &producer_name(row.producer)),
+        };
+        ui.label(row_actions::tooltip(&row, printed, refusal.as_deref()));
     });
     Some((id, rect, press))
 }
@@ -1125,8 +1131,6 @@ fn tsv_field(text: &str) -> Cow<'_, str> {
 /// the filters admit, so a collapsed group's findings are copied too: the
 /// count on the button that copies them says so.
 pub fn copy_of_listed(listed: &DiagnosticListing<'_>, arrangement: &Arrangement) -> String {
-    use crate::workbench::state::problems_view::ProblemColumn;
-
     let mut text = ProblemColumn::ALL
         .iter()
         .map(|column| column.label())

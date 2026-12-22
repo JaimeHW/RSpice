@@ -17,13 +17,14 @@ use std::sync::Arc;
 use egui::Ui;
 
 use super::super::{CONSOLE_BODY_PADDING_X, CONSOLE_COLUMN_GAP};
+use crate::state::PreflightRemediation;
 use crate::ui::theme;
 use crate::ui::widgets::{Button, MenuRowReason, Problem};
 use crate::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use crate::workbench::app_state::diagnostic_store::listing::{DiagnosticRow, RowStanding};
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 use crate::workbench::app_state::waivers::WaiverAction;
-use crate::workbench::state::problems_view::WaiverDraft;
+use crate::workbench::state::problems_view::{ProblemColumn, WaiverDraft};
 
 /// The width of the popup a waiver's reason is typed in.
 const WAIVER_POPUP_WIDTH: f32 = 420.0;
@@ -221,22 +222,42 @@ fn places(row: &DiagnosticRow<'_>) -> Vec<(String, DiagnosticRoute)> {
     places
 }
 
-/// The whole finding, for a reader who stopped on its row: what it is, what
-/// to do about it, the rule it is an instance of in the rule's own words,
-/// then whatever qualifies it — the waiver recorded against it, what moved
-/// under it, and why its route cannot be followed (`refusal`). The places it
-/// names that cannot be gone to are stated last; the menu offers the rest.
-pub(super) fn tooltip(row: &DiagnosticRow<'_>, refusal: Option<&str>) -> String {
+/// Which of a finding's names its row prints whole, so that its tooltip need
+/// not. The table drops the producer where it has little room, and cuts a
+/// name longer than its column.
+#[derive(Clone, Copy)]
+pub(super) struct Printed {
+    pub(super) code: bool,
+    pub(super) producer: bool,
+}
+
+/// The whole finding, for a reader who stopped on its row: its message, then
+/// what the row does not already say. That is what to do about it, the rule
+/// it is an instance of in the rule's own words, then whatever qualifies it —
+/// the waiver recorded against it, what moved under it, and why its route
+/// cannot be followed (`refusal`). The places it names that cannot be gone to
+/// are stated last; the menu offers the rest. Nothing is said twice.
+pub(super) fn tooltip(row: &DiagnosticRow<'_>, printed: Printed, refusal: Option<&str>) -> String {
     let mut paragraphs = vec![row.message.to_owned()];
-    if !row.details.is_empty() {
-        paragraphs.push(row.details.to_owned());
+    paragraphs.extend(unsaid(&paragraphs, row.details));
+    let rule = rule_reference(row, printed)
+        .into_iter()
+        .chain(unsaid(&paragraphs, row.rule))
+        .collect::<Vec<_>>();
+    if !rule.is_empty() {
+        paragraphs.push(rule.join("\n"));
     }
-    let mut rule = rule_reference(row);
-    if !row.rule.is_empty() {
-        rule.push('\n');
-        rule.push_str(row.rule);
-    }
-    paragraphs.push(rule);
+    // A finding about a netlist that was never built is not about where the
+    // Netlist workspace opens instead, which only the reader who follows it
+    // asks.
+    let refusal = refusal.filter(|_| {
+        !matches!(
+            row.route,
+            Some(DiagnosticRoute::Repair(
+                PreflightRemediation::NetlistSource { .. }
+            ))
+        )
+    });
     let standing = row
         .suppression
         .map(|waiver| format!("Waived \u{00b7} {}", super::waiver_text(waiver)))
@@ -265,26 +286,60 @@ pub(super) fn tooltip(row: &DiagnosticRow<'_>, refusal: Option<&str>) -> String 
     paragraphs.join("\n\n")
 }
 
-/// The rule the finding is an instance of, and who reported it.
+/// `text` without the sentences `paragraphs` say already, each compared
+/// without its case or the stop that ends it. `None` where they say it all.
+fn unsaid(paragraphs: &[String], text: &str) -> Option<String> {
+    let said = paragraphs.join("\n").to_lowercase();
+    let left = sentences(text)
+        .filter(|sentence| !said.contains(&sentence.trim_end_matches('.').to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!left.is_empty()).then_some(left)
+}
+
+/// The sentences of `text`: what a full stop ends where a capital begins the
+/// next, so the stop in `e.g. a name` or `1.5 V` ends none.
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text.trim();
+    std::iter::from_fn(move || {
+        let end = rest
+            .match_indices(". ")
+            .map(|(at, _)| at + 1)
+            .find(|end| rest[*end..].trim_start().starts_with(char::is_uppercase))
+            .unwrap_or(rest.len());
+        let (sentence, after) = rest.split_at(end);
+        rest = after.trim_start();
+        (!sentence.is_empty()).then_some(sentence)
+    })
+}
+
+/// The rule the finding is an instance of, and who reported it, less what the
+/// row prints. `None` where the row prints it all.
 ///
-/// A design rule is named the way the rule table names it — its title, then
-/// its code — so the reader has the name they look it up by and the code a
-/// deck and a waiver store it under. A finding whose code is not a design
-/// rule's, a parser's or a run's, is named by its code alone.
-fn rule_reference(row: &DiagnosticRow<'_>) -> String {
-    match rspice_design::drc::DrcViolationType::from_rule_code(row.code) {
-        Some(rule) => format!(
-            "{} \u{00b7} {} \u{00b7} {}",
-            rule.rule().title,
-            row.code,
-            super::producer_name(row.producer)
-        ),
-        None => format!(
-            "Rule {} \u{00b7} {}",
-            row.code,
-            super::producer_name(row.producer)
-        ),
-    }
+/// A design rule is named the way the rule table names it: by its title,
+/// which no row prints, and its code, which a deck and a waiver store it
+/// under. A finding whose code is not a design rule's, a parser's or a run's,
+/// is named by its code alone.
+fn rule_reference(row: &DiagnosticRow<'_>, printed: Printed) -> Option<String> {
+    let title = rspice_design::drc::DrcViolationType::from_rule_code(row.code)
+        .map(|rule| rule.rule().title.to_owned());
+    let code = (!printed.code).then(|| match title {
+        Some(_) => row.code.to_owned(),
+        None => format!("Rule {}", row.code),
+    });
+    let producer = (!printed.producer).then(|| {
+        let name = super::producer_name(row.producer);
+        if title.is_none() && code.is_none() {
+            format!("{} \u{00b7} {name}", ProblemColumn::Producer.label())
+        } else {
+            name.into_owned()
+        }
+    });
+    let named = [title, code, producer]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    (!named.is_empty()).then(|| named.join(" \u{00b7} "))
 }
 
 /// Where the finding's batch stands, where that is not simply current, and
@@ -590,20 +645,104 @@ mod tests {
         );
     }
 
-    /// A design rule is referred to by the title and code the rule table
-    /// gives it; anything else by its code.
+    /// A row that prints all of a finding's names.
+    const PRINTED: Printed = Printed {
+        code: true,
+        producer: true,
+    };
+
+    /// A design rule is referred to by its title, which no row prints. Any
+    /// rule's code and a finding's producer are said only where the row does
+    /// not print them whole.
     #[test]
-    fn a_design_rule_is_referred_to_by_its_title_and_code() {
+    fn a_rule_and_a_producer_are_named_only_where_the_row_does_not_print_them() {
+        let named = |finding: &DiagnosticRow<'_>, code, producer| {
+            rule_reference(finding, Printed { code, producer })
+        };
+        let mut design = row(None);
+        design.code = "DRC-FLOATING-NODE";
+        design.producer = "rspice.design.drc";
+        let compiler = row(None);
+        for (code, producer, by_rule, by_code) in [
+            (true, true, "Floating node", None),
+            (
+                false,
+                true,
+                "Floating node \u{00b7} DRC-FLOATING-NODE",
+                Some("Rule VA-REDECLARED"),
+            ),
+            (
+                true,
+                false,
+                "Floating node \u{00b7} Design rules",
+                Some("Producer \u{00b7} Verilog-A compiler"),
+            ),
+            (
+                false,
+                false,
+                "Floating node \u{00b7} DRC-FLOATING-NODE \u{00b7} Design rules",
+                Some("Rule VA-REDECLARED \u{00b7} Verilog-A compiler"),
+            ),
+        ] {
+            assert_eq!(named(&design, code, producer).as_deref(), Some(by_rule));
+            assert_eq!(named(&compiler, code, producer).as_deref(), by_code);
+        }
+    }
+
+    /// A change the message already asks for, or a rule that asks for what
+    /// the advice did, adds nothing; one that says more is said.
+    #[test]
+    fn a_tooltip_says_nothing_twice() {
         let mut finding = row(None);
-        finding.code = "DRC-FLOATING-NODE";
-        finding.producer = "rspice.design.drc";
+        finding.message = "The design changed while it was checked; press Run again";
+        finding.details = "Press Run again.";
+        assert_eq!(tooltip(&finding, PRINTED, None), finding.message);
+
+        finding.message = "Section ss is not in this file";
+        finding.details = "Choose a section the file declares";
+        finding.rule = "A section is read by its name. Choose a section the file declares.";
         assert_eq!(
-            rule_reference(&finding),
-            "Floating node \u{00b7} DRC-FLOATING-NODE \u{00b7} Design rules"
+            tooltip(&finding, PRINTED, None),
+            "Section ss is not in this file\n\nChoose a section the file declares\n\n\
+             A section is read by its name."
         );
+
+        for rule in rspice_design::drc::DrcViolationType::ALL {
+            finding.code = rule.rule_code();
+            finding.message = "R1 breaks the rule";
+            finding.details = rule.suggested_fix();
+            finding.rule = rule.rule().explanation;
+            let text = tooltip(&finding, PRINTED, None).to_lowercase();
+            let mut sentences = std::collections::HashSet::new();
+            for sentence in text.split(['.', '\n']).map(str::trim) {
+                assert!(
+                    sentence.is_empty() || sentences.insert(sentence),
+                    "{}: {sentence}",
+                    rule.rule_code()
+                );
+            }
+        }
+    }
+
+    /// Where a finding about the generated netlist would open is for the
+    /// reader who follows it. Why any other finding cannot be followed is
+    /// said.
+    #[test]
+    fn a_netlist_that_was_never_built_is_not_in_the_tooltip() {
+        let repair = |remediation| {
+            let mut finding = row(Some(DiagnosticRoute::Repair(remediation)));
+            finding.message = "Two sources drive this net";
+            finding
+        };
+        let netlist = repair(PreflightRemediation::NetlistSource { line: None });
         assert_eq!(
-            rule_reference(&row(None)),
-            "Rule VA-REDECLARED \u{00b7} Verilog-A compiler"
+            tooltip(&netlist, PRINTED, Some("There is no netlist")),
+            netlist.message
+        );
+        let analysis = repair(PreflightRemediation::SimulationPlan { analysis: None });
+        assert_eq!(
+            tooltip(&analysis, PRINTED, Some("The analysis is gone")),
+            "Two sources drive this net\n\nThe analysis is gone"
         );
     }
 }

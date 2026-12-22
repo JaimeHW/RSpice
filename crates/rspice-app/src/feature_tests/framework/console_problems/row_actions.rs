@@ -12,8 +12,9 @@ use super::*;
 const NEVER_OFFERED: [&str; 4] = ["Follow", "Explain", "Hide rule", "Copy row"];
 
 /// The tooltip states the finding in full: its message, what to do about it,
-/// and the rule it is an instance of, by the rule table's title and code and
-/// in the rule's own words.
+/// and the rule it is an instance of, by the rule table's title and in the
+/// rule's own words. The rule's code and who reported it are in the row, so
+/// the tooltip leaves them there.
 #[test]
 fn the_tooltip_states_the_finding_and_its_rule_in_its_own_words() {
     let mut state = state_with_design_findings();
@@ -27,8 +28,7 @@ fn the_tooltip_states_the_finding_and_its_rule_in_its_own_words() {
     assert_eq!(
         tooltip,
         format!(
-            "R1 has no resistance\n\n{}\n\nMissing parameter \u{00b7} DRC-MISSING-PARAMETER \
-             \u{00b7} Design rules\n{}",
+            "R1 has no resistance\n\n{}\n\nMissing parameter\n{}",
             rule.suggested_fix(),
             rule.rule().explanation,
         ),
@@ -366,12 +366,10 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
     let harness = Harness::new();
     harness.settle(&mut state);
     let hovered = harness.hover(&mut state, "4 objects lie outside");
-    assert!(
-        hovered
-            .tooltip()
-            .is_some_and(|tooltip| tooltip.starts_with(&format!("{message}\n\n{breakdown}\n\n"))),
-        "the tooltip states the breakdown: {:?}",
+    assert_eq!(
         hovered.tooltip(),
+        Some(format!("{message}\n\n{breakdown}").as_str()),
+        "the tooltip states the breakdown, and leaves what the row prints to the row",
     );
     let drawn = harness.frame(&mut state, sized(egui::RawInput::default()));
     let _ = harness.frame(&mut state, click_on(&drawn, "4 objects lie outside"));
