@@ -105,8 +105,12 @@ fn category_open_by_default(category: ComponentCategory) -> bool {
 /// The glyph a functional part's row carries: its group's, except in the
 /// Passives, whose dash says nothing beside the letters of the parts there.
 /// The potentiometer and the crystal take their reference designators, and
-/// the ideal diode the letter of the diodes it stands with.
+/// the ideal diode the letter of the diodes it stands with. A part that is a
+/// Verilog-A module carries the mark of the shipped Verilog-A models.
 pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> ShelfGlyph {
+    if descriptor.module().is_some() {
+        return ShelfGlyph::Text("VA");
+    }
     match descriptor.stable_id {
         "rspice.functional.potentiometer" => ShelfGlyph::Text("RV"),
         "rspice.functional.crystal" => ShelfGlyph::Text("Y"),
@@ -125,7 +129,7 @@ pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> S
 /// symbol tint, exactly the mockup's `PART_CATALOG` glyph column. Identities a
 /// card letter cannot state take a mark instead: the op-amp triangle (its `E`
 /// card would file it as a plain VCVS), ground and the interface pin
-/// (structural objects with no card of their own), and `VA` for generated
+/// (structural objects with no card of their own), and `VA` for the shipped
 /// Verilog-A models.
 ///
 /// The bundled faces do not hold every candidate in the mockup vocabulary

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Phase-domain VCO: the K/s of a linear phase-locked-loop diagram at its centre,
+     both pins named.
+     Box 120x40, pins ctrl(0,20), phase(120,20). -->
+<svg viewBox="0 0 120 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,20 L 10,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 110,20 L 120,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10,4 L 110,4 L 110,36 L 10,36 L 10,4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 16.5,18 L 15.5,17 L 13.5,17 L 12.5,18 L 12.5,22 L 13.5,23 L 15.5,23 L 16.5,22 M 17.7,17 L 21.7,17 M 19.7,17 L 19.7,23 M 22.9,23 L 22.9,17 L 25.9,17 L 26.9,18 L 26.9,19 L 25.9,20 L 22.9,20 M 24.9,20 L 26.9,23 M 28.1,17 L 28.1,23 L 32.1,23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 82.7,23 L 82.7,17 L 85.7,17 L 86.7,18 L 86.7,19 L 85.7,20 L 82.7,20 M 87.9,17 L 87.9,23 M 91.9,17 L 91.9,23 M 87.9,20 L 91.9,20 M 93.1,23 L 95.1,17 L 97.1,23 M 93.8,21 L 96.4,21 M 102.3,18 L 101.3,17 L 99.3,17 L 98.3,18 L 98.3,19 L 99.3,20 L 101.3,20 L 102.3,21 L 102.3,22 L 101.3,23 L 99.3,23 L 98.3,22 M 107.5,17 L 103.5,17 L 103.5,23 L 107.5,23 M 103.5,20 L 106.5,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 58,11 L 58,17 M 62,11 L 58,15 M 59.5,13.5 L 62,17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 55.5,20 L 64.5,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 61.6,23.7 L 60.8,23 L 59.2,23 L 58.4,23.7 L 58.4,24.3 L 59.2,25 L 60.8,25 L 61.6,25.7 L 61.6,26.3 L 60.8,27 L 59.2,27 L 58.4,26.3" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

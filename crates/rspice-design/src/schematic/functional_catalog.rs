@@ -1,16 +1,19 @@
-//! Functional parts: subcircuits of the embedded functional library, placed
-//! from the Component shelf as library cells.
+//! Functional parts: subcircuits of the embedded functional library and the
+//! Verilog-A modules shipped beside it, placed from the Component shelf as
+//! library cells.
 //!
-//! A functional part is data rather than a component type. Its subcircuit
-//! lives in the functional library the engine resolves by name; this table
-//! owns the rest of the part: its pins, artwork, the words a reader finds it
+//! A functional part is data rather than a component type. Its subcircuit or
+//! its module is one the engine resolves by name; this table owns the rest of
+//! the part: its pins, artwork, the words a reader finds it
 //! by, its shelf group and its parameter sheet. Placement freezes the part's
 //! identity, pins, parameter names and text on the instance, and every later
 //! read revalidates them here. A placement whose part has since changed shape
 //! runs the text it keeps, through the pins and parameters that text
 //! declares; one that keeps no text fails closed instead of binding the wrong
-//! pins or parameters.
+//! pins or parameters. A deck cannot hold a module's text, so a placement of a
+//! module keeps none and runs this build's.
 
+use rspice_core_base::builtin_lib::{LibraryModule, library_module};
 use rspice_design_model::{Point, symbol_pin::SymbolPinSide};
 
 use super::{
@@ -24,6 +27,7 @@ mod coupler;
 mod discrete;
 mod logic;
 mod microstrip;
+mod modules;
 mod oscillator;
 mod power;
 mod tubes;
@@ -166,7 +170,8 @@ impl SettingArtwork {
 pub struct FunctionalPartDescriptor {
     pub stable_id: &'static str,
     pub display_name: &'static str,
-    /// The functional-library subcircuit the part instantiates.
+    /// What the part's instance card names: a subcircuit of the functional
+    /// library or a [`LibraryModule`].
     pub subcircuit: &'static str,
     pub pins: &'static [FunctionalPin],
     pub symbol_asset: &'static str,
@@ -184,6 +189,15 @@ pub struct FunctionalPartDescriptor {
     pub inputs: Option<FunctionalInputs>,
     /// The artwork some settings of a selector draw instead of the part's.
     pub artwork: Option<FunctionalArtwork>,
+}
+
+impl FunctionalPartDescriptor {
+    /// The Verilog-A module the part is an instance of; None for a part that
+    /// is a subcircuit.
+    #[must_use]
+    pub fn module(&self) -> Option<&'static LibraryModule> {
+        library_module(self.subcircuit)
+    }
 }
 
 const fn pin(name: &'static str, direction: PortDirection) -> FunctionalPin {
@@ -1256,6 +1270,9 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     microstrip::MICROSTRIP_LINE,
     microstrip::COUPLED_MICROSTRIP,
     microstrip::MICROSTRIP_OPEN,
+    modules::ANALOG_MUX,
+    modules::PHASE_VCO,
+    modules::ZFILTER,
 ];
 
 /// Every functional part, in catalog order.
@@ -1378,7 +1395,7 @@ fn part_subcircuits(descriptor: &FunctionalPartDescriptor) -> Vec<&'static str> 
 
 /// The text this build's library writes for `descriptor`, as a placement
 /// keeps it: the blocks of the subcircuits it may instantiate, its own first,
-/// and the version that wrote them.
+/// and the version that wrote them. None for a part that is a module.
 pub fn library_text(descriptor: &FunctionalPartDescriptor) -> Option<KeptPartText> {
     let blocks = part_subcircuits(descriptor)
         .into_iter()
@@ -2364,6 +2381,29 @@ mod tests {
     use super::*;
     use rspice_core_netlist::netlist::{lexer::parse_spice_value_complete, parse_netlist};
 
+    /// The parts that are subcircuits of the functional library.
+    fn library_subcircuits() -> impl Iterator<Item = &'static FunctionalPartDescriptor> {
+        functional_parts()
+            .iter()
+            .filter(|part| part.module().is_none())
+    }
+
+    /// Every module the engine resolves by name is a part a reader can place.
+    #[test]
+    fn every_library_module_is_a_part() {
+        let mut placed: Vec<&str> = functional_parts()
+            .iter()
+            .filter_map(|part| part.module().map(|module| module.name))
+            .collect();
+        let mut shipped: Vec<&str> = rspice_core_base::builtin_lib::LIBRARY_MODULES
+            .iter()
+            .map(|module| module.name)
+            .collect();
+        placed.sort_unstable();
+        shipped.sort_unstable();
+        assert_eq!(placed, shipped);
+    }
+
     /// The engine reads a converter's level from the functional logic outputs
     /// it lists, and those are the outputs the catalog types Logic, plus the
     /// Tri-state Buffer's Y: the catalog leaves that one untyped because it
@@ -2371,7 +2411,7 @@ mod tests {
     /// that declares no VHIGH drives no level of its own and is in neither.
     #[test]
     fn the_engine_reads_a_level_from_the_outputs_the_catalog_types_logic() {
-        for descriptor in functional_parts() {
+        for descriptor in library_subcircuits() {
             let text = rspice_core_netlist::netlist::functional_part_text(descriptor.subcircuit)
                 .expect("a library part");
             let declares_high = text
@@ -2489,7 +2529,7 @@ mod tests {
     /// it under (`IN+` for `INP`).
     #[test]
     fn every_descriptors_pins_are_its_library_parts_ports_in_order() {
-        for descriptor in functional_parts() {
+        for descriptor in library_subcircuits() {
             let part = rspice_core_netlist::netlist::functional_library()
                 .iter()
                 .find(|part| part.name.eq_ignore_ascii_case(descriptor.subcircuit))
@@ -2528,10 +2568,10 @@ mod tests {
     }
 
     #[test]
-    fn every_part_is_a_library_subcircuit_whose_parameters_are_its_sheet() {
+    fn a_library_subcircuits_parameters_are_its_parts_sheet() {
         let library =
             parse_netlist(rspice_core_base::builtin_lib::FUNCTIONAL_LIB).expect("library parses");
-        for descriptor in functional_parts() {
+        for descriptor in library_subcircuits() {
             let subcircuits = part_subcircuits(descriptor)
                 .into_iter()
                 .map(|name| {
@@ -2668,7 +2708,7 @@ mod tests {
                 .map(|name| name.to_ascii_uppercase())
                 .collect::<Vec<_>>()
         };
-        for descriptor in functional_parts() {
+        for descriptor in library_subcircuits() {
             let part = rspice_core_netlist::netlist::functional_library()
                 .iter()
                 .find(|part| part.name.eq_ignore_ascii_case(descriptor.subcircuit))

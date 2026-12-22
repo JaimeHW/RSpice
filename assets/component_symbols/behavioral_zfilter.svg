@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sampled filter: H(z) at the centre, both pins named.
+     Box 100x40, pins in(0,20), out(100,20). -->
+<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,20 L 10,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 90,20 L 100,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10,4 L 90,4 L 90,36 L 10,36 L 10,4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 13,17 L 16,17 M 14.5,17 L 14.5,23 M 13,23 L 16,23 M 17.7,23 L 17.7,17 L 21.7,23 L 21.7,17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 74.1,17 L 76.1,17 L 77.1,18 L 77.1,22 L 76.1,23 L 74.1,23 L 73.1,22 L 73.1,18 L 74.1,17 M 78.3,17 L 78.3,22 L 79.3,23 L 81.3,23 L 82.3,22 L 82.3,17 M 83.5,17 L 87.5,17 M 85.5,17 L 85.5,23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 40.2,17 L 40.2,23 M 44.2,17 L 44.2,23 M 40.2,20 L 44.2,20 M 48,16.4 L 46.6,18.2 L 46.6,21.8 L 48,23.6 M 51,19 L 54.2,19 L 51,23 L 54.2,23 M 57.2,16.4 L 58.6,18.2 L 58.6,21.8 L 57.2,23.6" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

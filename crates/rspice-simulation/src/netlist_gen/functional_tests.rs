@@ -1213,3 +1213,67 @@ fn a_placed_directional_coupler_couples_at_the_phase_it_is_set_to() {
         }
     }
 }
+
+/// Address 1 0 joins S2 to D while the enable is high, and nothing does
+/// while it is low: D is what the four switches and the load divide.
+#[test]
+fn a_placed_analog_multiplexer_joins_the_addressed_channel() {
+    for (enable, expected) in [
+        ("5", (3e-2 + 6e-9) / (1e-2 + 3e-9 + 1e-4)),
+        ("0", 9e-9 / (4e-9 + 1e-4)),
+    ] {
+        let mut bench = Bench::default();
+        for (name, value, net) in [
+            ("V0", "1", "s0"),
+            ("V1", "2", "s1"),
+            ("V2", "3", "s2"),
+            ("V3", "3", "s3"),
+            ("V4", "5", "high"),
+            ("V5", enable, "en"),
+        ] {
+            bench.primitive(ComponentType::VoltageSource, name, value, &[net, "0"]);
+        }
+        bench.part(
+            "rspice.functional.analog_mux",
+            "X1",
+            "ron=100",
+            &["s0", "s1", "s2", "s3", "0", "high", "en", "d"],
+        );
+        bench.primitive(ComponentType::Resistor, "RL", "10k", &["d", "0"]);
+        let d = bench.operating_point("d");
+        assert!(
+            (d - expected).abs() <= 1e-9 * expected + 1e-12,
+            "{d} vs {expected}"
+        );
+    }
+}
+
+/// One volt on CTRL moves the phase by the tuning gain over the frequency.
+#[test]
+fn a_placed_phase_domain_vco_integrates_its_control_voltage() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "V1", "AC 1", &["ctrl", "0"]);
+    bench.part(
+        "rspice.functional.phase_vco",
+        "X1",
+        "kvco=2Meg",
+        &["ctrl", "phase"],
+    );
+    bench.primitive(ComponentType::Resistor, "RL", "1k", &["phase", "0"]);
+    let gain = bench.ac_magnitude("phase", 1e5);
+    assert!((gain - 20.0).abs() <= 20.0 * 1e-9, "{gain}");
+}
+
+/// At half the sampling frequency the default low-pass filter's response is
+/// 0.1 over 1 + 0.9, and its gain at zero frequency is 1.
+#[test]
+fn a_placed_sampled_filter_has_the_response_of_its_coefficients() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "V1", "2 AC 1", &["in", "0"]);
+    bench.part("rspice.functional.zfilter", "X1", "fs=2Meg", &["in", "out"]);
+    bench.primitive(ComponentType::Resistor, "RL", "1k", &["out", "0"]);
+    let out = bench.operating_point("out");
+    assert!((out - 2.0).abs() <= 2e-9, "{out}");
+    let gain = bench.ac_magnitude("out", 1e6);
+    assert!((gain - 0.1 / 1.9).abs() <= 1e-9, "{gain}");
+}
