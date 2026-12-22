@@ -56,7 +56,8 @@ use crate::analysis::harmonic_balance::{HbError, HbForcingStep};
 use crate::device::MatrixStamper;
 use crate::device::veriloga::VerilogADevice;
 use crate::device::veriloga::framed::{
-    FramedError, FramedInstance, InputPartial, OutputPartials, Probe, RowTolerances, wrapped,
+    FramedError, FramedInstance, InputPartial, OutputPartials, Probe, RowTolerances,
+    operator_family, wrapped,
 };
 use rspice_veriloga::vm::{PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite};
 
@@ -270,24 +271,8 @@ impl HbVerilogADevice {
         };
         let mut networks = Vec::with_capacity(sites.len());
         for (index, (&site, &(input, output))) in sites.iter().zip(ports).enumerate() {
-            let (family, written) = match site.kind {
-                PeriodicOperatorKind::Integral => ("idt", "idt"),
-                PeriodicOperatorKind::Laplace => ("laplace", "laplace_*"),
-                PeriodicOperatorKind::Delay => ("absdelay", "absdelay"),
-                PeriodicOperatorKind::Derivative => ("ddt", "ddt"),
-                PeriodicOperatorKind::WrappedIntegral => ("idtmod", "idtmod"),
-            };
-            let origin = self
-                .framed
-                .device()
-                .analog_operator_origin(family, site.slot);
-            let label = match origin {
-                Some(origin) => match origin.location() {
-                    Some(location) => format!("`{}` at {location}", origin.operator),
-                    None => format!("`{}`", origin.operator),
-                },
-                None => format!("`{written}`"),
-            };
+            let family = operator_family(site.kind);
+            let label = self.framed.label(site);
             let refuse = |reason: &str| {
                 HbError::InvalidCircuit(format!(
                     "harmonic balance cannot carry {label} of Verilog-A device '{name}': {reason}"

@@ -28,7 +28,8 @@
 use super::VerilogADevice;
 use crate::Value;
 use rspice_veriloga::vm::{
-    IntegrationCoefficients, PeriodicOperatorAxis, PeriodicOperatorRecord, VerilogAEvaluationMode,
+    IntegrationCoefficients, PeriodicOperatorAxis, PeriodicOperatorKind, PeriodicOperatorRecord,
+    PeriodicOperatorSite, VerilogAEvaluationMode,
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -205,6 +206,19 @@ impl FramedInstance {
     /// Zero-based rows of the module's own equations, sorted.
     pub(crate) fn equation_rows(&self) -> &[usize] {
         &self.equation_rows
+    }
+
+    /// `site`'s operator as the module wrote it, and where.
+    pub(crate) fn label(&self, site: PeriodicOperatorSite) -> String {
+        let family = operator_family(site.kind);
+        match self.device().analog_operator_origin(family, site.slot) {
+            Some(origin) => match origin.location() {
+                Some(location) => format!("`{}` at {location}", origin.operator),
+                None => format!("`{}`", origin.operator),
+            },
+            None if site.kind == PeriodicOperatorKind::Laplace => "`laplace_*`".to_owned(),
+            None => format!("`{family}`"),
+        }
     }
 
     /// Hold each digital input `(slot, value)`.
@@ -415,6 +429,17 @@ impl FramedInstance {
             .map(|(combined, current)| self.interval * (combined - current))
             .collect();
         Ok((residual, charge))
+    }
+}
+
+/// The canonical name of the family `kind`'s state is numbered in.
+pub(crate) fn operator_family(kind: PeriodicOperatorKind) -> &'static str {
+    match kind {
+        PeriodicOperatorKind::Integral => "idt",
+        PeriodicOperatorKind::Laplace => "laplace",
+        PeriodicOperatorKind::Delay => "absdelay",
+        PeriodicOperatorKind::Derivative => "ddt",
+        PeriodicOperatorKind::WrappedIntegral => "idtmod",
     }
 }
 
