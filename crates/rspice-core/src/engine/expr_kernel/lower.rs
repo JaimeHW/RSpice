@@ -31,7 +31,6 @@ use rspice_veriloga_runtime::spice_expr::DEFAULT_RANDOM_SEED;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-#[path = "taylor.rs"]
 mod taylor;
 
 /// The variables every kernel reads, by slot: the context the evaluators
