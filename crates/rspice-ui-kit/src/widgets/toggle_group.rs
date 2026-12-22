@@ -9,6 +9,10 @@
 //! may lead with the status mark of what it lists, in that mark's own colour
 //! while it is on and in a faint grey while it is off, so the colour on the
 //! line is the marks', never the group's.
+//!
+//! Each switch says how many of its kind there are, and looks off while there
+//! are none. It stands as wide with none as with ninety-nine, so the line
+//! does not shift as findings come and go.
 
 use egui::{Color32, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 
@@ -22,15 +26,39 @@ const PADDING: f32 = 8.0;
 /// One switch of a [`toggle_group`].
 #[derive(Debug, Clone)]
 pub struct GroupToggle {
-    /// The status mark it leads with, and that mark's colour while it is on.
+    /// The status mark it leads with, and that mark's colour while it is lit.
     pub mark: Option<(StatusMark, Color32)>,
-    /// What it says.
-    pub label: String,
-    /// Whether what it names is shown.
+    /// How many of its kind there are to show.
+    pub count: usize,
+    /// What one of them is called, and what any other number of them is.
+    pub words: [&'static str; 2],
+    /// Whether they are shown.
     pub on: bool,
 }
 
-/// Each switch's width: what it prints, inside its padding.
+impl GroupToggle {
+    /// What it says: "1 Error", "2 Errors".
+    fn label(&self) -> String {
+        let [one, many] = self.words;
+        let word = if self.count == 1 { one } else { many };
+        format!("{} {word}", self.count)
+    }
+
+    /// Whether it is drawn on: it shows its kind, and there are some.
+    const fn is_lit(&self) -> bool {
+        self.on && self.count > 0
+    }
+
+    /// Whether a press does anything. One that is on with nothing to show
+    /// already looks off, so a press meant to turn it on would hide what
+    /// comes next.
+    const fn is_pressable(&self) -> bool {
+        self.count > 0 || !self.on
+    }
+}
+
+/// Each switch's width: what it prints, or what it would for a count of two
+/// digits where that is wider, inside its padding.
 fn widths(ui: &Ui, toggles: &[GroupToggle]) -> Vec<f32> {
     let t = Tokens::get(ui.ctx());
     let floor = if t.metrics.is_touch() {
@@ -41,11 +69,15 @@ fn widths(ui: &Ui, toggles: &[GroupToggle]) -> Vec<f32> {
     toggles
         .iter()
         .map(|toggle| {
-            let text = ui
-                .painter()
-                .layout_no_wrap(toggle.label.clone(), theme::chip_mono(), t.color.text)
-                .size()
-                .x;
+            let text = [toggle.label(), format!("00 {}", toggle.words[1])]
+                .into_iter()
+                .map(|text| {
+                    ui.painter()
+                        .layout_no_wrap(text, theme::chip_mono(), t.color.text)
+                        .size()
+                        .x
+                })
+                .fold(0.0, f32::max);
             let mark = if toggle.mark.is_some() {
                 PROBLEM_MARK_SIDE + PROBLEM_MARK_GAP
             } else {
@@ -62,9 +94,8 @@ pub fn toggle_group_width(ui: &Ui, toggles: &[GroupToggle]) -> f32 {
     widths(ui, toggles).iter().sum()
 }
 
-/// Draw `toggles` as one group at the kit's compact control height, each
-/// switch as wide as what it prints. Returns the index of the switch
-/// pressed; the caller owns each switch's state.
+/// Draw `toggles` as one group at the kit's compact control height. Returns
+/// the index of the switch pressed; the caller owns each switch's state.
 pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle]) -> Option<usize> {
     if toggles.is_empty() {
         return None;
@@ -103,23 +134,28 @@ pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle])
             egui::pos2(right, rect.bottom()),
         );
         left = right;
+        let (label, lit, pressable) = (toggle.label(), toggle.is_lit(), toggle.is_pressable());
         let response = ui.interact(
             cell,
             ui.make_persistent_id((id_salt, index)),
-            Sense::click(),
+            if pressable {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
         );
         response.widget_info(|| {
             WidgetInfo::selected(
                 WidgetType::SelectableLabel,
-                ui.is_enabled(),
-                toggle.on,
-                &toggle.label,
+                ui.is_enabled() && pressable,
+                lit,
+                &label,
             )
         });
-        let hovered = response.hovered();
+        let hovered = pressable && response.hovered();
         // A hovered switch that is off stays below a lit one's fill, so a
         // hover never reads as the switch turning on.
-        let fill = if toggle.on {
+        let fill = if lit {
             c.bg_hover
         } else if hovered {
             c.bg_panel
@@ -148,7 +184,7 @@ pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle])
         // they read as two lifted switches and not one; two that are off part
         // with a hair rule; beside one that is on, its fill is the edge.
         if !first {
-            let divider = match (toggles[index - 1].on, toggle.on) {
+            let divider = match (toggles[index - 1].is_lit(), lit) {
                 (true, true) => Some(c.bg_inset),
                 (false, false) => Some(c.border),
                 _ => None,
@@ -161,14 +197,14 @@ pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle])
                 );
             }
         }
-        let ink = if toggle.on {
+        let ink = if lit {
             c.text
         } else if hovered {
             c.text_dim
         } else {
             c.text_faint
         };
-        let galley = painter.layout_no_wrap(toggle.label.clone(), theme::chip_mono(), ink);
+        let galley = painter.layout_no_wrap(label, theme::chip_mono(), ink);
         let mark_advance = if toggle.mark.is_some() {
             PROBLEM_MARK_SIDE + PROBLEM_MARK_GAP
         } else {
@@ -180,7 +216,7 @@ pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle])
                 egui::pos2(x + PROBLEM_MARK_SIDE * 0.5, cell.center().y),
                 egui::Vec2::splat(PROBLEM_MARK_SIDE),
             );
-            paint_status_mark(&painter, at, mark, if toggle.on { color } else { mark_off });
+            paint_status_mark(&painter, at, mark, if lit { color } else { mark_off });
             x += mark_advance;
         }
         painter.galley(
@@ -189,9 +225,10 @@ pub fn toggle_group(ui: &mut Ui, id_salt: &'static str, toggles: &[GroupToggle])
             ink,
         );
         theme::paint_focus_ring(ui, &response, cell);
-        if response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+        if pressable
+            && response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
         {
             pressed = Some(index);
         }

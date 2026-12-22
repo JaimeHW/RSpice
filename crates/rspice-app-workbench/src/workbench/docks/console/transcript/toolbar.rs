@@ -32,9 +32,9 @@ const FIND_MIN_CHARACTERS: f32 = 10.0;
 
 /// Draw the controls, editing the reading position they are drawn from.
 ///
-/// Every severity keeps its toggle whatever its count: a log grows while it
-/// is read, and a toggle that came and went with its first line would move
-/// the controls beside it under the pointer.
+/// Every severity keeps its toggle whatever its count, unlit at none: a log
+/// grows while it is read, and a toggle that came and went with its first
+/// line would move the controls beside it under the pointer.
 pub fn toolbar(ui: &mut Ui, state: &mut impl ConsoleHost) {
     let mut view = std::mem::take(&mut state.workbench_mut().console_view);
     let counts = {
@@ -49,21 +49,17 @@ pub fn toolbar(ui: &mut Ui, state: &mut impl ConsoleHost) {
     ui.spacing_mut().item_spacing.x = 6.0;
     let color = Tokens::get(ui.ctx()).color;
     let toggles = ConsoleSeverity::ALL.map(|severity| {
-        let count = counts[severity.index()];
-        let (mark, word) = match severity {
-            ConsoleSeverity::Errors => (
-                (StatusMark::Failure, color.err),
-                if count == 1 { "Error" } else { "Errors" },
-            ),
-            ConsoleSeverity::Warnings => (
-                (StatusMark::Warning, color.warn),
-                if count == 1 { "Warning" } else { "Warnings" },
-            ),
-            ConsoleSeverity::Info => ((StatusMark::Info, color.info), "Info"),
+        let (mark, words) = match severity {
+            ConsoleSeverity::Errors => ((StatusMark::Failure, color.err), ["Error", "Errors"]),
+            ConsoleSeverity::Warnings => {
+                ((StatusMark::Warning, color.warn), ["Warning", "Warnings"])
+            }
+            ConsoleSeverity::Info => ((StatusMark::Info, color.info), ["Info"; 2]),
         };
         GroupToggle {
             mark: Some(mark),
-            label: format!("{count} {word}"),
+            count: counts[severity.index()],
+            words,
             on: view.shows(severity),
         }
     });

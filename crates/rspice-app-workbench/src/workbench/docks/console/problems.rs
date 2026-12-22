@@ -50,7 +50,8 @@ use std::borrow::Cow;
 use egui::{Key, Modifiers, Ui};
 
 use super::{
-    CONSOLE_BODY_PADDING_X, CONSOLE_FONT_SIZE, CONSOLE_ROW_MIN_HEIGHT, muted, padded, toolbar,
+    CONSOLE_BODY_PADDING_TOP, CONSOLE_BODY_PADDING_X, CONSOLE_FONT_SIZE, CONSOLE_ROW_MIN_HEIGHT,
+    muted, padded, prose_fits, toolbar,
 };
 use crate::diagnostics::LogAnchor;
 use crate::ui::theme::{self, FontWeight};
@@ -195,19 +196,25 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
     {
         let listed = listing_in_pass(state, ui.ctx().cumulative_pass_nr());
         let total = listed.len();
-        if total == 0 {
-            // Nothing to list is not a table with no rows: it is one claim,
-            // and a toolbar over it would offer to filter nothing.
-            padded(ui, |ui| muted(ui, &empty_state(listed.empty_reason())));
-            return false;
-        }
         let (arrangement, current) = arrange::arrange(ui.ctx(), &listed, &view, selection.finding);
         toolbar(ui, |ui| {
             strip::filter_strip(ui, &mut view, &arrangement.tally);
-            if view.is_filtered() && strip::filtered_out(ui, arrangement.listed, total) {
+            if total > 0 && view.is_filtered() && strip::filtered_out(ui, arrangement.listed, total)
+            {
                 view.clear_filters();
             }
         });
+        if total == 0 {
+            // Nothing to list is not a table with no rows: it is one claim,
+            // under the toolbar the first finding will find there.
+            ui.add_space(CONSOLE_BODY_PADDING_TOP);
+            if prose_fits(ui) {
+                padded(ui, |ui| muted(ui, &empty_state(listed.empty_reason())));
+            }
+            drop(listed);
+            state.workbench_mut().problems_view = view;
+            return false;
+        }
         let columns = Columns::measure(
             ui,
             &arrangement.tally.widest,

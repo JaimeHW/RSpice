@@ -7,14 +7,16 @@
 //! taken over the whole list would promise rows that the producer filter beside
 //! it then withholds.
 //!
-//! A severity with nothing in it and nothing hidden earns no control. One that
-//! is switched off keeps its control whatever its count, because a reader who
-//! hid a rung has to be able to find it again.
+//! Errors, warnings and info keep their controls whatever their counts, unlit
+//! at none, so the line stands still as findings come and go. Critical
+//! findings, hints and waived findings are rare, and earn a control when there
+//! are some or when they are switched off, because a reader who hid them has
+//! to be able to find them again.
 //!
-//! The strip is one line or one menu. Where every control fits on the line at
-//! the width it needs to say its longest choice whole, the controls stand
-//! there. Where they do not, the toggles and both choices fold into one
-//! Filters menu beside the text filter, so no control prints a cut word.
+//! The strip is one line. Where every control fits on it at the width it needs
+//! to say its longest choice whole, the controls stand there. Where they do
+//! not, both choices fold into one Filters menu, and the toggles too where
+//! they do not fit beside it, so no control prints a cut word.
 //!
 //! The line is one height and one size of type: every control stands at the
 //! kit's compact control height, centred on the line, and prints in the
@@ -98,28 +100,39 @@ impl Controls {
             .filter_map(|level| {
                 let count = tally.severity(level);
                 let listed = view.severities.lists(level);
-                let mark = match level {
-                    DiagnosticLevel::Critical | DiagnosticLevel::Error => {
-                        (StatusMark::Failure, color.err)
+                let (mark, words, stands) = match level {
+                    DiagnosticLevel::Critical => {
+                        ((StatusMark::Failure, color.err), ["Critical"; 2], false)
                     }
-                    DiagnosticLevel::Warning => (StatusMark::Warning, color.warn),
-                    DiagnosticLevel::Info => (StatusMark::Info, color.info),
-                    DiagnosticLevel::Hint => (StatusMark::Info, color.text_dim),
+                    DiagnosticLevel::Error => {
+                        ((StatusMark::Failure, color.err), ["Error", "Errors"], true)
+                    }
+                    DiagnosticLevel::Warning => (
+                        (StatusMark::Warning, color.warn),
+                        ["Warning", "Warnings"],
+                        true,
+                    ),
+                    DiagnosticLevel::Info => ((StatusMark::Info, color.info), ["Info"; 2], true),
+                    DiagnosticLevel::Hint => {
+                        ((StatusMark::Info, color.text_dim), ["Hint", "Hints"], false)
+                    }
                 };
-                (count > 0 || !listed).then(|| {
-                    let toggle = GroupToggle {
+                (stands || count > 0 || !listed).then_some((
+                    GroupToggle {
                         mark: Some(mark),
-                        label: format!("{count} {}", severity_word(level, count)),
+                        count,
+                        words,
                         on: listed,
-                    };
-                    (toggle, Switch::Severity(level))
-                })
+                    },
+                    Switch::Severity(level),
+                ))
             })
             .unzip();
         if tally.waived > 0 || !view.waived {
             toggles.push(GroupToggle {
                 mark: None,
-                label: format!("{} Waived", tally.waived),
+                count: tally.waived,
+                words: ["Waived"; 2],
                 on: view.waived,
             });
             switches.push(Switch::Waived);
@@ -183,26 +196,30 @@ impl Controls {
 
     /// How wide the strip's line is with every control standing on it.
     fn line_width(&self) -> f32 {
-        let gaps = if self.toggles.is_empty() { 2.0 } else { 3.0 };
-        self.toggles_width + 2.0 * self.choice_width + self.field_width + CONTROL_GAP * gaps
+        self.toggles_width + 2.0 * self.choice_width + self.field_width + CONTROL_GAP * 3.0
     }
 }
 
 /// Draw the strip, editing the reading position it is drawn from: every
-/// control on one line where they all fit whole, else the toggles and choices
-/// in one Filters menu beside the text filter.
+/// control on one line where they all fit whole, else the choices, and where
+/// it takes that the toggles, in one Filters menu beside the text filter.
 pub(super) fn filter_strip(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally) {
     let controls = Controls::measure(ui, view, tally);
-    let fits = controls.line_width() <= ui.available_width();
+    let room = ui.available_width();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = CONTROL_GAP;
-        if fits {
+        if controls.line_width() <= room {
             toggles(ui, view, &controls);
             producer_select(ui, view, tally, &controls);
             text_filter(ui, view, controls.field_width);
             grouping_select(ui, view, &controls);
         } else {
-            filters_menu(ui, view, tally, &controls);
+            let folded = filters_button().measured_width(ui) + controls.field_width + CONTROL_GAP;
+            let toggles_stand = controls.toggles_width + CONTROL_GAP + folded <= room;
+            if toggles_stand {
+                toggles(ui, view, &controls);
+            }
+            filters_menu(ui, view, tally, &controls, !toggles_stand);
             text_filter(ui, view, controls.field_width);
         }
     });
@@ -211,17 +228,6 @@ pub(super) fn filter_strip(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally) 
 fn toggles(ui: &mut Ui, view: &mut ProblemsView, controls: &Controls) {
     if let Some(pressed) = toggle_group(ui, "workbench.problems.severity", &controls.toggles) {
         controls.switches[pressed].flip(view);
-    }
-}
-
-/// What a toggle calls `count` findings at `level`: "1 Error", "2 Errors".
-fn severity_word(level: DiagnosticLevel, count: usize) -> &'static str {
-    match (level, count) {
-        (_, 1) => level.display_name(),
-        (DiagnosticLevel::Error, _) => "Errors",
-        (DiagnosticLevel::Warning, _) => "Warnings",
-        (DiagnosticLevel::Hint, _) => "Hints",
-        (DiagnosticLevel::Critical | DiagnosticLevel::Info, _) => level.display_name(),
     }
 }
 
@@ -283,21 +289,30 @@ fn text_filter(ui: &mut Ui, view: &mut ProblemsView, width: f32) {
     });
 }
 
-/// The strip folded into one menu: the toggles on a line of their own, then
-/// the producer and the grouping, each a submenu of its choices. It stays
-/// open while the reader works through it, as the line does, and closes on a
-/// press outside it.
-///
-/// Its button is the kit's compact menu button, printing in the chips' face,
-/// so the folded line is as tall and as set as the whole one.
-fn filters_menu(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally, controls: &Controls) {
-    let button = Button::new(FILTERS).compact().menu().mono().show(ui);
+/// The menu's button: the kit's compact menu button, printing in the chips'
+/// face, so the folded line is as tall and as set as the whole one.
+fn filters_button() -> Button<'static> {
+    Button::new(FILTERS).compact().menu().mono()
+}
+
+/// The menu the strip folds into: the toggles on a line of their own where
+/// it has them (`with_toggles`), then the producer and the grouping, each a
+/// submenu of its choices. It stays open while the reader works through it,
+/// as the line does, and closes on a press outside it.
+fn filters_menu(
+    ui: &mut Ui,
+    view: &mut ProblemsView,
+    tally: &Tally,
+    controls: &Controls,
+    with_toggles: bool,
+) {
+    let button = filters_button().show(ui);
     // The popup hands its close behaviour and the kit's menu style on to
     // every submenu inside it.
     let _ = crate::ui::widgets::menu_popup(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            if !controls.toggles.is_empty() {
+            if with_toggles {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = CONTROL_GAP;
                     toggles(ui, view, controls);
@@ -427,6 +442,66 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    /// The strip over `tally`, pressed at the middle of the control printing
+    /// `label`; what the press left of the reading position.
+    fn pressed(tally: &Tally, label: &str) -> ProblemsView {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        let mut view = ProblemsView::default();
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_headless(input, |ui| filter_strip(ui, &mut view, tally))
+        };
+        for _ in 0..2 {
+            pass(Vec::new());
+        }
+        let output = pass(Vec::new());
+        let pos = (output.shapes.iter())
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} is not on the line"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pass(vec![egui::Event::PointerMoved(pos), button(true)]);
+        pass(vec![button(false)]);
+        view
+    }
+
+    /// Errors, warnings and info stand whether or not there are any, and one
+    /// with none looks off already: pressing it does not hide the next one.
+    #[test]
+    fn a_count_of_none_stands_and_a_press_on_it_hides_nothing() {
+        let none = Tally::of([0; 5], 0, Vec::new());
+        for (level, label) in [
+            (DiagnosticLevel::Error, "0 Errors"),
+            (DiagnosticLevel::Warning, "0 Warnings"),
+            (DiagnosticLevel::Info, "0 Info"),
+        ] {
+            assert!(pressed(&none, label).severities.lists(level), "{label}");
+        }
+        let one = Tally::of([0, 1, 0, 0, 0], 0, Vec::new());
+        assert!(
+            !pressed(&one, "1 Error")
+                .severities
+                .lists(DiagnosticLevel::Error)
+        );
     }
 
     /// Every control on the line prints whole: a choice is as wide as its
