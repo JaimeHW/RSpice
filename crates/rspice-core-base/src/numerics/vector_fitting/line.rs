@@ -95,28 +95,39 @@ impl LineModel {
         self.through.at(x) * Complex64::from_polar(1.0, -x * self.delay)
     }
 
-    /// Whether this model is worth more poles than `other`: a wider band, or
-    /// a quarter less error.
+    /// Whether this model is worth more poles than `other`: it reaches
+    /// further into the band where signals live, or it has a tenth less
+    /// error there in what passes the line, or as little of that and a
+    /// tenth less in the line's own reflection. An error within the one
+    /// aimed for is none.
     fn better_than(&self, other: &Self) -> bool {
-        self.report.band > 1.2 * other.report.band
-            || (self.report.band >= other.report.band
-                && self.report.worst() < 0.75 * other.report.worst())
+        let [reach, before] = [self, other].map(|model| model.report.band.min(SIGNALS));
+        let excess = |error: f64| error.max(1.0);
+        let [across, across_before] = [self, other].map(|model| excess(model.report.across));
+        let [near, near_before] = [self, other].map(|model| excess(model.report.near));
+        reach > 1.2 * before
+            || (reach >= before
+                && (across < 0.9 * across_before
+                    || (across <= across_before && near < 0.9 * near_before)))
     }
 
-    /// Within the error aimed for, over the whole band.
-    fn serves(&self) -> bool {
-        self.report.band >= 1.0 && self.report.worst() <= 1.0
+    /// Whether what passes the line is within the error aimed for wherever
+    /// signals live.
+    fn passes(&self) -> bool {
+        self.report.band >= SIGNALS && self.report.across <= 1.0
     }
 }
 
 /// How close a line's model comes to its formulas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineReport {
-    /// The largest error of the line's own reflection referred to `R`, as a
-    /// multiple of the error aimed for ([`tolerance`]).
+    /// The largest error of the line's own reflection referred to `R`, in a
+    /// third of the band, as a multiple of the one aimed for: what half a
+    /// hundredth of the impedance makes, or a thousandth.
     pub near: f64,
-    /// The same of what passes the line, whose phase may be off by a
-    /// thousandth of itself more.
+    /// The same of what passes the line, by its size and by its phase. Two
+    /// hundredths of the loss and three thousandths of the phase are aimed
+    /// for, or a hundredth of a decibel's share where that is more.
     pub across: f64,
     /// The share of the band the model follows; above it the line only stays
     /// passive.
@@ -127,25 +138,65 @@ pub struct LineReport {
 
 impl LineReport {
     /// The larger of the two errors.
-    pub fn worst(&self) -> f64 {
+    fn worst(&self) -> f64 {
         self.near.max(self.across)
+    }
+
+    /// How far the model of a line may be from the formulas at a sample `x`
+    /// where the line has this `loss` and `phase`: in the line's own
+    /// reflection, and in what passes it. `None` where the model does not
+    /// follow the line.
+    pub fn errors(&self, x: f64, loss: f64, phase: f64) -> Option<[f64; 2]> {
+        if x > self.band {
+            return None;
+        }
+        if x > SIGNALS {
+            return Some([self.largest_error; 2]);
+        }
+        let aims = Aims::new(x, loss, phase);
+        // The model over the formulas is e to the two errors.
+        let size = (-loss).exp();
+        let ratio = self.across * aims.size.hypot(aims.turn) / size;
+        Some([self.near * aims.near, size * ratio.exp_m1()])
     }
 }
 
-/// The error aimed for at `x`: a thousandth at low frequency, and two
-/// hundredths more at the top of the band, where the formulas themselves are
-/// no better.
-pub fn tolerance(x: f64) -> f64 {
-    0.001 + 0.02 * x * x
+/// The errors aimed for at a frequency.
+#[derive(Debug, Clone, Copy)]
+struct Aims {
+    /// In the line's own reflection. The formulas' impedance is good to about
+    /// a hundredth, which is a reflection of half that at each end.
+    near: f64,
+    /// In the size and in the phase of what passes the line.
+    size: f64,
+    turn: f64,
 }
 
-/// Half the points spread by ratio and half evenly, up to the band's top.
+impl Aims {
+    /// For a line of this `loss` and `phase` at `x`.
+    fn new(x: f64, loss: f64, phase: f64) -> Self {
+        let h = Complex64::from_polar((-loss).exp(), -phase);
+        let looser = (x / SIGNALS).max(1.0).powi(2);
+        let phase = phase * (LOW / x).max(1.0);
+        let [size, turn] = [0.02 * loss, 0.003 * phase]
+            .map(|share| (share.max(HUNDREDTH_DB) * h.norm() * looser).max(LEAST_ERROR));
+        Self {
+            near: (0.005 * (1.0 - h * h).norm()).max(0.001) * looser,
+            size,
+            turn,
+        }
+    }
+}
+
+/// Points spread by ratio up to the band's top, and evenly, three times as
+/// close where signals live as above.
 pub fn sample_points() -> Vec<f64> {
-    const HALF: usize = 90;
+    const PART: usize = 90;
     const LOWEST: f64 = 1e-5;
-    let mut points: Vec<f64> = (0..HALF)
-        .map(|i| LOWEST.powf(1.0 - i as f64 / (HALF - 1) as f64))
-        .chain((1..HALF).map(|i| i as f64 / HALF as f64))
+    let mut points: Vec<f64> = (0..PART)
+        .map(|i| LOWEST.powf(1.0 - i as f64 / (PART - 1) as f64))
+        .chain((1..=PART).map(|i| SIGNALS * i as f64 / PART as f64))
+        .chain((PART / 3 + 1..PART).map(|i| i as f64 / PART as f64))
         .collect();
     points.sort_by(f64::total_cmp);
     points.dedup_by(|a, b| (*a - *b).abs() < 1e-3 * *b);
@@ -158,6 +209,31 @@ fn points_past_the_band() -> impl Iterator<Item = f64> {
         .map(|i| 1.04 + 0.033 * f64::from(i))
         .chain((0..18).map(|i| 2.3 * 1.1_f64.powi(i)))
 }
+
+/// Where signals live, a third of the band: 10 GHz on a substrate of 1 mm.
+/// Up to there a model is held to what the formulas' authors claim, and
+/// above it to less and less.
+const SIGNALS: f64 = 1.0 / 3.0;
+
+/// Below this, 1 GHz on that substrate, a phase may be off by as much as it
+/// may be here.
+///
+/// The published formulas give a substrate one loss tangent at every
+/// frequency and leave out what that does to its permittivity. In a causal
+/// material the two go together (Kramers and Kronig): a constant `tan δ`
+/// comes with a permittivity that falls by `(2/π)·tan δ` of itself for each
+/// factor `e` of the frequency. For FR4's 0.02 that is near 3 % of a line's
+/// delay between 0.1 and 10 GHz. A model in time is causal, whatever it is
+/// fitted to, so it follows the delay where most of a signal is, and is later
+/// than the formulas below. There it is the better physics, and AC is what
+/// was published.
+const LOW: f64 = SIGNALS / 10.0;
+
+/// An error in a wave that is never looked at.
+const LEAST_ERROR: f64 = 3e-4;
+
+/// A hundredth of a decibel, as a share of a wave.
+const HUNDREDTH_DB: f64 = 0.00115;
 
 /// The weight of a sample past the band.
 const PAST_WEIGHT: f64 = 1.0;
@@ -178,6 +254,11 @@ const REFLECTION_BOUNDS: [f64; 3] = [0.15, 0.3, 0.6];
 
 /// The phase, in radians, that each pole of the propagation factor follows.
 const PHASE_PER_POLE: f64 = 2.2;
+
+/// What a residue costs in the search, over what its pole's part of the
+/// filter weighs: too little to move an error, and enough that many poles
+/// close together do not make large parts that cancel.
+const DAMPING: f64 = 1e-5;
 
 /// How far inside its limit a model is kept, over the frequency squared near
 /// DC, where a line passes everything.
@@ -200,32 +281,50 @@ pub fn fit_line(samples: &LineSamples<'_>, abort: &dyn AbortSignal) -> Result<Li
         &[16, 24, 32, 48]
     };
     let reflections = line.reflections(abort)?;
+    let least_near = reflections
+        .iter()
+        .map(|reflection| line.reflection_error(reflection, line.x.len()))
+        .fold(f64::INFINITY, f64::min);
     let mut best: Option<LineModel> = None;
     for &order in orders {
         poll(abort)?;
         let Some(model) = line.model(order, &reflections, abort)? else {
             continue;
         };
-        // More poles are worth their states only for a clear gain.
-        if best.as_ref().is_some_and(|best| !model.better_than(best)) {
-            break;
-        }
-        let serves = model.serves();
-        best = Some(model);
-        if serves {
-            break;
+        // More poles are worth their states only for a clear gain, which one
+        // order may miss and a later one make.
+        let gains =
+            |best: &LineModel| model.better_than(best) || (model.passes() && !best.passes());
+        if best.as_ref().is_none_or(gains) {
+            let serves = model.passes() && model.report.near <= (1.2 * least_near).max(1.0);
+            best = Some(model);
+            if serves {
+                break;
+            }
         }
     }
     best.ok_or_else(|| FitError::Shape("no passive model of the line was found".into()))
 }
 
+/// What a model follows of a line, and the delay taken out of it.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    /// The number of samples from DC up, and the share of the band they are.
+    followed: usize,
+    band: f64,
+    delay: f64,
+}
+
 struct Line {
     x: Vec<f64>,
     reflection: Vec<f64>,
+    loss: Vec<f64>,
     phase: Vec<f64>,
     /// `e^{-γl}`.
     propagation: Vec<Complex64>,
-    /// Whether each sample is more than the tolerance has to notice.
+    /// The errors aimed for at each sample.
+    aims: Vec<Aims>,
+    /// Whether a wave that passes the line is large enough to be followed.
     live: Vec<bool>,
     /// The least delay over the band, in units of `1/ω₀`.
     delay: f64,
@@ -250,10 +349,14 @@ impl Line {
             .zip(samples.phase)
             .map(|(&loss, &phase)| Complex64::from_polar((-loss).exp(), -phase))
             .collect();
-        let live = x
+        let aims = x
             .iter()
-            .zip(&propagation)
-            .map(|(&x, h)| h.norm() > 2.0 * tolerance(x))
+            .zip(samples.loss.iter().zip(samples.phase))
+            .map(|(&x, (&loss, &phase))| Aims::new(x, loss, phase))
+            .collect();
+        let live = propagation
+            .iter()
+            .map(|h| h.norm() > 2.0 * LEAST_ERROR)
             .collect();
         let delay = x
             .iter()
@@ -263,8 +366,10 @@ impl Line {
         Ok(Self {
             x,
             reflection: samples.reflection.to_vec(),
+            loss: samples.loss.to_vec(),
             phase: samples.phase.to_vec(),
             propagation,
+            aims,
             live,
             delay,
         })
@@ -294,15 +399,6 @@ impl Line {
                 largest_error: 0.0,
             },
         })
-    }
-
-    /// The phase error aimed for in the propagation factor at sample `i`, as
-    /// a value: the tolerance, or three times the line's phase of it where
-    /// that is less, and a thousandth of the phase.
-    fn phase_tolerance(&self, i: usize) -> f64 {
-        let phase = self.phase[i];
-        tolerance(self.x[i]) * (3.0 * phase).min(1.0)
-            + 0.001 * phase.min(30.0) * self.propagation[i].norm()
     }
 
     /// The best passive model with `order` poles in its propagation factor
@@ -352,11 +448,12 @@ impl Line {
             }
         };
         let mut target = Target::new(1.0);
+        target.by_ratio = true;
         for (i, &x) in self.x.iter().enumerate() {
             if i < followed {
                 let turned = self.propagation[i] * Complex64::from_polar(1.0, x * delay);
-                let weights = [1.0 / tolerance(x), 1.0 / self.phase_tolerance(i)];
-                target.push(x, turned, weights);
+                let Aims { size, turn, .. } = self.aims[i];
+                target.push(x, turned, [1.0 / size, 1.0 / turn]);
             } else {
                 target.push(x, nothing, [PAST_WEIGHT; 2]);
             }
@@ -365,9 +462,47 @@ impl Line {
             target.push(x, past(x), [PAST_WEIGHT; 2]);
         }
         let start = self.x[top].max(2.0 / turn.max(1e-9));
-        let poles = target.poles(starting_poles(order, start), abort)?;
-        let grid = grid(&[&poles, &REFLECTION_POLES]);
-        let through = Bounded::new(&target, &poles, &grid, abort)?;
+        let span = Span {
+            followed,
+            band,
+            delay,
+        };
+        let poles = target.poles(starting_poles(order, start), &target.weights, abort)?;
+        let Some(first) = self.on_poles(&poles, &target, span, reflections, abort)? else {
+            return Ok(None);
+        };
+        if first.report.across <= 1.0 {
+            return Ok(Some(first));
+        }
+        // Poles are placed by the sum of all errors. Where the largest is
+        // still too large they are placed again, with more regard for the
+        // samples it was large at.
+        let weights = target.raised(&target.weights, &target.errors(&first.through));
+        let poles = target.poles(poles, &weights, abort)?;
+        let reflection = std::slice::from_ref(&first.reflection);
+        let second = self.on_poles(&poles, &target, span, reflection, abort)?;
+        Ok(second
+            .filter(|second| second.report.across < first.report.across)
+            .or(Some(first)))
+    }
+
+    /// The best passive model with these `poles` in its propagation factor and
+    /// one of `reflections` at its ends.
+    fn on_poles(
+        &self,
+        poles: &[Pole],
+        target: &Target,
+        span: Span,
+        reflections: &[Filter],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<LineModel>, FitError> {
+        let Span {
+            followed,
+            band,
+            delay,
+        } = span;
+        let grid = grid(&[poles, &REFLECTION_POLES]);
+        let through = Bounded::new(target, poles, &grid, abort)?;
         let model = |reflection: &Filter, rounds: usize| -> Result<Option<LineModel>, FitError> {
             let discs = |x: f64| passive_discs(reflection.at(x), x * delay);
             let Some(filter) = through.closest(&discs, rounds, abort)? else {
@@ -406,26 +541,29 @@ impl Line {
         let Some(first) = best else {
             return Ok(None);
         };
-        if first.report.worst() <= 1.0 {
+        if first.report.across <= 1.0 {
             return Ok(Some(first));
         }
-        const ROUNDS: usize = 3;
+        const ROUNDS: usize = 6;
         let last = model(&first.reflection, ROUNDS)?;
         Ok(last
-            .filter(|last| last.report.worst() < first.report.worst())
+            .filter(|last| last.report.across < first.report.across)
             .or(Some(first)))
     }
 
-    /// The largest error, as a multiple of the tolerance, of the line's own
-    /// reflection with an end's reflection modelled by `reflection` and
+    /// The largest error, as a multiple of the one aimed for, of the line's
+    /// own reflection with an end's reflection modelled by `reflection` and
     /// nothing else.
     fn reflection_error(&self, reflection: &Filter, followed: usize) -> f64 {
         let error = |i: usize| {
             let (x, h) = (self.x[i], self.propagation[i]);
             let exact = scattering(Complex64::new(self.reflection[i], 0.0), h);
-            (exact.0 - scattering(reflection.at(x), h).0).norm() / tolerance(x)
+            (exact.0 - scattering(reflection.at(x), h).0).norm() / self.aims[i].near
         };
-        (0..followed).map(error).fold(0.0, f64::max)
+        (0..followed)
+            .take_while(|&i| self.x[i] <= SIGNALS)
+            .map(error)
+            .fold(0.0, f64::max)
     }
 
     /// The reflections worth trying, the simplest first.
@@ -449,10 +587,13 @@ impl Line {
         for (i, &x) in self.x.iter().enumerate() {
             let h = self.propagation[i];
             // A short line's reflections from its two ends nearly cancel.
-            let shown = (1.0 - h * h).norm().clamp(0.02, 1.0) / tolerance(x);
-            // Its imaginary part costs the propagation factor twice.
+            let aims = self.aims[i];
+            let shown = (1.0 - h * h).norm().clamp(0.02, 1.0) / aims.near;
+            // Its imaginary part costs the propagation factor twice, which
+            // has its own loss and the error it may have to give.
+            let room = self.loss[i] + aims.size / h.norm().max(f64::MIN_POSITIVE);
             let value = Complex64::new(self.reflection[i], 0.0);
-            target.push(x, value, [shown, 1.5 * shown]);
+            target.push(x, value, [shown, shown.max(2.0 / room)]);
         }
         let grid = grid(&[&REFLECTION_POLES]);
         let discs = |_: f64| [Disc::around_zero(bound, 0.0); 2];
@@ -468,14 +609,18 @@ impl Line {
             let exact = scattering(Complex64::new(self.reflection[i], 0.0), self.propagation[i]);
             let fitted = scattering(model.reflection.at(x), model.propagation(x));
             let near = (exact.0 - fitted.0).norm();
-            let across = exact.1 - fitted.1;
-            let turned = across * exact.1.conj() / exact.1.norm().max(f64::MIN_POSITIVE);
-            report.largest_error = report.largest_error.max(near).max(across.norm());
-            report.near = report.near.max(near / tolerance(x));
+            let across = (exact.1 - fitted.1).norm();
+            report.largest_error = report.largest_error.max(near).max(across);
+            if x > SIGNALS {
+                continue;
+            }
+            let aims = self.aims[i];
+            report.near = report.near.max(near / aims.near);
+            let error = Around::ratio(fitted.1, exact.1).error(fitted.1, exact.1);
             report.across = report
                 .across
-                .max(turned.re.abs() / tolerance(x))
-                .max(turned.im.abs() / self.phase_tolerance(i));
+                .max(error[0].abs() / aims.size)
+                .max(error[1].abs() / aims.turn);
         }
         report
     }
@@ -504,13 +649,19 @@ pub fn fit_reflection(
             "the reflection is not a number at every frequency".into(),
         ));
     }
+    // A hundredth of what the one-port does, which is how far its reflection
+    // is from an open circuit's.
+    let aim = |x: f64, value: Complex64| {
+        let looser = (x / SIGNALS).max(1.0).powi(2);
+        (0.01 * (1.0 - value).norm()).max(LEAST_ERROR) * looser
+    };
     let mut target = Target::new(1.0);
     for (&x, &value) in x.iter().zip(values) {
-        target.push(x, value, [1.0 / tolerance(x); 2]);
+        target.push(x, value, [1.0 / aim(x, value); 2]);
     }
     let mut best: Option<(Filter, f64, f64)> = None;
     for order in [1, 2, 3, 4, 6] {
-        let poles = target.poles(starting_poles(order, 1.0), abort)?;
+        let poles = target.poles(starting_poles(order, 1.0), &target.weights, abort)?;
         let grid = grid(&[&poles]);
         let discs = |_: f64| [Disc::around_zero(1.0, 1.0); 2];
         let bounded = Bounded::new(&target, &poles, &grid, abort)?;
@@ -518,10 +669,10 @@ pub fn fit_reflection(
             continue;
         };
         let (mut worst, mut largest) = (0.0_f64, 0.0_f64);
-        for (&x, value) in x.iter().zip(values) {
+        for (&x, &value) in x.iter().zip(values) {
             let error = (filter.at(x) - value).norm();
             largest = largest.max(error);
-            worst = worst.max(error / tolerance(x));
+            worst = worst.max(error / aim(x, value));
         }
         if best.as_ref().is_some_and(|best| worst > 0.75 * best.2) {
             break;
@@ -652,6 +803,72 @@ fn passive_discs(g: Complex64, turn: f64) -> [Disc; 2] {
     })
 }
 
+/// How the error of a value is told apart into one of its size and one of its
+/// phase, both in the size of the value wanted: by the logarithm of the
+/// ratio, linear around the value `at`. An error that turns a wave by some
+/// tenths of a radian, which is little for a line of many turns, is no error
+/// of its size.
+#[derive(Clone, Copy)]
+struct Around {
+    /// The unit value along `at`, conjugated.
+    along: Complex64,
+    /// The errors left where the value is `at`, and the size of `at`.
+    left: [f64; 2],
+    size: f64,
+}
+
+impl Around {
+    /// Around the value wanted itself.
+    fn wanted(wanted: Complex64) -> Self {
+        let size = wanted.norm();
+        let along = if size > 0.0 {
+            wanted.conj() / size
+        } else {
+            Complex64::new(1.0, 0.0)
+        };
+        Self {
+            along,
+            left: [0.0; 2],
+            size,
+        }
+    }
+
+    /// Around the value `at` that stands for `wanted`, where the two are near
+    /// enough for a ratio to say how near.
+    fn ratio(at: Complex64, wanted: Complex64) -> Self {
+        let (size, wanted_size) = (at.norm(), wanted.norm());
+        let comparable = wanted_size > 10.0 * LEAST_ERROR
+            && size < 2.0 * wanted_size
+            && wanted_size < 2.0 * size;
+        if !comparable {
+            return Self::wanted(wanted);
+        }
+        let turn = (at * wanted.conj()).arg();
+        if turn.abs() > 1.0 {
+            return Self::wanted(wanted);
+        }
+        Self {
+            along: at.conj() / size,
+            left: [wanted_size * (size / wanted_size).ln(), wanted_size * turn],
+            size,
+        }
+    }
+
+    /// The errors of `value` in size and in phase.
+    fn error(&self, value: Complex64, wanted: Complex64) -> [f64; 2] {
+        let turned = value * self.along;
+        let scale = if self.size > 0.0 {
+            wanted.norm() / self.size
+        } else {
+            1.0
+        };
+        [
+            self.left[0] + (turned.re - self.size) * scale,
+            self.left[1] + turned.im * scale,
+        ]
+    }
+}
+
 /// Samples to be followed by a filter whose DC value is given.
 struct Target {
     x: Vec<f64>,
@@ -660,6 +877,8 @@ struct Target {
     /// size, and of one across it, which turns it.
     weights: Vec<[f64; 2]>,
     dc: f64,
+    /// Whether errors are told by the ratio to the value wanted.
+    by_ratio: bool,
 }
 
 impl Target {
@@ -669,6 +888,7 @@ impl Target {
             values: Vec::new(),
             weights: Vec::new(),
             dc,
+            by_ratio: false,
         }
     }
 
@@ -678,22 +898,17 @@ impl Target {
         self.weights.push(weights);
     }
 
-    /// The unit value an error at sample `i` is measured along, conjugated.
-    fn along(&self, i: usize) -> Complex64 {
-        let size = self.values[i].norm();
-        if size > 0.0 {
-            self.values[i].conj() / size
-        } else {
-            Complex64::new(1.0, 0.0)
-        }
-    }
-
     /// Relocate `poles` to where these samples want them, as
     /// `Problem::relocate` does for a matrix, with the DC value held.
-    fn poles(&self, mut poles: Vec<Pole>, abort: &dyn AbortSignal) -> Result<Vec<Pole>, FitError> {
+    fn poles(
+        &self,
+        mut poles: Vec<Pole>,
+        weights: &[[f64; 2]],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Pole>, FitError> {
         const ROUNDS: usize = 6;
         for _ in 0..ROUNDS {
-            let next = self.relocated(&poles, abort)?;
+            let next = self.relocated(&poles, weights, abort)?;
             let settled = super::pole_change(&poles, &next) < 0.01;
             poles = next;
             if settled {
@@ -703,7 +918,59 @@ impl Target {
         Ok(poles)
     }
 
-    fn relocated(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Vec<Pole>, FitError> {
+    /// Each sample's error in `filter`, as a multiple of the one its weights
+    /// ask for.
+    fn errors(&self, filter: &Filter) -> Vec<f64> {
+        (0..self.x.len())
+            .map(|i| self.error(i, filter.at(self.x[i])).0)
+            .collect()
+    }
+
+    /// The error of `value` at sample `i`, and what it was taken around.
+    fn error(&self, i: usize, value: Complex64) -> (f64, Around) {
+        let wanted = self.values[i];
+        let around = if self.by_ratio {
+            Around::ratio(value, wanted)
+        } else {
+            Around::wanted(wanted)
+        };
+        let [size, turn] = around.error(value, wanted);
+        let [on_size, on_turn] = self.weights[i];
+        ((size * on_size).abs().max((turn * on_turn).abs()), around)
+    }
+
+    /// `weights` raised where `errors` are largest (Lawson), and as large
+    /// together as the target's own.
+    fn raised(&self, weights: &[[f64; 2]], errors: &[f64]) -> Vec<[f64; 2]> {
+        let worst = errors.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
+        let raised: Vec<[f64; 2]> = weights
+            .iter()
+            .zip(errors)
+            .map(|(weight, error)| {
+                let raise = (error / worst).max(0.05).sqrt();
+                weight.map(|w| w * raise)
+            })
+            .collect();
+        let size = |weights: &[[f64; 2]]| {
+            weights
+                .iter()
+                .map(|w| w[0] * w[0] + w[1] * w[1])
+                .sum::<f64>()
+                .sqrt()
+        };
+        let scale = size(&self.weights) / size(&raised);
+        raised
+            .into_iter()
+            .map(|weight| weight.map(|w| w * scale))
+            .collect()
+    }
+
+    fn relocated(
+        &self,
+        poles: &[Pole],
+        weights: &[[f64; 2]],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Pole>, FitError> {
         let order = basis::order(poles);
         let count = self.x.len();
         let rows = rows_from_dc(poles, &self.x);
@@ -712,8 +979,8 @@ impl Target {
         let mut a = Matrix::zeros(2 * count, 2 * order + 1);
         let (mut energy, mut sums) = (0.0, vec![0.0; order]);
         for i in 0..count {
-            let [size, turn] = self.weights[i];
-            let along = self.along(i);
+            let [size, turn] = weights[i];
+            let along = Around::wanted(self.values[i]).along;
             let mut put = |column: usize, value: Complex64| {
                 let value = value * along;
                 a.set(i, column, size * value.re);
@@ -761,12 +1028,12 @@ impl Target {
     }
 }
 
-/// A pole no closer to the axis than a two-hundredth of its size: nothing in
-/// a line rings longer.
+/// A pole no closer to the axis than a fiftieth of its size: nothing in a
+/// line rings longer, and nothing hides between the samples.
 fn damped(pole: Pole) -> Pole {
     match pole {
         Pole::Real(a) => Pole::Real(a.min(-1e-7)),
-        Pole::Pair(a) => Pole::Pair(Complex64::new(a.re.min(-0.005 * a.im), a.im)),
+        Pole::Pair(a) => Pole::Pair(Complex64::new(a.re.min(-0.02 * a.im), a.im)),
     }
 }
 
@@ -854,46 +1121,40 @@ impl<'a> Bounded<'a> {
         abort: &dyn AbortSignal,
     ) -> Result<Option<Filter>, FitError> {
         let on_grid: Vec<[Disc; 2]> = self.grid.iter().map(|&x| limits(x)).collect();
-        let given = &self.target.weights;
-        let size = |weights: &[[f64; 2]]| {
-            weights
-                .iter()
-                .map(|w| w[0] * w[0] + w[1] * w[1])
-                .sum::<f64>()
-                .sqrt()
-        };
-        let mut weights = given.clone();
+        let mut weights = self.target.weights.clone();
+        let mut around: Vec<Around> = self
+            .target
+            .values
+            .iter()
+            .map(|&v| Around::wanted(v))
+            .collect();
         let mut cuts: Vec<Cut> = Vec::new();
         let mut best: Option<(f64, Vec<f64>)> = None;
         for round in 0..=rounds {
-            let Some(c) = self.within(&weights, (limits, &on_grid), &mut cuts, abort)? else {
+            let Some(c) = self.within((&weights, &around), (limits, &on_grid), &mut cuts, abort)?
+            else {
                 break;
             };
-            let errors: Vec<f64> = (0..given.len())
-                .map(|i| {
+            let errors: Vec<f64> = around
+                .iter_mut()
+                .enumerate()
+                .map(|(i, around)| {
                     let value = self.target.dc + value(&self.rows, self.order, i, &c);
-                    let error = (value - self.target.values[i]) * self.target.along(i);
-                    (error.re * given[i][0])
-                        .abs()
-                        .max((error.im * given[i][1]).abs())
+                    let (error, at) = self.target.error(i, value);
+                    *around = at;
+                    error
                 })
                 .collect();
             let worst = errors.iter().copied().fold(0.0, f64::max);
             if best.as_ref().is_none_or(|best| worst < best.0) {
                 best = Some((worst, c));
             }
-            if worst < 0.5 {
+            // Between the samples an error is a little larger.
+            if worst < 0.9 {
                 break;
             }
             if round < rounds {
-                for (weight, error) in weights.iter_mut().zip(&errors) {
-                    let raise = (error / worst).max(0.05).sqrt();
-                    *weight = weight.map(|w| w * raise);
-                }
-                let scale = size(given) / size(&weights);
-                for weight in &mut weights {
-                    *weight = weight.map(|w| w * scale);
-                }
+                weights = self.target.raised(&weights, &errors);
             }
         }
         let at_dc = values_at_dc(self.poles);
@@ -905,11 +1166,11 @@ impl<'a> Bounded<'a> {
     }
 
     /// The least-squares coefficients within `limits`, whose second part is
-    /// their values on the grid, under `weights`, with the half planes that
-    /// took added to `cuts`.
+    /// their values on the grid, under `weights`, with each error taken
+    /// `around` a value, and with the half planes that took added to `cuts`.
     fn within(
         &self,
-        weights: &[[f64; 2]],
+        (weights, around): (&[[f64; 2]], &[Around]),
         limits: (Limits<'_>, &[[Disc; 2]]),
         cuts: &mut Vec<Cut>,
         abort: &dyn AbortSignal,
@@ -918,19 +1179,26 @@ impl<'a> Bounded<'a> {
         let mut a = Matrix::zeros(2 * count + n, n);
         let mut b = Matrix::zeros(2 * count + n, 1);
         for (i, [size, turn]) in weights.iter().enumerate() {
-            let along = self.target.along(i);
+            let wanted = self.target.values[i];
+            // The errors are linear in the coefficients: what they are at
+            // none, and what each adds.
+            let at_none = around[i].error(Complex64::new(self.target.dc, 0.0), wanted);
+            let scale = if around[i].size > 0.0 {
+                wanted.norm() / around[i].size
+            } else {
+                1.0
+            };
             for k in 0..n {
-                let phi = self.rows[i * n + k] * along;
+                let phi = self.rows[i * n + k] * around[i].along * scale;
                 a.set(i, k, size * phi.re);
                 a.set(count + i, k, turn * phi.im);
             }
-            let away = (self.target.values[i] - self.target.dc) * along;
-            b.set(i, 0, size * away.re);
-            b.set(count + i, 0, turn * away.im);
+            b.set(i, 0, -size * at_none[0]);
+            b.set(count + i, 0, -turn * at_none[1]);
         }
         for k in 0..n {
             let size = norm(a.column(k)).max(f64::MIN_POSITIVE);
-            a.set(2 * count + k, k, super::RESIDUE_DAMPING * size);
+            a.set(2 * count + k, k, DAMPING * size);
         }
         dense::householder(&mut a, Some(&mut b), abort)?;
         // In y = R·c the distance to the least-squares answer is |y - y₀|.
@@ -998,9 +1266,22 @@ impl<'a> Bounded<'a> {
                 .collect();
             for i in 0..count {
                 let (before, after) = (i.saturating_sub(1), (i + 1).min(count - 1));
-                let bend = 2.0 * over[i] - over[before] - over[after];
-                // Between grid points a parabola rises an eighth of its bend.
-                if over[i] < over[before] || over[i] < over[after] || over[i] < -0.5 * bend {
+                if over[i] < over[before] || over[i] < over[after] {
+                    continue;
+                }
+                // How far a parabola through the three rises between them,
+                // four times over for a peak sharper than one. The points
+                // are not evenly spread.
+                let [below, above] = [before, after].map(|k| (self.grid[i] - self.grid[k]).abs());
+                let fall = |k: usize, step: f64| {
+                    if step > 0.0 {
+                        (over[i] - over[k]) / step
+                    } else {
+                        0.0
+                    }
+                };
+                let bend = (fall(before, below) + fall(after, above)) / (below + above);
+                if over[i] < -bend * below.max(above).powi(2) {
                     continue;
                 }
                 let mut peak = (over[i], self.grid[i]);
@@ -1254,16 +1535,39 @@ mod tests {
         fit_line(&samples, &NoAbort).unwrap()
     }
 
+    /// The size of the parts that make `filter` at `x`, which can be larger
+    /// than their sum.
+    fn parts(filter: &Filter, x: f64) -> f64 {
+        let mut row = Vec::new();
+        basis::evaluate(&filter.poles, Complex64::new(0.0, x), &mut row);
+        let sum: f64 = row
+            .iter()
+            .zip(&filter.c)
+            .map(|(phi, c)| (phi * c).norm())
+            .sum();
+        sum + filter.d.abs()
+    }
+
     /// The largest gain of `model` over 1, seen from both ends alike and
-    /// opposed, far finer than the fit looks.
+    /// opposed, far finer than the fit looks, past what rounding makes of
+    /// the sums.
     fn gain(model: &LineModel) -> f64 {
         (0..30_000)
             .map(|i| 1e-6 * 1e10_f64.powf(f64::from(i) / 29_999.0))
-            .flat_map(|x| {
+            .map(|x| {
                 let (g, h) = (model.reflection.at(x), model.propagation(x));
-                [(g + h) / (1.0 + g * h), (g - h) / (1.0 - g * h)]
+                let gain = [(g + h) / (1.0 + g * h), (g - h) / (1.0 - g * h)]
+                    .map(|s| s.norm() - 1.0)
+                    .into_iter()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                // A sum of n parts, and the constant among them that a sum
+                // at DC gave, are each off by n roundings of the parts.
+                let rounding = |filter: &Filter| {
+                    let count = (filter.order() + 4) as f64;
+                    count * f64::EPSILON * (parts(filter, x) + parts(filter, 0.0))
+                };
+                gain - 2.0 * (rounding(&model.reflection) + rounding(&model.through))
             })
-            .map(|s| s.norm() - 1.0)
             .fold(f64::NEG_INFINITY, f64::max)
     }
 
@@ -1272,12 +1576,8 @@ mod tests {
         for (rise, loss) in [(0.0, 0.0), (0.3, 0.0), (0.3, 0.05), (-0.1, 0.3)] {
             for turn in [1e-2, 0.3, 2.0, 12.0, 60.0, 400.0] {
                 let model = fitted(&samples(rise, loss * turn, turn));
-                // What rounding leaves in the sums of a few dozen terms.
-                assert!(
-                    gain(&model) < 1e-12,
-                    "{rise} {loss} {turn}: {}",
-                    gain(&model)
-                );
+                let gain = gain(&model);
+                assert!(gain <= 0.0, "{rise} {loss} {turn}: {gain}");
             }
         }
     }
