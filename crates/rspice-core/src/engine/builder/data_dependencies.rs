@@ -8,8 +8,9 @@ use std::path::PathBuf;
 pub struct CodeModelDataFile {
     /// The flattened instance name, or the card's.
     pub instance: String,
-    /// The parameter, spelled as the model's schema spells it.
-    pub parameter: &'static str,
+    /// The parameter, spelled as the model's schema spells it. None for an
+    /// N-port, whose deck can spell it `TSTONEFILE` or `file`.
+    pub parameter: Option<&'static str>,
     /// The path the model hands the data-file loader: the instance override
     /// or the schema default, trimmed when the model trims it.
     pub path: String,
@@ -75,7 +76,7 @@ impl Engine {
             .iter()
             .map(|reference| CodeModelDataFile {
                 instance: format!(".VEC at {}", reference.origin),
-                parameter: "file",
+                parameter: Some("file"),
                 path: reference.path.clone(),
             })
             .collect();
@@ -86,7 +87,7 @@ impl Engine {
                 .into_iter()
                 .map(|(instance, path)| CodeModelDataFile {
                     instance,
-                    parameter: "file",
+                    parameter: None,
                     path: path.to_owned(),
                 }),
         );
@@ -210,7 +211,7 @@ impl Engine {
                     if !path.is_empty() {
                         files.push(CodeModelDataFile {
                             instance: element.name.clone(),
-                            parameter: input.name,
+                            parameter: Some(input.name),
                             path: path.to_owned(),
                         });
                     }

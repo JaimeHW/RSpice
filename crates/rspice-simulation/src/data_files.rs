@@ -169,7 +169,7 @@ impl PreparedDataFiles {
                     .iter()
                     .map(|path| CodeModelDataFile {
                         instance: runtime.module_name().to_owned(),
-                        parameter: "$sdf_annotate",
+                        parameter: Some("$sdf_annotate"),
                         path: path.clone(),
                     }),
             );
@@ -492,10 +492,13 @@ fn describe(named: &CodeModelDataFile) -> String {
         Some(model) => ("model", model),
         None => ("instance", named.instance.as_str()),
     };
-    format!(
-        "{kind} '{name}' reads {}=\"{}\"",
-        named.parameter, named.path
-    )
+    match named.parameter {
+        Some(parameter) => format!("{kind} '{name}' reads {parameter}=\"{}\"", named.path),
+        None => format!(
+            "{kind} '{name}' names the Touchstone file \"{}\"",
+            named.path
+        ),
+    }
 }
 
 /// The words a deck that names a data file spells: `.vec`, an N-port's
