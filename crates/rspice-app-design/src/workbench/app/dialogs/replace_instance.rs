@@ -1259,6 +1259,7 @@ fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
         SchematicReplacementError::UnsupportedInteriorConnection { .. }
             | SchematicReplacementError::SharedWireAnchor { .. }
             | SchematicReplacementError::FixedElectricalAnchor { .. }
+            | SchematicReplacementError::PinOnAnotherPin { .. }
             | SchematicReplacementError::DegenerateWire { .. }
             | SchematicReplacementError::OrthogonalRouteUnavailable { .. }
     )
@@ -2365,6 +2366,33 @@ pub(crate) mod tests {
         dialog.choose_pin(&guess, "+", "K");
         commit(&mut state);
         assert_eq!(wired_pins(&state, ids[0]), ["K", "A"]);
+    }
+
+    /// A ground symbol placed right on a pin holds the pin as a wire does: the
+    /// reader is asked which pin meets it, and a part whose pins are too far
+    /// apart to meet both is refused with what to do about it.
+    #[test]
+    fn a_ground_on_a_pin_counts_as_a_wire() {
+        let (mut state, ids) = wired_parts(&[(ComponentType::Resistor, &[])]);
+        let pins = state.model.schematic.document().components[0].terminal_positions();
+        let (_, ground) = ComponentType::Ground.terminal_offsets()[0];
+        for (_, at) in pins {
+            (state.model.schematic).add_component(ComponentType::Ground, at - ground);
+        }
+        (state.model.schematic.session.editor.selection).select_only_component(ids[0]);
+        open_with(&mut state, "primitive/diode");
+        assert_eq!(
+            row(&state, "-"),
+            Some(("Wired".to_owned(), Outcome::Chosen("K".to_owned())))
+        );
+        assert_eq!(resolved(&state).refusal, None);
+
+        (state.design.replace_instance).choose_part("primitive/npnbjt".to_owned());
+        let refusal = resolved(&state).refusal.expect("it cannot meet both");
+        assert!(
+            refusal.starts_with("Pin + of R1 stands directly on a pin of "),
+            "{refusal}"
+        );
     }
 
     /// A part that cannot run as it is placed says in one plain sentence what

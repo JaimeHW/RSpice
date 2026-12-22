@@ -608,3 +608,30 @@ fn what_is_joined_along_a_wire_goes_with_it() {
         Err(SchematicReplacementError::FixedElectricalAnchor { terminal }) if terminal == "C"
     ));
 }
+
+/// Two pins that meet with no wire are connected too: the part is replaced
+/// by one that can be placed with a pin in the same place, chosen for it like
+/// a wired one's, and not by one whose pins cannot meet both its neighbours'.
+#[test]
+fn a_pin_that_stands_on_another_parts_pin_is_not_parted_from_it() {
+    let resistors = [(1, 0), (2, 40), (3, -40)]
+        .map(|(id, x)| part(id, ComponentType::Resistor, Point::new(x, 0)));
+    let [one, two, _] = resistors.clone();
+    let pair = drawing(vec![one, two], &[]);
+    for kind in [ComponentType::Diode, ComponentType::Nmos] {
+        let (now, was) = replace(&pair, &[1], &primitive(kind)).expect("one pin can stay");
+        assert_eq!(now, was, "{kind:?}");
+    }
+    let row = drawing(resistors.into(), &[]);
+    let (now, was) = replace(&row, &[1], &primitive(ComponentType::Diode))
+        .expect("the diode's pins are as far apart as the resistor's");
+    assert_eq!(now, was);
+    assert_eq!(
+        replace(&row, &[1], &primitive(ComponentType::NpnBjt)),
+        Err(SchematicReplacementError::PinOnAnotherPin {
+            terminal: "+".to_owned(),
+            reference: "R1".to_owned(),
+            other: "R3".to_owned(),
+        })
+    );
+}

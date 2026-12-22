@@ -288,6 +288,9 @@ pub struct SchematicReplacementAuthority {
     /// restores the type a follower was drawn with before its stimulus was
     /// retyped.
     pub(super) drives_as: ComponentType,
+    /// The part's pins that stand directly on a pin of another part, each
+    /// with that part's name.
+    pub(super) touching: Vec<(String, String)>,
 }
 
 impl SchematicReplacementAuthority {
@@ -465,6 +468,13 @@ pub enum SchematicReplacementError {
     OrthogonalRouteUnavailable {
         terminal: String,
     },
+    /// The pin meets another part's pin with no wire to follow it, and would
+    /// leave it.
+    PinOnAnotherPin {
+        terminal: String,
+        reference: String,
+        other: String,
+    },
     /// It would join wires that were apart, or part ones that were joined.
     ChangesConnections {
         reference: String,
@@ -568,6 +578,16 @@ impl fmt::Display for SchematicReplacementError {
                 formatter,
                 "The wire on pin {terminal} cannot be laid square to where the pin moves to. \
                  Move the wire, then try again."
+            ),
+            Self::PinOnAnotherPin {
+                terminal,
+                reference,
+                other,
+            } => write!(
+                formatter,
+                "Pin {terminal} of {reference} stands directly on a pin of {other}, with no wire \
+                 between them. Move the two parts apart and draw a wire from pin to pin, then \
+                 try again."
             ),
             Self::ChangesConnections { reference } => write!(
                 formatter,

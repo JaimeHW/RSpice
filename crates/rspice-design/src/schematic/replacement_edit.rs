@@ -57,8 +57,17 @@ pub fn replacement_authority_with_spec(
             true,
         )?;
     }
-    terminal_placements(&source_component, source_spec.terminals())?;
+    let pins = terminal_placements(&source_component, source_spec.terminals())?;
+    let others = other_parts(document, component_id)?;
+    let touching = pins
+        .iter()
+        .filter_map(|pin| {
+            let other = (others.iter()).find(|other| other.pins.contains(&pin.world))?;
+            Some((pin.terminal.name().to_owned(), part_name(other.component)))
+        })
+        .collect();
     Ok(SchematicReplacementAuthority {
+        touching,
         component_id,
         topology_version: context.topology_version,
         drives_as: source_component.kind,
@@ -320,8 +329,10 @@ impl<'a> ReplacedPart<'a> {
         };
         let terminals = authority.source_spec.terminals();
         let source_terminals = terminal_placements(source, terminals)?;
+        let mut connected = connected_source_terminals(document, source, &source_terminals)?;
+        connected.extend(authority.touching.iter().map(|(pin, _)| normalized(pin)));
         Ok(Self {
-            connected: connected_source_terminals(document, source, &source_terminals)?,
+            connected,
             source,
             source_terminals,
             source_pins: PartPins::new(source.kind, source.library_cell.as_ref(), terminals),
@@ -491,7 +502,10 @@ fn place_replacement(
     replacement: Component,
 ) -> Result<(SchematicReplacementPreview, Vec<MovedPin>), SchematicReplacementError> {
     let ReplacementTrials {
-        document, others, ..
+        document,
+        authority,
+        others,
+        ..
     } = trials;
     let source = part.source;
     let source_terminals = &part.source_terminals;
@@ -518,6 +532,19 @@ fn place_replacement(
             to: target.world,
         })
         .collect::<Vec<_>>();
+    for (terminal, other) in &authority.touching {
+        let pin = normalized(terminal);
+        let stood = (source_terminals.iter())
+            .find(|placed| normalized(placed.terminal.name()) == pin)
+            .map(|placed| placed.world);
+        if terminal_map.get(&pin).map(|placed| placed.world) != stood {
+            return Err(SchematicReplacementError::PinOnAnotherPin {
+                terminal: terminal.clone(),
+                reference: source.name.clone(),
+                other: other.clone(),
+            });
+        }
+    }
     validate_pins_apart(others, &pins)?;
     let mut wire_result =
         build_wire_edits(document, records, source, source_terminals, &terminal_map)?;
