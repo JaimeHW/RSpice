@@ -1,0 +1,46 @@
+// Sampled second-order filter.
+//
+// The input is sampled fs times a second, and each new output is held until the
+// next sample. It moves to a new value in a thousandth of the time between two.
+//
+//              b0 + b1*z^-1 + b2*z^-2
+//     H(z) =  ------------------------ ,    z = exp(j*2*pi*f/fs)
+//               1 + a1*z^-1 + a2*z^-2
+//
+// This is the form filter design programs give for one second-order section. A
+// first-order filter leaves b2 and a2 at zero. A filter of higher order is a
+// chain of these parts at one fs, each with a tstart a little later than the
+// one before, so that it samples after its input has settled.
+//
+// The filter is stable when abs(a2) < 1 and abs(a1) < 1 + a2. The defaults are
+// a low-pass filter with a gain of 1 at zero frequency.
+//
+// In an ac analysis the response is H(z) itself. Only a transient analysis has
+// the hold of the output, which delays a signal by half a sample period more.
+
+`include "disciplines.vams"
+
+(* desc = "Sampled second-order filter" *)
+module zfilter(in, out);
+    input in;
+    output out;
+    electrical in, out;
+
+    (* desc = "Sampling frequency", units = "Hz" *)
+    parameter real fs = 1e6 from (0:inf);
+    (* desc = "Numerator coefficient of the present sample" *)
+    parameter real b0 = 0.1;
+    (* desc = "Numerator coefficient of the sample before" *)
+    parameter real b1 = 0;
+    (* desc = "Numerator coefficient of the sample two before" *)
+    parameter real b2 = 0;
+    (* desc = "Denominator coefficient of the output before" *)
+    parameter real a1 = -0.9;
+    (* desc = "Denominator coefficient of the output two before" *)
+    parameter real a2 = 0;
+    (* desc = "Time of the first sample", units = "s" *)
+    parameter real tstart = 0 from [0:inf);
+
+    analog
+        V(out) <+ zi_nd(V(in), '{b0, b1, b2}, '{1, a1, a2}, 1 / fs, 1m / fs, tstart);
+endmodule

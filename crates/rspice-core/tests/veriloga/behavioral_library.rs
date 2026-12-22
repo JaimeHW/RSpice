@@ -13,6 +13,7 @@ use rspice_core::analysis::NoiseResult;
 use rspice_core::engine::{Engine, SimulationConfig, TransientResult};
 use rspice_core::netlist::Netlist;
 
+const K_BOLTZMANN: f64 = 1.380649e-23;
 /// Boltzmann's constant as `constants.vams` gives it to a module (LRM 2.4,
 /// Annex D); the engine's own resistors use today's value.
 const P_K: f64 = 1.3806503e-23;
@@ -216,4 +217,77 @@ fn an_analog_multiplexer_breaks_before_it_makes() {
         1.5e-9,
         "d drives the addressed channel",
     );
+}
+
+/// `H(z)` of a second-order section at `frequency`.
+fn section(b: [f64; 3], a: [f64; 2], frequency: f64, rate: f64) -> Complex64 {
+    let delay = Complex64::from_polar(1.0, -std::f64::consts::TAU * frequency / rate);
+    (b[0] + delay * (b[1] + delay * b[2])) / (1.0 + delay * (a[0] + delay * a[1]))
+}
+
+/// The filter's gain at zero frequency, its response up to and past half the
+/// sampling frequency, and its shaping of input noise are all `H(z)`.
+#[test]
+fn a_sampled_filter_has_the_response_of_its_coefficients() {
+    let (b, a) = ([0.2, 0.3, 0.1], [-0.5, 0.25]);
+    let netlist = deck(
+        "zfilter",
+        "V1 a 0 DC 2 AC 1\nRs a in 1k\n\
+         X1 in q zfilter fs=1Meg b0=0.2 b1=0.3 b2=0.1 a1=-0.5 a2=0.25\nR1 q 0 1k noisy=0",
+    );
+    assert_close(
+        op(&netlist, "q"),
+        2.0 * 0.6 / 0.75,
+        1e-9,
+        "the gain at zero frequency",
+    );
+
+    let frequencies = [1e3, 1e5, 2.5e5, 4e5, 1.1e6];
+    let responses = ac(&netlist, &frequencies, "q");
+    let densities = noise(&netlist, &frequencies, "q", "V1");
+    let source = 4.0 * K_BOLTZMANN * T_NOM * 1e3;
+    for ((&frequency, response), density) in frequencies.iter().zip(responses).zip(densities) {
+        let expected = section(b, a, frequency, 1e6);
+        assert_complex(response, expected, 1e-9, &format!("H(z) at {frequency} Hz"));
+        assert_close(
+            density.output_noise_density,
+            source * expected.norm_sqr(),
+            source * expected.norm_sqr() * 1e-9,
+            &format!("the source resistor's noise at {frequency} Hz"),
+        );
+    }
+
+    // At half the sampling frequency the numerator is 0.2 - 0.3 + 0.1, so what
+    // is left is the rounding of those terms over the denominator's 1.75.
+    let null = ac(&netlist, &[5e5], "q")[0].norm();
+    assert!(
+        null <= 4.0 * f64::EPSILON * 0.6 / 1.75,
+        "H(z) at its zero is {null:e}"
+    );
+}
+
+/// In a transient each held output is the difference equation's, and the first
+/// sample is at `tstart`.
+#[test]
+fn a_sampled_filter_follows_its_difference_equation() {
+    let netlist = deck(
+        "zfilter",
+        "V1 a 0 PULSE(0 1 0.6u 1n 1n 1 2)\n\
+         X1 a q zfilter fs=1Meg b0=0.2 b1=0.3 b2=0.1 a1=-0.5 a2=0.25 tstart=0.1u\nR1 q 0 1k",
+    );
+    let run = tran(&netlist, 12e-6, 0.1e-6);
+    let (mut x, mut y) = ([0.0; 2], [0.0; 2]);
+    for sample in 0..12 {
+        let input = if sample == 0 { 0.0 } else { 1.0 };
+        let output = 0.2 * input + 0.3 * x[0] + 0.1 * x[1] + 0.5 * y[0] - 0.25 * y[1];
+        (x, y) = ([input, x[0]], [output, y[0]]);
+        // Half a sample after it was taken, well past the output's 1 ns edge.
+        let time = 0.1e-6 + sample as f64 * 1e-6 + 0.5e-6;
+        assert_close(
+            at(&run, "q", time),
+            output,
+            1e-9,
+            &format!("output {sample}"),
+        );
+    }
 }
