@@ -31,10 +31,7 @@ impl RustBackendError {
             kind: RustBackendErrorKind::Unsupported,
             source: source.into(),
             module: module.into(),
-            message: format!(
-                "Generated Rust cannot run this module: {}",
-                feature.into()
-            ),
+            message: format!("Generated Rust cannot run this module: {}", feature.into()),
         }
     }
 
