@@ -3,6 +3,9 @@ use crate::analysis::PssConfig;
 use crate::analysis::pss::PssResult;
 use crate::{Complex64, Engine, Netlist, SimulationConfig, Value};
 
+#[cfg(feature = "veriloga")]
+mod instances;
+
 fn waveform<'a>(result: &'a PssResult, node: &str) -> &'a [Value] {
     let index = result
         .node_names

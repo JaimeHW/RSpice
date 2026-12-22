@@ -996,23 +996,23 @@ impl ShootingBasis {
                 })?
                 .accepted;
             for &(slot, wrap) in &model.states {
-                let Some(wrap) = wrap else {
-                    if let Some(value) = accepted.state_values_prev.get_mut(slot) {
-                        *value = z[cursor];
-                    }
-                    cursor += 1;
-                    continue;
-                };
                 // An idtmod starts the period within its turn, as the runtime
                 // keeps it, with its origin reset so that the period reads its
-                // integral in the chart of the start. The older history moves
-                // into that turn with it.
-                let written = within_turn(z[cursor], wrap)?;
-                if let Some(value) = accepted.state_values_prev.get_mut(slot) {
-                    *value = written;
-                }
-                if let Some(older) = accepted.state_values_older.get_mut(slot) {
-                    *older += written - z[cursor];
+                // integral in the chart of the start.
+                let written = match wrap {
+                    Some(wrap) => within_turn(z[cursor], wrap)?,
+                    None => z[cursor],
+                };
+                // The value before the start is the start's own, as every
+                // other charge's is. A first step at order two reads it, and
+                // the image's would pull each period back toward the image.
+                for history in [
+                    &mut accepted.state_values_prev,
+                    &mut accepted.state_values_older,
+                ] {
+                    if let Some(value) = history.get_mut(slot) {
+                        *value = written;
+                    }
                 }
                 if let Some((_, origin)) = accepted
                     .idtmod_origins
