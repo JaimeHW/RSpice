@@ -18,8 +18,8 @@ use super::{SealedDataFile, file_digest};
 use crate::preparation::{PreparationError, PreparationStage};
 
 /// Read the bridge files `deck` may use from `root` into `files`. With no
-/// root, a file a template includes is refused, and a part family has none,
-/// which [`advice`] says.
+/// root, a file a template includes is refused unless it is named by its full
+/// path, and a part family has none, which [`advice`] says.
 pub(super) fn capture(
     deck: &str,
     root: Option<&Path>,
@@ -61,7 +61,9 @@ fn read(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<(String, Option<PathBuf>), PreparationError> {
-    let host = root.map(|root| root.join(&named.path));
+    let path = Path::new(&named.path);
+    let root = root.or_else(|| path.parent().filter(|_| path.is_absolute()));
+    let host = root.map(|root| root.join(path));
     let (root, host) = match (&named.source, root.zip(host)) {
         (BridgeFileSource::Family(_), None) => return Ok((String::new(), None)),
         (BridgeFileSource::Family(_), Some((_, host))) if !host.exists() => {

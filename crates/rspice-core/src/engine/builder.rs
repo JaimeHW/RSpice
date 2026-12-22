@@ -5797,7 +5797,7 @@ fn add_template_xspice_auto_bridge(
         if let Some(contents) = crate::xspice::registered_data_file(&file) {
             setup_card = contents.to_string();
             setup_is_include = false;
-        } else if source_path.is_none() {
+        } else if source_path.is_none() && !Path::new(&file).is_absolute() {
             return Err(SimulationError::Circuit(format!(
                 "auto-bridge template '{}' includes '{file}', and this circuit has no folder to \
                  read it from",

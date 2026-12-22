@@ -531,6 +531,29 @@ fn a_bridge_templates_missing_file_is_refused() {
     }
 }
 
+/// A file named by its full path needs no folder: a template's is kept and
+/// used by a deck that is no file of its own.
+#[test]
+fn a_bridge_templates_full_path_needs_no_folder() {
+    let fixture = Fixture::new();
+    fixture.write("own.sub", "* own\n");
+    let path = fixture
+        .0
+        .join("own.sub")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let deck = format!(
+        "bridge file\nrload mix 0 1k\n.model low d_pulldown\nalow mix low\n.control\n\
+         pre_set auto_bridge_d_out = ( \".include {path}\" \"xb%d %s %s own\" 1 )\n\
+         .endc\n.tran 1n 20n\n.end\n"
+    );
+    let kept = PreparedDataFiles::capture(&deck, None, ResourceLimits::default(), &NoAbort)
+        .expect("the full path is read");
+    let file = kept.files.iter().find(|file| file.path == path);
+    assert!(file.is_some_and(|file| file.contents.contains("* own")));
+}
+
 /// A 6 dB pad between matched 50 ohm ports, the signal's level through it
 /// `s21`.
 fn pad_file(s21: f64) -> String {
