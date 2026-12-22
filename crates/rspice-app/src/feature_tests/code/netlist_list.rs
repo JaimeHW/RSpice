@@ -574,6 +574,68 @@ fn removing_a_deck_asks_first_about_unsaved_edits_and_never_deletes_its_file() {
 }
 
 #[test]
+fn removing_a_deck_stops_on_cancel_or_a_failed_save() {
+    let (folder, mut replay) = three_decks();
+    let path = folder.0.join("two/main.cir");
+    let id = open_deck(&replay, "two/main.cir");
+    let edited = format!("{DECK}* edited\n");
+    let state = &mut replay.app.state;
+    assert!(netlist_document::edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        edited.clone()
+    ));
+    for answer in ["Cancel", "Save"] {
+        choose_on_row(
+            &mut replay,
+            "main.cir, unsaved",
+            "Remove from project\u{2026}",
+        );
+        let before = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = before.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        replay.click(answer, Role::Button);
+        std::fs::set_permissions(&path, before).unwrap();
+        let state = &replay.app.state;
+        assert!(state.code.deck_choice.is_none());
+        assert_eq!(state.model.workspace.content.decks.len(), 3);
+        let deck = &state.code.netlist.decks.get(id).unwrap().root;
+        assert!(deck.dirty);
+        assert_eq!(deck.text.as_str(), edited);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DECK);
+    }
+    assert!(
+        super::notices_said(&mut replay.app)
+            .iter()
+            .any(|(title, _)| title == "File not saved")
+    );
+}
+
+#[test]
+fn removing_a_project_stored_deck_keeps_another_decks_edits() {
+    let mut replay = Replay::new();
+    for _ in 0..2 {
+        assert!(replay.app.state.new_stored_deck());
+    }
+    let state = &mut replay.app.state;
+    assert!(netlist_document::edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        DECK.to_owned()
+    ));
+    choose_on_row(&mut replay, "deck1.cir", "Remove from project");
+    let state = &mut replay.app.state;
+    let [remaining] = &state.model.workspace.content.decks[..] else {
+        panic!("one deck")
+    };
+    assert_eq!(remaining.name(), "deck2.cir");
+    assert_eq!(remaining.stored_deck().unwrap().text.as_str(), DECK);
+    assert!(state.model.workspace.content.decks_dirty);
+    assert!(state.code.deck_choice.is_none());
+}
+
+#[test]
 fn the_page_reopens_every_decks_tab_and_its_includes_with_the_project() {
     use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
     let folder = Folder::new();
