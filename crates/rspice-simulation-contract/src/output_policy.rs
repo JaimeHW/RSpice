@@ -175,13 +175,13 @@ pub struct SimulationSavePolicy {
     /// The precision the engine keeps waveforms in.
     #[serde(default)]
     pub precision: SavedPrecision,
-    /// Whether the engine keeps every change on an event-driven net under
-    /// "Save all" and inside a block kept at every level. Off, it keeps the
-    /// event nets the plan's outputs read and no others.
+    /// Whether the engine keeps every change on an event-driven net, under
+    /// "Selected only" as under "Save all". Off, it keeps the event nets the
+    /// plan's outputs read and no others.
     #[serde(default = "keeps_digital_events")]
     pub digital_events: bool,
     /// Which signals inside an HDL design the engine keeps, beside the
-    /// event nets [`Self::digital_events`] keeps.
+    /// event nets [`Self::digital_events`] keeps; none with that off.
     #[serde(default)]
     pub hdl_signals: HdlSignals,
     /// Which of the points a transient solves its waveforms keep.

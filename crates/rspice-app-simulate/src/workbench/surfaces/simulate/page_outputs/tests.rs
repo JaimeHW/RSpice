@@ -489,9 +489,9 @@ fn the_save_menu_choices_are_the_tests_and_each_is_one_step() {
     assert!(!policy.retain_failure_diagnostics);
 }
 
-/// Setup's Digital signals and Depth choose what a run records inside an
-/// HDL design, as the test's own choice: its ports, as with nothing chosen,
-/// or every signal, to a depth or at every level.
+/// The Save panel's Digital signals and Digital depth choose what a run
+/// records inside an HDL design, as the test's own choice: its ports, as
+/// with nothing chosen, or every signal, to a depth or at every level.
 #[test]
 fn what_a_run_records_inside_an_hdl_design_is_the_tests_choice() {
     use rspice_simulation_contract::output_policy::HdlSignals;

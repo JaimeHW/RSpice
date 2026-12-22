@@ -24,7 +24,9 @@
 //! voltage and source current, or the outputs alone. Under the first it
 //! narrows what is kept to some levels of the hierarchy and a choice of
 //! currents, and adds each device's power and operating-point quantities;
-//! under "Selected only" those rows are greyed. Under both it keeps the
+//! under "Selected only" those rows are greyed. Under both it keeps every
+//! change on an event-driven net, with the ports of each digital module or
+//! every signal inside it, unless digital events are off. Under both it keeps the
 //! waveforms in single precision, plots a run as it goes, and keeps the
 //! waveforms of a failed or stopped run. Each choice is one step of Undo.
 
@@ -56,7 +58,7 @@ pub(super) use cells::reading_sentence;
 pub use check::{OutputCheck, materialized_traces, open_materialized_traces, output_check};
 #[cfg(any(test, feature = "test-support"))]
 pub use check::{forget_output_check, take_output_checks_built};
-pub use edit::{SaveChoice, apply_save_choice};
+pub use edit::SaveChoice;
 pub use save_estimate::{CapPlace, OverLimit, Room, SaveEstimate, SizeBasis, room, save_estimate};
 pub use save_panel::save_label;
 

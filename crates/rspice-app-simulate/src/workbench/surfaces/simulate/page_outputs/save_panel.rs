@@ -13,7 +13,8 @@ use std::sync::Arc;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rspice_simulation::output_contract::selection::{OccurrenceNets, occurrences_inside_range};
 use rspice_simulation_contract::output_policy::{
-    KeptPoints, OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
+    HdlSignals, KeptPoints, OutputSelectionMode, SavedCurrents, SavedPrecision,
+    SimulationSavePolicy,
 };
 use rspice_simulation_contract::run_set::format_bytes;
 use rspice_simulation_contract::save_blocks::{
@@ -90,6 +91,9 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
         |ui| {
             let mut choice = None;
             signals(ui, &policy, &rules, estimate.as_deref(), &mut choice);
+            if cx.model.design_holds_hdl() {
+                digital_signals(ui, &policy, &mut choice);
+            }
             if let Some(estimate) = estimate.as_deref() {
                 blocks(ui, &policy, &rules, estimate, &mut choice);
             }
@@ -513,10 +517,14 @@ fn signals(
             }));
         }
         let counted = ui
-            .add_enabled_ui(chosen == 2, |ui| count_field(ui, policy.levels))
+            .add_enabled_ui(chosen == 2, |ui| {
+                count_field(ui, &LEVELS_FIELD, policy.levels)
+            })
             .inner;
         if let Some(typed) = counted {
-            *choice = Some(typed);
+            *choice = Some(typed.map_or(SaveChoice::UnreadableLevels, |below| {
+                SaveChoice::Levels(Some(below))
+            }));
         }
         if !all {
             hint(ui, ONLY_WITH_ALL);
@@ -552,28 +560,111 @@ fn signals(
         if switch(ui, "Digital events", policy.digital_events) {
             *choice = Some(SaveChoice::DigitalEvents(!policy.digital_events));
         }
-        hint(ui, "Every change on an event-driven net");
+        // Keep never narrows what a run records of an event-driven net.
+        hint(
+            ui,
+            if all || !policy.digital_events {
+                "Every change on an event-driven net"
+            } else {
+                "Every change on an event-driven net, under Selected only too"
+            },
+        );
     });
 }
 
-/// The count of levels below the top, beside the Depth choice: what is
+const ONLY_WITH_EVENTS: &str = "Only with Digital events";
+const ONLY_WITH_EVERY_SIGNAL: &str = "Only with Every signal";
+
+/// The Signals section's rows for a design that places a digital module: its
+/// ports or every signal inside it, and how deep, as Depth says it for the
+/// circuit. With digital events off a run records neither.
+fn digital_signals(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<SaveChoice>) {
+    let off = (!policy.digital_events).then_some(ONLY_WITH_EVENTS);
+    let every = matches!(policy.hdl_signals, HdlSignals::Every { .. });
+    row(ui, "Digital signals", off, |ui| {
+        let options = ["Ports", "Every signal"];
+        if let Some(picked) = choose(ui, "save.digital", &options, usize::from(every)) {
+            *choice = Some(SaveChoice::HdlSignals(if picked == 0 {
+                HdlSignals::Ports
+            } else {
+                HdlSignals::Every { depth: None }
+            }));
+        }
+        hint(ui, off.unwrap_or("Of each digital module"));
+    });
+    // The design counts the module's own level; the row counts below it.
+    let below = match policy.hdl_signals {
+        HdlSignals::Every { depth } => depth.map(|depth| depth.get() - 1),
+        HdlSignals::Ports => None,
+    };
+    let to = |below: Option<u32>| {
+        SaveChoice::HdlSignals(HdlSignals::Every {
+            depth: below.and_then(|below| std::num::NonZeroU32::new(below.saturating_add(1))),
+        })
+    };
+    let greyed = off.or((!every).then_some(ONLY_WITH_EVERY_SIGNAL));
+    row(ui, "Digital depth", greyed, |ui| {
+        let chosen = match below {
+            None => 0,
+            Some(0) => 1,
+            Some(_) => 2,
+        };
+        if let Some(picked) = choose(
+            ui,
+            "save.digital-depth",
+            &["Every level", "Top level only", "Levels below the top"],
+            chosen,
+        ) {
+            *choice = Some(to(match picked {
+                0 => None,
+                1 => Some(0),
+                _ => Some(1),
+            }));
+        }
+        let counted = ui
+            .add_enabled_ui(chosen == 2, |ui| {
+                count_field(ui, &DIGITAL_LEVELS_FIELD, below)
+            })
+            .inner;
+        if let Some(typed) = counted {
+            *choice = Some(typed.map_or(SaveChoice::UnreadableLevels, |below| to(Some(below))));
+        }
+        if let Some(reason) = greyed {
+            hint(ui, reason);
+        }
+    });
+    refusal_under_row(ui, &[DIGITAL_LEVELS_FIELD.salt]);
+}
+
+/// A field that counts levels below the top: where it keeps what was typed,
+/// and its name.
+struct CountField {
+    salt: &'static str,
+    name: &'static str,
+}
+
+const LEVELS_FIELD: CountField = CountField {
+    salt: "save.levels",
+    name: "Number of levels below the top",
+};
+const DIGITAL_LEVELS_FIELD: CountField = CountField {
+    salt: "save.digital-levels",
+    name: "Number of levels below the top of a digital module",
+};
+
+/// The count of levels below the top, beside a depth choice: what is
 /// kept while "Levels below the top" is chosen, else one, greyed. Enter,
-/// Tab or a click away asks for what was typed; Escape leaves it.
-fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
+/// Tab or a click away asks for what was typed, `None` where it is no
+/// count; Escape leaves it.
+fn count_field(ui: &mut Ui, field: &CountField, levels: Option<u32>) -> Option<Option<u32>> {
     let shown = levels.filter(|below| *below > 0).unwrap_or(1).to_string();
-    let typed = typed_field(
-        ui,
-        "save.levels",
-        "Number of levels below the top",
-        &shown,
-        44.0,
-    )?;
+    let typed = typed_field(ui, field.salt, field.name, &shown, 44.0)?;
     match typed.parse::<u32>() {
         Ok(count) if Some(count) == levels => None,
-        Ok(count) => Some(SaveChoice::Levels(Some(count))),
+        Ok(count) => Some(Some(count)),
         Err(_) => {
-            refuse_field(ui.ctx(), "save.levels", &typed, LEVELS_UNREAD);
-            Some(SaveChoice::UnreadableLevels)
+            refuse_field(ui.ctx(), field.salt, &typed, LEVELS_UNREAD);
+            Some(None)
         }
     }
 }
@@ -688,8 +779,9 @@ struct FieldRefusal {
 }
 
 /// The fields whose refusals the panel keeps, by salt.
-const REFUSING_FIELDS: [&str; 5] = [
-    "save.levels",
+const REFUSING_FIELDS: [&str; 6] = [
+    LEVELS_FIELD.salt,
+    DIGITAL_LEVELS_FIELD.salt,
     "save.relative",
     "save.absolute",
     "save.interval",

@@ -1249,6 +1249,71 @@ fn each_save_panel_choice_sets_the_plans_choice_and_one_undo_takes_it_back() {
     undo_restores(e, before, "single precision under Selected only");
 }
 
+/// A design that places a digital module has the panel's Digital signals and
+/// Digital depth, and one without has neither. Every signal is one step of
+/// Undo, and a count of levels typed under it is kept. With Digital events
+/// off a run records none of it, so the rows take no press.
+#[test]
+fn the_save_panel_chooses_what_a_run_records_inside_a_digital_module() {
+    use egui::accesskit::Role;
+    use rspice_app_state::state::{Cell, Library, LibraryCellInstance, Point, View, ViewType};
+    use rspice_simulation_contract::output_policy::HdlSignals;
+
+    let mut engineer = Engineer::new_project("digital-saves");
+    let e = &mut engineer;
+    divider(e);
+    e.setup_page("Outputs");
+    e.open_save_menu();
+    let offered = |e: &mut Engineer| {
+        e.step(Vec::new())
+            .iter()
+            .any(|control| control.label == "Every signal")
+    };
+    assert!(!offered(e), "no digital module, no row");
+    e.escape();
+
+    let model = &mut e.replay.app.state.model;
+    let mut cell = Cell::new("counter");
+    cell.add_view(View::new(
+        ViewType::Verilog.display_name(),
+        ViewType::Verilog,
+    ));
+    let mut library = Library::new("hdl");
+    library.add_cell(cell);
+    model.library_manager.add_library(library);
+    model.schematic.add_library_cell_component(
+        Point::new(-300, -200),
+        LibraryCellInstance::new("hdl", "counter", ViewType::Verilog.display_name()),
+    );
+    let before = policy(e);
+    e.open_save_menu();
+    assert!(offered(e));
+    e.press("Every signal", Role::RadioButton);
+    assert_eq!(policy(e).hdl_signals, HdlSignals::Every { depth: None });
+    e.escape();
+    undo_restores(e, before, "Every signal");
+
+    let levels = |count: u32| HdlSignals::Every {
+        depth: std::num::NonZeroU32::new(count),
+    };
+    save_policy(e, |policy| policy.hdl_signals = levels(2));
+    e.open_save_menu();
+    e.press(
+        "Number of levels below the top of a digital module",
+        Role::TextInput,
+    );
+    e.type_text("3");
+    e.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(policy(e).hdl_signals, levels(4), "the module's own and 3");
+    e.escape();
+
+    save_policy(e, |policy| policy.digital_events = false);
+    let before = policy(e);
+    e.open_save_menu();
+    e.press("Ports", Role::RadioButton);
+    assert_eq!(policy(e), before, "a greyed row takes no press");
+}
+
 /// Top level only, chosen from the Save menu, keeps the top level's signals
 /// and none inside a subcircuit: a 1 V source across one instance of a
 /// two-resistor ladder, whose own nets and 0 V source the default run keeps
