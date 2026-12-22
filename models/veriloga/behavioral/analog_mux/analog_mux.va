@@ -38,7 +38,7 @@ module analog_mux(s0, s1, s2, s3, a0, a1, en, d);
 
     (* desc = "Channel joined to d, or -1 while en is low" *)
     integer channel;
-    real goff, ratio, noise_on, noise_off, g0, g1, g2, g3;
+    real goff, ratio, noise, g0, g1, g2, g3;
 
     analog begin
         // A time point at each change of the address or en.
@@ -57,12 +57,11 @@ module analog_mux(s0, s1, s2, s3, a0, a1, en, d);
         I(s2, d) <+ g2 * V(s2, d);
         I(s3, d) <+ g3 * V(s3, d);
 
-        // Thermal noise of each switch as it stands once it has settled.
-        noise_on = 4 * `P_K * $temperature / ron;
-        noise_off = 4 * `P_K * $temperature / roff;
-        I(s0, d) <+ white_noise(channel == 0 ? noise_on : noise_off, "s0 thermal");
-        I(s1, d) <+ white_noise(channel == 1 ? noise_on : noise_off, "s1 thermal");
-        I(s2, d) <+ white_noise(channel == 2 ? noise_on : noise_off, "s2 thermal");
-        I(s3, d) <+ white_noise(channel == 3 ? noise_on : noise_off, "s3 thermal");
+        // Thermal noise of each switch at the resistance it has at the time.
+        noise = 4 * `P_K * $temperature;
+        I(s0, d) <+ white_noise(noise * g0, "s0 thermal");
+        I(s1, d) <+ white_noise(noise * g1, "s1 thermal");
+        I(s2, d) <+ white_noise(noise * g2, "s2 thermal");
+        I(s3, d) <+ white_noise(noise * g3, "s3 thermal");
     end
 endmodule
