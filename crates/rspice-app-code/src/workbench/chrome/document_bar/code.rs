@@ -430,7 +430,10 @@ pub fn activate_netlist_dependency(
             .iter()
             .find(|deck| deck.tab_id() == *root)
             .map(|deck| deck.id);
-        return deck.is_some_and(|deck| {
+        return deck.is_some_and(|holder| {
+            let deck = netlist
+                .decks
+                .tab_reader(holder, logical_identity, netlist.front_deck_id());
             crate::workbench::documents::deck_files::show_include(
                 model,
                 netlist,

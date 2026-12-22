@@ -10,8 +10,8 @@ use egui::Ui;
 use rspice_ui_kit::panels::{Problem, section_header};
 
 use crate::product::ContentDigest;
-use crate::state::{DeckId, GenerationRefusal, NetlistDocumentId, TextEncoding};
-use crate::workbench::documents::deck_files::{LineEnding, OpenFile, ReadInclude};
+use crate::state::{GenerationRefusal, NetlistDocumentId, TextEncoding};
+use crate::workbench::documents::deck_files::{LineEnding, OpenDeck, OpenFile, ReadInclude};
 use crate::workbench::documents::netlist_document::language::{KeptCard, NetlistProjectIndex};
 use crate::workbench::documents::netlist_document::{
     NetlistDocumentState, active_deck_file_in, active_dependency_in,
@@ -46,9 +46,6 @@ pub(crate) struct SourceInspector<'a> {
 pub(in crate::workbench) struct SourceInspectorAsked {
     /// The Generated netlist's Show in schematic was pressed.
     pub(in crate::workbench) show_in_schematic: bool,
-    /// The open deck the include in front is to be read in the context of,
-    /// picked on its Included by row.
-    pub(in crate::workbench) include_deck: Option<DeckId>,
 }
 
 /// Draw the Netlist workspace's inspector: where the text in front comes
@@ -74,7 +71,7 @@ pub(in crate::workbench) fn source_editing_inspector(
             run_input_facts(ui, reads, *run, *point);
         }
         front => match front.root_kind() {
-            NetlistRoot::Deck => asked.include_deck = deck_file_provenance(ui, reads),
+            NetlistRoot::Deck => deck_file_provenance(ui, reads),
             NetlistRoot::Comparison => comparison_facts(ui, reads),
             _ => asked.show_in_schematic = generated_provenance(ui, reads),
         },
@@ -486,12 +483,8 @@ fn comparison_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
     );
 }
 
-/// The deck or one of its includes in front: the card under the caret, then
-/// the file.
-/// A deck's file or an include of it: the card under the caret, then the
-/// file. The deck the reader picked on an include's Included by row, when
-/// more than one open deck reads it.
-fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) -> Option<DeckId> {
+/// The card under the caret, then its file and the decks that read it.
+fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
     let messages = reads.messages;
     let Some(file) = active_deck_file_in(reads.netlist) else {
         // A deck whose file is missing: the path it was last at, and that
@@ -512,7 +505,7 @@ fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) -> Option<Deck
                 Some(Problem::Failure),
             );
         }
-        return None;
+        return;
     };
     // One label column for the card's sections and the file's, so every
     // value starts at the same place. Both widths are measured once and
@@ -525,23 +518,21 @@ fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) -> Option<Deck
     if let Some(card) = reads.card {
         card_sections(ui, card, label_width, messages);
     }
-    // The open decks that read the include in front, which its tab can
-    // read it in the context of: a few decks' lists, looked through.
     let readers = match &reads.netlist.front {
         crate::workbench::documents::netlist_document::NetlistTab::Include {
-            deck: Some(holder),
+            deck: Some(active),
             path,
-        } => crate::workbench::documents::deck_files::included_by(reads.netlist, *holder, path)
-            .into_iter()
-            .map(|(id, name)| (id, name, id == *holder))
-            .collect(),
+        } => reads
+            .netlist
+            .decks
+            .reading_decks(*active, path)
+            .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let picked = file_section(ui, &facts, &readers, label_width);
+    file_section(ui, &facts, &readers, label_width);
     if reads.reading_deck {
         crate::workbench::code::netlist_first::reading_line(ui, messages);
     }
-    picked
 }
 
 /// The card under the caret: a section for what it is and for each name it
@@ -714,44 +705,27 @@ fn kept_file_facts(ui: &Ui, reads: &SourceInspector<'_>, file: &OpenFile) -> Arc
 
 /// The file in front: its whole path, on the lines it needs, the line that
 /// includes it, how many lines it has, and the encoding and line endings
-/// Save writes it back in. An include more than one open deck reads names
-/// those `readers` on a switch in place of the line, the deck it is read
-/// in the context of picked: the deck the reader switches to.
-fn file_section(
-    ui: &mut Ui,
-    facts: &FileFacts,
-    readers: &[(DeckId, String, bool)],
-    label_width: f32,
-) -> Option<DeckId> {
+/// Save writes it back in. For a shared file, list the readers in place of
+/// the source line. The active deck comes from the document tabs.
+fn file_section(ui: &mut Ui, facts: &FileFacts, readers: &[&OpenDeck], label_width: f32) {
     let [path, included, lines, encoding, line_endings] = &facts.labels;
     section_header(ui, &facts.heading, None);
     fact_row_wrapped_on(ui, &Fact::new(path, &facts.path_text), label_width);
-    let mut picked = None;
     if readers.len() > 1 {
-        let names = readers
+        let pitch = property_row_height(ui) + ui.spacing().item_spacing.y;
+        let shown = rows_in_view(ui, readers.len(), pitch);
+        let names = readers[shown.clone()]
             .iter()
-            .map(|(_, name, _)| name.clone())
+            .map(|deck| (deck.root.name(), deck.root.path.to_string_lossy()))
             .collect::<Vec<_>>();
-        let current = readers
+        let rows = names
             .iter()
-            .find(|(.., holds)| *holds)
-            .map_or("", |(_, name, _)| name.as_str());
-        let chosen = fact_row_control_on(ui, included, label_width, |ui| {
-            let width = ui.available_width();
-            crate::ui::widgets::compact_select_with_response(
-                ui,
-                "netlist-details-included-by",
-                included,
-                current,
-                &names,
-                width,
-            )
-            .picked
-        });
-        picked = chosen
-            .and_then(|index| readers.get(index))
-            .filter(|(.., holds)| !*holds)
-            .map(|(id, ..)| *id);
+            .zip(shown.clone())
+            .map(|((name, path), i)| {
+                Fact::new(if i == 0 { included } else { "" }, name).whole(path)
+            })
+            .collect::<Vec<_>>();
+        spaced_rows(ui, &rows, shown, readers.len(), pitch, label_width);
     }
     let mut rows = Vec::with_capacity(4);
     if let Some(at) = facts.included.as_ref().filter(|_| readers.len() < 2) {
@@ -763,7 +737,6 @@ fn file_section(
     rows.push(Fact::new(encoding, &facts.encoding_text));
     rows.push(Fact::new(line_endings, &facts.line_ending_text));
     let _ = fact_rows_on(ui, &rows, label_width);
-    picked
 }
 
 /// The line of the deck that reads `file`, as the deck's last

@@ -266,14 +266,6 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if asked.show_in_schematic {
         super::show_line_in_schematic(cx, None);
     }
-    // The include in front is read in the context of the deck picked.
-    if let Some(deck) = asked.include_deck {
-        crate::workbench::documents::deck_files::switch_include_deck(
-            cx.model,
-            &mut cx.state.netlist,
-            deck,
-        );
-    }
 }
 
 /// Whether the docks are the Design page's of a project whose simulation is

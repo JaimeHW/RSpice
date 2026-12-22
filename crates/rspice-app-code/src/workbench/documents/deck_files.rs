@@ -4288,38 +4288,9 @@ pub fn included_by(
 ) -> Vec<(DeckId, String)> {
     netlist
         .decks
-        .readers(deck, key)
-        .into_iter()
-        .filter_map(|reader| Some((reader, netlist.decks.get(reader)?.root.name())))
+        .reading_decks(deck, key)
+        .map(|reader| (reader.id, reader.root.name()))
         .collect()
-}
-
-/// Read the include in front in the context of the open deck `deck`, one
-/// of the decks that read it: its hover, its check and "Defined at" use
-/// that deck from now on. Whether it moved.
-pub fn switch_include_deck(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    deck: DeckId,
-) -> bool {
-    let NetlistTab::Include {
-        deck: Some(id),
-        path,
-    } = &netlist.front
-    else {
-        return false;
-    };
-    if *id == deck || !netlist.decks.readers(*id, path).contains(&deck) {
-        return false;
-    }
-    let path = path.clone();
-    netlist.set_front(NetlistTab::Include {
-        deck: Some(deck),
-        path,
-    });
-    netlist.next_revision(&model.simulation.source.netlist_content);
-    model.invalidate_source_evidence();
-    true
 }
 
 /// The file an include line of the file at `owner` names as `requested`:

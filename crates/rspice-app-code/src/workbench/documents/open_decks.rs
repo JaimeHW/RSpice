@@ -368,7 +368,7 @@ impl OpenDecks {
     /// on disk whichever deck opened it, a file kept with a deck only by
     /// that deck.
     fn names(held: &SharedFile, id: DeckId, key: &str) -> bool {
-        Self::seen_by(held, id) && held.file.key() == key
+        Self::seen_by(held, id) && held.file.path.to_string_lossy() == key
     }
 
     /// Whether the deck `id` can read `held`: a file on disk, or a file kept
@@ -392,20 +392,39 @@ impl OpenDecks {
     }
 
     /// The open decks that read the open include file the deck `id` names
-    /// `key`, in the order they opened: the deck it shows with, `id`, and
-    /// each other deck whose last check read it.
+    /// `key`, in the order they opened. Keep the current context when a
+    /// check is unavailable. Holding the buffer does not make a deck a reader.
     #[must_use]
     pub fn readers(&self, id: DeckId, key: &str) -> Vec<DeckId> {
-        let Some(held) = self.files.iter().find(|held| Self::names(held, id, key)) else {
-            return Vec::new();
-        };
-        self.decks
+        self.reading_decks(id, key).map(|deck| deck.id).collect()
+    }
+
+    pub(crate) fn reading_decks(&self, id: DeckId, key: &str) -> impl Iterator<Item = &OpenDeck> {
+        let held = self.files.iter().find(|held| Self::names(held, id, key));
+        self.decks.iter().filter(move |deck| {
+            held.is_some_and(|file| deck.id == id || file.in_disk_reads(&deck.read_includes))
+        })
+    }
+
+    /// Keep the deck selected in the navigator or document bar when it
+    /// reads this include. The tab itself stays with the buffer's owner.
+    pub(crate) fn tab_reader(&self, holder: DeckId, key: &str, current: Option<DeckId>) -> DeckId {
+        let Some(held) = self
+            .files
             .iter()
-            .filter(|deck| {
-                deck.id == held.deck || deck.id == id || held.in_disk_reads(&deck.read_includes)
-            })
-            .map(|deck| deck.id)
-            .collect()
+            .find(|held| Self::names(held, holder, key))
+        else {
+            return holder;
+        };
+        let reads = |id: &DeckId| {
+            self.get(*id)
+                .is_some_and(|deck| held.in_disk_reads(&deck.read_includes))
+        };
+        current
+            .filter(reads)
+            .or_else(|| reads(&holder).then_some(holder))
+            .or_else(|| self.reader_besides(holder, held))
+            .unwrap_or(holder)
     }
 
     /// The key of the open include file the deck `id` names `key`.

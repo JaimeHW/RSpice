@@ -57,10 +57,11 @@ fn two_decks() -> (Folder, RSpiceApp, DeckId, DeckId) {
 
 /// Frames well after the last edit, so the file in front is checked as it
 /// stands.
-fn checked(app: &mut RSpiceApp) {
+pub(super) fn checked(app: &mut RSpiceApp) {
     let ctx = themed_context();
     frame(&ctx, app, DESKTOP);
-    for time in [100.0, 100.5, 101.0] {
+    for step in 0..20 {
+        let time = 100.0 + f64::from(step) * 0.5;
         let _ = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
@@ -73,7 +74,12 @@ fn checked(app: &mut RSpiceApp) {
                 app.render_frame_dialogs(ui.ctx());
             },
         );
+        let (revision, checked) = check_of_front(app);
+        if checked == Some(revision) {
+            return;
+        }
     }
+    panic!("deck check did not settle: {:?}", check_of_front(app));
 }
 
 /// `models.inc` brought to the front on its tab, as the deck `deck` reads
@@ -94,6 +100,31 @@ fn show_include(app: &mut RSpiceApp, path: &std::path::Path, deck: DeckId) {
         state.workbench.messages(),
     )
     .expect("the include opens");
+}
+
+/// Activate the existing tab after choosing a deck in the navigator.
+pub(super) fn activate_models_tab(app: &mut RSpiceApp, holder: DeckId) {
+    let state = &mut app.state;
+    let root = state.code.netlist.decks.get(holder).unwrap().tab_id();
+    let key = state
+        .code
+        .netlist
+        .decks
+        .includes_of(holder)
+        .next()
+        .unwrap()
+        .key();
+    assert!(
+        rspice_app_code::workbench::chrome::document_bar::code::activate_netlist_dependency(
+            &mut state.model,
+            &mut state.code.netlist,
+            &mut state.code.netlist_open_documents,
+            &mut state.runs,
+            &root,
+            &key,
+            state.workbench.messages(),
+        )
+    );
 }
 
 /// The deck `deck` brought to the front.
@@ -179,7 +210,7 @@ fn a_shared_include_is_saved_once_and_neither_deck_finds_it_changed_on_disk() {
     assert_eq!(models_held(&app, &folder), [MORE], "one copy, edited");
 
     app.execute_command_key(ProjectCommand::SaveAll.key());
-    checked(&mut app);
+    frame(&themed_context(), &mut app, DESKTOP);
 
     assert_eq!(
         fs::read_to_string(folder.0.join("models.inc")).unwrap(),
@@ -401,12 +432,8 @@ fn an_include_two_decks_read_has_one_tab_in_either_decks_context() {
         .collect::<Vec<_>>();
     assert_eq!(readers, ["a.cir", "b.cir"]);
 
-    let state = &mut app.state;
-    assert!(deck_files::switch_include_deck(
-        &mut state.model,
-        &mut state.code.netlist,
-        a
-    ));
+    show(&mut app, a);
+    activate_models_tab(&mut app, a);
     assert_eq!(app.state.code.netlist.front_deck_id(), Some(a));
     assert_eq!(include_tabs(&app), (1, true));
 }
@@ -463,19 +490,92 @@ fn run_deck(app: &RSpiceApp) -> Option<String> {
 /// moves with it.
 #[test]
 fn run_runs_the_netlist_in_front() {
+    use rspice_app_runs::simulation::controller::test_execution::run_manual_deck_of;
+    use rspice_app_state::state::SimulationRunIntent;
+
     let (folder, mut app, a, b) = two_decks();
+    app.state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
+    let supply = |app: &RSpiceApp| run_manual_deck_of(&app.state).measurement("V(in)").unwrap();
     assert_eq!(run_deck(&app).as_deref(), Some("b.cir"));
     show(&mut app, a);
     assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
     show_models(&mut app, &folder, b);
     assert_eq!(run_deck(&app).as_deref(), Some("b.cir"));
+    assert!((supply(&app) - 2.0).abs() < 1e-10);
+    show(&mut app, a);
+    activate_models_tab(&mut app, b);
+    assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
+    assert!((supply(&app) - 1.0).abs() < 1e-10);
+}
+
+/// Closing the tab that opened the file hands the editor to its other
+/// reader. On reopening the first deck the edit and both contexts survive.
+#[test]
+fn an_unsaved_shared_include_survives_its_owning_deck_closing_and_reopening() {
+    let (folder, mut app, a, b) = two_decks();
+    show_models(&mut app, &folder, b);
     let state = &mut app.state;
-    assert!(deck_files::switch_include_deck(
+    assert!(edit_deck_file(
         &mut state.model,
         &mut state.code.netlist,
-        a
+        MORE.to_owned()
     ));
-    assert_eq!(run_deck(&app).as_deref(), Some("a.cir"));
+    show(&mut app, a);
+    activate_models_tab(&mut app, b);
+    let state = &mut app.state;
+    deck_files::close_deck_tab(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        b,
+    );
+    assert_eq!(models_held(&app, &folder), [MORE]);
+    assert_eq!(include_tabs(&app), (1, true));
+    let state = &mut app.state;
+    deck_files::open_deck_by_id(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        b,
+        state.workbench.messages(),
+    )
+    .expect("reopen b.cir");
+    checked(&mut app);
+    show_models(&mut app, &folder, a);
+    let netlist = &app.state.code.netlist;
+    let key = netlist.front.include().unwrap();
+    assert_eq!(netlist.decks.holder(a, key), Some(a));
+    assert_eq!(netlist.decks.readers(a, key), [a, b]);
+    assert_eq!(models_held(&app, &folder), [MORE]);
+    assert_eq!(
+        fs::read_to_string(folder.0.join("models.inc")).unwrap(),
+        MODELS
+    );
+}
+
+#[test]
+fn a_checked_deck_that_drops_the_shared_library_is_no_longer_a_reader() {
+    for dropped_holder in [false, true] {
+        let (folder, mut app, a, b) = two_decks();
+        let holder = if dropped_holder { b } else { a };
+        show_models(&mut app, &folder, holder);
+        show(&mut app, b);
+        let state = &mut app.state;
+        assert!(edit_deck_file(
+            &mut state.model,
+            &mut state.code.netlist,
+            B.replace(".lib models.inc tt", ".model dmod d")
+        ));
+        checked(&mut app);
+        assert!(findings(&app).is_empty());
+        activate_models_tab(&mut app, holder);
+        assert_eq!(app.state.code.netlist.front_deck_id(), Some(a));
+        let netlist = &app.state.code.netlist;
+        let key = netlist.front.include().unwrap();
+        assert_eq!(netlist.decks.readers(a, key), [a]);
+        assert!(!netlist.decks.read_elsewhere(a, key));
+    }
 }
 
 /// Save deck as… with copies of `a.cir`, while `models.inc`, which both

@@ -726,7 +726,7 @@ fn the_page_reopens_every_decks_tab_and_its_includes_with_the_project() {
 }
 
 #[test]
-fn an_include_two_decks_read_switches_between_them_on_its_included_by_row() {
+fn the_included_by_list_is_read_only_and_the_deck_navigator_selects_the_run_context() {
     let folder = Folder::new();
     folder.write("models.inc", ".model dmod d\n");
     let deck = |name: &str| {
@@ -740,13 +740,9 @@ fn an_include_two_decks_read_switches_between_them_on_its_included_by_row() {
     app.state.workbench.activate(Workspace::Netlist);
     let mut replay = Replay::of(app);
     // Each deck is checked in front, which finds the file it includes.
-    for _ in 0..10 {
-        replay.frames(Vec::new());
-    }
+    super::deck_shared_include::checked(&mut replay.app);
     assert!(replay.app.state.open_deck_at(&b, false));
-    for _ in 0..10 {
-        replay.frames(Vec::new());
-    }
+    super::deck_shared_include::checked(&mut replay.app);
     let (first, second) = (open_deck(&replay, "a.cir"), open_deck(&replay, "b.cir"));
     let state = &mut replay.app.state;
     deck_files::show_include(
@@ -761,9 +757,22 @@ fn an_include_two_decks_read_switches_between_them_on_its_included_by_row() {
     .expect("the include opens");
 
     let controls = replay.frames(Vec::new());
-    only(&controls, "Included by", Role::ComboBox);
-    replay.click("Included by", Role::ComboBox);
-    replay.click("b.cir", Role::ListBoxOption);
+    let reader = |name: &str| {
+        controls
+            .iter()
+            .find(|row| row.value.ends_with(name))
+            .unwrap()
+    };
+    assert_eq!(reader("a.cir").label, "Included by");
+    let second_row = reader("b.cir");
+    assert!(!matches!(
+        second_row.role,
+        Role::Button | Role::ListBoxOption | Role::ComboBox
+    ));
+    replay.press_at(second_row.center);
+    assert_eq!(replay.app.state.code.netlist.front_deck_id(), Some(first));
+    replay.click("b.cir", Role::Button);
+    super::deck_shared_include::activate_models_tab(&mut replay.app, first);
     assert!(matches!(
         &replay.app.state.code.netlist.front,
         netlist_document::NetlistTab::Include { deck: Some(deck), .. } if *deck == second
