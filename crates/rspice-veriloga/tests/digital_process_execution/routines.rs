@@ -575,7 +575,6 @@ endmodule"#,
 
 #[test]
 fn analog_event_calls_observe_transitive_inputs_without_mutating_static_storage() {
-    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
     let mut h = Harness::from_source(
         "module top(p); inout p; electrical p;
          reg [3:0] data; reg idx, idle; real count;
@@ -600,7 +599,7 @@ fn analog_event_calls_observe_transitive_inputs_without_mutating_static_storage(
         event.value.dependencies,
         [h.signal("data"), h.signal("idx")]
     );
-    let mut scratch = DigitalEvalScratch::default();
+    let mut scratch = DigitalEvaluatorScratch::default();
     for (data, idx, expected) in [
         ("0100", "0", "0"),
         ("0100", "1", "1"),
@@ -610,7 +609,9 @@ fn analog_event_calls_observe_transitive_inputs_without_mutating_static_storage(
         h.set("data", data);
         h.set("idx", idx);
         let before = h.store.values.clone();
-        let observed = evaluate_analog_event(&h.plan, 0, &mut h.store, &mut scratch).unwrap();
+        let observed = DigitalEvaluator::new(&h.plan)
+            .analog_event(&h.plan, 0, &mut h.store, &mut scratch)
+            .unwrap();
         assert_eq!(observed, DigitalScalar::FourState(parse_value(expected)));
         assert_eq!(h.store.values, before);
     }
@@ -662,7 +663,6 @@ fn analog_event_calls_refuse_recursion_side_effects_and_hidden_state() {
 
 #[test]
 fn analog_event_calls_resolve_child_functions_after_hierarchy_binding() {
-    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
     let mut h = Harness::from_module(
         "module sensor;
            reg [1:0] data;
@@ -680,14 +680,19 @@ fn analog_event_calls_resolve_child_functions_after_hierarchy_binding() {
         [h.signal("a.data")]
     );
     h.set("a.data", "01");
-    let value = evaluate_analog_event(&h.plan, 0, &mut h.store, &mut DigitalEvalScratch::default())
+    let value = DigitalEvaluator::new(&h.plan)
+        .analog_event(
+            &h.plan,
+            0,
+            &mut h.store,
+            &mut DigitalEvaluatorScratch::default(),
+        )
         .unwrap();
     assert_eq!(value, DigitalScalar::FourState(parse_value("1")));
 }
 
 #[test]
 fn analog_event_calls_track_discrete_real_values_and_guarded_inputs() {
-    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
     let mut h = Harness::from_source(
         "module top(p); inout p; electrical p;
          reg enable; real level, count;
@@ -700,12 +705,14 @@ fn analog_event_calls_track_discrete_real_values_and_guarded_inputs() {
     let inputs = &h.plan.analog_event_expressions[0].value.dependencies;
     assert_eq!(inputs.len(), 2);
     assert!(inputs.contains(&h.signal("level")) && inputs.contains(&h.signal("enable")));
-    let mut scratch = DigitalEvalScratch::default();
+    let mut scratch = DigitalEvaluatorScratch::default();
     for (enable, expected) in [("0", 0.5), ("1", 1.25)] {
         h.set("enable", enable);
         h.set_real("level", 1.25);
         assert_eq!(
-            evaluate_analog_event(&h.plan, 0, &mut h.store, &mut scratch).unwrap(),
+            DigitalEvaluator::new(&h.plan)
+                .analog_event(&h.plan, 0, &mut h.store, &mut scratch)
+                .unwrap(),
             DigitalScalar::Real(expected)
         );
     }

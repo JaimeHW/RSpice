@@ -68,14 +68,17 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use super::cfg::{
-    CfgFunction, CfgTerminator, CfgValueKind, CfgValueType, DigitalDisableTarget, DigitalWait,
-    is_leaf_kind,
+    CfgBlock, CfgFunction, CfgInstruction, CfgTerminator, CfgValue, CfgValueKind, CfgValueType,
+    DigitalDisableTarget, DigitalWait, is_leaf_kind,
 };
 use super::digital::{
     CanonicalDigitalPlan, CfgDigitalProcess, DigitalDriverId, DigitalEdge, DigitalEventExpression,
     DigitalOverrideId, DigitalRoutineId, DigitalSchedulingRegion, DigitalScopeId,
     DigitalSensitivityTerm, DigitalSignal, DigitalSystemCallId, DigitalWriteSelect,
     DigitalWriteTarget,
+};
+use super::digital_evaluator::{
+    DigitalEvaluation, DigitalEvaluator, DigitalEvaluatorScratch, DigitalSite,
 };
 use super::digital_value::{self, FourStateValue, truth};
 use super::ids::{BlockId, DigitalAnalogProbeId, DigitalProcessId, DigitalSignalId, ValueId};
@@ -608,17 +611,22 @@ pub enum DigitalWaitRequest {
     Delay(i64),
 }
 
+/// An event expression as a function of its own: the values its root needs, in
+/// one block, over the signals and the automatic variables they read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DigitalEventProgram {
+    /// The expression's value in the function that waits.
     root: ValueId,
-    instructions: Vec<ValueId>,
+    pub(crate) function: CfgFunction,
+    /// [`Self::root`] in [`Self::function`].
+    result: [ValueId; 1],
     dependencies: Vec<DigitalSignalId>,
     slots: Vec<std::ops::Range<u32>>,
 }
 
 impl DigitalEventProgram {
-    fn prepare(function: &CfgFunction, root: ValueId) -> Result<Self, String> {
-        let (instructions, dependencies) =
+    pub(crate) fn prepare(function: &CfgFunction, root: ValueId) -> Result<Self, String> {
+        let (schedule, dependencies) =
             super::digital_validate::event_expression_schedule(function, root)?;
         let mut slots = Vec::new();
         let mut record = |kind: &CfgValueKind| {
@@ -626,8 +634,13 @@ impl DigitalEventProgram {
                 slots.push(*slot..slot.saturating_add(index.map_or(1, |i| i.len)));
             }
         };
-        for id in &instructions {
-            match &function.value(*id).kind {
+        // The schedule names a value's operands before the value.
+        let mut places = HashMap::with_capacity(schedule.len());
+        let mut values = Vec::with_capacity(schedule.len());
+        let mut instructions = Vec::new();
+        for (place, id) in schedule.iter().enumerate() {
+            let value = function.value(*id);
+            match &value.kind {
                 CfgValueKind::DigitalExpression { function, .. } => {
                     for value in &function.values {
                         record(&value.kind);
@@ -635,10 +648,34 @@ impl DigitalEventProgram {
                 }
                 kind => record(kind),
             }
+            let result = ValueId::from(place);
+            let mut kind = value.kind.clone();
+            kind.map_operands(|operand| places[&operand]);
+            if !is_leaf_kind(&kind) {
+                instructions.push(CfgInstruction { result });
+            }
+            values.push(CfgValue {
+                id: result,
+                value_type: value.value_type,
+                kind,
+            });
+            places.insert(*id, result);
         }
+        let entry = BlockId::from(0usize);
         Ok(Self {
             root,
-            instructions,
+            function: CfgFunction {
+                entry,
+                blocks: vec![CfgBlock {
+                    id: entry,
+                    params: Vec::new(),
+                    instructions,
+                    terminator: CfgTerminator::Return,
+                }],
+                values,
+                shapes: Vec::new(),
+            },
+            result: [places[&root]],
             dependencies,
             slots,
         })
@@ -694,14 +731,15 @@ impl DigitalExpressionWait {
 
     /// Update a suspended observer at each local write so a pair of edges
     /// in one active-region dispatch cannot disappear into a final value.
-    pub fn observe_slot<E: DigitalEnvironment + ?Sized>(
+    pub fn observe_slot<E: DigitalEnvironment>(
         &mut self,
         plan: &CanonicalDigitalPlan,
         owner: usize,
         slot: u32,
         value: &DigitalScalar,
+        evaluator: &DigitalEvaluator,
         environment: &mut E,
-        scratch: &mut DigitalEvalScratch,
+        scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<bool, DigitalEvalError> {
         let Some((bound, slots)) = &mut self.frame else {
             return Ok(false);
@@ -713,29 +751,33 @@ impl DigitalExpressionWait {
             .get_mut(slot as usize)
             .ok_or(DigitalEvalError::ResumePlanMismatch)?;
         target.clone_from(value);
-        self.observe_change(plan, EventInput::Slot(slot), environment, scratch)
+        let change = EventInput::Slot(slot);
+        self.observe_change(plan, change, evaluator, environment, scratch)
     }
 
     /// Observe one changed input at the instant its value is stored. The host
     /// must preserve intermediate changes. True reports one occurrence; all
     /// dependent baselines are refreshed even when an earlier term matched.
     /// This never executes the source process or its writes.
-    pub fn observe<E: DigitalEnvironment + ?Sized>(
+    pub fn observe<E: DigitalEnvironment>(
         &mut self,
         plan: &CanonicalDigitalPlan,
         changed: DigitalSignalId,
+        evaluator: &DigitalEvaluator,
         environment: &mut E,
-        scratch: &mut DigitalEvalScratch,
+        scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<bool, DigitalEvalError> {
-        self.observe_change(plan, EventInput::Signal(changed), environment, scratch)
+        let change = EventInput::Signal(changed);
+        self.observe_change(plan, change, evaluator, environment, scratch)
     }
 
-    fn observe_change<E: DigitalEnvironment + ?Sized>(
+    fn observe_change(
         &mut self,
         plan: &CanonicalDigitalPlan,
         change: EventInput,
-        environment: &mut E,
-        scratch: &mut DigitalEvalScratch,
+        evaluator: &DigitalEvaluator,
+        environment: &mut dyn DigitalEnvironment,
+        scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<bool, DigitalEvalError> {
         if self.plan_identity != plan.content_identity {
             return Err(DigitalEvalError::ResumePlanMismatch);
@@ -743,7 +785,8 @@ impl DigitalExpressionWait {
         let process = plan
             .process(self.process)
             .ok_or(DigitalEvalError::ProcessNotInPlan(self.process))?;
-        let frame = frame_function(plan, process, self.routine)?;
+        let (_, time_scale) = frame_function(plan, process, self.routine)?;
+        let mut none = Vec::new();
         let mut occurred = false;
         for state in &mut self.states {
             let changed = match change {
@@ -774,27 +817,29 @@ impl DigitalExpressionWait {
                     None
                 }
             };
-            let mut interpreter =
-                Interpreter::with_function(plan, process, frame, environment, scratch);
-            interpreter.routine = self.routine;
-            if let Some((_, slots)) = &mut self.frame {
-                interpreter.slots = std::mem::take(slots);
-            }
-            for id in &state.program.instructions {
-                let value = interpreter.compute(*id)?;
-                interpreter.scratch.table.define(*id, value);
-            }
-            if let Some((_, slots)) = &mut self.frame {
-                *slots = std::mem::take(&mut interpreter.slots);
-            }
+            let root = state.program.root;
+            let evaluation = DigitalEvaluation {
+                site: match self.routine {
+                    Some(routine) => DigitalSite::RoutineEvent(routine, root),
+                    None => DigitalSite::ProcessEvent(process.id, root),
+                },
+                plan,
+                process,
+                routine: self.routine,
+                function: &state.program.function,
+                time_scale,
+                step_limit: None,
+                results: &state.program.result,
+            };
+            let slots = self.frame.as_mut().map_or(&mut none, |(_, slots)| slots);
+            let next = evaluator.event(&evaluation, &mut *environment, slots, scratch)?;
             if let Some(selection) = state.assignment {
-                occurred |= interpreter
-                    .selection_index(state.program.root, selection.signed)?
+                occurred |= next
+                    .selection_index(selection.signed)
                     .and_then(|index| selection.array.element(index))
                     == changed;
                 continue;
             }
-            let next = interpreter.scalar(state.program.root)?.into_owned();
             let satisfied = match (&state.previous, &next, state.edge) {
                 (
                     DigitalScalar::FourState(previous),
@@ -2203,180 +2248,48 @@ pub(crate) fn validate_resume(
     Ok(())
 }
 
-/// Run a `$strobe`/`$monitor` argument function (IEEE 1364-2005 sections
-/// 17.1.2 and 17.1.3): evaluate the arguments now, in the monitor region, and
-/// hand them to the environment through the site's own task call.
-///
-/// The function reads only signals and never suspends, so it runs outside
-/// any activation of the process it belongs to; that process supplies its
-/// module's time unit to `$time` and `%t`.
+/// What an evaluation is interpreted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interpretation {
+    /// A running simulation, in a build that compiles no digital code.
+    Simulation,
+    /// The compiler's own folding of a constant, in every build.
+    Constant,
+}
+
+/// Run `evaluation` to its end, its frame's automatic variables lent in
+/// `slots`, and leave its results in `values`. `false` when it stopped
+/// anywhere but at its end.
 #[cfg_attr(feature = "vm-census", track_caller)]
-pub fn run_observer<E: DigitalEnvironment + ?Sized>(
-    plan: &CanonicalDigitalPlan,
-    observer: usize,
-    environment: &mut E,
+pub(crate) fn interpret_evaluation(
+    evaluation: &DigitalEvaluation<'_>,
+    purpose: Interpretation,
+    environment: &mut dyn DigitalEnvironment,
+    slots: &mut Vec<DigitalScalar>,
     scratch: &mut DigitalEvalScratch,
-) -> Result<(), DigitalEvalError> {
-    if plan.content_identity == [0; 32] {
-        return Err(DigitalEvalError::UnsealedPlan);
-    }
-    let Some(observer) = plan.observers.get(observer) else {
-        return Err(DigitalEvalError::InvalidSystemCall(ValueId::from(0usize)));
-    };
-    let process = plan
-        .process(observer.process)
-        .ok_or(DigitalEvalError::ProcessNotInPlan(observer.process))?;
-    let function = &observer.function;
-    if !function.block(function.entry).params.is_empty() {
-        return Err(DigitalEvalError::EntryBlockHasParameters(function.entry));
-    }
+    values: &mut Vec<DigitalScalar>,
+) -> Result<bool, DigitalEvalError> {
+    let function = evaluation.function;
     scratch.arguments.clear();
-    match Interpreter::with_function(
-        plan,
-        process,
-        (function, process.time_scale),
+    let mut interpreter = Interpreter::with_function(
+        evaluation.plan,
+        evaluation.process,
+        (function, evaluation.time_scale),
         environment,
         scratch,
-    )
-    .run(function.entry, Some(function.blocks.len()))?
-    {
-        DigitalProcessOutcome::Finished => Ok(()),
-        DigitalProcessOutcome::Suspended(_)
-        | DigitalProcessOutcome::Halted(_)
-        | DigitalProcessOutcome::Forked(_)
-        | DigitalProcessOutcome::Disabling(_) => {
-            Err(DigitalEvalError::InvalidSystemCall(ValueId::from(0usize)))
-        }
+        purpose,
+    );
+    interpreter.routine = evaluation.routine;
+    interpreter.slots = std::mem::take(slots);
+    let outcome = interpreter.run(function.entry, evaluation.step_limit);
+    *slots = std::mem::take(&mut interpreter.slots);
+    if !matches!(outcome?, DigitalProcessOutcome::Finished) {
+        return Ok(false);
     }
-}
-
-/// Evaluate the right-hand side of the `force` or procedural `assign`
-/// statement `site` (IEEE 1364-2005 section 9.3) against the environment's
-/// current signal values.
-///
-/// The value is the targets' total width, or a real for a real target. The
-/// function only reads (the plan validator holds it to that), so evaluating it
-/// has no effect but the value.
-#[cfg_attr(feature = "vm-census", track_caller)]
-pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
-    plan: &CanonicalDigitalPlan,
-    site: DigitalOverrideId,
-    environment: &mut E,
-    scratch: &mut DigitalEvalScratch,
-) -> Result<DigitalScalar, DigitalEvalError> {
-    if plan.content_identity == [0; 32] {
-        return Err(DigitalEvalError::UnsealedPlan);
+    for result in evaluation.results {
+        values.push(scratch.table.get(function, *result)?.into_owned());
     }
-    let value = plan
-        .overrides
-        .get(site.index())
-        .and_then(|entry| entry.value.as_ref())
-        .ok_or_else(|| DigitalEvalError::OverrideUnavailable {
-            site,
-            detail: "the plan declares no right-hand side for it".into(),
-        })?;
-    evaluate_observation(plan, value, environment, scratch, || {
-        DigitalEvalError::OverrideUnavailable {
-            site,
-            detail: "its right-hand side suspended".into(),
-        }
-    })
-}
-
-/// Read a distributed delay only on an input transition. Its result is a
-/// snapshot. Subsequent edits of the operands cannot retime a pending edge.
-#[cfg_attr(feature = "vm-census", track_caller)]
-pub fn evaluate_transition_delay<E: DigitalEnvironment + ?Sized>(
-    plan: &CanonicalDigitalPlan,
-    index: u32,
-    environment: &mut E,
-    scratch: &mut DigitalEvalScratch,
-) -> Result<[u64; 3], DigitalEvalError> {
-    if plan.content_identity == [0; 32] {
-        return Err(DigitalEvalError::UnsealedPlan);
-    }
-    let site = plan.delays.expressions.get(index as usize).ok_or_else(|| {
-        DigitalEvalError::InvalidDelay {
-            value: ValueId::from(0usize),
-            delay: index.to_string(),
-            detail: "undeclared transition delay",
-        }
-    })?;
-    let process = &site.evaluator;
-    let function = &process.function;
-    scratch.arguments.clear();
-    if !matches!(
-        Interpreter::new(plan, process, environment, scratch).run(function.entry, None)?,
-        DigitalProcessOutcome::Finished
-    ) {
-        return Err(DigitalEvalError::InvalidDelay {
-            value: site.components[0],
-            delay: index.to_string(),
-            detail: "transition delay evaluation suspended",
-        });
-    }
-    let mut ticks = [0; 3];
-    for (&id, slot) in site.components.iter().zip(&mut ticks) {
-        let value = four_state_in(function, &scratch.table, id)?;
-        *slot = value
-            .to_u64()
-            .filter(|n| *n < crate::time_scale::DELAY_BEYOND_HORIZON as u64)
-            .ok_or_else(|| DigitalEvalError::InvalidDelay {
-                value: id,
-                delay: value.spelling(),
-                detail: "transition delay exceeds the scheduler time range",
-            })?;
-    }
-    if site.components.len() == 1 {
-        ticks[1] = ticks[0];
-    }
-    if site.components.len() < 3 {
-        ticks[2] = ticks[0].min(ticks[1]);
-    }
-    Ok(ticks)
-}
-
-/// Evaluate a plan's pure analog event operand without running any process.
-#[cfg_attr(feature = "vm-census", track_caller)]
-pub fn evaluate_analog_event<E: DigitalEnvironment + ?Sized>(
-    plan: &CanonicalDigitalPlan,
-    index: usize,
-    environment: &mut E,
-    scratch: &mut DigitalEvalScratch,
-) -> Result<DigitalScalar, DigitalEvalError> {
-    if plan.content_identity == [0; 32] {
-        return Err(DigitalEvalError::UnsealedPlan);
-    }
-    let value = &plan.analog_event_expressions[index].value;
-    evaluate_observation(plan, value, environment, scratch, || {
-        DigitalEvalError::InvalidEventExpression {
-            value: value.result,
-            detail: "analog event operand suspended".into(),
-        }
-    })
-}
-
-#[cfg_attr(feature = "vm-census", track_caller)]
-fn evaluate_observation<E: DigitalEnvironment + ?Sized>(
-    plan: &CanonicalDigitalPlan,
-    value: &super::digital::DigitalOverrideValue,
-    environment: &mut E,
-    scratch: &mut DigitalEvalScratch,
-    suspended: impl FnOnce() -> DigitalEvalError,
-) -> Result<DigitalScalar, DigitalEvalError> {
-    let process = &value.evaluator;
-    let function = &process.function;
-    if !function.block(function.entry).params.is_empty() {
-        return Err(DigitalEvalError::EntryBlockHasParameters(function.entry));
-    }
-    scratch.arguments.clear();
-    match Interpreter::new(plan, process, environment, scratch).run(function.entry, None)? {
-        DigitalProcessOutcome::Finished => scratch
-            .table
-            .get(function, value.result)
-            .map(ScalarRef::into_owned),
-        _ => Err(suspended()),
-    }
+    Ok(true)
 }
 
 // The containing artifact is validated before publication; this check remains
@@ -2397,8 +2310,49 @@ pub(crate) fn validate_process_membership(
     Ok(())
 }
 
+/// The environment of an expression the compiler evaluates: it has no clock,
+/// net or analog input to read, and an effect it is asked for refuses the
+/// expression.
+#[derive(Default)]
+struct ConstantEnvironment {
+    wrote: bool,
+}
+
+impl DigitalEnvironment for ConstantEnvironment {
+    fn read_clock(&self) -> Option<DigitalClock> {
+        None
+    }
+    fn read_signal(&self, _: DigitalSignalId) -> Option<FourStateValue> {
+        None
+    }
+    fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
+        self.wrote = true;
+    }
+    fn defer_update(&mut self, _: DigitalDeferredUpdate) {
+        self.wrote = true;
+    }
+    fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
+        self.wrote = true;
+    }
+    fn read_real_signal(&self, _: DigitalSignalId) -> Option<f64> {
+        None
+    }
+    fn read_analog_potential(&self, _: DigitalAnalogProbeId) -> Option<f64> {
+        None
+    }
+    fn drive_real_signal(&mut self, _: DigitalRealDrive) {
+        self.wrote = true;
+    }
+    fn drive_signal(&mut self, _: DigitalDrive) {
+        self.wrote = true;
+    }
+}
+
 /// Evaluate a closed compiler expression through the process arithmetic rules.
-/// No clock, net, analog input, state write or deferred effect is available.
+///
+/// This is the compiler's own work: it runs once, when a parameter, a range
+/// or an initial value is elaborated, and its [`ConstantEnvironment`] has
+/// nothing of a simulation to read.
 #[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn evaluate_constant_expression(
     function: CfgFunction,
@@ -2406,38 +2360,6 @@ pub(crate) fn evaluate_constant_expression(
     span: super::SourceSpanRef,
     routines: Vec<super::digital::DigitalRoutine>,
 ) -> Result<DigitalScalar, DigitalEvalError> {
-    struct ConstantEnvironment {
-        wrote: bool,
-    }
-    impl DigitalEnvironment for ConstantEnvironment {
-        fn read_clock(&self) -> Option<DigitalClock> {
-            None
-        }
-        fn read_signal(&self, _: DigitalSignalId) -> Option<FourStateValue> {
-            None
-        }
-        fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
-            self.wrote = true;
-        }
-        fn defer_update(&mut self, _: DigitalDeferredUpdate) {
-            self.wrote = true;
-        }
-        fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
-            self.wrote = true;
-        }
-        fn read_real_signal(&self, _: DigitalSignalId) -> Option<f64> {
-            None
-        }
-        fn read_analog_potential(&self, _: DigitalAnalogProbeId) -> Option<f64> {
-            None
-        }
-        fn drive_real_signal(&mut self, _: DigitalRealDrive) {
-            self.wrote = true;
-        }
-        fn drive_signal(&mut self, _: DigitalDrive) {
-            self.wrote = true;
-        }
-    }
     let process = CfgDigitalProcess {
         time_scale: Default::default(),
         id: 0usize.into(),
@@ -2455,146 +2377,38 @@ pub(crate) fn evaluate_constant_expression(
         routines,
         ..Default::default()
     };
-    let mut environment = ConstantEnvironment { wrote: false };
+    let evaluation = DigitalEvaluation {
+        site: DigitalSite::Process(0),
+        plan: &plan,
+        process: &process,
+        routine: None,
+        function: &process.function,
+        time_scale: process.time_scale,
+        step_limit,
+        results: &[result],
+    };
+    let mut environment = ConstantEnvironment::default();
     let mut scratch = DigitalEvalScratch::new();
-    let outcome = Interpreter::new(&plan, &process, &mut environment, &mut scratch)
-        .run(process.function.entry, step_limit);
-    if !matches!(outcome?, DigitalProcessOutcome::Finished) || environment.wrote {
-        return Err(DigitalEvalError::InvalidEventExpression {
+    let mut values = Vec::new();
+    let value = interpret_evaluation(
+        &evaluation,
+        Interpretation::Constant,
+        &mut environment,
+        &mut Vec::new(),
+        &mut scratch,
+        &mut values,
+    )?
+    .then(|| values.pop())
+    .flatten();
+    match value {
+        Some(value) if !environment.wrote => Ok(value),
+        _ => Err(DigitalEvalError::InvalidEventExpression {
             value: result,
             detail: "a parameter expression must finish without runtime effects".into(),
-        });
-    }
-    scratch
-        .table
-        .get(&process.function, result)
-        .map(ScalarRef::into_owned)
-}
-
-/// A real nettype's resolution function, made ready to run (IEEE 1800-2017
-/// section 6.6.7).
-///
-/// Built once per function and kept by the host, because what the
-/// interpreter needs of it — a plan holding its routines and a process
-/// holding its entry — is the same on every call, and a net resolved at
-/// every settle cannot afford to build either again. Only the driver values
-/// and the working set change from call to call.
-pub struct RealResolverRuntime {
-    name: smol_str::SmolStr,
-    plan: CanonicalDigitalPlan,
-    process: CfgDigitalProcess,
-    result: ValueId,
-}
-
-impl RealResolverRuntime {
-    /// Prepare `resolver` to be called.
-    pub fn new(resolver: &super::digital::DigitalRealResolver) -> Self {
-        Self {
-            name: resolver.name.clone(),
-            plan: CanonicalDigitalPlan {
-                scopes: resolver.scopes.clone(),
-                routines: resolver.routines.clone(),
-                ..Default::default()
-            },
-            process: CfgDigitalProcess {
-                time_scale: Default::default(),
-                id: 0usize.into(),
-                kind: super::digital::DigitalProcessKind::Initial,
-                function: resolver.function.clone(),
-                static_sensitivity: None,
-                span: resolver.span,
-                origin: None,
-            },
-            result: resolver.result,
-        }
-    }
-
-    /// The function's name as its author wrote it, for a message about a
-    /// call that failed.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Call the function over the values of one net's drivers.
-    ///
-    /// `scratch` is the caller's so that a host resolving one net many times
-    /// reuses one working set. It must not be shared between two different
-    /// functions: each carries its body in a plan of its own, and those
-    /// plans are alike enough -- one process, numbered zero, and no content
-    /// identity -- that a set carried across from another function would be
-    /// taken for this one's and its held values read as this one's.
-    ///
-    /// No step limit is imposed: a resolution function that cannot finish is
-    /// an author's endless loop, and capping it would answer a net with a
-    /// number the function never returned.
-    #[cfg_attr(feature = "vm-census", track_caller)]
-    pub fn resolve(
-        &self,
-        drivers: &[f64],
-        scratch: &mut DigitalEvalScratch,
-    ) -> Result<f64, DigitalEvalError> {
-        /// Nothing of the design: the function's whole input is the driver
-        /// array, and anything it writes makes the call an effect rather
-        /// than a resolution.
-        struct ResolutionEnvironment<'d> {
-            drivers: &'d [f64],
-            wrote: bool,
-        }
-        impl DigitalEnvironment for ResolutionEnvironment<'_> {
-            fn resolution_drivers(&self) -> &[f64] {
-                self.drivers
-            }
-            fn read_clock(&self) -> Option<DigitalClock> {
-                None
-            }
-            fn read_signal(&self, _: DigitalSignalId) -> Option<FourStateValue> {
-                None
-            }
-            fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
-                self.wrote = true;
-            }
-            fn defer_update(&mut self, _: DigitalDeferredUpdate) {
-                self.wrote = true;
-            }
-            fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
-                self.wrote = true;
-            }
-            fn read_real_signal(&self, _: DigitalSignalId) -> Option<f64> {
-                None
-            }
-            fn read_analog_potential(&self, _: DigitalAnalogProbeId) -> Option<f64> {
-                None
-            }
-            fn drive_real_signal(&mut self, _: DigitalRealDrive) {
-                self.wrote = true;
-            }
-            fn drive_signal(&mut self, _: DigitalDrive) {
-                self.wrote = true;
-            }
-        }
-        let mut environment = ResolutionEnvironment {
-            drivers,
-            wrote: false,
-        };
-        let outcome = Interpreter::new(&self.plan, &self.process, &mut environment, scratch)
-            .run(self.process.function.entry, None);
-        let refuse = |detail: String| DigitalEvalError::InvalidEventExpression {
-            value: self.result,
-            detail,
-        };
-        if !matches!(outcome?, DigitalProcessOutcome::Finished) || environment.wrote {
-            return Err(refuse(
-                "a resolution function must finish without runtime effects".into(),
-            ));
-        }
-        match scratch.table.get(&self.process.function, self.result)? {
-            ScalarRef::Real(value) => Ok(value),
-            other => Err(refuse(format!(
-                "a resolution function returns a real, and this one answered {other:?}"
-            ))),
-        }
+        }),
     }
 }
+
 struct Interpreter<'a, 's, E: ?Sized> {
     plan: &'a CanonicalDigitalPlan,
     process: &'a CfgDigitalProcess,
@@ -2620,6 +2434,7 @@ struct Interpreter<'a, 's, E: ?Sized> {
     slots: Vec<DigitalScalar>,
     /// The module time unit `$time` and `%t` use in the running frame.
     time_scale: crate::time_scale::ModuleTimeScale,
+    purpose: Interpretation,
     /// The frames below the running one, innermost last.
     frames: Vec<Frame<'a>>,
     /// The disabled named block the thread is leaving, until its unwinding
@@ -3047,6 +2862,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             (&routine.function, routine.time_scale),
             &mut *self.environment,
             &mut scratch,
+            self.purpose,
         );
         let entry = nested.enter_routine(id, inputs)?;
         match nested.run(entry, None)? {
@@ -3071,9 +2887,12 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             (&process.function, process.time_scale),
             environment,
             scratch,
+            Interpretation::Simulation,
         )
     }
 
+    /// An interpreter of `function`. Every one is made here, so none runs
+    /// uncounted.
     #[cfg_attr(feature = "vm-census", track_caller)]
     fn with_function(
         plan: &'a CanonicalDigitalPlan,
@@ -3081,8 +2900,12 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         (function, time_scale): (&'a CfgFunction, crate::time_scale::ModuleTimeScale),
         environment: &'a mut E,
         scratch: &'s mut DigitalEvalScratch,
+        purpose: Interpretation,
     ) -> Self {
-        rspice_veriloga_runtime::vm_census!("digital interpreter");
+        rspice_veriloga_runtime::vm_census!(match purpose {
+            Interpretation::Simulation => "digital interpreter",
+            Interpretation::Constant => "compile: digital constant",
+        });
         // A generation bump rather than a clear: the observable state is the
         // same table an allocation would have produced — every slot empty —
         // and it costs one increment instead of one pass over the function's
@@ -3105,6 +2928,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             routine: None,
             slots: Vec::new(),
             time_scale,
+            purpose,
             frames: Vec::new(),
             unwinding: None,
         }
@@ -3389,14 +3213,6 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             .ok_or(DigitalEvalError::UndeclaredSignal(id))
     }
 
-    fn selection_index(
-        &self,
-        index: ValueId,
-        signed: bool,
-    ) -> Result<Option<i64>, DigitalEvalError> {
-        self.ops().selection_index(index, signed)
-    }
-
     fn packed_write_target(
         &self,
         signal: DigitalSignalId,
@@ -3509,6 +3325,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     (function, self.time_scale),
                     self.environment,
                     &mut storage,
+                    self.purpose,
                 );
                 // Validation restricts expression functions to acyclic, pure
                 // control flow. Even malformed input cannot run indefinitely.
@@ -4045,6 +3862,69 @@ mod tests {
         fn drive_real_signal(&mut self, _drive: DigitalRealDrive) {}
 
         fn drive_signal(&mut self, _drive: DigitalDrive) {}
+    }
+
+    /// The compiler's constant evaluator is the one digital evaluation a
+    /// build that compiles models still interprets, so nothing a simulation
+    /// changes may reach it: every read of one is an error.
+    #[test]
+    fn a_compiler_constant_reads_nothing_of_a_simulation() {
+        let bit = CfgValueType::FourState { width: 1 };
+        let signal = DigitalSignalId::from(0usize);
+        let probe = DigitalAnalogProbeId::from(0usize);
+        for (value_type, kind) in [
+            (bit, CfgValueKind::DigitalSignalRead { signal }),
+            (
+                CfgValueType::Real,
+                CfgValueKind::DigitalRealSignalRead { signal },
+            ),
+            (
+                CfgValueType::Real,
+                CfgValueKind::DigitalAnalogPotential { probe },
+            ),
+            (
+                CfgValueType::Real,
+                CfgValueKind::DigitalAnalogFlow { probe },
+            ),
+            (
+                CfgValueType::Real,
+                CfgValueKind::DigitalAnalogVariable {
+                    probe,
+                    array_index: None,
+                },
+            ),
+        ] {
+            let result = ValueId::from(0usize);
+            let function = CfgFunction {
+                entry: BlockId::from(0usize),
+                blocks: vec![CfgBlock {
+                    id: BlockId::from(0usize),
+                    params: Vec::new(),
+                    instructions: vec![CfgInstruction { result }],
+                    terminator: CfgTerminator::Return,
+                }],
+                values: vec![CfgValue {
+                    id: result,
+                    value_type,
+                    kind: kind.clone(),
+                }],
+                shapes: Vec::new(),
+            };
+            let read = evaluate_constant_expression(
+                function,
+                result,
+                SourceSpanRef {
+                    source_file_id: 0,
+                    start: 0,
+                    end: 0,
+                },
+                Vec::new(),
+            );
+            assert!(read.is_err(), "a constant read {kind:?} as {read:?}");
+        }
+        let environment = ConstantEnvironment::default();
+        assert!(environment.read_clock().is_none());
+        assert!(environment.resolution_drivers().is_empty());
     }
 
     /// A process that computes a value, suspends, and then reads that value in

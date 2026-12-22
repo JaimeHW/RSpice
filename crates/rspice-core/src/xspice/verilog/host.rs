@@ -99,12 +99,13 @@ use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError, DigitalEvalScratch,
     DigitalFunctionOutcome, DigitalProcessOutcome, DigitalRealDrive, DigitalResumeState,
     DigitalScalar, DigitalTaskOutcome, DigitalWaitRequest, any_real_term_is_satisfied,
-    any_term_is_satisfied, apply_deferred as apply_deferred_update, run_observer,
+    any_term_is_satisfied, apply_deferred as apply_deferred_update,
 };
 #[cfg(not(digital_kernels))]
 use rspice_veriloga::canonical_ir::digital_eval::{
     resume_in as resume_process, start_in as start_process,
 };
+use rspice_veriloga::canonical_ir::digital_evaluator::DigitalEvaluatorScratch;
 use rspice_veriloga::canonical_ir::digital_progress::{DigitalProgress, blocks_without_progress};
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalProcessId, DigitalSignalId};
@@ -663,6 +664,8 @@ pub struct DigitalHost {
     /// The compiled path's working set: storage, as [`Self::scratch`] is.
     #[cfg(digital_kernels)]
     kernels: DigitalKernelScratch,
+    /// The monitor region's working set: storage, as [`Self::scratch`] is.
+    monitor_scratch: DigitalEvaluatorScratch,
     /// System-task output, randomness, the monitor region and the finish
     /// request. Part of the host so a rejected trial's clone restore takes
     /// all of it back with everything else.
@@ -903,6 +906,7 @@ impl DigitalHost {
             }),
             #[cfg(digital_kernels)]
             kernels: DigitalKernelScratch::new(),
+            monitor_scratch: DigitalEvaluatorScratch::default(),
             effects: HdlEffects::new(&plan),
             reverse_active: false,
             staged_start: false,
@@ -1976,7 +1980,12 @@ impl DigitalHost {
 
     /// Run the monitor region's queue in the order it was scheduled.
     fn run_monitor_region(&mut self) -> Result<(), DigitalRunError> {
-        for task in self.effects.take_monitor_region() {
+        let tasks = self.effects.take_monitor_region();
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let evaluator = self.store.evaluator().clone();
+        for task in tasks {
             let Some(observer) = self.effects.observer_for(task) else {
                 continue;
             };
@@ -1993,13 +2002,14 @@ impl DigitalHost {
                 origin: CallOrigin::Observer,
                 fork_frame: None,
             };
-            run_observer(
-                &self.plan,
-                observer as usize,
-                &mut environment,
-                &mut self.scratch,
-            )
-            .map_err(|error| evaluation_error("the monitor region".into(), error))?;
+            evaluator
+                .run_observer(
+                    &self.plan,
+                    observer as usize,
+                    &mut environment,
+                    &mut self.monitor_scratch,
+                )
+                .map_err(|error| evaluation_error("the monitor region".into(), error))?;
         }
         Ok(())
     }

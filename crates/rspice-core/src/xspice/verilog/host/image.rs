@@ -62,6 +62,7 @@ impl Clone for DigitalHost {
             program,
             #[cfg(digital_kernels)]
             kernels,
+            monitor_scratch,
             effects,
             reverse_active,
             staged_start,
@@ -109,6 +110,7 @@ impl Clone for DigitalHost {
             program: program.clone(),
             #[cfg(digital_kernels)]
             kernels: kernels.clone(),
+            monitor_scratch: monitor_scratch.clone(),
             effects: effects.clone(),
             reverse_active: *reverse_active,
             staged_start: *staged_start,
@@ -118,7 +120,7 @@ impl Clone for DigitalHost {
     }
 
     /// Every field is overwritten with `source`'s, reusing what this image
-    /// already holds — except the interpreter's scratch.
+    /// already holds — except the evaluators' scratch.
     ///
     /// `DigitalEvalScratch` is storage, never state, by its own contract: every
     /// entry empties the value table it reads, every list it lends is cleared
@@ -168,6 +170,7 @@ impl Clone for DigitalHost {
             program,
             #[cfg(digital_kernels)]
                 kernels: _,
+            monitor_scratch: _,
             effects,
             reverse_active,
             staged_start,
@@ -215,6 +218,7 @@ impl Clone for DigitalHost {
                 program: source_program,
             #[cfg(digital_kernels)]
                 kernels: _,
+            monitor_scratch: _,
             effects: source_effects,
             reverse_active: source_reverse_active,
             staged_start: source_staged_start,

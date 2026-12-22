@@ -22,6 +22,7 @@ use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalScalar, DigitalSuspension, DigitalTaskControl, DigitalTaskOutcome, DigitalUpdate,
     DigitalWaitRequest, any_term_is_satisfied, apply_deferred, classify_edge, resume, start,
 };
+use rspice_veriloga::canonical_ir::digital_evaluator::{DigitalEvaluator, DigitalEvaluatorScratch};
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalSignalId};
 use rspice_veriloga::four_state::FourStateBit;
@@ -5328,18 +5329,19 @@ endmodule"#,
     let (DigitalWaitRequest::Expressions(mut event), resume) = second.into_parts() else {
         panic!("computed local event")
     };
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     apply_deferred(&h.plan, &mut h.store, &updates[1]).unwrap();
     assert!(
         !event
-            .observe(&h.plan, q, &mut h.store, &mut scratch)
+            .observe(&h.plan, q, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     assert_eq!(h.store.values[usize::from(q)].spelling(), "1011");
     apply_deferred(&h.plan, &mut h.store, &updates[2]).unwrap();
     assert!(
         event
-            .observe(&h.plan, saved, &mut h.store, &mut scratch)
+            .observe(&h.plan, saved, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     let DigitalProcessOutcome::Suspended(third) = h.resume(0, &resume) else {
@@ -6186,7 +6188,8 @@ fn computed_event_expressions_track_result_edges_and_dynamic_indices() {
     let (DigitalWaitRequest::Expressions(mut wait), resume) = suspension.into_parts() else {
         panic!("computed wait");
     };
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     for (name, bits, expected) in [
         ("b", "1", false),
         ("bus", "010", false),
@@ -6195,7 +6198,7 @@ fn computed_event_expressions_track_result_edges_and_dynamic_indices() {
         h.set(name, bits);
         let signal = h.signal(name);
         assert_eq!(
-            wait.observe(&h.plan, signal, &mut h.store, &mut scratch)
+            wait.observe(&h.plan, signal, &evaluator, &mut h.store, &mut scratch)
                 .unwrap(),
             expected,
             "{name}"
@@ -6605,37 +6608,38 @@ fn computed_event_real_conditionals_observe_only_selected_values() {
     let (DigitalWaitRequest::Expressions(mut wait), resume) = suspension.into_parts() else {
         panic!("computed wait")
     };
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     // Changing the unused operand, including X/Z, leaves the event baseline.
     h.set("data", &"z".repeat(96));
     let data = h.signal("data");
     assert!(
         !wait
-            .observe(&h.plan, data, &mut h.store, &mut scratch)
+            .observe(&h.plan, data, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     h.set("data", &format!("{:096b}", 7));
     assert!(
         !wait
-            .observe(&h.plan, data, &mut h.store, &mut scratch)
+            .observe(&h.plan, data, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     h.set("select", "0");
     let select = h.signal("select");
     assert!(
-        wait.observe(&h.plan, select, &mut h.store, &mut scratch)
+        wait.observe(&h.plan, select, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     h.set_real("a", 8.5);
     let a = h.signal("a");
     assert!(
         !wait
-            .observe(&h.plan, a, &mut h.store, &mut scratch)
+            .observe(&h.plan, a, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     h.set("select", "1");
     assert!(
-        wait.observe(&h.plan, select, &mut h.store, &mut scratch)
+        wait.observe(&h.plan, select, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     expect_finished(h.resume(0, &resume));
@@ -7481,10 +7485,11 @@ endmodule
         .unwrap()
         .id;
     apply_deferred(&h.plan, &mut h.store, &updates[0]).unwrap();
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     assert!(
         event
-            .observe(&h.plan, element, &mut h.store, &mut scratch)
+            .observe(&h.plan, element, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     let third = expect_suspended(h.resume(0, &state));
@@ -8470,11 +8475,12 @@ fn real_negation_event_bits_detect_signed_zero_changes() {
     let (DigitalWaitRequest::Expressions(mut wait), resume) = suspension.into_parts() else {
         panic!("computed event");
     };
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     let r = h.signal("r");
     h.set_real("r", -0.0);
     assert!(
-        wait.observe(&h.plan, r, &mut h.store, &mut scratch)
+        wait.observe(&h.plan, r, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     expect_finished(h.resume(0, &resume));
@@ -8768,11 +8774,12 @@ endmodule
         panic!("array event")
     };
     h.set("memory[0][1]", "00110011");
-    let mut scratch = rspice_veriloga::canonical_ir::digital_eval::DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     let element = h.signal("memory[0][1]");
     assert!(
         event
-            .observe(&h.plan, element, &mut h.store, &mut scratch)
+            .observe(&h.plan, element, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     expect_finished(h.resume(0, &state));
@@ -9108,7 +9115,6 @@ fn corpus_c3_pwm_computes_its_next_width_from_the_sine() {
 /// observer evaluates the operands, on demand, against the current values.
 #[test]
 fn a_monitor_observer_evaluates_its_operands_on_demand() {
-    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, run_observer};
     let mut harness = Harness::new(
         "    reg a; reg [1:0] b;\n\
          \x20   initial $monitor(\"%b %d\", a, b + 1);",
@@ -9121,8 +9127,10 @@ fn a_monitor_observer_evaluates_its_operands_on_demand() {
     );
     harness.set("a", "1");
     harness.set("b", "01");
-    let mut scratch = DigitalEvalScratch::new();
-    run_observer(&harness.plan, 0, &mut harness.store, &mut scratch).expect("the observer runs");
+    let mut scratch = DigitalEvaluatorScratch::default();
+    DigitalEvaluator::new(&harness.plan)
+        .run_observer(&harness.plan, 0, &mut harness.store, &mut scratch)
+        .expect("the observer runs");
     let (site, args) = &harness.store.calls[1];
     assert_eq!(*site, harness.plan.system_calls[0].id);
     assert_eq!(four_state(&args[0]), "1");

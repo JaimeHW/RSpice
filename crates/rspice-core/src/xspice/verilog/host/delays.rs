@@ -474,7 +474,7 @@ impl DigitalHost {
             }
             let delays = self
                 .store
-                .transition_delays(&self.plan, &request, &mut self.scratch)
+                .transition_delays(&self.plan, &request)
                 .map_err(|error| evaluation_error(self.owner_name(owner), error))?;
             if let Some((_, waiting)) = pending.last(owner)
                 && self

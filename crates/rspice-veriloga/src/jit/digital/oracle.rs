@@ -25,8 +25,10 @@ use crate::canonical_ir::digital::{
 use crate::canonical_ir::digital_eval::{
     DigitalClock, DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError,
     DigitalEvalScratch, DigitalFunctionOutcome, DigitalProcessOutcome, DigitalRealDrive,
-    DigitalResumeState, DigitalScalar, DigitalTaskOutcome, resume_interpreted, start_interpreted,
+    DigitalResumeState, DigitalScalar, DigitalTaskOutcome, Interpretation, interpret_evaluation,
+    resume_interpreted, start_interpreted,
 };
+use crate::canonical_ir::digital_evaluator::DigitalEvaluation;
 use crate::canonical_ir::digital_value::FourStateValue;
 use crate::canonical_ir::ids::{DigitalAnalogProbeId, DigitalSignalId};
 
@@ -365,40 +367,86 @@ pub(crate) fn run<E: DigitalEnvironment + ?Sized>(
     interpreter: &mut DigitalEvalScratch,
     step_limit: Option<usize>,
 ) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    compare(
+        format!("process {} ({:?})", usize::from(process.id), process.kind),
+        environment,
+        |recording| {
+            let start = match &begin {
+                Begin::Entry => Start::Entry,
+                Begin::Resume(state) => Start::Resume(state.clone()),
+            };
+            program.run_unchecked(plan, process, start, recording, kernel, step_limit)
+        },
+        |replay| match &begin {
+            Begin::Entry => start_interpreted(plan, process, replay, interpreter, step_limit),
+            Begin::Resume(state) => resume_interpreted(
+                plan,
+                process,
+                state.clone(),
+                replay,
+                interpreter,
+                step_limit,
+            ),
+        },
+    )
+}
+
+/// [`DigitalProgram::evaluate`], compiled against `environment` and
+/// interpreted against the journal, once the two agree on what they answer
+/// and on what they leave in `values`.
+pub(crate) fn evaluate(
+    program: &DigitalProgram,
+    evaluation: &DigitalEvaluation<'_>,
+    environment: &mut dyn DigitalEnvironment,
+    slots: &mut Vec<DigitalScalar>,
+    kernel: &mut DigitalKernelScratch,
+    values: &mut Vec<DigitalScalar>,
+) -> Result<bool, DigitalEvalError> {
+    let mut replayed_slots = slots.clone();
+    let (finished, _) = compare(
+        format!("{:?}", evaluation.site),
+        environment,
+        |recording| {
+            let finished =
+                program.evaluate_unchecked(evaluation, recording, slots, kernel, values)?;
+            Ok((finished, values.clone()))
+        },
+        |replay| {
+            let mut values = Vec::new();
+            let finished = interpret_evaluation(
+                evaluation,
+                Interpretation::Simulation,
+                replay,
+                &mut replayed_slots,
+                &mut DigitalEvalScratch::new(),
+                &mut values,
+            )?;
+            Ok((finished, values))
+        },
+    )?;
+    Ok(finished)
+}
+
+/// Run `compiled` against `environment` and `interpreted` against the journal
+/// of what the first asked it, and answer the compiled outcome once the two
+/// agree. `label` names what ran.
+fn compare<E: DigitalEnvironment + ?Sized, T: Debug + PartialEq>(
+    label: String,
+    environment: &mut E,
+    compiled: impl FnOnce(&mut Recording<'_, E>) -> T,
+    interpreted: impl FnOnce(&mut Replay) -> T,
+) -> T {
     let mut recording = Recording {
         inner: environment,
         journal: RefCell::new(Vec::new()),
     };
     // The run's abort hook is the environment too: it may count its polls.
     let outer = ABORTS.with(|aborts| aborts.replace(Some(Vec::new())));
-    let (compiled, state) = match begin {
-        Begin::Entry => (
-            program.run_unchecked(
-                plan,
-                process,
-                Start::Entry,
-                &mut recording,
-                kernel,
-                step_limit,
-            ),
-            None,
-        ),
-        Begin::Resume(state) => (
-            program.run_unchecked(
-                plan,
-                process,
-                Start::Resume(state.clone()),
-                &mut recording,
-                kernel,
-                step_limit,
-            ),
-            Some(state),
-        ),
-    };
+    let compiled = compiled(&mut recording);
     let mut replay = Replay {
         journal: recording.journal.into_inner(),
         next: Cell::new(0),
-        process: format!("process {} ({:?})", usize::from(process.id), process.kind),
+        process: label,
     };
     let aborts = ABORTS
         .with(|aborts| aborts.replace(outer))
@@ -408,12 +456,8 @@ pub(crate) fn run<E: DigitalEnvironment + ?Sized>(
         let poll = polled.fetch_add(1, Ordering::Relaxed);
         aborts.get(poll).copied().unwrap_or(false)
     };
-    let interpreted = rspice_veriloga_runtime::loop_abort::with_hook(&answer, || match state {
-        None => start_interpreted(plan, process, &mut replay, interpreter, step_limit),
-        Some(state) => {
-            resume_interpreted(plan, process, state, &mut replay, interpreter, step_limit)
-        }
-    });
+    let interpreted =
+        rspice_veriloga_runtime::loop_abort::with_hook(&answer, || interpreted(&mut replay));
     if polled.load(Ordering::Relaxed) != aborts.len() {
         panic!(
             "digital oracle: {}: the compiled kernel polled the run's abort {} times and the \

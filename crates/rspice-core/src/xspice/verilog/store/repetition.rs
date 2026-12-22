@@ -32,6 +32,7 @@ impl DigitalSignalStore {
             frame_wakes: _,
             expression_inputs: _,
             expression_scratch: _,
+            evaluator: _,
             expression_error: _,
             expression_captures: _,
             values,

@@ -7,7 +7,6 @@
 use super::*;
 use rspice_veriloga::ast::ProceduralContinuousKind;
 use rspice_veriloga::canonical_ir::digital::DigitalOverrideId;
-use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_override};
 
 /// A store that answers each override statement by evaluating its site now.
 struct Overrides<'a> {
@@ -44,11 +43,11 @@ impl DigitalEnvironment for Overrides<'_> {
     fn procedural_override(&mut self, site: DigitalOverrideId) -> Result<(), DigitalEvalError> {
         let plan = self.plan;
         let value = if plan.overrides[site.index()].value.is_some() {
-            Some(evaluate_override(
+            Some(DigitalEvaluator::new(plan).override_value(
                 plan,
                 site,
                 self,
-                &mut DigitalEvalScratch::new(),
+                &mut DigitalEvaluatorScratch::default(),
             )?)
         } else {
             None

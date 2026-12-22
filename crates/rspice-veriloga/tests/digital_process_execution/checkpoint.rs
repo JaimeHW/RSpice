@@ -1,6 +1,6 @@
 //! Source-based continuation transport, without saving interpreter scratch.
 use super::*;
-use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, checkpoint::*};
+use rspice_veriloga::canonical_ir::digital_eval::checkpoint::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -127,21 +127,22 @@ endmodule
     assert_eq!(restored.dependencies(), event.dependencies());
     let a = h.signal("a");
     let r = h.signal("r");
-    let mut scratch = DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     assert!(
         restored
-            .observe(&plan, a, &mut h.store, &mut scratch)
+            .observe(&plan, a, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     assert!(
         !restored
-            .observe(&plan, a, &mut h.store, &mut scratch)
+            .observe(&plan, a, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     h.set_real("r", 2.0);
     assert!(
         restored
-            .observe(&plan, r, &mut h.store, &mut scratch)
+            .observe(&plan, r, &evaluator, &mut h.store, &mut scratch)
             .unwrap()
     );
     assert_eq!(

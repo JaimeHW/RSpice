@@ -233,7 +233,7 @@ impl CanonicalDigitalPlan {
         Ok(())
     }
 
-    fn compute_identity(&self) -> Result<[u8; 32], Vec<IrDiagnostic>> {
+    pub(super) fn compute_identity(&self) -> Result<[u8; 32], Vec<IrDiagnostic>> {
         if self.is_empty() {
             return Ok([0; 32]);
         }

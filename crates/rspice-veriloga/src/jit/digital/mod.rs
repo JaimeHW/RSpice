@@ -1,8 +1,9 @@
 //! Digital processes, tasks and functions compiled to machine code, or in
 //! the browser to WebAssembly.
 //!
-//! One kernel per process, per routine, and per event expression a function
-//! evaluates where it waits. The lowering ([`lower`]) is shared and holds
+//! One kernel per process, per routine, per event expression a function
+//! evaluates where it waits, and per function the host evaluates itself. The
+//! lowering ([`lower`]) is shared and holds
 //! every semantic decision; a backend translates its LIR ([`lir`]) for one
 //! instruction set: x86-64 and AArch64 in `crate::native`, WebAssembly in
 //! `wasm`. The driver ([`runtime`]) runs kernels for the host exactly where
@@ -27,7 +28,13 @@ mod wasm_oracle;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use rustc_hash::FxHashMap;
+
+use crate::canonical_ir::cfg::CfgFunction;
 use crate::canonical_ir::digital::CanonicalDigitalPlan;
+use crate::canonical_ir::digital_eval::DigitalEventProgram;
+use crate::canonical_ir::digital_evaluator::DigitalSite;
+use crate::canonical_ir::ids::ValueId;
 use crate::jit::{JitError, JitResult};
 
 pub use runtime::{DigitalKernelScratch, DigitalProgram};
@@ -35,7 +42,8 @@ pub use runtime::{DigitalKernelScratch, DigitalProgram};
 use lower::LoweredKernel;
 use runtime::Kernel;
 
-/// Compile every process and routine of `plan`, or refuse it whole.
+/// Compile every process and routine of `plan`, and every function its host
+/// evaluates, or refuse it whole.
 ///
 /// A plan compiled once is shared: a host and its clones, or two hosts of
 /// the same design, run the same kernels.
@@ -85,7 +93,7 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
         signal.kind.resolution()
             == Some(crate::canonical_ir::digital::DigitalRealResolution::FourState)
     });
-    let lowered: Vec<LoweredKernel> = plan
+    let mut lowered: Vec<LoweredKernel> = plan
         .processes
         .iter()
         .map(|process| lower::lower(plan, &process.function, fourstate_reals))
@@ -96,6 +104,13 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
         )
         .collect();
     let routine_base = plan.processes.len();
+    let mut evaluators = FxHashMap::default();
+    for_each_evaluator(plan, |site, function| {
+        evaluators.entry(site).or_insert_with(|| {
+            lowered.push(lower::lower(plan, function, fourstate_reals));
+            lowered.len() - 1
+        });
+    });
     // Flatten: the top-level kernels keep their places, and each one's event
     // expressions follow after all of them.
     let mut functions = Vec::new();
@@ -122,6 +137,7 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             identity: plan.content_identity,
             kernels,
             routine_base,
+            evaluators,
             _image: Box::new(()),
         });
     }
@@ -138,6 +154,7 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             identity: plan.content_identity,
             kernels,
             routine_base,
+            evaluators,
             _image: Box::new(wasm::Interpreted),
         });
     }
@@ -156,8 +173,50 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
         identity: plan.content_identity,
         kernels,
         routine_base,
+        evaluators,
         _image: published.keep,
     })
+}
+
+/// Call `add` with every function of `plan` its host evaluates outside its
+/// processes, in the plan's order.
+fn for_each_evaluator(plan: &CanonicalDigitalPlan, mut add: impl FnMut(DigitalSite, &CfgFunction)) {
+    for (index, observer) in plan.observers.iter().enumerate() {
+        add(DigitalSite::Observer(index), &observer.function);
+    }
+    for (index, entry) in plan.overrides.iter().enumerate() {
+        if let Some(value) = &entry.value {
+            add(DigitalSite::Override(index), &value.evaluator.function);
+        }
+    }
+    for (index, delay) in plan.delays.expressions.iter().enumerate() {
+        add(DigitalSite::Delay(index), &delay.evaluator.function);
+    }
+    for (index, event) in plan.analog_event_expressions.iter().enumerate() {
+        add(
+            DigitalSite::AnalogEvent(index),
+            &event.value.evaluator.function,
+        );
+    }
+    let mut events = |function: &CfgFunction, site: &dyn Fn(ValueId) -> DigitalSite| {
+        for term in function.event_expressions().into_iter().flatten() {
+            // An expression no wait can capture is refused where it is
+            // reached.
+            if let Ok(program) = DigitalEventProgram::prepare(function, term.value) {
+                add(site(term.value), &program.function);
+            }
+        }
+    };
+    for process in &plan.processes {
+        events(&process.function, &|value| {
+            DigitalSite::ProcessEvent(process.id, value)
+        });
+    }
+    for routine in &plan.routines {
+        events(&routine.function, &|value| {
+            DigitalSite::RoutineEvent(routine.id, value)
+        });
+    }
 }
 
 /// Published kernels: each one's entry, in order, and whatever keeps their

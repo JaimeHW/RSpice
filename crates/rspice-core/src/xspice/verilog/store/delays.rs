@@ -287,7 +287,6 @@ impl DigitalSignalStore {
         &mut self,
         plan: &CanonicalDigitalPlan,
         request: &DelayRequest,
-        scratch: &mut DigitalEvalScratch,
     ) -> Result<TransitionTicks, DigitalEvalError> {
         let stage = match request {
             DelayRequest::Drive { driver, .. } => self
@@ -297,9 +296,11 @@ impl DigitalSignalStore {
         };
         match stage {
             Some(TransitionDelay::Expression(id)) => {
-                rspice_veriloga::canonical_ir::digital_eval::evaluate_transition_delay(
-                    plan, id, self, scratch,
-                )
+                let evaluator = self.evaluator.clone();
+                let mut scratch = std::mem::take(&mut self.expression_scratch);
+                let ticks = evaluator.transition_delay(plan, id, self, &mut scratch);
+                self.expression_scratch = scratch;
+                ticks
             }
             Some(TransitionDelay::Fixed(ticks)) => Ok(ticks),
             None => Ok([0; 3]),

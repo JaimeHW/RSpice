@@ -29,6 +29,7 @@ pub(crate) mod charge;
 pub mod diagnostic;
 pub mod digital;
 pub mod digital_eval;
+pub mod digital_evaluator;
 mod digital_event_calls;
 pub mod digital_link;
 pub mod digital_lower;

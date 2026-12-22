@@ -20,6 +20,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use crate::canonical_ir::cfg::{
     CfgFunction, CfgValueKind, CfgValueType, DigitalDisableTarget, DigitalWait, is_leaf_kind,
 };
@@ -36,6 +38,7 @@ use crate::canonical_ir::digital_eval::{
     DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, default_scalar,
     validate_process_membership, validate_resume,
 };
+use crate::canonical_ir::digital_evaluator::{DigitalEvaluation, DigitalSite};
 use crate::canonical_ir::digital_value::FourStateValue;
 use crate::canonical_ir::ids::{BlockId, DigitalAnalogProbeId, DigitalProcessId, ValueId};
 use crate::time_scale::ModuleTimeScale;
@@ -167,9 +170,12 @@ impl std::fmt::Debug for Kernel {
 /// Every process and routine of one plan, compiled.
 pub struct DigitalProgram {
     pub(crate) identity: [u8; 32],
-    /// Processes by id, then routines by id, then event expressions.
+    /// Processes by id, then routines by id, then the functions the host
+    /// evaluates, then event expressions evaluated where a function waits.
     pub(crate) kernels: Vec<Kernel>,
     pub(crate) routine_base: usize,
+    /// The kernel of each function the host evaluates.
+    pub(crate) evaluators: FxHashMap<DigitalSite, usize>,
     /// The executable memory the kernels' code lives in.
     pub(crate) _image: Box<dyn Any + Send + Sync>,
 }
@@ -244,6 +250,8 @@ pub struct DigitalKernelScratch {
     pub(crate) routine_completed: bool,
     /// An event expression's own working set.
     expression: Option<Box<DigitalKernelScratch>>,
+    /// An event expression's result, on its way to the function that asked.
+    results: Vec<DigitalScalar>,
     /// The interpreter's working set, when the oracle runs both.
     #[cfg(feature = "digital-oracle")]
     pub(crate) oracle: Option<Box<crate::canonical_ir::digital_eval::DigitalEvalScratch>>,
@@ -645,6 +653,7 @@ impl<'r> KernelContext<'r> {
         let function: &'r CfgFunction = function;
         let kernel = &self.program.kernels[self.kernel.nested[nested]];
         let mut storage = self.scratch.expression.take().unwrap_or_default();
+        let mut values = std::mem::take(&mut self.scratch.results);
         let outcome = run_thread(
             self.program,
             self.plan,
@@ -654,13 +663,18 @@ impl<'r> KernelContext<'r> {
             &mut *self.environment,
             &mut storage,
             Some(function.blocks.len()),
-            Some((result, &mut self.slots)),
+            Some(Expression {
+                results: &[result],
+                slots: &mut self.slots,
+                values: &mut values,
+            }),
         );
+        let value = values.pop();
+        self.scratch.results = values;
         self.scratch.expression = Some(storage);
         match outcome? {
-            (DigitalProcessOutcome::Finished, Some(value)) => Ok(value),
-            (DigitalProcessOutcome::Finished, None) => {
-                Err(DigitalEvalError::UndefinedValue(result))
+            DigitalProcessOutcome::Finished => {
+                value.ok_or(DigitalEvalError::UndefinedValue(result))
             }
             _ => Err(DigitalEvalError::InvalidEventExpression {
                 value: id,
@@ -920,8 +934,70 @@ impl DigitalProgram {
     /// Whether this program keeps the interpreter: a browser whose
     /// WebAssembly JIT did not qualify installs no module.
     #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
-    fn interpreted(&self) -> bool {
+    pub(crate) fn interpreted(&self) -> bool {
         self._image.is::<super::wasm::Interpreted>()
+    }
+
+    /// Run `evaluation`'s kernel to its end, its frame's automatic variables
+    /// lent in `slots`, and leave its results in `values`. `false` when it
+    /// stopped anywhere but at its end.
+    // A host build with the browser's JIT alone compiles kernels it never runs.
+    #[cfg_attr(not(digital_kernels), allow(dead_code))]
+    pub(crate) fn evaluate(
+        &self,
+        evaluation: &DigitalEvaluation<'_>,
+        environment: &mut dyn DigitalEnvironment,
+        slots: &mut Vec<DigitalScalar>,
+        scratch: &mut DigitalKernelScratch,
+        values: &mut Vec<DigitalScalar>,
+    ) -> Result<bool, DigitalEvalError> {
+        #[cfg(feature = "digital-oracle")]
+        {
+            super::oracle::evaluate(self, evaluation, environment, slots, scratch, values)
+        }
+        #[cfg(not(feature = "digital-oracle"))]
+        self.evaluate_unchecked(evaluation, environment, slots, scratch, values)
+    }
+
+    /// [`Self::evaluate`] on the compiled path alone.
+    pub(crate) fn evaluate_unchecked(
+        &self,
+        evaluation: &DigitalEvaluation<'_>,
+        environment: &mut dyn DigitalEnvironment,
+        slots: &mut Vec<DigitalScalar>,
+        scratch: &mut DigitalKernelScratch,
+        values: &mut Vec<DigitalScalar>,
+    ) -> Result<bool, DigitalEvalError> {
+        if evaluation.plan.content_identity != self.identity {
+            return Err(DigitalEvalError::ResumePlanMismatch);
+        }
+        let kernel = match evaluation.site {
+            DigitalSite::Process(index) => index,
+            site => *self
+                .evaluators
+                .get(&site)
+                .ok_or(DigitalEvalError::ResumePlanMismatch)?,
+        };
+        let outcome = run_thread(
+            self,
+            evaluation.plan,
+            evaluation.process,
+            (
+                evaluation.function,
+                &self.kernels[kernel],
+                evaluation.time_scale,
+            ),
+            Start::Expression,
+            environment,
+            scratch,
+            evaluation.step_limit,
+            Some(Expression {
+                results: evaluation.results,
+                slots,
+                values,
+            }),
+        )?;
+        Ok(matches!(outcome, DigitalProcessOutcome::Finished))
     }
 
     /// Run one activation on the compiled path alone.
@@ -954,12 +1030,21 @@ impl DigitalProgram {
             step_limit,
             None,
         )
-        .map(|(outcome, _)| outcome)
     }
 }
 
-/// Run one thread to its suspension or end, and read `result` out of its
-/// bottom frame when it finishes there.
+/// What a thread run for its values takes and leaves.
+struct Expression<'e> {
+    /// The values of its function to read.
+    results: &'e [ValueId],
+    /// The automatic variables of the frame it reads, lent for the run.
+    slots: &'e mut Vec<DigitalScalar>,
+    /// Where the results go, in order, when it runs to its end.
+    values: &'e mut Vec<DigitalScalar>,
+}
+
+/// Run one thread to its suspension or end, and read an `expression`'s
+/// results out of its bottom frame when it finishes there.
 #[allow(clippy::too_many_arguments)]
 fn run_thread<'r>(
     program: &'r DigitalProgram,
@@ -970,8 +1055,8 @@ fn run_thread<'r>(
     environment: &'r mut dyn DigitalEnvironment,
     scratch: &'r mut DigitalKernelScratch,
     step_limit: Option<usize>,
-    mut expression: Option<(ValueId, &mut Vec<DigitalScalar>)>,
-) -> Result<(DigitalProcessOutcome, Option<DigitalScalar>), DigitalEvalError> {
+    mut expression: Option<Expression<'_>>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
     if scratch.event_identity != Some(plan.content_identity) {
         scratch.event_programs.clear();
         scratch.array_layouts.clear();
@@ -996,7 +1081,7 @@ fn run_thread<'r>(
         // outer kernel is suspended for a pure event expression.
         slots: expression
             .as_mut()
-            .map(|(_, slots)| std::mem::take(*slots))
+            .map(|expression| std::mem::take(expression.slots))
             .unwrap_or_default(),
         frame_cells,
         bottom,
@@ -1011,15 +1096,22 @@ fn run_thread<'r>(
     context.cells = context.frame_cells.as_mut_ptr();
     context.arm_countdown();
     let mut frames = Vec::new();
-    let outcome = prepare(&mut context, &mut frames, start)
+    let mut outcome = prepare(&mut context, &mut frames, start)
         .and_then(|entry| drive(&mut context, &mut frames, entry));
-    let value = match (&outcome, expression) {
-        (Ok(DigitalProcessOutcome::Finished), Some((result, slots))) => {
-            *slots = std::mem::take(&mut context.slots);
-            Some(context.ops().operand(result)?.into_owned())
+    if let Some(expression) = expression
+        && matches!(outcome, Ok(DigitalProcessOutcome::Finished))
+    {
+        *expression.slots = std::mem::take(&mut context.slots);
+        for &result in expression.results {
+            match context.ops().operand(result) {
+                Ok(value) => expression.values.push(value.into_owned()),
+                Err(error) => {
+                    outcome = Err(error);
+                    break;
+                }
+            }
         }
-        _ => None,
-    };
+    }
     // Frames a refusal left behind give their storage back too.
     for frame in frames {
         if let Saved::Function { frame, .. } = frame {
@@ -1033,7 +1125,7 @@ fn run_thread<'r>(
         ..
     } = context;
     scratch.give_back(frame_cells, wide);
-    outcome.map(|outcome| (outcome, value))
+    outcome
 }
 
 /// Make the start state's frames and bind its values; the entry to run.

@@ -18,6 +18,7 @@ impl Clone for DigitalSignalStore {
             expression_waits,
             expression_inputs,
             expression_scratch,
+            evaluator,
             real_resolvers,
             resolver_failure,
             expression_error,
@@ -68,6 +69,7 @@ impl Clone for DigitalSignalStore {
             expression_waits: expression_waits.clone(),
             expression_inputs: expression_inputs.clone(),
             expression_scratch: expression_scratch.clone(),
+            evaluator: evaluator.clone(),
             real_resolvers: Arc::clone(real_resolvers),
             resolver_failure: resolver_failure.clone(),
             expression_error: expression_error.clone(),
@@ -111,6 +113,7 @@ impl Clone for DigitalSignalStore {
             expression_waits,
             expression_inputs,
             expression_scratch: _,
+            evaluator,
             real_resolvers,
             resolver_failure,
             expression_error,
@@ -154,6 +157,7 @@ impl Clone for DigitalSignalStore {
             expression_waits: source_expression_waits,
             expression_inputs: source_expression_inputs,
             expression_scratch: _,
+            evaluator: source_evaluator,
             real_resolvers: source_real_resolvers,
             resolver_failure: source_resolver_failure,
             expression_error: source_expression_error,
@@ -198,6 +202,7 @@ impl Clone for DigitalSignalStore {
         // is state and is replaced outright, a `OnceLock` having no way to
         // be set twice.
         *real_resolvers = Arc::clone(source_real_resolvers);
+        evaluator.clone_from(source_evaluator);
         *resolver_failure = source_resolver_failure.clone();
         connected.clone_from(source_connected);
         external_reals.clone_from(source_external_reals);

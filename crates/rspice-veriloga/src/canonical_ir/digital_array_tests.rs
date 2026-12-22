@@ -3,6 +3,7 @@
 
 use super::digital::*;
 use super::digital_eval::*;
+use super::digital_evaluator::{DigitalEvaluator, DigitalEvaluatorScratch};
 use super::digital_link::{DigitalLinkInstance, link_digital_plans};
 use super::ids::*;
 use super::*;
@@ -535,23 +536,24 @@ fn multidimensional_arrays_link_serialize_and_observe_coordinate_changes() {
         panic!("expression wait")
     };
     assert_eq!(event.dependencies(), &(0..8).map(id).collect::<Vec<_>>());
-    let mut scratch = DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     store.bits[5] = FourStateValue::from_u64(8, 9);
     assert!(
         !event
-            .observe(&plan, id(5), &mut store, &mut scratch)
+            .observe(&plan, id(5), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
     store.bits[6] = FourStateValue::from_integer(96, 1);
     assert!(
         !event
-            .observe(&plan, id(6), &mut store, &mut scratch)
+            .observe(&plan, id(6), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
     store.bits[7] = FourStateValue::from_integer(96, 0);
     assert!(
         event
-            .observe(&plan, id(7), &mut store, &mut scratch)
+            .observe(&plan, id(7), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
     assert_eq!(
@@ -747,23 +749,24 @@ fn digital_arrays_link_validate_and_observe_selected_elements() {
         panic!("expression wait")
     };
     assert_eq!(event.dependencies(), &[id(0), id(1), id(2)]);
-    let mut scratch = DigitalEvalScratch::new();
+    let evaluator = DigitalEvaluator::new(&plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
     store.bits[1] = FourStateValue::from_u64(8, 7);
     assert!(
         !event
-            .observe(&plan, id(1), &mut store, &mut scratch)
+            .observe(&plan, id(1), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
     store.bits[2] = FourStateValue::from_integer(96, -1);
     assert!(
         event
-            .observe(&plan, id(2), &mut store, &mut scratch)
+            .observe(&plan, id(2), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
     store.bits[1] = FourStateValue::from_u64(8, 8);
     assert!(
         event
-            .observe(&plan, id(1), &mut store, &mut scratch)
+            .observe(&plan, id(1), &evaluator, &mut store, &mut scratch)
             .unwrap()
     );
 

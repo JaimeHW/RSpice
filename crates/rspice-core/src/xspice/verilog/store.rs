@@ -118,8 +118,10 @@ use rspice_veriloga::canonical_ir::digital::{
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError,
-    DigitalEvalScratch, DigitalExpressionWait, DigitalRealDrive, DigitalWaitRequest,
-    RealResolverRuntime, evaluate_analog_event,
+    DigitalExpressionWait, DigitalRealDrive, DigitalWaitRequest,
+};
+use rspice_veriloga::canonical_ir::digital_evaluator::{
+    DigitalEvaluator, DigitalEvaluatorScratch, RealResolverRuntime,
 };
 use rspice_veriloga::canonical_ir::digital_value::DigitalEventCount;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
@@ -362,7 +364,9 @@ pub(crate) struct DigitalSignalStore {
     /// transitions preceding the local write in this dispatch.
     frame_wakes: Vec<(usize, u64)>,
     expression_inputs: Paged<BTreeSet<u64>>,
-    expression_scratch: DigitalEvalScratch,
+    expression_scratch: DigitalEvaluatorScratch,
+    /// What evaluates every function of the plan the store runs itself.
+    evaluator: DigitalEvaluator,
     /// Every resolution function the plan declares, made ready to run and
     /// held in resolver id order (IEEE 1800-2017 section 6.6.7). Empty for
     /// every plan with no real nettype, which is every plan the four
@@ -617,6 +621,11 @@ impl StrengthTables {
 }
 
 impl DigitalSignalStore {
+    /// What evaluates the functions of the store's plan that no process runs.
+    pub(crate) fn evaluator(&self) -> &DigitalEvaluator {
+        &self.evaluator
+    }
+
     pub(crate) fn current_sequence(&self) -> Option<u64> {
         self.sequence
     }
@@ -692,13 +701,18 @@ impl DigitalSignalStore {
         }
         let mut waits = std::mem::take(&mut self.expression_waits);
         let mut scratch = std::mem::take(&mut self.expression_scratch);
-        let plan = Arc::clone(&self.plan);
+        let (plan, evaluator) = (Arc::clone(&self.plan), self.evaluator.clone());
         let start = self.frame_wakes.len();
         let result = waits.iter_mut().try_for_each(|(&token, subscription)| {
-            if subscription
-                .wait
-                .observe_slot(&plan, owner, slot, value, self, &mut scratch)?
-                && subscription.remaining.consume()
+            if subscription.wait.observe_slot(
+                &plan,
+                owner,
+                slot,
+                value,
+                &evaluator,
+                self,
+                &mut scratch,
+            )? && subscription.remaining.consume()
             {
                 self.frame_wakes.push((self.transitions.len(), token));
             }
@@ -746,7 +760,7 @@ impl DigitalSignalStore {
         }
         let mut waits = std::mem::take(&mut self.expression_waits);
         let mut scratch = std::mem::take(&mut self.expression_scratch);
-        let plan = Arc::clone(&self.plan);
+        let (plan, evaluator) = (Arc::clone(&self.plan), self.evaluator.clone());
         let candidates: Vec<_> = self.expression_inputs[usize::from(signal)]
             .iter()
             .copied()
@@ -754,7 +768,10 @@ impl DigitalSignalStore {
         let mut satisfied = Vec::new();
         for id in candidates {
             let wait = waits.get_mut(&id).expect("indexed expression wait");
-            match wait.wait.observe(&plan, signal, self, &mut scratch) {
+            let occurred = wait
+                .wait
+                .observe(&plan, signal, &evaluator, self, &mut scratch);
+            match occurred {
                 Ok(true) if wait.remaining.consume() => {
                     let wait = waits.remove(&id).unwrap();
                     for input in wait.wait.dependencies() {
@@ -815,10 +832,10 @@ impl DigitalSignalStore {
         if self.plan.analog_event_expressions.is_empty() {
             return;
         }
-        let plan = Arc::clone(&self.plan);
+        let (plan, evaluator) = (Arc::clone(&self.plan), self.evaluator.clone());
         let mut scratch = std::mem::take(&mut self.expression_scratch);
         let values = (0..plan.analog_event_expressions.len())
-            .map(|index| evaluate_analog_event(&plan, index, self, &mut scratch))
+            .map(|index| evaluator.analog_event(&plan, index, self, &mut scratch))
             .collect::<Result<Vec<_>, _>>();
         self.expression_scratch = scratch;
         match values {
@@ -957,6 +974,7 @@ impl DigitalSignalStore {
             activation_clock: None,
             traces: traces::StoreTraces::default(),
             analog_edges: Default::default(),
+            evaluator: DigitalEvaluator::new(&plan),
             plan,
             connected: None,
             external_reals: None,
@@ -965,7 +983,7 @@ impl DigitalSignalStore {
             expression_waits: BTreeMap::new(),
             frame_wakes: Vec::new(),
             expression_inputs: vec![BTreeSet::new(); count].into(),
-            expression_scratch: DigitalEvalScratch::new(),
+            expression_scratch: DigitalEvaluatorScratch::default(),
             real_resolvers,
             resolver_failure: OnceLock::new(),
             expression_error: None,
@@ -1364,10 +1382,10 @@ impl DigitalSignalStore {
         self.trace_transition(signal, &values);
         if self.analog_edges.observe(signal, &values) && self.expression_error.is_none() {
             let mut edges = std::mem::take(&mut self.analog_edges);
-            let plan = Arc::clone(&self.plan);
+            let (plan, evaluator) = (Arc::clone(&self.plan), self.evaluator.clone());
             let mut scratch = std::mem::take(&mut self.expression_scratch);
             if let Err(error) = edges.observe_computed(&plan, signal, |index| {
-                evaluate_analog_event(&plan, index, self, &mut scratch)
+                evaluator.analog_event(&plan, index, self, &mut scratch)
             }) {
                 self.expression_error = Some((0, error));
             }
@@ -1930,7 +1948,7 @@ impl DigitalSignalStore {
             ));
             return 0.0;
         };
-        let mut scratch = DigitalEvalScratch::new();
+        let mut scratch = DigitalEvaluatorScratch::default();
         match runtime.resolve(drivers, &mut scratch) {
             Ok(value) => value,
             Err(error) => {

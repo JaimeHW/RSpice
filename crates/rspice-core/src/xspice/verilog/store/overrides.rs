@@ -28,7 +28,7 @@
 use super::*;
 use rspice_veriloga::ast::ProceduralContinuousKind;
 use rspice_veriloga::canonical_ir::digital::{DigitalOverride, DigitalOverrideId};
-use rspice_veriloga::canonical_ir::digital_eval::{DigitalScalar, evaluate_override};
+use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
 use serde::{Deserialize, Serialize};
 
 /// Re-evaluations one settlement may run before the design is called
@@ -100,7 +100,7 @@ pub(crate) struct Overrides {
     /// Active sites whose operands changed since the last settlement.
     pending: BTreeSet<u32>,
     error: Option<DigitalEvalError>,
-    scratch: DigitalEvalScratch,
+    scratch: DigitalEvaluatorScratch,
 }
 
 impl Clone for Overrides {
@@ -268,9 +268,9 @@ impl DigitalSignalStore {
         &mut self,
         site: DigitalOverrideId,
     ) -> Result<DigitalScalar, DigitalEvalError> {
-        let plan = Arc::clone(&self.plan);
+        let (plan, evaluator) = (Arc::clone(&self.plan), self.evaluator.clone());
         let mut scratch = std::mem::take(&mut self.overrides.scratch);
-        let value = evaluate_override(&plan, site, self, &mut scratch);
+        let value = evaluator.override_value(&plan, site, self, &mut scratch);
         self.overrides.scratch = scratch;
         value
     }

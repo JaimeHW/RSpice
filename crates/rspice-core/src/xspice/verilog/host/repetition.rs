@@ -216,6 +216,7 @@ impl DigitalHost {
                 program: _,
             #[cfg(digital_kernels)]
                 kernels: _,
+            monitor_scratch: _,
             effects,
             reverse_active: _,
             staged_start: _,
