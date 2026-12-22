@@ -316,11 +316,11 @@ impl EngineBridge {
             evidence.family = DcSweepFamily::Nested { axes };
             for member in 0..evidence.member_count() {
                 ensure_not_aborted(abort)?;
-                let sweep_results = points
+                let (sweep_results, reports): (Vec<_>, Vec<_>) = points
                     .by_ref()
                     .take(points_per_member)
-                    .map(|point| (point.sweep_value, point.result))
-                    .collect::<Vec<_>>();
+                    .map(|point| ((point.sweep_value, point.result), point.device_op_report))
+                    .unzip();
 
                 validate_dc_sweep_results(&sweep_results, "nested DC sweep")?;
                 ensure_not_aborted(abort)?;
@@ -352,7 +352,13 @@ impl EngineBridge {
                 }
 
                 let first_result = &sweep_results[0].1;
-                retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
+                let devices = dc_device_values(
+                    &netlist.saves,
+                    &engine.module_variable_units(),
+                    &sweep_results,
+                    &reports,
+                );
+                retain_dc_quantity_basis(&mut evidence, first_result, saved, &devices)?;
                 for (node_idx, node_name) in first_result.node_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
                     let Some((quantity, unit)) =
@@ -398,6 +404,7 @@ impl EngineBridge {
                         ),
                     );
                 }
+                insert_device_values(&mut waveforms, &evidence, devices, member, &sweep_values);
             }
         } else if config.hysteresis {
             evidence.family = DcSweepFamily::Retraced;
@@ -419,10 +426,10 @@ impl EngineBridge {
                     model_scope.signal(),
                 )
                 .map_err(|e| self.translate_error(e))?;
-            let sweep_results = point_results
+            let (sweep_results, reports): (Vec<_>, Vec<_>) = point_results
                 .into_iter()
-                .map(|point| (point.sweep_value, point.result))
-                .collect::<Vec<_>>();
+                .map(|point| ((point.sweep_value, point.result), point.device_op_report))
+                .unzip();
 
             validate_dc_sweep_results(&sweep_results, "bidirectional DC sweep")?;
             ensure_not_aborted(abort)?;
@@ -459,8 +466,11 @@ impl EngineBridge {
                 ));
             }
 
-            for (branch, results) in [(HYSTERESIS_FORWARD, forward), (HYSTERESIS_REVERSE, reverse)]
-            {
+            let modules = engine.module_variable_units();
+            for (branch, results, reports) in [
+                (HYSTERESIS_FORWARD, forward, &reports[..=turnaround]),
+                (HYSTERESIS_REVERSE, reverse, &reports[turnaround..]),
+            ] {
                 ensure_not_aborted(abort)?;
                 let mut branch_measurements =
                     rspice_core::analysis::evaluate_dc_measurements(netlist, results);
@@ -481,7 +491,14 @@ impl EngineBridge {
                 };
 
                 let first_result = &results[0].1;
-                retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
+                // The reverse branch reads backwards, as its nodes do.
+                let mut devices = dc_device_values(&netlist.saves, &modules, results, reports);
+                if branch == HYSTERESIS_REVERSE {
+                    for (_, values) in &mut devices {
+                        values.reverse();
+                    }
+                }
+                retain_dc_quantity_basis(&mut evidence, first_result, saved, &devices)?;
                 let member = usize::from(branch == HYSTERESIS_REVERSE);
                 for (index, node_name) in first_result.node_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
@@ -520,6 +537,7 @@ impl EngineBridge {
                         ),
                     );
                 }
+                insert_device_values(&mut waveforms, &evidence, devices, member, &sweep_values);
             }
         } else {
             let sweep_results = engine
@@ -530,10 +548,11 @@ impl EngineBridge {
                     None,
                     model_scope.signal(),
                 )
-                .map_err(|e| self.translate_error(e))?
+                .map_err(|e| self.translate_error(e))?;
+            let (sweep_results, reports): (Vec<_>, Vec<_>) = sweep_results
                 .into_iter()
-                .map(|point| (point.sweep_value, point.result))
-                .collect::<Vec<_>>();
+                .map(|point| ((point.sweep_value, point.result), point.device_op_report))
+                .unzip();
 
             validate_dc_sweep_results(&sweep_results, "DC sweep")?;
             ensure_not_aborted(abort)?;
@@ -548,7 +567,13 @@ impl EngineBridge {
             }
 
             let first_result = &sweep_results[0].1;
-            retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
+            let devices = dc_device_values(
+                &netlist.saves,
+                &engine.module_variable_units(),
+                &sweep_results,
+                &reports,
+            );
+            retain_dc_quantity_basis(&mut evidence, first_result, saved, &devices)?;
             for (i, name) in first_result.node_names.iter().enumerate() {
                 ensure_not_aborted(abort)?;
                 // Ground is a constant zero column; a net only the event
@@ -595,6 +620,7 @@ impl EngineBridge {
                     ),
                 );
             }
+            insert_device_values(&mut waveforms, &evidence, devices, 0, &sweep_values);
         }
 
         // Plot, interpolation and project storage use ascending axes. The
@@ -689,6 +715,7 @@ fn retain_dc_quantity_basis(
     evidence: &mut DcSweepEvidence,
     result: &rspice_core::SimulationResult,
     saved: &DcSweepSaves<'_>,
+    devices: &[(DcSweepQuantity, Vec<f64>)],
 ) -> Result<(), SimulationError> {
     let quantities = result
         .node_names
@@ -704,6 +731,7 @@ fn retain_dc_quantity_basis(
                 .cloned()
                 .map(DcSweepQuantity::BranchCurrent),
         )
+        .chain(devices.iter().map(|(quantity, _)| quantity.clone()))
         .collect::<Vec<_>>();
     if evidence.quantities.is_empty() {
         evidence.quantities = quantities;
@@ -713,6 +741,89 @@ fn retain_dc_quantity_basis(
         ));
     }
     Ok(())
+}
+
+/// The values devices report at every point of one traversal that the deck keeps, each with
+/// its values in traversal order: a module instance's variable under the name a deck reads it
+/// by, `X1:vdiff`, in the units its module states, when the deck names it so, as
+/// `@X1[vdiff]`, or keeps everything, as a transient keeps it; and a device's operating-point
+/// value the deck saves, `@m1[gm]`. A variable is one only where the instance's module
+/// declares it, and a value some point lacks is no curve.
+fn dc_device_values(
+    saves: &rspice_core::netlist::SaveSet,
+    modules: &rspice_core::execution::ModuleVariableUnits,
+    results: &[(f64, rspice_core::SimulationResult)],
+    reports: &[rspice_core::circuit::DeviceOpReport],
+) -> Vec<(DcSweepQuantity, Vec<f64>)> {
+    let mut values = Vec::new();
+    for (name, series) in rspice_core::execution::dc_sweep_observable_series(results) {
+        let Some((instance, variable)) = name.rsplit_once(':') else {
+            continue;
+        };
+        let Some(unit) = modules.units_of(instance, variable) else {
+            continue;
+        };
+        if saves.selects_raw_name(&name) || saves.selects_device_param(instance, variable) {
+            let unit = unit.to_owned();
+            values.push((DcSweepQuantity::DeviceValue { name, unit }, series));
+        }
+    }
+    let Some(first) = reports.first() else {
+        return values;
+    };
+    for entry in &first.entries {
+        for (parameter, _) in &entry.params {
+            // A module's variable is read above, by its own name.
+            if !saves.selects_device_param(&entry.name, parameter)
+                || modules.units_of(&entry.name, parameter).is_some()
+            {
+                continue;
+            }
+            let series = reports
+                .iter()
+                .map(|report| {
+                    let device = report.entries.iter().find(|at| at.name == entry.name)?;
+                    device
+                        .params
+                        .iter()
+                        .find(|(name, _)| name == parameter)
+                        .map(|(_, value)| *value)
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(series) = series {
+                let name = format!("@{}[{parameter}]", entry.name);
+                let unit = rspice_results::operating_point::report::device_param_unit(
+                    entry.device_kind,
+                    parameter,
+                )
+                .to_owned();
+                values.push((DcSweepQuantity::DeviceValue { name, unit }, series));
+            }
+        }
+    }
+    values
+}
+
+/// Each device value of one member as its curve against the sweep's axis.
+fn insert_device_values(
+    waveforms: &mut HashMap<String, SampledWaveform>,
+    evidence: &DcSweepEvidence,
+    devices: Vec<(DcSweepQuantity, Vec<f64>)>,
+    member: usize,
+    axis: &[f64],
+) {
+    for (quantity, values) in devices {
+        let trace_name = evidence.trace_name(&quantity, member);
+        waveforms.insert(
+            trace_name.clone(),
+            SampledWaveform::new_time_domain_in_unit(
+                trace_name,
+                axis.to_vec(),
+                values,
+                quantity.unit(),
+            ),
+        );
+    }
 }
 
 fn validate_dc_sweep_results(
@@ -1057,7 +1168,7 @@ mod operating_point_contract_tests {
             family: DcSweepFamily::Single,
             selection: rspice_results::dc_sweep::DcCurveSelection::All,
         };
-        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default())
+        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default(), &[])
             .expect("the basis is retained");
         assert_eq!(
             evidence.quantities,
@@ -1093,7 +1204,7 @@ mod operating_point_contract_tests {
             family: DcSweepFamily::Single,
             selection: rspice_results::dc_sweep::DcCurveSelection::All,
         };
-        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default())
+        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default(), &[])
             .expect("the basis is retained");
         assert_eq!(
             evidence.quantities,

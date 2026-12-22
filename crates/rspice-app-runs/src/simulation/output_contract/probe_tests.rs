@@ -706,6 +706,128 @@ fn a_run_keeps_a_module_variable_by_its_own_name() {
     }
 }
 
+fn follower_model(tag: &str) -> (std::path::PathBuf, String) {
+    let directory =
+        std::env::temp_dir().join(format!("rspice_app_runs_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create the model directory");
+    let model = directory.join("follower.va");
+    std::fs::write(
+        &model,
+        "`include \"disciplines.vams\"\n\
+         module follower(inp, out);\n\
+         \x20 inout inp, out;\n\
+         \x20 electrical inp, out;\n\
+         \x20 (* units=\"V\", desc=\"Input voltage.\" *) real vin;\n\
+         \x20 analog begin\n\
+         \x20   vin = V(inp);\n\
+         \x20   I(out) <+ (V(out) - 2.0 * vin) / 1000.0;\n\
+         \x20 end\n\
+         endmodule\n",
+    )
+    .expect("write the model");
+    let card = format!(
+        ".va \"{}\" follower\n",
+        model.display().to_string().replace('\\', "/")
+    );
+    (directory, card)
+}
+
+/// A DC sweep keeps a module's variable by the name a deck reads it by,
+/// `X1:vin`, beside the nodes when the deck keeps everything, and a device's
+/// value the deck saves, `@m1[gm]`, at every point of every member; an output
+/// of the variable reads it in every member.
+#[test]
+fn a_dc_sweep_keeps_module_variables_and_saved_device_values() {
+    let (directory, card) = follower_model("dc_device_values");
+    let deck = format!(
+        "DC device values\nV1 in 0 DC 0\nVD d 0 DC 2\nX1 in out follower\nR1 out 0 1k\n\
+         M1 d in 0 0 nm\n.model nm nmos level=1 vto=0.5 kp=1e-4\n{card}.save all @m1[gm]\n.end\n"
+    );
+    let sweep = |nested: bool| AnalysisSpec::DcSweep {
+        source_name: "V1".to_owned(),
+        start: 0.0,
+        stop: 1.5,
+        step: 0.5,
+        outer: nested
+            .then(|| rspice_simulation_contract::config::DcOuterSweep {
+                source: "VD".to_owned(),
+                start: 1.5,
+                stop: 2.0,
+                step: 0.5,
+                mode: Default::default(),
+            })
+            .into_iter()
+            .collect(),
+        hysteresis: false,
+        modes: Default::default(),
+    };
+    let asked = [output("Input", "X1:vin"), output("Node", "V(in)")];
+    let runs = [false, true].map(|nested| {
+        (
+            run(&deck, sweep(nested), &[], OutputSelectionMode::SaveAll),
+            run(
+                &deck,
+                sweep(nested),
+                &asked,
+                OutputSelectionMode::ExplicitOnly,
+            ),
+            if nested { 2 } else { 1 },
+        )
+    });
+    let _ = std::fs::remove_dir_all(&directory);
+
+    for (everything, asked, members) in &runs {
+        let analysis = &everything.analyses[0];
+        assert!(analysis.success, "{:?}", analysis.error_message);
+        let names = analysis
+            .waveforms
+            .iter()
+            .map(|wave| wave.name.as_str())
+            .collect::<Vec<_>>();
+        let wave = |name: &str| {
+            analysis
+                .waveforms
+                .iter()
+                .find(|wave| wave.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{name} in {names:?}"))
+        };
+        let nodes = names
+            .iter()
+            .filter_map(|name| {
+                name.strip_prefix("V(IN)")
+                    .or_else(|| name.strip_prefix("V(in)"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(nodes.len(), *members, "{names:?}");
+        for member in nodes {
+            let input = wave(&format!("V(in){member}")).y.read_whole().unwrap();
+            let variable = wave(&format!("X1:vin{member}"));
+            assert_eq!(variable.unit.as_deref(), Some("V"), "{member}");
+            let variable = variable.y.read_whole().unwrap();
+            assert_eq!(variable.len(), input.len());
+            for (variable, input) in variable.iter().zip(input.iter()) {
+                assert_close(*variable, *input);
+            }
+            let gm = wave(&format!("@m1[gm]{member}"));
+            let x = gm.x.read_whole().unwrap();
+            for (x, gm) in x.iter().zip(gm.y.read_whole().unwrap().iter()) {
+                let expected = 1e-4 * (x - 0.5).max(0.0);
+                assert!(
+                    (gm - expected).abs() < 1e-9,
+                    "{member} at {x}: {gm} against {expected}"
+                );
+            }
+        }
+        let read = |name: &str| {
+            materialized(asked, name, *members)
+                .iter()
+                .map(|wave| wave.y.read_whole().unwrap().to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read("Input"), read("Node"));
+    }
+}
+
 /// Save all keeps the transient's own waveforms, whose engine names a node's
 /// voltage by the node alone. It names each `V(<node>)` as the engine spells
 /// the node, an instance's `V(X1.N1)` too, as the plan's outputs and every

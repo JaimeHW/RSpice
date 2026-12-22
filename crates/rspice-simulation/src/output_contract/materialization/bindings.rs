@@ -49,7 +49,12 @@ pub(super) fn capture<W: OutputWaveform>(
                         .map(|w| SavedOutputBoundSource::Waveform {
                             name: w.as_ref().name.clone(),
                         }),
-                    Candidate::Trace(_) => None,
+                    // A member's own trace is a value a device reports.
+                    Candidate::Trace(name) => family.and_then(|family| {
+                        family
+                            .device_value(name)
+                            .map(|quantity| SavedOutputBoundSource::DcQuantity { quantity })
+                    }),
                     Candidate::Ground => Some(SavedOutputBoundSource::Ground),
                     Candidate::Probe(probe) => {
                         if let Some(family) = family {

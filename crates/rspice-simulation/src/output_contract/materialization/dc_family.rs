@@ -6,11 +6,13 @@ use std::collections::HashMap;
 
 use super::*;
 use rspice_results::analysis_payload::AnalysisResultPayload;
-use rspice_results::dc_sweep::{DcSweepEvidence, DcSweepFamily, DcTraceView};
+use rspice_results::dc_sweep::{DcSweepEvidence, DcSweepFamily, DcSweepQuantity, DcTraceView};
 
 pub(super) struct Sources<'a, W> {
     evidence: Arc<DcSweepEvidence>,
     quantities: HashMap<(bool, String), usize>,
+    /// Each value a device reports, by the name a deck reads it by.
+    device_values: HashMap<String, usize>,
     curves: HashMap<(usize, usize), &'a W>,
     axes: HashMap<usize, &'a W>,
 }
@@ -41,17 +43,16 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
             .iter()
             .map(|w| (w.as_ref().name.as_str(), w))
             .collect::<HashMap<_, _>>();
-        let quantities = evidence
-            .quantities
-            .iter()
-            .enumerate()
-            .map(|(index, quantity)| {
-                (
-                    (quantity.unit() == "A", quantity.name().to_ascii_lowercase()),
-                    index,
-                )
-            })
-            .collect();
+        let mut quantities = HashMap::new();
+        let mut device_values = HashMap::new();
+        for (index, quantity) in evidence.quantities.iter().enumerate() {
+            let name = quantity.name().to_ascii_lowercase();
+            match quantity {
+                DcSweepQuantity::NodeVoltage(_) => quantities.insert((false, name), index),
+                DcSweepQuantity::BranchCurrent(_) => quantities.insert((true, name), index),
+                DcSweepQuantity::DeviceValue { .. } => device_values.insert(name, index),
+            };
+        }
         let mut curves = HashMap::new();
         let mut axes = HashMap::new();
         for curve in evidence.curve_indices() {
@@ -63,6 +64,7 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
         Ok(Self {
             evidence,
             quantities,
+            device_values,
             curves,
             axes,
         })
@@ -72,6 +74,13 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
         let (current, name) = probe_identity(signal.trim());
         self.quantities
             .get(&(current, name.to_ascii_lowercase()))
+            .copied()
+    }
+
+    /// The value a device reports under `name`, `X1:vdiff` or `@m1[gm]`.
+    pub(super) fn device_value(&self, name: &str) -> Option<usize> {
+        self.device_values
+            .get(&name.trim().to_ascii_lowercase())
             .copied()
     }
 

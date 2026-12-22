@@ -31,19 +31,28 @@ impl DcSweepDirection {
 pub enum DcSweepQuantity {
     NodeVoltage(String),
     BranchCurrent(String),
+    /// A value a device reports at every point, named as a deck reads it: a
+    /// module instance's variable, `X1:vdiff`, or a device's operating-point
+    /// value, `@m1[gm]`, in the units it is reported in.
+    DeviceValue {
+        name: String,
+        unit: String,
+    },
 }
 
 impl DcSweepQuantity {
     pub fn name(&self) -> &str {
         match self {
             Self::NodeVoltage(name) | Self::BranchCurrent(name) => name,
+            Self::DeviceValue { name, .. } => name,
         }
     }
 
-    pub fn unit(&self) -> &'static str {
+    pub fn unit(&self) -> &str {
         match self {
             Self::NodeVoltage(_) => "V",
             Self::BranchCurrent(_) => "A",
+            Self::DeviceValue { unit, .. } => unit,
         }
     }
 
@@ -51,6 +60,7 @@ impl DcSweepQuantity {
         match self {
             Self::NodeVoltage(name) => format!("V({name})"),
             Self::BranchCurrent(name) => format!("I({name})"),
+            Self::DeviceValue { name, .. } => name.clone(),
         }
     }
 }
@@ -274,7 +284,7 @@ impl DcSweepEvidence {
             let name = quantity.name();
             if name.trim().is_empty()
                 || name.trim() != name
-                || !identities.insert((quantity.unit(), name.to_ascii_lowercase()))
+                || !identities.insert(quantity.label().to_ascii_lowercase())
                 || (matches!(quantity, DcSweepQuantity::NodeVoltage(_))
                     && (name == "0" || name.eq_ignore_ascii_case("gnd")))
             {
@@ -375,7 +385,8 @@ impl DcSweepEvidence {
             let trace = by_name
                 .get(name.as_str())
                 .ok_or_else(|| format!("DC sweep is missing the solved curve '{name}'"))?;
-            if trace.unit != Some(quantity.unit()) || trace.complex {
+            // A value its device states no units for is retained with none.
+            if trace.unit.unwrap_or_default() != quantity.unit() || trace.complex {
                 return Err(format!(
                     "DC sweep curve '{name}' has an inconsistent quantity"
                 ));

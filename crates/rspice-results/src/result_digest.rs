@@ -831,8 +831,12 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                 writer.u8(match quantity {
                     DcSweepQuantity::NodeVoltage(_) => 0,
                     DcSweepQuantity::BranchCurrent(_) => 1,
+                    DcSweepQuantity::DeviceValue { .. } => 2,
                 });
                 writer.string(quantity.name());
+                if let DcSweepQuantity::DeviceValue { unit, .. } = quantity {
+                    writer.string(unit);
+                }
             }
             match &evidence.family {
                 DcSweepFamily::Single => writer.u8(0),
