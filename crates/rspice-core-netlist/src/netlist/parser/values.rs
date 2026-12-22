@@ -340,15 +340,20 @@ pub(super) fn parse_model_params(
 
     // The card ends a parenthesized list its line leaves open: QSPICE,
     // LTspice and the XSPICE code models all read `.model Q NPN(BF=50` so.
-    let opened_paren = stream.consume(&TokenKind::LParen);
+    let mut opened_paren = stream.consume(&TokenKind::LParen);
 
     loop {
         skip_commas(stream);
 
         match &stream.peek().kind {
             TokenKind::RParen if opened_paren => {
+                // More parameters may follow the list, in another list or in
+                // none: ngspice reads a parenthesis as white space
+                // (spicelib/parser/inpgtok.c:28, xspice/mif/mifutil.c:69).
                 stream.advance();
-                break;
+                skip_commas(stream);
+                opened_paren = stream.consume(&TokenKind::LParen);
+                continue;
             }
             TokenKind::RParen => {
                 let has_params = !numeric_params.is_empty()

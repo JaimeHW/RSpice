@@ -6900,6 +6900,46 @@ mod tests {
         assert_eq!(said(&read).len(), 1);
     }
 
+    /// Parameters may follow a model card's parenthesized list, as in
+    /// ngspice's own `adder_family.cir`; the last value of one stands.
+    #[test]
+    fn model_parameters_may_follow_the_parenthesized_list() {
+        for card in [
+            "d(is=1e-9 n=2 bv=40)",
+            "d(is=1e-9) n=2 bv=40",
+            "d(is=1e-9)\n+ n=2\n+ bv=40",
+            "d(is=1e-9) (n=2) bv = 40",
+            "d (is=1e-9, n=2), (bv=40)",
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "trailing\nd1 1 0 dm\nr1 1 0 1\n.model dm {card}\n.op\n.end\n"
+            ))
+            .unwrap_or_else(|error| panic!("{card}: {error}"));
+            let model = &netlist.models[0];
+            for (name, expected) in [("is", 1e-9), ("n", 2.0), ("bv", 40.0)] {
+                let value = model
+                    .params
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| *value);
+                assert_eq!(value, Some(expected), "{card}: {name}");
+            }
+        }
+        let netlist = Netlist::parse(
+            "trailing\na1 [a b] c gate\n\
+             .model gate d_nand(rise_delay=1n) family=\"74HCT\" fall_delay = 2n\n.op\n.end\n",
+        )
+        .unwrap();
+        let model = &netlist.models[0];
+        assert!(
+            model
+                .string_params
+                .iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("family") && value == "74HCT")
+        );
+        assert_eq!(model.params.len(), 2);
+    }
+
     /// A line that starts with `+` continues the command before it, past a
     /// comment or a blank line, as ngspice-46 reads the same scripts.
     #[test]
