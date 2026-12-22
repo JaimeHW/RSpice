@@ -534,9 +534,6 @@ impl Vm {
                 }
                 return value;
             }
-            rspice_veriloga_runtime::vm_census!("expr bytecode: kernel declined");
-        } else {
-            rspice_veriloga_runtime::vm_census!("expr bytecode: no kernel");
         }
         self.interpret(program, ctx)
     }
@@ -546,6 +543,7 @@ impl Vm {
     /// Seeded noise is a pure function. Each `sdt` overwrites its trial from
     /// accepted history, which only `accept_transient_step` advances.
     #[cold]
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn kernel_nan(&mut self, program: &CompiledExpr, ctx: &Context<'_>, value: Value) -> Value {
         let reference = self.interpret(program, ctx);
         if reference.is_nan() {
@@ -577,7 +575,6 @@ impl Vm {
                 .rounding_bound(program, ctx, &self.sdt_states)
                 .filter(|mu| mu.is_finite());
         }
-        rspice_veriloga_runtime::vm_census!("expr rounding bound: bytecode, no kernel");
         let (value, mu) = self.bounded_value(program, ctx)?;
         (value.is_finite() && mu.is_finite()).then_some(mu)
     }
@@ -585,7 +582,9 @@ impl Vm {
     /// The bytecode's value at `ctx` and its running rounding bound, the two
     /// carried together instruction by instruction; `None` where the
     /// bytecode is malformed.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn bounded_value(&self, program: &CompiledExpr, ctx: &Context) -> Option<(Value, Value)> {
+        rspice_veriloga_runtime::vm_census!("expr rounding bound: bytecode, no kernel");
         let mut stack: Vec<(Value, Value)> = Vec::with_capacity(16);
         let dialect = ctx.expression_dialect;
         let domain = ctx.logarithm_domain;
@@ -742,7 +741,13 @@ impl Vm {
     }
 
     /// Run `program`'s bytecode.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn interpret(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
+        rspice_veriloga_runtime::vm_census!(if program.kernel.is_some() {
+            "expr bytecode: kernel declined"
+        } else {
+            "expr bytecode: no kernel"
+        });
         self.stack.clear();
 
         for instr in &program.instructions {

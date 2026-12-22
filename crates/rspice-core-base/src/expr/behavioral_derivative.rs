@@ -155,7 +155,8 @@ pub fn eval_behavioral_expr_with_derivative(
         if context.expression_dialect == ExpressionDialect::Xyce
             && let Some((value, partial)) = result
             && (value.is_nan() || partial.binary64().is_nan())
-            && let Some((reference, slope)) = walk(expr, context)
+            && let Some((reference, slope)) =
+                walk(expr, &Walk::enter("expr derivative walk", expr, context))
         {
             let value = if value.is_nan() && reference.is_nan() {
                 value.copysign(reference)
@@ -166,10 +167,41 @@ pub fn eval_behavioral_expr_with_derivative(
         }
         return result;
     }
-    #[cfg(feature = "vm-census")]
-    census_derivative_walk("expr derivative walk", expr, context);
-    walk(expr, context)
+    walk(expr, &Walk::enter("expr derivative walk", expr, context))
 }
+
+mod entry {
+    use super::{BehavioralDerivativeContext, Expr};
+
+    /// One walk of a whole tree at the context it reads. Only [`Self::enter`]
+    /// makes one, and it counts the walk, so none goes uncounted.
+    pub(super) struct Walk<'a, 'c>(&'a BehavioralDerivativeContext<'c>);
+
+    impl<'a, 'c> Walk<'a, 'c> {
+        #[inline]
+        #[cfg_attr(feature = "vm-census", track_caller)]
+        pub(super) fn enter(
+            family: &'static str,
+            expr: &Expr,
+            context: &'a BehavioralDerivativeContext<'c>,
+        ) -> Self {
+            #[cfg(feature = "vm-census")]
+            super::census_derivative_walk(family, expr, context);
+            let _ = (family, expr);
+            Self(context)
+        }
+    }
+
+    impl<'c> std::ops::Deref for Walk<'_, 'c> {
+        type Target = BehavioralDerivativeContext<'c>;
+
+        #[inline]
+        fn deref(&self) -> &Self::Target {
+            self.0
+        }
+    }
+}
+use entry::Walk;
 
 /// Count a derivative walk, named by its target and why no kernel answered.
 #[cfg(feature = "vm-census")]
@@ -216,8 +248,6 @@ pub fn physical_event_derivatives(
     if compiled && context.expression_dialect != ExpressionDialect::Xyce {
         return;
     }
-    #[cfg(feature = "vm-census")]
-    census_derivative_walk("expr physical derivative walk", expr, context);
     let nodes = context.program.node_map.len();
     let branches = context.program.branch_map.len();
     for (index, derivative) in derivatives.iter_mut().enumerate() {
@@ -232,7 +262,8 @@ pub fn physical_event_derivatives(
             DerivativeTarget::Time
         };
         let context = BehavioralDerivativeContext { target, ..*context };
-        let walked = walk(expr, &context).map(|(_, derivative)| derivative);
+        let walk_context = Walk::enter("expr physical derivative walk", expr, &context);
+        let walked = walk(expr, &walk_context).map(|(_, derivative)| derivative);
         if !compiled {
             *derivative = walked;
         } else if let (Some(raw), Some(reference)) = (*derivative, walked) {
@@ -254,6 +285,7 @@ fn with_nan_sign(raw: Derivative, reference: Derivative) -> Derivative {
 /// Xyce publishes the sign of each NaN partial. Recover it only for the
 /// affected columns using the same walk as an unfused evaluation.
 #[cold]
+#[cfg_attr(feature = "vm-census", track_caller)]
 pub(super) fn restore_nan_partial_signs(
     program: &CompiledExpr,
     ctx: &super::Context<'_>,
@@ -283,7 +315,8 @@ pub(super) fn restore_nan_partial_signs(
             logarithm_domain: ctx.logarithm_domain,
             target,
         };
-        if let Some((_, derivative)) = walk(expr, &context)
+        let walk_context = Walk::enter("expr derivative walk", expr, &context);
+        if let Some((_, derivative)) = walk(expr, &walk_context)
             && derivative.binary64().is_nan()
         {
             *partial = partial.copysign(derivative.binary64());
@@ -292,7 +325,7 @@ pub(super) fn restore_nan_partial_signs(
 }
 
 /// The tree walk itself; its recursion stays inside it.
-fn walk(expr: &Expr, context: &BehavioralDerivativeContext<'_>) -> Option<(Value, Derivative)> {
+fn walk(expr: &Expr, context: &Walk<'_, '_>) -> Option<(Value, Derivative)> {
     if matches!(context.target, DerivativeTarget::Time) && !crate::expr::constant_over_time(expr) {
         // Newton's regularized slopes and pointwise Boolean/table derivatives
         // are not necessarily outgoing time derivatives. Only use the rules
@@ -529,7 +562,7 @@ pub fn eval_binary_with_derivative(
 fn eval_function_with_derivative(
     func: Function,
     args: &[Expr],
-    context: &BehavioralDerivativeContext<'_>,
+    context: &Walk<'_, '_>,
 ) -> Option<(Value, Derivative)> {
     let eval_arg = |index: usize| args.get(index).and_then(|arg| walk(arg, context));
 
@@ -899,14 +932,14 @@ fn unary_derivative(
 
 fn eval_table_function_with_derivative(
     args: &[Expr],
-    context: &BehavioralDerivativeContext<'_>,
+    context: &Walk<'_, '_>,
 ) -> Option<(Value, Derivative)> {
     eval_piecewise_function_with_derivative(args, context, table_points_with_derivative)
 }
 
 fn eval_pwl_function_with_derivative(
     args: &[Expr],
-    context: &BehavioralDerivativeContext<'_>,
+    context: &Walk<'_, '_>,
 ) -> Option<(Value, Derivative)> {
     eval_piecewise_function_with_derivative(args, context, pwl_points_with_derivative)
 }
@@ -920,7 +953,7 @@ type PiecewiseDerivativeEvaluator =
 
 fn eval_piecewise_function_with_derivative(
     args: &[Expr],
-    context: &BehavioralDerivativeContext<'_>,
+    context: &Walk<'_, '_>,
     evaluator: PiecewiseDerivativeEvaluator,
 ) -> Option<(Value, Derivative)> {
     if args.len() < 3 {

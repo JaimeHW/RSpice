@@ -164,11 +164,6 @@ impl AnalyticPartials {
         branch_values: &[Value],
         environment: BehavioralEnvironment,
     ) {
-        if compiled.kernel().is_some() {
-            rspice_veriloga_runtime::vm_census!("expr partials postfix walk: kernel declined");
-        } else {
-            rspice_veriloga_runtime::vm_census!("expr partials postfix walk: no kernel");
-        }
         self.filled = false;
         let node_lanes = node_values.len();
         let lanes = node_lanes + branch_values.len();
@@ -248,12 +243,18 @@ impl Pass<'_> {
     /// Run `ops` onto the stacks. `false` when every lane was abandoned — or a
     /// reference fell outside the inputs, which the per-input walk also
     /// abandons.
+    #[cfg_attr(feature = "vm-census", track_caller)]
     fn run(
         &self,
         ops: &[Op],
         values: &mut Vec<Value>,
         derivatives: &mut Vec<Option<Derivative>>,
     ) -> bool {
+        rspice_veriloga_runtime::vm_census!(if self.compiled.kernel().is_some() {
+            "expr partials postfix walk: kernel declined"
+        } else {
+            "expr partials postfix walk: no kernel"
+        });
         let Self {
             compiled,
             node_values,
