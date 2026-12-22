@@ -172,6 +172,33 @@ impl ScaledValue {
         Self { value, exponent: 0 }
     }
 
+    /// The value and its exponent as the two doubles compiled code carries
+    /// them in: the exponent's sign and magnitude as a double's bits, so a
+    /// zero exponent is `0.0` and [`Self::from_parts`] restores every one.
+    #[inline]
+    pub fn parts(self) -> [f64; 2] {
+        let sign = u64::from(self.exponent < 0) << 63;
+        [
+            self.value,
+            f64::from_bits(sign | self.exponent.unsigned_abs()),
+        ]
+    }
+
+    /// The value [`Self::parts`] gave.
+    #[inline]
+    pub fn from_parts([value, exponent]: [f64; 2]) -> Self {
+        const SIGN: u64 = 1 << 63;
+        let bits = exponent.to_bits();
+        let magnitude = bits & !SIGN;
+        let exponent = match (bits & SIGN != 0, magnitude) {
+            // Only the least exponent's magnitude reaches the sign bit.
+            (true, 0) => i64::MIN,
+            (true, _) => -(magnitude as i64),
+            (false, _) => magnitude as i64,
+        };
+        Self { value, exponent }
+    }
+
     fn normalized(self) -> (f64, i64) {
         if self.value == 0.0 || !self.value.is_finite() {
             return (self.value, 0);
@@ -380,6 +407,30 @@ impl ScaledValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parts_compiled_code_carries_restore_every_exponent() {
+        for exponent in [
+            0,
+            1,
+            -1,
+            1024,
+            -1075,
+            1 << 53,
+            i64::MAX,
+            -i64::MAX,
+            i64::MIN,
+        ] {
+            for value in [1.5, -1.0] {
+                let scaled = ScaledValue { value, exponent };
+                assert_eq!(ScaledValue::from_parts(scaled.parts()), scaled);
+            }
+        }
+        assert_eq!(
+            ScaledValue::new(-0.0).parts().map(f64::to_bits),
+            [1 << 63, 0]
+        );
+    }
 
     #[test]
     fn square_roots_recover_finite_scales_before_narrowing_variances() {

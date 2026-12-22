@@ -25,6 +25,21 @@ impl Derivative {
         self.0.is_regular().then(|| self.0.binary64())
     }
 
+    /// The derivative as the two doubles compiled code carries one in where
+    /// it may leave the ordinary range: [`ScaledValue::parts`].
+    #[inline]
+    #[doc(hidden)]
+    pub fn parts(self) -> [Value; 2] {
+        self.0.parts()
+    }
+
+    /// The derivative [`Self::parts`] gave.
+    #[inline]
+    #[doc(hidden)]
+    pub fn from_parts(parts: [Value; 2]) -> Self {
+        Self(ScaledValue::from_parts(parts))
+    }
+
     #[inline]
     #[doc(hidden)]
     pub fn abs(self) -> Self {

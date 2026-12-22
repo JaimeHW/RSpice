@@ -18,8 +18,8 @@
 //! computes it; [`Kernel::variable_count`] counts those too.
 
 pub use crate::jit::spice::{
-    KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceRule,
-    TableFunction, Tables, Wide, evaluate, with_tables,
+    ExtendedFunction, KnotTable, Knots, LocalFunction, LookupFunction, Part, ScaledOp, SpiceCall,
+    SpiceFunction, SpiceRule, TableFunction, Tables, Wide, evaluate, with_tables,
 };
 pub use rspice_veriloga_runtime::spice_expr::{JetOp, SpiceOp, SpiceWaveform};
 

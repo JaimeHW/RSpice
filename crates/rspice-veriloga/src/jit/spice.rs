@@ -20,8 +20,13 @@
 //!   evaluator uses ([`Derivative`]). They return the ordinary double whenever
 //!   that arithmetic's result is an ordinary double, and otherwise report
 //!   [`Wide`]: the compiled code's plain doubles can no longer stand for the
-//!   evaluator's retained exponent, and the caller must take the result from
-//!   the evaluator instead.
+//!   evaluator's retained exponent, and the caller must run the kernel's
+//!   extended-range companion instead.
+//!
+//! That companion carries each derivative as two doubles, the value and its
+//! exponent ([`Derivative::parts`]), and computes each part of a result by a
+//! call of its own: [`SpiceFunction::Extended`] and the extended functions of
+//! [`TableFunction`], which are pure.
 //!
 //! One family has an effect: [`SpiceFunction::Jet`] applies a step to the
 //! Taylor jets of the call in flight. A kernel threads the status each jet
@@ -81,6 +86,16 @@ impl ScaledOp {
             Self::Mul | Self::Div => (f64::MIN_POSITIVE..=f64::MAX).contains(&r.abs()),
         }
     }
+
+    /// `a op b` in the extended-range arithmetic.
+    #[inline]
+    fn apply(self, a: Derivative, b: Derivative) -> Derivative {
+        match self {
+            Self::Add => a + b,
+            Self::Mul => a * b,
+            Self::Div => a / b,
+        }
+    }
 }
 
 /// A derivative rule whose arithmetic is more than one [`ScaledOp`].
@@ -123,6 +138,169 @@ impl SpiceRule {
             | Self::PowDerivativeXyce
             | Self::SignedPowerDerivative
             | Self::SignedPowerDerivativeXyce => 4,
+        }
+    }
+
+    /// How many of the operands are derivatives.
+    const fn derivatives(self) -> usize {
+        match self {
+            Self::MultiplyExp => 1,
+            _ => 2,
+        }
+    }
+
+    /// The rule over its derivative operands and its others, each in the
+    /// order the rule takes them.
+    fn apply(self, [first, second]: [Derivative; 2], values: &[f64]) -> Derivative {
+        match self {
+            Self::ProductRatio => {
+                let [f0, f1, g0, h0, g1, h1] = *values else {
+                    unreachable!("the arity was checked")
+                };
+                Derivative::product_ratio([(first, f0), (second, f1)], [(g0, h0), (g1, h1)])
+            }
+            Self::MultiplyExp => first.multiply_exp(values[0]),
+            Self::PowDerivative | Self::PowDerivativeXyce => {
+                power_derivative(real_pow_with_derivative, self, [first, second], values)
+            }
+            Self::SignedPowerDerivative | Self::SignedPowerDerivativeXyce => power_derivative(
+                real_function_pwrs_with_derivative,
+                self,
+                [first, second],
+                values,
+            ),
+        }
+    }
+}
+
+/// A power's value and derivative over `(base, d_base, exponent, d_exponent)`.
+type Power = fn(f64, Derivative, f64, Derivative, ExpressionDialect) -> Option<(f64, Derivative)>;
+
+fn power_derivative(
+    power: Power,
+    rule: SpiceRule,
+    [d_base, d_exponent]: [Derivative; 2],
+    values: &[f64],
+) -> Derivative {
+    let [base, exponent] = *values else {
+        unreachable!("the arity was checked")
+    };
+    let dialect = match rule {
+        SpiceRule::PowDerivativeXyce | SpiceRule::SignedPowerDerivativeXyce => {
+            ExpressionDialect::Xyce
+        }
+        _ => ExpressionDialect::Ngspice,
+    };
+    // A power is differentiable at every operand.
+    power(base, d_base, exponent, d_exponent, dialect)
+        .map_or_else(|| Derivative::from(f64::NAN), |(_, derivative)| derivative)
+}
+
+/// Which of the two doubles that carry an extended-range derivative a call
+/// returns, as [`Derivative::parts`] orders them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Value,
+    Exponent,
+}
+
+impl Part {
+    /// Both parts.
+    pub const ALL: [Self; 2] = [Self::Value, Self::Exponent];
+
+    /// This part of `derivative`.
+    #[inline]
+    fn of(self, derivative: Derivative) -> f64 {
+        derivative.parts()[self as usize]
+    }
+}
+
+/// One part of a derivative operation whose operands and result may leave the
+/// ordinary doubles: a checked function with each derivative operand given as
+/// its two parts, or an order between two derivatives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExtendedFunction {
+    /// `a op b`, over `(a, a's exponent, b, b's exponent)`.
+    Scaled(ScaledOp, Part),
+    /// The rule, over its operands with each derivative as its two parts.
+    Rule(SpiceRule, Part),
+    /// 1 where `a < b`, over `(a, a's exponent, b, b's exponent)`, else 0.
+    Less,
+    /// 1 where `a > b`, else 0.
+    Greater,
+    /// 1 where `a == b`, else 0.
+    Equal,
+}
+
+impl ExtendedFunction {
+    const SCALED: usize = ScaledOp::ALL.len() * Part::ALL.len();
+    const RULES: usize = SpiceRule::ALL.len() * Part::ALL.len();
+    const ORDERS: [Self; 3] = [Self::Less, Self::Greater, Self::Equal];
+
+    /// How many functions there are.
+    #[cfg(test)]
+    pub(crate) const COUNT: usize = Self::SCALED + Self::RULES + Self::ORDERS.len();
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Scaled(op, part) => op as usize * Part::ALL.len() + part as usize,
+            Self::Rule(rule, part) => {
+                Self::SCALED + rule as usize * Part::ALL.len() + part as usize
+            }
+            Self::Less => Self::SCALED + Self::RULES,
+            Self::Greater => Self::SCALED + Self::RULES + 1,
+            Self::Equal => Self::SCALED + Self::RULES + 2,
+        }
+    }
+
+    /// The function whose [`Self::index`] is `index`.
+    #[cfg(any(feature = "native", target_arch = "wasm32", test))]
+    pub(crate) fn from_index(index: usize) -> Option<Self> {
+        let part = |index: usize| Part::ALL[index % Part::ALL.len()];
+        Some(if index < Self::SCALED {
+            Self::Scaled(ScaledOp::ALL[index / Part::ALL.len()], part(index))
+        } else if index < Self::SCALED + Self::RULES {
+            let index = index - Self::SCALED;
+            Self::Rule(SpiceRule::ALL[index / Part::ALL.len()], part(index))
+        } else {
+            *Self::ORDERS.get(index - Self::SCALED - Self::RULES)?
+        })
+    }
+
+    const fn arity(self) -> usize {
+        match self {
+            Self::Scaled(..) | Self::Less | Self::Greater | Self::Equal => 4,
+            // A derivative operand more for each of the rule's.
+            Self::Rule(rule, _) => rule.arity() + rule.derivatives(),
+        }
+    }
+
+    fn eval(self, operands: &[f64]) -> f64 {
+        let derivative =
+            |index: usize| Derivative::from_parts([operands[index], operands[index + 1]]);
+        let truth = |value: bool| if value { 1.0 } else { 0.0 };
+        match self {
+            Self::Scaled(op, part) => part.of(op.apply(derivative(0), derivative(2))),
+            Self::Rule(rule, part) => part.of(match rule {
+                SpiceRule::ProductRatio => rule.apply(
+                    [derivative(0), derivative(3)],
+                    &[
+                        operands[2],
+                        operands[5],
+                        operands[6],
+                        operands[7],
+                        operands[8],
+                        operands[9],
+                    ],
+                ),
+                SpiceRule::MultiplyExp => {
+                    rule.apply([derivative(0), Derivative::from(0.0)], &operands[2..])
+                }
+                _ => rule.apply([derivative(1), derivative(4)], &[operands[0], operands[3]]),
+            }),
+            Self::Less => truth(derivative(0) < derivative(2)),
+            Self::Greater => truth(derivative(0) > derivative(2)),
+            Self::Equal => truth(derivative(0) == derivative(2)),
         }
     }
 }
@@ -205,22 +383,44 @@ pub enum TableFunction {
     TableDerivative,
     /// The derivative evaluator's `pwl()` derivative along `dx`.
     PwlDerivative,
+    /// The value of the `table()` derivative along `dx`, given as its two
+    /// parts.
+    TableExtended,
+    /// The exponent of [`Self::TableExtended`]'s derivative.
+    TableExtendedExponent,
+    /// The value of the `pwl()` derivative along `dx`, given as its two
+    /// parts.
+    PwlExtended,
+    /// The exponent of [`Self::PwlExtended`]'s derivative.
+    PwlExtendedExponent,
 }
 
 impl TableFunction {
     /// Every function.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Table,
         Self::Pwl,
         Self::TableWalk,
         Self::PwlWalk,
         Self::TableDerivative,
         Self::PwlDerivative,
+        Self::TableExtended,
+        Self::TableExtendedExponent,
+        Self::PwlExtended,
+        Self::PwlExtendedExponent,
     ];
 
-    /// Whether the function reads a derivative after `x`.
-    const fn reads_derivative(self) -> bool {
-        matches!(self, Self::TableDerivative | Self::PwlDerivative)
+    /// How many operands the function reads after `x` for the derivative of
+    /// `x`: none, the derivative, or its two parts.
+    const fn derivative_operands(self) -> usize {
+        match self {
+            Self::Table | Self::Pwl | Self::TableWalk | Self::PwlWalk => 0,
+            Self::TableDerivative | Self::PwlDerivative => 1,
+            Self::TableExtended
+            | Self::TableExtendedExponent
+            | Self::PwlExtended
+            | Self::PwlExtendedExponent => 2,
+        }
     }
 
     /// Whether the function is the evaluator's, which reads whole knot pairs.
@@ -318,6 +518,8 @@ pub enum SpiceFunction {
     /// bound for the call in flight, over `[status, step, first operand,
     /// second operand]`, as [`apply_jet`] takes them.
     Jet(JetOp),
+    /// One part of a derivative operation in the extended range.
+    Extended(ExtendedFunction),
 }
 
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
@@ -337,6 +539,7 @@ const LOOKUP_CODE: u32 = 0x600;
 const ROUNDING_CODE: u32 = 0x700;
 const SDT_ROUNDING_CODE: u32 = 0x800;
 const JET_CODE: u32 = 0x900;
+const EXTENDED_CODE: u32 = 0xa00;
 #[cfg(any(feature = "native", target_arch = "wasm32", test))]
 const CODE_FAMILY: u32 = 0xff00;
 /// A table function's code: the function, then its knots' place.
@@ -367,6 +570,7 @@ impl SpiceFunction {
             Self::Rounding(op) => ROUNDING_CODE + op as u32,
             Self::SdtRounding => SDT_ROUNDING_CODE,
             Self::Jet(op) => JET_CODE + op as u32,
+            Self::Extended(function) => EXTENDED_CODE + function.index() as u32,
         }
     }
 
@@ -388,6 +592,7 @@ impl SpiceFunction {
             ROUNDING_CODE => SpiceOp::ALL.get(index).copied().map(Self::Rounding),
             SDT_ROUNDING_CODE if index == 0 => Some(Self::SdtRounding),
             JET_CODE => JetOp::ALL.get(index).copied().map(Self::Jet),
+            EXTENDED_CODE => ExtendedFunction::from_index(index).map(Self::Extended),
             _ => None,
         }
     }
@@ -402,14 +607,10 @@ impl SpiceFunction {
             Self::Scaled(_) => count == 2,
             Self::Rule(rule) => rule.arity() == count,
             Self::Local(function) => function.arity() == count,
-            Self::Table(function, Knots::Instance) => {
-                count == 2 + usize::from(function.reads_derivative())
-            }
-            Self::Table(function, Knots::Variables) => {
-                count == 3 + usize::from(function.reads_derivative())
-            }
+            Self::Table(function, Knots::Instance) => count == 2 + function.derivative_operands(),
+            Self::Table(function, Knots::Variables) => count == 3 + function.derivative_operands(),
             Self::Table(function, Knots::Operands) => {
-                let leading = 1 + usize::from(function.reads_derivative());
+                let leading = 1 + function.derivative_operands();
                 // The VM interpolates at least two operands after `x`; the
                 // evaluator reads one pair or more, and whole pairs only.
                 count
@@ -420,12 +621,13 @@ impl SpiceFunction {
             Self::Rounding(op) => count == 2 * op.arity() + 1,
             Self::SdtRounding => count == 5,
             Self::Jet(_) => count == 4,
+            Self::Extended(function) => count == function.arity(),
         }
     }
 }
 
 /// The extended-range derivative arithmetic left the ordinary doubles: the
-/// derivative has to come from the evaluator.
+/// derivative has to come from the kernel's extended-range companion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wide;
 
@@ -476,12 +678,12 @@ impl SpiceCall {
 
     /// A table of computed knots as the call that reads its knots from the
     /// variables instead, and how many of its operands precede the knots:
-    /// `x`, and its derivative when the function reads one.
+    /// `x`, and its derivative's when the function reads one.
     pub(crate) fn knots_in_variables(self) -> Option<(Self, usize)> {
         let SpiceFunction::Table(function, Knots::Operands) = self.function else {
             return None;
         };
-        let leading = 1 + usize::from(function.reads_derivative());
+        let leading = 1 + function.derivative_operands();
         let call = Self::new(
             SpiceFunction::Table(function, Knots::Variables),
             2 + leading,
@@ -497,7 +699,7 @@ impl SpiceCall {
     pub fn is_checked(self) -> bool {
         match self.function {
             SpiceFunction::Scaled(_) | SpiceFunction::Rule(_) => true,
-            SpiceFunction::Table(function, _) => function.reads_derivative(),
+            SpiceFunction::Table(function, _) => function.derivative_operands() == 1,
             _ => false,
         }
     }
@@ -647,49 +849,32 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
             Ok(waveform.value(*time, parameters))
         }
         SpiceFunction::Scaled(op) => {
-            let (a, b) = (Derivative::from(operands[0]), Derivative::from(operands[1]));
-            regular(match op {
-                ScaledOp::Add => a + b,
-                ScaledOp::Mul => a * b,
-                ScaledOp::Div => a / b,
-            })
-        }
-        SpiceFunction::Rule(SpiceRule::ProductRatio) => {
-            let [d0, f0, d1, f1, g0, h0, g1, h1] = operands else {
-                unreachable!("the arity was checked")
-            };
-            regular(Derivative::product_ratio(
-                [(Derivative::from(*d0), *f0), (Derivative::from(*d1), *f1)],
-                [(*g0, *h0), (*g1, *h1)],
-            ))
-        }
-        SpiceFunction::Rule(SpiceRule::MultiplyExp) => {
-            regular(Derivative::from(operands[0]).multiply_exp(operands[1]))
+            regular(op.apply(Derivative::from(operands[0]), Derivative::from(operands[1])))
         }
         SpiceFunction::Rule(rule) => {
-            let [base, d_base, exponent, d_exponent] = operands else {
-                unreachable!("the arity was checked")
-            };
-            let (d_base, d_exponent) = (Derivative::from(*d_base), Derivative::from(*d_exponent));
-            let dialect = match rule {
-                SpiceRule::PowDerivativeXyce | SpiceRule::SignedPowerDerivativeXyce => {
-                    ExpressionDialect::Xyce
-                }
-                _ => ExpressionDialect::Ngspice,
-            };
-            let pair = match rule {
-                SpiceRule::PowDerivative | SpiceRule::PowDerivativeXyce => {
-                    real_pow_with_derivative(*base, d_base, *exponent, d_exponent, dialect)
-                }
-                _ => real_function_pwrs_with_derivative(
-                    *base, d_base, *exponent, d_exponent, dialect,
+            let derivative = |index: usize| Derivative::from(operands[index]);
+            regular(match rule {
+                SpiceRule::ProductRatio => rule.apply(
+                    [derivative(0), derivative(2)],
+                    &[
+                        operands[1],
+                        operands[3],
+                        operands[4],
+                        operands[5],
+                        operands[6],
+                        operands[7],
+                    ],
                 ),
-            };
-            pair.map_or(Err(Wide), |(_, derivative)| regular(derivative))
+                SpiceRule::MultiplyExp => {
+                    rule.apply([derivative(0), Derivative::from(0.0)], &operands[1..])
+                }
+                _ => rule.apply([derivative(1), derivative(3)], &[operands[0], operands[2]]),
+            })
         }
+        SpiceFunction::Extended(function) => Ok(function.eval(operands)),
         SpiceFunction::Local(function) => Ok(function.eval(operands)),
         SpiceFunction::Table(function, Knots::Operands) => {
-            let leading = 1 + usize::from(function.reads_derivative());
+            let leading = 1 + function.derivative_operands();
             table_over(function, operands, &operands[leading..])
         }
         SpiceFunction::Table(function, Knots::Variables) => bound_variables(|variables| {
@@ -794,24 +979,29 @@ fn table_pairs(
     pairs: &[(f64, f64)],
 ) -> Result<f64, Wide> {
     let x = operands[0];
-    let dx = if function.reads_derivative() {
-        Derivative::from(operands[1])
-    } else {
-        Derivative::from(0.0)
+    let dx = match function.derivative_operands() {
+        0 => Derivative::from(0.0),
+        1 => Derivative::from(operands[1]),
+        _ => Derivative::from_parts([operands[1], operands[2]]),
     };
     let evaluator = match function {
-        TableFunction::Pwl | TableFunction::PwlWalk | TableFunction::PwlDerivative => {
-            pwl_points_with_derivative
-        }
+        TableFunction::Pwl
+        | TableFunction::PwlWalk
+        | TableFunction::PwlDerivative
+        | TableFunction::PwlExtended
+        | TableFunction::PwlExtendedExponent => pwl_points_with_derivative,
         _ => table_points_with_derivative,
     };
     let Some((value, derivative)) = evaluator(x, dx, pairs) else {
         return Err(Wide);
     };
-    if function.reads_derivative() {
-        regular(derivative)
-    } else {
-        Ok(value)
+    match function {
+        TableFunction::TableDerivative | TableFunction::PwlDerivative => regular(derivative),
+        TableFunction::TableExtended | TableFunction::PwlExtended => Ok(Part::Value.of(derivative)),
+        TableFunction::TableExtendedExponent | TableFunction::PwlExtendedExponent => {
+            Ok(Part::Exponent.of(derivative))
+        }
+        _ => Ok(value),
     }
 }
 
@@ -964,8 +1154,8 @@ pub(crate) mod native {
 #[cfg(test)]
 pub(crate) mod differential {
     use super::{
-        KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction,
-        SpiceRule, TableFunction, WAVEFORMS,
+        ExtendedFunction, KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall,
+        SpiceFunction, SpiceRule, TableFunction, WAVEFORMS,
     };
     use rspice_veriloga_runtime::spice_expr::grid::{Points, edges};
     use rspice_veriloga_runtime::spice_expr::{JetOp, LookupInterpolation, LookupTable, SpiceOp};
@@ -1014,6 +1204,11 @@ pub(crate) mod differential {
         // With no tape bound, as in these checks, a jet call answers a fixed
         // status.
         calls.extend(JetOp::ALL.map(|op| SpiceCall::new(SpiceFunction::Jet(op), 4).expect("four")));
+        calls.extend((0..ExtendedFunction::COUNT).map(|index| {
+            let function = ExtendedFunction::from_index(index).expect("a function's number");
+            assert_eq!(function.index(), index);
+            SpiceCall::new(SpiceFunction::Extended(function), function.arity()).expect("its arity")
+        }));
         calls
     }
 
