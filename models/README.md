@@ -34,11 +34,18 @@ checked in under
 each generated device compiles in behind its own `veriloga-model-*` feature.
 Attribution stays with the sources here and with the root `NOTICE`.
 
+[`veriloga/behavioral/`](veriloga/behavioral/) holds RSpice's own behavioral
+modules, one folder each: source to load, read and copy, with the closed forms
+they are held to in `crates/rspice-core/tests/veriloga/behavioral_library.rs`.
+They are compiled when a design uses them, as a project's own module is, and
+are not among the models generated into RSpice.
+
 The other directories under `veriloga/` are non-CMC Verilog-A packages.
 Discovery treats every module-bearing `.va` file under `veriloga/` as a
 candidate model source, takes its package identity from the first two
 directories of its path (for example `cmc/PSP104.1.0_vacode`), and scopes
-include directories to that package.
+include directories to that package. A folder that holds a file named
+`.rspice-veriloga-skip`, as `veriloga/behavioral/` does, is left out.
 
 No root-level BSIM4 Verilog-A source is bundled. Native BSIM4 v4.8 is
 implemented in `rspice-core` for MOS `LEVEL=14/54`.
