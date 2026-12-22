@@ -209,7 +209,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 25;
 /// Version 76 compiles what configuring an instance runs: the parameter
 /// constraints, the equation tolerances, the operators' constant operands,
 /// the declaration initializers and `analog initial`.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 76;
+/// Version 77 passes the column of every `ddt` derivative, so that an
+/// instance records the charge its balance was solved with.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 77;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
