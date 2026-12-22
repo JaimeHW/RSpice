@@ -2105,9 +2105,7 @@ fn runtime_noise_operator_refusal(
             // The folding differentiates the input of a `ddt` itself. Any other
             // output it needs from the carrier.
             Some(site) if site.kind == Kind::Derivative || carried.contains(&site) => None,
-            _ if read => {
-                Some(format!("a noise {place} that reads `{}`", operator.operator).into())
-            }
+            _ if read => Some(format!("a noise {place} that reads `{}`", operator.operator).into()),
             _ => None,
         }
     })

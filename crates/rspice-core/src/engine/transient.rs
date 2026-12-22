@@ -6290,10 +6290,7 @@ impl Engine {
                             install(circuit, device_noise::processes::NoisePoint::Accepted)
                         })
                         .map_err(SimulationError::Circuit)?,
-                    _ => install(
-                        &mut circuit,
-                        device_noise::processes::NoisePoint::Settled,
-                    ),
+                    _ => install(&mut circuit, device_noise::processes::NoisePoint::Settled),
                 }?;
                 if let Some(checkpoint) = resume {
                     circuit
