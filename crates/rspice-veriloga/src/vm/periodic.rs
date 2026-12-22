@@ -128,20 +128,8 @@ pub struct PeriodicOperatorRecord {
 #[derive(Clone, Debug)]
 pub(crate) struct PeriodicOperatorFrame {
     sites: Arc<[PeriodicOperatorSite]>,
-    /// The derivative column each variable slot's assignment computes, for
-    /// first-order derivative shadows only. Compiled code carries its columns
-    /// itself.
-    #[cfg_attr(
-        all(
-            any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")),
-            not(feature = "frame-oracle")
-        ),
-        allow(dead_code)
-    )]
-    columns: Arc<[Option<PeriodicOperatorAxis>]>,
     outputs: Vec<f64>,
     seed: Option<usize>,
-    column: Option<PeriodicOperatorAxis>,
     /// Whether the instance evaluates under this frame on the interpreter
     /// rather than its compiled code: only the frame oracle's interpreted
     /// twin does.
@@ -155,17 +143,12 @@ pub(crate) struct PeriodicOperatorFrame {
 }
 
 impl PeriodicOperatorFrame {
-    pub(crate) fn new(
-        sites: Arc<[PeriodicOperatorSite]>,
-        columns: Arc<[Option<PeriodicOperatorAxis>]>,
-    ) -> Self {
+    pub(crate) fn new(sites: Arc<[PeriodicOperatorSite]>) -> Self {
         let count = sites.len();
         Self {
             sites,
-            columns,
             outputs: vec![0.0; count],
             seed: None,
-            column: None,
             #[cfg(feature = "frame-oracle")]
             interpreted: false,
             wraps: true,
@@ -191,23 +174,7 @@ impl PeriodicOperatorFrame {
         self.outputs.extend_from_slice(outputs);
         self.outputs.resize(self.sites.len(), 0.0);
         self.seed = seed.filter(|&site| site < self.sites.len());
-        self.column = None;
         self.record = PeriodicOperatorRecord::empty(self.sites.len());
-    }
-
-    /// The column the next program differentiates along, or `None` for a
-    /// primal program.
-    pub(crate) fn set_column(&mut self, column: Option<PeriodicOperatorAxis>) {
-        self.column = column;
-    }
-
-    /// The column an assignment to variable `slot` differentiates along.
-    #[cfg(any(
-        feature = "frame-oracle",
-        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
-    ))]
-    pub(crate) fn set_assignment_column(&mut self, slot: usize) {
-        self.column = self.columns.get(slot).copied().flatten();
     }
 
     /// Whether `idtmod` sites wrap their supplied integrals from now on.
@@ -259,20 +226,9 @@ impl PeriodicOperatorFrame {
         self.outputs[site]
     }
 
-    /// Record a first derivative of `site` along the running column and
-    /// return the output's tangent.
+    /// Record a first derivative of `site` along `column` and return the
+    /// output's tangent.
     pub(crate) fn derivative(
-        &mut self,
-        site: usize,
-        input_derivative: f64,
-        parameter_derivative: f64,
-    ) -> f64 {
-        self.derivative_on(site, self.column, input_derivative, parameter_derivative)
-    }
-
-    /// [`Self::derivative`] along `column`, which compiled code names where
-    /// it differentiates rather than setting it per program.
-    pub(crate) fn derivative_on(
         &mut self,
         site: usize,
         column: Option<PeriodicOperatorAxis>,
@@ -298,41 +254,93 @@ impl PeriodicOperatorFrame {
     }
 }
 
-/// The column a periodic frame records an assignment to the variable named
-/// `name` along: a first-order shadow's axis. Nothing else (a primal, a
-/// higher-order shadow, a noise axis) holds a first derivative along a
-/// column.
-pub(crate) fn assignment_column(name: &str) -> Option<PeriodicOperatorAxis> {
-    if name.matches("@d").count() != 1 {
-        return None;
+/// What a program's value differentiates along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DerivativeColumn {
+    /// Nothing: it computes a value, or a derivative a `ddx` asked for.
+    #[default]
+    Value,
+    /// The displacement a `$limit` puts between the iterate and the point the
+    /// module is evaluated at.
+    Limiter,
+    /// An unknown of the module.
+    Unknown(PeriodicOperatorAxis),
+}
+
+impl DerivativeColumn {
+    /// The column a periodic frame records along; it takes no displacement.
+    pub(crate) fn unknown(self) -> Option<PeriodicOperatorAxis> {
+        match self {
+            Self::Unknown(axis) => Some(axis),
+            Self::Value | Self::Limiter => None,
+        }
     }
-    shadow_axis(name).and_then(PeriodicOperatorAxis::of)
+}
+
+impl From<&crate::codegen::ColumnAxis> for DerivativeColumn {
+    fn from(axis: &crate::codegen::ColumnAxis) -> Self {
+        Self::Unknown(match *axis {
+            crate::codegen::ColumnAxis::Node(node) => PeriodicOperatorAxis::Node(node),
+            crate::codegen::ColumnAxis::Branch(branch) => PeriodicOperatorAxis::Branch(branch),
+        })
+    }
+}
+
+/// The column an assignment to the variable named `name` differentiates
+/// along: a first-order shadow's axis. Nothing else (a primal, a higher-order
+/// shadow, a noise axis) holds a first derivative along a column.
+pub(crate) fn assignment_column(name: &str) -> DerivativeColumn {
+    // A `ddx` write goes through temporaries, whose own name holds a `@d`.
+    let name = match name.strip_prefix("@ddx_update") {
+        Some(numbered) => numbered.trim_start_matches(|digit: char| digit.is_ascii_digit()),
+        None => name,
+    };
+    let Some((_, axis)) = name
+        .split_once("@d")
+        .filter(|(_, axis)| !axis.contains("@d"))
+    else {
+        return DerivativeColumn::Value;
+    };
+    if axis == "L" || axis.starts_with("L[") {
+        return DerivativeColumn::Limiter;
+    }
+    shadow_axis(name)
+        .and_then(PeriodicOperatorAxis::of)
+        .map_or(DerivativeColumn::Value, DerivativeColumn::Unknown)
 }
 
 /// A derivative column as compiled code carries it, one `f64` operand: a node
-/// as its index, a branch `b` as `-(b + 1)`, and no column as one half below
-/// zero, which no index encodes.
+/// as its index, a branch `b` as `-(b + 1)`, and the two columns no index
+/// encodes as one half and one quarter below zero.
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
-pub(crate) fn encode_column(column: Option<PeriodicOperatorAxis>) -> f64 {
+pub(crate) fn encode_derivative_column(column: DerivativeColumn) -> f64 {
     match column {
-        Some(PeriodicOperatorAxis::Node(node)) => node as f64,
-        Some(PeriodicOperatorAxis::Branch(branch)) => -((branch + 1) as f64),
-        None => -0.5,
+        DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(node)) => node as f64,
+        DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch)) => -((branch + 1) as f64),
+        DerivativeColumn::Limiter => -0.5,
+        DerivativeColumn::Value => -0.25,
     }
 }
 
-/// The column [`encode_column`] wrote.
+/// The column [`encode_derivative_column`] wrote.
 #[cfg(any(
     feature = "native",
     all(feature = "wasm-jit", any(target_arch = "wasm32", test))
 ))]
-pub(crate) fn decode_column(tag: f64) -> Option<PeriodicOperatorAxis> {
-    if tag.fract() != 0.0 {
-        None
-    } else if tag >= 0.0 {
-        Some(PeriodicOperatorAxis::Node(tag as usize))
+pub(crate) fn decode_derivative_column(tag: f64) -> DerivativeColumn {
+    // Every derivative a compiled `ddt` passes comes through here, so the
+    // index is read by conversion, without a call to round it.
+    let index = tag as i64;
+    if index as f64 == tag {
+        DerivativeColumn::Unknown(if index >= 0 {
+            PeriodicOperatorAxis::Node(index as usize)
+        } else {
+            PeriodicOperatorAxis::Branch(index.unsigned_abs() as usize - 1)
+        })
+    } else if tag == -0.5 {
+        DerivativeColumn::Limiter
     } else {
-        Some(PeriodicOperatorAxis::Branch((-tag) as usize - 1))
+        DerivativeColumn::Value
     }
 }
 
@@ -359,15 +367,42 @@ mod shadow_axis_tests {
         all(feature = "wasm-jit", any(target_arch = "wasm32", test))
     ))]
     fn compiled_columns_decode_to_what_they_encode() {
-        use super::{PeriodicOperatorAxis, decode_column, encode_column};
+        use super::{
+            DerivativeColumn, PeriodicOperatorAxis, decode_derivative_column,
+            encode_derivative_column,
+        };
         for column in [
-            None,
-            Some(PeriodicOperatorAxis::Node(0)),
-            Some(PeriodicOperatorAxis::Node(7)),
-            Some(PeriodicOperatorAxis::Branch(0)),
-            Some(PeriodicOperatorAxis::Branch(12)),
+            DerivativeColumn::Value,
+            DerivativeColumn::Limiter,
+            DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(0)),
+            DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(7)),
+            DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(0)),
+            DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(12)),
         ] {
-            assert_eq!(decode_column(encode_column(column)), column);
+            let tag = encode_derivative_column(column);
+            assert_eq!(decode_derivative_column(tag), column);
+        }
+    }
+
+    #[test]
+    fn an_assignment_differentiates_along_its_first_order_shadows_axis() {
+        use super::{DerivativeColumn, PeriodicOperatorAxis, assignment_column};
+        let node = |node| DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(node));
+        let branch = |branch| DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch));
+        for (name, column) in [
+            ("x", DerivativeColumn::Value),
+            ("x@d3", node(3)),
+            ("a@d1[0]", node(1)),
+            ("x@dI2", branch(2)),
+            ("x@dL", DerivativeColumn::Limiter),
+            ("a@dL[4]", DerivativeColumn::Limiter),
+            ("x@dN7", DerivativeColumn::Value),
+            ("x@d1@d2", DerivativeColumn::Value),
+            ("@ddx_update3", DerivativeColumn::Value),
+            ("@ddx_update3@d0", node(0)),
+            ("@ddx_update3@d0@d1", DerivativeColumn::Value),
+        ] {
+            assert_eq!(assignment_column(name), column, "{name}");
         }
     }
 

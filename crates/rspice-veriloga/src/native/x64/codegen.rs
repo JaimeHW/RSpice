@@ -14083,6 +14083,7 @@ mod tests {
             static_dae_probe: 0,
             small_signal_tape: std::ptr::null_mut(),
             periodic_frame: std::ptr::null_mut(),
+            charge_ledger: std::ptr::null_mut(),
         }
     }
 

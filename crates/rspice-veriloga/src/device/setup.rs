@@ -143,7 +143,7 @@ impl SetupCode<'_> {
         {
             let mut vm = super::Vm::new(context);
             for step in self.model.initialization_steps(phase) {
-                VerilogADevice::execute_assignment_steps(&mut vm, std::slice::from_ref(step))?;
+                VerilogADevice::execute_assignment_steps(&mut vm, &[], std::slice::from_ref(step))?;
             }
             Ok(())
         }

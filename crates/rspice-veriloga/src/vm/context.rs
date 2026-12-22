@@ -466,6 +466,12 @@ pub struct VmContext {
     /// carries as unknowns, and the record of what the evaluation saw. The
     /// interpreter and compiled code read it alike.
     pub(crate) periodic_frame: Option<Box<super::PeriodicOperatorFrame>>,
+    /// What the running program's value differentiates along, for the
+    /// operators that record it. Native code names it in each call instead.
+    pub(crate) derivative_column: super::DerivativeColumn,
+    /// The charges each `ddt` of the module had where the step's balance was
+    /// loaded, for the charge it keeps at acceptance.
+    pub(crate) charge_ledger: super::charge_ledger::ChargeLedger,
     /// Cuts every operator action with memory while a small-signal
     /// linearization is measured; see [`crate::small_signal`].
     pub(crate) small_signal_tape: Option<Box<crate::small_signal::SmallSignalTape>>,
@@ -569,6 +575,8 @@ impl Clone for VmContext {
             analysis_phase,
             evaluation_mode,
             periodic_frame,
+            derivative_column,
+            charge_ledger,
             small_signal_tape,
             limiter_active,
             analysis_initial_step,
@@ -634,6 +642,8 @@ impl Clone for VmContext {
             analysis_phase: analysis_phase.clone(),
             evaluation_mode: evaluation_mode.clone(),
             periodic_frame: periodic_frame.clone(),
+            derivative_column: *derivative_column,
+            charge_ledger: charge_ledger.clone(),
             small_signal_tape: small_signal_tape.clone(),
             limiter_active: limiter_active.clone(),
             analysis_initial_step: analysis_initial_step.clone(),
@@ -702,6 +712,8 @@ impl Clone for VmContext {
             analysis_phase,
             evaluation_mode,
             periodic_frame,
+            derivative_column,
+            charge_ledger,
             small_signal_tape,
             limiter_active,
             analysis_initial_step,
@@ -775,6 +787,8 @@ impl Clone for VmContext {
         self.analysis_phase.clone_from(analysis_phase);
         self.evaluation_mode.clone_from(evaluation_mode);
         self.periodic_frame.clone_from(periodic_frame);
+        self.derivative_column = *derivative_column;
+        self.charge_ledger.clone_from(charge_ledger);
         self.small_signal_tape.clone_from(small_signal_tape);
         self.limiter_active.clone_from(limiter_active);
         self.analysis_initial_step.clone_from(analysis_initial_step);
@@ -892,6 +906,8 @@ impl Default for VmContext {
             analysis_phase: AnalogAnalysisPhase::Point,
             evaluation_mode: VerilogAEvaluationMode::NewtonLimited,
             periodic_frame: None,
+            derivative_column: Default::default(),
+            charge_ledger: Default::default(),
             small_signal_tape: None,
             limiter_active: 0,
             analysis_initial_step: false,
@@ -1206,6 +1222,8 @@ impl VmContext {
             analysis_phase: AnalogAnalysisPhase::Point,
             evaluation_mode: VerilogAEvaluationMode::NewtonLimited,
             periodic_frame: None,
+            derivative_column: Default::default(),
+            charge_ledger: Default::default(),
             small_signal_tape: None,
             limiter_active: 0,
             analysis_initial_step: false,

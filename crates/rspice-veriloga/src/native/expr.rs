@@ -226,8 +226,8 @@ impl FramedOperator {
 }
 
 /// Push operator derivative `op`, whose operands the caller has already
-/// popped from `depth` as `op` pops them, or, at a site a periodic solver may
-/// carry, the program's column and the framed derivative.
+/// popped from `depth` as `op` pops them, or, at a site whose derivatives are
+/// recorded, the program's column and the framed derivative.
 fn push_operator_derivative(
     ops: &mut Vec<NativeOp>,
     depth: usize,
@@ -237,7 +237,7 @@ fn push_operator_derivative(
     slot: usize,
     op: NativeOp,
 ) {
-    match limits.framed_column(operator, slot) {
+    match limits.framed_column() {
         Some(column) => {
             // The column rides above the operands until the call takes it.
             *max_stack_depth = (*max_stack_depth).max(depth + operator.operands());
@@ -395,12 +395,14 @@ pub(crate) enum NativeOp {
     IdtModState(usize),
     IdtDerivativeState(usize),
     IdtModDerivativeState(usize),
-    /// An operator derivative at a site a periodic solver may carry as an
-    /// unknown: the operator's own operands, then the column the program
-    /// differentiates along ([`crate::vm::encode_column`]). Under a periodic
-    /// frame listing the site, the frame records the derivative along that
-    /// column and supplies the output's tangent; anywhere else it is the
-    /// operator's own derivative.
+    /// An operator derivative at a `ddt`, or at a site a periodic solver may
+    /// carry as an unknown: the operator's own operands, then the column the
+    /// program differentiates along
+    /// ([`crate::vm::encode_derivative_column`]). Under a periodic frame
+    /// listing the site, the frame records the derivative along that column
+    /// and supplies the output's tangent; anywhere else it is the operator's
+    /// own derivative, which a transient step's Newton load records at a
+    /// `ddt`.
     FramedDerivative {
         operator: FramedOperator,
         slot: usize,
@@ -670,14 +672,11 @@ pub(crate) struct NativeLoweringLimits<'a> {
     /// gain reads none of it, and every other entry of a routed model is
     /// compiled from canonical IR rather than from this bytecode.
     row_integration_reads_zero: bool,
-    /// The `ddt` slots a periodic solver carries as unknowns, when the
-    /// lowering tags the operator derivatives it may carry with their column
-    /// (every `idt`, `laplace_*` and `absdelay` site is carried); `None`
-    /// tags none.
-    periodic_derivative_slots: Option<&'a [u32]>,
-    /// The column the program differentiates along, as a periodic frame
-    /// records it: a Jacobian entry's column, a first-order shadow's axis.
-    periodic_column: Option<crate::vm::PeriodicOperatorAxis>,
+    /// Whether each operator derivative passes the column it is taken along.
+    names_derivative_columns: bool,
+    /// The column the program differentiates along: a Jacobian entry's
+    /// column, a first-order shadow's axis.
+    derivative_column: crate::vm::DerivativeColumn,
 }
 
 impl<'a> NativeLoweringLimits<'a> {
@@ -719,32 +718,25 @@ impl<'a> NativeLoweringLimits<'a> {
             canonical_table_lookup_slots: &[],
             mir_prevalidated: false,
             row_integration_reads_zero: false,
-            periodic_derivative_slots: None,
-            periodic_column: None,
+            names_derivative_columns: false,
+            derivative_column: crate::vm::DerivativeColumn::Value,
         }
     }
 
     /// The program differentiates along `column` (see
-    /// [`Self::periodic_column`]).
-    pub(crate) fn with_periodic_column(
-        self,
-        column: Option<crate::vm::PeriodicOperatorAxis>,
-    ) -> Self {
+    /// [`Self::derivative_column`]).
+    pub(crate) fn with_derivative_column(self, column: crate::vm::DerivativeColumn) -> Self {
         Self {
-            periodic_column: column,
+            derivative_column: column,
             ..self
         }
     }
 
-    /// The encoded column a derivative of `operator` at `slot` carries, or
-    /// `None` when a periodic solver never carries its site.
-    fn framed_column(&self, operator: FramedOperator, slot: usize) -> Option<f64> {
-        let carried = self.periodic_derivative_slots?;
-        let framed = match operator {
-            FramedOperator::Ddt => u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)),
-            _ => true,
-        };
-        framed.then(|| crate::vm::encode_column(self.periodic_column))
+    /// The encoded column an operator derivative carries, or `None` in a
+    /// program nothing records.
+    fn framed_column(&self) -> Option<f64> {
+        self.names_derivative_columns
+            .then(|| crate::vm::encode_derivative_column(self.derivative_column))
     }
 
     pub(crate) fn for_model(model: &CompiledModel) -> NativeLoweringLimits<'_> {
@@ -760,7 +752,7 @@ impl<'a> NativeLoweringLimits<'a> {
         .with_laplace_filter_count(model.laplace_filters.len())
         .with_zi_filter_count(model.zi_filters.len());
         limits.lookup_tables = &model.lookup_tables;
-        limits.periodic_derivative_slots = Some(model.periodic_derivative_slots().unwrap_or(&[]));
+        limits.names_derivative_columns = true;
         limits
     }
 
@@ -8633,11 +8625,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
     /// A Laplace filter's derivative of the input derivative on the stack.
     fn append_laplace_derivative(&mut self, slot: usize) -> JitResult<()> {
-        if self
-            .limits
-            .framed_column(FramedOperator::Laplace, slot)
-            .is_some()
-        {
+        if self.limits.framed_column().is_some() {
             require_stack(
                 self.model.clone(),
                 self.entry_kind,

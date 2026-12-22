@@ -235,9 +235,9 @@ pub(super) fn lower(
     let source_value = resolve(raw_value)?;
     let source_index = raw_index.map(resolve).transpose()?;
     let lower_expression = |role: &ExpressionRole,
-                            column: Option<crate::vm::PeriodicOperatorAxis>|
+                            column: crate::vm::DerivativeColumn|
      -> JitResult<NativeProgram> {
-        let limits = limits.with_periodic_column(column);
+        let limits = limits.with_derivative_column(column);
         match role {
             ExpressionRole::Index => {
                 let expression = assignment
@@ -273,7 +273,7 @@ pub(super) fn lower(
     };
     let copy_or_lower = |program: &BytecodeProgram,
                          role: &ExpressionRole,
-                         column: Option<crate::vm::PeriodicOperatorAxis>|
+                         column: crate::vm::DerivativeColumn|
      -> JitResult<NativeProgram> {
         if let Some(slot) = copied_slot(program, &cursor.staging_slots) {
             if !definitions.contains_key(&slot) {
@@ -286,7 +286,7 @@ pub(super) fn lower(
                 model.name.clone(),
                 EntryKind::Assignment,
                 program,
-                limits.with_periodic_column(column),
+                limits.with_derivative_column(column),
             )
         } else {
             lower_expression(role, column)
@@ -338,7 +338,11 @@ pub(super) fn lower(
                 occurrence_source,
             } => {
                 if assignment_range_live(*base, *len, live) {
-                    let index = copy_or_lower(index, &ExpressionRole::Index, None)?;
+                    let index = copy_or_lower(
+                        index,
+                        &ExpressionRole::Index,
+                        crate::vm::DerivativeColumn::Value,
+                    )?;
                     let value =
                         copy_or_lower(value, &role, array_assignment_column(model, *base, *len)?)?
                             .with_analog_occurrence_source(*occurrence_source);

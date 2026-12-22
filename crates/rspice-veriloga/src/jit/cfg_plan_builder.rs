@@ -1221,7 +1221,6 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         model,
         &artifact.mir,
         &scalarized,
-        &state,
         &column_lanes,
         correction_lane,
     );
@@ -2117,48 +2116,48 @@ pub(crate) fn build_default_model_plan_reported(
     Ok((plan, refused))
 }
 
-/// The column each carried operator derivative of `scalarized` differentiates
-/// along: the unknown of the derivative lane it was split from, numbered as
-/// the interpreter numbers a Jacobian column, or none for the limiter
+/// The column each `ddt` and carried operator derivative of `scalarized`
+/// differentiates along: the unknown of the derivative lane it was split from,
+/// numbered as the interpreter numbers a Jacobian column, or the limiter
 /// correction. A value whose lane no solver column leads gets no column, and
-/// the lowering refuses it ([`UNTAGGED_PERIODIC_DERIVATIVE`]).
+/// the lowering refuses it at a carried site
+/// ([`UNTAGGED_PERIODIC_DERIVATIVE`]).
 fn periodic_columns(
     model: &CompiledModel,
     mir: &MirModel,
     scalarized: &super::cfg_lanes::ScalarLanes,
-    state: &CfgStateAllocation,
     column_lanes: &ShippedColumnLanes,
     correction_lane: Option<usize>,
 ) -> PeriodicColumns {
-    use crate::vm::{PeriodicOperatorAxis as Axis, encode_column};
+    use crate::vm::{DerivativeColumn, PeriodicOperatorAxis as Axis, encode_derivative_column};
 
     let carried = model.periodic_derivative_slots().unwrap_or_default();
-    let carried_site = |kind: &CfgValueKind| match kind {
-        CfgValueKind::DdtDerivative { operator, .. } => state
-            .slot(*operator)
-            .is_some_and(|slot| carried.contains(&slot)),
-        // A periodic frame carries both idt and idtmod. Their tangents
-        // need the lane's solver column even when the modulus is constant.
-        CfgValueKind::IntegralDerivative { .. } => true,
-        _ => false,
+    // A periodic frame carries both idt and idtmod. Their tangents need the
+    // lane's solver column even when the modulus is constant.
+    let recorded = |kind: &CfgValueKind| {
+        matches!(
+            kind,
+            CfgValueKind::DdtDerivative { .. } | CfgValueKind::IntegralDerivative { .. }
+        )
     };
+    let unknown = |axis| encode_derivative_column(DerivativeColumn::Unknown(axis));
     let mut lane_columns: HashMap<usize, f64> = (0..mir.nodes.len())
-        .map(|node| (node, encode_column(Some(Axis::Node(node)))))
+        .map(|node| (node, unknown(Axis::Node(node))))
         .collect();
     for branch in 0..model.branch_sources.len() {
         if let Some(lane) = column_lanes.lane(&ColumnAxis::Branch(branch)) {
-            lane_columns.insert(lane, encode_column(Some(Axis::Branch(branch))));
+            lane_columns.insert(lane, unknown(Axis::Branch(branch)));
         }
     }
     if let Some(lane) = correction_lane {
-        lane_columns.insert(lane, encode_column(None));
+        lane_columns.insert(lane, encode_derivative_column(DerivativeColumn::Limiter));
     }
     PeriodicColumns::framed(
         carried,
         scalarized
             .operator_lanes()
             .iter()
-            .filter(|(value, _)| carried_site(&scalarized.function.value(*value).kind))
+            .filter(|(value, _)| recorded(&scalarized.function.value(*value).kind))
             .filter_map(|&(value, lane)| {
                 Some((value, *lane_columns.get(&usize::try_from(lane).ok()?)?))
             })

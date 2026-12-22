@@ -208,8 +208,8 @@ impl CfgRuntimeBindings {
 }
 
 /// The column each operator derivative of one CFG function differentiates
-/// along at a site a periodic solver carries, encoded as compiled code passes
-/// it ([`crate::vm::encode_column`]).
+/// along, at a `ddt` and at a site a periodic solver carries, encoded as
+/// compiled code passes it ([`crate::vm::encode_derivative_column`]).
 ///
 /// The interpreter knows the column from the program it runs; the CFG route
 /// knows it from the derivative lane a value was scalarized from. A function
@@ -243,8 +243,9 @@ impl PeriodicColumns {
     }
 
     /// The column a derivative of `operator` at `slot` passes: `Ok(None)`
-    /// when no frame carries the site, and `Err(())` when one does and the
-    /// value has no column.
+    /// when nothing records it, and `Err(())` when a frame carries the site
+    /// and the value has no column. A `ddt` no frame carries passes that it
+    /// has none.
     fn framed_column(
         &self,
         value: CfgValueId,
@@ -254,14 +255,16 @@ impl PeriodicColumns {
         let Some(carried) = &self.carried else {
             return Ok(None);
         };
-        let framed = match operator {
-            FramedOperator::Ddt => u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)),
-            _ => true,
-        };
-        if !framed {
-            return Ok(None);
+        match self.columns.get(&value) {
+            Some(&column) => Ok(Some(column)),
+            None if operator == FramedOperator::Ddt
+                && !u32::try_from(slot).is_ok_and(|slot| carried.contains(&slot)) =>
+            {
+                let none = crate::vm::DerivativeColumn::Value;
+                Ok(Some(crate::vm::encode_derivative_column(none)))
+            }
+            None => Err(()),
         }
-        self.columns.get(&value).copied().map(Some).ok_or(())
     }
 
     /// [`crate::canonical_ir::prune_cfg_to_outputs`], with the columns of the

@@ -5108,7 +5108,7 @@ endmodule
             // while m moves only the modulus. A seeded site returns one.
             let sites = crate::device::VerilogADevice::periodic_operator_sites_of(&report.model);
             assert_eq!(sites.len(), 1);
-            let mut frame = PeriodicOperatorFrame::new(sites.into(), [].into());
+            let mut frame = PeriodicOperatorFrame::new(sites.into());
             frame.prepare(&[3.5], Some(0));
             let context = harness.store.data_mut().context_mut();
             context.periodic_frame = Some(Box::new(frame));

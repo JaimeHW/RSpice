@@ -518,9 +518,8 @@ pub(super) fn evaluate_sum_products_div(
 }
 
 /// A framed operator derivative: the operator's own operands, then the column
-/// the program differentiates along. The column becomes the periodic frame's
-/// (when one is installed) and the operator's derivative runs on the rest,
-/// which is how the interpreter reaches the frame's record.
+/// the program differentiates along. The column becomes the context's while
+/// the operator's derivative runs on the rest, which records it.
 fn evaluate_framed_derivative(
     slot: i32,
     operator: i32,
@@ -547,9 +546,20 @@ fn evaluate_framed_derivative(
             operands.len()
         )));
     };
-    if let Some(frame) = session.context.periodic_frame.as_deref_mut() {
-        frame.set_column(crate::vm::decode_column(*column));
-    }
+    session.context.derivative_column = crate::vm::decode_derivative_column(*column);
+    let result = evaluate_own_derivative(slot, operator, own, session);
+    session.context.derivative_column = crate::vm::DerivativeColumn::Value;
+    result
+}
+
+/// The operator's derivative of a framed one, on its own operands.
+fn evaluate_own_derivative(
+    slot: i32,
+    operator: crate::jit::expr::FramedOperator,
+    own: &[f64],
+    session: &mut WasmJitRuntimeSession,
+) -> Result<f64, HelperError> {
+    use crate::jit::expr::FramedOperator;
     let opcode = match operator {
         // Six operands, past the scalar helpers' five lanes.
         FramedOperator::IdtMod => {
@@ -2091,7 +2101,7 @@ mod tests {
             kind: PeriodicOperatorKind::Integral,
             slot: 0,
         };
-        let mut frame = PeriodicOperatorFrame::new([site].into(), [].into());
+        let mut frame = PeriodicOperatorFrame::new([site].into());
         frame.prepare(&[value], Some(0));
         session.context_mut().periodic_frame = Some(Box::new(frame));
         assert_eq!(
@@ -2143,7 +2153,7 @@ mod tests {
             kind: PeriodicOperatorKind::WrappedIntegral,
             slot: 0,
         };
-        let mut frame = PeriodicOperatorFrame::new([site].into(), [].into());
+        let mut frame = PeriodicOperatorFrame::new([site].into());
         frame.prepare(&[value], Some(0));
         session.context_mut().periodic_frame = Some(Box::new(frame));
         assert_eq!(

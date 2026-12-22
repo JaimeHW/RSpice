@@ -5851,13 +5851,7 @@ impl VerilogADevice {
         }
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.refuse_periodic_frame_defect()?;
-        let columns: std::sync::Arc<[Option<crate::vm::PeriodicOperatorAxis>]> = self
-            .model
-            .variable_names
-            .iter()
-            .map(|name| crate::vm::assignment_column(name))
-            .collect();
-        let frame = crate::vm::PeriodicOperatorFrame::new(sites.into(), columns);
+        let frame = crate::vm::PeriodicOperatorFrame::new(sites.into());
         self.context.periodic_frame = Some(Box::new(frame));
         Ok(())
     }
@@ -9438,7 +9432,7 @@ impl VerilogADevice {
         if vm.context.variables.len() < model.num_variables {
             vm.context.variables.resize(model.num_variables, 0.0);
         }
-        Self::execute_assignment_steps(vm, &model.assignment_steps)
+        Self::execute_assignment_steps(vm, &model.variable_names, &model.assignment_steps)
     }
 
     #[cfg(feature = "native")]
@@ -9554,8 +9548,15 @@ impl VerilogADevice {
     ))]
     fn execute_assignment_steps(
         vm: &mut Vm<'_>,
+        names: &[SmolStr],
         steps: &[crate::codegen::AssignmentStep],
     ) -> Result<(), VmError> {
+        let column = |slot: usize| {
+            names
+                .get(slot)
+                .map(|name| crate::vm::assignment_column(name))
+                .unwrap_or_default()
+        };
         for step in steps {
             match step {
                 crate::codegen::AssignmentStep::Initialization { .. } => {}
@@ -9566,9 +9567,7 @@ impl VerilogADevice {
                             "assignment target variable is outside runtime storage",
                         ));
                     }
-                    if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                        frame.set_assignment_column(assignment.var_index);
-                    }
+                    vm.context.derivative_column = column(assignment.var_index);
                     let value = vm.execute(&assignment.program)?;
                     vm.context.record_analog_occurrence(
                         assignment.var_index,
@@ -9585,9 +9584,7 @@ impl VerilogADevice {
                     value,
                     occurrence_source,
                 } => {
-                    if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                        frame.set_column(None);
-                    }
+                    vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
                     let slot = vm
                         .execute(index)
                         .and_then(|raw| Vm::array_slot(raw, *base, *len, *lower));
@@ -9597,9 +9594,7 @@ impl VerilogADevice {
                             "indexed assignment target is outside runtime storage",
                         ));
                     }
-                    if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                        frame.set_assignment_column(slot);
-                    }
+                    vm.context.derivative_column = column(slot);
                     let value = vm.execute(value)?;
                     vm.context
                         .record_analog_occurrence(slot, value, *occurrence_source)?;
@@ -9611,14 +9606,12 @@ impl VerilogADevice {
                     // every `POLL_INTERVAL` trips.
                     let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
                     loop {
-                        if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                            frame.set_column(None);
-                        }
+                        vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
                         let active = vm.execute(condition)?;
                         if active == 0.0 {
                             break;
                         }
-                        Self::execute_assignment_steps(vm, body)?;
+                        Self::execute_assignment_steps(vm, names, body)?;
                         until_poll -= 1;
                         if until_poll == 0 {
                             if rspice_veriloga_runtime::loop_abort::aborted() {
@@ -9900,15 +9893,92 @@ impl VerilogADevice {
         R: FnMut(usize, f64),
     {
         self.try_initialize_analysis()?;
+        self.begin_charge_load(mode);
         let result = self
             .try_stamp_dispatch(circuit_voltages, matrix_add, rhs_add, mode)
             .and_then(|()| {
+                self.finish_charge_load();
                 self.run_deferred_event_pass(|pass| {
                     pass.try_stamp_dispatch(circuit_voltages, |_, _, _| {}, |_, _| {}, mode)
                 })
             });
         self.context.numerical_evaluation_valid = result.is_ok();
         result
+    }
+
+    /// Record what the evaluation about to run finds of each `ddt`, where a
+    /// transient step integrates one.
+    fn begin_charge_load(&mut self, mode: crate::vm::VerilogAEvaluationMode) {
+        let context = &mut self.context;
+        let integrates = mode.dynamic_operators_enabled()
+            && context.analysis_type == 2
+            && context.integration_coefficients().active
+            && context.periodic_frame.is_none()
+            && context.small_signal_tape.is_none()
+            && !self.dynamic_charge_slots.is_empty();
+        context.charge_ledger.begin(
+            integrates,
+            self.dynamic_charge_slots.len(),
+            context.state_values.len(),
+            context.voltages.len() + context.internal_voltages.len(),
+            context.branch_current_values.len(),
+        );
+    }
+
+    /// End the record at the evaluation's own point, before its deferred
+    /// events run.
+    fn finish_charge_load(&mut self) {
+        let context = &mut self.context;
+        let charges = self.dynamic_charge_slots.iter().map(|&slot| {
+            if context.state_candidate_valid[slot] == crate::vm::INTEGRATION_CANDIDATE_VALID {
+                context.state_values[slot]
+            } else {
+                f64::NAN
+            }
+        });
+        let unknowns = context
+            .voltages
+            .iter()
+            .chain(&context.internal_voltages)
+            .chain(&context.branch_current_values)
+            .copied();
+        context.charge_ledger.finish(charges, unknowns);
+    }
+
+    /// The linear system about to be solved holds this instance as its last
+    /// evaluation stamped it.
+    pub fn hold_solved_charges(&mut self) {
+        self.context.charge_ledger.hold_solved_load();
+    }
+
+    /// A step begins: no balance of it has been solved.
+    pub fn forget_solved_charges(&mut self) {
+        self.context.charge_ledger.forget_solved_load();
+    }
+
+    /// Keep, for the next step's history, the charges the solved balance held
+    /// in place of those the last evaluation, made at the solution, found.
+    ///
+    /// The balance held each charge linearized where it was loaded; the
+    /// difference from the charge evaluated at the solution is of second
+    /// order in the last Newton step, and kept, it would add up over the
+    /// steps to charge no current brought. See
+    /// [`rspice_veriloga_runtime::ChargeBalance`].
+    pub fn settle_solved_charges(&mut self) {
+        let context = &mut self.context;
+        let scale = context.integration_coefficients().derivative_scale;
+        let (values, derivatives) = (&mut context.state_values, &mut context.state_derivatives);
+        let (initialized, valid) = (&context.state_initialized, &context.state_candidate_valid);
+        context
+            .charge_ledger
+            .settle(&self.dynamic_charge_slots, |slot, excess| {
+                // A site without a history carried no current yet: whatever
+                // charge it has is where it starts.
+                if initialized[slot] && valid[slot] == crate::vm::INTEGRATION_CANDIDATE_VALID {
+                    values[slot] += excess;
+                    derivatives[slot] += scale * excess;
+                }
+            });
     }
 
     fn try_stamp_dispatch<M, R>(
@@ -10482,9 +10552,7 @@ impl VerilogADevice {
 
             // Compute the contribution value (branch current for current
             // contributions, source voltage for potential contributions).
-            if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                frame.set_column(None);
-            }
+            vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
             let value = Self::run_value_program(
                 &mut vm,
                 &program.value_program,
@@ -10502,6 +10570,7 @@ impl VerilogADevice {
             let correction = if vm.context.evaluation_mode.limiting_enabled()
                 && let Some(correction) = &program.limiter_correction
             {
+                vm.context.derivative_column = crate::vm::DerivativeColumn::Limiter;
                 Self::run_value_program(
                     &mut vm,
                     correction,
@@ -10561,16 +10630,7 @@ impl VerilogADevice {
 
             for jacobian_entry in &matrix_indices.jacobian[program_idx] {
                 let model_entry = &program.jacobian_programs[jacobian_entry.jacobian_idx];
-                if let Some(frame) = vm.context.periodic_frame.as_deref_mut() {
-                    frame.set_column(Some(match model_entry.col_axis {
-                        crate::codegen::ColumnAxis::Node(node) => {
-                            crate::vm::PeriodicOperatorAxis::Node(node)
-                        }
-                        crate::codegen::ColumnAxis::Branch(ordinal) => {
-                            crate::vm::PeriodicOperatorAxis::Branch(ordinal)
-                        }
-                    }));
-                }
+                vm.context.derivative_column = (&model_entry.col_axis).into();
                 let deriv = Self::run_value_program(
                     &mut vm,
                     &model_entry.program,
@@ -11088,9 +11148,17 @@ impl VerilogADevice {
         context.clear_currents();
         context.currents.reserve(model.stamp_programs.len());
         let mut vm = Vm::new(context);
-        Self::execute_assignment_steps(&mut vm, &model.assignment_steps[..split])?;
+        Self::execute_assignment_steps(
+            &mut vm,
+            &model.variable_names,
+            &model.assignment_steps[..split],
+        )?;
         Self::populate_noise_current_probe_cache(&mut vm, model, &self.program_active)?;
-        Self::execute_assignment_steps(&mut vm, &model.assignment_steps[split..])
+        Self::execute_assignment_steps(
+            &mut vm,
+            &model.variable_names,
+            &model.assignment_steps[split..],
+        )
     }
 
     /// Variables the module's equations read, closed over the analog
@@ -12202,14 +12270,22 @@ impl VerilogADevice {
             .iter()
             .position(Self::assignment_step_reads_contribution_current)
             .unwrap_or(model.assignment_steps.len());
-        Self::execute_assignment_steps(&mut vm, &model.assignment_steps[..assignment_split])?;
+        Self::execute_assignment_steps(
+            &mut vm,
+            &model.variable_names,
+            &model.assignment_steps[..assignment_split],
+        )?;
         Self::populate_noise_current_probe_cache(&mut vm, model, program_active)?;
         // Preserve source order while running every assignment exactly once:
         // the suffix beginning at the first contribution-current read waits
         // until the contribution vector is complete. This matches the
         // native/WASM split without double-running self-referential or
         // stateful assignments.
-        Self::execute_assignment_steps(&mut vm, &model.assignment_steps[assignment_split..])?;
+        Self::execute_assignment_steps(
+            &mut vm,
+            &model.variable_names,
+            &model.assignment_steps[assignment_split..],
+        )?;
 
         let circuit_node = |index: &StampIndex| -> usize {
             match index {
@@ -12636,7 +12712,7 @@ mod bytecode_assignment_integrity_tests {
             },
         })];
 
-        let error = VerilogADevice::execute_assignment_steps(&mut vm, &steps)
+        let error = VerilogADevice::execute_assignment_steps(&mut vm, &[], &steps)
             .expect_err("malformed scalar assignment targets must not disappear");
         assert!(matches!(&error, VmError::InvalidInstruction(_)));
         assert!(error.to_string().contains("assignment target variable"));
@@ -12661,7 +12737,7 @@ mod bytecode_assignment_integrity_tests {
             },
         }];
 
-        let error = VerilogADevice::execute_assignment_steps(&mut vm, &steps)
+        let error = VerilogADevice::execute_assignment_steps(&mut vm, &[], &steps)
             .expect_err("malformed indexed assignment targets must not disappear");
         assert!(matches!(&error, VmError::InvalidInstruction(_)));
         assert!(error.to_string().contains("indexed assignment target"));

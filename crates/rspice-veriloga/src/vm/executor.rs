@@ -969,10 +969,14 @@ impl<'a> Vm<'a> {
                         "ddt derivative operands must be finite".into(),
                     ));
                 }
+                self.context
+                    .charge_ledger
+                    .record(*idx, self.context.derivative_column, input);
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Derivative, *idx)
                 {
-                    let tangent = frame.derivative(site, input, 0.0);
+                    let column = self.context.derivative_column.unknown();
+                    let tangent = frame.derivative(site, column, input, 0.0);
                     self.stack.push(tangent);
                     return Ok(());
                 }
@@ -1084,7 +1088,8 @@ impl<'a> Vm<'a> {
                     } else {
                         ic_derivative
                     };
-                    let tangent = frame.derivative(site, input_derivative, parameter);
+                    let column = self.context.derivative_column.unknown();
+                    let tangent = frame.derivative(site, column, input_derivative, parameter);
                     self.stack.push(tangent);
                     return Ok(());
                 }
@@ -1472,7 +1477,8 @@ impl<'a> Vm<'a> {
                     let tangent = if mixed {
                         0.0
                     } else {
-                        frame.derivative(site, input_derivative, delay_derivative)
+                        let column = self.context.derivative_column.unknown();
+                        frame.derivative(site, column, input_derivative, delay_derivative)
                     };
                     self.stack.push(tangent);
                     return Ok(());
@@ -1969,7 +1975,8 @@ impl<'a> Vm<'a> {
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Laplace, *filter_id)
                 {
-                    let tangent = frame.derivative(site, input_derivative, 0.0);
+                    let column = self.context.derivative_column.unknown();
+                    let tangent = frame.derivative(site, column, input_derivative, 0.0);
                     self.stack.push(tangent);
                     return Ok(());
                 }
