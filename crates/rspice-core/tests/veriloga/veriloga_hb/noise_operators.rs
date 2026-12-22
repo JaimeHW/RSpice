@@ -24,7 +24,7 @@
 //! span `1e-9` to `1e-3`, so rounding leaves at most about `1e6` units of the
 //! last place, `1e-10`; every value is held to `1e-9` of the closed form.
 
-use super::{Engine, Netlist, SimulationConfig, pnoise_by_sideband, write_model};
+use super::{Engine, HbConfig, Netlist, SimulationConfig, pnoise_by_sideband, write_model};
 use rspice_core::NoAbort;
 
 /// The intensity scale of every module's noise current, A²/Hz.
@@ -262,4 +262,28 @@ fn a_noise_power_reads_a_derivative_over_a_two_tone_lattice() {
             );
         }
     }
+}
+
+/// Harmonic balance finds an integral's mean from the equations that read it.
+/// With only a noise power reading it nothing fixes that mean, and the refusal
+/// says so rather than blame the integral's input, which follows `V(s)`.
+#[test]
+fn an_integral_only_the_noise_reads_is_refused_for_what_it_is() {
+    let (path, deck) = module(
+        "va_power_unread_idt",
+        "y = idt(6.283185307179586e6 * V(s), 0.25);",
+        &format!("white_noise({S0:e} * (2.0 + y), \"w\")"),
+        DRIVEN,
+    );
+    let netlist = Netlist::parse(&deck).expect("parse");
+    let error = Engine::new(SimulationConfig::default())
+        .run_hb(&netlist, HbConfig::new(1.0e6).with_harmonics(4))
+        .map(drop)
+        .expect_err("nothing fixes the integral's mean")
+        .to_string();
+    let _ = std::fs::remove_file(path);
+    assert!(
+        error.contains("only the module's noise reads it") && error.contains("idt"),
+        "{error}"
+    );
 }

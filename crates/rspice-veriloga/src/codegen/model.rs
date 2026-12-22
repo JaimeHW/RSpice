@@ -523,6 +523,9 @@ pub struct NoiseOperatorSite {
     pub gain: bool,
     /// A process reaches an equation through it, as part of its input.
     pub routing: bool,
+    /// Its output reaches an equation of the module. Clear where only the
+    /// power of the noise reads it.
+    pub equations: bool,
 }
 
 impl NoiseOperatorSite {

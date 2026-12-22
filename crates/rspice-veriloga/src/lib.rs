@@ -1371,8 +1371,9 @@ impl VerilogACompiler {
                 for (&operator, kind) in family {
                     let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
                     let marks = (site.kind == *kind)
-                        .then(|| sites.entry((kind.index(), site.slot)).or_insert([false; 3]))?;
+                        .then(|| sites.entry((kind.index(), site.slot)).or_insert([false; 4]))?;
                     marks[mark] = true;
+                    marks[3] = operators.equations.contains_key(&operator);
                 }
             }
             Some(sites)
@@ -1383,19 +1384,20 @@ impl VerilogACompiler {
                     .sites()
                     .iter()
                     .filter(|site| !matches!(site.kind, Operator::Limit | Operator::TableLookup))
-                    .map(|site| ((site.kind.index(), site.slot), [true; 3]))
+                    .map(|site| ((site.kind.index(), site.slot), [true; 4]))
                     .collect()
             })
             .into_iter()
-            .map(
-                |((operator, slot), [power, gain, routing])| codegen::NoiseOperatorSite {
+            .map(|((operator, slot), [power, gain, routing, equations])| {
+                codegen::NoiseOperatorSite {
                     operator: Operator::ALL[operator].name().into(),
                     slot,
                     power,
                     gain,
                     routing,
-                },
-            )
+                    equations,
+                }
+            })
             .collect()
     }
 

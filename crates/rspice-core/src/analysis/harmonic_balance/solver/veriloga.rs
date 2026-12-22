@@ -1077,9 +1077,20 @@ impl HbVerilogADevice {
                 {
                     continue;
                 }
+                let site = Some(self.operators[seed].site);
+                let only_noise_reads_it = self
+                    .static_probe
+                    .noise_operators()
+                    .iter()
+                    .any(|operator| operator.periodic_site() == site && !operator.equations);
                 return Err(fail(
                     &self.operators[seed].label,
-                    "its input does not depend on any of the circuit's unknowns",
+                    if only_noise_reads_it {
+                        "only the module's noise reads it, and harmonic balance carries an \
+                         integral only where the module's equations read it"
+                    } else {
+                        "its input does not depend on any of the circuit's unknowns"
+                    },
                 ));
             };
             // Every model column the seeded site's derivative ran along adds

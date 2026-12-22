@@ -26,6 +26,9 @@ pub(crate) struct NoiseOperators {
     pub(crate) gain: Sites,
     /// Sites a process reaches an equation through: it is part of their input.
     pub(crate) routing: Sites,
+    /// Sites whose output reaches an equation of the module, whatever the
+    /// noise does with it.
+    pub(crate) equations: Sites,
 }
 
 impl NoiseOperators {
@@ -81,7 +84,8 @@ impl NoiseOperators {
             return Self {
                 power: every.clone(),
                 gain: every.clone(),
-                routing: every,
+                routing: every.clone(),
+                equations: every,
             };
         }
 
@@ -103,6 +107,7 @@ impl NoiseOperators {
             power: sites(function, |value| power[usize::from(value)]),
             gain: sites(function, |value| gain[usize::from(value)]),
             routing: sites(function, carries),
+            equations: sites(function, |value| equations[usize::from(value)]),
         }
     }
 }
