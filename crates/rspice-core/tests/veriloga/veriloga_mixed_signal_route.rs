@@ -265,13 +265,13 @@ fn unsupported_analog_control_reaches_the_engine_as_a_refusal() {
                     .unwrap_err()
                     .to_string();
                 assert!(
-                    error.contains(task) && error.contains("requires simulation control"),
+                    error.contains(task) && error.contains("must stop the run"),
                     "{error}"
                 );
                 if discrete.is_empty() {
                     let error = engine.run_dc_op(&netlist).unwrap_err().to_string();
                     assert!(
-                        error.contains(task) && error.contains("requires simulation control"),
+                        error.contains(task) && error.contains("must stop the run"),
                         "{error}"
                     );
                 }

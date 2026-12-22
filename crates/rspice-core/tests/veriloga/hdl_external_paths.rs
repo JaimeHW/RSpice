@@ -406,7 +406,7 @@ fn an_alias_in_a_module_another_module_instantiates_is_refused() {
         Err(error) => error.to_string(),
     };
     assert!(message.contains("$analog_node_alias"), "{message}");
-    assert!(message.contains("module 'inner'"), "{message}");
+    assert!(message.contains("Module 'inner'"), "{message}");
     assert!(
         message.contains("only a module the deck instantiates directly"),
         "{message}"
