@@ -9,7 +9,7 @@ use super::super::*;
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_design::schematic::component::LibraryCellInstance;
 use rspice_design::schematic::replacement::*;
-use rspice_design::schematic::replacement_edit::{self, ReplacementContext};
+use rspice_design::schematic::replacement_edit::{self, ReplacementContext, ReplacementTrials};
 
 impl SchematicState {
     /// Capture immutable authority for the exact selected component using its
@@ -90,7 +90,9 @@ impl SchematicState {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        let edit = self.design.replace_instances(authorities, target, resolve)?;
+        let edit = self
+            .design
+            .replace_instances(authorities, target, resolve)?;
         self.finish_document_edit(edit.committed);
         if !edit.committed {
             return Err(SchematicReplacementError::CommitFailed);
@@ -122,14 +124,22 @@ impl SchematicState {
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
     ) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
+        self.replacement_trials(authority)?.preview(target)
+    }
+
+    /// Previews of many parts in the place of one, for less than each on its
+    /// own.
+    pub fn replacement_trials<'a>(
+        &'a self,
+        authority: &'a SchematicReplacementAuthority,
+    ) -> Result<ReplacementTrials<'a>, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        replacement_edit::preview_instance_replacement(
+        ReplacementTrials::new(
             self.design.document(),
             self.replacement_context(),
             authority,
-            target,
         )
     }
 

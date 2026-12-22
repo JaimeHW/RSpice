@@ -102,14 +102,65 @@ pub fn review_replacement(
     })
 }
 
-/// Rebuild compatibility evidence against the current document and editor context.
-pub fn preview_instance_replacement(
-    document: &SchematicDocument,
+/// Parts tried in the place of the one `authority` names. What stands around
+/// it is read once, however many are tried.
+pub struct ReplacementTrials<'a> {
+    document: &'a SchematicDocument,
     context: ReplacementContext,
-    authority: &SchematicReplacementAuthority,
-    target: &SchematicReplacementTargetSpec,
-) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
-    build_instance_replacement(document, context, authority, target).map(|(preview, _)| preview)
+    authority: &'a SchematicReplacementAuthority,
+    others: Vec<OtherPart<'a>>,
+}
+
+impl<'a> ReplacementTrials<'a> {
+    pub fn new(
+        document: &'a SchematicDocument,
+        context: ReplacementContext,
+        authority: &'a SchematicReplacementAuthority,
+    ) -> Result<Self, SchematicReplacementError> {
+        Ok(Self {
+            document,
+            context,
+            authority,
+            others: other_parts(document, authority.component_id)?,
+        })
+    }
+
+    /// The drawing's part, wires and labels with `target` in the place.
+    pub fn preview(
+        &self,
+        target: &SchematicReplacementTargetSpec,
+    ) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
+        build_instance_replacement(self, target).map(|(preview, _)| preview)
+    }
+}
+
+/// A part that stays where it is while another is replaced.
+pub(super) struct OtherPart<'a> {
+    pub(super) component: &'a Component,
+    pub(super) pins: Vec<Point>,
+    /// The box its artwork takes, and the one its symbol's size does.
+    pub(super) body: (i32, i32, i32, i32),
+    symbol: (i32, i32, i32, i32),
+}
+
+/// Every part of `document` but the one with the id `replaced`.
+pub(super) fn other_parts(
+    document: &SchematicDocument,
+    replaced: u64,
+) -> Result<Vec<OtherPart<'_>>, SchematicReplacementError> {
+    (document.components.iter())
+        .filter(|component| component.id != replaced)
+        .map(|component| {
+            Ok(OtherPart {
+                symbol: checked_component_bounds(component)?,
+                body: component.bounding_box(),
+                pins: (component.terminal_positions().into_iter())
+                    .map(|(_, place)| place)
+                    .collect(),
+                component,
+            })
+        })
+        .collect()
 }
 
 /// A validated replacement bound to the exclusively borrowed target document.
@@ -132,7 +183,8 @@ impl<'a> InstanceReplacement<'a> {
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
     ) -> Result<Self, SchematicReplacementError> {
-        let (preview, pins) = build_instance_replacement(document, context, authority, target)?;
+        let trials = ReplacementTrials::new(document, context, authority)?;
+        let (preview, pins) = build_instance_replacement(&trials, target)?;
         let impact = preview.impact;
         if !impact.topology_changed {
             return Err(SchematicReplacementError::NoChanges);
@@ -164,9 +216,6 @@ impl<'a> InstanceReplacement<'a> {
         (self.impact.component_id, self.pins.clone())
     }
 
-    pub fn document(&self) -> &SchematicDocument {
-        self.document
-    }
     pub fn impact(&self) -> SchematicReplacementImpact {
         self.impact
     }
@@ -347,12 +396,16 @@ impl<'a> ReplacedPart<'a> {
 }
 
 fn build_instance_replacement(
-    document: &SchematicDocument,
-    context: ReplacementContext,
-    authority: &SchematicReplacementAuthority,
+    trials: &ReplacementTrials<'_>,
     target: &SchematicReplacementTargetSpec,
 ) -> Result<(SchematicReplacementPreview, Vec<MovedPin>), SchematicReplacementError> {
-    let part = ReplacedPart::read(document, context, authority, target)?;
+    let ReplacementTrials {
+        document,
+        context,
+        authority,
+        others,
+    } = trials;
+    let part = ReplacedPart::read(document, *context, authority, target)?;
     let source = part.source;
     let target = part.target.as_ref();
     let source_terminals = &part.source_terminals;
@@ -401,7 +454,7 @@ fn build_instance_replacement(
             to: target.world,
         })
         .collect::<Vec<_>>();
-    validate_pins_apart(document, source, &pins)?;
+    validate_pins_apart(others, &pins)?;
     // A no-connect mark stays on its pin under the name the new master gives
     // it, and goes with a pin the new master does not have.
     let dropped_no_connects = replacement
@@ -431,11 +484,12 @@ fn build_instance_replacement(
     let records = part_connections(document, source, source_terminals);
     let mut wire_result =
         build_wire_edits(document, &records, source, source_terminals, &terminal_map)?;
-    validate_replacement_geometry(document, source, &replacement)?;
+    validate_replacement_geometry(others, source, &replacement)?;
 
     let label_moves = label_moves(document, source_terminals, &terminal_map);
     lay_wires(
         document,
+        others,
         &records,
         &replacement,
         &pins,
@@ -938,25 +992,18 @@ pub(super) fn build_wire_edits(
 /// No pin of the new part may stand on another part's pin, which would join
 /// the two without a wire.
 fn validate_pins_apart(
-    state: &SchematicDocument,
-    source: &Component,
+    others: &[OtherPart<'_>],
     pins: &[MovedPin],
 ) -> Result<(), SchematicReplacementError> {
-    for other in state
-        .components
-        .iter()
-        .filter(|component| component.id != source.id)
-    {
-        if other.terminal_positions().into_iter().any(|(_, point)| {
-            pins.iter()
-                .any(|pin| pin.to == point && pin.from != Some(point))
-        }) {
-            return Err(SchematicReplacementError::GeometryCollision {
-                other: part_name(other),
-            });
-        }
+    let joined = |place: &Point| {
+        (pins.iter()).any(|pin| pin.to == *place && pin.from.as_ref() != Some(place))
+    };
+    match (others.iter()).find(|other| other.pins.iter().any(joined)) {
+        Some(other) => Err(SchematicReplacementError::GeometryCollision {
+            other: part_name(other.component),
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub(super) fn connected_source_terminals(
@@ -1400,27 +1447,22 @@ fn part_name(component: &Component) -> String {
 }
 
 pub(super) fn validate_replacement_geometry(
-    state: &SchematicDocument,
+    others: &[OtherPart<'_>],
     source: &Component,
     replacement: &Component,
 ) -> Result<(), SchematicReplacementError> {
     let source_bounds = checked_component_bounds(source)?;
     let replacement_bounds = checked_component_bounds(replacement)?;
-    for other in state
-        .components
-        .iter()
-        .filter(|component| component.id != source.id)
-    {
-        let other_bounds = checked_component_bounds(other)?;
-        if bounds_overlap(replacement_bounds, other_bounds)
-            && !bounds_overlap(source_bounds, other_bounds)
-        {
-            return Err(SchematicReplacementError::GeometryCollision {
-                other: part_name(other),
-            });
-        }
+    let covered = (others.iter()).find(|other| {
+        bounds_overlap(replacement_bounds, other.symbol)
+            && !bounds_overlap(source_bounds, other.symbol)
+    });
+    match covered {
+        Some(other) => Err(SchematicReplacementError::GeometryCollision {
+            other: part_name(other.component),
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn checked_component_bounds(

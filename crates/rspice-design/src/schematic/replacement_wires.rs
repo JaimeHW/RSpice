@@ -18,6 +18,7 @@ use super::movement::{
     simplify_orthogonal_route,
 };
 use super::replacement::{SchematicReplacementError, SchematicReplacementWireEdit};
+use super::replacement_edit::OtherPart;
 use super::wire::{WireConnection, WireSegment};
 use super::wire_edit::folds_back;
 use crate::connectivity::{extract, net_at_schematic_point};
@@ -234,6 +235,7 @@ fn doubles_back(route: &[Point]) -> bool {
 /// says which wires those are.
 pub(super) fn lay_wires(
     document: &SchematicDocument,
+    others: &[OtherPart<'_>],
     records: &[WireConnection],
     replacement: &Component,
     pins: &[MovedPin],
@@ -266,22 +268,16 @@ pub(super) fn lay_wires(
             });
         }
     }
-    let others = (document.components.iter())
-        .filter(|other| other.id != source.id)
-        .map(|other| {
-            let places = (other.terminal_positions().into_iter())
-                .map(|(_, place)| place)
-                .collect::<Vec<_>>();
-            (other, places)
-        })
-        .filter(|(other, places)| {
-            let (left, top, right, bottom) = other.bounding_box();
-            reach.meets(places) || reach.meets(&[Point::new(left, top), Point::new(right, bottom)])
+    let others = (others.iter())
+        .filter(|other| {
+            let (left, top, right, bottom) = other.body;
+            reach.meets(&other.pins)
+                || reach.meets(&[Point::new(left, top), Point::new(right, bottom)])
         })
         .collect::<Vec<_>>();
     around.extend(pin_shapes);
     around.extend(
-        (others.iter()).flat_map(|(_, places)| places.iter().map(|place| Shape::still(&[*place]))),
+        (others.iter()).flat_map(|other| other.pins.iter().map(|place| Shape::still(&[*place]))),
     );
 
     // The wires that can stay as they are go first, so the ones that must go
@@ -299,12 +295,10 @@ pub(super) fn lay_wires(
             (laid, waiting)
         },
     );
-    let bodies = {
-        let places = pins.iter().map(|pin| pin.to).collect::<Vec<_>>();
-        std::iter::once((replacement, places))
-            .chain(others)
-            .collect::<Vec<_>>()
-    };
+    let places = pins.iter().map(|pin| pin.to).collect::<Vec<_>>();
+    let bodies = std::iter::once((replacement, places.as_slice()))
+        .chain((others.iter()).map(|other| (other.component, other.pins.as_slice())))
+        .collect::<Vec<_>>();
     for mut wire in waiting {
         let crossed = |route: &[Point]| {
             (around.iter())

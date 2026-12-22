@@ -986,6 +986,9 @@ fn ranked_replacements(
         .library_cell
         .as_ref()
         .map(|binding| binding.library.as_str());
+    let Ok(trials) = model.schematic.replacement_trials(authority) else {
+        return Vec::new();
+    };
     let mut candidates = catalog
         .into_iter()
         // A coupling has no pins, so it stands in for nothing.
@@ -997,9 +1000,7 @@ fn ranked_replacements(
                 .review_replacement(std::slice::from_ref(authority), &target)
                 .ok()?;
             let choices = review.target.pin_choices().len();
-            if let Err(error) = model
-                .schematic
-                .preview_instance_replacement(authority, &review.target)
+            if let Err(error) = trials.preview(&review.target)
                 && (choices == 0 || !another_pin_may_fit(&error))
             {
                 return None;

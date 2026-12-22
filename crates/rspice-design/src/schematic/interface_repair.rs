@@ -5,8 +5,8 @@ use super::replacement::{
     SchematicReplacementError, SchematicReplacementTerminal, SchematicReplacementWireEdit,
 };
 use super::replacement_edit::{
-    TerminalPlacement, build_wire_edits, connected_source_terminals, normalized, part_connections,
-    terminal_lookup, terminal_placements, validate_replacement_geometry,
+    TerminalPlacement, build_wire_edits, connected_source_terminals, normalized, other_parts,
+    part_connections, terminal_lookup, terminal_placements, validate_replacement_geometry,
 };
 use super::{
     component::{Component, LibraryCellInstance},
@@ -167,7 +167,7 @@ impl<'document, 'ports> InstanceInterfaceRepair<'document, 'ports> {
         // the author's own drawing for the pin that stood there. The body may
         // still not collide with another instance, so the geometry check
         // stays.
-        validate_replacement_geometry(document, &source, &repaired)?;
+        validate_replacement_geometry(&other_parts(document, component_id)?, &source, &repaired)?;
 
         // The wire router is the replacement's, and it refuses a connection
         // whose terminal the new interface does not name. Routing without
