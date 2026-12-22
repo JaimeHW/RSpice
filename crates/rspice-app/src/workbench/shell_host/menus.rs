@@ -1076,7 +1076,7 @@ const LAYOUT_MENU: &[MenuEntry] = &[
 ];
 
 /// Help: reading about RSpice and learning it from examples, getting help
-/// with a problem, the licence and updates, then the notices and the version.
+/// with a problem, the licence and updates, then the legal texts and the version.
 const HELP_MENU: &[MenuEntry] = &[
     command(ShellCommand::HelpCenter).access('H'),
     command(ShellCommand::KeyboardShortcuts).access('K'),
@@ -1091,7 +1091,7 @@ const HELP_MENU: &[MenuEntry] = &[
         &[cloud(CloudCommand::CheckForUpdates).access('C')],
     ),
     Separator,
-    command(ShellCommand::LegalPrivacy).access('T'),
+    command(ShellCommand::LegalPrivacy).access('P'),
     // On macOS, About is the RSpice menu's.
     MenuEntry::Only(
         MenuContext::NoApplicationMenu,

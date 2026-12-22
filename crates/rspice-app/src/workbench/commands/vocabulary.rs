@@ -215,11 +215,7 @@ impl ShellCommand {
                 spec("system-diagnostics", "Report a problem\u{2026}", "Help")
             }
             Self::SupportBundle => spec("support-bundle", "Create support bundle\u{2026}", "Help"),
-            Self::LegalPrivacy => spec(
-                "legal-privacy-center",
-                "Third-party notices and privacy",
-                "Help",
-            ),
+            Self::LegalPrivacy => spec("legal-privacy-center", "Legal and privacy", "Help"),
             Self::About => spec("about", "About RSpice", "Help"),
         }
     }

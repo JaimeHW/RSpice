@@ -13,7 +13,7 @@ impl HelpCenterPage {
         match self {
             Self::Diagnostics => "Diagnostics",
             Self::SupportBundle => "Support bundle",
-            Self::LegalPrivacy => "Legal & privacy",
+            Self::LegalPrivacy => "Legal and privacy",
         }
     }
 }

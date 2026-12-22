@@ -150,7 +150,7 @@ impl RSpiceApp {
             return;
         }
 
-        // Legal & privacy is the one page left to draw here: Help and
+        // Legal and privacy is the one page left to draw here: Help and
         // Release notes open rspice.app, and Report a problem has its own
         // dialog.
         let choice = Dialog::new(HelpCenterPage::LegalPrivacy.label(), "Close")

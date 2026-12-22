@@ -162,7 +162,7 @@ define_surface_catalog! {
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },
     AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, deep_link: "?surface=account-organization" },
     CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, deep_link: "?surface=command-palette" },
-    HelpCenter => { id: "help-center", label: "Legal & privacy", archetype: Manager, deep_link: "?surface=help-center" },
+    HelpCenter => { id: "help-center", label: "Legal and privacy", archetype: Manager, deep_link: "?surface=help-center" },
 }
 
 impl SurfaceId {
