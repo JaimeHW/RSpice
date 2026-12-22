@@ -10,10 +10,13 @@ use crate::device::nport::{
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
 };
+use crate::notice::{
+    EngineNotice, NPortPassivity, frequency_text, nport_fit_message, nport_passive_message,
+};
 use crate::resource::ResourceLimits;
 use crate::{CircuitData, Netlist, Value};
 use rspice_core_base::numerics::vector_fitting::{
-    self, FitError, FitOptions, FitReport, ModelPassivity, RationalModel, Samples,
+    self, FitError, FitOptions, FitReport, ModelPassivity, RationalModel, Samples, passive_limit,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -303,9 +306,9 @@ pub(crate) fn build_nport(
     } else {
         log::warn!(
             "{name}: '{shown}' starts at {}. DC and lower frequencies use {}.",
-            engineering_hz(low),
+            frequency_text(low),
             match settings.dcextrap {
-                DcExtrapolation::Constant => format!("its {} values", engineering_hz(low)),
+                DcExtrapolation::Constant => format!("its {} values", frequency_text(low)),
                 DcExtrapolation::Unwrap =>
                     "its lowest values, with the phase carried down to DC".into(),
             }
@@ -320,7 +323,7 @@ pub(crate) fn build_nport(
                 found.points,
                 if found.points == 1 { "y" } else { "ies" },
                 found.worst,
-                engineering_hz(found.worst_frequency_hz)
+                frequency_text(found.worst_frequency_hz)
             );
         } else {
             log::warn!(
@@ -328,9 +331,17 @@ pub(crate) fn build_nport(
                 found.points,
                 if found.points == 1 { "y" } else { "ies" },
                 found.worst,
-                engineering_hz(found.worst_frequency_hz)
+                frequency_text(found.worst_frequency_hz)
             );
         }
+    }
+    // Data over 1 by no more than the fit tolerance are a passive network's,
+    // measured or rounded: they have a thermal noise, taken where they are
+    // over as if they were at 1, and one DC matrix, at 1 at most, serves the
+    // operating point and the rational model.
+    let has_gain = data.largest_gain() > passive_limit(settings.relerr);
+    if !has_gain {
+        data.hold_dc_passive();
     }
     let file_noise: Vec<TwoPortNoise> = match network.noise_parameters() {
         Ok(parameters) => parameters
@@ -349,7 +360,7 @@ pub(crate) fn build_nport(
         NPortNoise::Off
     } else if !file_noise.is_empty() && settings.noise_from_file != Some(false) {
         NPortNoise::Parameters(file_noise)
-    } else if data_passivity.is_some() && !settings.enforce_data_passivity {
+    } else if has_gain {
         log::warn!("{name}: '{shown}' has gain and no noise data, so {name} adds no noise.");
         NPortNoise::Off
     } else {
@@ -381,7 +392,7 @@ pub(crate) fn build_nport(
     };
     let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
     if frequency_model || time_domain {
-        let model = fitted_model(name, &shown, &port.data, &settings, abort)?;
+        let model = fitted_model(name, &shown, &port.data, &settings, has_gain, abort)?;
         if frequency_model {
             port.fitted = Some(Arc::clone(&model));
         }
@@ -397,8 +408,6 @@ pub(crate) fn build_nport(
 struct Fit {
     model: Arc<RationalModel>,
     report: FitReport,
-    /// Whether the model meets the tolerance.
-    reached: bool,
 }
 
 /// The fits made in this process, by their data and settings: instances,
@@ -441,6 +450,7 @@ fn fitted_model(
     shown: &str,
     data: &NetworkData,
     settings: &NPortSettings,
+    has_gain: bool,
     abort: &dyn AbortSignal,
 ) -> Result<Arc<RationalModel>, SimulationError> {
     let options = FitOptions {
@@ -471,12 +481,10 @@ fn fitted_model(
                 Ok((model, report)) => Fit {
                     model: Arc::new(model),
                     report,
-                    reached: true,
                 },
                 Err(FitError::NotReached { model, report }) => Fit {
                     model: Arc::new(*model),
                     report: *report,
-                    reached: false,
                 },
                 Err(FitError::Aborted) => return Err(SimulationError::Aborted),
                 Err(error) => {
@@ -493,37 +501,82 @@ fn fitted_model(
             fit
         }
     };
-    let report = &fit.report;
-    let entry = |(k, j): (usize, usize)| format!("S{}{}", k + 1, j + 1);
-    if !fit.reached {
-        log::warn!(
-            "{name}: the closest rational model of '{shown}' has {} poles and misses \
-             the fit tolerance by a factor of {:.3}, worst in {} at {}; time-domain \
-             results carry that error. Raise ratorder or relerr to change it.",
-            report.order,
-            report.worst_error,
-            entry(report.worst_entry),
-            engineering_hz(report.worst_frequency_hz),
-        );
-    }
-    match report.passivity {
-        ModelPassivity::Passive => {}
-        ModelPassivity::Enforced { change, .. } if change > 1.0 => log::warn!(
-            "{name}: the rational model of '{shown}' was made passive at a cost of {change:.3} \
-             times the fit tolerance."
-        ),
-        ModelPassivity::Enforced { .. } => {}
+    say_fit(name, shown, &fit.report, settings, has_gain);
+    Ok(Arc::clone(&fit.model))
+}
+
+/// Say where a block's rational model stands against its file: further from
+/// it than the tolerance, changed to be passive, or, for a passive file,
+/// left with gain. A file with gain has a model with gain.
+fn say_fit(name: &str, shown: &str, report: &FitReport, settings: &NPortSettings, has_gain: bool) {
+    // A difference is stated as the tolerance is: a share of the file's
+    // value.
+    let tolerance = if settings.relerr > 0.0 {
+        settings.relerr
+    } else {
+        settings.abserr
+    };
+    let difference = report.worst_error * tolerance;
+    let outcome = match report.passivity {
+        ModelPassivity::Passive => None,
+        ModelPassivity::Enforced { dc_change, .. } => Some(NPortPassivity::Made {
+            difference,
+            tolerance,
+            dc_difference: dc_change,
+        }),
         ModelPassivity::NotPassive {
             worst_singular_value,
             frequency_hz,
             ..
-        } => log::warn!(
-            "{name}: the rational model of '{shown}' gains {worst_singular_value:.4} at {}, \
-             so a time-domain run that it closes a loop around may grow without bound.",
-            engineering_hz(frequency_hz),
-        ),
+        } => (!has_gain).then_some(NPortPassivity::Gains {
+            gain: worst_singular_value,
+            frequency_hz,
+        }),
+    };
+    if report.worst_error > 1.0 && !matches!(outcome, Some(NPortPassivity::Made { .. })) {
+        let stated = crate::log_scope::warn_line!(
+            "{name}: {}",
+            nport_fit_message(
+                shown,
+                report.order,
+                settings.ratorder.is_some(),
+                difference,
+                tolerance,
+                report.worst_frequency_hz
+            )
+        );
+        crate::notice::record(
+            EngineNotice::NPortFit {
+                element: name.to_owned(),
+                file: shown.to_owned(),
+                poles: report.order,
+                order_set: settings.ratorder.is_some(),
+                difference,
+                tolerance,
+                frequency_hz: report.worst_frequency_hz,
+            },
+            stated,
+        );
     }
-    Ok(Arc::clone(&fit.model))
+    if let Some(outcome) = outcome {
+        let message = nport_passive_message(shown, outcome);
+        // A change within the tolerance, the DC value kept, costs nothing
+        // the reader asked for.
+        let stated = if outcome.within_tolerance() {
+            log::info!("{name}: {message}");
+            crate::log_scope::LogLine::NONE
+        } else {
+            crate::log_scope::warn_line!("{name}: {message}")
+        };
+        crate::notice::record(
+            EngineNotice::NPortPassive {
+                element: name.to_owned(),
+                file: shown.to_owned(),
+                outcome,
+            },
+            stated,
+        );
+    }
 }
 
 /// Add `port`'s realisation of `model` to `circuit`: its state nodes and their
@@ -578,20 +631,4 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
         states,
         delayed,
     });
-}
-
-/// A frequency as a sentence writes it: `300 kHz`, `6 GHz`.
-fn engineering_hz(hz: f64) -> String {
-    let (value, unit) = if hz >= 1e9 {
-        (hz / 1e9, "GHz")
-    } else if hz >= 1e6 {
-        (hz / 1e6, "MHz")
-    } else if hz >= 1e3 {
-        (hz / 1e3, "kHz")
-    } else {
-        (hz, "Hz")
-    };
-    let rounded = format!("{value:.3}");
-    let trimmed = rounded.trim_end_matches('0').trim_end_matches('.');
-    format!("{trimmed} {unit}")
 }

@@ -303,6 +303,35 @@ impl NetworkData {
         found
     }
 
+    /// The largest singular value of the data, at DC and at every point
+    /// above it.
+    pub fn largest_gain(&self) -> f64 {
+        self.frequencies_hz
+            .iter()
+            .zip(&self.matrices)
+            .filter(|(f, _)| **f > 0.0)
+            .map(|(_, matrix)| largest_singular_value(matrix, self.ports))
+            .fold(self.dc_gain(), f64::max)
+    }
+
+    fn dc_gain(&self) -> f64 {
+        largest_singular_value(&self.at(0.0), self.ports)
+    }
+
+    /// Bring the DC matrix's singular values above 1 down to 1. The rational
+    /// model of passive data holds the DC matrix so, and the operating point
+    /// reads the same one.
+    pub fn hold_dc_passive(&mut self) {
+        if self.dc_gain() > 1.0 {
+            // A real matrix's singular vectors share one phase, so the
+            // clipped matrix is real.
+            self.dc = clip_singular_values(&self.at(0.0), self.ports, 1.0)
+                .into_iter()
+                .map(|value| value.re)
+                .collect();
+        }
+    }
+
     /// Bring every singular value above 1 at the file's points down to 1,
     /// so frequency-domain analyses read passive data too.
     pub fn enforce_passivity(&mut self, interpolation: Interpolation, dc_rule: DcExtrapolation) {
@@ -430,7 +459,36 @@ mod tests {
         assert_eq!(found.points, 2);
         assert!((found.worst - 1.01).abs() < 1e-12);
         assert_eq!(found.worst_frequency_hz, 2e6);
+        assert!((data.largest_gain() - 1.01).abs() < 1e-12);
         data.enforce_passivity(Interpolation::Linear, DcExtrapolation::Constant);
         assert!(data.passivity(-1e-6).is_none());
+    }
+
+    #[test]
+    fn a_dc_matrix_a_little_over_one_is_brought_to_one() {
+        // Both ports in phase gain 1.004, the difference 0.3.
+        let dc = [0.652, 0.352];
+        let matrix = vec![
+            Complex64::new(dc[0], 0.0),
+            Complex64::new(dc[1], 0.0),
+            Complex64::new(dc[1], 0.0),
+            Complex64::new(dc[0], 0.0),
+        ];
+        let mut data = NetworkData::new(
+            2,
+            vec![0.0, 1e6],
+            vec![matrix; 2],
+            vec![50.0; 2],
+            Interpolation::Linear,
+            DcExtrapolation::Constant,
+            HfExtrapolation::Constant,
+        )
+        .unwrap();
+        data.hold_dc_passive();
+        for (now, held) in data.dc().iter().zip([0.65, 0.35, 0.35, 0.65]) {
+            assert!((now - held).abs() < 1e-12, "{now} vs {held}");
+        }
+        // The points above DC stay as the file gives them.
+        assert!((data.largest_gain() - 1.004).abs() < 1e-12);
     }
 }

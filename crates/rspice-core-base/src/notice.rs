@@ -97,6 +97,149 @@ pub enum EngineNotice {
         /// The devices among them that name no I/O model.
         unnamed: Vec<String>,
     },
+    /// The rational model an N-port runs in a time-domain analysis is
+    /// further from its file than the fit tolerance.
+    NPortFit {
+        /// The block, as the engine names it.
+        element: String,
+        /// Its file, as the deck names it.
+        file: String,
+        poles: usize,
+        /// Whether the block sets the model's order, so the fit could not
+        /// add poles.
+        order_set: bool,
+        /// The model's largest difference from the file, and the tolerance,
+        /// both as shares of the file's value.
+        difference: f64,
+        tolerance: f64,
+        /// Where the difference is largest, in hertz.
+        frequency_hz: f64,
+    },
+    /// What passivity asked of an N-port's rational model.
+    NPortPassive {
+        /// The block, as the engine names it.
+        element: String,
+        /// Its file, as the deck names it.
+        file: String,
+        outcome: NPortPassivity,
+    },
+}
+
+/// What making an N-port's rational model passive did to it.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum NPortPassivity {
+    /// The model was changed until it was passive.
+    Made {
+        /// Its largest difference from the file afterwards, and the fit
+        /// tolerance, both as shares of the file's value.
+        difference: f64,
+        tolerance: f64,
+        /// How far its DC response moved from the file's, as a share of the
+        /// signal, where the change could not keep it: the operating point
+        /// reads the file, so a transient starts that far from it.
+        dc_difference: Option<f64>,
+    },
+    /// No passive model was found near the file, so the model gains this
+    /// much, at this frequency in hertz.
+    Gains { gain: f64, frequency_hz: f64 },
+}
+
+impl NPortPassivity {
+    /// Whether the model stayed within the fit tolerance and kept its DC
+    /// response, so nothing asked for was lost.
+    pub fn within_tolerance(&self) -> bool {
+        matches!(self, Self::Made { difference, tolerance, dc_difference: None } if difference <= tolerance)
+    }
+}
+
+/// A share as a sentence writes it: `4.3 %`.
+fn percent(share: f64) -> String {
+    let value = 100.0 * share;
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value} %");
+    }
+    // Two significant digits; a whole number keeps all of its own.
+    let digits = (1.0 - value.abs().log10().floor()).max(0.0) as usize;
+    let rounded = format!("{value:.digits$}");
+    let trimmed = if rounded.contains('.') {
+        rounded.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &rounded
+    };
+    format!("{trimmed} %")
+}
+
+/// A frequency as a sentence writes it: `300 kHz`, `6 GHz`.
+pub fn frequency_text(hz: f64) -> String {
+    let (value, unit) = if hz >= 1e9 {
+        (hz / 1e9, "GHz")
+    } else if hz >= 1e6 {
+        (hz / 1e6, "MHz")
+    } else if hz >= 1e3 {
+        (hz / 1e3, "kHz")
+    } else {
+        (hz, "Hz")
+    };
+    let rounded = format!("{value:.3}");
+    let trimmed = rounded.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed} {unit}")
+}
+
+/// What [`EngineNotice::NPortFit`] says of the block it names.
+pub fn nport_fit_message(
+    file: &str,
+    poles: usize,
+    order_set: bool,
+    difference: f64,
+    tolerance: f64,
+    frequency_hz: f64,
+) -> String {
+    format!(
+        "A rational model of '{file}' with {poles} pole{} is still {} from the file at {} (the \
+         tolerance is {}). {}",
+        if poles == 1 { "" } else { "s" },
+        percent(difference),
+        frequency_text(frequency_hz),
+        percent(tolerance),
+        if order_set {
+            "The block sets the model's order; a higher one can follow the file more closely."
+        } else {
+            "The file may hold more delay than the fit follows, or data that is not causal."
+        },
+    )
+}
+
+/// What [`EngineNotice::NPortPassive`] says of the block it names.
+pub fn nport_passive_message(file: &str, outcome: NPortPassivity) -> String {
+    match outcome {
+        NPortPassivity::Made {
+            difference,
+            tolerance,
+            dc_difference,
+        } => {
+            let mut message = format!(
+                "The transient model of '{file}' was made passive; it differs from the file by \
+                 at most {}",
+                percent(difference)
+            );
+            if difference > tolerance {
+                message.push_str(&format!(", more than the {} tolerance", percent(tolerance)));
+            }
+            if let Some(dc) = dc_difference {
+                message.push_str(&format!(
+                    ". The operating point and the start of a transient can differ by up to {}",
+                    percent(dc)
+                ));
+            }
+            message.push('.');
+            message
+        }
+        NPortPassivity::Gains { gain, frequency_hz } => format!(
+            "No passive model was found near '{file}'; its transient model gains {gain:.4} at \
+             {}, so a circuit that closes a loop around it may grow without bound.",
+            frequency_text(frequency_hz)
+        ),
+    }
 }
 
 /// What [`EngineNotice::HeldCapacitors`] says: which capacitors start where,
@@ -284,6 +427,12 @@ enum NoticeKey {
     DefaultInterfaces {
         devices: Vec<String>,
     },
+    NPortFit {
+        element: String,
+    },
+    NPortPassive {
+        element: String,
+    },
 }
 
 impl EngineNotice {
@@ -329,6 +478,12 @@ impl EngineNotice {
                     .iter()
                     .map(|name| name.to_ascii_uppercase())
                     .collect(),
+            },
+            Self::NPortFit { element, .. } => NoticeKey::NPortFit {
+                element: element.to_ascii_uppercase(),
+            },
+            Self::NPortPassive { element, .. } => NoticeKey::NPortPassive {
+                element: element.to_ascii_uppercase(),
             },
         }
     }

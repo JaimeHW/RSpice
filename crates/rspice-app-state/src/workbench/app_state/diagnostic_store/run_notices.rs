@@ -19,7 +19,7 @@ use std::hash::Hash;
 use rspice_core::ContinuationAid;
 use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
-    held_capacitors_message, overlapping_corners_message,
+    held_capacitors_message, nport_fit_message, nport_passive_message, overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
 
@@ -67,10 +67,12 @@ pub const STORAGE_BUDGET_CODE: &str = "RUN-RESULTS-STORAGE-BUDGET";
 pub const COLUMN_UNREADABLE_CODE: &str = "RUN-RESULTS-COLUMN-UNREADABLE";
 pub const CONVERTER_REFERENCE_CODE: &str = "RUN-CONVERTER-REFERENCE";
 const DEFAULT_INTERFACES_CODE: &str = "RUN-PSPICE-DEFAULT-INTERFACES";
+pub const NPORT_FIT_CODE: &str = "RUN-NPORT-FIT";
+pub const NPORT_PASSIVE_CODE: &str = "RUN-NPORT-PASSIVE";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 16] = [
+const NOTICE_CODES: [&str; 18] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -87,6 +89,8 @@ const NOTICE_CODES: [&str; 16] = [
     COLUMN_UNREADABLE_CODE,
     CONVERTER_REFERENCE_CODE,
     DEFAULT_INTERFACES_CODE,
+    NPORT_FIT_CODE,
+    NPORT_PASSIVE_CODE,
 ];
 
 /// The analyses, or the sweep points, one record names. Past this many, it
@@ -572,6 +576,54 @@ impl Model {
                         fallback,
                     )
                 }
+                EngineNotice::NPortFit {
+                    element,
+                    file,
+                    poles,
+                    order_set,
+                    difference,
+                    tolerance,
+                    frequency_hz,
+                } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = nport_fit_message(
+                        file,
+                        *poles,
+                        *order_set,
+                        *difference,
+                        *tolerance,
+                        *frequency_hz,
+                    );
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Warning, object, located, message, fallback)
+                }
+                EngineNotice::NPortPassive {
+                    element,
+                    file,
+                    outcome,
+                } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    // A change the tolerance covers costs the reader nothing.
+                    let level = if outcome.within_tolerance() {
+                        DiagnosticLevel::Info
+                    } else {
+                        DiagnosticLevel::Warning
+                    };
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (
+                        level,
+                        object,
+                        located,
+                        nport_passive_message(file, *outcome),
+                        fallback,
+                    )
+                }
             },
             RunNotice::TruncationExceeded { first_time, .. } => (
                 DiagnosticLevel::Warning,
@@ -811,6 +863,14 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
                 BOUNDARY_PRODUCER,
                 DEFAULT_INTERFACES_CODE,
                 devices.join("\u{1f}").to_ascii_uppercase(),
+            ),
+            EngineNotice::NPortFit { element, .. } => {
+                (MODEL_PRODUCER, NPORT_FIT_CODE, element.to_ascii_uppercase())
+            }
+            EngineNotice::NPortPassive { element, .. } => (
+                MODEL_PRODUCER,
+                NPORT_PASSIVE_CODE,
+                element.to_ascii_uppercase(),
             ),
         },
         // One condition of the run's stepping, however many analyses and
