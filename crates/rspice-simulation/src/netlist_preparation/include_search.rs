@@ -186,18 +186,13 @@ impl IncludeSearchChain {
             }
         };
         match source_path {
-            Some(path) if !self.editor_sources.is_empty() => {
-                let mut processor = IncludeProcessor::new(path);
-                self.apply_to(&mut processor);
-                let text = processor.expand_content_with_abort(input, path, abort)?;
-                rspice_core::Netlist::parse_with_options_and_abort(&text, options, abort)
-            }
-            Some(path) if !self.entries.is_empty() => {
-                rspice_core::Netlist::parse_with_search_paths_and_execution_dir_and_abort(
+            Some(path) if !self.editor_sources.is_empty() || !self.entries.is_empty() => {
+                rspice_core::Netlist::parse_with_editor_sources_and_abort(
                     input,
                     path,
                     &self.directories(),
                     &folder(path),
+                    &self.editor_sources,
                     options,
                     abort,
                 )

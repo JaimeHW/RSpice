@@ -1505,7 +1505,6 @@ impl SourceCheck {
             read_before,
         } = self;
         let kept_as_text = stored.is_some();
-        let overlaid = !editor_sources.is_empty();
         let include_search = include_search.with_editor_sources(
             editor_sources
                 .into_iter()
@@ -1665,12 +1664,10 @@ impl SourceCheck {
             shown_path.as_deref(),
             messages,
         );
-        // A check that laid open files over the disk read the deck as one
-        // flat text, and says nothing of which files its include lines
-        // read: the deck keeps what the last check that did say read.
+        // A successful parse records every include, including open buffers.
+        // An empty result clears old readers. A failed check keeps them.
         let read_includes = read_before
             .zip(includes.as_ref())
-            .filter(|(_, includes)| !overlaid || !includes.sources.is_empty())
             .map(|((deck, before), includes)| {
                 (
                     deck,

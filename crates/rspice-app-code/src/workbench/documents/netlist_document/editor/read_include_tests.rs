@@ -78,6 +78,42 @@ fn check(harness: &mut SourceHarness) {
     );
 }
 
+#[test]
+fn an_older_check_cannot_put_a_dropped_include_back() {
+    let folder = Folder::new("stale");
+    folder.write("corners.lib", LIBRARY);
+    let path = folder.write("top.cir", DECK);
+    let mut harness = opened(&path, DECK);
+    let check_now = |harness: &SourceHarness| {
+        let netlist = &harness.state.netlist;
+        SourceCheck::of(
+            &harness.model,
+            netlist,
+            &harness.state.source_editing.include_resolutions,
+            netlist.revision,
+            MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+        )
+        .run(&rspice_core::NoAbort)
+    };
+    let old = check_now(&harness);
+    assert_eq!(old.read_includes.as_ref().unwrap().1.len(), 1);
+    assert!(super::super::edit_deck_file(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        DECK.replace(".lib corners.lib tt", ".model nch nmos level=1 vto=0.4")
+    ));
+    let current = check_now(&harness);
+    let basis = current.basis.clone();
+    for results in [[old.clone(), current.clone()], [current, old]] {
+        let mut netlist = harness.state.netlist.clone();
+        for result in results {
+            receive_check(&mut netlist, &basis, result);
+        }
+        assert_eq!(netlist.diag_revision, Some(netlist.revision));
+        assert!(netlist.decks.first().unwrap().read_includes.is_empty());
+    }
+}
+
 fn deck(harness: &SourceHarness) -> DeckFiles {
     harness
         .state
