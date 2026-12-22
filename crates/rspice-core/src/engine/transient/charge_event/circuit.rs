@@ -13,6 +13,7 @@ mod ccvs;
 mod coupling;
 pub(in crate::engine::transient) mod linear;
 mod prepare;
+pub(super) use prepare::CompiledCurrentStructure;
 mod sample;
 #[cfg(test)]
 mod tests;

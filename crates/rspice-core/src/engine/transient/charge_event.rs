@@ -136,6 +136,33 @@ pub(super) struct EventOptions {
     pub current_tolerance: Value,
     pub charge_tolerance: Value,
     pub relative_tolerance: Value,
+    /// Event structure compiled once for the run and reused at its events.
+    pub compiled: CompiledEventStructure,
+}
+
+/// The current-conservation basis a run's events last compiled, shared by
+/// every copy of the run's [`EventOptions`].
+#[derive(Clone, Default)]
+pub(super) struct CompiledEventStructure(
+    Arc<std::sync::Mutex<Option<circuit::CompiledCurrentStructure>>>,
+);
+
+impl CompiledEventStructure {
+    fn reused(
+        &self,
+        matches: impl FnOnce(&circuit::CompiledCurrentStructure) -> bool,
+    ) -> Option<Arc<CurrentConservation>> {
+        let last = self.0.lock().ok()?;
+        last.as_ref()
+            .filter(|last| matches(last))
+            .map(|last| Arc::clone(&last.basis))
+    }
+
+    fn keep(&self, compiled: circuit::CompiledCurrentStructure) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some(compiled);
+        }
+    }
 }
 
 impl EventOptions {

@@ -17,6 +17,7 @@ fn options() -> charge_event::EventOptions {
         current_tolerance: 1e-13,
         charge_tolerance: 1e-25,
         relative_tolerance: 1e-11,
+        compiled: Default::default(),
     }
 }
 

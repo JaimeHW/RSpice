@@ -6864,6 +6864,7 @@ impl Engine {
             current_tolerance: self.current_abstol(),
             charge_tolerance: self.charge_abstol(),
             relative_tolerance: self.voltage_reltol(),
+            compiled: Default::default(),
         };
         let physical_flux_tolerance = self.config.transient_event_flux_abstol;
         let has_linear_events = charge_event::circuit::PreparedEventCircuit::has_linear_events(

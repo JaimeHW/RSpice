@@ -22,6 +22,7 @@ impl Engine {
             current_tolerance: self.current_abstol(),
             charge_tolerance: self.charge_abstol(),
             relative_tolerance: self.voltage_reltol(),
+            compiled: Default::default(),
         }
     }
 

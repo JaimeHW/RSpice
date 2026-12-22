@@ -7,6 +7,107 @@ fn aligned(name: &str, count: usize, lengths: &[usize]) -> Result<()> {
     Ok(())
 }
 
+/// A compiled current-conservation basis with the inputs it was compiled
+/// from ([`compiled_current_structure`]).
+pub(in crate::engine::transient::charge_event) struct CompiledCurrentStructure {
+    key: Vec<u64>,
+    limits: ResourceLimits,
+    pub(in crate::engine::transient::charge_event) basis: Arc<CurrentConservation>,
+}
+
+/// Everything [`CurrentConservation::new`] reads, in bits: the dimensions,
+/// the charge ports, the ideal sources and the impulsive current controls,
+/// with the result budget already taken by the prepared circuit.
+fn current_structure_key(
+    nodes: usize,
+    size: usize,
+    ports: &[(usize, usize)],
+    sources: &[EventVoltageSource],
+    controls: &[EventCurrentControl],
+    retained: usize,
+) -> Vec<u64> {
+    let word = |value: usize| value as u64;
+    let mut key = Vec::with_capacity(4 + 2 * ports.len() + 9 * sources.len() + 4 * controls.len());
+    key.extend([word(nodes), word(size), word(retained), word(ports.len())]);
+    for &(positive, negative) in ports {
+        key.extend([word(positive), word(negative)]);
+    }
+    key.push(word(sources.len()));
+    for source in sources {
+        key.extend([
+            word(source.positive),
+            word(source.negative),
+            word(source.branch),
+        ]);
+        match source.equation {
+            EventVoltageEquation::Affine {
+                value,
+                slope,
+                control,
+            } => {
+                key.extend([0, value.to_bits(), slope.to_bits()]);
+                match control {
+                    Some(control) => key.extend([
+                        1,
+                        word(control.positive),
+                        word(control.negative),
+                        control.gain.to_bits(),
+                    ]),
+                    None => key.push(0),
+                }
+            }
+            EventVoltageEquation::Sampled => key.push(1),
+        }
+    }
+    for control in controls {
+        key.extend([
+            word(control.positive),
+            word(control.negative),
+            word(control.branch),
+            control.gain.to_bits(),
+        ]);
+    }
+    key
+}
+
+/// The current-conservation basis of these inputs: the one the run's events
+/// compiled last if it was compiled from the same inputs, or else a new one.
+///
+/// A physical event prepares its circuit afresh, but a run's circuit keeps
+/// its sources, controls and charge ports, so every event of the run
+/// compiles the same basis; for a circuit with thousands of current-
+/// controlled sources compiling it was most of an event's preparation.
+/// The basis is a function of the inputs the key holds, so a reused basis
+/// is the one compiling would have produced.
+#[allow(clippy::too_many_arguments)]
+fn compiled_current_structure(
+    nodes: usize,
+    size: usize,
+    ports: &[(usize, usize)],
+    sources: &[EventVoltageSource],
+    controls: &[EventCurrentControl],
+    options: &EventOptions,
+    retained: usize,
+    abort: &dyn AbortSignal,
+) -> Result<Arc<CurrentConservation>> {
+    let key = current_structure_key(nodes, size, ports, sources, controls, retained);
+    if let Some(basis) = options
+        .compiled
+        .reused(|last| last.key == key && last.limits == options.limits)
+    {
+        return Ok(basis);
+    }
+    let basis = Arc::new(with_retained_values(options, retained, |bounded| {
+        CurrentConservation::new(nodes, size, ports, sources, controls, bounded, abort)
+    })?);
+    options.compiled.keep(CompiledCurrentStructure {
+        key,
+        limits: options.limits,
+        basis: Arc::clone(&basis),
+    });
+    Ok(basis)
+}
+
 /// Disjoint node sets. A node outside the circuit answers `None`.
 struct NodeSets(Vec<usize>);
 
@@ -1156,18 +1257,16 @@ impl<'a> PreparedEventCircuit<'a> {
                 .saturating_add(prepared.ports.len().saturating_mul(2))
                 .saturating_add(circuit.cccs.len().saturating_mul(8))
                 .saturating_add(prepared.retained_structure_values());
-            let basis = with_retained_values(options, retained, |bounded| {
-                CurrentConservation::new(
-                    nodes,
-                    size,
-                    &prepared.ports,
-                    &topology.sources,
-                    &controls,
-                    bounded,
-                    abort,
-                )
-            })?;
-            prepared.current_structure = Some(Arc::new(basis));
+            prepared.current_structure = Some(compiled_current_structure(
+                nodes,
+                size,
+                &prepared.ports,
+                &topology.sources,
+                &controls,
+                options,
+                retained,
+                abort,
+            )?);
         }
         let retained = prepared
             .models
