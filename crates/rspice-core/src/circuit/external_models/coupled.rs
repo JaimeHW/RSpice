@@ -528,32 +528,40 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
         self.interpolating = true;
         self.interpolation_endpoint_window = endpoint_window;
         let sources = self.circuit.current_sources.values_at_time(self.time);
-        let transitions = self
+        self.circuit.ensure_xspice_event_dispatch();
+        let dispatch = self
             .circuit
-            .xspice_instances
+            .scheduler
+            .xspice_event_dispatch
+            .as_ref()
+            .expect("prepared event dispatch");
+        // A transition is published on an analog output, and only an instance
+        // with an analog terminal has one.
+        let transitions = dispatch
+            .analog_stamp_instances()
             .iter()
-            .flat_map(|instance| instance.analog_output_transitions())
+            .flat_map(|&index| {
+                self.circuit.xspice_instances[index as usize].analog_output_transitions()
+            })
             .collect();
         let values = &self.circuit.scheduler.xspice_event_values;
-        for instance in &mut self.circuit.xspice_instances {
-            if instance.has_mixed_input_thresholds() {
-                instance
-                    .make_mut()
-                    .update_inputs_with_analog_transitions(
-                        self.solution,
-                        self.circuit.num_nodes,
-                        XspiceEventInputs {
-                            digital_values: &values.digital_values,
-                            digital_event_times: &values.digital_event_times,
-                            event_total_loads: &self.circuit.xspice_event_loads,
-                            real_values: &values.real_values,
-                            real_event_times: &values.real_event_times,
-                        },
-                        &sources,
-                        &transitions,
-                    )
-                    .map_err(|error| external_error(error.to_string()))?;
-            }
+        for &index in dispatch.threshold_instances(&self.circuit.xspice_instances) {
+            self.circuit.xspice_instances[index as usize]
+                .make_mut()
+                .update_inputs_with_analog_transitions(
+                    self.solution,
+                    self.circuit.num_nodes,
+                    XspiceEventInputs {
+                        digital_values: &values.digital_values,
+                        digital_event_times: &values.digital_event_times,
+                        event_total_loads: &self.circuit.xspice_event_loads,
+                        real_values: &values.real_values,
+                        real_event_times: &values.real_event_times,
+                    },
+                    &sources,
+                    &transitions,
+                )
+                .map_err(|error| external_error(error.to_string()))?;
         }
         Ok(())
     }
@@ -606,14 +614,18 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
             return false;
         }
         self.analog_boundaries_ready = true;
-        let mut released = false;
-        for (index, instance) in self.circuit.xspice_instances.iter().enumerate() {
-            if instance.has_mixed_input_thresholds() {
-                self.circuit.xspice_dispatch_pending[index] = true;
-                released = true;
-            }
+        self.circuit.ensure_xspice_event_dispatch();
+        let converters = self
+            .circuit
+            .scheduler
+            .xspice_event_dispatch
+            .as_ref()
+            .expect("prepared event dispatch")
+            .threshold_instances(&self.circuit.xspice_instances);
+        for &index in converters {
+            self.circuit.xspice_dispatch_pending.insert(index as usize);
         }
-        released
+        !converters.is_empty()
     }
 
     fn settle_active(

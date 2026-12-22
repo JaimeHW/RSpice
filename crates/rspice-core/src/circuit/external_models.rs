@@ -6,6 +6,12 @@
 //! things — instance registration, matrix and RHS contributions folded in
 //! only where the device actually has entries, and timestep acceptance that
 //! propagates the device's own breakpoint requests back to the integrator.
+//!
+//! The code models are many and an event reaches few of them, so no pass a
+//! timepoint makes over them asks every one: the opening pass of a settle, the
+//! commit and the breakpoint drain visit the instances the record in
+//! [`XspiceInstances`] names, and the output projection the ones with an
+//! analog output.
 
 #[cfg(all(test, feature = "veriloga"))]
 #[path = "external_models/coupled_tests.rs"]
@@ -19,6 +25,8 @@ mod event_checkpoint_tests;
 mod coupled;
 #[cfg(feature = "veriloga")]
 pub(crate) use coupled::{XspiceDigitalBindings, XspiceDigitalParticipant};
+mod instances;
+pub(crate) use instances::{InstanceSet as XspiceInstanceSet, XspiceInstances};
 
 use super::scheduler;
 use super::*;
@@ -664,7 +672,7 @@ fn apply_xspice_event_slot(
 /// `Ok`.
 fn mark_drained_fanout_dirty(
     dispatch: &super::xspice_dispatch::XspiceEventDispatch,
-    instances: &mut [crate::xspice::SharedXspiceInstance],
+    instances: &mut XspiceInstances,
     touched_digital_nodes: &[NodeId],
     touched_real_nodes: &[NodeId],
 ) {
@@ -1607,10 +1615,8 @@ impl CircuitData {
         }
         self.ensure_xspice_event_dispatch();
         let count = self.xspice_instances.len();
-        self.xspice_dispatch_pending.clear();
-        self.xspice_dispatch_pending.resize(count, false);
-        self.xspice_dispatch_next_pending.clear();
-        self.xspice_dispatch_next_pending.resize(count, false);
+        self.xspice_dispatch_pending.reset(count);
+        self.xspice_dispatch_next_pending.reset(count);
         Ok(XspiceActiveWave {
             time,
             timestep,
@@ -1660,13 +1666,13 @@ impl CircuitData {
         // symptom but a wrong answer. Say it where a debug build can hear it,
         // and keep the release build's harmless refusal to index out of range.
         debug_assert_eq!(
-            self.xspice_dispatch_pending.len(),
+            self.xspice_dispatch_pending.capacity(),
             self.xspice_instances.len(),
             "XSPICE analog-input dispatch marks dropped: {} pending slot(s) for {} instance(s)",
-            self.xspice_dispatch_pending.len(),
+            self.xspice_dispatch_pending.capacity(),
             self.xspice_instances.len()
         );
-        if self.xspice_dispatch_pending.len() != self.xspice_instances.len() {
+        if self.xspice_dispatch_pending.capacity() != self.xspice_instances.len() {
             return;
         }
         self.ensure_xspice_event_dispatch();
@@ -1740,7 +1746,7 @@ impl CircuitData {
             .make_mut()
             .observe_other_digital_drivers(&target.port_name, target.driver_index, value, wave.time)
         {
-            self.xspice_dispatch_pending[owner] = true;
+            self.xspice_dispatch_pending.insert(owner);
         }
     }
 
@@ -1864,7 +1870,7 @@ impl CircuitData {
         let instances = &mut self.xspice_instances;
         let pending = &mut self.xspice_dispatch_pending;
         let next_pending = &mut self.xspice_dispatch_next_pending;
-        next_pending.fill(false);
+        next_pending.clear();
         // The latest instant this pass drains an event at; see
         // `XspiceActiveWave::settle_instant`.
         let mut drained_at = Value::NEG_INFINITY;
@@ -1909,21 +1915,67 @@ impl CircuitData {
         );
         dispatch.record_fanout_pending(pending, EventInputKind::Digital, touched_digital_nodes);
         dispatch.record_fanout_pending(pending, EventInputKind::Real, touched_real_nodes);
-        if pass == 0 {
-            // The opening pass dispatches every instance, exactly as it
-            // always has. Narrowing it is the quiet-input check below, and
-            // only that check: an instance with no input ports at all —
-            // `d_pullup`, `d_pulldown` — is reached by no net's fan-out
-            // and would otherwise never run even once.
-            pending.fill(true);
+        // The opening pass is owed to every instance, and the quiet-input check
+        // below is the only thing that narrows it: an instance with no input
+        // ports at all — `d_pullup`, `d_pulldown` — is reached by no net's
+        // fan-out and would otherwise never run even once. In a transient that
+        // check skips every instance but the ones it does not apply to and the
+        // ones with dirty inputs, and a dirty input is a write, so the pass
+        // walks those two sets and asks nobody else. An event drained part way
+        // through dirties the gates it feeds, which registers them, so the
+        // ones later in the order still run in this pass.
+        let opening = pass == 0;
+        let every_instance = opening && !dirty_dispatch_applies;
+        if opening {
+            // Whoever marked an instance before the wave's first pass marked
+            // one this pass is owed to anyway.
+            pending.clear();
         }
 
         let mut converter_outputs = Vec::new();
-        for index in 0..instances.len() {
-            if !pending[index] {
-                continue;
+        let mut from = 0;
+        loop {
+            let next = if every_instance {
+                (from < instances.len()).then_some(from)
+            } else if opening {
+                let always = dispatch.always_evaluated().next_from(from);
+                let written = instances.next_written(from);
+                match (always, written) {
+                    (Some(always), Some(written)) => Some(always.min(written)),
+                    (always, written) => always.or(written),
+                }
+            } else {
+                pending.next_from(from)
+            };
+            // Every instance the walk passes over, asked the long way.
+            #[cfg(debug_assertions)]
+            if opening {
+                for skipped in &instances[from..next.unwrap_or(instances.len())] {
+                    assert!(
+                        !skipped.event_inputs_dirty() && skipped.supports_event_dirty_dispatch(),
+                        "XSPICE instance '{}' is owed an evaluation the opening pass skips",
+                        skipped.name
+                    );
+                    skipped.debug_assert_event_inputs_quiet(
+                        solution,
+                        num_nodes,
+                        XspiceEventInputs {
+                            digital_values: &event_values.digital_values,
+                            digital_event_times: &event_values.digital_event_times,
+                            event_total_loads: event_loads,
+                            real_values: &event_values.real_values,
+                            real_event_times: &event_values.real_event_times,
+                        },
+                        current_source_values,
+                        analog_transitions,
+                        analysis,
+                    );
+                }
             }
-            pending[index] = false;
+            let Some(index) = next else {
+                break;
+            };
+            from = index + 1;
             // Read-only until the skip check has had its say: an instance
             // the dispatch skips must stay shared with the rollback
             // snapshot, or the copy this whole arrangement defers happens
@@ -2137,6 +2189,8 @@ impl CircuitData {
             dispatch.record_fanout_pending(next_pending, EventInputKind::Real, touched_real_nodes);
         }
 
+        // This pass is over, and so is what was owed to it.
+        pending.clear();
         wave.pass += 1;
         if !changed {
             return Ok(false);
@@ -2345,14 +2399,16 @@ impl CircuitData {
         G: FnMut(Value),
         H: FnMut(Value),
     {
-        for instance in &mut self.xspice_instances {
+        self.xspice_instances.debug_assert_rest_is_settled();
+        let mut from = 0;
+        while let Some(index) = self.xspice_instances.next_written(from) {
+            from = index + 1;
             // Asking first keeps the sweep off the copy-on-write path for
-            // every instance that requested nothing, which on a gate-level
-            // design is all but a handful.
-            if !instance.has_requested_breakpoints() {
+            // every instance that requested nothing.
+            if !self.xspice_instances[index].has_requested_breakpoints() {
                 continue;
             }
-            let instance = instance.make_mut();
+            let instance = self.xspice_instances[index].make_mut();
             for time in instance.drain_requested_edge_completions() {
                 edge_completion(time);
             }
@@ -2471,9 +2527,9 @@ impl CircuitData {
 
     /// Put back what a trial evaluation wrote.
     pub(crate) fn restore_xspice_trial_state(&mut self, trial: XspiceTrialState) {
-        for (instance, image) in self.xspice_instances.iter_mut().zip(trial.instances) {
+        for (index, image) in trial.instances.into_iter().enumerate() {
             if let Some(image) = image {
-                instance.restore(image);
+                self.xspice_instances.restore(index, image);
             }
         }
         self.scheduler.xspice_event_values = trial.values;
@@ -2482,7 +2538,7 @@ impl CircuitData {
 
     pub(crate) fn capture_xspice_acceptance(&self) -> XspiceAcceptanceRollback {
         XspiceAcceptanceRollback {
-            instances: self.xspice_instances.clone(),
+            instances: self.xspice_instances.to_vec(),
             values: self.scheduler.xspice_event_values.clone(),
             queue: self.scheduler.xspice_event_queue.clone(),
             error: self.xspice_evaluation_error.clone(),
@@ -2495,11 +2551,11 @@ impl CircuitData {
         rollback: XspiceAcceptanceRollback,
     ) -> crate::xspice::CmResult<()> {
         if self.xspice_instances.len() == rollback.instances.len() {
-            for (instance, image) in self.xspice_instances.iter_mut().zip(rollback.instances) {
-                instance.restore(image);
+            for (index, image) in rollback.instances.into_iter().enumerate() {
+                self.xspice_instances.restore(index, image);
             }
         } else {
-            self.xspice_instances = rollback.instances;
+            self.xspice_instances = rollback.instances.into();
         }
         self.scheduler.xspice_event_values = rollback.values;
         self.scheduler.xspice_event_queue = rollback.queue;
@@ -3823,11 +3879,14 @@ impl CircuitData {
     /// evaluation to a probe RHS.  Applying queued stamps directly to the
     /// residual avoids rebuilding matrix topology for every accepted step.
     pub(crate) fn stamp_xspice_static_residual(&mut self, solution: &[Value], rhs: &mut [Value]) {
-        for slot in &mut self.xspice_instances {
-            if !slot.has_static_deferred_contributions() {
+        self.xspice_instances.debug_assert_rest_is_settled();
+        let mut from = 0;
+        while let Some(index) = self.xspice_instances.next_written(from) {
+            from = index + 1;
+            if !self.xspice_instances[index].has_static_deferred_contributions() {
                 continue;
             }
-            let instance = slot.make_mut();
+            let instance = self.xspice_instances[index].make_mut();
             for (row, col, value) in instance.take_static_deferred_stamps() {
                 if let (Some(rhs_value), Some(solution_value)) =
                     (rhs.get_mut(row), solution.get(col))
@@ -3849,16 +3908,10 @@ impl CircuitData {
     ///
     /// Called after a successful timestep to commit state changes.
     pub fn accept_xspice_timestep(&mut self) {
-        for instance in &mut self.xspice_instances {
-            // A gate the settle pass skipped carries the time and state its
-            // last evaluation left, which the accept after that evaluation
-            // already advanced; re-advancing writes the same bytes back and is
-            // not worth a copy.
-            if instance.accept_timestep_is_noop() {
-                continue;
-            }
-            instance.make_mut().accept_timestep();
-        }
+        // A gate the settle pass skipped carries the time and state its last
+        // evaluation left, which the accept after that evaluation already
+        // advanced, so only the instances written since are visited.
+        self.xspice_instances.accept_timestep();
         // The candidate these were taken at is now the answer, so they are no
         // longer two iterates of anything.
         self.xspice_output_iterates.clear();
@@ -3918,7 +3971,26 @@ impl CircuitData {
             ));
         };
 
+        // An instance the matrix stamp has nothing to read from drives no
+        // branch, so it has no voltage output to project.
+        self.ensure_xspice_event_dispatch();
+        let dispatch = self
+            .scheduler
+            .xspice_event_dispatch
+            .as_ref()
+            .expect("prepared event dispatch");
+        #[cfg(debug_assertions)]
         for instance in &self.xspice_instances {
+            debug_assert!(
+                instance.has_analog_stamp_surface()
+                    || (0..instance.connections().len())
+                        .all(|port| instance.branch_ordinal_at(port).is_none()),
+                "XSPICE instance '{}' drives a branch and has no analog terminal",
+                instance.name
+            );
+        }
+        for &index in dispatch.analog_stamp_instances() {
+            let instance = &self.xspice_instances[index as usize];
             let ports = instance.ports();
             for (port_idx, connection) in instance.connections().iter().enumerate() {
                 let Some(port) = ports.get(port_idx) else {

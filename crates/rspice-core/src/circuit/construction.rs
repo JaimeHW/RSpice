@@ -135,15 +135,15 @@ impl CircuitData {
             frequency_responses: Vec::new(),
             scheduler: super::scheduler::CircuitScheduler::new(),
             // XSPICE instances
-            xspice_instances: Vec::new(),
+            xspice_instances: Default::default(),
             electronic_loads: Vec::new(),
             xspice_has_event_driven_devices: false,
             build_backends: Default::default(),
             xspice_event_loads: Default::default(),
             xspice_touched_digital_nodes: Vec::new(),
             xspice_touched_real_nodes: Vec::new(),
-            xspice_dispatch_pending: Vec::new(),
-            xspice_dispatch_next_pending: Vec::new(),
+            xspice_dispatch_pending: Default::default(),
+            xspice_dispatch_next_pending: Default::default(),
             xspice_output_iterates: XspiceOutputIterates::default(),
             xspice_code_model_coincidence: crate::numerics::integration::code_model_coincidence(
                 0.0, 0.0,

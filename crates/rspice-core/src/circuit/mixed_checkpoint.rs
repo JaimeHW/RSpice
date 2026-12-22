@@ -86,7 +86,7 @@ impl RestoredMixedCircuit {
             circuit.scheduler.mixed_digital_coordinator = self.coordinator;
             circuit.mixed_signal_hosts = self.participants;
         }
-        circuit.xspice_instances = self.instances;
+        circuit.xspice_instances = self.instances.into();
         circuit.scheduler.xspice_event_queue = self.queue;
         circuit.scheduler.xspice_event_values = self.values;
         #[cfg(feature = "veriloga")]

@@ -78,7 +78,8 @@ pub(crate) mod dae;
 pub(crate) mod device_noise;
 mod external_models;
 pub(crate) use external_models::{
-    VerilogADcAcceptedStateCarrier, XspiceCompanionPolicy, XspiceOutputIterates,
+    VerilogADcAcceptedStateCarrier, XspiceCompanionPolicy, XspiceInstanceSet, XspiceInstances,
+    XspiceOutputIterates,
 };
 mod capacitive_islands;
 mod force_accept;
@@ -872,7 +873,7 @@ pub struct CircuitData {
 
     // XSPICE code model instances
     /// XSPICE instance storage for code model evaluation
-    pub(crate) xspice_instances: Vec<SharedXspiceInstance>,
+    pub(crate) xspice_instances: XspiceInstances,
     /// The electronic loads among those instances, with the law and nodes
     /// their operating-point entries are read from.
     pub(crate) electronic_loads: Vec<ElectronicLoadTerminals>,
@@ -890,11 +891,11 @@ pub struct CircuitData {
     pub(crate) xspice_touched_digital_nodes: Vec<NodeId>,
     /// Scratch nodes touched while applying a batch of XSPICE real-valued events.
     pub(crate) xspice_touched_real_nodes: Vec<NodeId>,
-    /// Instances the current settle pass still owes an evaluation, indexed by
-    /// registration order. Scratch, reused across calls.
-    pub(crate) xspice_dispatch_pending: Vec<bool>,
+    /// Instances the current settle pass still owes an evaluation. Scratch,
+    /// reused across calls.
+    pub(crate) xspice_dispatch_pending: XspiceInstanceSet,
     /// The same, accumulated for the next pass.
-    pub(crate) xspice_dispatch_next_pending: Vec<bool>,
+    pub(crate) xspice_dispatch_next_pending: XspiceInstanceSet,
     /// Code-model outputs of the two most recent Newton iterates at one
     /// candidate point, which is what the XSPICE convergence criterion
     /// compares. Deliberately outside every rollback image, for the reason

@@ -8,7 +8,7 @@ fn event_checkpoint_topology_authenticates_elaborated_circuit_producers() {
         .unwrap();
     assert!(circuit.xspice_event_checkpoint_topology(None).is_err());
     // The rebuilt circuit cannot omit a producer still registered by its owner.
-    circuit.xspice_instances.remove(0);
+    circuit.xspice_instances = circuit.xspice_instances[1..].to_vec().into();
     assert!(
         circuit
             .xspice_event_checkpoint_topology(circuit.scheduler.mixed_digital_coordinator.as_ref())

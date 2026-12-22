@@ -1435,13 +1435,9 @@ impl CircuitData {
             switch.retain_initial_load_progress(phase);
         }
         self.behavioral_sources = snapshot.behavioral_sources;
-        for (instance, image) in self
-            .xspice_instances
-            .iter_mut()
-            .zip(snapshot.xspice_instances)
-        {
+        for (index, image) in snapshot.xspice_instances.into_iter().enumerate() {
             if let Some(image) = image {
-                instance.restore(image);
+                self.xspice_instances.restore(index, image);
             }
         }
         self.scheduler.xspice_event_values = snapshot.xspice_event_values;

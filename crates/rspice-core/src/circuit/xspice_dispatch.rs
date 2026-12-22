@@ -111,8 +111,8 @@
 //! before. Sources, oscillators, bridges, file-driven stimulus, and every
 //! analog and hybrid model stay in that set.
 
-use super::{CircuitData, NodeId};
-use crate::xspice::{EventInputKind, SharedXspiceInstance};
+use super::{CircuitData, NodeId, XspiceInstanceSet, XspiceInstances};
+use crate::xspice::EventInputKind;
 use std::collections::HashMap;
 
 /// Which instances read events from which nets.
@@ -136,11 +136,12 @@ pub(crate) struct XspiceEventDispatch {
     /// the kind of value being read from it.
     #[cfg(feature = "veriloga")]
     analog_fanout: HashMap<NodeId, Vec<u32>>,
-    /// Per instance, in registration order: whether it may be skipped while
-    /// its input nets are quiet. Every other instance is evaluated on the
-    /// opening pass of every settle call, exactly as it was before this map
-    /// existed.
-    dirty_dispatched: Vec<bool>,
+    /// The instances that may not be skipped while their input nets are quiet:
+    /// each is evaluated on the opening pass of every settle call. The others
+    /// are evaluated there only when an event dirtied their inputs, which is
+    /// a write, so the opening pass finds them in the record of written
+    /// instances ([`XspiceInstances`]) and never asks the rest.
+    always_evaluated: XspiceInstanceSet,
     /// Ascending registration indices of the instances whose driven outputs
     /// can read as anything but zero
     /// ([`crate::xspice::XspiceInstance::drives_continuous_outputs`]): the
@@ -152,6 +153,12 @@ pub(crate) struct XspiceEventDispatch {
     /// gate-level design that is the handful of bridges among thousands of
     /// gates, and the stamp visits them in registration order as before.
     analog_stamp_instances: Vec<u32>,
+    /// Ascending registration indices of the converters whose input
+    /// thresholds a coupled trial has bound
+    /// ([`crate::xspice::XspiceInstance::has_mixed_input_thresholds`]), which
+    /// elaboration does before the first evaluation.
+    #[cfg(feature = "veriloga")]
+    threshold_instances: Vec<u32>,
     /// The digital and the real event nets some instance that drives an
     /// analog output reads, each ascending: where an event can step an
     /// analog input.
@@ -164,18 +171,27 @@ pub(crate) struct XspiceEventDispatch {
 
 impl XspiceEventDispatch {
     /// Build the map for a fixed instance list.
-    pub(crate) fn build(instances: &[SharedXspiceInstance]) -> Self {
+    pub(crate) fn build(instances: &XspiceInstances) -> Self {
         let mut digital_fanout: HashMap<NodeId, Vec<u32>> = HashMap::new();
         let mut real_fanout: HashMap<NodeId, Vec<u32>> = HashMap::new();
         #[cfg(feature = "veriloga")]
         let mut analog_fanout: HashMap<NodeId, Vec<u32>> = HashMap::new();
-        let mut dirty_dispatched = Vec::with_capacity(instances.len());
+        let mut always_evaluated = XspiceInstanceSet::new(instances.len());
         let mut continuous_output_instances = Vec::new();
         let mut analog_stamp_instances = Vec::new();
+        #[cfg(feature = "veriloga")]
+        let mut threshold_instances = Vec::new();
         let mut event_outputs = 0usize;
         for (index, instance) in instances.iter().enumerate() {
             event_outputs += instance.event_output_count();
+            if !instance.supports_event_dirty_dispatch() {
+                always_evaluated.insert(index);
+            }
             let index = index as u32;
+            #[cfg(feature = "veriloga")]
+            if instance.has_mixed_input_thresholds() {
+                threshold_instances.push(index);
+            }
             if instance.drives_continuous_outputs() {
                 continuous_output_instances.push(index);
             }
@@ -202,7 +218,6 @@ impl XspiceEventDispatch {
                     entry.push(index);
                 }
             });
-            dirty_dispatched.push(instance.supports_event_dirty_dispatch());
         }
         #[cfg(feature = "veriloga")]
         let analog_facing = [&digital_fanout, &real_fanout].map(|fanout| {
@@ -223,9 +238,11 @@ impl XspiceEventDispatch {
             real_fanout,
             #[cfg(feature = "veriloga")]
             analog_fanout,
-            dirty_dispatched,
+            always_evaluated,
             continuous_output_instances,
             analog_stamp_instances,
+            #[cfg(feature = "veriloga")]
+            threshold_instances,
             #[cfg(feature = "veriloga")]
             analog_facing,
             max_event_passes: u32::try_from(event_outputs)
@@ -257,6 +274,23 @@ impl XspiceEventDispatch {
         &self.analog_stamp_instances
     }
 
+    /// The converters whose input thresholds a coupled trial has bound, in
+    /// registration order. `instances` is the list the dispatch was built
+    /// from: debug builds check that none was bound after it was.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn threshold_instances(&self, instances: &XspiceInstances) -> &[u32] {
+        debug_assert!(
+            instances
+                .iter()
+                .enumerate()
+                .filter(|(_, instance)| instance.has_mixed_input_thresholds())
+                .map(|(index, _)| index as u32)
+                .eq(self.threshold_instances.iter().copied()),
+            "an input converter was bound after the XSPICE dispatch was built"
+        );
+        &self.threshold_instances
+    }
+
     /// Whether an event on `node` reaches an instance that drives an analog
     /// output, read as a digital or a real net alike.
     pub(crate) fn event_reaches_analog_output(&self, node: NodeId) -> bool {
@@ -279,11 +313,18 @@ impl XspiceEventDispatch {
         fanout.get(&node).map_or(&[], Vec::as_slice)
     }
 
+    /// The instances the opening pass of a settle evaluates whether or not
+    /// their inputs are quiet.
+    #[inline]
+    pub(crate) fn always_evaluated(&self) -> &XspiceInstanceSet {
+        &self.always_evaluated
+    }
+
     /// Whether the instance at `index` may be skipped while its inputs are
     /// quiet.
     #[inline]
     pub(crate) fn is_dirty_dispatched(&self, index: usize) -> bool {
-        self.dirty_dispatched.get(index).copied().unwrap_or(false)
+        !self.always_evaluated.contains(index)
     }
 
     /// Mark every instance reading `kind` values from `nodes` as having dirty
@@ -296,19 +337,18 @@ impl XspiceEventDispatch {
     /// part of that signature.
     pub(crate) fn mark_fanout_dirty(
         &self,
-        instances: &mut [SharedXspiceInstance],
+        instances: &mut XspiceInstances,
         kind: EventInputKind,
         nodes: &[NodeId],
     ) {
         for &node in nodes {
             for &index in self.fanout(kind, node) {
-                if let Some(instance) = instances.get_mut(index as usize)
-                    // Setting a bit that is already set is not worth the copy
-                    // an instance still shared with a rollback snapshot would
-                    // otherwise pay for it.
-                    && !instance.event_inputs_dirty()
-                {
-                    instance.make_mut().mark_event_inputs_dirty();
+                let index = index as usize;
+                // Setting a bit that is already set is not worth the copy an
+                // instance still shared with a rollback snapshot would
+                // otherwise pay for it.
+                if !instances[index].event_inputs_dirty() {
+                    instances[index].make_mut().mark_event_inputs_dirty();
                 }
             }
         }
@@ -322,13 +362,15 @@ impl XspiceEventDispatch {
     /// same list, while a moved node row is not an event and does not enter
     /// any instance's event-input signature. Only the pass is owed.
     #[cfg(feature = "veriloga")]
-    pub(crate) fn record_analog_fanout_pending(&self, pending: &mut [bool], nodes: &[NodeId]) {
+    pub(crate) fn record_analog_fanout_pending(
+        &self,
+        pending: &mut XspiceInstanceSet,
+        nodes: &[NodeId],
+    ) {
         for &node in nodes {
             let fanout: &[u32] = self.analog_fanout.get(&node).map_or(&[], Vec::as_slice);
             for &index in fanout {
-                if let Some(slot) = pending.get_mut(index as usize) {
-                    *slot = true;
-                }
+                pending.insert(index as usize);
             }
         }
     }
@@ -337,15 +379,13 @@ impl XspiceEventDispatch {
     /// evaluation in the pass `pending` describes.
     pub(crate) fn record_fanout_pending(
         &self,
-        pending: &mut [bool],
+        pending: &mut XspiceInstanceSet,
         kind: EventInputKind,
         nodes: &[NodeId],
     ) {
         for &node in nodes {
             for &index in self.fanout(kind, node) {
-                if let Some(slot) = pending.get_mut(index as usize) {
-                    *slot = true;
-                }
+                pending.insert(index as usize);
             }
         }
     }
