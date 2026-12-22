@@ -6295,9 +6295,14 @@ impl Engine {
         if let Some(runtime) = transient_noise.as_mut() {
             runtime.schedule_history_clocks(&mut breakpoints, &circuit, 0, 0.0, tstop)?;
         }
-        // A captured state is an accepted point at exactly the requested
-        // time, so every requested time is a solver stop.
-        if let Some(capture) = state_capture {
+        // A live state capture changes the solver grid by design. For a
+        // checkpoint interruption first let the controller propose its own
+        // step, including any earlier source, device or transport landing.
+        let checkpoint_stop =
+            state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
+        if let Some(capture) = state_capture
+            && checkpoint_stop.is_none()
+        {
             for &time in capture.times() {
                 Self::add_breakpoint_if_in_range(&mut breakpoints, time, tstop);
             }
@@ -9723,6 +9728,24 @@ impl Engine {
                     .or(exact_grid_time)
                     .or(breakpoint_clock),
             );
+            // A synthetic breakpoint at an already accepted time would
+            // equalize earlier intervals, round dt by subtraction and
+            // restart the controller at one tenth of its proposal. Only
+            // impose a stop if this trial would actually pass it. Refit
+            // the proposal before evaluating or committing any device.
+            if let Some(stop) = checkpoint_stop
+                && step_time > stop
+            {
+                if !breakpoints.add(stop) {
+                    // The breakpoint manager can merge two nearby clocks.
+                    // Never execute or publish a trial past the user stop.
+                    return Err(SimulationError::Circuit(format!(
+                        "cannot separate transient checkpoint at {stop:.17e} s from \
+                         a nearby breakpoint (proposed time {step_time:.17e} s)"
+                    )));
+                }
+                continue;
+            }
             // A coupled code-model event is landed exactly, but one whose
             // readers drive no analog output is a landing only, as the
             // uncoupled queue's is (`BreakpointManager::replace_landings`):

@@ -1,12 +1,9 @@
 //! A mixed run resumed from a checkpoint takes the steps the run it continues
 //! takes, bit for bit.
 //!
-//! Two runs are continued. An uninterrupted run with a checkpoint scheduled
-//! inside it: the resume from that checkpoint must produce the run's every
-//! later point. And a run interrupted with `--tran-stop`, which lands on the
-//! interruption as on a breakpoint (`engine/transient/checkpoint_stop.rs`):
-//! the resume from its checkpoint must produce every later point of the
-//! uninterrupted run with a breakpoint there.
+//! Scheduled checkpoints and interruptions on the same accepted clock
+//! continue the unmodified run. A forced landing can change the grid, so
+//! its packed checkpoint must reproduce the original in-memory continuation.
 
 use super::veriloga_source_fixture::Fixture;
 use rspice_core::engine::{
@@ -136,6 +133,7 @@ fn same_suffix(
         (&whole.voltages, &resumed.voltages, "voltage"),
         (&whole.branch_currents, &resumed.branch_currents, "current"),
     ] {
+        assert_eq!(columns.len(), others.len(), "{kind} column count");
         for (column, (whole, resumed)) in columns.iter().zip(others).enumerate() {
             let whole = whole.get(from..).unwrap_or_default();
             if whole.len() != resumed.len() {
@@ -157,12 +155,22 @@ fn same_suffix(
             }
         }
     }
+    same_events(whole, resumed, start, f64::to_bits)
+}
+
+fn same_events(
+    whole: &TransientResult,
+    resumed: &TransientResult,
+    start: f64,
+    clock: impl Fn(f64) -> u64,
+) -> Result<(), String> {
+    assert_eq!(whole.digital_traces.len(), resumed.digital_traces.len());
     for trace in &whole.digital_traces {
         let after = |points: &[rspice_core::engine::DigitalTracePoint]| {
             points
                 .iter()
                 .filter(|point| point.time > start)
-                .copied()
+                .map(|point| (clock(point.time), point.value))
                 .collect::<Vec<_>>()
         };
         let other = resumed
@@ -177,9 +185,6 @@ fn same_suffix(
     Ok(())
 }
 
-/// Resume `netlist` at `split` from the scheduled checkpoint, which must
-/// continue the scheduled run, and from the one a run interrupted there
-/// writes, which must continue the run that lands on `split`.
 fn resumes_exactly(netlist: &Netlist, tstop: f64, step: f64, split: f64) -> Result<(), String> {
     let engine = Engine::default();
     let (whole, scheduled) = engine
@@ -192,37 +197,60 @@ fn resumes_exactly(netlist: &Netlist, tstop: f64, step: f64, split: f64) -> Resu
             &rspice_core::NoAbort,
         )
         .map_err(|error| format!("the scheduled run: {error}"))?;
+    let resume = |checkpoint: &TransientCheckpoint| {
+        engine
+            .run_tran_resume_with_abort(netlist, checkpoint, tstop, step, &rspice_core::NoAbort)
+            .map(|(result, _)| result)
+            .map_err(|error| format!("resume at {:e}: {error}", checkpoint.time))
+    };
+    let interrupt = |at| -> Result<TransientCheckpoint, String> {
+        let (first, end) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                netlist,
+                (tstop, step),
+                at,
+                TransientStartupMode::OperatingPoint,
+                &rspice_core::NoAbort,
+            )
+            .map_err(|error| format!("interruption at {at:e}: {error}"))?;
+        let checkpoint = end.into_checkpoint().map_err(|error| error.to_string())?;
+        assert_eq!(first.time.last(), Some(&at));
+        assert_eq!(checkpoint.time, at);
+        Ok(checkpoint)
+    };
+
+    // Resuming either form of the same accepted clock must match every
+    // analog sample and digital transition of the uninterrupted run.
     let scheduled = packed(&scheduled[0].checkpoint);
-    let (resumed, _) = engine
-        .run_tran_resume_with_abort(netlist, &scheduled, tstop, step, &rspice_core::NoAbort)
-        .map_err(|error| format!("the resume of the scheduled checkpoint: {error}"))?;
-    same_suffix(&whole, &resumed, scheduled.time)
+    same_suffix(&whole, &resume(&scheduled)?, scheduled.time)
         .map_err(|error| format!("from the scheduled checkpoint: {error}"))?;
-    let (_, end) = engine
-        .run_tran_checkpointed_at_with_startup_mode_and_abort(
-            netlist,
-            (tstop, step),
-            split,
-            TransientStartupMode::OperatingPoint,
-            &rspice_core::NoAbort,
-        )
-        .map_err(|error| format!("the interrupted run: {error}"))?;
-    let interrupted = packed(&end.into_checkpoint().map_err(|error| error.to_string())?);
-    let (landing, _) = engine
-        .run_tran_capturing_states_to_stop(
-            netlist,
-            tstop,
-            step,
-            TransientStartupMode::OperatingPoint,
-            &[split],
-            &rspice_core::NoAbort,
-        )
-        .map_err(|error| format!("the run that lands on the interruption: {error}"))?;
-    let (resumed, _) = engine
-        .run_tran_resume_with_abort(netlist, &interrupted, tstop, step, &rspice_core::NoAbort)
-        .map_err(|error| format!("the resume of the interrupted run: {error}"))?;
-    same_suffix(&landing, &resumed, interrupted.time)
-        .map_err(|error| format!("from the interrupted run: {error}"))
+    let natural = packed(&interrupt(scheduled.time)?);
+    same_suffix(&whole, &resume(&natural)?, scheduled.time)
+        .map_err(|error| format!("from a natural interruption: {error}"))?;
+
+    // A live state capture preloads a hard breakpoint and changes earlier
+    // proposals. A stop off the grid truncates only the overshooting trial.
+    // Compare that continuation bitwise before and after packing.
+    let forced = interrupt(split)?;
+    let direct = resume(&forced)?;
+    let resumed = resume(&packed(&forced))?;
+    assert_eq!(resumed.time.last(), Some(&tstop));
+    same_suffix(&direct, &resumed, split)
+        .map_err(|error| format!("from the packed interruption: {error}"))?;
+    // Across different adaptive grids an A/D crossing can be located at
+    // different fractions of the same HDL tick. All fixtures use 1 ns/1 ps.
+    // Check every event in order, including its strength, without merging.
+    same_events(&whole, &resumed, split, |time| {
+        (time / 1e-12).round() as u64
+    })?;
+    assert_eq!(whole.voltages.len(), resumed.voltages.len());
+    for (reference, actual) in whole.voltages.iter().zip(&resumed.voltages) {
+        if let Some(&expected) = reference.last() {
+            let got = actual.last().expect("final node voltage");
+            assert!((got - expected).abs() <= rspice_core::constants::VNTOL);
+        }
+    }
+    Ok(())
 }
 
 #[test]

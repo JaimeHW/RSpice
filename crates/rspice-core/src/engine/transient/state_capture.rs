@@ -80,6 +80,9 @@ pub(in crate::engine) struct TransientStateCapture<'a> {
     times: &'a [Value],
     /// Whether the run stops once the last time is captured.
     stops_at_last: bool,
+    /// A checkpoint interruption observes the accepted grid. A checkpoint
+    /// scheduled at the same instant already retains its continuation.
+    checkpoint_only: bool,
     captured: RefCell<Vec<CapturedTransientState>>,
     /// The live image a segment starts from, in place of an operating point
     /// or a checkpoint: the run continues the circuit the image holds.
@@ -117,6 +120,16 @@ impl<'a> TransientStateCapture<'a> {
         tstop: Value,
     ) -> Result<Self, SimulationError> {
         Self::with_end(times, tstop, true)
+    }
+
+    pub(super) fn checkpoint(times: &'a [Value; 1], tstop: Value) -> Result<Self, SimulationError> {
+        let mut capture = Self::new(times, tstop)?;
+        capture.checkpoint_only = true;
+        Ok(capture)
+    }
+
+    pub(super) fn checkpoint_stop(&self) -> Option<Value> {
+        self.checkpoint_only.then(|| self.times[0])
     }
 
     /// The same request, for a segment that continues the live `image`.
@@ -164,6 +177,7 @@ impl<'a> TransientStateCapture<'a> {
         Ok(Self {
             times,
             stops_at_last,
+            checkpoint_only: false,
             captured: RefCell::new(Vec::with_capacity(times.len())),
             start: None,
             built: RefCell::new(None),
@@ -188,7 +202,7 @@ impl<'a> TransientStateCapture<'a> {
         self.built.take()
     }
 
-    /// The requested times, which the run adds as hard breakpoints.
+    /// The requested times. Live captures add each as a hard breakpoint.
     pub(in crate::engine) fn times(&self) -> &[Value] {
         self.times
     }
@@ -222,6 +236,10 @@ impl<'a> TransientStateCapture<'a> {
             .min(landing)
             .max(requested.abs() * Value::EPSILON * 4.0);
         if (time - requested).abs() <= tolerance {
+            if self.checkpoint_only {
+                // No live circuit image is returned on this route.
+                return Ok(true);
+            }
             captured.push(CapturedTransientState {
                 time,
                 circuit: Box::new(circuit.clone()),

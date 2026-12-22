@@ -1,11 +1,9 @@
 //! A transient checkpointed inside its window resumes onto the steps the uninterrupted run takes.
 //!
-//! The run keeps its own window, lands on the checkpoint's time as on a breakpoint, and keeps
-//! the integrator as it stood there: the step it proposed after it, the order and the
-//! integration histories, as ngspice's `resume` keeps CKTdelta, CKTorder and the state vectors
-//! (dctran.c, the `resume:` label). Each deck here has a source corner at the checkpoint's time,
-//! so the uninterrupted run lands there too, and the run checkpointed and resumed is that run to
-//! the bit.
+//! The run keeps its own window and the integrator as it stood at the stop, including its
+//! next proposal, order and histories. This mirrors ngspice's `resume` (dctran.c, CKTdelta,
+//! CKTorder and the state vectors). Exercise both existing source corners and points the
+//! adaptive controller reaches on its own.
 
 use rspice_core::NoAbort;
 use rspice_core::engine::{Engine, TransientResult, TransientStartupMode};
@@ -304,4 +302,98 @@ fn restart_schedules_restart_resumes_and_state_captures_write_their_rows_to_a_si
         .unwrap();
     assert_eq!(time_bits(sink.x()), time_bits(&captured.time));
     assert_eq!(sunk_states.len(), states.len());
+}
+
+/// Interrupt at actual accepted points, with no artificial source corner
+/// there. The next step must keep its original order and width.
+fn check_adaptive_interruptions(deck: &str, window: (f64, f64), targets: &[f64]) {
+    let netlist = Netlist::parse(deck).unwrap();
+    let engine = Engine::default();
+    let mode = TransientStartupMode::OperatingPoint;
+    let whole = engine
+        .run_tran_with_startup_mode_and_abort(&netlist, window.0, window.1, mode, &NoAbort)
+        .unwrap();
+    for &target in targets {
+        let stop = whole
+            .time
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+            .unwrap();
+        assert!(0.0 < stop && stop < window.0);
+        let (first, end) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                &netlist, window, stop, mode, &NoAbort,
+            )
+            .unwrap();
+        let checkpoint = end.into_checkpoint().unwrap();
+        let (tail, _) = engine
+            .run_tran_resume_with_abort(&netlist, &checkpoint, window.0, window.1, &NoAbort)
+            .unwrap();
+        assert_eq!(first.time.last(), Some(&stop));
+        assert_eq!(tail.time.first(), Some(&stop));
+        for (column, (got, want)) in joined(&first, &tail).iter().zip(bits(&whole)).enumerate() {
+            assert_eq!(got.len(), want.len(), "stop {stop:e} column {column}");
+            assert_eq!(
+                got.iter().zip(want).position(|(&a, b)| a != b),
+                None,
+                "first different row at stop {stop:e} column {column}"
+            );
+        }
+    }
+}
+
+#[test]
+fn interrupting_an_adaptive_ramp_preserves_the_accepted_grid() {
+    check_adaptive_interruptions(
+        "* ramp\nV1 in 0 PWL(0 0 100n 1)\nR1 in out 1k\nC1 out 0 5p\n.tran 1n 100n\n.end",
+        (100e-9, 1e-9),
+        &[20e-9, 60e-9],
+    );
+}
+
+#[test]
+fn interrupting_a_delayed_dac_preserves_the_accepted_grid() {
+    check_adaptive_interruptions(
+        "* inertial gate and RC load
+Vin vin 0 PWL(0 0 0.5n 0 0.51n 1 0.7n 1 0.71n 0 1.5n 0 1.51n 1 6n 1 6.01n 0)
+A1 [vin] [d] adc
+A2 [d] [delayed] de
+A3 [delayed] [q] dac
+.model adc adc_bridge(in_low=0.4 in_high=0.6 rise_delay=40p fall_delay=50p)
+.model de d_buffer(rise_delay=1n fall_delay=2n inertial_delay=true)
+.model dac dac_bridge(out_low=0 out_high=1 t_rise=1n t_fall=700p)
+R1 q out 200
+C1 out 0 1p
+.tran 50p 12n
+.end",
+        (12e-9, 50e-12),
+        &[1.1e-9, 2.4e-9, 2.55e-9, 3.2e-9, 7e-9, 8.75e-9],
+    );
+}
+
+#[test]
+fn a_stop_too_close_to_a_source_corner_does_not_publish_the_corner() {
+    let deck =
+        Netlist::parse("* jump\nV1 a 0 PWL(0 0 1n 0 1n 1 2n 1)\nR1 a 0 1k\n.tran 10p 2n\n.end")
+            .unwrap();
+    let stop = 1.0e-9_f64.next_down();
+    let mut sink = VecSink::new();
+    let result = Engine::default().run_tran_checkpointed_at_into_sink_with_startup_mode_and_abort(
+        &deck,
+        (2e-9, 10e-12),
+        stop,
+        TransientStartupMode::OperatingPoint,
+        &NoAbort,
+        &mut sink,
+    );
+    // The two clocks are closer than the breakpoint merge tolerance.
+    // Refuse the stop before solving or exposing the later source event.
+    let error = result.err().expect("the clocks cannot be separated");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot separate transient checkpoint")
+    );
+    assert!(!sink.x().is_empty() && sink.x().iter().all(|&time| time <= stop));
 }

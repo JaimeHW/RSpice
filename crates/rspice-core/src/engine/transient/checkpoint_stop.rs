@@ -2,10 +2,9 @@
 //!
 //! A checkpoint taken mid-run, as Spectre's is, keeps the run's own window: its stop time, its
 //! maximum step and its breakpoint schedule, all of which shape the steps it takes from its first.
-//! The run lands on the interruption as on a breakpoint and stops there once it has proposed the
-//! step after it, so the checkpoint holds the integrator as it stood: that step, its order and its
-//! histories. A resume to the run's stop then takes every step the run takes with a breakpoint at
-//! the interruption, from the first to the last.
+//! A step already ending at the interruption keeps its own interval and order. If an attempted
+//! step would pass it, the interruption becomes a breakpoint. In both cases the run stops after
+//! proposing the next step, so the checkpoint holds that proposal and the accepted histories.
 
 use super::sink_route::{SinkRunPlan, SinkTransient};
 use super::state_capture::TransientStateCapture;
@@ -62,11 +61,9 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, TransientEnd), SimulationError> {
         check_interruption(tstop, max_step, stop)?;
-        // The interruption is a hard breakpoint of the run, and the capture there ends it once
-        // the checkpoint scheduled at the same time has been taken after the next step's
-        // proposal.
+        // Stop after the scheduled checkpoint takes the next step's proposal.
         let times = [stop];
-        let capture = TransientStateCapture::new(&times, tstop)?;
+        let capture = TransientStateCapture::checkpoint(&times, tstop)?;
         let engine = self.resolved_for_netlist(netlist);
         let (result, end, continued) = engine.run_tran_resolved_with_resume(
             netlist,
@@ -106,7 +103,7 @@ impl Engine {
     ) -> Result<(SinkTransient, TransientEnd), SimulationError> {
         check_interruption(tstop, max_step, stop)?;
         let times = [stop];
-        let capture = TransientStateCapture::new(&times, tstop)?;
+        let capture = TransientStateCapture::checkpoint(&times, tstop)?;
         let engine = self.resolved_for_netlist(netlist);
         let (run, end, continued) = engine.tran_into_sink(
             netlist,
