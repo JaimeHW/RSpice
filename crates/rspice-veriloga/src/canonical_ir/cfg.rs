@@ -2702,6 +2702,37 @@ pub struct CfgFunction {
 }
 
 impl CfgFunction {
+    /// The event expressions each wait of this function captures, a
+    /// nonblocking write's intra-assignment event included, in the order the
+    /// function holds them.
+    pub(crate) fn event_expressions(&self) -> Vec<&[super::digital::DigitalEventExpression]> {
+        let waits = self
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.terminator {
+                CfgTerminator::Wait { wait, .. } => Some(wait),
+                _ => None,
+            });
+        let deferred = self.values.iter().filter_map(|value| match &value.kind {
+            CfgValueKind::DigitalNonblockingWrite { wait, .. }
+            | CfgValueKind::DigitalPackedNonblockingWrite { wait, .. }
+            | CfgValueKind::DigitalArrayNonblockingWrite { wait, .. } => wait.as_ref(),
+            _ => None,
+        });
+        waits
+            .chain(deferred)
+            .filter_map(|mut wait| {
+                while let DigitalWait::Repeat { event, .. } = wait {
+                    wait = event;
+                }
+                match wait {
+                    DigitalWait::Expressions(terms) => Some(terms.as_slice()),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     pub fn block(&self, id: BlockId) -> &CfgBlock {
         &self.blocks[usize::from(id)]
     }

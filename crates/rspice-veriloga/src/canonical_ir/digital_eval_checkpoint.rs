@@ -861,33 +861,9 @@ impl<'a> DigitalCheckpointReader<'a> {
 }
 
 fn expression_sites(function: &CfgFunction) -> HashSet<Vec<DigitalEventExpression>> {
-    let mut sites = HashSet::new();
-    let mut add = |mut wait: &DigitalWait| {
-        while let DigitalWait::Repeat { event, .. } = wait {
-            wait = event;
-        }
-        if let DigitalWait::Expressions(terms) = wait {
-            sites.insert(terms.clone());
-        }
-    };
-    for block in &function.blocks {
-        if let CfgTerminator::Wait { wait, .. } = &block.terminator {
-            add(wait);
-        }
-    }
-    for value in &function.values {
-        if let CfgValueKind::DigitalNonblockingWrite {
-            wait: Some(wait), ..
-        }
-        | CfgValueKind::DigitalPackedNonblockingWrite {
-            wait: Some(wait), ..
-        }
-        | CfgValueKind::DigitalArrayNonblockingWrite {
-            wait: Some(wait), ..
-        } = &value.kind
-        {
-            add(wait);
-        }
-    }
-    sites
+    function
+        .event_expressions()
+        .into_iter()
+        .map(<[_]>::to_vec)
+        .collect()
 }
