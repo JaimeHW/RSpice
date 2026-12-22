@@ -185,9 +185,8 @@ struct DcSweepLifecycle<'a> {
     sweep_label: String,
     /// `RESTART=YES`: every point is an independent operating point.
     restart: bool,
-    /// Threshold findings of the held equilibria, aggregated per converter as
-    /// its first point, the number of points and the first finding (S5(c)).
-    threshold_findings: std::collections::BTreeMap<String, (Value, usize, String)>,
+    /// What the points' held equilibria say about the converters (S5(c)).
+    held_findings: super::held_findings::SweptFindings,
     /// What each point keeps when the sweep honours the deck's save list.
     kept: Option<DcSweepKept>,
     /// A rebuilt deck can cross a resistor's nodal/branch boundary. Count
@@ -258,7 +257,7 @@ impl<'a> DcSweepLifecycle<'a> {
             builds: 0,
             resistor_branches: Default::default(),
             restart: false,
-            threshold_findings: std::collections::BTreeMap::new(),
+            held_findings: super::held_findings::SweptFindings::default(),
         })
     }
 
@@ -295,24 +294,6 @@ impl<'a> DcSweepLifecycle<'a> {
             );
         }
         Ok(())
-    }
-
-    fn note_threshold_findings(&mut self, findings: Vec<(String, String)>) {
-        for (converter, finding) in findings {
-            self.threshold_findings
-                .entry(converter)
-                .and_modify(|(_, points, _)| *points += 1)
-                .or_insert((self.sweep_value, 1, finding));
-        }
-    }
-
-    fn report_threshold_findings(&self) {
-        for (first, points, finding) in self.threshold_findings.values() {
-            log::warn!(
-                "[mixed.threshold] DC sweep: {finding} (first at sweep value {first:e}; \
-                 {points} point(s))"
-            );
-        }
     }
 
     fn flags(&self) -> Result<(bool, bool), SimulationError> {
@@ -409,7 +390,7 @@ impl<'a> DcSweepLifecycle<'a> {
         engine: &Engine,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
-        self.report_threshold_findings();
+        self.held_findings.report();
         if !self.finished && self.next_public_point != self.total_public_points {
             return Err(SimulationError::Circuit(format!(
                 "DC sweep lifecycle accepted {} public point(s), expected {}",
@@ -1877,12 +1858,8 @@ impl Engine {
         // on a decision boundary (S5(c)).
         let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
         match lifecycle.as_mut() {
-            Some(state) => state.note_threshold_findings(findings),
-            None => {
-                for (_, finding) in findings {
-                    log::warn!("[mixed.threshold] operating point: {finding}");
-                }
-            }
+            Some(state) => state.held_findings.note(state.sweep_value, findings),
+            None => findings.report(super::CapabilityAnalysis::Op, None),
         }
 
         // Build result
@@ -2905,7 +2882,9 @@ impl Engine {
                 // The point's held equilibrium, which the next point starts
                 // from (S6).
                 let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
-                lifecycle.note_threshold_findings(findings);
+                lifecycle
+                    .held_findings
+                    .note(lifecycle.sweep_value, findings);
 
                 // Build result
                 let mut result = SimulationResult::new(circuit.num_nodes(), circuit.num_branches());

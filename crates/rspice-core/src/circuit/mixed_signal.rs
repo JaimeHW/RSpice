@@ -28,6 +28,7 @@ mod coupled_tests;
 mod published_nets;
 pub(super) use published_nets::PublishedHdlNets;
 
+use super::converter_findings::{ConverterLabel, ThresholdFinding, ThresholdFindingKind};
 use super::external_models::{XspiceCompanionPolicy, XspiceDigitalBindings};
 use super::scheduler::{Candidate, MAX_BOUNDARY_SETTLE_PASSES, TrialKind, named, shared_error};
 use crate::circuit::CircuitData;
@@ -37,26 +38,6 @@ use crate::xspice::verilog::{BoundaryBitSource, BoundaryBus, MixedSignalHost};
 
 /// Host index, fully qualified name and HDL variable for a saved signal.
 type HdlSaveBinding = (usize, String, crate::xspice::verilog::HdlVariable);
-
-/// A converter input found at a decision boundary of a held equilibrium.
-///
-/// The held discrete state is frozen for every analysis that linearizes
-/// around it, so a decision that a perturbation the size of the solver's own
-/// error could have flipped is worth naming: the small-signal answer is the
-/// answer for *this* decision, and the other one was equally consistent.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ThresholdFinding {
-    /// The converter instance whose decision is in question.
-    pub(crate) converter: String,
-    /// The analog net its input senses.
-    pub(crate) net: String,
-    /// The mixed module port the decision feeds, as `instance.port`, when a
-    /// module reads it.
-    pub(crate) host_port: Option<String>,
-    pub(crate) kind: ThresholdFindingKind,
-    /// The input the converter decided on.
-    pub(crate) voltage: Value,
-}
 
 /// What a residual proof's probe trial found about its candidate, kept for
 /// the candidate inspection that follows it.
@@ -221,43 +202,6 @@ pub(crate) struct MixedCandidateInspection {
     /// Some host's electrical change at the candidate cannot be compared with
     /// smooth history (its `candidate_discontinuity`).
     pub(crate) discontinuity: bool,
-}
-
-/// Which boundary a [`ThresholdFinding`] sits on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum ThresholdFindingKind {
-    /// Within Newton's own tolerance of a switching threshold.
-    OnThreshold { threshold: Value },
-    /// Inside an unknown or hysteresis band with no earlier decision, so the
-    /// converter published X.
-    UndefinedBand { low: Value, high: Value },
-}
-
-impl std::fmt::Display for ThresholdFinding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "converter '{}' input on net '{}'",
-            self.converter, self.net
-        )?;
-        if let Some(port) = &self.host_port {
-            write!(f, " (feeding '{port}')")?;
-        }
-        match self.kind {
-            ThresholdFindingKind::OnThreshold { threshold } => write!(
-                f,
-                " sits on its threshold {threshold:e} V at the held equilibrium \
-                 (v = {:e} V); the frozen decision is one of two consistent ones",
-                self.voltage
-            ),
-            ThresholdFindingKind::UndefinedBand { low, high } => write!(
-                f,
-                " lies inside its undefined band ({low:e} V, {high:e} V) with no earlier \
-                 decision (v = {:e} V); the held equilibrium carries X",
-                self.voltage
-            ),
-        }
-    }
 }
 
 /// The held equilibrium of one DC sweep point, carried into the circuit the
@@ -1372,8 +1316,7 @@ impl CircuitData {
     /// Converter inputs that sit at a decision boundary of the held
     /// equilibrium at `solution` (S5(c)).
     ///
-    /// Two findings are reported, each naming the converter, its input net and
-    /// the mixed module port it feeds:
+    /// Two findings are reported, each naming the converter and its input net:
     ///
     /// * an input within Newton's own "same value" tolerance of a threshold,
     ///   `|v − θ| ≤ reltol·max(|v|, |θ|) + vntol`, where a perturbation the
@@ -1450,29 +1393,33 @@ impl CircuitData {
             for (port, element, voltage, edges) in elements {
                 let low = edges.iter().copied().fold(Value::INFINITY, Value::min);
                 let high = edges.iter().copied().fold(Value::NEG_INFINITY, Value::max);
+                // On the supply a tracking converter reads, what is in
+                // question is whether the converter has power.
+                let supply = port == "sup";
                 let net = instance
                     .connection(&port)
                     .map(|connection| analog_input_net(connection, element, &node_name))
                     .unwrap_or(port);
                 let output = self.converter_output_node(instance, element);
-                let host_port = output.and_then(|node| self.mixed_host_port_on(node));
+                let read = output
+                    .and_then(|node| self.scheduler.xspice_event_values.digital_values.get(&node))
+                    .map(|value| value.state);
                 let kind = if let Some(theta) = edges
                     .iter()
                     .copied()
                     .find(|theta| on_threshold(voltage, *theta))
                 {
-                    Some(ThresholdFindingKind::OnThreshold { threshold: theta })
+                    Some(if supply {
+                        ThresholdFindingKind::OnMinimumSupply { minimum: theta }
+                    } else {
+                        ThresholdFindingKind::OnThreshold {
+                            threshold: theta,
+                            read,
+                        }
+                    })
                 } else if low < voltage
                     && voltage < high
-                    && output.is_some_and(|node| {
-                        self.scheduler
-                            .xspice_event_values
-                            .digital_values
-                            .get(&node)
-                            .is_some_and(|value| {
-                                value.state == crate::xspice::DigitalState::Unknown
-                            })
-                    })
+                    && read == Some(crate::xspice::DigitalState::Unknown)
                 {
                     Some(ThresholdFindingKind::UndefinedBand { low, high })
                 } else {
@@ -1480,9 +1427,8 @@ impl CircuitData {
                 };
                 if let Some(kind) = kind {
                     findings.push(ThresholdFinding {
-                        converter: instance.name.clone(),
+                        converter: self.converter_label_of(&instance.name, output),
                         net,
-                        host_port,
                         kind,
                         voltage,
                     });
@@ -1497,7 +1443,10 @@ impl CircuitData {
                     .into_iter()
                     .find(|theta| on_threshold(voltage, *theta))
                 {
-                    Some(ThresholdFindingKind::OnThreshold { threshold: theta })
+                    Some(ThresholdFindingKind::OnThreshold {
+                        threshold: theta,
+                        read: None,
+                    })
                 } else if bridge.low < voltage && voltage < bridge.high && bridge.undefined {
                     Some(ThresholdFindingKind::UndefinedBand {
                         low: bridge.low,
@@ -1508,7 +1457,10 @@ impl CircuitData {
                 };
                 if let Some(kind) = kind {
                     findings.push(ThresholdFinding {
-                        converter: host.instance_name().to_owned(),
+                        converter: ConverterLabel::Placed {
+                            name: host.instance_name().to_owned(),
+                            port: Some(format!("{}.{}", host.instance_name(), bridge.signal)),
+                        },
                         net: if bridge.negative == 0 {
                             node_name(bridge.positive)
                         } else {
@@ -1518,7 +1470,6 @@ impl CircuitData {
                                 node_name(bridge.negative)
                             )
                         },
-                        host_port: Some(format!("{}.{}", host.instance_name(), bridge.signal)),
                         kind,
                         voltage,
                     });
@@ -1553,11 +1504,13 @@ impl CircuitData {
     }
 
     /// The mixed module port bound to one event net, as `instance.port`.
-    fn mixed_host_port_on(&self, node: usize) -> Option<String> {
+    pub(super) fn mixed_host_port_on(&self, node: usize) -> Option<String> {
         self.mixed_signal_hosts.iter().find_map(|host| {
             host.direct_event_ports()
                 .find(|(port, _)| port.node == node)
-                .map(|(_, name)| format!("{}.{name}", host.instance_name()))
+                .map(|(port, _)| {
+                    format!("{}.{}", host.instance_name(), host.event_port_label(port))
+                })
         })
     }
 

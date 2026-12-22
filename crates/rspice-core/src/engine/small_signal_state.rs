@@ -326,13 +326,8 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        #[cfg(feature = "veriloga")]
-        for finding in self.held_threshold_findings(&adopted, &bias) {
-            log::warn!(
-                "[mixed.threshold] {} at t={state_time:e} s: {finding}",
-                analysis.label(),
-            );
-        }
+        self.held_findings(&adopted, &bias)
+            .report(analysis, Some(state_time));
         // `$abstime` reads the state's time: the analysis linearizes the
         // circuit as it is at that time, not as it was at the operating point.
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]

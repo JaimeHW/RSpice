@@ -94,6 +94,7 @@ pub use expr_kernel::{install_behavioral_source_kernels, set_behavioral_kernels}
 pub use transient::set_behavioral_rounding_floor;
 mod hb;
 mod health;
+mod held_findings;
 mod matrix;
 mod monte_carlo;
 pub use monte_carlo::{

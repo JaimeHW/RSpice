@@ -17,6 +17,7 @@
 //! the differences that are analysis semantics rather than drift are keyed by
 //! the analysis it is asked for.
 
+use super::held_findings::HeldFindings;
 use super::{CapabilityAnalysis, Engine, SimulationError, UnsupportedCapabilityError};
 use crate::abort_signal::{AbortSignal, ModelRunSignal};
 use crate::circuit::ConductanceReader;
@@ -248,9 +249,8 @@ impl Engine {
                 "XSPICE evaluation failed: {message}"
             )));
         }
-        for (_, finding) in self.hold_equilibrium(&mut circuit, &bias)? {
-            log::warn!("[mixed.threshold] {}: {finding}", analysis.label());
-        }
+        self.hold_equilibrium(&mut circuit, &bias)?
+            .report(analysis, None);
         self.accept_frequency_operating_point(
             netlist,
             &mut circuit,
@@ -330,13 +330,8 @@ impl Engine {
     }
 
     /// Commit the converged operating point as the held equilibrium and return
-    /// every converter input it holds at a decision boundary (S1, S5(c)), as
-    /// `(converter, finding)`.
-    ///
-    /// The findings are warnings rather than refusals — the held decision is a
-    /// consistent answer, and the warning says that the other one was too —
-    /// so the caller decides how to report them: once per analysis, or
-    /// aggregated per converter over a sweep.
+    /// what it says about the converters (S1, S5(c)). The caller decides how
+    /// to report it: once per analysis, or over a sweep.
     ///
     /// An XSPICE event model is not committed here: SPICE evaluates every DC
     /// point at time zero, where a sequential code model drives its initial
@@ -346,44 +341,48 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
         bias: &[Value],
-    ) -> Result<Vec<(String, String)>, SimulationError> {
+    ) -> Result<HeldFindings, SimulationError> {
         #[cfg(feature = "veriloga")]
+        if (circuit.has_mixed_signal_hosts() || circuit.has_xspice_devices())
+            && circuit.matrix_size() > 0
         {
-            if !circuit.has_mixed_signal_hosts() && !circuit.has_xspice_devices() {
-                return Ok(Vec::new());
-            }
-            if circuit.matrix_size() > 0 {
-                circuit.accept_mixed_equilibrium(bias)?;
-            }
-            Ok(self
-                .held_threshold_findings(circuit, bias)
-                .into_iter()
-                .map(|finding| (finding.converter.clone(), finding.to_string()))
-                .collect())
+            circuit.accept_mixed_equilibrium(bias)?;
         }
-        #[cfg(not(feature = "veriloga"))]
-        {
-            let _ = (circuit, bias);
-            Ok(Vec::new())
-        }
+        Ok(self.held_findings(circuit, bias))
     }
 
     /// The converter inputs the held equilibrium at `bias` holds at a
     /// decision boundary, under this engine's Newton tolerances.
-    #[cfg(feature = "veriloga")]
-    pub(in crate::engine) fn held_threshold_findings(
+    pub(in crate::engine) fn held_findings(
         &self,
         circuit: &CircuitData,
         bias: &[Value],
-    ) -> Vec<crate::circuit::ThresholdFinding> {
-        circuit.mixed_threshold_findings(bias, self.voltage_reltol(), self.voltage_abstol())
+    ) -> HeldFindings {
+        #[cfg(feature = "veriloga")]
+        {
+            if !circuit.has_mixed_signal_hosts() && !circuit.has_xspice_devices() {
+                return HeldFindings::default();
+            }
+            HeldFindings {
+                thresholds: circuit.mixed_threshold_findings(
+                    bias,
+                    self.voltage_reltol(),
+                    self.voltage_abstol(),
+                ),
+            }
+        }
+        #[cfg(not(feature = "veriloga"))]
+        {
+            let _ = (circuit, bias);
+            HeldFindings::default()
+        }
     }
 }
 
 #[cfg(all(test, feature = "veriloga"))]
 mod tests {
     use super::{BiasSource, CapabilityAnalysis};
-    use crate::circuit::ThresholdFinding;
+    use crate::circuit::{ConverterLabel, ThresholdFinding};
     use crate::engine::Engine;
 
     struct SourceFile(std::path::PathBuf);
@@ -428,7 +427,7 @@ mod tests {
             .map(|instance| instance.model_name().to_owned())
             .collect();
         (
-            engine.held_threshold_findings(&bias.circuit, &bias.bias),
+            engine.held_findings(&bias.circuit, &bias.bias).thresholds,
             models,
         )
     }
@@ -465,19 +464,16 @@ mod tests {
         let on = findings(&sampler_deck(&module, 0.9));
         assert_eq!(on.len(), 1, "{on:?}");
         let finding = &on[0];
-        assert!(!finding.converter.is_empty());
         assert!(finding.net.eq_ignore_ascii_case("din"), "{finding}");
         assert!(
-            finding
-                .host_port
-                .as_deref()
-                .is_some_and(|port| port.eq_ignore_ascii_case("x1.din")),
+            matches!(&finding.converter, ConverterLabel::Inserted { port, .. }
+                if port.eq_ignore_ascii_case("x1.din")),
             "{finding}"
         );
         assert!(
             matches!(
                 finding.kind,
-                crate::circuit::ThresholdFindingKind::OnThreshold { threshold }
+                crate::circuit::ThresholdFindingKind::OnThreshold { threshold, .. }
                     if (threshold - 0.9).abs() < 1.0e-12
             ),
             "{finding}"
@@ -535,7 +531,7 @@ mod tests {
                 assert!(
                     matches!(
                         finding.kind,
-                        crate::circuit::ThresholdFindingKind::OnThreshold { threshold }
+                        crate::circuit::ThresholdFindingKind::OnThreshold { threshold, .. }
                             if (threshold - 0.9).abs() < 1.0e-12
                     ),
                     "{declared:?}: {finding}"
@@ -569,7 +565,8 @@ mod tests {
             band[0]
         );
         assert!(
-            band[0].converter.eq_ignore_ascii_case("aadc"),
+            matches!(&band[0].converter, ConverterLabel::Placed { name, port: None }
+                if name.eq_ignore_ascii_case("aadc")),
             "{}",
             band[0]
         );

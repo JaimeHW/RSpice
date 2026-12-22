@@ -51,10 +51,16 @@ mod behavioral_resistor;
 #[cfg(feature = "veriloga-builtins-base")]
 mod builtin_topology;
 mod construction;
+#[cfg(feature = "veriloga")]
+mod converter_findings;
 mod converter_insertion;
 #[cfg(feature = "veriloga")]
-pub(crate) use converter_insertion::BUILTIN_RULE_SET;
+pub(crate) use converter_findings::ThresholdFinding;
+#[cfg(all(test, feature = "veriloga"))]
+pub(crate) use converter_findings::{ConverterLabel, ThresholdFindingKind};
 pub(crate) use converter_insertion::record_text;
+#[cfg(feature = "veriloga")]
+pub(crate) use converter_insertion::{BUILTIN_RULE_SET, si};
 pub use converter_insertion::{
     ConverterCause, ConverterGroup, ConverterInsertion, ConverterKind, ConverterParameter,
     ConverterSource, ConverterSupply, converter_report_text,
@@ -96,10 +102,7 @@ pub(crate) mod mixed_checkpoint;
 mod mixed_signal;
 #[cfg(feature = "veriloga")]
 pub(crate) use mixed_signal::MixedInspectionRecord;
-#[cfg(feature = "veriloga")]
-pub(crate) use mixed_signal::ThresholdFinding;
-#[cfg(all(test, feature = "veriloga"))]
-pub(crate) use mixed_signal::ThresholdFindingKind;
+
 /// A build without mixed modules has no inspection to record.
 #[cfg(not(feature = "veriloga"))]
 pub(crate) enum MixedInspectionRecord {}

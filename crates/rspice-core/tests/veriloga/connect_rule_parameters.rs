@@ -1324,14 +1324,14 @@ fn a_tracking_converter_inside_its_band_is_reported_in_volts() {
          .end\n"
     ))
     .unwrap_or_else(|error| panic!("deck parses: {error}"));
-    let (solved, lines) = lines_of("[mixed.threshold]", || {
-        Engine::default().run_dc_op(&netlist)
-    });
+    let (solved, lines) = lines_of("thresholds of", || Engine::default().run_dc_op(&netlist));
     solved.unwrap_or_else(|error| panic!("the operating point solves: {error}"));
     assert_eq!(lines.len(), 1, "one finding: {lines:?}");
     assert!(
-        lines[0].contains("lies inside its undefined band (2e0 V, 3e0 V)")
-            && lines[0].contains("(v = 2.5e0 V)"),
+        lines[0].contains(
+            "net DIN is at 2.5 V, between the 2 V and 3 V thresholds of the a2d converter at port \
+             x1.din"
+        ),
         "{}",
         lines[0]
     );

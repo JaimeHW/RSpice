@@ -183,3 +183,63 @@ fn a_noise_run_names_the_code_models_whose_noise_it_leaves_out() {
     let (_, warnings) = noise(&deck("ag in a amp\n.model amp gain(gain=2)"), "a", "v1");
     assert_eq!(warnings, [""; 0]);
 }
+
+/// An input the solver cannot tell from a threshold is reported with the net
+/// and the port, what the run read, and the statement that moves the
+/// threshold. A sweep says it once with the first point it was at, and a
+/// converter the deck places is named as the deck names it.
+#[test]
+fn an_input_on_its_threshold_is_reported_by_net_and_port() {
+    let directory = TempDirectory::new("threshold");
+    let follow = directory.write(
+        "follow.v",
+        "`timescale 1ns/1ps\nmodule follow(d, q);\n  input d; output q; reg q;\n  \
+         initial q = 1'b0;\n  always @(d) q = d;\nendmodule\n",
+    );
+    let deck = |level: &str| {
+        format!(
+            "* converter input\n.param vcc=1\n.hdl \"{follow}\"\nvin in 0 {level}\n\
+             x1 in q follow\nrq q 0 1k\n.end\n"
+        )
+    };
+    let netlist = parse(&deck("0.5"));
+    let (solved, warnings) = warnings_of(|| Engine::default().run_dc_op(&netlist));
+    solved.expect("the operating point solves");
+    assert_eq!(
+        warnings,
+        [
+            "Operating point: net IN is at 500 mV, too close to the 500 mV threshold of the a2d \
+          converter at port x1.d for the solver to tell them apart. The run read it as 0; the \
+          opposite reading is just as consistent and can give a different result. Move the net \
+          away from the threshold, or set other thresholds in a connect rule with `connect a2d \
+          #(.vtlo(<volts>), .vthi(<volts>));`."
+        ]
+    );
+
+    let netlist = parse(&deck("0"));
+    let (swept, warnings) =
+        warnings_of(|| Engine::default().run_dc_sweep(&netlist, "vin", 0.0, 1.0, 0.25));
+    swept.expect("the sweep solves");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("DC sweep, at sweep value 0.5: net IN is at 500 mV, too close"),
+        "{warnings:?}"
+    );
+
+    let placed = parse(
+        "* the deck's own converter\nva a 0 0.5\naadc [a] [d] adc\n\
+         .model adc adc_bridge(in_low=0.4 in_high=0.6)\nadac [d] [y] dac\n\
+         .model dac dac_bridge(out_low=0 out_high=1)\nry y 0 1k\n.end\n",
+    );
+    let (solved, warnings) = warnings_of(|| Engine::default().run_dc_op(&placed));
+    solved.expect("the operating point solves");
+    assert_eq!(
+        warnings,
+        [
+            "Operating point: net A is at 500 mV, between the 400 mV and 600 mV thresholds of \
+             converter AADC, and nothing before this point decided its value, so the run read it \
+             as x. Drive the net below 400 mV or above 600 mV, or set other thresholds on its \
+             .model line."
+        ]
+    );
+}
