@@ -379,20 +379,32 @@ fn automatic_instance_label_layout(
                 PlacedText::new(LayoutPoint::new(x, y), Center, vertical)
             }
         };
+        // A value read off to one side below the body looks astray where the
+        // body has a side no lead leaves: it stands beside that side instead.
+        let value = if leads.bottom && !leads.any_right {
+            PlacedText::new(LayoutPoint::new(x + half_w + margin, y), Start, Center)
+        } else if leads.bottom && !leads.any_left {
+            PlacedText::new(LayoutPoint::new(x - half_w - margin, y), End, Center)
+        } else {
+            off_axis(leads.bottom, y + half_h + margin, Start)
+        };
         InstanceLabelLayout {
             name: off_axis(leads.top, y - half_h - margin, End),
-            value: off_axis(leads.bottom, y + half_h + margin, Start),
+            value,
         }
     }
 }
 
-/// The sides of a turned body whose middle a lead leaves from.
+/// The sides of a turned body whose middle a lead leaves from, and whether
+/// one leaves the left or the right side anywhere.
 #[derive(Debug, Clone, Copy, Default)]
 struct MiddleLeads {
     top: bool,
     bottom: bool,
     left: bool,
     right: bool,
+    any_left: bool,
+    any_right: bool,
 }
 
 /// Which sides of `component`'s turned body a lead leaves from the middle
@@ -409,6 +421,8 @@ fn middle_leads(component: &Component, half_w: f32, half_h: f32) -> MiddleLeads 
             leads.top |= y <= -half_h + ON_SIDE;
             leads.bottom |= y >= half_h - ON_SIDE;
         }
+        leads.any_left |= x <= -half_w + ON_SIDE;
+        leads.any_right |= x >= half_w - ON_SIDE;
         if y.abs() <= NEAR_MIDDLE {
             leads.left |= x <= -half_w + ON_SIDE;
             leads.right |= x >= half_w - ON_SIDE;
