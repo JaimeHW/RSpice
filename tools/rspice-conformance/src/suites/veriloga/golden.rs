@@ -540,18 +540,21 @@ impl StampAudit {
             // (0.003 / sqrt(2) > 0.002) and within 0.15 of the input scale.
             let unit = point[col].abs().max(1.0);
             let h = (ulp / target).clamp(0.003 * unit, 0.05 * unit);
+            let wider = self
+                .probes
+                .rechecks
+                .entry((entry.row, entry.col))
+                .or_default();
             let mut slope = |h: Value| -> Result<Value, GoldenError> {
                 let mut sum = 0.0;
                 for (distance, weight) in [(1.0, 45.0), (2.0, -9.0), (3.0, 1.0)] {
                     let mut delta = 0.0;
-                    for (sign, side) in [-1.0, 1.0].into_iter().zip(&mut self.probes.columns[col]) {
+                    for (sign, side) in [-1.0, 1.0].into_iter().zip(&mut *wider) {
                         let offset = sign * distance * h;
                         moved[col] = point[col] + offset;
                         let sample = Sample::new(offset, evaluate(&moved), point.len())?;
                         delta += sign * sample.rows[row];
-                        // Leave the closest original samples last for the
-                        // independent one-sided and discontinuity checks.
-                        side.insert(0, sample);
+                        side.push(sample);
                     }
                     sum += weight * delta;
                 }
@@ -581,18 +584,26 @@ impl StampAudit {
     /// Reuse the actual samples, including refusals, for the requested cell.
     pub fn diagnostics(&self, entry: &StampAuditEntry) -> CellDiagnostics {
         let row = entry.row as usize;
-        let [negative, positive] = &self.probes.columns[entry.col as usize];
+        let local = &self.probes.columns[entry.col as usize];
+        let wider = self.probes.rechecks.get(&(entry.row, entry.col));
         let center = self.probes.center[row];
         let recovery = self.probes.recovery.get(row).copied();
         let resolved = recovery.is_none_or(|check| check.resolved);
-        let side = |samples: &[Sample]| {
-            SideDiagnostics::measure(samples, row, center, self.significance_floor, resolved)
+        let side = |index: usize| {
+            SideDiagnostics::measure(
+                &local[index],
+                wider.map_or(&[][..], |pair| pair[index].as_slice()),
+                row,
+                center,
+                self.significance_floor,
+                resolved,
+            )
         };
         CellDiagnostics {
             center,
             recovery,
-            negative: side(negative),
-            positive: side(positive),
+            negative: side(0),
+            positive: side(1),
         }
     }
 
@@ -1433,6 +1444,9 @@ impl Sample {
 struct ProbeGrid {
     center: Vec<Value>,
     columns: Vec<[Vec<Sample>; 2]>,
+    // A wider offset chosen for one row can be outside the domain of
+    // another. Keep its measurements out of the shared local ladder.
+    rechecks: std::collections::BTreeMap<(u32, u32), [Vec<Sample>; 2]>,
     recovery: Vec<ChargeRecovery>,
 }
 
@@ -1488,7 +1502,7 @@ impl ProbeGrid {
         Ok(Self {
             center,
             columns,
-            recovery: Vec::new(),
+            ..Self::default()
         })
     }
 
@@ -1577,6 +1591,7 @@ pub struct SideDiagnostics {
 impl SideDiagnostics {
     fn measure(
         samples: &[Sample],
+        wider: &[Sample],
         row: usize,
         center: Value,
         floor: Value,
@@ -1584,8 +1599,9 @@ impl SideDiagnostics {
     ) -> Self {
         let mut finite_range: Option<[Value; 2]> = None;
         let mut first_nonfinite = None;
-        let values = samples
+        let values = wider
             .iter()
+            .chain(samples)
             .map(|sample| {
                 let value = sample.rows[row];
                 if value.is_finite() {
@@ -1940,6 +1956,31 @@ mod tests {
         assert_eq!(audit.entries[0].numeric, local);
         assert_eq!(audit.failures(1.0e-5).len(), 1);
         assert_eq!(audit.entries[0].required_tolerance(1.0e-5), 1.0e-5);
+    }
+
+    #[test]
+    fn a_wide_refusal_does_not_block_a_narrower_recheck_in_the_same_column() {
+        let center: Value = 1025.0;
+        let unit = (center.next_up() - center) / 2.5e-4;
+        // The first stencil reaches 0.12 and the second only 0.046875.
+        let slopes = [6250.1 * unit, 16000.1 * unit];
+        let sample = |p: &[Value]| {
+            if p[0].abs() > 0.05 {
+                return Err(GoldenError::NonFinite {
+                    model_name: "limited".into(),
+                    detail: "outside domain".into(),
+                });
+            }
+            Ok(slopes.map(|s| center + s * p[0]).to_vec())
+        };
+        let grid = ProbeGrid::measure(&[0.0; 2], vec![center; 2], 2, &[1], sample).unwrap();
+        let mut audit = grid.audit("limited", &[slopes[0], 0.0, slopes[1], 0.0]);
+        audit.recheck_quantized_currents(&[0.0; 2], sample).unwrap();
+        let (wide, narrow) = (&audit.entries[0], &audit.entries[2]);
+        assert!(wide.quantized && !wide.converged());
+        assert!(narrow.quantized && narrow.converged());
+        assert!(audit.diagnostics(wide).positive.first_nonfinite.is_some());
+        assert!(audit.diagnostics(narrow).positive.first_nonfinite.is_none());
     }
 
     #[test]
