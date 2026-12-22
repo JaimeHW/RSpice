@@ -6272,14 +6272,29 @@ impl Engine {
                     })
                     .transpose()
                     .map_err(SimulationError::Circuit)?;
-                let runtime = self.install_transient_device_noise(
-                    &mut circuit,
-                    bias.as_deref().unwrap_or(&solution),
-                    config,
-                    tstop,
-                    netlist.options.seed,
-                    abort,
-                )?;
+                let install = |circuit: &mut crate::CircuitData, point| {
+                    self.install_transient_device_noise(
+                        circuit,
+                        bias.as_deref().unwrap_or(&solution),
+                        point,
+                        config,
+                        tstop,
+                        netlist.options.seed,
+                        abort,
+                    )
+                };
+                let runtime = match resume {
+                    #[cfg(feature = "veriloga")]
+                    Some(checkpoint) => checkpoint
+                        .with_veriloga_states(&mut circuit, |circuit| {
+                            install(circuit, device_noise::processes::NoisePoint::Accepted)
+                        })
+                        .map_err(SimulationError::Circuit)?,
+                    _ => install(
+                        &mut circuit,
+                        device_noise::processes::NoisePoint::Settled,
+                    ),
+                }?;
                 if let Some(checkpoint) = resume {
                     circuit
                         .transient_device_noise_mut()

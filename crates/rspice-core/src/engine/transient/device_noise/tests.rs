@@ -148,7 +148,15 @@ fn installed(
         circuit.update_nonlinear(&solution);
     }
     let runtime = engine
-        .install_transient_device_noise(&mut circuit, &solution, config, tstop, None, &NoAbort)
+        .install_transient_device_noise(
+            &mut circuit,
+            &solution,
+            processes::NoisePoint::Settled,
+            config,
+            tstop,
+            None,
+            &NoAbort,
+        )
         .expect("the injection plan installs");
     (circuit, runtime, solution)
 }

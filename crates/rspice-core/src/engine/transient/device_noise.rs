@@ -134,8 +134,8 @@ use crate::netlist::TransientNoiseConfig;
 use crate::numerics::fnv1a;
 use crate::{CircuitData, Value};
 use processes::{
-    CollectedNoiseProcess, NoiseProcessKey, NoiseProcessRoute, NoiseProcessSpectrum,
-    collect_noise_processes, has_structural_noise_processes,
+    CollectedNoiseProcess, NoisePoint, NoiseProcessKey, NoiseProcessRoute, NoiseProcessSpectrum,
+    collect_noise_processes_at, has_structural_noise_processes,
 };
 use shaped::{ShapedRealization, ShapingRefusal};
 use table::{TableShape, tabulated_unit_train};
@@ -446,6 +446,8 @@ pub(super) struct TransientNoiseRuntime {
     /// Whether the circuit holds Verilog-A processes, so a refresh has to
     /// look for processes that become active after the operating point.
     tracks_processes: bool,
+    /// Whether a Verilog-A process can change while the bias stands still.
+    moves_at_fixed_bias: bool,
     /// Newton's own statement of when two solutions are the same bias.
     reltol: Value,
     node_abstol: Value,
@@ -663,7 +665,7 @@ impl TransientNoiseRuntime {
         plan.commit_accepted(time)
             .map_err(SimulationError::Circuit)?;
         if (self.entries.is_empty() && !self.tracks_processes)
-            || !self.bias_moved(solution, &plan.reference)
+            || !(self.moves_at_fixed_bias || self.bias_moved(solution, &plan.reference))
         {
             #[cfg(test)]
             tests::record_accepted_refresh(time, circuit);
@@ -679,7 +681,12 @@ impl TransientNoiseRuntime {
             self.apply_native(circuit, &collected.elementary, time)?;
         }
         if self.tracks_processes {
-            let processes = collect_noise_processes(circuit, solution, self.grid.fmax)?;
+            let processes = collect_noise_processes_at(
+                circuit,
+                solution,
+                self.grid.fmax,
+                NoisePoint::Accepted,
+            )?;
             self.apply_processes(circuit, solution, processes, time, abort)?;
         }
         let plan = circuit
@@ -1013,7 +1020,8 @@ impl TransientNoiseRuntime {
             })
             .map(|(_, process)| process)
             .collect();
-        let shapes = classify_processes(circuit, solution, &self.grid, &unproven, time)?;
+        let point = NoisePoint::Accepted;
+        let shapes = classify_processes(circuit, solution, &self.grid, &unproven, time, point)?;
         if let Some((process, _)) = unproven
             .iter()
             .zip(&shapes)
@@ -1031,8 +1039,13 @@ impl TransientNoiseRuntime {
             .collect();
         let shaped_processes: Vec<&CollectedNoiseProcess> =
             shaped_known.iter().map(|(_, process)| *process).collect();
-        let realized =
-            shaped::realize_shaped_processes(circuit, solution, &shaped_processes, self.grid.fmax);
+        let realized = shaped::realize_shaped_processes(
+            circuit,
+            solution,
+            &shaped_processes,
+            self.grid.fmax,
+            point,
+        );
         let mut shaped_outputs = HashMap::with_capacity(shaped_known.len());
         for ((index, process), realization) in shaped_known.iter().zip(realized) {
             let realization =
@@ -1079,7 +1092,7 @@ impl TransientNoiseRuntime {
         }
         let fresh_processes: Vec<&CollectedNoiseProcess> = fresh.iter().collect();
         let fresh_shapes =
-            classify_processes(circuit, solution, &self.grid, &fresh_processes, time)?;
+            classify_processes(circuit, solution, &self.grid, &fresh_processes, time, point)?;
         let mut added = Vec::with_capacity(fresh.len());
         for (process, shape) in fresh.iter().zip(fresh_shapes) {
             let law = process_law(process)?;
@@ -1197,13 +1210,14 @@ fn classify_processes(
     grid: &NoiseGrid,
     candidates: &[&CollectedNoiseProcess],
     time: Value,
+    point: NoisePoint,
 ) -> Result<Vec<ProcessShape>, SimulationError> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let [low, middle, _] = grid.classification_frequencies();
-    let at_low = collect_noise_processes(circuit, solution, low)?;
-    let at_middle = collect_noise_processes(circuit, solution, middle)?;
+    let at_low = collect_noise_processes_at(circuit, solution, low, point)?;
+    let at_middle = collect_noise_processes_at(circuit, solution, middle, point)?;
     let index = |processes: &[CollectedNoiseProcess]| {
         processes
             .iter()
@@ -1279,7 +1293,7 @@ fn classify_processes(
         flat.push(is_flat);
     }
     let mut realized =
-        shaped::realize_shaped_processes(circuit, solution, &shaped, grid.fmax).into_iter();
+        shaped::realize_shaped_processes(circuit, solution, &shaped, grid.fmax, point).into_iter();
     let mut shapes = Vec::with_capacity(candidates.len());
     for (candidate, is_flat) in candidates.iter().zip(flat) {
         if is_flat {
@@ -1481,13 +1495,14 @@ impl Engine {
     /// refuse the first that cannot be.
     ///
     /// The native catalog and the Verilog-A processes are both evaluated at
-    /// `solution`; a process is admitted only once its injection gains are
-    /// proven frequency-flat across the band.
+    /// `solution`, a runtime Verilog-A device at `point`; a process is admitted
+    /// only once its injection gains are proven frequency-flat across the band.
     pub(in crate::engine) fn transient_noise_render_plan(
         &self,
         circuit: &CircuitData,
         solution: &[Value],
         grid: &NoiseGrid,
+        point: NoisePoint,
     ) -> Result<TransientNoiseRenderPlan, SimulationError> {
         Self::ensure_device_noise_implemented(
             circuit,
@@ -1532,9 +1547,9 @@ impl Engine {
         let tracks_processes = has_structural_noise_processes(circuit);
         let mut processes = Vec::new();
         if tracks_processes {
-            let collected = collect_noise_processes(circuit, solution, grid.fmax)?;
+            let collected = collect_noise_processes_at(circuit, solution, grid.fmax, point)?;
             let candidates: Vec<&CollectedNoiseProcess> = collected.iter().collect();
-            let shapes = classify_processes(circuit, solution, grid, &candidates, 0.0)?;
+            let shapes = classify_processes(circuit, solution, grid, &candidates, 0.0, point)?;
             for (process, shape) in collected.into_iter().zip(shapes) {
                 let law = process_law(&process)?;
                 processes.push((process, law, shape));
@@ -1554,11 +1569,15 @@ impl Engine {
     /// Returns the run-local half that re-derives the amplitudes. A deck that
     /// asked for transient noise and has no noise mechanism at all runs as an
     /// ordinary deterministic transient, and the run log says it injected zero
-    /// sources rather than the request disappearing.
+    /// sources rather than the request disappearing. `point` is what
+    /// `solution` is: the run's operating point, or the accepted point it
+    /// resumes from.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn install_transient_device_noise(
         &self,
         circuit: &mut CircuitData,
         solution: &[Value],
+        point: NoisePoint,
         config: TransientNoiseConfig,
         tstop: Value,
         options_seed: Option<u64>,
@@ -1567,7 +1586,7 @@ impl Engine {
         let grid = NoiseGrid::resolve(&config, tstop)?;
         check_noise_abort(abort)?;
         self.prepare_conductances(circuit, ConductanceReader::Noise)?;
-        let plan = self.transient_noise_render_plan(circuit, solution, &grid)?;
+        let plan = self.transient_noise_render_plan(circuit, solution, &grid, point)?;
 
         let convergence = &self.config.convergence_config;
         let node_abstol = if convergence.voltage_abstol > 0.0 {
@@ -1586,6 +1605,10 @@ impl Engine {
             processes: Vec::new(),
             process_index: HashMap::new(),
             tracks_processes: plan.tracks_processes,
+            #[cfg(feature = "veriloga")]
+            moves_at_fixed_bias: processes::noise_moves_at_fixed_bias(circuit),
+            #[cfg(not(feature = "veriloga"))]
+            moves_at_fixed_bias: false,
             reltol: convergence.voltage_reltol,
             node_abstol,
             branch_abstol: convergence.current_abstol,

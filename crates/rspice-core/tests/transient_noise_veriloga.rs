@@ -1246,6 +1246,152 @@ endmodule
         }
     }
 
+    /// A 1 kOhm conductance beside a white source of `power` times 1e-18 A²/Hz
+    /// that reaches the branch through `gain`. `on` steps from 0 to 1 at 1 µs,
+    /// and no node of the circuit moves until the source does: a density that
+    /// starts at zero has only its own change to be followed by.
+    fn moving(statements: &str, power: &str, gain: &str) -> String {
+        format!(
+            "`include \"disciplines.vams\"\n\
+             module moving(p, n, h);\n\
+             inout p, n, h; electrical p, n, h; real g, on;\n\
+             analog begin\n\
+             @(initial_step) on = 0.0;\n\
+             @(timer(1.0e-6)) on = 1.0;\n\
+             {statements}\n\
+             I(p, n) <+ V(p, n)/1000.0 + {gain}*white_noise(1e-18*{power}, \"w\");\n\
+             end\nendmodule\n"
+        )
+    }
+
+    fn run_moving(statements: &str, power: &str, gain: &str, noise: &str) -> TransientResult {
+        let module = ModelFile::new("moving", &moving(statements, power, gain));
+        let deck = format!(
+            "* noise that moves on its own\n\
+             x1 p 0 h moving\n\
+             rh h 0 1k\n\
+             .va \"{}\" moving\n\
+             .tran 1n 3u {noise}\n\
+             .end\n",
+            module.deck_path()
+        );
+        run(&deck, 3.0e-6, 1.0e-9)
+    }
+
+    const MOVING_NOISE: &str = "NOISEFMAX=500meg NOISESEED=7";
+
+    /// The linear ramp from 0 at 1 µs to 1 at 2 µs.
+    fn ramp(time: f64) -> f64 {
+        ((time - 1.0e-6) / 1.0e-6).clamp(0.0, 1.0)
+    }
+
+    /// A noise density or gain that reads an operator with history follows the
+    /// output the operator has reached, also while every node stands still.
+    ///
+    /// The seed fixes the unit samples, so each held sample is the sample of
+    /// the same source at a constant density times `g` (a gain) or `√g` (a
+    /// power), `g` the operator's closed-form output. The amplitude of a hold
+    /// interval is the one of the accepted point that opens it, and an event or
+    /// a delayed step falls between two accepted points at most one interval
+    /// apart, so `g` lies between its values two intervals before the boundary
+    /// and one after it. Every `g` here is monotone.
+    #[test]
+    fn noise_follows_the_output_an_operator_has_reached() {
+        let reference = held_samples(&run_moving("", "1.0", "1.0", MOVING_NOISE), "p", NT);
+        let step = |at: f64| move |time: f64| f64::from(time >= at);
+        let settling = |time: f64| 1.0 - (-(time - 1.0e-6).max(0.0) / 1.0e-7).exp();
+        // The first sample after the event at 1.05 µs, then every 100 ns:
+        // y = (x + y)/2, which the output reaches along a ramp of 1 ns.
+        let sampled = |time: f64| {
+            let periods = (time - 1.05e-6) / 1.0e-7 + 1.0;
+            let samples = periods.floor().max(0.0);
+            let before = 1.0 - 0.5_f64.powf((samples - 1.0).max(0.0));
+            let after = 1.0 - 0.5_f64.powf(samples);
+            before + (after - before) * ((periods - samples) * 100.0).min(1.0)
+        };
+        type Law<'a> = &'a dyn Fn(f64) -> f64;
+        let cases: [(&str, &str, &str, Law<'_>); 9] = [
+            (
+                "transition",
+                "g = transition(on, 0.0, 1.0e-6, 1.0e-6);",
+                "g",
+                &ramp,
+            ),
+            (
+                "transition in the call",
+                "",
+                "transition(on, 0.0, 1.0e-6, 1.0e-6)",
+                &ramp,
+            ),
+            ("slew", "g = slew(on, 1.0e6, -1.0e6);", "g", &ramp),
+            ("slew in the call", "", "slew(on, 1.0e6, -1.0e6)", &ramp),
+            ("absdelay", "g = absdelay(on, 0.5e-6);", "g", &step(1.5e-6)),
+            (
+                "laplace_nd",
+                "g = laplace_nd(on, '{1.0}, '{1.0, 1.0e-7});",
+                "g",
+                &settling,
+            ),
+            (
+                "zi_nd",
+                "g = zi_nd(on, '{0.5}, '{1.0, -0.5}, 1.0e-7, 1.0e-9, 5.0e-8);",
+                "g",
+                &sampled,
+            ),
+            ("an event-controlled variable", "", "on", &step(1.0e-6)),
+            ("the time", "", "($abstime/3.0e-6)", &|time: f64| {
+                time / 3.0e-6
+            }),
+        ];
+        for (label, statements, operator, law) in cases {
+            for (power, gain) in [(operator, "1.0"), ("1.0", operator)] {
+                let label = format!(
+                    "{label} in the {}",
+                    if gain == "1.0" { "power" } else { "gain" }
+                );
+                let result = run_moving(statements, power, gain, MOVING_NOISE);
+                let moving = held_samples(&result, "p", NT);
+                for (&boundary, &unit) in reference.iter().filter(|(boundary, _)| **boundary > 1) {
+                    let time = boundary as f64 * NT;
+                    let bound = |time: f64| {
+                        let g = law(time.max(0.0));
+                        unit.abs() * if gain == "1.0" { g.sqrt() } else { g }
+                    };
+                    // A thousandth of an interval more, for the rounding of the
+                    // times, which `√g` magnifies where `g` starts from zero.
+                    let (low, high) = (bound(time - 2.001 * NT), bound(time + 1.001 * NT));
+                    let value = moving[&boundary] * unit.signum();
+                    // The solve is linear: a few units of the last place.
+                    let rounding = 1.0e-12 * unit.abs();
+                    assert!(
+                        (low - rounding..=high + rounding).contains(&value),
+                        "{label} at {time:e} s: {value:e} V is outside [{low:e}, {high:e}] V"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Measuring a density reads the operators it depends on and advances none:
+    /// a `transition` the noise reads has the same output with the noise on as
+    /// with it off, which is its closed form at every accepted point.
+    #[test]
+    fn a_transition_has_one_waveform_whether_the_noise_that_reads_it_is_on_or_off() {
+        let statements = "g = transition(on, 0.0, 1.0e-6, 1.0e-6); V(h) <+ g;";
+        for noise in ["", MOVING_NOISE] {
+            let result = run_moving(statements, "g", "1.0", noise);
+            let waveform = result.try_voltage_waveform_named("h").unwrap();
+            assert!(result.time.len() > 1000);
+            for (&time, &value) in result.time.iter().zip(waveform) {
+                assert!(
+                    (value - ramp(time)).abs() <= 1.0e-9,
+                    "noise '{noise}' at {time:e} s: {value:e} against {:e}",
+                    ramp(time)
+                );
+            }
+        }
+    }
+
     #[test]
     fn absdelay_tracks_bias_refresh_without_restarting_the_history() {
         let file = ModelFile::new(
@@ -1332,6 +1478,50 @@ endmodule
             &Netlist::parse(&deck).unwrap(),
             &["p", "q", "r", "phi", "lp"],
         );
+    }
+
+    /// A run resumed while a `transition`, a `slew` and an `absdelay` are part
+    /// of the way through injects the noise the uninterrupted run does, from an
+    /// analog module and from one with a digital part.
+    #[test]
+    fn a_checkpoint_resumes_noise_that_reads_the_output_an_operator_has_reached() {
+        let body = "real on, g;\n\
+             analog begin\n\
+             @(initial_step) on = 0.0;\n\
+             @(timer(2n)) on = 1.0;\n\
+             I(p, n) <+ V(p, n)\n\
+             + white_noise(1e-18*(1.0 + transition(on, 0.0, 20n, 20n)), \"a\");\n\
+             I(q, n) <+ V(q, n)\n\
+             + (1.0 + slew(on, 5.0e7, -5.0e7))*white_noise(1e-18, \"b\");\n\
+             g = absdelay(slew(on, 5.0e7, -5.0e7), 1n);\n\
+             I(r, n) <+ V(r, n) + white_noise(1e-18*(1.0 + g), \"c\");\n\
+             end\nendmodule\n";
+        let analog = ModelFile::new(
+            "partway",
+            &format!(
+                "`include \"disciplines.vams\"\n\
+                 module partway(p, q, r, n);\n\
+                 inout p, q, r, n; electrical p, q, r, n; {body}"
+            ),
+        );
+        let mixed = ModelFile::new(
+            "partway_mixed",
+            &format!(
+                "`include \"disciplines.vams\"\n`timescale 1ns/1ps\n\
+                 module partway_mixed(p, q, r, n);\n\
+                 inout p, q, r, n; electrical p, q, r, n; reg clock;\n\
+                 initial clock = 1'b0;\n\
+                 always #3 clock = ~clock;\n{body}"
+            ),
+        );
+        for (module, file) in [("partway", &analog), ("partway_mixed", &mixed)] {
+            let deck = format!(
+                "resumed noise\nx1 p q r 0 {module}\n.va \"{}\" {module}\n\
+                 .tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+                file.deck_path()
+            );
+            assert_noise_checkpoint(&Netlist::parse(&deck).unwrap(), &["p", "q", "r"]);
+        }
     }
 
     #[test]

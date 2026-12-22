@@ -23,7 +23,7 @@ use super::bjt::{NativeNoiseWaveform, sampled_noise_sources};
 use super::*;
 use crate::engine::UnsupportedCapabilityError;
 use crate::engine::transient::device_noise::processes::{
-    CollectedNoiseProcess, NoiseOrbitSample, NoiseProcessKey, NoiseProcessSpectrum,
+    CollectedNoiseProcess, NoiseOrbitSample, NoisePoint, NoiseProcessKey, NoiseProcessSpectrum,
     collect_noise_processes_on_orbit, has_structural_noise_processes,
 };
 use rspice_veriloga_runtime::GeneratedPeriodicFrame;
@@ -375,6 +375,7 @@ impl<'a> VerilogANoiseSampler<'a> {
             #[cfg(feature = "veriloga-builtins-base")]
             instances: &self.generated.instances,
             frames: &self.generated.frames,
+            point: NoisePoint::Settled,
         };
         let processes = collect_noise_processes_on_orbit(self.circuit, solution, frequency, orbit)?;
         let shifted =

@@ -179,7 +179,7 @@ pub(crate) fn execute_zi_state_derivative(
         .zi_filters
         .get_mut(filter_id)
         .ok_or(VmError::InvalidInstruction("missing zi filter"))?;
-    if !context.evaluation_mode.dynamic_operators_enabled() {
+    if !context.evaluation_mode.dynamic_operators_enabled() && context.small_signal_tape.is_none() {
         return observe_zi_state(filter, layout, operands, context.time, true);
     }
     if !filter.definition_is_frozen() {
@@ -1804,11 +1804,9 @@ impl<'a> Vm<'a> {
                             "last_crossing evaluation failed: {error}"
                         ))
                     })?;
-                self.stack.push(if self.context.analysis_type == 2 {
-                    crossing_time
-                } else {
-                    -1.0
-                });
+                let observed = self.context.analysis_type == 2
+                    || !self.context.evaluation_mode.dynamic_operators_enabled();
+                self.stack.push(if observed { crossing_time } else { -1.0 });
             }
 
             // WhiteNoise: white noise source

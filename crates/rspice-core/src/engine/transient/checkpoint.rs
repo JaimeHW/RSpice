@@ -6767,6 +6767,41 @@ impl TransientCheckpoint {
         Ok(())
     }
 
+    /// Run `measure` on `circuit` with its runtime Verilog-A devices in the
+    /// states this checkpoint captured, then give the circuit its own back.
+    ///
+    /// A resumed run measures its noise before [`Self::inject`], which has to
+    /// be the last writer of device state, and that noise reads the output each
+    /// operator had reached.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn with_veriloga_states<T>(
+        &self,
+        circuit: &mut CircuitData,
+        measure: impl FnOnce(&mut CircuitData) -> T,
+    ) -> Result<T, String> {
+        let devices = circuit
+            .veriloga_devices
+            .at_checkpoint(&self.runtime_veriloga_instance_states)?;
+        let measures_hosts = circuit
+            .mixed_signal_hosts
+            .iter()
+            .any(|host| host.analog_device().has_grouped_noise_processes());
+        let hosts = match &self.mixed_runtime_image {
+            Some(image) if measures_hosts => {
+                Some(image.measured_hosts(&circuit.mixed_signal_hosts)?)
+            }
+            _ => None,
+        };
+        let devices = std::mem::replace(&mut circuit.veriloga_devices, devices);
+        let hosts = hosts.map(|hosts| std::mem::replace(&mut circuit.mixed_signal_hosts, hosts));
+        let measured = measure(circuit);
+        circuit.veriloga_devices = devices;
+        if let Some(hosts) = hosts {
+            circuit.mixed_signal_hosts = hosts;
+        }
+        Ok(measured)
+    }
+
     /// Restore accepted-solution LTE reference history for a resumed run.
     pub(crate) fn restore_lte_references(
         &self,

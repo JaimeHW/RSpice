@@ -307,6 +307,22 @@ impl MixedCircuitCheckpoint {
         serde_json::from_slice(bytes).map_err(|error| error.to_string())
     }
 
+    /// Copies of `hosts` to measure in the analog states this image captured.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn measured_hosts(
+        &self,
+        hosts: &[MixedSignalHost],
+    ) -> Result<Vec<MixedSignalHost>, String> {
+        if self.participants.len() != hosts.len() {
+            return Err("mixed checkpoint participant count differs from circuit".into());
+        }
+        hosts
+            .iter()
+            .zip(&self.participants)
+            .map(|(host, image)| host.measured_at_checkpoint(image))
+            .collect()
+    }
+
     pub(crate) fn restore(
         &self,
         circuit: &CircuitData,

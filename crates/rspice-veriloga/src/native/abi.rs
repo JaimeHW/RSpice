@@ -2389,7 +2389,7 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
     }
     let operands = unsafe { std::slice::from_raw_parts(operands, operand_count) };
     let filters = unsafe { std::slice::from_raw_parts_mut(ctx.zi_filters, ctx.zi_filters_len) };
-    if ctx.static_dae_probe != 0 {
+    if ctx.static_dae_probe != 0 && ctx.small_signal_tape.is_null() {
         return match crate::vm::observe_zi_state(
             &filters[filter_id],
             layout,
@@ -4100,7 +4100,7 @@ pub unsafe extern "C" fn rspice_last_crossing_state_native(
                 return -1.0;
             }
         };
-    if ctx.analysis_type == 2 {
+    if ctx.analysis_type == 2 || ctx.static_dae_probe != 0 {
         crossing_time
     } else {
         -1.0

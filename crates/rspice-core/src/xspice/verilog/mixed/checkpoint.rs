@@ -483,6 +483,41 @@ impl MixedSignalHost {
         Ok(image)
     }
 
+    /// The state `image` captured of the analog half, checked against this
+    /// module's.
+    fn analog_checkpoint(
+        &self,
+        image: &ParticipantCheckpoint,
+    ) -> Result<VerilogADeviceCheckpoint, String> {
+        let [instance, model, source, shape] = &image.analog_identity;
+        let analog = VerilogADeviceCheckpoint::from_words(
+            instance.as_str().into(),
+            model.as_str().into(),
+            source.as_str().into(),
+            shape.as_str().into(),
+            &image.analog,
+        )?;
+        self.analog
+            .validate_checkpoint_state(&analog)
+            .map_err(|e| e.to_string())?;
+        Ok(analog)
+    }
+
+    /// A copy whose analog half is in the state `image` captured, to measure
+    /// it there. The copy's digital half is this module's, and the files the
+    /// image names are left alone.
+    pub(crate) fn measured_at_checkpoint(
+        &self,
+        image: &ParticipantCheckpoint,
+    ) -> Result<Self, String> {
+        let analog = self.analog_checkpoint(image)?;
+        let mut copy = self.clone();
+        copy.analog
+            .make_mut()
+            .apply_validated_checkpoint_state(&analog);
+        Ok(copy)
+    }
+
     /// Validate and construct without modifying either the receiving participant
     /// or the coordinator. The outer circuit must also authenticate its complete
     /// solver topology, temperature/configuration and source include identities.
@@ -515,17 +550,7 @@ impl MixedSignalHost {
             return Err("participant checkpoint accepted tick differs".into());
         }
         let inputs = image.inputs.restore(time)?;
-        let [instance, model, source, shape] = &image.analog_identity;
-        let analog = VerilogADeviceCheckpoint::from_words(
-            instance.as_str().into(),
-            model.as_str().into(),
-            source.as_str().into(),
-            shape.as_str().into(),
-            &image.analog,
-        )?;
-        self.analog
-            .validate_checkpoint_state(&analog)
-            .map_err(|e| e.to_string())?;
+        let analog = self.analog_checkpoint(image)?;
         if analog.accepted.time != time {
             return Err("analog and participant accepted times differ".into());
         }

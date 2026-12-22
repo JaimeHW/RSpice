@@ -44,7 +44,7 @@
 //! sample count's.
 
 use super::processes::{
-    CollectedNoiseProcess, NoiseProcessRoute, ProcessRealization, RealizationFailure,
+    CollectedNoiseProcess, NoisePoint, NoiseProcessRoute, ProcessRealization, RealizationFailure,
     ShapingDescriptor, ShapingEntry, ShapingIndex, runtime_noise_realizations,
 };
 use crate::circuit::device_noise::{ShapedOutput, ShapedStep};
@@ -87,13 +87,14 @@ impl From<RealizationFailure> for ShapingRefusal {
 
 /// The realization of every shaped process among `shaped`, in order.
 ///
-/// `shaped` were evaluated at `frequency`; each realization is checked to
-/// reproduce those gains before it is used.
+/// `shaped` were evaluated at `frequency` and `point`; each realization is
+/// checked to reproduce those gains before it is used.
 pub(super) fn realize_shaped_processes(
     circuit: &CircuitData,
     solution: &[Value],
     shaped: &[&CollectedNoiseProcess],
     frequency: Value,
+    point: NoisePoint,
 ) -> Vec<Result<ShapedRealization, ShapingRefusal>> {
     type Realized = Result<Vec<ProcessRealization>, ShapingRefusal>;
     let mut by_instance: std::collections::HashMap<(NoiseProcessRoute, &str), Realized> =
@@ -109,7 +110,8 @@ pub(super) fn realize_shaped_processes(
                     let realized = by_instance
                         .entry((route, process.instance.as_str()))
                         .or_insert_with(|| {
-                            runtime_noise_realizations(circuit, solution, route, &process.instance)
+                            let instance = &process.instance;
+                            runtime_noise_realizations(circuit, solution, route, instance, point)
                                 .map_err(ShapingRefusal::from)
                         });
                     let realized = realized.as_ref().map_err(Clone::clone)?;
@@ -557,8 +559,13 @@ mod tests {
             ])
         };
         let (reference, other) = (5.0e8, 2.0e6);
-        let realized =
-            realize_shaped_processes(&CircuitData::new(), &[], &[&at(reference)], reference);
+        let realized = realize_shaped_processes(
+            &CircuitData::new(),
+            &[],
+            &[&at(reference)],
+            reference,
+            NoisePoint::Settled,
+        );
         let [Ok(ShapedRealization::Rational(descriptor))] = realized.as_slice() else {
             panic!("expected one rational first-order gain, got {realized:?}");
         };

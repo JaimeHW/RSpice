@@ -495,6 +495,20 @@ impl VerilogADevices {
         Ok(())
     }
 
+    /// A copy of these devices in the states a checkpoint captured, to measure
+    /// them there. The files the checkpoint names are left alone.
+    pub(crate) fn at_checkpoint(
+        &self,
+        states: &[VerilogADeviceCheckpoint],
+    ) -> Result<Self, String> {
+        self.validate_checkpoint_states(states)?;
+        let mut copy = self.clone();
+        for (device, state) in copy.devices.edit().iter_mut().zip(states) {
+            device.apply_validated_checkpoint_state(state);
+        }
+        Ok(copy)
+    }
+
     pub(crate) fn restore_checkpoint_states(
         &mut self,
         states: &[VerilogADeviceCheckpoint],

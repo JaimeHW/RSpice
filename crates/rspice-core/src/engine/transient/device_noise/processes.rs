@@ -145,9 +145,8 @@ impl CollectedNoiseProcess {
 /// The collector measures a module's noise with each of those at its
 /// operating-point value, where a `ddt` is zero and an integral has not
 /// started, so the noise would never follow it. A `transition`, a `slew`, an
-/// `absdelay` or a `laplace_*` filter in a gain is part of the shaping the
-/// injection realizes, and one in a power is refused where the noise is
-/// measured.
+/// `absdelay`, a `laplace_*` or a `zi_*` filter reads the output it has reached
+/// at each accepted point ([`NoisePoint::Accepted`]).
 #[cfg(feature = "veriloga")]
 pub(in crate::engine) fn refuse_noise_that_reads_held_operators(
     circuit: &CircuitData,
@@ -184,6 +183,18 @@ pub(in crate::engine) fn refuse_noise_that_reads_held_operators(
         .into());
     }
     Ok(())
+}
+
+/// Whether a runtime module's noise can change while every node of the circuit
+/// stands still.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn noise_moves_at_fixed_bias(circuit: &CircuitData) -> bool {
+    let mixed = circuit.mixed_signal_hosts.iter();
+    circuit
+        .veriloga_devices()
+        .iter()
+        .chain(mixed.map(|host| host.analog_device()))
+        .any(|device| device.noise_moves_at_fixed_bias())
 }
 
 /// Whether the circuit holds any device whose noise this collector walks,
@@ -223,6 +234,18 @@ pub(in crate::engine) fn has_structural_noise_processes(circuit: &CircuitData) -
     false
 }
 
+/// Where a runtime Verilog-A device's noise is measured, which decides what an
+/// operator with history reads there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) enum NoisePoint {
+    /// An operating point, where every such operator has settled.
+    #[default]
+    Settled,
+    /// The point a transient last accepted, where each reads the output it has
+    /// reached.
+    Accepted,
+}
+
 /// What a periodic orbit's sampler holds of the circuit's Verilog-A devices,
 /// each slice in the circuit's order (empty, or `None` at a device, where it
 /// holds nothing of it).
@@ -236,7 +259,8 @@ pub(in crate::engine) fn has_structural_noise_processes(circuit: &CircuitData) -
 /// `@(initial_step)` block) holds in it the value every sample reads, where
 /// the circuit's own instance, which no analysis has stepped, holds none.
 /// `frames` gives the frame that supplies the device's carried operator
-/// sites' outputs at the sample, for a device that carries any.
+/// sites' outputs at the sample, for a device that carries any. `point` is
+/// where a runtime device is measured when `runtime` does not give its noise.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(not(feature = "veriloga-builtins-base"), allow(dead_code))]
 pub(in crate::engine) struct NoiseOrbitSample<'a> {
@@ -247,6 +271,8 @@ pub(in crate::engine) struct NoiseOrbitSample<'a> {
     pub(in crate::engine) instances:
         &'a [Option<crate::device::veriloga_builtins::BuiltinVerilogAInstance>],
     pub(in crate::engine) frames: &'a [Option<rspice_veriloga_runtime::GeneratedPeriodicFrame>],
+    #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+    pub(in crate::engine) point: NoisePoint,
 }
 
 /// Every active noise process of the circuit at `solution`, with its gains
@@ -262,7 +288,21 @@ pub(in crate::engine) fn collect_noise_processes(
     solution: &[Value],
     frequency: Value,
 ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
-    collect_noise_processes_on_orbit(circuit, solution, frequency, NoiseOrbitSample::default())
+    collect_noise_processes_at(circuit, solution, frequency, NoisePoint::Settled)
+}
+
+/// [`collect_noise_processes`] with every runtime device measured at `point`.
+pub(in crate::engine) fn collect_noise_processes_at(
+    circuit: &CircuitData,
+    solution: &[Value],
+    frequency: Value,
+    point: NoisePoint,
+) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
+    let sample = NoiseOrbitSample {
+        point,
+        ..NoiseOrbitSample::default()
+    };
+    collect_noise_processes_on_orbit(circuit, solution, frequency, sample)
 }
 
 /// [`collect_noise_processes`] at one sample of a periodic orbit, each
@@ -287,7 +327,8 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
                     if !device.has_grouped_noise_processes() {
                         return Ok(None);
                     }
-                    measure_runtime_device(device, device.name.as_str(), solution, frequency)
+                    let instance = device.name.as_str();
+                    measure_runtime_device(device, instance, solution, frequency, orbit.point)
                         .map(Some)
                 })?;
                 &kept
@@ -324,7 +365,8 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
             if !host_carries_processes(device) {
                 return Ok(None);
             }
-            measure_runtime_device(device, host.instance_name(), solution, frequency).map(Some)
+            let instance = host.instance_name();
+            measure_runtime_device(device, instance, solution, frequency, orbit.point).map(Some)
         })?;
         if let Some(Some(noise)) = measured.first() {
             collect_runtime_device(
@@ -405,8 +447,8 @@ pub(in crate::engine) struct ProcessRealization {
 /// injection endpoints.
 ///
 /// The processes and their injections are those
-/// [`collect_noise_processes`] reports for the same instance and bias, in
-/// the same order. Generated devices have no descriptor evaluator: their
+/// [`collect_noise_processes_at`] reports for the same instance, bias and
+/// `point`, in the same order. Generated devices have no descriptor evaluator: their
 /// gains are `real + jω·reactive` by construction, which the caller
 /// realizes from the gains themselves.
 pub(in crate::engine) fn runtime_noise_realizations(
@@ -414,6 +456,7 @@ pub(in crate::engine) fn runtime_noise_realizations(
     solution: &[Value],
     route: NoiseProcessRoute,
     instance: &str,
+    point: NoisePoint,
 ) -> Result<Vec<ProcessRealization>, RealizationFailure> {
     #[cfg(feature = "veriloga")]
     {
@@ -434,11 +477,11 @@ pub(in crate::engine) fn runtime_noise_realizations(
                 "no runtime Verilog-A instance '{instance}' carries its noise processes"
             )));
         };
-        realize_runtime_device(device, instance, solution)
+        realize_runtime_device(device, instance, solution, point)
     }
     #[cfg(not(feature = "veriloga"))]
     {
-        let _ = (circuit, solution, route);
+        let _ = (circuit, solution, route, point);
         Err(RealizationFailure::Failed(format!(
             "instance '{instance}' needs the Verilog-A runtime to realize its noise shaping"
         )))
@@ -450,16 +493,12 @@ fn realize_runtime_device(
     device: &rspice_veriloga::device::VerilogADevice,
     instance: &str,
     solution: &[Value],
+    point: NoisePoint,
 ) -> Result<Vec<ProcessRealization>, RealizationFailure> {
     use super::shaped::ShapedRealization;
     use rspice_veriloga::vm::{DescriptorIndex, TransientNoiseTransfer, VmError};
 
-    let mut probe = device.clone();
-    probe.try_prepare_transient_noise_probe().map_err(|err| {
-        RealizationFailure::Failed(format!(
-            "Verilog-A device '{instance}' noise analysis setup failed: {err}"
-        ))
-    })?;
+    let mut probe = runtime_probe(device, instance, point).map_err(RealizationFailure::Failed)?;
     crate::device::veriloga::record_small_signal();
     let realizations = probe
         .try_transient_noise_process_realizations(solution)
@@ -525,23 +564,35 @@ fn measure_runtime_device(
     instance: &str,
     solution: &[Value],
     frequency: Value,
+    point: NoisePoint,
 ) -> Result<rspice_veriloga::small_signal::SmallSignalNoise, SimulationError> {
-    let mut probe = prepared_runtime_probe(device, instance)?;
+    let mut probe = runtime_probe(device, instance, point).map_err(SimulationError::Circuit)?;
     measure_prepared_runtime_device(&mut probe, instance, solution, frequency)
 }
 
-/// A copy of `device` set up to measure its noise.
+/// A copy of `device` set up to measure its noise at an operating point.
 #[cfg(feature = "veriloga")]
 pub(in crate::engine) fn prepared_runtime_probe(
     device: &rspice_veriloga::device::VerilogADevice,
     instance: &str,
 ) -> Result<rspice_veriloga::device::VerilogADevice, SimulationError> {
+    runtime_probe(device, instance, NoisePoint::Settled).map_err(SimulationError::Circuit)
+}
+
+/// A copy of `device` set up to measure its noise at `point`. The measurement
+/// reads the device's operators on the copy alone.
+#[cfg(feature = "veriloga")]
+fn runtime_probe(
+    device: &rspice_veriloga::device::VerilogADevice,
+    instance: &str,
+    point: NoisePoint,
+) -> Result<rspice_veriloga::device::VerilogADevice, String> {
     let mut probe = device.clone();
-    probe.try_prepare_transient_noise_probe().map_err(|err| {
-        SimulationError::Circuit(format!(
-            "Verilog-A device '{instance}' noise analysis setup failed: {err}"
-        ))
-    })?;
+    match point {
+        NoisePoint::Settled => probe.try_prepare_transient_noise_probe(),
+        NoisePoint::Accepted => probe.try_prepare_accepted_noise_probe(),
+    }
+    .map_err(|err| format!("Verilog-A device '{instance}' noise analysis setup failed: {err}"))?;
     Ok(probe)
 }
 

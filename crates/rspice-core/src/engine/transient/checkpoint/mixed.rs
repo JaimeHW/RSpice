@@ -40,6 +40,17 @@ impl Image {
         Ok(())
     }
 
+    /// Copies of `hosts` to measure in the analog states this image captured.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn measured_hosts(
+        &self,
+        hosts: &[crate::xspice::verilog::MixedSignalHost],
+    ) -> Result<Vec<crate::xspice::verilog::MixedSignalHost>, String> {
+        let limits = crate::circuit::mixed_checkpoint::MixedCheckpointLimits::default();
+        crate::circuit::mixed_checkpoint::MixedCircuitCheckpoint::decode(self.0.as_bytes(), limits)?
+            .measured_hosts(hosts)
+    }
+
     pub(super) fn prepare(
         &self,
         circuit: &CircuitData,
