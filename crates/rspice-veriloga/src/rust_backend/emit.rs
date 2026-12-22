@@ -134,6 +134,9 @@ pub struct EmitBindings {
     pub ddt_derivative: String,
     /// Dense generated state slots keyed by source operator id.
     pub ddt_slots: HashMap<crate::canonical_ir::ExprId, usize>,
+    /// Where the load records each derivative of a `ddt` site's operand, by
+    /// source operator id and derivative lane; empty outside a load.
+    pub charge_places: HashMap<crate::canonical_ir::ExprId, HashMap<u32, usize>>,
     /// The `ddt` sites a periodic solver carries as unknowns of its own,
     /// keyed by source operator id, to their index among the carried sites.
     /// Each evaluates at the output the context's periodic frame supplies,
@@ -209,6 +212,7 @@ impl Default for EmitBindings {
             ddt: "ddt".into(),
             ddt_derivative: "ddt_derivative".into(),
             ddt_slots: HashMap::new(),
+            charge_places: HashMap::new(),
             periodic_ddt: HashMap::new(),
             periodic_idt: HashMap::new(),
             idt: "idt".into(),
@@ -2268,10 +2272,17 @@ impl<'a> Emitter<'a> {
                 let lanes = self.function.lanes_of(value);
                 let width = lanes.map_or(1, <[u32]>::len);
                 let periodic = bindings.periodic_ddt.get(operator);
+                let recorded = bindings.charge_places.get(operator);
+                let place = |lane: &u32| recorded.and_then(|places| places.get(lane)).copied();
                 if width == 1 {
                     let primal = self.numeric_operand(*primal);
                     let input = self.lane_element(*input_derivative, 0);
-                    let ordinary = format!("{}({slot},{primal},{input})", bindings.ddt_derivative);
+                    let ordinary = match lanes.and_then(<[u32]>::first).and_then(place) {
+                        Some(place) => {
+                            format!("ddt_recorded_derivative({slot},{place},{primal},{input})")
+                        }
+                        None => format!("{}({slot},{primal},{input})", bindings.ddt_derivative),
+                    };
                     match periodic {
                         Some(site) => format!(
                             "match ctx.periodic_frame() {{ Some(periodic_frame) => \
@@ -2283,8 +2294,20 @@ impl<'a> Emitter<'a> {
                 } else {
                     let primal = self.numeric_operand(*primal);
                     let input = self.operand(*input_derivative);
-                    let ordinary =
-                        format!("{}({slot},{primal},({input})[i])", bindings.ddt_derivative);
+                    let places: Option<Vec<String>> = lanes
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|lane| place(lane).map(|place| place.to_string()))
+                        .collect();
+                    let ordinary = match places {
+                        Some(places) => format!(
+                            "ddt_recorded_derivative({slot},[{}][i],{primal},({input})[i])",
+                            places.join(", ")
+                        ),
+                        None => {
+                            format!("{}({slot},{primal},({input})[i])", bindings.ddt_derivative)
+                        }
+                    };
                     let element = match periodic {
                         Some(site) => format!(
                             "match ctx.periodic_frame() {{ Some(periodic_frame) => \

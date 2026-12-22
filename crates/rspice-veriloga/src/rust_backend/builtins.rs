@@ -3794,6 +3794,40 @@ fn write_registry(
     }
     out.push_str("    }\n");
     out.push('\n');
+    out.push_str(
+        "    pub fn charge_balance_mut(&mut self) -> Option<&mut super::ChargeBalance> {\n",
+    );
+    if devices.is_empty() {
+        out.push_str("        let _ = self;\n        None\n");
+    } else {
+        out.push_str("        match self {\n");
+        for (index, feature) in feature_names.iter().enumerate() {
+            writeln!(
+                out,
+                "            #[cfg(feature = {feature:?})]\n            Self::Device{index}(device) => device.charge_balance_mut(),"
+            )?;
+        }
+        out.push_str("            Self::__NonExhaustive(value) => match *value {},\n");
+        out.push_str("        }\n");
+    }
+    out.push_str("    }\n");
+    out.push('\n');
+    out.push_str("    pub fn settle_solved_charges(&mut self) {\n");
+    if devices.is_empty() {
+        out.push_str("        let _ = self;\n");
+    } else {
+        out.push_str("        match self {\n");
+        for (index, feature) in feature_names.iter().enumerate() {
+            writeln!(
+                out,
+                "            #[cfg(feature = {feature:?})]\n            Self::Device{index}(device) => device.settle_solved_charges(),"
+            )?;
+        }
+        out.push_str("            Self::__NonExhaustive(value) => match *value {},\n");
+        out.push_str("        }\n");
+    }
+    out.push_str("    }\n");
+    out.push('\n');
     out.push_str("    pub fn apply_validated_advance_state(&mut self) {\n");
     if devices.is_empty() {
         out.push_str("        let _ = self;\n");

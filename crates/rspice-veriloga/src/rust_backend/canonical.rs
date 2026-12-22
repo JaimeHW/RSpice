@@ -53,14 +53,16 @@
 //! produce explicit diagnostics. Timestep and discontinuity controls retain
 //! their trial and accepted state in the generated device contract.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod filters;
+mod kept_charges;
 use super::harmonic_balance;
 use crate::canonical_ir::charge::recover_stored_charges;
 pub(crate) use crate::canonical_ir::charge::{stored_charges, values_reaching_a_ddt};
 use filters::FilterPlan;
+use kept_charges::KeptCharges;
 
 use crate::canonical_ir::ad::{DifferentiationError, differentiate_with_control_for_roots};
 use crate::canonical_ir::cfg::{
@@ -1009,6 +1011,7 @@ struct ModelPlan {
     stages: Vec<Stage>,
     slots: usize,
     node_count: usize,
+    branch_count: usize,
     /// Physical-branch target and orientation per source equation.
     branch_equations: Vec<Option<BranchEquationPlan>>,
     /// Stable source-order groups of equations on the same source branch.
@@ -1080,6 +1083,16 @@ struct RowIntegral {
     target: RowTarget,
     /// The equations whose charge lands on the row, each with its sign there.
     terms: Vec<(usize, i8)>,
+}
+
+/// The outputs an integrated row sums, each with its sign there.
+#[derive(Default)]
+struct RowTerms {
+    charge: Vec<(i8, usize)>,
+    /// The charge's derivatives, by unknown.
+    columns: BTreeMap<usize, Vec<(i8, usize)>>,
+    /// What a `$limit` displaced of it.
+    correction: Vec<(i8, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2120,6 +2133,7 @@ impl ModelPlan {
             stages,
             slots,
             node_count: artifact.mir.nodes.len(),
+            branch_count: artifact.mir.branch_unknowns.len(),
             branch_equations,
             source_branch_groups,
             activation_positions,
@@ -3062,6 +3076,46 @@ impl Stamps {
 }
 
 impl ModelPlan {
+    /// The function the Newton load runs: the Newton stage of a split body.
+    fn newton_function(&self) -> &CfgFunction {
+        self.stages
+            .iter()
+            .find(|stage| stage.class == InvalidationClass::Newton)
+            .map_or(&self.function, |stage| &stage.function)
+    }
+
+    /// The bindings of the Newton load, which records the derivatives of the
+    /// charges it integrates.
+    fn newton_bindings(&self) -> EmitBindings {
+        EmitBindings {
+            charge_places: self.kept_charges().sites,
+            ..self.emit_bindings()
+        }
+    }
+
+    fn kept_charges(&self) -> KeptCharges {
+        let displacement = self.unknown_count();
+        let rows = self
+            .row_integrals
+            .iter()
+            .enumerate()
+            .flat_map(|(index, row)| {
+                let slot = self.row_slot(index);
+                let terms = self.row_terms(row);
+                let correction = (!terms.correction.is_empty()).then_some(displacement);
+                terms
+                    .columns
+                    .into_keys()
+                    .chain(correction)
+                    .map(move |unknown| (slot, unknown))
+            });
+        KeptCharges::plan(self.newton_function(), &self.ddt_slots, rows)
+    }
+
+    fn unknown_count(&self) -> usize {
+        self.node_count + self.branch_count
+    }
+
     fn emit_bindings(&self) -> EmitBindings {
         EmitBindings {
             ddt_slots: self.ddt_slots.clone(),
@@ -3836,6 +3890,18 @@ impl ModelPlan {
             false,
             !self.row_integrals.is_empty(),
         )?;
+        let kept = self.kept_charges();
+        if kept.site_places > 0 {
+            let _ = writeln!(
+                out,
+                "        let site_charge_partials: [std::cell::Cell<f64>; {}] = std::array::from_fn(|_| std::cell::Cell::new(0.0));\n\
+                 \x20       let ddt_recorded_derivative = |slot: usize, place: usize, primal: f64, input: f64| -> f64 {{\n\
+                 \x20           site_charge_partials[place].set(input);\n\
+                 \x20           ddt_derivative(slot, primal, input)\n\
+                 \x20       }};",
+                kept.site_places
+            );
+        }
         out.push_str(&indent(&body, 2));
         let outputs_method = self.emit_operating_point_outputs(artifact, newton, &values, out)?;
 
@@ -3892,6 +3958,7 @@ impl ModelPlan {
             )?;
         }
         self.emit_row_integrals(&values, out);
+        self.emit_charge_record(&kept, out);
 
         // The charge and its derivatives were computed here whether or not
         // anything asked for them, so this is where they are kept.
@@ -4505,7 +4572,7 @@ impl ModelPlan {
         control: &dyn PipelineControl,
     ) -> Result<(String, Vec<String>), RustBackendError> {
         let Some(newton) = newton else {
-            let (body, names) = emit_body(&self.function, &self.outputs, &self.emit_bindings())
+            let (body, names) = emit_body(&self.function, &self.outputs, &self.newton_bindings())
                 .map_err(|error| unsupported(artifact, format!("body: {error}")))?;
             return Ok((body, names));
         };
@@ -4517,7 +4584,7 @@ impl ModelPlan {
             .filter_map(|(index, value)| value.map(|value| (index, value)))
             .collect();
         let owned_values: Vec<ValueId> = owned.iter().map(|(_, value)| *value).collect();
-        let emit_bindings = self.emit_bindings();
+        let emit_bindings = self.newton_bindings();
         let (body, names) = emit_body(&newton.function, &owned_values, &emit_bindings)
             .map_err(|error| unsupported(artifact, format!("newton stage: {error}")))?;
         let (body, names) = specialize_repeated_static_guards(
@@ -4863,42 +4930,101 @@ impl ModelPlan {
         self.ddt_slots.len() + self.row_integrals.len()
     }
 
+    /// The outputs an integrated row sums, with their signs.
+    fn row_terms(&self, row: &RowIntegral) -> RowTerms {
+        let mut sums = RowTerms::default();
+        for &(equation, sign) in &row.terms {
+            let stamp = &self.row_charges.rows[equation];
+            let (residual, derivatives) = &self.row_charges.positions[equation];
+            sums.charge.push((sign, *residual));
+            for ((unknown, _), &at) in stamp.derivatives.iter().zip(derivatives) {
+                sums.columns.entry(*unknown).or_default().push((sign, at));
+            }
+            if let Some(at) = self.row_charges.corrections[equation] {
+                sums.correction.push((sign, at));
+            }
+        }
+        sums
+    }
+
+    /// Keep what this load found of each charge, for the charge the step
+    /// keeps if this is the load its balance is solved from. A probe that
+    /// suspends integration loads no balance and leaves the record alone.
+    fn emit_charge_record(&self, kept: &KeptCharges, out: &mut String) {
+        if kept.places.is_empty() {
+            return;
+        }
+        let displacement = self.unknown_count();
+        let partials = kept
+            .places
+            .iter()
+            .enumerate()
+            .map(|(place, &(slot, unknown))| {
+                let value = if place < kept.site_places {
+                    format!("site_charge_partials[{place}].get()")
+                } else {
+                    let row = slot - self.ddt_slots.len();
+                    if unknown == displacement {
+                        return format!("row_displacement_{row}");
+                    }
+                    format!("row_partial_{row}_{unknown}")
+                };
+                if unknown == displacement {
+                    format!("if ctx.limiting_enabled() {{ {value} }} else {{ 0.0 }}")
+                } else {
+                    value
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unknowns = (0..self.node_count)
+            .map(|node| format!("ctx.node_voltage(self.nodes[{node}])"))
+            .chain(
+                (0..self.branch_count)
+                    .map(|branch| format!("ctx.branch_current(self.branches[{branch}])")),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "        if ctx.integration_operators_enabled() {{\n\
+             \x20           self.charge_balance.record_load(\n\
+             \x20               self.ddt_coefficients.active && !ctx.evaluation_failed(),\n\
+             \x20               &self.stamp_state.ddt_current,\n\
+             \x20               &self.stamp_state.ddt_candidate_valid,\n\
+             \x20               &[{partials}],\n\
+             \x20               &[{unknowns}],\n\
+             \x20           );\n\
+             \x20       }}"
+        );
+    }
+
     /// Each integrated row's companion current and its Jacobian: the row's
     /// summed charge goes through the same `ddt` rule a site's operand does,
     /// with the row's own history, and is stamped into that row alone.
     fn emit_row_integrals(&self, values: &[String], out: &mut String) {
         for (index, row) in self.row_integrals.iter().enumerate() {
             let slot = self.row_slot(index);
-            let sum = |terms: &[(i8, &str)]| -> String {
+            let sum = |terms: &[(i8, usize)]| -> String {
                 terms
                     .iter()
                     .enumerate()
-                    .map(|(at, (sign, value))| match (at == 0, *sign < 0) {
-                        (true, false) => format!("({value})"),
-                        (true, true) => format!("-({value})"),
-                        (false, false) => format!(" + ({value})"),
-                        (false, true) => format!(" - ({value})"),
+                    .map(|(at, (sign, position))| {
+                        let value = &values[*position];
+                        match (at == 0, *sign < 0) {
+                            (true, false) => format!("({value})"),
+                            (true, true) => format!("-({value})"),
+                            (false, false) => format!(" + ({value})"),
+                            (false, true) => format!(" - ({value})"),
+                        }
                     })
                     .collect()
             };
-            let mut charge = Vec::new();
-            let mut correction = Vec::new();
-            let mut columns: std::collections::BTreeMap<usize, Vec<(i8, &str)>> =
-                std::collections::BTreeMap::new();
-            for &(equation, sign) in &row.terms {
-                let stamp = &self.row_charges.rows[equation];
-                let (residual, derivatives) = &self.row_charges.positions[equation];
-                charge.push((sign, values[*residual].as_str()));
-                for ((unknown, _), at) in stamp.derivatives.iter().zip(derivatives) {
-                    columns
-                        .entry(*unknown)
-                        .or_default()
-                        .push((sign, values[*at].as_str()));
-                }
-                if let Some(at) = self.row_charges.corrections[equation] {
-                    correction.push((sign, values[at].as_str()));
-                }
-            }
+            let RowTerms {
+                charge,
+                columns,
+                correction,
+            } = self.row_terms(row);
             let _ = writeln!(
                 out,
                 "        let row_charge_{index} = {};\n\
@@ -4911,22 +5037,32 @@ impl ModelPlan {
                     "        let row_scale_{index} = ddt_derivative({slot}, row_current_{index}, 1.0);"
                 );
             }
+            for (unknown, terms) in &columns {
+                let _ = writeln!(
+                    out,
+                    "        let row_partial_{index}_{unknown} = {};",
+                    sum(terms)
+                );
+            }
             let current = if correction.is_empty() {
                 format!("row_current_{index}")
             } else {
-                format!(
-                    "(row_current_{index} - (if ctx.limiting_enabled() {{ ddt_scaled({slot}, row_current_{index}, row_scale_{index}, {}) }} else {{ 0.0 }}))",
+                let _ = writeln!(
+                    out,
+                    "        let row_displacement_{index} = if ctx.limiting_enabled() {{ {} }} else {{ 0.0 }};",
                     sum(&correction)
+                );
+                format!(
+                    "(row_current_{index} - (if ctx.limiting_enabled() {{ ddt_scaled({slot}, row_current_{index}, row_scale_{index}, row_displacement_{index}) }} else {{ 0.0 }}))"
                 )
             };
             let mut nodes = Vec::new();
             let mut node_values = Vec::new();
             let mut branches = Vec::new();
             let mut branch_values = Vec::new();
-            for (unknown, terms) in &columns {
+            for unknown in columns.keys() {
                 let value = format!(
-                    "ddt_scaled({slot}, row_current_{index}, row_scale_{index}, {})",
-                    sum(terms)
+                    "ddt_scaled({slot}, row_current_{index}, row_scale_{index}, row_partial_{index}_{unknown})"
                 );
                 if *unknown < self.node_count {
                     nodes.push(unknown.to_string());
@@ -5716,6 +5852,59 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
             })
     }
 
+    /// The record of the charges and what the transient does with it.
+    fn emit_charge_methods(
+        &self,
+        options: &RustTranspileOptions,
+        extensions: &mut state_file::StateFileExtensions,
+    ) {
+        let runtime = &options.runtime_path;
+        let kept = self.kept_charges();
+        let methods = &mut extensions.impl_methods;
+        if kept.places.is_empty() {
+            let _ = writeln!(
+                methods,
+                "    pub fn charge_balance_mut(&mut self) -> Option<&mut {runtime}::ChargeBalance> {{ None }}\n\n\
+                 \x20   pub fn settle_solved_charges(&mut self) {{}}\n"
+            );
+            return;
+        }
+        let _ = writeln!(
+            extensions.instance_fields,
+            "    pub(crate) charge_balance: {runtime}::ChargeBalance,"
+        );
+        extensions
+            .clone_fields
+            .push_str("            charge_balance: self.charge_balance.clone(),\n");
+        extensions
+            .new_initializers
+            .push_str("            charge_balance: Default::default(),\n");
+        let places = kept
+            .places
+            .iter()
+            .map(|(slot, unknown)| format!("({slot}, {unknown})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            methods,
+            "    /// What the last loads found of each charge.\n\
+             \x20   pub fn charge_balance_mut(&mut self) -> Option<&mut {runtime}::ChargeBalance> {{\n\
+             \x20       Some(&mut self.charge_balance)\n\
+             \x20   }}\n\n\
+             \x20   /// Keep the charges the solved balance held in place of those evaluated at the solution.\n\
+             \x20   pub fn settle_solved_charges(&mut self) {{\n\
+             \x20       let scale = self.ddt_coefficients.derivative_scale;\n\
+             \x20       let state = &mut *self.stamp_state;\n\
+             \x20       self.charge_balance.settle_places(&[{places}], |slot, excess| {{\n\
+             \x20           if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {{\n\
+             \x20               state.ddt_current[slot] += excess;\n\
+             \x20               state.ddt_derivative_current[slot] += scale * excess;\n\
+             \x20           }}\n\
+             \x20       }});\n\
+             \x20   }}\n"
+        );
+    }
+
     fn has_task_host(&self) -> bool {
         use crate::analog_tasks::AnalogTaskKind;
         std::iter::once(&self.function)
@@ -5915,6 +6104,7 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
                 .new_initializers
                 .push_str("            canonical_reactive: boxed_zero_f64_array(),\n");
         }
+        self.emit_charge_methods(options, &mut extensions);
         let (_, record) = self.output_record();
         if record > 0 {
             let _ = writeln!(
