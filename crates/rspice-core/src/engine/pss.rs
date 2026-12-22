@@ -4764,7 +4764,7 @@ impl Engine {
                         )
                         .map_err(SimulationError::from)?;
                 }
-                let solved = matrix.solve_into(&proposal, &mut rhs);
+                let solved = Self::solve_uncut_newton_iteration(matrix, &proposal, &mut rhs);
                 if solved.is_ok() {
                     if correction_form {
                         circuit.capture_capacitor_trial_currents(&new_solution, &rhs, step);
@@ -4786,7 +4786,7 @@ impl Engine {
                 }
                 solved
             } else {
-                matrix.solve_into(&rhs, &mut proposal)
+                Self::solve_uncut_newton_iteration(matrix, &rhs, &mut proposal)
             };
             match solved {
                 Ok(()) => {

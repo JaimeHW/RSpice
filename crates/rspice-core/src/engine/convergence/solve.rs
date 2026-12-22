@@ -241,6 +241,29 @@ impl Engine {
         }
     }
 
+    /// Solve the linear system of one Newton iteration of a step that cannot
+    /// be cut, a fixed grid's. One that misses the certificate is solved
+    /// again in extended precision when it is small, as a DC one is, and is
+    /// otherwise left to the iteration's own tests. A path that carries
+    /// nothing, such as the reflection of a matched line, holds roundings of
+    /// the paths beside it, which the certificate reads as values of its own.
+    pub(in crate::engine) fn solve_uncut_newton_iteration(
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+    ) -> Result<(), SolverError> {
+        match matrix.solve_into(rhs, solution) {
+            Err(SolverError::InaccurateSolution(_))
+                if rhs.len() <= EXTENDED_PRECISION_RETRY_UNKNOWNS =>
+            {
+                *solution = matrix.solve_dense_extended(rhs)?;
+                Ok(())
+            }
+            Err(SolverError::InaccurateSolution(_)) => matrix.solve_newton_into(rhs, solution),
+            solved => solved,
+        }
+    }
+
     pub(in crate::engine::convergence) fn solve_dc_linearization_system(
         matrix: &mut StaticMatrix,
         rhs: &[Value],
