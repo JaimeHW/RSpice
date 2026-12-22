@@ -15364,8 +15364,8 @@ rload mix 0 1k
 .model pull d_pullup(family=\"74HCT\")
 apull [mix] pull
 .control
-set auto_bridge_d_out = ( \".model generic_dac dac_bridge(out_low = -1 out_high = %g)\" \"ageneric%d [ %s ] [ %s ] generic_dac\" 1 )
-set auto_bridge_74HCT_d_out = ( \".model family_dac dac_bridge(out_low = -2 out_high = %g)\" \"afamily%d [ %s ] [ %s ] family_dac\" 1 )
+pre_set auto_bridge_d_out = ( \".model generic_dac dac_bridge(out_low = -1 out_high = %g)\" \"ageneric%d [ %s ] [ %s ] generic_dac\" 1 )
+pre_set auto_bridge_74HCT_d_out = ( \".model family_dac dac_bridge(out_low = -2 out_high = %g)\" \"afamily%d [ %s ] [ %s ] family_dac\" 1 )
 .endc
 .end
 ",
@@ -15443,9 +15443,9 @@ rload mix 0 1k
 .model pull d_pullup(family=\"74HCT\")
 apull [mix] pull
 .control
-set no_auto_bridge_family
-set auto_bridge_d_out = ( \".model generic_dac dac_bridge(out_low = -1 out_high = %g)\" \"ageneric%d [ %s ] [ %s ] generic_dac\" 1 )
-set auto_bridge_74HCT_d_out = ( \".model family_dac dac_bridge(out_low = -2 out_high = %g)\" \"afamily%d [ %s ] [ %s ] family_dac\" 1 )
+pre_set no_auto_bridge_family
+pre_set auto_bridge_d_out = ( \".model generic_dac dac_bridge(out_low = -1 out_high = %g)\" \"ageneric%d [ %s ] [ %s ] generic_dac\" 1 )
+pre_set auto_bridge_74HCT_d_out = ( \".model family_dac dac_bridge(out_low = -2 out_high = %g)\" \"afamily%d [ %s ] [ %s ] family_dac\" 1 )
 .endc
 .end
 ",
@@ -15472,7 +15472,7 @@ rload mix 0 1k
 .model pull d_pullup
 apull [mix] pull
 .control
-set auto_bridge_d_out = ( \".model fmt_dac dac_bridge(out_low = 0 out_high = %.2f)\" \"afmt%03d [ %12s ] [ %12s ] fmt_dac\" 1 )
+pre_set auto_bridge_d_out = ( \".model fmt_dac dac_bridge(out_low = 0 out_high = %.2f)\" \"afmt%03d [ %12s ] [ %12s ] fmt_dac\" 1 )
 .endc
 .end
 ",
@@ -15503,7 +15503,7 @@ rload1 mix1 0 1k
 apull0 [mix0] pull
 apull1 [mix1] pull
 .control
-set auto_bridge_d_out = ( \".model grouped_dac dac_bridge(out_low = -0.25 out_high = %g)\" \"agroup%d [ %s ] [ %s ] grouped_dac\" 2 )
+pre_set auto_bridge_d_out = ( \".model grouped_dac dac_bridge(out_low = -0.25 out_high = %g)\" \"agroup%d [ %s ] [ %s ] grouped_dac\" 2 )
 .endc
 .end
 ",
@@ -15574,7 +15574,7 @@ rload1 mix1 0 1k
 apull0 [mix0] pull
 apull1 [mix1] pull
 .control
-set auto_bridge_d_out = ( \".include filtered.sub\" \"xbridge%d %s %s filtered vcc=%g\" 1 )
+pre_set auto_bridge_d_out = ( \".include filtered.sub\" \"xbridge%d %s %s filtered vcc=%g\" 1 )
 .endc
 .subckt lone p n
 r1 p n 1k
@@ -15719,8 +15719,8 @@ rload out 0 1k
 
         let (kept, both) = builds(
             "abuf a out buf",
-            "set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )
-set auto_bridge_d_in = ( \".include both.sub\" \"xb%d %s %s inward\" 1 )",
+            "pre_set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )
+pre_set auto_bridge_d_in = ( \".include both.sub\" \"xb%d %s %s inward\" 1 )",
         );
         let [cards] = &kept[..] else {
             panic!("one further build: {kept:?}");
@@ -15736,8 +15736,8 @@ set auto_bridge_d_in = ( \".include both.sub\" \"xb%d %s %s inward\" 1 )",
 abuf gate out buf
 aother gate other fam
 .model fam d_buffer(family=\"74HCT\")",
-            "set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s reads\" 1 )
-set auto_bridge_74HCT_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )",
+            "pre_set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s reads\" 1 )
+pre_set auto_bridge_74HCT_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )",
         );
         let [first, second] = &kept[..] else {
             panic!("two further builds: {kept:?}");
@@ -15778,7 +15778,7 @@ rload mix 0 1k
 .model pull d_pullup
 apull [mix] pull
 .control
-set auto_bridge_d_out = ( \".include bridge_models.cir\" \"ainc%d [ %s ] [ %s ] included_dac\" 1 )
+pre_set auto_bridge_d_out = ( \".include bridge_models.cir\" \"ainc%d [ %s ] [ %s ] included_dac\" 1 )
 .endc
 .end
 ",
@@ -15830,7 +15830,7 @@ rload mix 0 1k
 .model pull d_pullup
 apull [mix] pull
 .control
-set auto_bridge_d_out = ( \".include bridge_sub.cir\" \"xauto_buf%d %s %s auto_buf vcc=%g\" 1 )
+pre_set auto_bridge_d_out = ( \".include bridge_sub.cir\" \"xauto_buf%d %s %s auto_buf vcc=%g\" 1 )
 .endc
 .end
 ",
@@ -15867,7 +15867,7 @@ rload mix 0 1k
 .model pull d_pullup
 apull [mix] pull
 .control
-set auto_bridge_parm_d = vdd
+pre_set auto_bridge_parm_d = vdd
 .endc
 .end
 ",

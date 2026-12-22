@@ -11,6 +11,7 @@
 //! - File inclusion (.INCLUDE, .LIB)
 //! - Subcircuits with parameter passing
 use crate::config::ExpressionDialect;
+use control_command::preload::{ControlPlace, Preload, PreloadReader};
 
 mod add_resistors;
 mod assertion;
@@ -22,6 +23,7 @@ pub use bias_file::{BiasFileCards, BiasFileError, BiasFileSourceProvider, BiasLo
 mod ast;
 pub(crate) mod connect_rules;
 pub use connect_rules::{DeckConnectRules, DeckConnectStatement};
+pub mod control_command;
 mod control_source;
 pub use control_source::ControlScriptSource;
 mod data_table;
@@ -2310,11 +2312,11 @@ impl Netlist {
         // memory alike; the processor that leaves them out of a path-backed
         // root does not run here.
         let (read, unread_sections) = include::read_library_sections(input, &[])?;
-        let (declarative, control_script) =
+        let (declarative, (control_script, preload)) =
             control_source::prepare_text(&read, options.retain_control_script, abort)?;
         let options = options.with_control_script(control_script.is_some());
         let (sanitized, mut diagnostics, dispositions) =
-            Self::sanitize_control_regions_with_abort(&declarative, abort)?;
+            Self::sanitize_control_regions_with_abort(&declarative, preload, abort)?;
         let mut netlist = parser::parse_netlist_with_parameter_overrides_and_abort(
             &sanitized, options, overrides, abort,
         )?;
@@ -3151,9 +3153,11 @@ impl Netlist {
     /// The promotions, the per-command dispositions, and the sanitized source
     /// all come out of the same interpretation of the region, so the deck that
     /// runs and the disposition the editor reports cannot disagree about what
-    /// happened to a given line.
+    /// happened to a given line. `retained` holds what the `pre_` commands ask
+    /// of the circuit when the script was taken out of `input` to be run.
     fn sanitize_control_regions_with_abort(
         input: &str,
+        retained: Option<Preload>,
         abort: &dyn AbortSignal,
     ) -> Result<(String, Vec<ParseDiagnostic>, Vec<ControlCommandRecord>), ParseWithAbortError>
     {
@@ -3162,13 +3166,16 @@ impl Netlist {
             poll_parse_abort(abort, line_index)?;
             walk.observe(line, line_index + 1, None);
         }
-        let (promoted, dispositions) = walk.finish();
+        let ControlRegions {
+            promoted,
+            dispositions,
+            diagnostics,
+        } = walk.finish(retained)?;
         let promoted = promoted
             .into_iter()
             .map(|command| command.text)
             .collect::<Vec<_>>();
         let sanitized = Self::emit_sanitized_control_source(input, &promoted, abort)?;
-        let diagnostics = control_disposition_diagnostics(&dispositions);
         ensure_parse_not_aborted(abort)?;
         Ok((sanitized, diagnostics, dispositions))
     }
@@ -3258,6 +3265,7 @@ impl Netlist {
 
     fn sanitize_expanded_source_with_abort(
         expanded: include::ExpandedSource,
+        retained: Option<Preload>,
         abort: &dyn AbortSignal,
     ) -> Result<
         (
@@ -3282,7 +3290,11 @@ impl Netlist {
             }
             walk.observe(text, origin.line, Some(origin));
         }
-        let (promoted, dispositions) = walk.finish();
+        let ControlRegions {
+            promoted,
+            dispositions,
+            diagnostics,
+        } = walk.finish(retained)?;
         let promoted = promoted
             .into_iter()
             .map(|command| {
@@ -3302,7 +3314,6 @@ impl Netlist {
         if let Some(title) = implicit_title {
             output.set_implicit_title(title);
         }
-        let diagnostics = control_disposition_diagnostics(&dispositions);
         let mut in_control = false;
         let mut opened_at = None;
         let mut inserted = false;
@@ -3413,15 +3424,6 @@ impl Netlist {
             promoted.push(command);
         }
         if let Some(command) = Self::promote_control_option_command(line) {
-            promoted.push(command);
-        }
-        if let Some(command) = Self::promote_control_auto_bridge_set_command(line) {
-            promoted.push(command);
-        }
-        if let Some(command) = Self::promote_control_auto_bridge_param_set_command(line) {
-            promoted.push(command);
-        }
-        if let Some(command) = Self::promote_control_no_auto_bridge_family_set_command(line) {
             promoted.push(command);
         }
         promoted
@@ -3571,73 +3573,6 @@ impl Netlist {
             promoted.push(format!("xmu={value}"));
         }
         (!promoted.is_empty()).then(|| format!(".options {}", promoted.join(" ")))
-    }
-
-    fn promote_control_auto_bridge_set_command(line: &str) -> Option<String> {
-        let body = strip_control_inline_comment(line).trim();
-        if body.is_empty() || body.starts_with('*') {
-            return None;
-        }
-
-        let body = body.strip_prefix('.').unwrap_or(body);
-        let mut parts = body.splitn(2, char::is_whitespace);
-        let command = parts.next()?;
-        if !command.eq_ignore_ascii_case("set") {
-            return None;
-        }
-
-        let (key, setup_card, device_card, max_nodes) =
-            control_auto_bridge_template_assignment(parts.next().unwrap_or(""))?;
-        let max_nodes = max_nodes.unwrap_or(0);
-        Some(format!(
-            ".RSPICE_AUTO_BRIDGE_TEMPLATE {} {} {} {}",
-            control_hex_encode(&key),
-            control_hex_encode(&setup_card),
-            control_hex_encode(&device_card),
-            max_nodes
-        ))
-    }
-
-    fn promote_control_auto_bridge_param_set_command(line: &str) -> Option<String> {
-        let body = strip_control_inline_comment(line).trim();
-        if body.is_empty() || body.starts_with('*') {
-            return None;
-        }
-
-        let body = body.strip_prefix('.').unwrap_or(body);
-        let mut parts = body.splitn(2, char::is_whitespace);
-        let command = parts.next()?;
-        if !command.eq_ignore_ascii_case("set") {
-            return None;
-        }
-
-        let (node_type, param_name) =
-            control_auto_bridge_param_assignment(parts.next().unwrap_or(""))?;
-        Some(format!(
-            ".RSPICE_AUTO_BRIDGE_PARAM {} {}",
-            control_hex_encode(&node_type),
-            control_hex_encode(&param_name)
-        ))
-    }
-
-    fn promote_control_no_auto_bridge_family_set_command(line: &str) -> Option<String> {
-        let body = strip_control_inline_comment(line).trim();
-        if body.is_empty() || body.starts_with('*') {
-            return None;
-        }
-
-        let body = body.strip_prefix('.').unwrap_or(body);
-        let mut parts = body.splitn(2, char::is_whitespace);
-        let command = parts.next()?;
-        if !command.eq_ignore_ascii_case("set") {
-            return None;
-        }
-
-        let no_family = control_no_auto_bridge_family_setting(parts.next().unwrap_or(""))?;
-        Some(format!(
-            ".RSPICE_AUTO_BRIDGE_FAMILY {}",
-            usize::from(!no_family)
-        ))
     }
 
     fn normalize_model_string_paths_with_abort(
@@ -3952,11 +3887,25 @@ struct ControlRegionWalk {
     /// one assigned. Whether the assignment was consumed is only known once
     /// the whole region has been read.
     pending_lets: Vec<(usize, String)>,
+    /// The commands that run before the circuit is loaded.
+    preload: PreloadReader,
+}
+
+/// What a deck's `.control` regions come to.
+struct ControlRegions {
+    /// The cards to add to the deck.
+    promoted: Vec<PromotedControlCommand>,
+    /// What became of each command.
+    dispositions: Vec<ControlCommandRecord>,
+    /// What to say of the commands that did nothing.
+    diagnostics: Vec<ParseDiagnostic>,
 }
 
 impl ControlRegionWalk {
     fn observe(&mut self, text: &str, line: usize, origin: Option<&NetlistSourceLocation>) {
         let head = text.split_whitespace().next().unwrap_or("");
+        let in_script = self.in_control || head.eq_ignore_ascii_case(".control");
+        let preload = in_script && self.preload.observe(text, line, origin);
         if head.eq_ignore_ascii_case(".control") {
             self.in_control = true;
             return;
@@ -3975,6 +3924,9 @@ impl ControlRegionWalk {
         if body.is_empty() || body.starts_with('*') || body.starts_with('$') {
             return;
         }
+        if preload && body.starts_with('+') {
+            return;
+        }
         let command = body
             .strip_prefix('.')
             .unwrap_or(body)
@@ -3982,6 +3934,16 @@ impl ControlRegionWalk {
             .next()
             .unwrap_or_default()
             .to_owned();
+        if preload {
+            // `finish` knows what became of it.
+            self.dispositions.push(ControlCommandRecord {
+                line,
+                origin: origin.cloned(),
+                command,
+                disposition: ControlCommandDisposition::Dropped,
+            });
+            return;
+        }
 
         let assignment = control_scalar_let_assignment(text);
         if let Some((name, expression)) = &assignment {
@@ -4016,7 +3978,7 @@ impl ControlRegionWalk {
         });
     }
 
-    fn finish(mut self) -> (Vec<PromotedControlCommand>, Vec<ControlCommandRecord>) {
+    fn finish(mut self, retained: Option<Preload>) -> Result<ControlRegions, ParseError> {
         let consumed = self.lets.consumed_names();
         for (index, name) in self.pending_lets {
             if consumed.contains(&name) {
@@ -4024,20 +3986,63 @@ impl ControlRegionWalk {
                     ControlCommandDisposition::ConsumedByPromotion { name };
             }
         }
-        (self.promoted, self.dispositions)
+        let preload = match retained {
+            Some(preload) => preload,
+            None => self.preload.finish()?,
+        };
+        for record in &mut self.dispositions {
+            let here =
+                |place: &ControlPlace| place.line == record.line && place.origin == record.origin;
+            if preload.answered.iter().any(here) {
+                record.disposition = ControlCommandDisposition::Promoted {
+                    directives: preload
+                        .cards
+                        .iter()
+                        .filter(|card| here(&card.place))
+                        .map(|card| card.text.clone())
+                        .collect(),
+                };
+            }
+        }
+        self.promoted.extend(
+            preload
+                .cards
+                .into_iter()
+                .map(|card| PromotedControlCommand {
+                    text: card.text,
+                    origin: card.place.origin,
+                }),
+        );
+        let mut diagnostics =
+            control_disposition_diagnostics(&self.dispositions, &preload.diagnostics);
+        diagnostics.extend(preload.diagnostics);
+        Ok(ControlRegions {
+            promoted: self.promoted,
+            dispositions: self.dispositions,
+            diagnostics,
+        })
     }
 }
 
-/// One warning per control command the parser ignored.
+/// One warning per control command the parser ignored and `explained` does
+/// not speak of.
 ///
 /// A promotion is not a loss, so it stays out of the diagnostic stream and is
 /// reported only through [`Netlist::control_dispositions`];
 /// [`DiagnosticSeverity`] has no informational level to demote it to, and
 /// widening that enum for one producer would recolour every existing consumer.
-fn control_disposition_diagnostics(records: &[ControlCommandRecord]) -> Vec<ParseDiagnostic> {
+fn control_disposition_diagnostics(
+    records: &[ControlCommandRecord],
+    explained: &[ParseDiagnostic],
+) -> Vec<ParseDiagnostic> {
     records
         .iter()
         .filter(|record| matches!(record.disposition, ControlCommandDisposition::Dropped))
+        .filter(|record| {
+            !explained
+                .iter()
+                .any(|said| said.line == record.line && said.origin == record.origin)
+        })
         .map(|record| {
             let message = format!(
                 "control command '{}' ignored; .control scripting is not executed, so whatever \
@@ -4156,267 +4161,6 @@ fn control_set_value(assignments: &str, name: &str) -> Option<String> {
         index += 1;
     }
     None
-}
-
-fn control_auto_bridge_template_assignment(
-    assignments: &str,
-) -> Option<(String, String, String, Option<usize>)> {
-    let bytes = assignments.as_bytes();
-    let mut index = 0usize;
-
-    while index < bytes.len() {
-        skip_control_ws(bytes, &mut index);
-        let key_start = index;
-        while bytes
-            .get(index)
-            .is_some_and(|byte| control_variable_name_byte(*byte))
-        {
-            index += 1;
-        }
-        if key_start == index {
-            index += 1;
-            continue;
-        }
-
-        let key = assignments[key_start..index].to_string();
-        skip_control_ws(bytes, &mut index);
-        if bytes.get(index) != Some(&b'=') {
-            continue;
-        }
-        index += 1;
-        skip_control_ws(bytes, &mut index);
-
-        if !control_auto_bridge_template_key(&key) {
-            index = skip_control_assignment_value(assignments, index);
-            continue;
-        }
-
-        let values = parse_control_bridge_template_list(assignments, &mut index)?;
-        if values.len() < 2 {
-            return None;
-        }
-        let max_nodes = values
-            .get(2)
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|value| *value > 0);
-        return Some((key, values[0].clone(), values[1].clone(), max_nodes));
-    }
-
-    None
-}
-
-fn control_auto_bridge_template_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower.starts_with("auto_bridge_") && !lower.starts_with("auto_bridge_parm_")
-}
-
-fn control_auto_bridge_param_assignment(assignments: &str) -> Option<(String, String)> {
-    let bytes = assignments.as_bytes();
-    let mut index = 0usize;
-
-    while index < bytes.len() {
-        skip_control_ws(bytes, &mut index);
-        let key_start = index;
-        while bytes
-            .get(index)
-            .is_some_and(|byte| control_variable_name_byte(*byte))
-        {
-            index += 1;
-        }
-        if key_start == index {
-            index += 1;
-            continue;
-        }
-
-        let key = &assignments[key_start..index];
-        skip_control_ws(bytes, &mut index);
-        if bytes.get(index) != Some(&b'=') {
-            continue;
-        }
-        index += 1;
-        skip_control_ws(bytes, &mut index);
-
-        const PREFIX: &str = "auto_bridge_parm_";
-        let lower_key = key.to_ascii_lowercase();
-        if !lower_key.starts_with(PREFIX) {
-            index = skip_control_assignment_value(assignments, index);
-            continue;
-        }
-        let node_type = &key[PREFIX.len()..];
-        if node_type.is_empty() {
-            return None;
-        }
-
-        let param_name = if bytes.get(index) == Some(&b'"') {
-            parse_control_quoted_string(assignments, &mut index)?
-        } else {
-            parse_control_unquoted_list_value(assignments, &mut index)?
-        };
-        let param_name = param_name.trim();
-        if param_name.is_empty() {
-            return None;
-        }
-        return Some((node_type.to_string(), param_name.to_string()));
-    }
-
-    None
-}
-
-fn control_no_auto_bridge_family_setting(assignments: &str) -> Option<bool> {
-    let bytes = assignments.as_bytes();
-    let mut index = 0usize;
-
-    while index < bytes.len() {
-        skip_control_ws(bytes, &mut index);
-        let key_start = index;
-        while bytes
-            .get(index)
-            .is_some_and(|byte| control_variable_name_byte(*byte))
-        {
-            index += 1;
-        }
-        if key_start == index {
-            index += 1;
-            continue;
-        }
-
-        let key = &assignments[key_start..index];
-        skip_control_ws(bytes, &mut index);
-        if !key.eq_ignore_ascii_case("no_auto_bridge_family") {
-            if bytes.get(index) == Some(&b'=') {
-                index += 1;
-                skip_control_ws(bytes, &mut index);
-                index = skip_control_assignment_value(assignments, index);
-            }
-            continue;
-        }
-
-        if bytes.get(index) != Some(&b'=') {
-            return Some(true);
-        }
-        index += 1;
-        skip_control_ws(bytes, &mut index);
-        let value = if bytes.get(index) == Some(&b'"') {
-            parse_control_quoted_string(assignments, &mut index)?
-        } else {
-            parse_control_unquoted_list_value(assignments, &mut index)?
-        };
-        return control_bool_value(&value);
-    }
-
-    None
-}
-
-fn control_bool_value(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
-
-fn control_variable_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
-}
-
-fn skip_control_ws(bytes: &[u8], index: &mut usize) {
-    while bytes
-        .get(*index)
-        .is_some_and(|byte| byte.is_ascii_whitespace())
-    {
-        *index += 1;
-    }
-}
-
-fn skip_control_assignment_value(input: &str, mut index: usize) -> usize {
-    let bytes = input.as_bytes();
-    let mut quote = false;
-    let mut depth = 0usize;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => quote = !quote,
-            b'(' if !quote => depth += 1,
-            b')' if !quote => depth = depth.saturating_sub(1),
-            byte if !quote && depth == 0 && byte.is_ascii_whitespace() => break,
-            _ => {}
-        }
-        index += 1;
-    }
-    index
-}
-
-fn parse_control_bridge_template_list(input: &str, index: &mut usize) -> Option<Vec<String>> {
-    let bytes = input.as_bytes();
-    if bytes.get(*index) != Some(&b'(') {
-        return None;
-    }
-    *index += 1;
-
-    let mut values = Vec::new();
-    loop {
-        skip_control_ws(bytes, index);
-        match bytes.get(*index) {
-            Some(b')') => {
-                *index += 1;
-                return Some(values);
-            }
-            Some(b'+') => {
-                *index += 1;
-                continue;
-            }
-            Some(b'"') => values.push(parse_control_quoted_string(input, index)?),
-            Some(_) => values.push(parse_control_unquoted_list_value(input, index)?),
-            None => return None,
-        }
-    }
-}
-
-fn parse_control_quoted_string(input: &str, index: &mut usize) -> Option<String> {
-    let bytes = input.as_bytes();
-    if bytes.get(*index) != Some(&b'"') {
-        return None;
-    }
-    *index += 1;
-    let mut value = String::new();
-    while *index < bytes.len() {
-        let byte = bytes[*index];
-        *index += 1;
-        if byte == b'"' {
-            return Some(value);
-        }
-        if byte == b'\\'
-            && let Some(next) = bytes.get(*index)
-        {
-            value.push(*next as char);
-            *index += 1;
-            continue;
-        }
-        value.push(byte as char);
-    }
-    None
-}
-
-fn parse_control_unquoted_list_value(input: &str, index: &mut usize) -> Option<String> {
-    let bytes = input.as_bytes();
-    let start = *index;
-    while bytes
-        .get(*index)
-        .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b')' && *byte != b'+')
-    {
-        *index += 1;
-    }
-    (*index > start).then(|| input[start..*index].to_string())
-}
-
-fn control_hex_encode(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(4 + value.len() * 2);
-    encoded.push_str("HEX_");
-    for byte in value.bytes() {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    encoded
 }
 
 fn normalize_control_analysis_token(token: &str, scalar_lets: &mut ControlScalarLets) -> String {
@@ -6922,64 +6666,232 @@ mod tests {
         .expect("control codemodel accepts standard built-in .cm bundles");
     }
 
-    #[test]
-    fn control_block_auto_bridge_template_set_promotes_option() {
-        let netlist = Netlist::parse(
-            "control xspice auto bridge template\n\
-             v1 in 0 dc 1\n\
-             r1 in 0 1k\n\
-             .control\n\
-             set auto_bridge_d_out = ( \".model auto_dac dac_bridge(out_low = 0 out_high = %g)\" \"auto_dac%d [ %s ] [ %s ] auto_dac\" 1 )\n\
-             .endc\n\
-             .end\n",
-        )
-        .expect("control set auto_bridge_d_out promotes to a structured template");
+    /// The same script read by a route that runs it and by one that does not.
+    fn read_by_each_route(script: &str) -> [Netlist; 2] {
+        let deck =
+            format!("control\nv1 in 0 dc 1\nr1 in 0 1k\n.control\n{script}\n.endc\n.op\n.end\n");
+        [true, false].map(|retain_control_script| {
+            Netlist::parse_with_options(
+                &deck,
+                NetlistParseOptions {
+                    retain_control_script,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{script}: {error}"))
+        })
+    }
 
-        let template = netlist
+    fn templates(netlist: &Netlist) -> Vec<(&str, &str, &str, Option<usize>)> {
+        netlist
             .options
             .auto_bridge_templates
             .iter()
-            .find(|template| template.key.eq_ignore_ascii_case("auto_bridge_d_out"))
-            .expect("promoted auto_bridge_d_out template exists");
+            .map(|template| {
+                (
+                    template.key.as_str(),
+                    template.setup_card.as_str(),
+                    template.device_card.as_str(),
+                    template.max_nodes,
+                )
+            })
+            .collect()
+    }
 
-        assert_eq!(
-            template.setup_card,
-            ".model auto_dac dac_bridge(out_low = 0 out_high = %g)"
+    /// What a parse says of the script's `pre_` commands and of the bridge
+    /// variables it sets too late.
+    fn said(netlist: &Netlist) -> Vec<(usize, &str)> {
+        netlist
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "control-command-preload")
+            .map(|diagnostic| (diagnostic.line, diagnostic.message.as_str()))
+            .collect()
+    }
+
+    /// `pre_set` reaches the circuit in each spelling ngspice-46 takes: `set`
+    /// words after the prefix, one command over several lines, several
+    /// assignments in one command, and a word an earlier `pre_set` gave. The
+    /// last command stands, and `pre_unset` clears it.
+    #[test]
+    fn pre_set_gives_the_circuit_its_bridge_templates() {
+        let card = |high: &str| format!(".model g dac_bridge(out_high = {high})");
+        let instance = "ag%d [ %s ] [ %s ] g";
+        let set = |high: &str| {
+            format!(
+                "auto_bridge_d_out = ( \"{}\" \"{instance}\" 1 )",
+                card(high)
+            )
+        };
+        for script in [
+            format!("pre_set {}", set("3")),
+            format!("PRE_SET {}", set("3")).replace("auto_bridge", "AUTO_BRIDGE"),
+            format!("pre_ set {}", set("3")),
+            format!("pre_setcs {} ; the board's own", set("3")),
+            format!(
+                "pre_set {}",
+                set("3").replace("\" \"", "\"\n* a comment\n+\"")
+            ),
+            format!("pre_set colour = red {} noaskquit", set("3")),
+            format!("pre_set hi = 3\npre_set {}", set("$hi")),
+            format!("pre_set {}\npre_set {}", set("2"), set("3")),
+            format!("if 0\npre_set {}\nend", set("3")),
+            format!("pre_set {}\nunset auto_bridge_d_out", set("3")),
+        ] {
+            for netlist in read_by_each_route(&script) {
+                assert_eq!(
+                    templates(&netlist),
+                    [("auto_bridge_d_out", card("3").as_str(), instance, Some(1))],
+                    "{script}"
+                );
+                assert_eq!(said(&netlist), [], "{script}");
+            }
+        }
+        // A list an earlier command set stands in this one word for word, as
+        // in ngspice's `adder_bidi.cir`.
+        let both = format!(
+            "pre_set {}\npre_set auto_bridge_d_in = ( $auto_bridge_d_out )",
+            set("3")
         );
-        assert_eq!(template.device_card, "auto_dac%d [ %s ] [ %s ] auto_dac");
-        assert_eq!(template.max_nodes, Some(1));
+        for netlist in read_by_each_route(&both) {
+            let [input, output] = templates(&netlist)[..] else {
+                panic!("{:?}", templates(&netlist));
+            };
+            assert_eq!(
+                (input.0, output.0),
+                ("auto_bridge_d_in", "auto_bridge_d_out")
+            );
+            assert_eq!((input.1, input.2, input.3), (output.1, output.2, output.3));
+            assert_eq!(output.1, card("3"));
+        }
+        let cleared = format!("pre_set {}\npre_unset AUTO_BRIDGE_D_OUT", set("3"));
+        for netlist in read_by_each_route(&cleared) {
+            assert_eq!(templates(&netlist), []);
+        }
+    }
+
+    /// The other variables ngspice-46 builds a circuit with. `pre_set
+    /// auto_bridge` holds over the deck's own option.
+    #[test]
+    fn pre_set_gives_the_circuit_its_other_variables() {
+        for netlist in read_by_each_route(
+            "pre_set auto_bridge_parm_d = vdd no_auto_bridge_family\n\
+             pre_set digital_delay_type = 3 xtrtol = 5",
+        ) {
+            assert_eq!(netlist.options.auto_bridge_param_name("d"), Some("vdd"));
+            assert_eq!(netlist.options.auto_bridge_family, Some(false));
+            assert_eq!(netlist.options.digital_delay_type, Some(3));
+            assert_eq!(netlist.options.trtol, Some(5.0));
+            assert_eq!(netlist.options.auto_bridge, None);
+        }
+        for (set, option, enabled, shown) in [
+            ("auto_bridge = 0", 1, false, false),
+            ("auto_bridge = 1", 0, true, false),
+            ("auto_bridge", 0, true, false),
+            ("auto_bridge = 2", 0, true, true),
+        ] {
+            let script = format!("pre_set {set}\n.endc\n.options auto_bridge={option}\n.control");
+            for netlist in read_by_each_route(&script) {
+                assert_eq!(netlist.options.auto_bridge, Some(enabled), "{set}");
+                assert_eq!(
+                    netlist.options.auto_bridge_show_generated,
+                    Some(shown),
+                    "{set}"
+                );
+            }
+        }
+    }
+
+    /// ngspice-46 runs a plain `set` after the circuit is loaded, so its
+    /// default bridges stand, and refuses a command that needs a circuit
+    /// while none is loaded. Each says so by name.
+    #[test]
+    fn a_control_command_that_misses_the_circuit_is_named() {
+        let template = "auto_bridge_d_out = ( \"card\" \"card\" 1 )";
+        for (script, expected) in [
+            (
+                format!("set {template}"),
+                "'set' does not change 'auto_bridge_d_out' in the loaded circuit; use 'pre_set'",
+            ),
+            (
+                "set no_auto_bridge_family".into(),
+                "'set' does not change 'no_auto_bridge_family' in the loaded circuit",
+            ),
+            (
+                "pre_tran 1n 1u".into(),
+                "'pre_tran' ignored; a command that starts with pre_ runs before the circuit is \
+                 loaded, and 'tran' needs a loaded circuit",
+            ),
+            (
+                "pre_set reltol = 1e-5".into(),
+                "'pre_set' does not set 'reltol'",
+            ),
+            (
+                "pre_set auto_bridge_d_out = junk".into(),
+                "'pre_set' does not set 'auto_bridge_d_out'; it takes a list of a setup card",
+            ),
+            (
+                "pre_set auto_bridge_d_out = ( \"card\" )".into(),
+                "'pre_set' does not set 'auto_bridge_d_out'; it takes a list of a setup card",
+            ),
+            (
+                "pre_set no_auto_bridge_family = 1".into(),
+                "'pre_set' does not set 'no_auto_bridge_family'; it takes no value",
+            ),
+            (
+                format!("pre_set {}", template.replace("\"card\" 1", "$nope")),
+                "'pre_set' ignored; '$nope': no such variable",
+            ),
+        ] {
+            for netlist in read_by_each_route(&script) {
+                assert_eq!(templates(&netlist), [], "{script}");
+                assert_eq!(netlist.options.auto_bridge_family, None, "{script}");
+                assert_eq!(netlist.options.reltol, None, "{script}");
+                assert_eq!(netlist.analyses.len(), 1, "{script}");
+                let said = said(&netlist);
+                assert!(
+                    matches!(said.as_slice(), [(5, message)] if message.contains(expected)),
+                    "{script}: {said:?}"
+                );
+            }
+        }
+        // `reset` loads the circuit again, where a script runs.
+        let [run, read] = read_by_each_route(&format!("set {template}\nreset"));
+        assert_eq!(said(&run), []);
+        assert_eq!(said(&read).len(), 1);
+    }
+
+    /// ngspice-46 runs the deck's own analyses when its script runs none. A
+    /// script of `pre_` commands has nothing left to run.
+    #[test]
+    fn a_script_of_pre_commands_leaves_the_deck_its_analyses() {
+        for (script, runs) in [
+            (
+                "pre_set no_auto_bridge_family\n\n* a comment\npre_save v(in)",
+                false,
+            ),
+            ("pre_set no_auto_bridge_family\necho run", true),
+            ("pre_echo loaded", true),
+            // One that cannot be read stays for the script to refuse.
+            ("pre_set auto_bridge_d_out = $nope", true),
+            ("pre_unset $nope", true),
+        ] {
+            let [run, read] = read_by_each_route(script);
+            assert_eq!(run.control_script.is_some(), runs, "{script}");
+            assert!(read.control_script.is_none(), "{script}");
+            assert_eq!(run.analyses.len(), 1, "{script}");
+        }
     }
 
     #[test]
-    fn control_block_auto_bridge_param_set_promotes_option() {
-        let netlist = Netlist::parse(
-            "control xspice auto bridge parameter selector\n\
-             v1 in 0 dc 1\n\
-             r1 in 0 1k\n\
-             .control\n\
-             set auto_bridge_parm_d = vdd\n\
-             .endc\n\
-             .end\n",
-        )
-        .expect("control set auto_bridge_parm_d promotes to a structured selector");
-
-        assert_eq!(netlist.options.auto_bridge_param_name("d"), Some("vdd"));
-    }
-
-    #[test]
-    fn control_block_no_auto_bridge_family_set_promotes_option() {
-        let netlist = Netlist::parse(
-            "control xspice auto bridge family disable\n\
-             v1 in 0 dc 1\n\
-             r1 in 0 1k\n\
-             .control\n\
-             set no_auto_bridge_family\n\
-             .endc\n\
-             .end\n",
-        )
-        .expect("control set no_auto_bridge_family promotes to a structured option");
-
-        assert_eq!(netlist.options.auto_bridge_family, Some(false));
+    fn a_deck_that_loads_a_compiled_osdi_model_early_is_refused() {
+        let error = Netlist::parse("osdi\nr1 a 0 1\n.control\npre_osdi psp.osdi\n.endc\n.end\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("line 4") && error.contains("pre_osdi loads a compiled OSDI model"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -11514,7 +11426,7 @@ mod tests {
     #[test]
     fn control_promotion_keeps_the_sanitized_deck_byte_identical() {
         let sanitized =
-            Netlist::sanitize_control_regions_with_abort(mixed_control_deck(), &NoAbort)
+            Netlist::sanitize_control_regions_with_abort(mixed_control_deck(), None, &NoAbort)
                 .expect("mixed control deck sanitizes")
                 .0;
 

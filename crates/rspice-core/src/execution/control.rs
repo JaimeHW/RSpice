@@ -12,7 +12,10 @@ use crate::netlist::expr::{ParamContext, eval_expression_complex_with_abort, is_
 use crate::{ComplexValue, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::engine::control::shell::{self, ShellValue};
+use crate::engine::control::shell::{
+    self, Reference, ShellValue, check_limit, control_body, split_head,
+};
+use crate::netlist::control_command::preload::{self, PreloadReader};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ControlLimits {
@@ -156,6 +159,7 @@ impl ControlProgram {
         let mut in_control = false;
         let mut blocks: Vec<(usize, Option<usize>)> = Vec::new();
         let mut early = Vec::new();
+        let mut deck_commands = PreloadReader::new(true);
         let lines = control_continuations(source);
         for (index, text) in lines.iter().enumerate() {
             let text: &str = text;
@@ -198,23 +202,25 @@ impl ControlProgram {
             if head.is_empty() {
                 continue;
             }
-            // inp.c:786: ngspice strips `pre_` from a control line and runs
-            // the command before it sets the circuit up, so before every
-            // other line of the script.
-            if let Some(name) = head
-                .get(..4)
-                .filter(|prefix| prefix.eq_ignore_ascii_case("pre_"))
-                .and_then(|_| head.get(4..))
-                .filter(|name| !name.is_empty())
-            {
-                early.push(Instruction {
-                    line,
-                    op: Op::Command {
-                        name: name.to_ascii_lowercase(),
-                        arguments: rest.to_owned(),
-                    },
-                    list: None,
-                });
+            deck_commands.observe(body, line, None);
+            // ngspice runs a `pre_` command before it sets the circuit up, so
+            // before every other line of the script.
+            if let Some((name, arguments)) = preload::preload_command(body) {
+                let name = name.to_ascii_lowercase();
+                if !name.is_empty() && !preload::read_with_the_deck(&name) {
+                    early.push(Instruction {
+                        line,
+                        op: Op::Command {
+                            name: match name.as_str() {
+                                "set" | "setcs" => "pre_set".into(),
+                                "osdi" => "pre_osdi".into(),
+                                _ => name,
+                            },
+                            arguments: arguments.to_owned(),
+                        },
+                        list: None,
+                    });
+                }
                 continue;
             }
             let pc = program.instructions.len();
@@ -390,6 +396,10 @@ impl ControlProgram {
         if in_control {
             return Err(syntax(source.lines().count(), "missing .endc"));
         }
+        let preload = deck_commands
+            .finish()
+            .map_err(|error| syntax(0, error.to_string()))?;
+        program.add_cards(preload.cards.iter().map(|card| card.text.as_str()));
         // ngspice runs a block only once its `end` arrives, so a block the
         // script never closes runs none of itself, nor anything after it;
         // the statements before it run, and the run ends normally.
@@ -438,8 +448,28 @@ impl ControlProgram {
             .map(|(line, keyword)| (*line, keyword.as_str()))
     }
 
+    /// The deck without its script, and with the cards its `pre_` commands
+    /// ask for.
     pub fn declarative_source(&self) -> &str {
         &self.declarative_source
+    }
+
+    /// Write `cards` where the deck ends, so that they hold over its own.
+    fn add_cards<'c>(&mut self, cards: impl Iterator<Item = &'c str>) {
+        let text: String = cards.flat_map(|card| [card, "\n"]).collect();
+        let mut start = 0;
+        let end = self
+            .declarative_source
+            .split_inclusive('\n')
+            .enumerate()
+            .find_map(|(index, line)| {
+                let at = start;
+                start += line.len();
+                let head = split_head(line.trim()).0;
+                (index > 0 && head.eq_ignore_ascii_case(".end")).then_some(at)
+            })
+            .unwrap_or(self.declarative_source.len());
+        self.declarative_source.insert_str(end, &text);
     }
 
     /// Visit authored host commands in source order without evaluating control
@@ -593,11 +623,16 @@ impl ControlSession<'_> {
     /// preset. The host takes the same `set` command for the variables that
     /// steer it.
     pub fn preset_shell(&mut self, arguments: &str) -> Result<(), ControlError> {
-        self.apply_set(arguments, 0)
+        self.apply_set("set", arguments, 0)
     }
 
-    fn apply_set(&mut self, arguments: &str, line: usize) -> Result<(), ControlError> {
-        for assignment in shell::assignments(arguments, line)? {
+    fn apply_set(
+        &mut self,
+        command: &str,
+        arguments: &str,
+        line: usize,
+    ) -> Result<(), ControlError> {
+        for assignment in preload::set_assignments(command, arguments, line)? {
             let name = assignment.name.to_ascii_lowercase();
             // ngspice records no variable of these (frontend/options.c:377
             // cp_usrset, US_DONTRECORD): they set the current plot and its
@@ -941,12 +976,14 @@ impl ControlSession<'_> {
                     self.pc += 1;
                 }
                 Op::Command { name, arguments } => {
-                    let arguments = self.substitute(arguments, line, evaluator, abort)?;
+                    let arguments = self.substitute_for(name, arguments, line, evaluator, abort)?;
                     // A shell variable is the session's (variable.c:86
                     // cp_vset); the host still sees `set` and `unset`, for
                     // the variables that steer it.
                     match name.as_str() {
-                        "set" | "setcs" => self.apply_set(&arguments, line)?,
+                        "set" | "setcs" | "pre_set" => {
+                            self.apply_set(name, &arguments, line)?;
+                        }
                         "unset" => {
                             for word in shell::words(&arguments) {
                                 self.shell.remove(&word.text.to_ascii_lowercase());
@@ -985,123 +1022,63 @@ impl ControlSession<'_> {
         evaluator: &mut dyn ControlScalarEvaluator,
         abort: &dyn AbortSignal,
     ) -> Result<String, ControlError> {
-        let mut output = String::new();
-        let mut chars = text.chars().peekable();
-        let mut braces = 0usize;
-        while let Some(character) = chars.next() {
-            // ngspice expands `{$name}` to the variable's words (brace
-            // expansion after substitution, frontend/parser/glob.c:136), so
-            // `"{$gold}.$n"` reads `unknown1.i1`. Other braces keep their
-            // expression meaning here, as in `option reltol={expr}`.
-            if character == '{' && chars.peek() == Some(&'$') {
-                braces += 1;
-                continue;
-            }
-            if character == '}' && braces > 0 {
-                braces -= 1;
-                continue;
-            }
-            if character != '$' {
-                output.push(character);
-                continue;
-            }
-            let scalar = chars.next_if_eq(&'&').is_some();
-            if scalar {
-                let name = vector_reference(&mut chars);
-                let words = self.vector_words(&name, line, evaluator, abort)?;
-                check_limit(
-                    output.len().saturating_add(words.len()),
-                    self.program.limits.max_source_bytes,
-                    line,
-                    "expanded command bytes",
-                )?;
-                output.push_str(&words);
-                continue;
-            }
-            let existence = chars.next_if_eq(&'?').is_some();
-            let count = !existence && chars.next_if_eq(&'#').is_some();
-            let mut name = String::new();
-            while chars
-                .peek()
-                .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
-            {
-                if let Some(character) = chars.next() {
-                    name.push(character);
+        self.substitute_for("", text, line, evaluator, abort)
+    }
+
+    /// The arguments of `command` with the words each `$` reference names.
+    fn substitute_for(
+        &self,
+        command: &str,
+        text: &str,
+        line: usize,
+        evaluator: &mut dyn ControlScalarEvaluator,
+        abort: &dyn AbortSignal,
+    ) -> Result<String, ControlError> {
+        let limit = self.program.limits.max_source_bytes;
+        shell::substitute(command, text, limit, line, &mut |reference| {
+            let name = match reference {
+                Reference::Vector(name) => {
+                    return self
+                        .vector_words(name, line, &mut *evaluator, abort)
+                        .map(ShellValue::List);
                 }
-            }
-            // vareval (frontend/variable.c:993): a `$` that names no
-            // variable stays a `$`.
-            if name.is_empty() && !existence && !count {
-                output.push('$');
-                continue;
-            }
-            require_identifier(&name, line)?;
+                Reference::Exists(name) | Reference::Count(name) | Reference::Words(name) => name,
+            };
+            require_identifier(name, line)?;
             // ngspice reads a shell variable, then one its host defines
             // (frontend/variable.c:908 vareval); a scalar parameter answers
             // after both.
             let key = name.to_ascii_lowercase();
             let value = self.shell.get(&key).cloned().or_else(|| {
                 evaluator
-                    .host_variable(&name)
+                    .host_variable(name)
                     .map(|words| match <[String; 1]>::try_from(words) {
                         Ok([word]) => ShellValue::Word(word),
                         Err(words) if words.is_empty() => ShellValue::Flag,
                         Err(words) => ShellValue::List(words),
                     })
             });
-            if existence {
-                output.push(
-                    if value.is_some() || self.variables.has_any_parameter_binding(&name) {
-                        '1'
-                    } else {
-                        '0'
-                    },
-                );
-            } else if let Some(value) = value {
-                let text = if count {
-                    value.count().to_string()
-                } else {
-                    value.text()
-                };
-                check_limit(
-                    output.len().saturating_add(text.len()),
-                    self.program.limits.max_source_bytes,
-                    line,
-                    "expanded command bytes",
-                )?;
-                output.push_str(&text);
-            } else if self.vectors.contains(&key) {
-                return Err(ControlError::new(
+            let parameter = || self.variables.has_any_parameter_binding(name);
+            let word = |text: &str| Ok(ShellValue::Word(text.to_owned()));
+            match (reference, value) {
+                (Reference::Exists(_), value) if value.is_some() || parameter() => word("1"),
+                (Reference::Exists(_), _) => word("0"),
+                (Reference::Count(_), Some(value)) => word(&value.count().to_string()),
+                (_, Some(value)) => Ok(value),
+                (_, None) if self.vectors.contains(&key) => Err(ControlError::new(
                     line,
                     ControlErrorKind::Expression,
                     format!("'${name}' names a vector; a control variable cannot expand it"),
-                ));
-            } else if count {
-                if !self.variables.has_any_parameter_binding(&name) {
-                    return Err(ControlError::new(
-                        line,
-                        ControlErrorKind::Expression,
-                        format!("'$#{name}': no such variable"),
-                    ));
-                }
-                output.push('1');
-            } else {
-                output.push_str(&self.parameter_text(&name, line, abort)?);
+                )),
+                (Reference::Count(_), None) if parameter() => word("1"),
+                (Reference::Count(_), None) => Err(ControlError::new(
+                    line,
+                    ControlErrorKind::Expression,
+                    format!("'$#{name}': no such variable"),
+                )),
+                (_, None) => word(&self.parameter_text(name, line, abort)?),
             }
-            check_limit(
-                output.len(),
-                self.program.limits.max_source_bytes,
-                line,
-                "expanded command bytes",
-            )?;
-        }
-        check_limit(
-            output.len(),
-            self.program.limits.max_source_bytes,
-            line,
-            "expanded command bytes",
-        )?;
-        Ok(output)
+        })
     }
 
     /// A scalar parameter as `$name` expands it.
@@ -1150,8 +1127,8 @@ impl ControlSession<'_> {
     }
 
     /// `$&name` reads a vector (frontend/options.c:132 `cp_enqvec_as_var`):
-    /// one word per element's real part, separated by spaces, as variable.c
-    /// `cp_varwl` renders the list. A scalar `let` stays a session parameter
+    /// one word per element's real part, as variable.c `cp_varwl` renders the
+    /// list. A scalar `let` stays a session parameter
     /// and reads as the one-element vector it is in ngspice; the host
     /// answers for every vector it keeps.
     fn vector_words(
@@ -1160,7 +1137,7 @@ impl ControlSession<'_> {
         line: usize,
         evaluator: &mut dyn ControlScalarEvaluator,
         abort: &dyn AbortSignal,
-    ) -> Result<String, ControlError> {
+    ) -> Result<Vec<String>, ControlError> {
         if name.is_empty() {
             return Err(syntax(line, "invalid variable name ''"));
         }
@@ -1170,13 +1147,13 @@ impl ControlSession<'_> {
             None
         } else {
             match self.parameter_word(name, line, abort) {
-                Ok(text) => return Ok(text),
+                Ok(word) => return Ok(vec![word]),
                 Err(error) if error.kind == ControlErrorKind::Expression => Some(error),
                 Err(error) => return Err(error),
             }
         };
         if let Some(words) = evaluator.vector_words(name, &self.variables, line, abort)? {
-            return Ok(words.join(" "));
+            return Ok(words);
         }
         Err(scalar.unwrap_or_else(|| {
             ControlError::new(
@@ -1186,48 +1163,6 @@ impl ControlSession<'_> {
             )
         }))
     }
-}
-
-/// The text a `$&` reference spans, as ngspice `span_var_expr`
-/// (frontend/variable.c:802) measures it: name characters, ending after the
-/// parenthesis or bracket that closes the first group.
-fn vector_reference(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
-    let mut name = String::new();
-    let (mut parentheses, mut brackets) = (0usize, 0usize);
-    while let Some(&character) = chars.peek() {
-        if !character.is_ascii_alphanumeric() && !"-_<#?@.()[]&".contains(character) {
-            break;
-        }
-        let closes = match character {
-            '[' => {
-                brackets += 1;
-                false
-            }
-            '(' => {
-                parentheses += 1;
-                false
-            }
-            ']' | ')' => {
-                let depth = if character == ']' {
-                    &mut brackets
-                } else {
-                    &mut parentheses
-                };
-                if *depth == 0 {
-                    break;
-                }
-                *depth -= 1;
-                *depth == 0
-            }
-            _ => false,
-        };
-        name.push(character);
-        chars.next();
-        if closes {
-            break;
-        }
-    }
-    name
 }
 
 /// ngspice joins a line that starts with `+` to the line before it, in a
@@ -1264,32 +1199,6 @@ fn control_continuations(source: &str) -> Vec<std::borrow::Cow<'_, str>> {
         }
     }
     lines
-}
-
-fn control_body(text: &str) -> &str {
-    let text = text.trim();
-    if text.starts_with('*') || text.starts_with('$') {
-        return "";
-    }
-    // ngspice inp_stripcomments_line (frontend/inpcom.c:3546): outside
-    // quotes, `;`, `$ ` and `//` start a comment in a control section.
-    let mut quote = None;
-    let mut characters = text.char_indices().peekable();
-    while let Some((index, character)) = characters.next() {
-        let next = characters.peek().map(|(_, next)| *next);
-        if quote == Some(character) {
-            quote = None;
-        } else if quote.is_none() && matches!(character, '\'' | '"') {
-            quote = Some(character);
-        } else if quote.is_none()
-            && (character == ';'
-                || (character == '$' && next == Some(' '))
-                || (character == '/' && next == Some('/')))
-        {
-            return text.get(..index).unwrap_or_default().trim();
-        }
-    }
-    text
 }
 
 /// ngspice `com_quit` (frontend/misccoms.c) reads the status with `%d`
@@ -1350,11 +1259,6 @@ const PREDEFINED_FUNCTIONS: &str = "mag magnitude cph cphase unwrap ph phase j r
     rnd sunif poisson exponential sgauss pos nint floor ceil mean stddev avg m3avg group_delay \
     vector cvector unitvec length vecmin minimum vecmax maximum vecd interpolate deriv integ fft \
     ifft mtimeavg v minus not";
-
-fn split_head(text: &str) -> (&str, &str) {
-    text.split_once(char::is_whitespace)
-        .map_or((text, ""), |(head, rest)| (head, rest.trim()))
-}
 
 fn split_words(text: &str, line: usize, max_words: usize) -> Result<Vec<String>, ControlError> {
     let mut words = Vec::new();
@@ -1440,18 +1344,6 @@ fn check_abort(abort: &dyn AbortSignal, line: usize) -> Result<(), ControlError>
             line,
             ControlErrorKind::Aborted,
             "execution aborted",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn check_limit(actual: usize, limit: usize, line: usize, name: &str) -> Result<(), ControlError> {
-    if actual > limit {
-        Err(ControlError::new(
-            line,
-            ControlErrorKind::ResourceLimit,
-            format!("{name} limit {limit} exceeded"),
         ))
     } else {
         Ok(())

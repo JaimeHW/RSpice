@@ -8,6 +8,7 @@ use crate::analysis::transient::TransientResult;
 use crate::control_protocol::{
     ControlCommand, ControlError, ControlErrorKind, ControlScalarEvaluator,
 };
+use crate::netlist::control_command::preload::load_bridge_variables;
 use crate::netlist::expr::{
     Expr, ParamContext, eval_expression_complex_with_abort,
     evaluate_complex_with_functions_and_abort, is_real, parse_control_expression_with_abort,
@@ -20,9 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 mod analysis;
 mod options;
 mod presentation;
-/// Shared with the session, which sits above this host.
-pub(crate) mod shell;
 mod transient;
+/// Shared with the session, which sits above this host.
+pub(crate) use crate::netlist::control_command::shell;
 pub use options::ControlSettings;
 pub(super) use options::apply_runtime_options;
 use presentation::VectorValue;
@@ -205,7 +206,7 @@ impl CommandKind {
     fn parse(command: &ControlCommand) -> Result<Self, ControlError> {
         Ok(match command.name.as_str() {
             "option" | "options" => Self::Options,
-            "set" | "setcs" => Self::Set,
+            "set" | "setcs" | "pre_set" => Self::Set,
             "unset" => Self::Unset,
             "save" => Self::Save,
             "destroy" => Self::Destroy,
@@ -601,6 +602,13 @@ impl ControlCircuit {
                 self.netlist = self.authored.clone();
                 self.device_state = None;
                 self.runtime_options = crate::netlist::SimulationOptions::default();
+                // The variables the script has set by now choose the loaded
+                // circuit's bridges, as they do in evtcheck_nodes.c.
+                load_bridge_variables(&mut self.netlist.options, &self.shell);
+                if load_bridge_variables(&mut self.runtime_options, &self.shell) {
+                    self.netlist
+                        .retain_control_options(self.runtime_options.clone());
+                }
                 // It removes the circuit as `remcirc` does, its breakpoints
                 // and interrupted run with it.
                 self.stops.clear();

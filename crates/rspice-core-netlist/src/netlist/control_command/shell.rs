@@ -1,18 +1,200 @@
-//! ngspice command-line words, `set` assignments and shell variables
-//! (frontend/parser/lexical.c, frontend/variable.c `cp_setparse`).
+//! ngspice command lines: words, `set` assignments, shell variables and `$`
+//! references (frontend/parser/lexical.c, frontend/variable.c `cp_setparse`).
 
+use super::{ControlError, ControlErrorKind};
 use crate::Value;
-use crate::control_protocol::{ControlError, ControlErrorKind};
 use std::collections::BTreeMap;
 
 fn syntax(line: usize, message: impl Into<String>) -> ControlError {
     ControlError::new(line, ControlErrorKind::Syntax, message)
 }
 
+/// A control line's command, without its comment; empty for a comment line.
+pub fn control_body(text: &str) -> &str {
+    let text = text.trim();
+    if text.starts_with('*') || text.starts_with('$') {
+        return "";
+    }
+    // ngspice inp_stripcomments_line (frontend/inpcom.c:3546): outside
+    // quotes, `;`, `$ ` and `//` start a comment in a control section.
+    let mut quote = None;
+    let mut characters = text.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        let next = characters.peek().map(|(_, next)| *next);
+        if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && matches!(character, '\'' | '"') {
+            quote = Some(character);
+        } else if quote.is_none()
+            && (character == ';'
+                || (character == '$' && next == Some(' '))
+                || (character == '/' && next == Some('/')))
+        {
+            return text.get(..index).unwrap_or_default().trim();
+        }
+    }
+    text
+}
+
+/// A command's name and its arguments.
+pub fn split_head(text: &str) -> (&str, &str) {
+    text.split_once(char::is_whitespace)
+        .map_or((text, ""), |(head, rest)| (head, rest.trim()))
+}
+
+pub fn check_limit(
+    actual: usize,
+    limit: usize,
+    line: usize,
+    name: &str,
+) -> Result<(), ControlError> {
+    if actual > limit {
+        Err(ControlError::new(
+            line,
+            ControlErrorKind::ResourceLimit,
+            format!("{name} limit {limit} exceeded"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// A `$` reference in a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reference<'a> {
+    /// `$&name`: a vector's values.
+    Vector(&'a str),
+    /// `$?name`: whether the variable exists.
+    Exists(&'a str),
+    /// `$#name`: how many words the variable holds.
+    Count(&'a str),
+    /// `$name`: the variable's words.
+    Words(&'a str),
+}
+
+/// A command with the words `value` gives in place of each `$` reference.
+/// The words a `set` command reads stay apart where they hold spaces, as
+/// ngspice's word list keeps them.
+pub fn substitute(
+    command: &str,
+    text: &str,
+    max_bytes: usize,
+    line: usize,
+    value: &mut dyn FnMut(Reference<'_>) -> Result<ShellValue, ControlError>,
+) -> Result<String, ControlError> {
+    let assigns = matches!(command, "set" | "setcs" | "pre_set");
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    let mut braces = 0usize;
+    let mut quote = None;
+    while let Some(character) = chars.next() {
+        if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && matches!(character, '\'' | '"') {
+            quote = Some(character);
+        }
+        // ngspice expands `{$name}` to the variable's words (brace
+        // expansion after substitution, frontend/parser/glob.c:136), so
+        // `"{$gold}.$n"` reads `unknown1.i1`. Other braces keep their
+        // expression meaning here, as in `option reltol={expr}`.
+        if character == '{' && chars.peek() == Some(&'$') {
+            braces += 1;
+            continue;
+        }
+        if character == '}' && braces > 0 {
+            braces -= 1;
+            continue;
+        }
+        if character != '$' {
+            output.push(character);
+            continue;
+        }
+        let words = if chars.next_if_eq(&'&').is_some() {
+            value(Reference::Vector(&vector_reference(&mut chars)))?
+        } else {
+            let existence = chars.next_if_eq(&'?').is_some();
+            let count = !existence && chars.next_if_eq(&'#').is_some();
+            let mut name = String::new();
+            while let Some(character) =
+                chars.next_if(|character| character.is_ascii_alphanumeric() || *character == '_')
+            {
+                name.push(character);
+            }
+            // vareval (frontend/variable.c:993): a `$` that names no
+            // variable stays a `$`.
+            if name.is_empty() && !existence && !count {
+                ShellValue::Word("$".into())
+            } else if existence {
+                value(Reference::Exists(&name))?
+            } else if count {
+                value(Reference::Count(&name))?
+            } else {
+                value(Reference::Words(&name))?
+            }
+        };
+        let words = if assigns && quote.is_none() {
+            words.quoted_text()
+        } else {
+            words.text()
+        };
+        check_limit(
+            output.len().saturating_add(words.len()),
+            max_bytes,
+            line,
+            "expanded command bytes",
+        )?;
+        output.push_str(&words);
+    }
+    check_limit(output.len(), max_bytes, line, "expanded command bytes")?;
+    Ok(output)
+}
+
+/// The text a `$&` reference spans, as ngspice `span_var_expr`
+/// (frontend/variable.c:802) measures it: name characters, ending after the
+/// parenthesis or bracket that closes the first group.
+fn vector_reference(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut name = String::new();
+    let (mut parentheses, mut brackets) = (0usize, 0usize);
+    while let Some(&character) = chars.peek() {
+        if !character.is_ascii_alphanumeric() && !"-_<#?@.()[]&".contains(character) {
+            break;
+        }
+        let closes = match character {
+            '[' => {
+                brackets += 1;
+                false
+            }
+            '(' => {
+                parentheses += 1;
+                false
+            }
+            ']' | ')' => {
+                let depth = if character == ']' {
+                    &mut brackets
+                } else {
+                    &mut parentheses
+                };
+                if *depth == 0 {
+                    break;
+                }
+                *depth -= 1;
+                *depth == 0
+            }
+            _ => false,
+        };
+        name.push(character);
+        chars.next();
+        if closes {
+            break;
+        }
+    }
+    name
+}
+
 /// One shell word. Quotes group whitespace and are removed, as `cp_unquote`
 /// removes them before a command sees its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Word {
+pub struct Word {
     pub text: String,
     /// Whether any part of the word was quoted: a quoted `set` value is a
     /// string even when it reads as a number.
@@ -22,7 +204,7 @@ pub(crate) struct Word {
 }
 
 impl Word {
-    pub(crate) fn plain(text: impl Into<String>) -> Self {
+    pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             quoted: false,
@@ -31,7 +213,7 @@ impl Word {
     }
 }
 
-pub(crate) fn words(text: &str) -> Vec<Word> {
+pub fn words(text: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut current: Option<Word> = None;
     let mut quote = None;
@@ -62,7 +244,7 @@ pub(crate) fn words(text: &str) -> Vec<Word> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SetValue {
+pub enum SetValue {
     /// `set name`: a Boolean that is now true.
     Flag,
     Word(Word),
@@ -71,7 +253,7 @@ pub(crate) enum SetValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Assignment {
+pub struct Assignment {
     pub name: String,
     pub value: SetValue,
 }
@@ -88,7 +270,7 @@ fn after_equals(word: &Word, split: usize) -> Option<Word> {
 
 /// Parse `set` arguments in every form `cp_setparse` accepts: `x`, `x=3`,
 /// `x= 3`, `x =3`, `x = 3` and `x = ( 1 2 )`, several per command.
-pub(crate) fn assignments(text: &str, line: usize) -> Result<Vec<Assignment>, ControlError> {
+pub fn assignments(text: &str, line: usize) -> Result<Vec<Assignment>, ControlError> {
     let words = words(text);
     let mut assignments = Vec::new();
     let mut index = 0;
@@ -150,7 +332,7 @@ pub(crate) fn assignments(text: &str, line: usize) -> Result<Vec<Assignment>, Co
 /// An ngspice shell variable (frontend/variable.c `struct variable`), with
 /// its numbers already rendered as `cp_varwl` renders them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ShellValue {
+pub enum ShellValue {
     /// A Boolean: `set name`, or `batchmode` under `-b`.
     Flag,
     Word(String),
@@ -161,7 +343,7 @@ impl ShellValue {
     /// The value `cp_set` stores (variable.c:387 `cp_setparse`): a quoted
     /// word is a string; otherwise a word that starts with a number is that
     /// number (an integer when it is one), and any other word a string.
-    pub(crate) fn assigned(value: &SetValue) -> Self {
+    pub fn assigned(value: &SetValue) -> Self {
         let word = |word: &Word| {
             if word.quoted {
                 return word.text.clone();
@@ -183,7 +365,7 @@ impl ShellValue {
 
     /// `$name` (variable.c:36 `cp_varwl`): a Boolean reads TRUE, and a list
     /// its words separated by spaces.
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Self::Flag => "TRUE".into(),
             Self::Word(word) => word.clone(),
@@ -191,8 +373,25 @@ impl ShellValue {
         }
     }
 
+    /// [`Self::text`] that reads back as the same words.
+    fn quoted_text(&self) -> String {
+        let quoted = |word: &String| {
+            let mark = if word.contains('"') { '\'' } else { '"' };
+            if word.contains(char::is_whitespace) && !word.contains(mark) {
+                format!("{mark}{word}{mark}")
+            } else {
+                word.clone()
+            }
+        };
+        match self {
+            Self::Flag => self.text(),
+            Self::Word(word) => quoted(word),
+            Self::List(items) => items.iter().map(quoted).collect::<Vec<_>>().join(" "),
+        }
+    }
+
     /// `$#name` (variable.c:963): a list's length, 0 for a Boolean, else 1.
-    pub(crate) fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         match self {
             Self::Flag => 0,
             Self::Word(_) => 1,
@@ -205,7 +404,7 @@ impl ShellValue {
 /// (frontend/parser/numparse.c:40): a decimal number, then an exponent or
 /// one scale factor; the letters after it are ignored. `None` when the word
 /// does not start with a number.
-pub(crate) fn number_prefix(text: &str) -> Option<Value> {
+pub fn number_prefix(text: &str) -> Option<Value> {
     let bytes = text.as_bytes();
     let digits = |mut index: usize| {
         while bytes.get(index).is_some_and(u8::is_ascii_digit) {
@@ -273,7 +472,7 @@ pub(crate) fn number_prefix(text: &str) -> Option<Value> {
 
 /// An output redirection: the file a command's output goes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Redirect {
+pub struct Redirect {
     pub path: String,
     /// `>>`: the output is appended to the file.
     pub append: bool,
@@ -283,10 +482,7 @@ pub(crate) struct Redirect {
 /// (frontend/streams.c:47 `cp_redirect`): an unquoted `>` starts it, a second
 /// `>` appends, an `&` sends errors there too, and the next word names the
 /// file. The words after the file stay the command's.
-pub(crate) fn split_redirect(
-    text: &str,
-    line: usize,
-) -> Result<(String, Option<Redirect>), ControlError> {
+pub fn split_redirect(text: &str, line: usize) -> Result<(String, Option<Redirect>), ControlError> {
     let mut quote = None;
     let mut start = None;
     for (index, character) in text.char_indices() {
@@ -337,7 +533,7 @@ pub(crate) fn split_redirect(
 }
 
 /// C's `%.*e`: `precision` decimals and an exponent of at least two digits.
-pub(crate) fn percent_e(value: Value, precision: usize) -> String {
+pub fn percent_e(value: Value, precision: usize) -> String {
     let text = format!("{value:.precision$e}");
     let Some((mantissa, exponent)) = text.split_once('e') else {
         return text;
@@ -349,14 +545,14 @@ pub(crate) fn percent_e(value: Value, precision: usize) -> String {
 
 /// C's `%G` (frontend/variable.c:53 `cp_varwl`): six significant digits,
 /// in exponent form below 1e-4 or from 1e6 on, without trailing zeros.
-pub(crate) fn percent_g(value: Value) -> String {
+pub fn percent_g(value: Value) -> String {
     percent_g_with(value, 6, true)
 }
 
 /// A real variable's word (frontend/variable.c:51 `cp_varwl`): `%G`, or
 /// `%.*g` to `csnumprec` digits while that variable is set above zero, as
 /// cp_getvar reads it as a number (variable.c:757 truncates a real).
-pub(crate) fn real_word(value: Value, shell: &BTreeMap<String, ShellValue>) -> String {
+pub fn real_word(value: Value, shell: &BTreeMap<String, ShellValue>) -> String {
     let digits = match shell.get("csnumprec") {
         Some(ShellValue::Word(text)) => number_prefix(text)
             .filter(|digits| *digits >= 1.0 && *digits <= f64::from(i32::MAX))
@@ -371,7 +567,7 @@ pub(crate) fn real_word(value: Value, shell: &BTreeMap<String, ShellValue>) -> S
 
 /// C's `%.*g` (`%.*G` when `upper`): `precision` significant digits, in
 /// exponent form below 1e-4 or from 10^precision on, without trailing zeros.
-pub(crate) fn percent_g_with(value: Value, precision: usize, upper: bool) -> String {
+pub fn percent_g_with(value: Value, precision: usize, upper: bool) -> String {
     if value.is_nan() {
         return "NAN".into();
     }

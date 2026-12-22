@@ -251,11 +251,14 @@ fn try_run_tasks(
     Ok(results)
 }
 
-/// `rspice run <deck>` to a JSON result document.
+/// `rspice run <deck>` to a JSON result document: the deck's one analysis, or
+/// the transient its script runs.
 fn cli_run(origin: &Path) -> serde_json::Value {
     let output = origin.with_extension("json");
     passed(&run_to_json(origin, &output));
-    let text = std::fs::read_to_string(&output).expect("read the CLI result");
+    let text = std::fs::read_to_string(&output)
+        .or_else(|_| std::fs::read_to_string(origin.with_extension("tran-001.json")))
+        .expect("read the CLI result");
     serde_json::from_str(&text).expect("the CLI result is JSON")
 }
 
@@ -732,6 +735,99 @@ fn a_model_that_runs_an_outside_program_is_refused_alike_on_every_route() {
                 error.message().contains(words),
                 "{deck}: no {words}: {error}"
             );
+        }
+    }
+}
+
+/// The samples of the CLI's signal `name`.
+fn cli_signal(cli: &serde_json::Value, name: &str) -> Vec<f64> {
+    let signal = cli["signals"]
+        .as_array()
+        .expect("the CLI's signals")
+        .iter()
+        .find(|signal| signal["descriptor"]["canonicalName"] == name)
+        .unwrap_or_else(|| panic!("the CLI has no {name}"));
+    reals(&signal["values"]["samples"])
+}
+
+/// `pre_set` gives a circuit its own bridge before it is loaded, and a plain
+/// `set` comes too late for the circuit it names. ngspice-46 holds the mixed
+/// node at 3 V and at 5 V, its default bridge's high level.
+#[test]
+fn a_bridge_template_reaches_the_circuit_through_pre_set_on_every_route() {
+    let dir = test_dir("prepared-bridge-template");
+    for (command, high) in [("pre_set", 3.0), ("set", 5.0)] {
+        write(
+            &dir,
+            &format!("{command}.cir"),
+            &format!(
+                "bridge template\n.param vcc=5\nrload mix 0 1k\n.model pull d_pullup\n\
+                 apull mix pull\n.control\n{command} auto_bridge_d_out =\n\
+                 + ( \".model gd dac_bridge(out_low = -1 out_high = 3 t_rise=%gn)\"\n\
+                 +   \"ag%d [ %s ] [ %s ] gd\" 1 )\ntran 1n 20n\n.endc\n.end\n"
+            ),
+        );
+        let deck = dir.join(format!("{command}.cir"));
+        let cli = cli_signal(&cli_run(&deck), "v(mix)");
+        for mixed in &cli {
+            assert!((mixed - high).abs() < 1e-9, "{command}: {mixed}");
+        }
+        let prepared = prepared_manual_run(&deck);
+        let [SimulationResult::Transient { waveforms, .. }] = prepared.as_slice() else {
+            panic!("one transient, saw {} results", prepared.len());
+        };
+        let mixed = &waveforms["MIX"].y_values;
+        same_bits(command, &cli, &mixed.read_whole().expect("engine samples"));
+        // `run_to_json` runs quietly, so ask again for the warnings.
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .arg("run")
+            .arg(&deck)
+            .arg("-o")
+            .arg(deck.with_extension("said.json"))
+            .output()
+            .expect("run the CLI");
+        passed(&output);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            said.contains("'set' does not change 'auto_bridge_d_out'"),
+            command == "set",
+            "{said}"
+        );
+    }
+}
+
+/// A part family's own bridges, each chosen by the family's name as in
+/// ngspice's `auto_bridge` examples. The script holds nothing but `pre_set`,
+/// so the deck's own analysis runs. ngspice-46 holds the output at 3.3 V,
+/// 0.7 V below the supply, until 4 ns after the input passes 1 V, a quarter
+/// of the supply, and brings it to 0.9 V over the next nanosecond.
+#[test]
+fn a_part_family_takes_its_own_bridges_on_every_route() {
+    let dir = test_dir("prepared-bridge-family");
+    write(
+        &dir,
+        "deck.cir",
+        "part family\n.param vcc=4\nvin in 0 pulse(0 4 10n 10n 10n 40n 100n)\n\
+         .model nand1 d_nand(rise_delay=2n fall_delay=3n family=\"fam\")\n\
+         anand [in in] out nand1\nrout out 0 1k\n.control\n\
+         pre_set auto_bridge_fam_d_out =\n\
+         + ( \".model auto_da dac_bridge(out_high='%g-0.7' out_low=0.9 t_rise=1n t_fall=1n)\"\n\
+         +   \"auto_out%d [ %s ] [ %s ] auto_da\" 1000 )\n\
+         pre_set auto_bridge_fam_d_in =\n\
+         + ( \".model auto_ad adc_bridge(in_low='%g/4' in_high='%g/4')\"\n\
+         +   \"auto_in%d [ %s ] [ %s ] auto_ad\" 1 )\n.endc\n\
+         .tran 0.1n 50n\n.end\n",
+    );
+    let deck = dir.join("deck.cir");
+    assert_same_transient(&deck, "");
+    let cli = cli_run(&deck);
+    let time = reals(&cli["axes"][0]["values"]["values"]);
+    let out = cli_signal(&cli, "v(out)");
+    for (&time, &out) in time.iter().zip(&out) {
+        if time < 16.5e-9 {
+            assert!((out - 3.3).abs() < 1e-9, "{time:e}: {out}");
+        } else if time > 17.55e-9 {
+            assert!((out - 0.9).abs() < 1e-9, "{time:e}: {out}");
         }
     }
 }

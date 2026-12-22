@@ -654,7 +654,7 @@ Rpull mix vdd 10k
 .model pull d_pullup
 apull [mix] pull
 .control
-set auto_bridge_d_out = ( \".model tdac dac_bridge(out_low = 0 out_high = %g)\" \"atmpl%d [ %s ] [ %s ] tdac\" 1 )
+pre_set auto_bridge_d_out = ( \".model tdac dac_bridge(out_low = 0 out_high = %g)\" \"atmpl%d [ %s ] [ %s ] tdac\" 1 )
 .endc
 .end
 ";

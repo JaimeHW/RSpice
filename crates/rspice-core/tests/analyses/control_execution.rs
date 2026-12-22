@@ -1573,6 +1573,73 @@ fn reset_reloads_the_deck_and_keeps_the_plots() {
     assert_eq!(texts(&presented), ["Reset re-loads circuit reset", "op2"]);
 }
 
+/// The bridges between analog and digital nodes are made when the circuit is
+/// loaded, from the shell variables set by then: `pre_set` is in time, and a
+/// plain `set` or `unset` waits for `reset`. ngspice-46 prints these voltages
+/// for the same scripts.
+#[test]
+fn the_script_chooses_the_bridges_of_the_circuit_it_loads() {
+    let template = |high: &str| {
+        format!(
+            "auto_bridge_d_out = ( \".model gd dac_bridge(out_low = -1 out_high = {high})\" \
+             \"ag%d [ %s ] [ %s ] gd\" 1 )"
+        )
+    };
+    let (two, three) = (template("2"), template("3"));
+    for (script, expected) in [
+        (format!("pre_set {three}\nop"), 3.0),
+        (format!("set {three}\nop"), 5.0),
+        (format!("set {three}\nreset\nop"), 3.0),
+        (format!("pre_set {three}\nunset auto_bridge_d_out\nop"), 3.0),
+        (format!("pre_set {three}\nset {two}\nreset\nop"), 2.0),
+        (
+            format!("pre_set {three}\nunset auto_bridge_d_out\nreset\nop"),
+            5.0,
+        ),
+        ("pre_set auto_bridge = 1\nop".into(), 5.0),
+    ] {
+        let (presented, error) = run_until_error(&format!(
+            "bridges\n.param vcc=5\nrload mix 0 1k\n.model pull d_pullup\napull mix pull\n\
+             .options auto_bridge=0\n.control\npre_set auto_bridge = 1\n{script}\n\
+             print v(mix)\n.endc\n.end\n"
+        ));
+        assert_eq!(error, None, "{script}");
+        let mixed = printed(presented.last().unwrap())[0].y.samples[0].re;
+        assert!((mixed - expected).abs() < 1e-9, "{script}: {mixed}");
+    }
+}
+
+/// A variable another `set` names keeps its words: one that holds a space is
+/// still one word, and a list gives its elements. ngspice-46 echoes these
+/// counts for the same script.
+#[test]
+fn a_set_command_keeps_the_words_of_the_variables_it_names() {
+    let (presented, error) = run_until_error(
+        "words\nv1 1 0 1\nr1 1 0 1k\n.control\nset s = \"a b\"\nset x = $s\necho $x $#x\n\
+         set l = ( \"p q\" r 3 )\nset m = ( $l )\necho $m $#m\nset t = \"$s c\"\necho $t $#t\n\
+         set e = $l\necho $e $#e $?r\n.endc\n.end\n",
+    );
+    assert_eq!(error, None);
+    assert_eq!(
+        texts(&presented),
+        ["a b 1", "p q r 3 3", "a b c 1", "p q 1 1"]
+    );
+}
+
+/// `pre_set` leaves the circuit's own options alone and `pre_option` does
+/// nothing, since no circuit is loaded when they run. ngspice-46 prints `no
+/// such variable` for `$reltol` here.
+#[test]
+fn a_pre_command_does_not_reach_the_circuits_options() {
+    let (presented, error) = run_until_error(
+        "early options\nv1 1 0 1\nr1 1 0 1k\n.control\npre_set reltol = 1e-9 mine = 4\n\
+         pre_option reltol=1e-9\npre_op\necho $?reltol $mine\n.endc\n.end\n",
+    );
+    assert_eq!(error, None);
+    assert_eq!(texts(&presented), ["0 4"]);
+    assert_eq!(presented.len(), 1);
+}
+
 /// ngspice's noise makes the spectrum plot and the integrated-noise plot
 /// (`noise2`), which becomes current (spicelib/analysis/noisean.c:285);
 /// each source's density is integrated as a power law between frequencies

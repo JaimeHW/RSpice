@@ -38,8 +38,17 @@ pub(in crate::engine) fn apply_runtime_options(
         itl2,
         itl4,
         temp,
-        tnom
+        tnom,
+        auto_bridge,
+        auto_bridge_show_generated,
+        auto_bridge_family
     );
+    if !overrides.auto_bridge_templates.is_empty() {
+        target.auto_bridge_templates = overrides.auto_bridge_templates.clone();
+    }
+    if !overrides.auto_bridge_param_names.is_empty() {
+        target.auto_bridge_param_names = overrides.auto_bridge_param_names.clone();
+    }
     if overrides.method.is_some() {
         target.method = overrides.method.clone();
     }
@@ -100,9 +109,10 @@ impl ControlCircuit {
         variables: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<(), ControlExecutionError> {
-        use crate::engine::control::shell::{SetValue, assignments};
-        let assignments = assignments(&command.arguments, command.line)?;
-        if assignments.is_empty() {
+        use crate::engine::control::shell::SetValue;
+        use crate::netlist::control_command::preload::{set_assignments, simulator_option};
+        let assignments = set_assignments(&command.name, &command.arguments, command.line)?;
+        if command.arguments.trim().is_empty() {
             return Err(command_error(command.line, "set requires a variable").into());
         }
         // Validate every assignment before applying any, so a refused
@@ -203,70 +213,4 @@ impl ControlCircuit {
         }
         Ok(())
     }
-}
-
-/// The options ngspice's `set` hands the circuit (frontend/options.c:454
-/// `if_option`; spicelib/analysis/cktsopt.c:260, the settable entries),
-/// which `option` takes here, or refuses.
-fn simulator_option(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "maxopalter",
-        "maxevtiter",
-        "noopalter",
-        "ramptime",
-        "convlimit",
-        "convstep",
-        "convabsstep",
-        "autopartial",
-        "rshunt",
-        "cshunt",
-        "noopiter",
-        "gmin",
-        "gshunt",
-        "reltol",
-        "abstol",
-        "vntol",
-        "trtol",
-        "chgtol",
-        "pivtol",
-        "pivrel",
-        "tnom",
-        "temp",
-        "itl1",
-        "itl2",
-        "itl4",
-        "itl6",
-        "srcsteps",
-        "gminsteps",
-        "gminfactor",
-        "oldlimit",
-        "method",
-        "maxord",
-        "indverbosity",
-        "xmu",
-        "defm",
-        "defl",
-        "defw",
-        "minbreak",
-        "defad",
-        "defas",
-        "bypass",
-        "trytocompact",
-        "badmos3",
-        "keepopinfo",
-        "copynodesets",
-        "nodedamping",
-        "absdv",
-        "reldv",
-        "noopac",
-        "epsmin",
-        "sparse",
-        "klu",
-        "klu_memgrow_factor",
-        "ltereltol",
-        "lteabstol",
-        "ltetrtol",
-        "newtrunc",
-    ];
-    NAMES.contains(&name)
 }

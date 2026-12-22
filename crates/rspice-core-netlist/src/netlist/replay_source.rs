@@ -62,10 +62,10 @@ impl ReplaySource {
             return Ok(earlier);
         }
         let expanded = processor.expand_content_mapped_with_abort(input, file_path, abort)?;
-        let (expanded, control_script) =
+        let (expanded, (control_script, preload)) =
             control_source::prepare_expanded(expanded, options.retain_control_script, abort)?;
         let (expanded, diagnostics, dispositions) =
-            Netlist::sanitize_expanded_source_with_abort(expanded, abort)?;
+            Netlist::sanitize_expanded_source_with_abort(expanded, preload, abort)?;
         Ok(Arc::new(Self {
             input: input.into(),
             file_path: file_path.to_path_buf(),
@@ -99,7 +99,8 @@ impl ReplaySource {
     /// this reading read.
     fn reads(&self, input: &str, file_path: &Path, options: &NetlistParseOptions) -> bool {
         // A reading that kept the control script and found none met no
-        // control region, so keeping or dropping one changes nothing.
+        // command that a script runs, so keeping or dropping one changes
+        // nothing.
         let control = self.retain_control_script == options.retain_control_script
             || self.retain_control_script && self.control_script.is_none();
         control

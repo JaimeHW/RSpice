@@ -1,5 +1,6 @@
 //! Preserve executable control text at the normal source-provider boundary.
 
+use super::control_command::preload::{Preload, PreloadReader};
 use super::include::{ExpandedSource, ExpandedSourceItem};
 use super::*;
 use std::collections::BTreeMap;
@@ -29,6 +30,9 @@ struct Extractor {
     opened: Option<NetlistSourceLocation>,
     found: bool,
     line: usize,
+    /// The commands that run before the circuit is loaded, which the deck
+    /// parsed from the other lines has to hear of.
+    preload: PreloadReader,
 }
 
 impl Extractor {
@@ -41,6 +45,7 @@ impl Extractor {
             opened: None,
             found: false,
             line: 0,
+            preload: PreloadReader::new(true),
         }
     }
 
@@ -75,6 +80,7 @@ impl Extractor {
             .into());
         }
         if boundary || self.opened.is_some() {
+            self.preload.observe(text, origin.line, Some(origin));
             self.script.text.push_str(text);
             self.script.origins.insert(self.line, origin.clone());
             // Preserve mapped physical lines and include-frame events. The
@@ -85,7 +91,7 @@ impl Extractor {
         Ok(())
     }
 
-    fn finish(self) -> Result<Option<Arc<ControlScriptSource>>, ParseWithAbortError> {
+    fn finish(self) -> Result<RetainedScript, ParseWithAbortError> {
         if let Some(origin) = self.opened {
             return Err(ParseError::Syntax {
                 line: origin.line,
@@ -93,17 +99,27 @@ impl Extractor {
             }
             .into());
         }
-        Ok(self.found.then(|| Arc::new(self.script)))
+        if !self.found {
+            return Ok((None, None));
+        }
+        let preload = self.preload.finish()?;
+        let script = preload.script.then(|| Arc::new(self.script));
+        Ok((script, Some(preload)))
     }
 }
+
+/// The script a source holds for an interpreter to run, and what its `pre_`
+/// commands ask of the circuit. A script of nothing else leaves nothing to
+/// run, and the deck's own analyses stand, as in ngspice.
+pub(super) type RetainedScript = (Option<Arc<ControlScriptSource>>, Option<Preload>);
 
 pub(super) fn prepare_text<'a>(
     input: &'a str,
     retain: bool,
     abort: &dyn AbortSignal,
-) -> Result<(std::borrow::Cow<'a, str>, Option<Arc<ControlScriptSource>>), ParseWithAbortError> {
+) -> Result<(std::borrow::Cow<'a, str>, RetainedScript), ParseWithAbortError> {
     if !retain {
-        return Ok((std::borrow::Cow::Borrowed(input), None));
+        return Ok((std::borrow::Cow::Borrowed(input), (None, None)));
     }
     let mut extractor = Extractor::new();
     let mut output = String::with_capacity(input.len());
@@ -126,9 +142,9 @@ pub(super) fn prepare_expanded(
     mut expanded: ExpandedSource,
     retain: bool,
     abort: &dyn AbortSignal,
-) -> Result<(ExpandedSource, Option<Arc<ControlScriptSource>>), ParseWithAbortError> {
+) -> Result<(ExpandedSource, RetainedScript), ParseWithAbortError> {
     if !retain {
-        return Ok((expanded, None));
+        return Ok((expanded, (None, None)));
     }
     let mut extractor = Extractor::new();
     let mut title_pending = expanded.implicit_title().is_none();

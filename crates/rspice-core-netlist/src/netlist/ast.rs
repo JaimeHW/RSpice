@@ -5178,7 +5178,7 @@ impl RemoveUnusedPolicy {
     }
 }
 
-/// Ngspice-style XSPICE auto-bridge template from `set auto_bridge_* = (...)`.
+/// Ngspice-style XSPICE auto-bridge template from `pre_set auto_bridge_* = (...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XspiceAutoBridgeTemplate {
     pub key: String,
@@ -5188,7 +5188,7 @@ pub struct XspiceAutoBridgeTemplate {
 }
 
 /// Ngspice-style XSPICE auto-bridge parameter selector from
-/// `set auto_bridge_parm_* = <param>`.
+/// `pre_set auto_bridge_parm_* = <param>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XspiceAutoBridgeParamName {
     pub node_type: String,
@@ -6386,11 +6386,11 @@ pub struct SimulationOptions {
     pub auto_bridge: Option<bool>,
     /// Ngspice-compatible `.options auto_bridge=2` generated bridge diagnostics.
     pub auto_bridge_show_generated: Option<bool>,
-    /// Ngspice-compatible `set no_auto_bridge_family` control variable.
+    /// Ngspice-compatible `pre_set no_auto_bridge_family` control variable.
     /// Enabled by default; set to false to skip family-specific bridge lookup.
     pub auto_bridge_family: Option<bool>,
     /// Ngspice-compatible XSPICE custom automatic bridge templates promoted
-    /// from `.control` `set auto_bridge_* = (...)` variables.
+    /// from `.control` `pre_set auto_bridge_* = (...)` variables.
     pub auto_bridge_templates: Vec<XspiceAutoBridgeTemplate>,
     /// Ngspice-compatible custom parameter names used to derive generated
     /// auto-bridge threshold/output levels, keyed by XSPICE node type.

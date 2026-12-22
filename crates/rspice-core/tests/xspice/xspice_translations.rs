@@ -237,7 +237,7 @@ fn a_template_subcircuit_gives_the_bits_of_the_same_card_in_the_deck() {
         let template = parse(&bridged_deck(
             "",
             "mix",
-            ".control\nset auto_bridge_d_out = ( \".include bridge.sub\" \
+            ".control\npre_set auto_bridge_d_out = ( \".include bridge.sub\" \
              \"xtb%d %s %s tmpl vcc=%g\" 1 )\n.endc",
         ));
         let by_hand = parse(&bridged_deck(
@@ -284,8 +284,8 @@ fn templates_for_both_directions_give_the_bits_of_their_cards_in_the_deck() {
     };
     let template = wave(
         "templates",
-        ".control\nset auto_bridge_d_in = ( \".include bridge.sub\" \
-         \"xin%d %s %s inward\" 1 )\nset auto_bridge_d_out = ( \".include bridge.sub\" \
+        ".control\npre_set auto_bridge_d_in = ( \".include bridge.sub\" \
+         \"xin%d %s %s inward\" 1 )\npre_set auto_bridge_d_out = ( \".include bridge.sub\" \
          \"xout%d %s %s outward\" 1 )\n.endc",
     );
     let by_hand = wave(
@@ -322,7 +322,7 @@ fn a_single_card_template_gives_the_bits_of_the_same_card_in_the_deck() {
             options,
             "mix",
             &format!(
-                ".control\nset auto_bridge_d_out = ( \".model law {model}\" \
+                ".control\npre_set auto_bridge_d_out = ( \".model law {model}\" \
                  \"atb%d {card} law\" 1 )\n.endc"
             ),
         ));
