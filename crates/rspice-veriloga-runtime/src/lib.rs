@@ -25,6 +25,7 @@ mod analog_lifecycle;
 mod analog_system;
 pub mod arithmetic;
 pub mod array_index;
+mod charge_balance;
 mod complex_arithmetic;
 mod descriptor;
 mod event_control;
@@ -94,6 +95,7 @@ pub use analog_system::{
     instance_stream_seed,
 };
 
+pub use charge_balance::{ChargeBalance, SolvedCharges};
 pub use descriptor::*;
 pub use integration::{
     GeneratedDdtAcceptedHistory, GeneratedDdtCandidate, GeneratedDdtCandidateError,
