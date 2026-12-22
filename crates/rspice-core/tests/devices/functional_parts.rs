@@ -3457,13 +3457,13 @@ const MICROSTRIP_PAIRS: &str = "\
 VS1 s1 0 AC 1 PULSE(0 1 1n 0.1n 0.1n 2n 10n)
 RS1 s1 a1 50
 X1 a1 0 b1 0 RSPICE_FN_MLIN L=25m W=0.6m ER=4.4 H=0.8m T=18u TAND=0.02 RHO=0.017u D=0.3u
-+ SUBSTRATE=2 DISP=4 TRANMODEL=1
++ SUBSTRATE=2 DISP=4
 RL1 b1 0 75
 VS2 s2 0 AC 1 PULSE(0 1 1n 0.1n 0.1n 2n 10n)
 RS2 s2 a2 50
 A2 %hd(a2 0) %hd(b2 0) %vd(a2 0) %vd(b2 0) ML2
 .model ML2 mlin (l=25m w=0.6m er=4.4 h=0.8m t=18u tand=0.02 rho=0.017u d=0.3u
-+ model=2 disp=4 tranmodel=1)
++ model=2 disp=4)
 RL2 b2 0 75
 VS3 s3 0 AC 1
 RS3 s3 p13 50
@@ -3527,7 +3527,7 @@ fn microstrip_parts_are_their_code_models_with_every_setting_passed_through() {
         // The settings matter: the line does not pass its source through.
         assert!((voltage("b1") - voltage("a1")).norm() > 1e-3);
     }
-    // The delayed transient model, through the part and straight.
+    // The model in time, through the part and straight.
     let tran = transient(
         &format!("* microstrip delay\n{MICROSTRIP_PAIRS}"),
         6e-9,

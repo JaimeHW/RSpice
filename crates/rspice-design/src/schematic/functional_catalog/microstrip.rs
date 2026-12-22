@@ -34,6 +34,15 @@ const LOSS_TANGENT: FunctionalParameter = number(
     "The substrate's dielectric loss tangent.",
 );
 
+/// A line's: what the loss does to the delay shows only in time.
+const LINE_LOSS_TANGENT: FunctionalParameter = number(
+    "TAND",
+    "Loss tangent",
+    "",
+    "0.2m",
+    "The substrate's dielectric loss tangent. It also makes the line slower at low frequency, which the published formulas leave out: near 0.1 GHz the delay in a transient may be up to about 3 % longer than in AC.",
+);
+
 const RESISTIVITY: FunctionalParameter = number(
     "RHO",
     "Metal resistivity",
@@ -95,14 +104,6 @@ const LINE_DISPERSION: FunctionalParameter = selector(
     LINE_DISPERSIONS,
 );
 
-const TRANSIENT_MODEL: FunctionalParameter = selector(
-    "TRANMODEL",
-    "Transient model",
-    "Without delay",
-    "How a transient run takes the line: as its characteristic impedance with no delay, or as a line that delays each wave by the time it takes to travel the length.",
-    &[choice("Without delay", "0"), choice("With delay", "1")],
-);
-
 const MICROSTRIP_LINE_PINS: &[FunctionalPin] = &[
     pin("P1", InOut),
     pin("G1", InOut),
@@ -128,12 +129,11 @@ const MICROSTRIP_LINE_PARAMETERS: &[FunctionalParameter] = &[
     PERMITTIVITY,
     SUBSTRATE_THICKNESS,
     STRIP_THICKNESS,
-    LOSS_TANGENT,
+    LINE_LOSS_TANGENT,
     RESISTIVITY,
     ROUGHNESS,
     LINE_MODEL,
     LINE_DISPERSION,
-    TRANSIENT_MODEL,
 ];
 
 pub(super) const MICROSTRIP_LINE: FunctionalPartDescriptor = FunctionalPartDescriptor {
@@ -192,7 +192,7 @@ const COUPLED_MICROSTRIP_PARAMETERS: &[FunctionalParameter] = &[
     PERMITTIVITY,
     SUBSTRATE_THICKNESS,
     STRIP_THICKNESS,
-    LOSS_TANGENT,
+    LINE_LOSS_TANGENT,
     RESISTIVITY,
     ROUGHNESS,
     selector(
@@ -215,7 +215,6 @@ const COUPLED_MICROSTRIP_PARAMETERS: &[FunctionalParameter] = &[
             choice("Getsinger", "4"),
         ],
     ),
-    TRANSIENT_MODEL,
 ];
 
 pub(super) const COUPLED_MICROSTRIP: FunctionalPartDescriptor = FunctionalPartDescriptor {
@@ -266,7 +265,7 @@ const MICROSTRIP_OPEN_PARAMETERS: &[FunctionalParameter] = &[
         "OPEN",
         "Open-end model",
         "Kirschning",
-        "The formulas that give the fringing capacitance at the strip's open end.",
+        "The formulas that give the fringing capacitance at the strip's open end. In AC the capacitance falls with frequency above about 10 GHz on a 1 mm substrate. In a transient it stays constant.",
         &[
             choice("Kirschning", "0"),
             choice("Hammerstad", "1"),
