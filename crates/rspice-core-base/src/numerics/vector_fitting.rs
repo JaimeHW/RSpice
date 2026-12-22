@@ -106,16 +106,26 @@ pub struct RationalModel {
 
 /// The realisation of a [`RationalModel`] for one input port `j`: states
 /// `x_j` with `dx_j/dt = time_scale·(A·x_j + b·u_j)`, and output
-/// `y_k = Σ_j (c_kj·x_j(t - τ_kj) + d_kj·u_j(t - τ_kj))`.
+/// `y_k = Σ (c·x_j(t - τ) + d·u_j(t - τ))` over the arrivals of each entry
+/// `(k, j)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StateSpace {
     pub time_scale: f64,
     pub a: Vec<Vec<f64>>,
     pub b: Vec<f64>,
-    /// Output rows, entries by rows, each as long as `b`.
-    pub c: Vec<Vec<f64>>,
-    pub d: Vec<f64>,
-    pub delays_s: Vec<f64>,
+    /// Every entry's arrivals, entries by rows, each entry's by delay.
+    pub arrivals: Vec<Arrival>,
+}
+
+/// What an entry gives a delay after its wave came in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrival {
+    /// The entry, `k·ports + j`.
+    pub entry: usize,
+    pub delay_s: f64,
+    /// The output row, as long as the states of one input port.
+    pub c: Vec<f64>,
+    pub d: f64,
 }
 
 impl RationalModel {
@@ -160,9 +170,14 @@ impl RationalModel {
             time_scale: self.omega_scale,
             a,
             b,
-            c: self.coefficients.clone(),
-            d: self.constant.clone(),
-            delays_s: self.delays_s.clone(),
+            arrivals: (0..self.coefficients.len())
+                .map(|entry| Arrival {
+                    entry,
+                    delay_s: self.delays_s[entry],
+                    c: self.coefficients[entry].clone(),
+                    d: self.constant[entry],
+                })
+                .collect(),
         }
     }
 }

@@ -35,7 +35,7 @@ use rspice_core_base::numerics::vector_fitting::RationalModel;
 use std::sync::Arc;
 
 pub use data::{DataPassivity, DcExtrapolation, HfExtrapolation, Interpolation, NetworkData};
-pub use time_domain::{DELAY_LINE_OHMS, DelayedEntry, TimeDomain};
+pub use time_domain::{DELAY_LINE_OHMS, DelayLine, TimeDomain};
 
 /// What an N-port's noise is made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,10 +84,10 @@ impl NPort {
     /// The longest delay its realisation applies, in seconds; `None` when it
     /// has no realisation or the model no delay.
     pub fn longest_model_delay(&self) -> Option<f64> {
-        let delays = &self.time_domain.as_ref()?.realisation.delays_s;
-        delays
+        let arrivals = &self.time_domain.as_ref()?.realisation.arrivals;
+        arrivals
             .iter()
-            .copied()
+            .map(|arrival| arrival.delay_s)
             .filter(|delay| *delay > 0.0)
             .reduce(f64::max)
     }

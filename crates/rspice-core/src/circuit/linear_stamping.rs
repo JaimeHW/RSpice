@@ -230,8 +230,8 @@ impl CircuitData {
     /// Every constant entry of N-port `port`'s realisation `time_domain`,
     /// handed to `add` by 0-based row and column: each port's current in the
     /// KCL rows of its terminals, the branch rows that read the states and
-    /// the waves, the state rows, and each delayed entry's launching current
-    /// and line termination.
+    /// the waves, the state rows, and each delayed arrival's launching
+    /// current and line termination.
     pub(crate) fn nport_realisation_entries(
         &self,
         port: &crate::device::nport::NPort,
@@ -274,18 +274,19 @@ impl CircuitData {
                 add(row, neg - 1, -1.0);
             }
             add(row, row, -ohms / port.multiplicity);
-            let gain = 2.0 * ohms.sqrt();
-            for j in 0..n {
-                let entry = k * n + j;
-                if let Some(delayed) = time_domain.delayed_entry(entry) {
-                    add(row, delayed.far - 1, -gain);
-                    continue;
-                }
-                for (index, &c) in realisation.c[entry].iter().enumerate() {
-                    add(row, state(j, index), -gain * c);
-                }
-                wave(&mut add, row, j, -gain * realisation.d[entry]);
+        }
+        for (at, arrival) in realisation.arrivals.iter().enumerate() {
+            let (k, j) = (arrival.entry / n, arrival.entry % n);
+            let row = branch(port.branches[k]);
+            let gain = 2.0 * reference[k].sqrt();
+            if let Some(line) = time_domain.line_of(at) {
+                add(row, line.far - 1, -gain);
+                continue;
             }
+            for (index, &c) in arrival.c.iter().enumerate() {
+                add(row, state(j, index), -gain * c);
+            }
+            wave(&mut add, row, j, -gain * arrival.d);
         }
         for j in 0..n {
             for index in 0..order {
@@ -299,15 +300,16 @@ impl CircuitData {
             }
         }
         for delayed in &time_domain.delayed {
-            let j = delayed.entry % n;
+            let arrival = &realisation.arrivals[delayed.arrival];
+            let j = arrival.entry % n;
             let row = delayed.launch_current - 1;
             let launch = delayed.launch - 1;
             add(launch, row, 1.0);
             add(row, launch, 1.0);
-            for (index, &c) in realisation.c[delayed.entry].iter().enumerate() {
+            for (index, &c) in arrival.c.iter().enumerate() {
                 add(row, state(j, index), -c);
             }
-            wave(&mut add, row, j, -realisation.d[delayed.entry]);
+            wave(&mut add, row, j, -arrival.d);
             add(
                 delayed.far - 1,
                 delayed.far - 1,

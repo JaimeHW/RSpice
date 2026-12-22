@@ -4,8 +4,8 @@ use super::SimulationError;
 use super::model_resolution::find_model_def;
 use crate::abort_signal::AbortSignal;
 use crate::device::nport::{
-    DELAY_LINE_OHMS, DcExtrapolation, DelayedEntry, HfExtrapolation, Interpolation, NPort,
-    NPortNoise, NetworkData, TimeDomain, noise::TwoPortNoise, time_domain::names,
+    DELAY_LINE_OHMS, DcExtrapolation, DelayLine, HfExtrapolation, Interpolation, NPort, NPortNoise,
+    NetworkData, TimeDomain, noise::TwoPortNoise, time_domain::names,
 };
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
@@ -599,7 +599,7 @@ fn say_fit(name: &str, shown: &str, report: &FitReport, settings: &NPortSettings
 }
 
 /// Add `port`'s realisation of `model` to `circuit`: its state nodes and their
-/// capacitors, and each delayed entry's launching current and line.
+/// capacitors, and each delayed arrival's launching current and line.
 fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel>) {
     let n = port.ports();
     let name = port.name.clone();
@@ -631,25 +631,28 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
         }
     }
     let mut delayed = Vec::new();
-    for (entry, &delay) in realisation.delays_s.iter().enumerate() {
-        if delay <= 0.0 {
+    let mut ordinal = 0;
+    for (index, arrival) in realisation.arrivals.iter().enumerate() {
+        let first = index == 0 || realisation.arrivals[index - 1].entry != arrival.entry;
+        ordinal = if first { 1 } else { ordinal + 1 };
+        if arrival.delay_s <= 0.0 {
             continue;
         }
-        let (k, j) = (entry / n + 1, entry % n + 1);
-        let launch = wave(circuit, names::launch(&name, k, j));
-        let far = wave(circuit, names::far(&name, k, j));
-        let launch_current = wave(circuit, names::launch_current(&name, k, j));
+        let at = (arrival.entry / n + 1, arrival.entry % n + 1, ordinal);
+        let launch = wave(circuit, names::launch(&name, at));
+        let far = wave(circuit, names::far(&name, at));
+        let launch_current = wave(circuit, names::launch_current(&name, at));
         circuit.tlines.push(crate::device::TransmissionLine::new(
-            names::line(&name, k, j),
+            names::line(&name, at),
             launch,
             0,
             far,
             0,
             DELAY_LINE_OHMS,
-            delay,
+            arrival.delay_s,
         ));
-        delayed.push(DelayedEntry {
-            entry,
+        delayed.push(DelayLine {
+            arrival: index,
             launch,
             launch_current,
             far,

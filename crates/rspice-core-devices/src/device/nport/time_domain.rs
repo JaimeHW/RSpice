@@ -1,9 +1,10 @@
 //! The N-port's rational model in time: the realisation a time-domain
 //! analysis integrates.
 //!
-//! The model `S(s) = e^{-sτ}·(C·(sI/ω₀ - A)⁻¹·b + D)`, fitted to the file by
-//! [`vector_fitting`](rspice_core_base::numerics::vector_fitting), acts on
-//! the incident waves `a_j` and gives the reflected ones `b_k`. Its states
+//! The model `S(s) = Σ_m e^{-sτ_m}·(C_m·(sI/ω₀ - A)⁻¹·b + D_m)`, fitted to
+//! the file by [`vector_fitting`](rspice_core_base::numerics::vector_fitting),
+//! acts on the incident waves `a_j` and gives the reflected ones `b_k`. An
+//! entry has one term, or one for each time its wave arrives. The states
 //! are node voltages, `order` of them for each input port `j`, each with a
 //! grounded capacitance `1/ω₀`, so that
 //!
@@ -15,12 +16,12 @@
 //! states as it integrates any capacitor. Port `k`'s branch row becomes
 //!
 //! ```text
-//! V_k - R_k·I_k - 2√R_k·Σ_j (c_kj·x_j + d_kj·a_j)(t - τ_kj) = 0
+//! V_k - R_k·I_k - 2√R_k·Σ_jm (c_kjm·x_j + d_kjm·a_j)(t - τ_kjm) = 0
 //! ```
 //!
-//! An entry without a delay reads the states and waves directly. An entry
-//! with one drives an internal node to `c_kj·x_j + d_kj·a_j` with a current
-//! of its own; that node launches a matched lossless line of delay `τ_kj`,
+//! An arrival without a delay reads the states and waves directly. One with
+//! a delay drives an internal node to `c_kjm·x_j + d_kjm·a_j` with a current
+//! of its own; that node launches a matched lossless line of delay `τ_kjm`,
 //! whose far end, terminated in the line's impedance, the branch row reads.
 //! The current is an unknown among the nodes, as an unnamed Verilog-A
 //! branch's is, so that no result lists it as a current of the deck's. The
@@ -42,24 +43,24 @@ pub mod names {
         format!("{block}.__x{j}_{state}")
     }
 
-    /// The near end of the delay line of entry `(k, j)`.
-    pub fn launch(block: &str, k: usize, j: usize) -> String {
-        format!("{block}.__dly{k}_{j}")
+    /// The near end of the delay line of arrival `m` of entry `(k, j)`.
+    pub fn launch(block: &str, (k, j, m): (usize, usize, usize)) -> String {
+        format!("{block}.__dly{k}_{j}_{m}")
     }
 
-    /// The far end of the delay line of entry `(k, j)`.
-    pub fn far(block: &str, k: usize, j: usize) -> String {
-        format!("{block}.__dlo{k}_{j}")
+    /// The far end of the delay line of arrival `m` of entry `(k, j)`.
+    pub fn far(block: &str, (k, j, m): (usize, usize, usize)) -> String {
+        format!("{block}.__dlo{k}_{j}_{m}")
     }
 
-    /// The current that drives the near end of entry `(k, j)`'s line.
-    pub fn launch_current(block: &str, k: usize, j: usize) -> String {
-        format!("{block}.__dli{k}_{j}")
+    /// The current that drives the near end of that line.
+    pub fn launch_current(block: &str, (k, j, m): (usize, usize, usize)) -> String {
+        format!("{block}.__dli{k}_{j}_{m}")
     }
 
-    /// The delay line of entry `(k, j)`.
-    pub fn line(block: &str, k: usize, j: usize) -> String {
-        format!("{block}.__t{k}_{j}")
+    /// The delay line of arrival `m` of entry `(k, j)`.
+    pub fn line(block: &str, (k, j, m): (usize, usize, usize)) -> String {
+        format!("{block}.__t{k}_{j}_{m}")
     }
 
     /// Whether `name` is an unknown that the realisation of `block`, which
@@ -73,23 +74,26 @@ pub mod names {
             return false;
         };
         let rest = rest.to_ascii_lowercase();
-        // Every second number but a state's is a port.
-        let of = |prefix: &str, second_is_port: bool| {
-            rest.strip_prefix(prefix)
-                .and_then(|pair| pair.split_once('_'))
-                .is_some_and(|(first, second)| {
-                    let number = |text: &str| {
+        // The numbers after `prefix`: ports, `of_ports` of them, then one more.
+        let of = |prefix: &str, of_ports: usize| {
+            rest.strip_prefix(prefix).is_some_and(|numbers| {
+                let numbers: Vec<_> = numbers
+                    .split('_')
+                    .map(|text| {
                         text.bytes()
                             .all(|byte| byte.is_ascii_digit())
                             .then(|| text.parse::<usize>().ok())
                             .flatten()
                             .filter(|&n| n > 0)
-                    };
-                    number(first).is_some_and(|n| n <= ports)
-                        && number(second).is_some_and(|n| !second_is_port || n <= ports)
-                })
+                    })
+                    .collect();
+                numbers.len() == of_ports + 1
+                    && numbers.iter().enumerate().all(|(place, number)| {
+                        number.is_some_and(|n| place == of_ports || n <= ports)
+                    })
+            })
         };
-        of(".__x", false) || of(".__dly", true) || of(".__dlo", true) || of(".__dli", true)
+        of(".__x", 1) || of(".__dly", 2) || of(".__dlo", 2) || of(".__dli", 2)
     }
 }
 
@@ -106,15 +110,16 @@ pub struct TimeDomain {
     pub realisation: StateSpace,
     /// The node of state `n` of input port `j`, at `j·order + n`.
     pub states: Vec<NodeId>,
-    pub delayed: Vec<DelayedEntry>,
+    /// The delayed arrivals' lines, in the arrivals' order.
+    pub delayed: Vec<DelayLine>,
 }
 
-/// An entry of the model that arrives late.
+/// The line that holds back an arrival of the model.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DelayedEntry {
-    /// The entry, `k·ports + j`.
-    pub entry: usize,
-    /// The node the entry's undelayed value drives: the line's near end.
+pub struct DelayLine {
+    /// Which of the realisation's arrivals.
+    pub arrival: usize,
+    /// The node the arrival's undelayed value drives: the line's near end.
     pub launch: NodeId,
     /// The unknown that holds the current driving it.
     pub launch_current: NodeId,
@@ -138,9 +143,12 @@ impl TimeDomain {
         )
     }
 
-    /// The delayed entry `entry`, if it is one.
-    pub fn delayed_entry(&self, entry: usize) -> Option<&DelayedEntry> {
-        self.delayed.iter().find(|delayed| delayed.entry == entry)
+    /// The line of the realisation's arrival `arrival`, if it has a delay.
+    pub fn line_of(&self, arrival: usize) -> Option<&DelayLine> {
+        let at = self
+            .delayed
+            .binary_search_by_key(&arrival, |line| line.arrival);
+        at.ok().map(|at| &self.delayed[at])
     }
 }
 
@@ -152,9 +160,9 @@ mod tests {
     fn a_realisations_unknowns_are_told_from_every_other_name() {
         for own in [
             names::state("X1.S1", 2, 17),
-            names::launch("X1.S1", 2, 1),
-            names::far("X1.S1", 1, 2),
-            names::launch_current("X1.S1", 2, 2),
+            names::launch("X1.S1", (2, 1, 1)),
+            names::far("X1.S1", (1, 2, 3)),
+            names::launch_current("X1.S1", (2, 2, 14)),
             "x1.s1.__X1_1".to_owned(),
         ] {
             assert!(names::is_unknown_of("X1.S1", 2, &own), "{own}");
@@ -165,7 +173,10 @@ mod tests {
             "X1.S1.__x3_1",
             "X1.S1.__x0_1",
             "X1.S1.__x1",
-            "X1.S1.__dly1_3",
+            "X1.S1.__dly1_3_1",
+            "X1.S1.__dly1_2",
+            "X1.S1.__dly1_2_0",
+            "X1.S1.__x1_1_1",
             "X1.S1.__xtal_1",
             "X1.S12.__x1_1",
             "S1.__x1_1",
