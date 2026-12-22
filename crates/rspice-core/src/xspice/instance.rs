@@ -3231,7 +3231,7 @@ impl XspiceInstance {
     /// Enumerate original digital output identities, including vector element
     /// indices and inverted connections. Inversion belongs to schedule_events;
     /// an observer or an input alias is never an additional driver.
-        #[doc(hidden)]
+    #[doc(hidden)]
     pub fn for_each_digital_output_driver(
         &self,
         visit: impl FnMut(super::event_scheduler::EventTarget),
