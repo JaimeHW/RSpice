@@ -381,7 +381,14 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
         T::Diode,
         "Zener Diode",
         "zener",
-        &["zener", "avalanche", "voltage reference", "regulator"],
+        &[
+            "zener",
+            "avalanche",
+            "voltage reference",
+            "regulator",
+            "tvs",
+            "transient suppressor",
+        ],
     ),
     variant(
         T::Diode,
@@ -451,12 +458,12 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
     entry(
         T::NpnBjt,
         "NPN BJT",
-        &["q", "bjt", "npn", "bipolar", "transistor"],
+        &["q", "bjt", "npn", "bipolar", "transistor", "darlington"],
     ),
     entry(
         T::PnpBjt,
         "PNP BJT",
-        &["bjt", "pnp", "bipolar", "transistor"],
+        &["bjt", "pnp", "bipolar", "transistor", "darlington"],
     ),
     entry(
         T::NpnBjt4,

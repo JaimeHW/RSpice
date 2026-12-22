@@ -1,6 +1,8 @@
 //! The Component shelf's ranked search: what a reader typing a query gets
 //! first, and what they never get at all.
 
+use super::super::shelf::shelf_hits;
+use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_state::workbench::app_state::parts_index::{MatchTier, PartQuery, SearchTerms};
 
 #[test]
@@ -50,4 +52,30 @@ fn several_words_find_a_row_that_answers_each_of_them() {
     assert_eq!(tier("npn diode", npn()), None, "every word must answer");
     // Words that run together still match as one word.
     assert_eq!(tier("npn bjt", npn()), Some(MatchTier::Exact));
+}
+
+/// What a reader wants a part for finds the part that does it, under
+/// whatever name it has here.
+#[test]
+fn a_use_finds_the_part_that_does_it() {
+    let model = Model::session_start();
+    for (typed, parts) in [
+        ("level shifter", &["Comparator"][..]),
+        ("level translator", &["Comparator"]),
+        ("TVS", &["Zener Diode"]),
+        ("transient suppressor", &["Zener Diode", "Varistor"]),
+        ("Darlington", &["NPN BJT", "PNP BJT"]),
+        ("mux", &["Analog Multiplexer"]),
+        ("phase noise", &["Phase-Domain VCO"]),
+        ("digital filter", &["Sampled Filter"]),
+    ] {
+        let hits = shelf_hits(&model, typed, &[]);
+        let found = hits
+            .iter()
+            .map(|hit| hit.label.as_str())
+            .collect::<Vec<_>>();
+        for part in parts {
+            assert!(found.contains(part), "{typed:?} finds {found:?}");
+        }
+    }
 }

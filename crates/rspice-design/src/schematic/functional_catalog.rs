@@ -1029,6 +1029,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
             "voltage comparator",
             "open collector",
             "hysteresis",
+            "level shifter",
+            "level translator",
         ],
         category: ComponentCategory::AmplifiersComparators,
         parameters: COMPARATOR_PARAMETERS,
