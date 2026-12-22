@@ -99,7 +99,6 @@ pub const BUILTIN_MODEL_NAMES: &[&str] = &[
     "real_delay",
     "real_gain",
     "real_to_v",
-    "s_h",
     "s_xfer",
     "seegen",
     "seegenerator",

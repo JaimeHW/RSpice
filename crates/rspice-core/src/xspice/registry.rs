@@ -118,7 +118,6 @@ impl CodeModelRegistry {
         self.register(Arc::new(super::models::DifferentiatorAlias));
         self.register(Arc::new(super::models::SlewRateFollower));
         self.register(Arc::new(super::models::AnalogSwitch));
-        self.register(Arc::new(super::models::SampleHold));
         self.register(Arc::new(super::models::Potentiometer));
         self.register(Arc::new(super::models::Pswitch));
         self.register(Arc::new(super::models::Sidiode));

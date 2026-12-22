@@ -2316,7 +2316,6 @@ use rspice_core::xspice::models::RealGain as _;
 use rspice_core::xspice::models::RealToVoltage as _;
 use rspice_core::xspice::models::RealToVoltageAlias as _;
 use rspice_core::xspice::models::SXfer as _;
-use rspice_core::xspice::models::SampleHold as _;
 use rspice_core::xspice::models::SeeGenerator as _;
 use rspice_core::xspice::models::SeeGeneratorAlias as _;
 use rspice_core::xspice::models::Sidiode as _;

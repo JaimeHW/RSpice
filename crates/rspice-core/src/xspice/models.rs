@@ -35,7 +35,6 @@
 //! - **slew** - Slew-rate limited follower
 //! - **aswitch** - Analog switch
 //! - **pswitch** - PSPICE-compatible analog switch
-//! - **s_h** - Sample and hold
 //! - **capacitor** / **capacitoric** - Capacitor with optional initial condition
 //! - **inductor** / **inductoric** - Inductor with optional initial condition
 //! - **sidiode** - Simple XSPICE diode
@@ -181,7 +180,7 @@ mod digital;
 pub use analog::{
     AnalogDelayLine, AnalogOneShot, AnalogStateReturn, ControlledLimiter, Differentiator,
     DifferentiatorAlias, DivideAlias, Divider, Gain, HysteresisBlock, Integrator, IntegratorAlias,
-    Limiter, Multiplier, SampleHold, SlewRateFollower, Summer,
+    Limiter, Multiplier, SlewRateFollower, Summer,
 };
 
 #[cfg(feature = "veriloga")]
