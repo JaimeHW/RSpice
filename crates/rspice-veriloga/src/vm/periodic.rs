@@ -129,7 +129,12 @@ pub struct PeriodicOperatorRecord {
 pub(crate) struct PeriodicOperatorFrame {
     sites: Arc<[PeriodicOperatorSite]>,
     /// The derivative column each variable slot's assignment computes, for
-    /// first-order derivative shadows only.
+    /// first-order derivative shadows only. Compiled code carries its columns
+    /// itself.
+    #[cfg_attr(
+        all(feature = "native", not(feature = "frame-oracle")),
+        allow(dead_code)
+    )]
     columns: Arc<[Option<PeriodicOperatorAxis>]>,
     outputs: Vec<f64>,
     seed: Option<usize>,
@@ -194,6 +199,7 @@ impl PeriodicOperatorFrame {
     }
 
     /// The column an assignment to variable `slot` differentiates along.
+    #[cfg(any(feature = "frame-oracle", not(feature = "native")))]
     pub(crate) fn set_assignment_column(&mut self, slot: usize) {
         self.column = self.columns.get(slot).copied().flatten();
     }

@@ -202,7 +202,10 @@ pub const WASM_JIT_ABI_VERSION: u32 = 25;
 /// Version 74 does the same on the CFG route, and records any carried
 /// derivative left without its column.
 /// Version 75 lowers an `idtmod` derivative through helper 485 too.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 75;
+/// Version 76 compiles what configuring an instance runs: the parameter
+/// constraints, the equation tolerances, the operators' constant operands,
+/// the declaration initializers and `analog initial`.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 76;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -262,6 +265,10 @@ pub struct WasmJitPlanSummary {
 pub enum WasmJitAssignmentPhase {
     Assignment,
     PostAssignment,
+    /// The declaration initializers, run before `analog initial`.
+    Declarations,
+    /// `analog initial`.
+    Initialization,
     /// The noise replay a noise analysis runs before the injection gains.
     NoiseReplay,
 }
@@ -325,6 +332,20 @@ pub enum WasmJitValueRole {
     /// The grouped-noise metadata, which publishes its outputs into the
     /// variables past the module's own.
     NoiseMetadata,
+    /// One program bounding a parameter: its computed lower and upper
+    /// bounds, its computed exclusions, then each interval's endpoints.
+    ParameterConstraint {
+        parameter_index: u32,
+        constraint_index: u32,
+    },
+    /// The absolute tolerance of an indirect equation.
+    EquationAbstol {
+        source_index: u32,
+    },
+    /// An analog operator's operand that reads only constants and parameters.
+    OperatorOperand {
+        operand_index: u32,
+    },
 }
 
 /// The grouped-noise metadata of a module, as its browser module carries it.
@@ -383,6 +404,10 @@ pub struct WasmJitModelArtifact {
     /// The noise replay, when a gain reads a variable.
     noise_replay_export: Option<String>,
     noise_metadata: WasmJitNoiseMetadata,
+    /// The declaration initializers and `analog initial`, where the module
+    /// has them.
+    declarations_export: Option<String>,
+    initialization_export: Option<String>,
 }
 
 impl WasmJitModelArtifact {
@@ -438,6 +463,16 @@ impl WasmJitModelArtifact {
     /// Why the module's noise replay or gains could not be compiled, if so.
     pub fn noise_refused(&self) -> Option<&str> {
         self.noise_refused.as_deref()
+    }
+
+    /// The declaration initializers, when the module has any.
+    pub fn declarations_export(&self) -> Option<&str> {
+        self.declarations_export.as_deref()
+    }
+
+    /// `analog initial`, when the module has one.
+    pub fn initialization_export(&self) -> Option<&str> {
+        self.initialization_export.as_deref()
     }
 }
 
@@ -842,6 +877,64 @@ fn emit_model_value_module(
         NativeNoiseMetadataPlan::Absent | NativeNoiseMetadataPlan::Refused(_) => None,
     };
 
+    let mut setup_kernels = Vec::with_capacity(2);
+    for (phase, export_name, steps) in [
+        (
+            WasmJitAssignmentPhase::Declarations,
+            codegen::WASM_JIT_DECLARATIONS_EXPORT,
+            &plan.setup.declarations,
+        ),
+        (
+            WasmJitAssignmentPhase::Initialization,
+            codegen::WASM_JIT_INITIALIZATION_EXPORT,
+            &plan.setup.initialization,
+        ),
+    ] {
+        let mut assignments = Vec::new();
+        collect_assignments(
+            steps,
+            phase,
+            &mut Vec::new(),
+            &mut planned,
+            &mut assignments,
+        )?;
+        if !assignments.is_empty() {
+            setup_kernels.push(codegen::WasmAssignmentKernel {
+                export_name,
+                assignments,
+            });
+        }
+    }
+    for (parameter_index, programs) in plan.setup.constraints.iter().enumerate() {
+        for (constraint_index, program) in programs.iter().enumerate() {
+            planned.push(PlannedValue {
+                program: program.borrow(),
+                role: WasmJitValueRole::ParameterConstraint {
+                    parameter_index: u32_index(parameter_index, "parameter")?,
+                    constraint_index: u32_index(constraint_index, "parameter constraint")?,
+                },
+            });
+        }
+    }
+    for (source_index, program) in plan.setup.equation_abstols.iter().enumerate() {
+        if let Some(program) = program {
+            planned.push(PlannedValue {
+                program: program.borrow(),
+                role: WasmJitValueRole::EquationAbstol {
+                    source_index: u32_index(source_index, "branch source")?,
+                },
+            });
+        }
+    }
+    for (operand_index, program) in plan.setup.operands.iter().enumerate() {
+        planned.push(PlannedValue {
+            program: program.borrow(),
+            role: WasmJitValueRole::OperatorOperand {
+                operand_index: u32_index(operand_index, "operator operand")?,
+            },
+        });
+    }
+
     let programs = planned
         .iter()
         .map(|entry| entry.program)
@@ -872,6 +965,15 @@ fn emit_model_value_module(
             assignments: noise_replay_kernel,
         });
     }
+    let setup_export = |name: &str| {
+        setup_kernels
+            .iter()
+            .any(|kernel| kernel.export_name == name)
+            .then(|| name.to_owned())
+    };
+    let declarations_export = setup_export(codegen::WASM_JIT_DECLARATIONS_EXPORT);
+    let initialization_export = setup_export(codegen::WASM_JIT_INITIALIZATION_EXPORT);
+    kernels.extend(setup_kernels);
     // A driver that evaluates the whole model in one call, replacing one
     // JavaScript round trip per stamp value and per Jacobian entry. Eligibility
     // is the shared contribution-ordering rule the machine backends use, so the
@@ -993,6 +1095,8 @@ fn emit_model_value_module(
         noise_replay_export: has_noise_replay_kernel
             .then(|| codegen::WASM_JIT_NOISE_REPLAY_EXPORT.to_owned()),
         noise_metadata,
+        declarations_export,
+        initialization_export,
     })
 }
 
@@ -1100,7 +1204,13 @@ fn summarize_model_plan(
         }
     }
 
-    for assignment in plan.assignments.iter().chain(&plan.post_assignments) {
+    for assignment in plan
+        .assignments
+        .iter()
+        .chain(&plan.post_assignments)
+        .chain(&plan.setup.declarations)
+        .chain(&plan.setup.initialization)
+    {
         include_assignment(
             assignment,
             &mut assignment_programs,
@@ -1109,7 +1219,12 @@ fn summarize_model_plan(
             &mut emitted_programs,
         )?;
     }
-    for program in plan.parameter_defaults.iter().flatten() {
+    for program in plan
+        .parameter_defaults
+        .iter()
+        .flatten()
+        .chain(plan.setup.values())
+    {
         include_program(
             program.borrow(),
             &mut entry_programs,
@@ -7595,6 +7710,10 @@ endmodule
         for entry in artifact.entries() {
             let expected = match entry.role() {
                 WasmJitValueRole::Assignment { .. } | WasmJitValueRole::Prelude => continue,
+                // `tests/compiled_setup.rs` holds what configures an instance.
+                WasmJitValueRole::ParameterConstraint { .. }
+                | WasmJitValueRole::EquationAbstol { .. }
+                | WasmJitValueRole::OperatorOperand { .. } => continue,
                 WasmJitValueRole::ParameterDefault { parameter_index } => native
                     .run_parameter_default(
                         *parameter_index as usize,

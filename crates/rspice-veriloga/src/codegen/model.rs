@@ -1029,7 +1029,58 @@ pub enum Instruction {
     },
 }
 
+impl CompiledParameter {
+    /// The programs that bound this parameter: its computed lower and upper
+    /// bounds, its computed exclusions, then each interval's endpoints.
+    pub(crate) fn constraint_programs(&self) -> impl Iterator<Item = &BytecodeProgram> {
+        self.min_program
+            .iter()
+            .chain(&self.max_program)
+            .chain(&self.exclude_programs)
+            .chain(
+                self.intervals
+                    .iter()
+                    .flat_map(|interval| interval.expressions()),
+            )
+    }
+}
+
 impl CompiledModel {
+    /// The steps the cold pre-simulation phase `phase` runs, in order: for
+    /// the declarations, the assignments that initialize a variable `analog
+    /// initial` reads come first.
+    pub(crate) fn initialization_steps(
+        &self,
+        phase: rspice_veriloga_runtime::AnalogEvaluationPhase,
+    ) -> impl Iterator<Item = &AssignmentStep> {
+        let declares = phase == rspice_veriloga_runtime::AnalogEvaluationPhase::Declarations;
+        let prologue = self.assignment_steps.iter().filter(move |step| {
+            declares
+                && matches!(step, AssignmentStep::Assign(assignment)
+                    if self
+                        .initialization_prologue_variables
+                        .contains(&assignment.var_index))
+        });
+        let body = self
+            .assignment_steps
+            .iter()
+            .filter_map(move |step| match step {
+                AssignmentStep::Initialization {
+                    phase: selected,
+                    body,
+                } if *selected == phase => Some(body),
+                _ => None,
+            });
+        prologue.chain(body.flatten())
+    }
+
+    /// Whether the module has a cold pre-simulation phase at all.
+    pub(crate) fn has_initialization(&self) -> bool {
+        self.assignment_steps
+            .iter()
+            .any(|step| matches!(step, AssignmentStep::Initialization { .. }))
+    }
+
     /// The task call at `site`, wherever the assignment steps nest it.
     pub fn analog_task(
         &self,

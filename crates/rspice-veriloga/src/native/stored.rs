@@ -36,7 +36,9 @@ use std::sync::OnceLock;
 /// evaluates without its periodic column, and its CFG entries pass their
 /// columns too. 12 passes an `idtmod` derivative its column as well, where
 /// an 11 calls the `idtmod` helper itself at a site a periodic frame carries.
-const STORED_IMAGE_FORMAT: u32 = 12;
+/// 13 carries what configuring an instance runs as entries, which a 12 left
+/// to the bytecode interpreter.
+const STORED_IMAGE_FORMAT: u32 = 13;
 
 /// A compiled native image another process can install.
 ///

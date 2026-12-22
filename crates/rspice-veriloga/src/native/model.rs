@@ -13,6 +13,7 @@
 use super::runtime::ExecutableMemory;
 use super::{EvalContext, JitError, JitResult};
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
+use crate::device::SetupValue;
 pub(crate) use crate::jit::current_dependencies::JitCurrentDependencies as NativeCurrentDependencies;
 use crate::jit::model_plan::{NativeAssignmentCoverage, NativeNoiseReads, NoiseEntryReads};
 use crate::vm::terminal_pair_current_endpoints;
@@ -78,6 +79,7 @@ impl NativeEntryStarts {
         starts.extend(entries.reactive_jacobians.iter().flatten().copied());
         starts.extend(entries.noise_psd.iter().copied());
         starts.extend(entries.noise_exponents.iter().flatten().copied());
+        starts.extend(entries.setup.iter());
         Self::new(starts)
     }
 
@@ -119,6 +121,31 @@ pub(crate) struct NativeEntryOffsets {
     pub reactive_jacobians: Vec<Vec<CodeOffset>>,
     pub noise_psd: Vec<CodeOffset>,
     pub noise_exponents: Vec<Option<CodeOffset>>,
+    pub setup: NativeSetupEntries,
+}
+
+/// The entries configuring an instance, by the plan's own order (see
+/// [`NativeSetupPlan`](super::model_plan::NativeSetupPlan)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NativeSetupEntries {
+    pub constraints: Vec<Vec<CodeOffset>>,
+    pub equation_abstols: Vec<Option<CodeOffset>>,
+    pub operands: Vec<CodeOffset>,
+    pub declarations: Option<CodeOffset>,
+    pub initialization: Option<CodeOffset>,
+}
+
+impl NativeSetupEntries {
+    fn iter(&self) -> impl Iterator<Item = CodeOffset> + '_ {
+        self.constraints
+            .iter()
+            .flatten()
+            .chain(self.equation_abstols.iter().flatten())
+            .chain(&self.operands)
+            .chain(&self.declarations)
+            .chain(&self.initialization)
+            .copied()
+    }
 }
 
 /// The entries measuring the module's noise processes, and what each reads.
@@ -632,6 +659,7 @@ impl NativeModel {
                 .collect(),
             noise_psd: vec![],
             noise_exponents: vec![],
+            setup: Default::default(),
         };
 
         let entry_starts = NativeEntryStarts::from_entries(&entries);
@@ -706,6 +734,9 @@ impl NativeModel {
             Self::validate_entry_start(offset, image_len)?;
         }
 
+        for offset in entries.setup.iter() {
+            Self::validate_entry_offset(offset, entry_starts, image_len)?;
+        }
         if let Some(offset) = entries.assignment {
             Self::validate_entry_offset(offset, entry_starts, image_len)?;
         }
@@ -1282,6 +1313,47 @@ impl NativeModel {
         true
     }
 
+    /// Runs one cold pre-simulation phase's steps, which a phase without any
+    /// has no function for.
+    pub(crate) fn run_initialization(
+        &self,
+        phase: rspice_veriloga_runtime::AnalogEvaluationPhase,
+        ctx: &EvalContext,
+        vars: *mut f64,
+    ) {
+        use rspice_veriloga_runtime::AnalogEvaluationPhase;
+        let offset = match phase {
+            AnalogEvaluationPhase::Declarations => self.entries.setup.declarations,
+            _ => self.entries.setup.initialization,
+        };
+        let Some(offset) = offset else {
+            return;
+        };
+        // Safety: construction validated that `offset` is a recorded function
+        // start emitted with the AssignmentEntry ABI.
+        let entry: AssignmentEntry = unsafe { std::mem::transmute(self.entry_ptr(offset)) };
+        // Safety: callers provide pointers matching the native assignment ABI.
+        unsafe { entry(ctx as *const EvalContext, vars) };
+    }
+
+    /// The value of one setup program, `None` where the plan has none there.
+    pub(crate) fn run_setup_value(
+        &self,
+        value: SetupValue,
+        ctx: &EvalContext,
+        vars: *const f64,
+    ) -> Option<f64> {
+        let setup = &self.entries.setup;
+        let offset = match value {
+            SetupValue::Constraint { parameter, program } => {
+                *setup.constraints.get(parameter)?.get(program)?
+            }
+            SetupValue::EquationAbstol(source) => (*setup.equation_abstols.get(source)?)?,
+            SetupValue::Operand(operand) => *setup.operands.get(operand)?,
+        };
+        Some(self.run_value_entry(offset, ctx, vars))
+    }
+
     /// Whether this image carries the post-current half of the assignment pass.
     pub(crate) fn has_post_assignment_pass(&self) -> bool {
         self.entries.post_assignment.is_some()
@@ -1850,6 +1922,7 @@ mod tests {
                 reactive_jacobians: vec![vec![reactive_jacobian_entry]],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                setup: Default::default(),
             },
         )
         .expect("publish owned native model");
@@ -1983,6 +2056,7 @@ mod tests {
                 reactive_jacobians: vec![],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                setup: Default::default(),
             },
         )
         .expect_err("entry at image length must be rejected");
@@ -2009,6 +2083,7 @@ mod tests {
             reactive_jacobians: vec![vec![]],
             noise_psd: vec![],
             noise_exponents: vec![],
+            setup: Default::default(),
         };
         let dependencies = NativeModel::empty_current_dependencies(&entries);
 
@@ -2058,6 +2133,7 @@ mod tests {
                 reactive_jacobians: vec![],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                setup: Default::default(),
             },
         )
         .expect_err("missing parameter-default slot must be rejected");
@@ -2157,6 +2233,7 @@ mod tests {
             reactive_jacobians: vec![vec![]],
             noise_psd: vec![],
             noise_exponents: vec![],
+            setup: Default::default(),
         }
     }
 

@@ -36,13 +36,13 @@ use super::assignment::MAX_ASSIGNMENT_CHUNK_OPERATIONS;
 use super::assignment::{NativeAssignment, chunk_ranges as assignment_chunk_ranges};
 use super::model::{
     CodeOffset, NativeCurrentDependencies, NativeEntryOffsets, NativeModel, NativeNoiseEntries,
-    NativeNoiseMetadataEntry,
+    NativeNoiseMetadataEntry, NativeSetupEntries,
 };
 use super::model_plan::{
     NativeAssignmentCoverage, NativeModelPlan, NativeNoiseMetadataPlan, NativeNoisePlan,
-    NativeObservationPlan,
+    NativeObservationPlan, NativeSetupPlan,
 };
-use super::plan_program::PlanProgramRef;
+use super::plan_program::{PlanProgram, PlanProgramRef};
 #[cfg(target_arch = "x86_64")]
 use super::runtime::ExecutableMemory;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -387,6 +387,13 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
         &mut windows_unwind_functions,
         &mut value_entries,
     )?;
+    let setup = append_setup_entries(
+        &plan.setup,
+        &mut image,
+        &mut entry_starts,
+        &mut windows_unwind_functions,
+        &mut value_entries,
+    )?;
     let value_entries_image_end = image.len();
 
     let evaluation_kernel = align_image_for_entry(&mut image, &mut entry_starts);
@@ -452,6 +459,7 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
         reactive_jacobians,
         noise_psd,
         noise_exponents,
+        setup,
     };
     validate_compiled_entry_shape(model, &entries, &plan.current_dependencies)?;
     finish_image(
@@ -526,6 +534,57 @@ fn append_noise_entries(
     })
 }
 
+/// The entries configuring an instance.
+fn append_setup_entries(
+    plan: &NativeSetupPlan,
+    image: &mut Vec<u8>,
+    entry_starts: &mut Vec<CodeOffset>,
+    windows_unwind_functions: &mut Vec<PendingWindowsX64UnwindFunction>,
+    value_entries: &mut ValueEntryCache<CodeOffset>,
+) -> JitResult<NativeSetupEntries> {
+    let mut value = |program: &PlanProgram| {
+        append_value_entry(
+            image,
+            entry_starts,
+            windows_unwind_functions,
+            value_entries,
+            program.borrow(),
+        )
+    };
+    let constraints = plan
+        .constraints
+        .iter()
+        .map(|programs| programs.iter().map(&mut value).collect())
+        .collect::<JitResult<_>>()?;
+    let equation_abstols = plan
+        .equation_abstols
+        .iter()
+        .map(|program| program.as_ref().map(&mut value).transpose())
+        .collect::<JitResult<_>>()?;
+    let operands = plan
+        .operands
+        .iter()
+        .map(&mut value)
+        .collect::<JitResult<_>>()?;
+    Ok(NativeSetupEntries {
+        constraints,
+        equation_abstols,
+        operands,
+        declarations: append_assignment_pass(
+            &plan.declarations,
+            image,
+            entry_starts,
+            windows_unwind_functions,
+        )?,
+        initialization: append_assignment_pass(
+            &plan.initialization,
+            image,
+            entry_starts,
+            windows_unwind_functions,
+        )?,
+    })
+}
+
 /// Emit the observation pass on its own: two functions, no entries, no kernels.
 ///
 /// The image is separate from the model's because its lifetime is: it is
@@ -570,6 +629,7 @@ pub(crate) fn emit_observation_image(
         reactive_jacobians: Vec::new(),
         noise_psd: Vec::new(),
         noise_exponents: Vec::new(),
+        setup: Default::default(),
     };
     finish_image(
         model,
@@ -1205,6 +1265,38 @@ fn validate_compiled_entry_shape(
         "noise exponent",
         entries.noise_exponents.len(),
         model.noise_sources.len(),
+    )?;
+    validate_compiled_entry_count(
+        model,
+        "parameter-constraint",
+        entries.setup.constraints.len(),
+        model.parameters.len(),
+    )?;
+    validate_compiled_entry_count(
+        model,
+        "equation tolerance",
+        entries.setup.equation_abstols.len(),
+        model.branch_sources.len(),
+    )?;
+    for (index, (constraints, parameter)) in entries
+        .setup
+        .constraints
+        .iter()
+        .zip(&model.parameters)
+        .enumerate()
+    {
+        validate_compiled_entry_count(
+            model,
+            format!("constraint of parameter {index}"),
+            constraints.len(),
+            parameter.constraint_programs().count(),
+        )?;
+    }
+    validate_compiled_entry_count(
+        model,
+        "operator operand",
+        entries.setup.operands.len(),
+        crate::device::parameter_operands(model).len(),
     )?;
 
     for (index, (entry, parameter)) in entries
@@ -4525,6 +4617,15 @@ endmodule
                 .iter()
                 .map(|source| source.exponent_program.as_ref().map(|_| offset))
                 .collect(),
+            setup: super::NativeSetupEntries {
+                constraints: model
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.constraint_programs().map(|_| offset).collect())
+                    .collect(),
+                equation_abstols: vec![None; model.branch_sources.len()],
+                ..Default::default()
+            },
         };
         let dependencies = NativeCurrentDependencies {
             prelude_branch_unknowns: Vec::new(),

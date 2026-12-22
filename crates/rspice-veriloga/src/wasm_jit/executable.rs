@@ -1,12 +1,17 @@
 //! Dense, validated solver lookup table for one emitted model module.
 
 use crate::codegen::CompiledModel;
+use crate::device::SetupValue;
 use crate::jit::model_plan::NativeAssignmentCoverage;
+#[cfg(target_arch = "wasm32")]
+use crate::vm::VmError;
 
 use super::{
     WasmJitError, WasmJitModelArtifact, WasmJitNoiseMetadata, WasmJitResult, WasmJitValueRole,
 };
 
+// Only the browser runs a setup entry; a host build checks the emitted module.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WasmJitExecutableEntry {
     ParameterDefault(usize),
@@ -18,6 +23,7 @@ pub(crate) enum WasmJitExecutableEntry {
     NoisePsd(usize),
     NoiseExponent(usize),
     NoiseGain { source: usize, injection: usize },
+    Setup(SetupValue),
 }
 
 /// O(1) semantic-entry lookup retained by every device instance.
@@ -63,6 +69,11 @@ pub(crate) struct WasmJitExecutable {
     noise_replay_export: Option<String>,
     noise_gains: Vec<Vec<String>>,
     noise_metadata: WasmJitNoiseMetadata,
+    declarations_export: Option<String>,
+    initialization_export: Option<String>,
+    parameter_constraints: Vec<Vec<String>>,
+    equation_abstols: Vec<Option<String>>,
+    operator_operands: Vec<String>,
 }
 
 impl WasmJitExecutable {
@@ -132,6 +143,15 @@ impl WasmJitExecutable {
                     .collect()
             },
             noise_metadata: artifact.noise_metadata().clone(),
+            declarations_export: artifact.declarations_export().map(str::to_owned),
+            initialization_export: artifact.initialization_export().map(str::to_owned),
+            parameter_constraints: model
+                .parameters
+                .iter()
+                .map(|parameter| vec![String::new(); parameter.constraint_programs().count()])
+                .collect(),
+            equation_abstols: vec![None; model.branch_sources.len()],
+            operator_operands: vec![String::new(); crate::device::parameter_operands(model).len()],
         };
 
         for entry in artifact.entries() {
@@ -203,6 +223,28 @@ impl WasmJitExecutable {
                     name,
                     "noise-gain",
                 )?,
+                WasmJitValueRole::ParameterConstraint {
+                    parameter_index,
+                    constraint_index,
+                } => set_nested_required(
+                    &mut executable.parameter_constraints,
+                    *parameter_index,
+                    *constraint_index,
+                    name,
+                    "parameter-constraint",
+                )?,
+                WasmJitValueRole::EquationAbstol { source_index } => set_optional(
+                    &mut executable.equation_abstols,
+                    *source_index,
+                    name,
+                    "equation-tolerance",
+                )?,
+                WasmJitValueRole::OperatorOperand { operand_index } => set_required(
+                    &mut executable.operator_operands,
+                    *operand_index,
+                    name,
+                    "operator-operand",
+                )?,
             }
         }
 
@@ -238,6 +280,18 @@ impl WasmJitExecutable {
         require_complete(&executable.noise_psd, "noise-PSD")?;
         for entries in &executable.noise_gains {
             require_complete(entries, "noise-gain")?;
+        }
+        for entries in &executable.parameter_constraints {
+            require_complete(entries, "parameter-constraint")?;
+        }
+        require_complete(&executable.operator_operands, "operator-operand")?;
+        for (index, source) in model.branch_sources.iter().enumerate() {
+            require_optional_shape(
+                &executable.equation_abstols,
+                index,
+                source.equation_abstol.is_some(),
+                "equation-tolerance",
+            )?;
         }
         for (index, source) in model.noise_sources.iter().enumerate() {
             require_optional_shape(
@@ -280,6 +334,15 @@ impl WasmJitExecutable {
             }
             WasmJitExecutableEntry::NoiseGain { source, injection } => {
                 nonempty(self.noise_gains.get(source)?.get(injection)?)
+            }
+            WasmJitExecutableEntry::Setup(SetupValue::Constraint { parameter, program }) => {
+                nonempty(self.parameter_constraints.get(parameter)?.get(program)?)
+            }
+            WasmJitExecutableEntry::Setup(SetupValue::EquationAbstol(source)) => {
+                self.equation_abstols.get(source)?.as_deref()
+            }
+            WasmJitExecutableEntry::Setup(SetupValue::Operand(operand)) => {
+                nonempty(self.operator_operands.get(operand)?)
             }
         }
     }
@@ -461,6 +524,37 @@ impl WasmJitExecutable {
         self.dispatch(export, context).map(|_| ())
     }
 
+    /// Run one cold pre-simulation phase. A module without that phase has no
+    /// export for it and this is a no-op.
+    pub(crate) fn run_initialization(
+        &self,
+        phase: rspice_veriloga_runtime::AnalogEvaluationPhase,
+        context: &mut crate::vm::VmContext,
+    ) -> Result<(), VmError> {
+        use rspice_veriloga_runtime::AnalogEvaluationPhase;
+        let export = match phase {
+            AnalogEvaluationPhase::Declarations => &self.declarations_export,
+            _ => &self.initialization_export,
+        };
+        let Some(export) = export.as_deref() else {
+            return Ok(());
+        };
+        self.dispatch_setup(export, context).map(|_| ())
+    }
+
+    /// The value `value` configures an instance with.
+    pub(crate) fn run_setup_value(
+        &self,
+        value: SetupValue,
+        context: &mut crate::vm::VmContext,
+    ) -> Result<f64, VmError> {
+        let export = self
+            .export(WasmJitExecutableEntry::Setup(value))
+            .ok_or_else(|| VmError::WasmJit(format!("missing setup entry {value:?}")))?;
+        self.dispatch_setup(export, context)
+            .map(|frame| frame.result)
+    }
+
     /// Why the module's noise replay or gains could not be compiled, if so.
     pub(crate) fn noise_refused(&self) -> Option<&str> {
         self.noise_refused.as_deref()
@@ -514,7 +608,9 @@ impl WasmJitExecutable {
         if let Some(jacobians) = jacobians {
             (frame.jacobians_ptr, frame.jacobians_len) = slice_capability(jacobians)?;
         }
-        self.dispatch_frame(export, context, frame).map(|_| ())
+        self.dispatch_frame(export, context, frame)
+            .map(|_| ())
+            .map_err(evaluation_error)
     }
 
     /// Give the context room for every slot this module's prelude publishes.
@@ -534,8 +630,19 @@ impl WasmJitExecutable {
         export: &str,
         context: &mut crate::vm::VmContext,
     ) -> Result<super::WasmJitEvalFrame, String> {
+        self.dispatch_setup(export, context)
+            .map_err(evaluation_error)
+    }
+
+    /// [`Self::dispatch`] for an entry that configures the instance, whose
+    /// caller reports the model's refusal and not the browser JIT's.
+    fn dispatch_setup(
+        &self,
+        export: &str,
+        context: &mut crate::vm::VmContext,
+    ) -> Result<super::WasmJitEvalFrame, VmError> {
         self.ensure_prelude_slots(context);
-        let frame = evaluation_frame(context)?;
+        let frame = evaluation_frame(context).map_err(VmError::WasmJit)?;
         self.dispatch_frame(export, context, frame)
     }
 
@@ -544,33 +651,45 @@ impl WasmJitExecutable {
         export: &str,
         context: &mut crate::vm::VmContext,
         frame: super::WasmJitEvalFrame,
-    ) -> Result<super::WasmJitEvalFrame, String> {
+    ) -> Result<super::WasmJitEvalFrame, VmError> {
         let mut dispatch_frame = super::abi::WasmJitDispatchFrame::new(frame);
         let frame_offset =
-            pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())?;
+            pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())
+                .map_err(VmError::WasmJit)?;
         let session = super::WasmJitRuntimeSession::new(std::mem::take(context));
         let (dispatch, mut session) = super::with_runtime_session(frame_offset, session, || {
             super::dispatch_model_entry(&self.cache_key, export, frame_offset)
         });
-        let helper_error = session.take_error();
+        let helper_error = session.take_error().map(VmError::WasmJit);
+        let refusal = session.take_refusal();
         *context = session.into_context();
 
-        let status = dispatch??;
-        if let Some(error) = helper_error {
+        let status = dispatch.flatten().map_err(VmError::WasmJit)?;
+        if let Some(error) = helper_error.or(refusal) {
             return Err(error);
         }
         if status != super::WASM_JIT_STATUS_OK {
-            return Err(format!(
+            return Err(VmError::WasmJit(format!(
                 "secondary module export '{export}' returned status {status}"
-            ));
+            )));
         }
         if dispatch_frame.frame.error_status != super::WASM_JIT_STATUS_OK {
-            return Err(format!(
+            return Err(VmError::WasmJit(format!(
                 "secondary module export '{export}' recorded runtime status {}",
                 dispatch_frame.frame.error_status
-            ));
+            )));
         }
         Ok(dispatch_frame.frame)
+    }
+}
+
+/// What an evaluation reports of `error`, which its caller words as the
+/// browser JIT's own.
+#[cfg(target_arch = "wasm32")]
+fn evaluation_error(error: VmError) -> String {
+    match error {
+        VmError::WasmJit(message) => message,
+        refusal => refusal.to_string(),
     }
 }
 

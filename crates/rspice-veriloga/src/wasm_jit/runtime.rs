@@ -1,7 +1,7 @@
 //! Primary-module implementation of the versioned helper capabilities.
 
 use crate::codegen::Instruction;
-use crate::integer_runtime::{integer_binary, real_to_integer};
+use crate::integer_runtime::{IntegerRuntimeError, integer_binary, real_to_integer};
 use crate::jit::expr::{
     BinaryMathOp, ExtremumOp, IntegerBinaryOp, UnaryMathOp, constant_binary_math,
     constant_dynamic_variable_slot, constant_extremum, constant_unary_math,
@@ -21,11 +21,11 @@ use super::abi::{WASM_JIT_MAX_SLICE_OPERANDS, decode_zi_layout_descriptor};
 #[cfg(target_arch = "wasm32")]
 use super::{WASM_JIT_ABI_VERSION, WASM_JIT_EVAL_FRAME_BYTES};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum HelperError {
     InvalidOpcode,
     InvalidDynamicIndex,
-    InvalidIntegerOperation,
+    InvalidIntegerOperation(IntegerRuntimeError),
     InvalidOperandLayout,
     InvalidDerivative(&'static str),
     InvalidDiscreteValue(&'static str),
@@ -43,6 +43,9 @@ pub struct WasmJitRuntimeSession {
     context: VmContext,
     scratch_stack: Vec<f64>,
     last_error: Option<String>,
+    /// The model's own operation that had no result, as every route words it.
+    #[cfg(target_arch = "wasm32")]
+    refusal: Option<crate::vm::VmError>,
 }
 
 impl WasmJitRuntimeSession {
@@ -51,6 +54,8 @@ impl WasmJitRuntimeSession {
             context,
             scratch_stack: Vec::with_capacity(8),
             last_error: None,
+            #[cfg(target_arch = "wasm32")]
+            refusal: None,
         }
     }
 
@@ -69,6 +74,11 @@ impl WasmJitRuntimeSession {
 
     pub fn take_error(&mut self) -> Option<String> {
         self.last_error.take()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn take_refusal(&mut self) -> Option<crate::vm::VmError> {
+        self.refusal.take()
     }
 
     fn fail(&mut self, detail: impl Into<String>) -> HelperError {
@@ -234,7 +244,7 @@ pub(super) fn evaluate_helper_with_session(
             .map_err(HelperError::InvalidDerivative),
         300 => real_to_integer(operands[0])
             .map(f64::from)
-            .map_err(|_| HelperError::InvalidIntegerOperation),
+            .map_err(HelperError::InvalidIntegerOperation),
         301..=305 => integer(integer_op(opcode - 301)?, operands[0], operands[1]),
         310..=314 => integer(integer_op(opcode - 310)?, operands[0], f64::from(aux0)),
         320..=324 => integer(integer_op(opcode - 320)?, operands[0], aux2 as f64),
@@ -824,7 +834,7 @@ fn dynamic_slot(
 
 fn integer(op: IntegerBinaryOp, lhs: f64, rhs: f64) -> Result<f64, HelperError> {
     integer_binary(runtime_integer_operation(op), lhs, rhs)
-        .map_err(|_| HelperError::InvalidIntegerOperation)
+        .map_err(HelperError::InvalidIntegerOperation)
 }
 
 fn extremum(code: i32) -> Result<ExtremumOp, HelperError> {
@@ -1021,11 +1031,27 @@ pub fn eval_op_v1(
     };
     match result {
         Ok(value) => value,
-        Err(_) => {
+        Err(error) => {
             frame.error_status = WASM_JIT_STATUS_RUNTIME_ERROR;
+            if let HelperError::InvalidIntegerOperation(error) = error {
+                record_refusal(frame_offset, crate::vm::VmError::integer_operation(error));
+            }
             0.0
         }
     }
+}
+
+/// Keep the first `refusal` of the run on the frame at `frame_offset`. A frame
+/// with no session, as an analysis's own kernels use, keeps its status alone.
+#[cfg(target_arch = "wasm32")]
+fn record_refusal(frame_offset: u32, refusal: crate::vm::VmError) {
+    ACTIVE_RUNTIME_SESSION.with(|active| {
+        if let Some(active) = active.borrow_mut().as_mut()
+            && active.frame_offset == frame_offset
+        {
+            active.session.refusal.get_or_insert(refusal);
+        }
+    });
 }
 
 /// Variable-arity host capability for bounded arithmetic and stateful operations.
@@ -1572,10 +1598,12 @@ mod tests {
             evaluate_helper(301, 0, 0, 0, [1.0, 64.0, 0.0, 0.0, 0.0], &variables),
             Ok(0.0)
         );
-        assert_eq!(
+        assert!(matches!(
             evaluate_helper(301, 0, 0, 0, [1.0, f64::NAN, 0.0, 0.0, 0.0], &variables),
-            Err(HelperError::InvalidIntegerOperation)
-        );
+            Err(HelperError::InvalidIntegerOperation(
+                IntegerRuntimeError::NonFiniteOperand { .. }
+            ))
+        ));
         assert_eq!(
             evaluate_helper(
                 300,
@@ -1585,7 +1613,11 @@ mod tests {
                 [f64::INFINITY, 0.0, 0.0, 0.0, 0.0],
                 &variables
             ),
-            Err(HelperError::InvalidIntegerOperation)
+            Err(HelperError::InvalidIntegerOperation(
+                IntegerRuntimeError::NonFiniteOperand {
+                    value: f64::INFINITY
+                }
+            ))
         );
         assert_eq!(
             evaluate_helper(440, 0, 0, 0, [0.0; 5], &variables),

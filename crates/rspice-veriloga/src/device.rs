@@ -35,9 +35,13 @@
 mod ddt_history;
 mod delay;
 mod pole_zero;
+mod setup;
 pub use ddt_history::DdtHistory;
 pub use delay::DelayDriver;
 pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
+pub(crate) use setup::SetupValue;
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub(crate) use setup::parameter_operands;
 
 use crate::canonical_ir::CanonicalIrArtifact;
 #[cfg(all(
@@ -4426,7 +4430,8 @@ impl VerilogADevice {
         given: bool,
         resolve_dynamic_constraints: bool,
     ) -> Result<(), ParameterValueError> {
-        let parameter = self.model.parameters.get(parameter_index).ok_or_else(|| {
+        let (setup, model, context) = self.setup();
+        let parameter = model.parameters.get(parameter_index).ok_or_else(|| {
             ParameterValueError::InvalidConstraint {
                 parameter: "<unknown>".into(),
                 detail: format!("parameter index {parameter_index} is out of bounds"),
@@ -4487,13 +4492,23 @@ impl VerilogADevice {
         }
 
         let mut evaluate_program = |program: &crate::codegen::BytecodeProgram, label: String| {
-            let mut vm = Vm::new(&mut self.context);
-            let bound =
-                vm.execute(program)
-                    .map_err(|error| ParameterValueError::InvalidConstraint {
-                        parameter: parameter.name.clone(),
-                        detail: format!("{label} evaluation failed: {error}"),
-                    })?;
+            let position = parameter
+                .constraint_programs()
+                .position(|constraint| std::ptr::eq(constraint, program))
+                .expect("the program constrains this parameter");
+            let bound = setup
+                .value(
+                    SetupValue::Constraint {
+                        parameter: parameter_index,
+                        program: position,
+                    },
+                    &program.instructions,
+                    context,
+                )
+                .map_err(|error| ParameterValueError::InvalidConstraint {
+                    parameter: parameter.name.clone(),
+                    detail: format!("{label} evaluation failed: {error}"),
+                })?;
             if !bound.is_finite() {
                 return Err(ParameterValueError::InvalidConstraint {
                     parameter: parameter.name.clone(),
@@ -4590,13 +4605,13 @@ impl VerilogADevice {
         let dynamic_bound = |index: Option<usize>, label: &str| {
             index
                 .map(|index| {
-                    let bound_parameter = self.model.parameters.get(index).ok_or_else(|| {
+                    let bound_parameter = model.parameters.get(index).ok_or_else(|| {
                         ParameterValueError::InvalidConstraint {
                             parameter: parameter.name.clone(),
                             detail: format!("{label} parameter index {index} is out of bounds"),
                         }
                     })?;
-                    let value = self.context.parameters.get(index).copied().ok_or_else(|| {
+                    let value = context.parameters.get(index).copied().ok_or_else(|| {
                         ParameterValueError::InvalidConstraint {
                             parameter: parameter.name.clone(),
                             detail: format!(
@@ -4793,9 +4808,14 @@ impl VerilogADevice {
             .any(|source| source.indirect)
         {
             equation_abstols.reserve(self.model.branch_sources.len());
-            for source in &self.model.branch_sources {
+            let (setup, model, context) = self.setup();
+            for (index, source) in model.branch_sources.iter().enumerate() {
                 let value = if let Some(program) = &source.equation_abstol {
-                    let value = Vm::new(&mut self.context).execute(program)?;
+                    let value = setup.value(
+                        SetupValue::EquationAbstol(index),
+                        &program.instructions,
+                        context,
+                    )?;
                     if !value.is_finite() || value < 0.0 {
                         return Err(VmError::InvalidRuntimeConfiguration(format!(
                             "indirect equation absolute tolerance must be finite and non-negative, got {value}"
@@ -5240,21 +5260,14 @@ impl VerilogADevice {
         result
     }
 
-    fn has_initialization(&self) -> bool {
-        self.model
-            .assignment_steps
-            .iter()
-            .any(|step| matches!(step, crate::codegen::AssignmentStep::Initialization { .. }))
-    }
-
     /// Execute the cold pre-simulation phases before any Newton evaluation.
-    /// A common ordered executor serves every executable backend; numerical
-    /// kernels retain their native/JIT implementation and contain no initializer.
+    /// The numerical entries contain no initializer: each phase is an entry
+    /// of its own ([`SetupCode`](setup::SetupCode)).
     pub fn try_initialize_analysis(&mut self) -> Result<(), VmError> {
         if self.context.analysis_initialized {
             return Ok(());
         }
-        if !self.has_initialization() {
+        if !self.model.has_initialization() {
             self.context.analysis_initialized = true;
             return Ok(());
         }
@@ -5266,57 +5279,28 @@ impl VerilogADevice {
             // occurrence counter's initializer would rewind the count the
             // digital side retains; keep the journal out of the declarations
             // and put each counter back at its origin before `analog initial`.
-            let occurrences = self.context.analog_occurrences.take();
-            let mut vm = Vm::new(&mut self.context);
-            let declarations = (|| {
-                for step in &self.model.assignment_steps {
-                    if let crate::codegen::AssignmentStep::Assign(assignment) = step
-                        && self
-                            .model
-                            .initialization_prologue_variables
-                            .contains(&assignment.var_index)
-                    {
-                        Self::execute_assignment_steps(&mut vm, std::slice::from_ref(step))?;
-                    }
-                }
-                Self::execute_initialization_phase(
-                    &mut vm,
-                    &self.model,
-                    rspice_veriloga_runtime::AnalogEvaluationPhase::Declarations,
-                )
-            })();
+            let (setup, _, context) = self.setup();
+            let occurrences = context.analog_occurrences.take();
+            let declarations = setup.initialize(
+                rspice_veriloga_runtime::AnalogEvaluationPhase::Declarations,
+                context,
+            );
             if let Some(journal) = &occurrences {
-                journal.restore_origins(&mut vm.context.variables);
+                journal.restore_origins(&mut context.variables);
             }
-            vm.context.analog_occurrences = occurrences;
+            context.analog_occurrences = occurrences;
             declarations?;
-            Self::execute_initialization_phase(
-                &mut vm,
-                &self.model,
+            setup.initialize(
                 rspice_veriloga_runtime::AnalogEvaluationPhase::Initialization,
+                context,
             )?;
-            vm.context.commit_initialization()?;
-            vm.context.time = previous.time;
+            context.commit_initialization()?;
+            context.time = previous.time;
             self.try_refresh_static_conditions()
         })();
         if let Err(error) = result {
             self.context = previous;
             return Err(error);
-        }
-        Ok(())
-    }
-
-    fn execute_initialization_phase(
-        vm: &mut Vm<'_>,
-        model: &crate::codegen::CompiledModel,
-        selected: rspice_veriloga_runtime::AnalogEvaluationPhase,
-    ) -> Result<(), VmError> {
-        for step in &model.assignment_steps {
-            if let crate::codegen::AssignmentStep::Initialization { phase, body } = step
-                && *phase == selected
-            {
-                Self::execute_assignment_steps(vm, body)?;
-            }
         }
         Ok(())
     }
@@ -5489,7 +5473,7 @@ impl VerilogADevice {
     }
 
     fn validate_initialization_ready(&self) -> Result<(), VmError> {
-        if self.has_initialization() && !self.context.analysis_initialized {
+        if self.model.has_initialization() && !self.context.analysis_initialized {
             return Err(VmError::InvalidNumericResult(
                 "analog initialization has not completed".into(),
             ));
@@ -5790,34 +5774,28 @@ impl VerilogADevice {
         let mut wraps = std::collections::BTreeMap::new();
         let mut context = self.context.clone();
         context.record_task_effects = false;
-        let mut vm = Vm::new(&mut context);
-        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
-            for (at, instruction) in program.instructions.iter().enumerate() {
-                let Instruction::IdtModState(slot) = instruction else {
-                    continue;
-                };
-                // The modulus and the offset are the last two operands the
-                // instruction pops.
-                let wrap =
-                    parameter_only_operands(&program.instructions[..at], 2).and_then(|operands| {
-                        let mut values = operands.into_iter().map(|operand| {
-                            vm.execute(&crate::codegen::BytecodeProgram {
-                                instructions: operand.to_vec(),
-                            })
-                            .ok()
-                            .filter(|value| value.is_finite())
-                        });
-                        Some((values.next()??, values.next()??))
-                    });
-                wraps
-                    .entry(*slot)
-                    .and_modify(|kept: &mut Option<(f64, f64)>| {
-                        if *kept != wrap {
-                            *kept = None;
-                        }
-                    })
-                    .or_insert(wrap);
-            }
+        let setup = self.setup_code();
+        setup::for_each_operand_site(&self.model, &mut |site| {
+            let Instruction::IdtModState(slot) = site.instruction else {
+                return;
+            };
+            let mut value = |operand: Option<(usize, &[Instruction])>| {
+                let (place, program) = operand?;
+                setup
+                    .value(SetupValue::Operand(place), program, &mut context)
+                    .ok()
+                    .filter(|value| value.is_finite())
+            };
+            let [modulus, offset] = site.operands;
+            let wrap = value(modulus).and_then(|modulus| Some((modulus, value(offset)?)));
+            wraps
+                .entry(*slot)
+                .and_modify(|kept: &mut Option<(f64, f64)>| {
+                    if *kept != wrap {
+                        *kept = None;
+                    }
+                })
+                .or_insert(wrap);
         });
         wraps.into_iter().collect()
     }
@@ -7147,7 +7125,7 @@ impl VerilogADevice {
     /// active potential contribution is forced to zero current.
     #[cfg(feature = "native")]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if !self.context.analysis_initialized && self.has_initialization() {
+        if !self.context.analysis_initialized && self.model.has_initialization() {
             return Ok(());
         }
         let model = &self.model;
@@ -7225,7 +7203,7 @@ impl VerilogADevice {
 
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if (!self.context.analysis_initialized && self.has_initialization())
+        if (!self.context.analysis_initialized && self.model.has_initialization())
             || Self::collecting_browser_models()
         {
             return Ok(());
@@ -7424,7 +7402,7 @@ impl VerilogADevice {
         not(all(feature = "wasm-jit", target_arch = "wasm32"))
     ))]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if !self.context.analysis_initialized && self.has_initialization() {
+        if !self.context.analysis_initialized && self.model.has_initialization() {
             return Ok(());
         }
         let model = &self.model;
@@ -9567,9 +9545,10 @@ impl VerilogADevice {
     /// Execute a sequence of evaluation steps (assignments and runtime
     /// loops), recursively.
     ///
-    /// The interpreter route runs this as its evaluation; the browser route
-    /// runs it only for [`Self::observe_variables`], which is why it is not
-    /// gated on the interpreter alone.
+    /// The interpreter route and the frame oracle's interpreted twin run this
+    /// as their evaluation; the browser route runs it only for
+    /// [`Self::observe_variables`]. A native build has nothing to run it for.
+    #[cfg(any(feature = "frame-oracle", not(feature = "native")))]
     fn execute_assignment_steps(
         vm: &mut Vm<'_>,
         steps: &[crate::codegen::AssignmentStep],

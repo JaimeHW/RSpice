@@ -15,7 +15,8 @@ use super::expr::{
 #[cfg(feature = "native")]
 use super::model_plan::NativeObservationPlan;
 use super::model_plan::{
-    NativeAssignmentCoverage, NativeModelPlan, NativeNoisePlan, NativeNoiseReads, NoiseEntryReads,
+    NativeAssignmentCoverage, NativeModelPlan, NativeNoisePlan, NativeNoiseReads, NativeSetupPlan,
+    NoiseEntryReads,
 };
 use super::plan_program::PlanProgram;
 use super::{JitError, JitResult};
@@ -209,6 +210,8 @@ fn build_model_plan_inner(
             base_limits.with_prior_current_probes(&assignment_prior_current_probes),
             policy,
         )?;
+
+    let setup = lower_setup(model, canonical_artifact, base_limits)?;
 
     let parameter_defaults = model
         .parameters
@@ -583,6 +586,7 @@ fn build_model_plan_inner(
             AssignmentRootPolicy::ObservationPass => NativeAssignmentCoverage::ObservableVariables,
         },
         noise,
+        setup,
     };
     // The CFG caller installs every deferred entry before validating the
     // completed plan. Empty entry vectors cannot be executed as a valid plan.
@@ -593,6 +597,82 @@ fn build_model_plan_inner(
         plan.validate_shape(model)?;
     }
     Ok(plan)
+}
+
+/// Lower what configuring an instance runs (see [`NativeSetupPlan`]).
+fn lower_setup(
+    model: &CompiledModel,
+    canonical_artifact: Option<&CanonicalIrArtifact>,
+    limits: NativeLoweringLimits<'_>,
+) -> JitResult<NativeSetupPlan> {
+    use rspice_veriloga_runtime::AnalogEvaluationPhase;
+    // None of these runs where a solution exists to read.
+    let solution_read = |dependencies: &AssignmentDependencies| {
+        if dependencies.current_pairs.is_empty()
+            && dependencies.prior_currents.is_empty()
+            && dependencies.branch_unknowns.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(JitError::InvalidCanonicalIr {
+                model: model.name.clone(),
+                detail: "configuring an instance reads a branch current".into(),
+            })
+        }
+    };
+    let value = |program: &BytecodeProgram| {
+        let program = NativeProgram::from_bytecode(
+            model.name.clone(),
+            EntryKind::StampValue,
+            program,
+            limits,
+        )?;
+        let mut dependencies = AssignmentDependencies::default();
+        collect_assignment_program_dependencies(&program, &mut dependencies);
+        solution_read(&dependencies)?;
+        Ok::<_, JitError>(PlanProgram::Postfix(program))
+    };
+    let slots = match canonical_artifact {
+        Some(artifact) if model.has_initialization() => {
+            crate::analog_occurrences::counter_slots(model, artifact).map_err(|error| {
+                JitError::InvalidCanonicalIr {
+                    model: model.name.clone(),
+                    detail: error.to_string().into(),
+                }
+            })?
+        }
+        _ => Vec::new(),
+    };
+    let phase = |phase| {
+        let mut steps = model
+            .initialization_steps(phase)
+            .filter(|step| !matches!(step, AssignmentStep::Initialization { .. }))
+            .map(|step| lower_assignment_step_with_limits(model, step, limits))
+            .collect::<JitResult<Vec<_>>>()?;
+        let mut dependencies = AssignmentDependencies::default();
+        collect_assignment_dependencies(&steps, &mut dependencies);
+        solution_read(&dependencies)?;
+        track_analog_counter_writes(&mut steps, &slots)?;
+        Ok::<_, JitError>(steps)
+    };
+    Ok(NativeSetupPlan {
+        constraints: model
+            .parameters
+            .iter()
+            .map(|parameter| parameter.constraint_programs().map(value).collect())
+            .collect::<JitResult<_>>()?,
+        equation_abstols: model
+            .branch_sources
+            .iter()
+            .map(|source| source.equation_abstol.as_ref().map(value).transpose())
+            .collect::<JitResult<_>>()?,
+        operands: crate::device::parameter_operands(model)
+            .iter()
+            .map(value)
+            .collect::<JitResult<_>>()?,
+        declarations: phase(AnalogEvaluationPhase::Declarations)?,
+        initialization: phase(AnalogEvaluationPhase::Initialization)?,
+    })
 }
 
 fn lower_parameter_default_program(

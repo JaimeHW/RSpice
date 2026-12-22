@@ -1,0 +1,344 @@
+//! What a device computes while it is configured, held bit for bit to one
+//! table of values in every build.
+//!
+//! Bounds, exclusions, equation tolerances, operator operands, declaration
+//! initializers and `analog initial` run as compiled code where a build
+//! compiles models and on the bytecode VM where it does not. The table was
+//! written from the build with no compiler (`cargo test -p rspice-veriloga
+//! --test compiled_setup`), so the native run (`--features native`) passing
+//! is the compiled code agreeing with the interpreter.
+
+mod support;
+use support::DeviceFixture;
+
+use rspice_veriloga::device::{DelayDriver, VerilogADevice};
+use rspice_veriloga::vm::VmError;
+
+fn bits(value: f64) -> String {
+    format!("{value:?} {:016x}", value.to_bits())
+}
+
+/// Hold `lines` to the table named `name`.
+fn agree(name: &str, lines: &[String], table: &[&str]) {
+    assert!(
+        lines == table,
+        "{name}, this build:\n{}\nthe table:\n{}",
+        lines.join("\n"),
+        table.join("\n")
+    );
+}
+
+/// The answer to resolving `model`'s parameters with `set` applied.
+fn resolve(fixture: &DeviceFixture, set: &[(&str, f64)]) -> String {
+    let mut device = fixture.device("X", &[1, 0]);
+    for (name, value) in set {
+        assert!(device.set_parameter(name, *value), "{name}");
+    }
+    match device.try_resolve_parameter_defaults() {
+        Ok(()) => "ok".into(),
+        Err(error) => error.to_string(),
+    }
+}
+
+const BOUNDS: &[&str] = &[
+    "inside: ok",
+    "on the lower bound: ok",
+    "one ulp under it: parameter value error: parameter 'r' value 0.36839030602521583 violates range [computed lower-bound expression=0.3683903060252159:computed upper-bound expression=9.486832980505138)",
+    "over the upper bound: parameter value error: parameter 'r' value 9.5 violates range [computed lower-bound expression=0.3683903060252159:computed upper-bound expression=9.486832980505138)",
+    "a bound that fails: parameter value error: parameter 'r' has invalid range metadata: computed upper-bound expression evaluated to non-finite value NaN",
+    "a bound that overflows: parameter value error: parameter 'r' has invalid range metadata: computed lower-bound expression evaluated to non-finite value inf",
+    "integer bounds: ok",
+    "over a remainder: parameter value error: parameter 'r' value 3.5 violates range [computed lower-bound expression=0.5:computed upper-bound expression=3]",
+    "a bound dividing by zero: parameter value error: parameter 'r' has invalid range metadata: computed upper-bound expression evaluation failed: invalid runtime operation: Verilog-AMS integer operation failed: signed 32-bit integer modulus by zero",
+    "off the exclusion: ok",
+    "on the exclusion: parameter value error: parameter 'r' value 0.30000000000000004 is explicitly excluded",
+    "inside the interval: ok",
+    "inside the excluded one: parameter value error: parameter 'r' value 1.2 is explicitly excluded",
+    "outside the interval: parameter value error: parameter 'r' value 2.5 violates range from [0.2:2] exclude (1.1:1.3)",
+    "an empty interval: parameter value error: parameter 'r' has invalid range metadata: range is empty for lower bound -11 and upper bound -13",
+];
+const TOLERANCES: &[&str] = &[
+    r#"2e-9: ok ["2:2.9814239699997196e-14 3d20c8af4c8b0323"]"#,
+    r#"0.007: ok ["2:0.00019522067285795096 3f299684cf9442bc"]"#,
+    r#"0.0: ok ["2:0.0 0000000000000000"]"#,
+    r#"-1.0: invalid runtime configuration: indirect equation absolute tolerance must be finite and non-negative, got NaN ["2:0.0 0000000000000000"]"#,
+    r#"1e250: invalid runtime configuration: indirect equation absolute tolerance must be finite and non-negative, got inf ["2:0.0 0000000000000000"]"#,
+    "remainder by 4: Ok(())",
+    r#"remainder by 0: Err("invalid runtime operation: Verilog-AMS integer operation failed: signed 32-bit integer modulus by zero")"#,
+];
+const INITIAL: &[&str] = &[
+    "k=0.3 count=5 analysis=0: 23.778932007238197 4037c7681688e54c",
+    "k=0.3 count=5 analysis=2: 46.97935309694382 40477d5b71394e15",
+    "k=-2 count=9 analysis=0: 1.149803512029139 3ff265985e0fdb86",
+    "k=-2 count=9 analysis=2: 2.241606188385444 4001eecf39ad037a",
+    "k=0.7 count=0 analysis=0: 1.4383947910503405 3ff703aa41a4c478",
+    "k=0.7 count=0 analysis=2: 2.0137527074704766 40001c2a61268987",
+    r#"failing: Err("invalid runtime operation: event-state variable 0 contains an invalid numeric value")"#,
+    "remainder by 4: Ok(())",
+    r#"remainder by 0: Err("invalid runtime operation: Verilog-AMS integer operation failed: signed 32-bit integer modulus by zero")"#,
+];
+const WRAPS: &[&str] = &[
+    r#"both: [Some(("2.6997176151520064 400599058c8c1a96", "-0.09999999999999999 bfb9999999999999"))]"#,
+    r#"both, k=1.7: [Some(("10.9478947834544 4025e552770df8a7", "-0.5666666666666667 bfe2222222222222"))]"#,
+    "a moving modulus: [None]",
+    "a moving modulus, k=1.7: [None]",
+    r#"several, some moving: [None, Some(("1.5 3ff8000000000000", "0.3 3fd3333333333333")), None, Some(("0.5477225575051661 3fe186f174f88472", "0.0 0000000000000000"))]"#,
+    r#"several, some moving, k=1.7: [None, Some(("8.5 4021000000000000", "1.7 3ffb333333333333")), None, Some(("1.3038404810405297 3ff4dc87d61451da", "0.0 0000000000000000"))]"#,
+    "a modulus that fails: [None]",
+    r#"a modulus that fails, k=1.7: [Some(("2.0 4000000000000000", "0.0 0000000000000000"))]"#,
+];
+const DELAYS: &[&str] = &[
+    "constant: ..........*.*.................... 0 3ff0000000000000 4000000000000000",
+    "varying: ................................. 0 3fec000000000000 3ffc000000000000 4000000000000000",
+    "read from the solution:  invalid runtime operation: absdelay site 0 cannot certify the moving delay trajectory. Use an instance constant or affine time or inline PWL control. ",
+];
+
+#[test]
+fn computed_bounds_answer_as_the_interpreter_does() {
+    let mut lines = Vec::new();
+    let bounds = DeviceFixture::compile(
+        "module bounds(p,n); inout p,n; electrical p,n;
+        parameter real k=0.1;
+        parameter real r=1 from [exp(k)/3:sqrt(k)*30);
+        analog I(p,n)<+V(p,n)*r; endmodule",
+    );
+    let excluded = DeviceFixture::compile(
+        "module excluded(p,n); inout p,n; electrical p,n;
+        parameter real k=0.1;
+        parameter real r=1 exclude k*3;
+        analog I(p,n)<+V(p,n)*r; endmodule",
+    );
+    let interval = DeviceFixture::compile(
+        "module interval(p,n); inout p,n; electrical p,n;
+        parameter real k=0.1;
+        parameter real r=1 from [k*2:k*20] exclude (k*11:k*13);
+        analog I(p,n)<+V(p,n)*r; endmodule",
+    );
+    let refused = DeviceFixture::compile(
+        "module refused(p,n); inout p,n; electrical p,n;
+        parameter integer m=4;
+        parameter real r=1 from [m/8.0:7%m];
+        analog I(p,n)<+V(p,n)*r; endmodule",
+    );
+    let lower = 0.1_f64.exp() / 3.0;
+    let below = f64::from_bits(lower.to_bits() - 1);
+    for (label, fixture, set) in [
+        ("inside", &bounds, vec![]),
+        ("on the lower bound", &bounds, vec![("r", lower)]),
+        ("one ulp under it", &bounds, vec![("r", below)]),
+        ("over the upper bound", &bounds, vec![("r", 9.5)]),
+        ("a bound that fails", &bounds, vec![("k", -1.0)]),
+        ("a bound that overflows", &bounds, vec![("k", 1e3)]),
+        ("integer bounds", &refused, vec![]),
+        ("over a remainder", &refused, vec![("r", 3.5)]),
+        ("a bound dividing by zero", &refused, vec![("m", 0.0)]),
+        ("off the exclusion", &excluded, vec![]),
+        ("on the exclusion", &excluded, vec![("r", 0.1 * 3.0)]),
+        ("inside the interval", &interval, vec![]),
+        ("inside the excluded one", &interval, vec![("r", 1.2)]),
+        ("outside the interval", &interval, vec![("r", 2.5)]),
+        ("an empty interval", &interval, vec![("k", -1.0)]),
+    ] {
+        lines.push(format!("{label}: {}", resolve(fixture, &set)));
+    }
+    agree("BOUNDS", &lines, BOUNDS);
+}
+
+#[test]
+fn a_computed_equation_tolerance_has_the_interpreters_bits() {
+    let mut lines = Vec::new();
+    let fixture = DeviceFixture::compile(
+        "module tolerance(p,n); inout p,n; electrical p,n;
+        parameter real k=2e-9;
+        analog V(p,n): ddt(V(p,n),sqrt(k)*k/3)==I(p,n); endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0]);
+    device.set_branch_current_indices(&[2]);
+    for k in [2e-9, 7e-3, 0.0, -1.0, 1e250] {
+        assert!(device.set_parameter("k", k));
+        let resolved = device.try_resolve_parameter_defaults();
+        let mut tolerances = Vec::new();
+        device.visit_equation_abstols(1e-12, |row, value| {
+            tolerances.push(format!("{row}:{}", bits(value)));
+        });
+        lines.push(format!(
+            "{k:?}: {} {tolerances:?}",
+            resolved.map_or_else(|error| error.to_string(), |()| "ok".into())
+        ));
+    }
+    let refused = DeviceFixture::compile(
+        "module refused(p,n); inout p,n; electrical p,n;
+        parameter integer m=4;
+        analog V(p,n): ddt(V(p,n),1e-9*(7%m))==I(p,n); endmodule",
+    );
+    let mut device = refused.device("X", &[1, 0]);
+    device.set_branch_current_indices(&[2]);
+    for m in [4.0, 0.0] {
+        assert!(device.set_parameter("m", m));
+        let resolved = device.try_resolve_parameter_defaults();
+        lines.push(format!(
+            "remainder by {m}: {:?}",
+            resolved.map_err(|error| error.to_string())
+        ));
+    }
+    agree("TOLERANCES", &lines, TOLERANCES);
+}
+
+#[test]
+fn analog_initial_reads_what_the_declarations_left() {
+    let mut lines = Vec::new();
+    let fixture = DeviceFixture::compile(
+        r#"module initial_block(p,n); inout p,n; electrical p,n;
+        parameter real k=0.3; parameter integer count=5;
+        real seed=exp(k)/7; real scale=seed*3; integer step=count/2;
+        real total; real table_[0:3]; integer i;
+        analog initial begin
+            total=seed; i=0;
+            while (i<count) begin total=total+sin(total)*scale; i=i+1; end
+            if (analysis("tran")) total=total*2;
+            for (i=0;i<4;i=i+1) table_[i]=total*(i+step);
+        end
+        analog I(p,n)<+V(p,n)*(total+scale+table_[1]+table_[3]*step);
+        endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1, 0]);
+    for (k, count) in [(0.3, 5.0), (-2.0, 9.0), (0.7, 0.0)] {
+        device.try_set_parameter("k", k).unwrap();
+        device.try_set_parameter("count", count).unwrap();
+        for analysis in [0, 2] {
+            device.try_begin_analysis(analysis).unwrap();
+            device.update_voltages(&[1.0]);
+            let current = device.try_evaluate().unwrap()[0];
+            lines.push(format!(
+                "k={k} count={count} analysis={analysis}: {}",
+                bits(current)
+            ));
+        }
+    }
+    let failing = DeviceFixture::compile(
+        "module failing(p,n); inout p,n; electrical p,n; parameter real k=1;
+        real scale; analog initial scale=ln(k); analog I(p,n)<+scale*V(p,n); endmodule",
+    );
+    let mut device = failing.device("X", &[1, 0]);
+    device.try_set_parameter("k", -1.0).unwrap();
+    lines.push(format!(
+        "failing: {:?}",
+        device
+            .try_begin_analysis(0)
+            .map_err(|error| error.to_string())
+    ));
+    let dividing = DeviceFixture::compile(
+        "module dividing(p,n); inout p,n; electrical p,n; parameter integer m=4;
+        integer left; analog initial left=7%m; analog I(p,n)<+left*V(p,n); endmodule",
+    );
+    let mut device = dividing.device("X", &[1, 0]);
+    for m in [4.0, 0.0] {
+        device.try_set_parameter("m", m).unwrap();
+        lines.push(format!(
+            "remainder by {m}: {:?}",
+            device
+                .try_begin_analysis(0)
+                .map_err(|error| error.to_string())
+        ));
+    }
+    agree("INITIAL", &lines, INITIAL);
+}
+
+#[test]
+fn idtmod_wraps_come_from_the_parameters_alone() {
+    let mut lines = Vec::new();
+    let wraps = |body: &str, k: f64| {
+        let fixture = DeviceFixture::compile(&format!(
+            "module phase(p,n); inout p,n; electrical p,n;
+            parameter real k=0.3; real q, x;
+            analog begin {body} I(p,n)<+q; end endmodule"
+        ));
+        let mut device: VerilogADevice = fixture.device("X", &[1, 0]);
+        device.try_set_parameter("k", k).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        device
+            .idtmod_wraps()
+            .into_iter()
+            .map(|(_, wrap)| wrap.map(|(modulus, offset)| (bits(modulus), bits(offset))))
+            .collect::<Vec<_>>()
+    };
+    for (label, body) in [
+        ("both", "q=idtmod(V(p,n),0,exp(k)*2,-k/3);"),
+        ("a moving modulus", "x=V(p,n)+2; q=idtmod(V(p,n),0,x,k);"),
+        (
+            "several, some moving",
+            "x=V(p,n)+2; q=idtmod(V(p,n),0,x,k)+idtmod(V(p,n),0,k*5,k)
+                +idtmod(V(p,n),0,2,x)+idtmod(V(p,n),0,sqrt(k),0);",
+        ),
+        (
+            "a modulus that fails",
+            "q=idtmod(V(p,n),0,2+ln(k-0.5)*0,0);",
+        ),
+    ] {
+        lines.push(format!("{label}: {:?}", wraps(body, 0.3)));
+        lines.push(format!("{label}, k=1.7: {:?}", wraps(body, 1.7)));
+    }
+    agree("WRAPS", &lines, WRAPS);
+}
+
+#[test]
+fn delay_bounds_plan_the_same_arrivals() {
+    let mut lines = Vec::new();
+    for (label, call) in [
+        ("constant", "absdelay(V(p,n),k*2,k*3)"),
+        ("varying", "absdelay(V(p,n),k+$abstime/8,k*3)"),
+        (
+            "read from the solution",
+            "absdelay(V(p,n),k*(1+V(p,n)*0),k*3)",
+        ),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module delayed(p,n); inout p,n; electrical p,n; parameter real k=0.75;
+            analog I(p,n)<+{call}; endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 0]);
+        device.try_set_parameter("k", 0.75).unwrap();
+        device.try_begin_analysis(2).unwrap();
+        let points = [(0.0, 0.0), (1.0, 0.0), (1.5, 2.0), (4.0, 2.0)];
+        let (source, ground) = (DelayDriver::pwl(&points, 1e-9), DelayDriver::Constant(0.0));
+        device.plan_delay_inputs(16.0, |node| if node == 1 { &source } else { &ground });
+        let (mut currents, mut arrivals) = (Vec::new(), String::new());
+        for step in 0..=32 {
+            let time = f64::from(step) * 0.25;
+            let input = points
+                .windows(2)
+                .find(|pair| time < pair[1].0)
+                .map_or(2.0, |pair| {
+                    let (from, to) = (pair[0], pair[1]);
+                    from.1 + (to.1 - from.1) * (time - from.0) / (to.0 - from.0)
+                });
+            device.set_time(time);
+            device.set_timestep(if step == 0 { 0.0 } else { 0.25 });
+            device.update_voltages(&[input]);
+            let answer = (|| {
+                let current = device.try_evaluate()?[0];
+                let arrives = device.delay_arrives_at(time)?;
+                // As the engine marks a corner of the source, or of an input
+                // that has just arrived.
+                let source = points.iter().any(|point| point.0 == time);
+                device.stage_delay_corners(source, arrives)?;
+                device.try_advance_state()?;
+                Ok::<_, VmError>((current, arrives))
+            })();
+            match answer {
+                Ok((current, arrives)) => {
+                    currents.push(current.to_bits());
+                    arrivals.push(if arrives { '*' } else { '.' });
+                }
+                Err(error) => {
+                    arrivals.push_str(&format!(" {error}"));
+                    break;
+                }
+            }
+        }
+        currents.dedup();
+        let currents: Vec<_> = currents.iter().map(|bits| format!("{bits:x}")).collect();
+        lines.push(format!("{label}: {arrivals} {}", currents.join(" ")));
+    }
+    agree("DELAYS", &lines, DELAYS);
+}

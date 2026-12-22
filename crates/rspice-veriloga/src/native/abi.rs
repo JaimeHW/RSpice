@@ -2003,9 +2003,7 @@ pub unsafe extern "C" fn rspice_integer_operation_native(
             set_native_context_classified_ptr(
                 ctx,
                 iterate_dependent,
-                format!(
-                    "native Verilog-AMS integer operation failed: {error}; no interpreter fallback"
-                ),
+                format!("Verilog-AMS integer operation failed: {error}"),
             );
             0.0
         }
@@ -6079,8 +6077,11 @@ mod tests {
         let error = ctx
             .take_runtime_error()
             .expect("invalid integer conversion must publish a native error");
-        assert!(error.contains("requires a finite value"), "{error}");
-        assert!(error.contains("no interpreter fallback"), "{error}");
+        assert_eq!(
+            error,
+            "Verilog-AMS integer operation failed: \
+             integer conversion requires a finite value, got NaN"
+        );
     }
 
     fn empty_eval_context() -> EvalContext {

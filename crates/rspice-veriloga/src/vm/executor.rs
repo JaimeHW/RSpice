@@ -2045,12 +2045,7 @@ impl<'a> Vm<'a> {
     fn integer_binary_op(&mut self, operation: IntegerBinaryOperation) -> Result<(), VmError> {
         let right = self.pop()?;
         let left = self.pop()?;
-        let value = integer_binary(operation, left, right).map_err(|error| {
-            VmError::classified(
-                error.is_non_finite_operand(),
-                format!("Verilog-AMS integer operation failed: {error}"),
-            )
-        })?;
+        let value = integer_binary(operation, left, right).map_err(VmError::integer_operation)?;
         self.stack.push(value);
         Ok(())
     }

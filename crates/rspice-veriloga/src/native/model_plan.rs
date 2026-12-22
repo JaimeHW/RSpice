@@ -70,6 +70,38 @@ pub(crate) struct NativeModelPlan {
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
     /// What measuring the module's noise processes runs.
     pub(crate) noise: NativeNoisePlan,
+    /// What configuring an instance runs, before any evaluation.
+    pub(crate) setup: NativeSetupPlan,
+}
+
+/// What configuring an instance of the module compiles to, beside its
+/// evaluation: each runs on a set of parameters or an analysis, never inside
+/// a solve.
+#[derive(Debug, Default)]
+pub(crate) struct NativeSetupPlan {
+    /// Each parameter's constraint programs, in
+    /// `CompiledParameter::constraint_programs` order.
+    pub(crate) constraints: Vec<Vec<PlanProgram>>,
+    /// Each branch source's absolute tolerance, where its equation has one.
+    pub(crate) equation_abstols: Vec<Option<PlanProgram>>,
+    /// The operands of analog operators that read only constants and
+    /// parameters, in [`crate::device::parameter_operands`] order.
+    pub(crate) operands: Vec<PlanProgram>,
+    /// The declaration initializers, and `analog initial`.
+    pub(crate) declarations: Vec<NativeAssignment>,
+    pub(crate) initialization: Vec<NativeAssignment>,
+}
+
+impl NativeSetupPlan {
+    /// Every program a parameter or an operand is computed by.
+    #[cfg(feature = "wasm-jit")]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &PlanProgram> {
+        self.constraints
+            .iter()
+            .flatten()
+            .chain(self.equation_abstols.iter().flatten())
+            .chain(&self.operands)
+    }
 }
 
 /// What measuring a module's noise processes compiles to, beside its
@@ -265,6 +297,8 @@ impl NativeModelPlan {
             current_dependencies: _,
             assignment_coverage: _,
             noise: _,
+            // Nothing of it runs under a periodic frame.
+            setup: _,
         } = self;
         prelude
             .as_ref()
@@ -303,6 +337,18 @@ impl NativeModelPlan {
                 "native plan has {} parameter defaults for {} parameters",
                 self.parameter_defaults.len(),
                 model.parameters.len()
+            )));
+        }
+        if self.setup.constraints.len() != model.parameters.len()
+            || self.setup.equation_abstols.len() != model.branch_sources.len()
+        {
+            return Err(shape_error(format!(
+                "native plan constrains {} parameters of {} and has tolerances for {} branch \
+                 sources of {}",
+                self.setup.constraints.len(),
+                model.parameters.len(),
+                self.setup.equation_abstols.len(),
+                model.branch_sources.len()
             )));
         }
         for (name, actual) in [

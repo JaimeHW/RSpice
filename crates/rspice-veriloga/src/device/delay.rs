@@ -1,6 +1,7 @@
 //! Which transient clocks can affect a transport delay. This is per instance
 //! because ideal voltage sources pin different terminals in each circuit.
-use super::{Instruction, VerilogADevice, VmError, parameter_only_operands, trailing_operands};
+use super::setup::{SetupValue, delay_operands, for_each_operand_site};
+use super::{Instruction, VerilogADevice, VmError, trailing_operands};
 use rspice_veriloga_runtime::transport_delay::DelayTrajectory;
 use std::sync::{Arc, OnceLock};
 
@@ -38,30 +39,22 @@ enum Clock {
 /// Multiplication of two changing operands cannot preserve linear segments.
 fn clock<'a>(
     duration: &[Instruction],
-    maximum: &[Instruction],
-    context: &mut super::VmContext,
+    maximum: f64,
+    context: &super::VmContext,
     stop: f64,
     drive: impl Fn(usize) -> &'a DelayDriver<'a>,
 ) -> Option<Clock> {
     use Instruction::*;
-    let mut value = |ops: &[Instruction]| {
-        super::Vm::new(context)
-            .execute(&crate::codegen::BytecodeProgram {
-                instructions: ops.to_vec(),
-            })
-            .ok()
-    };
-    let maximum = value(maximum)?;
-    if parameter_only_operands(duration, 1).is_some() {
-        return value(duration).map(Clock::Constant);
-    }
     let times = [(0., 0.), (stop, stop)];
     let mut driver = None;
     let mut stack: Vec<(f64, f64)> = Vec::new();
     for op in duration {
         let item = match op {
-            PushConst(_) | PushParam(_) | PushParamGiven(_) => {
-                (value(std::slice::from_ref(op))?, 0.0)
+            PushConst(value) => (*value, 0.0),
+            PushParam(index) => (*context.parameters.get(*index)?, 0.0),
+            PushParamGiven(index) => {
+                let given = *context.param_given.get(*index)? != 0;
+                (f64::from(u8::from(given)), 0.0)
             }
             PushTime | PushVoltage(..) if driver.is_none() => {
                 driver = Some(match *op {
@@ -208,67 +201,68 @@ impl VerilogADevice {
                 &unknown
             }
         };
-        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
-            for (at, op) in program.instructions.iter().enumerate() {
-                let (slot, args) = match op {
-                    AbsDelayState(slot) => (*slot, 1),
-                    AbsDelayStateMax(slot) => (*slot, 2),
-                    _ => continue,
-                };
-                let before = &program.instructions[..at];
-                let parts =
-                    trailing_operands(before, args, |op| matches!(op, PushTime | PushVoltage(..)));
-                if args == 2 {
-                    let duration = parts.as_ref().and_then(|parts| {
-                        parameter_only_operands(parts[1], 1)?;
-                        clock(
-                            parts[0],
-                            parts[1],
-                            parameters.get_or_insert_with(|| self.context.clone()),
-                            stop,
-                            driver,
-                        )
-                    });
-                    let entry = &mut bounds[slot];
-                    *entry = Some(if entry.as_ref().is_some_and(|prior| *prior != duration) {
-                        None
-                    } else {
-                        duration
-                    });
-                }
-                let input = parts
-                    .and_then(|duration| {
-                        let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
-                        let signal = &before[..end];
-                        match signal.last()? {
-                            AbsDelayState(upstream) | AbsDelayStateMax(upstream) => {
-                                Some(Input::Local(*upstream))
-                            }
-                            DiscreteValue => Some(Input::Discrete),
-                            _ => {
-                                let parts = trailing_operands(signal, 1, |op| {
-                                    matches!(op, PushVoltage(..))
-                                })?;
-                                let mut input = Input::Static;
-                                for op in parts[0] {
-                                    if let PushVoltage(p, n) = op {
-                                        for node in [*p, *n] {
-                                            input = input.with_terminal(driver(node))?;
-                                        }
-                                    }
-                                }
-                                Some(input)
-                            }
-                        }
-                    })
-                    .unwrap_or(Input::Circuit);
-                let entry = &mut inputs[slot];
-                *entry = Some(if entry.as_ref().is_some_and(|prior| *prior != input) {
-                    Input::Circuit
+        let setup = self.setup_code();
+        for_each_operand_site(&self.model, &mut |site| {
+            let (slot, args) = match site.instruction {
+                AbsDelayState(slot) => (*slot, 1),
+                AbsDelayStateMax(slot) => (*slot, 2),
+                _ => return,
+            };
+            let (before, at) = (site.before, site.before.len());
+            let parts = delay_operands(before, args);
+            if args == 2 {
+                let duration = parts.as_ref().and_then(|parts| {
+                    let context = parameters.get_or_insert_with(|| self.context.clone());
+                    let mut value = |(place, program): (usize, &[Instruction])| {
+                        setup
+                            .value(SetupValue::Operand(place), program, context)
+                            .ok()
+                    };
+                    let [duration, maximum] = site.operands;
+                    let maximum = value(maximum?)?;
+                    match duration {
+                        Some(duration) => value(duration).map(Clock::Constant),
+                        None => clock(parts[0], maximum, context, stop, driver),
+                    }
+                });
+                let entry = &mut bounds[slot];
+                *entry = Some(if entry.as_ref().is_some_and(|prior| *prior != duration) {
+                    None
                 } else {
-                    input
+                    duration
                 });
             }
+            let input = parts
+                .and_then(|duration| {
+                    let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
+                    let signal = &before[..end];
+                    match signal.last()? {
+                        AbsDelayState(upstream) | AbsDelayStateMax(upstream) => {
+                            Some(Input::Local(*upstream))
+                        }
+                        DiscreteValue => Some(Input::Discrete),
+                        _ => {
+                            let parts =
+                                trailing_operands(signal, 1, |op| matches!(op, PushVoltage(..)))?;
+                            let mut input = Input::Static;
+                            for op in parts[0] {
+                                if let PushVoltage(p, n) = op {
+                                    for node in [*p, *n] {
+                                        input = input.with_terminal(driver(node))?;
+                                    }
+                                }
+                            }
+                            Some(input)
+                        }
+                    }
+                })
+                .unwrap_or(Input::Circuit);
+            let entry = &mut inputs[slot];
+            *entry = Some(if entry.as_ref().is_some_and(|prior| *prior != input) {
+                Input::Circuit
+            } else {
+                input
+            });
         });
         for (buffer, bound) in self.context.delay_buffers.iter_mut().zip(bounds) {
             match bound.flatten() {

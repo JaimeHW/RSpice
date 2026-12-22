@@ -83,6 +83,14 @@ impl VmError {
             Self::InvalidRuntimeOperation(message)
         }
     }
+
+    /// What an integer operation that has no result says on every route.
+    pub(crate) fn integer_operation(error: crate::integer_runtime::IntegerRuntimeError) -> Self {
+        Self::classified(
+            error.is_non_finite_operand(),
+            format!("Verilog-AMS integer operation failed: {error}"),
+        )
+    }
 }
 
 impl std::fmt::Display for VmError {

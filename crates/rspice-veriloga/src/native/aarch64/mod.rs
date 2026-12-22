@@ -33,11 +33,14 @@ use self::stored::A64Image;
 #[cfg(target_arch = "aarch64")]
 use super::JitResult;
 #[cfg(target_arch = "aarch64")]
-use super::model::{NativeEntryOffsets, NativeModel, NativeNoiseEntries, NativeNoiseMetadataEntry};
+use super::model::{
+    NativeEntryOffsets, NativeModel, NativeNoiseEntries, NativeNoiseMetadataEntry,
+    NativeSetupEntries,
+};
 #[cfg(target_arch = "aarch64")]
 use super::model_plan::{
     NativeAssignmentCoverage, NativeModelPlan, NativeNoiseMetadataPlan, NativeNoisePlan,
-    NativeObservationPlan,
+    NativeObservationPlan, NativeSetupPlan,
 };
 #[cfg(target_arch = "aarch64")]
 use super::stored::{StorableImage, StoredImageLayout};
@@ -173,6 +176,7 @@ pub(super) fn emit_model_plan(
         })
         .collect::<JitResult<Vec<_>>>()?;
     let noise = append_noise_entries(&mut image, &plan.noise)?;
+    let setup = append_setup_entries(&mut image, &plan.setup)?;
     let evaluation_kernel = image.append_fused_evaluation_kernel(
         assignment,
         prelude,
@@ -203,6 +207,7 @@ pub(super) fn emit_model_plan(
         reactive_jacobians,
         noise_psd,
         noise_exponents,
+        setup,
     };
     Ok(A64Image::new(
         image.finish_image()?,
@@ -265,6 +270,56 @@ fn append_noise_entries(
     })
 }
 
+/// The entries configuring an instance.
+#[cfg(target_arch = "aarch64")]
+fn append_setup_entries(
+    image: &mut A64ImageBuilder,
+    plan: &NativeSetupPlan,
+) -> JitResult<NativeSetupEntries> {
+    Ok(NativeSetupEntries {
+        constraints: plan
+            .constraints
+            .iter()
+            .enumerate()
+            .map(|(parameter, programs)| {
+                programs
+                    .iter()
+                    .map(|program| {
+                        image.append_value(
+                            program.borrow(),
+                            &format!("constraint of parameter {parameter}"),
+                        )
+                    })
+                    .collect()
+            })
+            .collect::<JitResult<_>>()?,
+        equation_abstols: plan
+            .equation_abstols
+            .iter()
+            .enumerate()
+            .map(|(source, program)| {
+                program
+                    .as_ref()
+                    .map(|program| {
+                        image
+                            .append_value(program.borrow(), &format!("equation tolerance {source}"))
+                    })
+                    .transpose()
+            })
+            .collect::<JitResult<_>>()?,
+        operands: plan
+            .operands
+            .iter()
+            .enumerate()
+            .map(|(index, program)| {
+                image.append_value(program.borrow(), &format!("operator operand {index}"))
+            })
+            .collect::<JitResult<_>>()?,
+        declarations: image.append_assignment_pass(&plan.declarations, "declarations")?,
+        initialization: image.append_assignment_pass(&plan.initialization, "initialization")?,
+    })
+}
+
 /// Emit the observation pass on its own: two functions, no entries, no kernels.
 ///
 /// The x64 counterpart is `crate::native::x64::compile_observation_image`, and
@@ -301,6 +356,7 @@ pub(super) fn emit_observation_image(
         reactive_jacobians: Vec::new(),
         noise_psd: Vec::new(),
         noise_exponents: Vec::new(),
+        setup: Default::default(),
     };
     Ok(A64Image::new(
         image.finish_image()?,

@@ -921,6 +921,11 @@ impl VmContext {
         )
     }
 
+    #[cfg(any(
+        feature = "frame-oracle",
+        not(feature = "native"),
+        all(feature = "wasm-jit", test)
+    ))]
     pub(crate) fn record_analog_occurrence(
         &mut self,
         slot: usize,
