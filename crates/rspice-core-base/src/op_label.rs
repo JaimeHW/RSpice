@@ -150,6 +150,7 @@ op_labels! {
     HFET2 = "HFET2",
     NONLINEAR_CORE = "NONLINEAR_CORE",
     ELECTRONIC_LOAD = "ELECTRONIC_LOAD",
+    NPORT = "NPORT",
     /// A runtime-compiled Verilog-A module, whose own names label its report.
     VERILOGA = "VERILOGA",
     /// The multi-bit converters, by their code models.

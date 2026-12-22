@@ -180,6 +180,24 @@ fn the_block_stands_in_for_its_network_at_dc_and_in_ac() {
             "v({node}) at DC: block {got}, network {want}"
         );
     }
+    // The block takes in what the source gives its two resistors less.
+    let (_, report) = engine()
+        .run_dc_op_with_report(&block)
+        .expect(".OP runs with its report");
+    let entry = report
+        .entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case("S1"))
+        .expect("the report names the block");
+    let [v1, v2] = got;
+    let expected = v1 * (1.0 - v1) / 50.0 - v2 * v2 / 75.0;
+    let power = entry
+        .params
+        .iter()
+        .find(|(name, _)| *name == "power")
+        .expect("its power")
+        .1;
+    assert!((power - expected).abs() < 1e-12, "{power}, not {expected}");
 
     let frequencies: Vec<f64> = megahertz(10)[1..].to_vec();
     let ac = |netlist: &Netlist| engine().run_ac(netlist, &frequencies).expect(".AC runs");
